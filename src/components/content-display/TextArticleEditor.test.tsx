@@ -54,7 +54,14 @@ function mockSaveResponse(response: () => Promise<Response>) {
   global.fetch = vi.fn(response) as unknown as typeof fetch
 }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  // jsdom has no layout engine. ProseMirror's own mousedown handler resolves a document position
+  // from viewport coordinates, which needs this to exist at all; returning null makes it bail
+  // cleanly. Harmless here — these tests set the selection programmatically and need only the
+  // EVENT, which is what the popover's gesture tracking listens to.
+  document.elementFromPoint = (() => null) as typeof document.elementFromPoint
+})
 afterEach(() => vi.restoreAllMocks())
 
 describe('TextArticleEditor (U5)', () => {
@@ -281,6 +288,195 @@ describe('SelectionRewritePopover (U6)', () => {
     await waitFor(() => expect(editor.getText()).toContain('Short second.'))
     const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0]
     expect(JSON.parse(String(call[1]?.body)).instruction).toBe('Make this shorter')
+  })
+
+  /**
+   * Regression: the popover used to open on the FIRST selection change of a drag, which moved
+   * focus into its instruction input. A contenteditable that loses focus mid-drag stops extending
+   * its selection, so the operator was left with roughly one character and no visible highlight —
+   * the whole feature was unusable with a mouse. It only ever worked for gestures that set the
+   * range in ONE event (double-click, triple-click, shift-click).
+   *
+   * jsdom cannot perform a native drag, so these drive the mechanism directly: the button is held
+   * (`mousedown`), the selection grows the way a drag grows it, and the assertion is that nothing
+   * has stolen focus until the button is released.
+   */
+  describe('selection is allowed to finish before the popover opens', () => {
+    function pressOn(editor: Editor) {
+      fireEvent.mouseDown(editor.view.dom)
+    }
+    function release() {
+      fireEvent.mouseUp(window)
+    }
+
+    it('does not open — or take focus — while the mouse button is still down', async () => {
+      const { getEditor } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+      const before = document.activeElement
+
+      pressOn(editor)
+      // The drag grows one character at a time, exactly as a real one does.
+      selectParagraph(editor, 2)
+
+      expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+      // Focus has NOT moved — this is the assertion the bug would fail, and it is what keeps the
+      // browser extending the selection.
+      expect(document.activeElement).toBe(before)
+    })
+
+    it('opens on release, carrying the WHOLE range the drag covered', async () => {
+      mockFetchRoutes({
+        'rewrite-selection': () => new Response(JSON.stringify({ rewritten: 'Rewritten.' }), { status: 200 }),
+      })
+      const { getEditor } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+
+      pressOn(editor)
+      selectParagraph(editor, 2)
+      release()
+
+      const input = await screen.findByLabelText('Rewrite instruction')
+      await waitFor(() => expect(document.activeElement).toBe(input))
+
+      fireEvent.change(input, { target: { value: 'shorten' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+
+      // The full paragraph was sent, not the first character of it.
+      await waitFor(() => expect(global.fetch).toHaveBeenCalled())
+      const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.find((c) =>
+        String(c[0]).includes('rewrite-selection'),
+      )
+      expect(JSON.parse(String(call![1]?.body)).selectionText).toContain('Second paragraph gets rewritten.')
+    })
+
+    it('a keyboard selection held with Shift is left alone until Shift is released', async () => {
+      const { getEditor } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+      const before = document.activeElement
+
+      fireEvent.keyDown(editor.view.dom, { key: 'Shift' })
+      selectParagraph(editor, 2)
+      expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(before)
+
+      fireEvent.keyUp(window, { key: 'Shift' })
+      await screen.findByLabelText('Rewrite instruction')
+    })
+
+    it('Shift typed INTO the instruction input never re-suppresses the open popover', async () => {
+      const { getEditor } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+
+      pressOn(editor)
+      selectParagraph(editor, 2)
+      release()
+      const input = await screen.findByLabelText('Rewrite instruction')
+
+      // Capitalising a letter fires Shift on the INPUT, not the editor — it must not read as the
+      // start of a new selection, and it must not wipe what has been typed.
+      fireEvent.change(input, { target: { value: 'Make' } })
+      fireEvent.keyDown(input, { key: 'Shift' })
+      fireEvent.keyUp(window, { key: 'Shift' })
+
+      expect(screen.getByRole('dialog', { name: 'Rewrite selection' })).toBeInTheDocument()
+      expect((screen.getByLabelText('Rewrite instruction') as HTMLInputElement).value).toBe('Make')
+    })
+
+    it('Shift held down in the popover does not suppress the next selection', async () => {
+      // Why Shift-down is watched on the EDITOR and not the window. Holding Shift to type a capital
+      // into the instruction box is not the start of a selection gesture, and a window-scoped
+      // listener cannot tell the two apart — it would latch "still selecting" and swallow the next
+      // selection the operator makes while that key happens to be down.
+      const { getEditor, container } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+
+      fireEvent.mouseDown(editor.view.dom)
+      selectParagraph(editor, 2)
+      fireEvent.mouseUp(window)
+      const input = await screen.findByLabelText('Rewrite instruction')
+
+      fireEvent.change(input, { target: { value: 'Shorten' } })
+      fireEvent.keyDown(input, { key: 'Shift' }) // held, never released
+      selectParagraph(editor, 3)
+
+      // The popover must RESET for the new passage. A latched "still selecting" flag makes the
+      // update a no-op, and the old instruction would sit there aimed at a passage nobody chose.
+      await waitFor(() => expect((screen.getByLabelText('Rewrite instruction') as HTMLInputElement).value).toBe(''))
+      expect(container.querySelector('.rewrite-pending-selection')?.textContent).toBe('Third paragraph stays.')
+    })
+
+    it('a release with nothing selected opens nothing', async () => {
+      const { getEditor } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+
+      pressOn(editor)
+      release()
+
+      expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+    })
+  })
+
+  describe('the passage stays visible after focus leaves the article', () => {
+    it('marks the passage the popover is about, so it stays visible once focus leaves', async () => {
+      const { getEditor, container } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+
+      fireEvent.mouseDown(editor.view.dom)
+      selectParagraph(editor, 2)
+      fireEvent.mouseUp(window)
+      await screen.findByLabelText('Rewrite instruction')
+
+      // Focus is in the input, where the browser paints no selection — so this mark is the only
+      // thing telling the operator which passage they are instructing a rewrite of.
+      const marked = container.querySelector('.rewrite-pending-selection')
+      expect(marked).not.toBeNull()
+      expect(marked?.textContent).toBe('Second paragraph gets rewritten.')
+    })
+
+    it('follows the live selection rather than a stale range', async () => {
+      const { getEditor, container } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+
+      fireEvent.mouseDown(editor.view.dom)
+      selectParagraph(editor, 2)
+      fireEvent.mouseUp(window)
+      await screen.findByLabelText('Rewrite instruction')
+
+      fireEvent.mouseDown(editor.view.dom)
+      selectParagraph(editor, 3)
+      fireEvent.mouseUp(window)
+
+      await waitFor(() =>
+        expect(container.querySelector('.rewrite-pending-selection')?.textContent).toBe('Third paragraph stays.'),
+      )
+    })
+
+    it('marking a passage does NOT dirty the document', async () => {
+      // Highlighting a sentence must leave the article untouched. This failed on `main` before
+      // any of this branch's changes: Tiptap appends an empty trailing paragraph on the first
+      // transaction — after `onCreate` captured the dirty baseline — so a pure selection reported
+      // the article as edited and Cancel demanded a discard confirmation on work nobody had done.
+      // It also guards the mark itself: derive it from state, never from a dispatched transaction.
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      const { getEditor, onCancel, onDirtyChange } = setup() // INITIAL — carries the Sources block
+      const editor = await waitForEditor(getEditor)
+
+      fireEvent.mouseDown(editor.view.dom)
+      selectParagraph(editor, 1)
+      fireEvent.mouseUp(window)
+      await screen.findByLabelText('Rewrite instruction')
+
+      expect(onDirtyChange).not.toHaveBeenCalledWith(true)
+      fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+      expect(confirmSpy).not.toHaveBeenCalled()
+      expect(onCancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not mark anything when there is no selection', async () => {
+      const { getEditor, container } = setup(THREE_PARAS)
+      await waitForEditor(getEditor)
+      expect(container.querySelector('.rewrite-pending-selection')).toBeNull()
+    })
   })
 
   it('Escape dismisses the popover and returns focus to the editor; the selection is unchanged', async () => {
