@@ -389,6 +389,11 @@ The house check that a guard is not vacuous: change exactly one thing in the sou
 
 The bar is isolation, not redness. A probe that removes a whole mechanism and reddens several tests at once proves only that those tests touch it — one mutation per behavior is what proves each test holds a distinct one. Because the probe starts from a test and asks whether it binds, it structurally cannot see a guard that has **no** test; that gap needs the inverse sweep, which starts from the change's defensive lines and asks which test names each one.
 
+### Review round
+One numbered pass of adversarial review, where every round after the first takes **the previous round's fix diff** as its subject rather than the original change. Rounds exist because a fix written under review pressure is the least-reviewed code on a branch: it is framed by the finding rather than by the system, it is labelled as a review fix and so reads as already vetted, and it lands after the careful reading of the change is over.
+
+A round is therefore not "another look at the whole change", and a defect found *inside* the previous round's fix is the expected yield rather than a surprise — a fix can re-open the very bug it closed through a fallback it added, widen a module's import surface until an unrelated suite collects nothing, or replace a safety assertion instead of adding one beside it. Rounds continue while a round finds a severe defect in the previous round's changes and stop once a round comes back clean with the gates green; lesser findings in that final round are still worth fixing but do not by themselves buy another round. Stopping when the *finding list* empties is the mistake it is easiest to make — the list empties when attention moves on, not when the branch becomes clean.
+
 ## Durable agent runtime
 
 ### Effect

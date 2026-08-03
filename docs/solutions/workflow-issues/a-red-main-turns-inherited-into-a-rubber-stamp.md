@@ -32,8 +32,9 @@ related_components:
 
 # A red main turns "inherited failure" into a rubber stamp
 
-**Context:** 2026-08-02, reviewing PR #489 (ENG-171). `main` was red on three of its five
-workflows. I proved rigorously that #489 introduced none of it — and merged. That proof was
+**Context:** 2026-08-02, reviewing PR #489 (ENG-171). `main` was red on three of its four
+GitHub Actions workflows (`unit`, `static-guards`, `integration`; only `migrations-fresh-replay`
+green). I proved rigorously that #489 introduced none of it — and merged. That proof was
 correct and the conclusion was still incomplete, because *nobody was proving the other half*:
 that the inherited reds were safe to keep inheriting. One of them was a live user-facing bug.
 
@@ -45,7 +46,7 @@ Thirteen failing assertions across `main`. When finally diagnosed:
 |---|---|---|
 | `graphic-queued-honesty.test.ts` | 2 | **Live production bug** — the agent tells operators a QUEUED graphic was *created* |
 | `agent-workflow-production.test.ts` | 2 | **Real defect** — an RLS staff-read arm that has never worked |
-| `agent-effects/route.test.ts` | 3 | Stale, but hiding a real observability regression |
+| `src/app/api/internal/agent-effects/__tests__/route.test.ts` | 3 | Stale, but hiding a real observability regression |
 | `agent-tool-parity.test.ts` | 2 | Stale hand-written literals (asserts 17 tools; there are 20) |
 | `agent-runtime-security.test.ts` | 1 | Stale name-uniqueness assumption (3 legitimate overloads) |
 | `agent-effect-ledger.test.ts` | 1 | Stale — asserts a rule ENG-193 deliberately removed |
@@ -95,7 +96,8 @@ reversal condition verbatim:
 > `src/**` here in the same commit."*
 
 That invariant is now violated by two files — `agent-tool-parity.test.ts` and
-`agent-workflow-e2e.test.ts` both import from `@/`. And `vitest.config.ts` excludes
+`agent-workflow-e2e.test.ts` both import modules under `src/` (via the repo's path alias). And
+`vitest.config.ts` excludes
 `__tests__/integration/**` from the unit suite. Net effect:
 
 **A PR that adds an agent tool runs no workflow that executes the test guarding the tool
