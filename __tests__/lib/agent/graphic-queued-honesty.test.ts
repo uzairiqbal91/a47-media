@@ -22,6 +22,7 @@ vi.mock('@/lib/automation/orchestrator', () => ({
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { buildAgentSystemPrompt } from '@/lib/agent/workspace-context'
 import { executeAgentTool } from '@/lib/agent/agent-tools'
+import { GRAPHIC_QUEUED_HONESTY_NOTE } from '@/lib/agent/graphic-queued-honesty'
 
 const WORKSPACE_ID = 'ws-1'
 const USER_ID = 'u1'
@@ -121,6 +122,7 @@ describe('the tool result reports a graphic as QUEUED', () => {
   it('tells the model explicitly not to describe it as created', async () => {
     const result = await generate('image', true)
     const note = String((result.data as Record<string, unknown>).note)
+    expect(note).toBe(GRAPHIC_QUEUED_HONESTY_NOTE)
     expect(note).toMatch(/QUEUED, not created/)
     expect(note).toMatch(/Do NOT say the graphic has been created/)
   })

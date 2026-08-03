@@ -51,11 +51,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     confidenceScore: z.number(),
     article: z.string(),
     gatedForApproval: z.boolean(),
-    // ENG-179 U5 — the queued-graphic honesty markers. `executeGenerateFullPipeline` sets these
-    // deliberately when the picture is still rendering, and this schema STRIPS what it does not
-    // declare, so omitting them deleted them before the model ever saw them — while the prompt's
-    // GRAPHICS HONESTY rule points the model at a `queued: true` field that then never arrived.
-    // The agent reported a queued graphic as created, which is the exact failure U5 exists to stop.
+    // ENG-179 U5 / ENG-217 — the queued-graphic honesty markers. Both producers
+    // (`executeGenerateFullPipeline` and durable finalize) set these when the picture is still
+    // rendering, and this schema STRIPS what it does not declare — so omitting them deleted them
+    // before the model ever saw them, while the prompt's GRAPHICS HONESTY rule points at a
+    // `queued: true` field that then never arrived. The agent reported a queued graphic as created.
     queued: z.literal(true).optional(),
     queuedWork: z.literal('graphic_image').optional(),
     status: z.literal('queued').optional(),

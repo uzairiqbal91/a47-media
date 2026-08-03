@@ -19,6 +19,10 @@ import {
   saveAgentTurnState,
 } from '@/lib/agent/durable/turn-state-store'
 import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
+import {
+  graphicQueuedHonestyFields,
+  isGraphicImageStillOutstanding,
+} from '@/lib/agent/graphic-queued-honesty'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import {
   categoryForModality,
@@ -520,9 +524,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       })
     },
     async finalize(input) {
+      // Include runs.status — the generate-content checkpoint strips `isGraphicQueued`, so
+      // ENG-217 honesty markers must be re-derived from the live run row (awaiting_image / rendering).
       const { data: output } = await input.client
         .from('content_outputs')
-        .select('content, review_status, confidence_score, runs(news(title), format_specs(spec_name), client_workspaces(agent_config))')
+        .select('content, review_status, confidence_score, runs(status, news(title), format_specs(spec_name), client_workspaces(agent_config))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -575,6 +581,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const title = news && typeof news === 'object'
         ? (news as Record<string, unknown>).title
         : undefined
+      const runStatus = typeof runRecord.status === 'string' ? runRecord.status : null
       return {
         checkpoint: {
           runId: input.runId,
@@ -589,6 +596,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             confidenceScore: scoring.score,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,
+            // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
+            // Without these markers the model reports a queued graphic as created (ENG-217).
+            ...(isGraphicImageStillOutstanding(runStatus) ? graphicQueuedHonestyFields() : {}),
           },
         },
       }
