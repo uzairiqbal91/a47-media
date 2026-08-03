@@ -36,6 +36,7 @@ import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/li
 import { normalizeSources, type Source } from '@/lib/content/sources'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { scoreContent, determineReviewStatus } from './confidence-scorer'
+import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
@@ -1287,18 +1288,7 @@ async function executeGenerateFullPipeline(
       // MACHINE-READABLE, not only prose. The ENG-176 round-2 lesson was that a model compresses a
       // two-part result into the shape it already knows — "generated a graphic" — so the honesty
       // rule in the prompt has a field to point at rather than a sentence to interpret.
-      ...(contentResult.isGraphicQueued
-        ? {
-            queued: true,
-            queuedWork: 'graphic_image',
-            status: 'queued',
-            note:
-              'The graphic is QUEUED, not created. Its copy and caption are saved and the picture is ' +
-              'rendering in the background — it will appear in the feed on its own, usually within a ' +
-              'couple of minutes. Tell the operator it is queued and will appear in their feed. Do NOT ' +
-              'say the graphic has been created, generated, made or is ready, and do not offer to show it.',
-          }
-        : {}),
+      ...(contentResult.isGraphicQueued ? graphicQueuedHonestyFields() : {}),
     },
   }
 }
