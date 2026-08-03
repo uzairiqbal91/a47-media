@@ -38,6 +38,7 @@ import {
   type AgentEffectCommand,
   type AgentEffectSuccessResponse,
 } from './command-contracts'
+import { reportStrippedCheckpointKeys } from './report-stripped-checkpoint-keys'
 
 export type AgentEffectExecutorErrorCode =
   | 'INVALID_COMMAND'
@@ -323,27 +324,6 @@ function asExecutorError(
   return fallback
 }
 
-/**
- * ENG-193 changed pipeline checkpoints from `.strict()` (reject) to a plain object parse (strip),
- * because real orchestrator returns carry working payloads and rejecting them left every fenced op
- * unsettled. Stripping is the right contract, but it is silent: a handler that hands over a raw
- * provider payload now looks identical to one that returns a clean checkpoint. This keeps that class
- * visible without recreating the leak — dropped KEY NAMES only, never the values behind them.
- */
-function warnOnStrippedKeys(input: unknown, parsed: unknown): void {
-  if (
-    !input || typeof input !== 'object' || Array.isArray(input)
-    || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)
-  ) return
-  const kept = new Set(Object.keys(parsed as Record<string, unknown>))
-  const dropped = Object.keys(input as Record<string, unknown>).filter((key) => !kept.has(key))
-  if (dropped.length === 0) return
-  console.warn(
-    '[agent-effect] checkpoint fields stripped before the ledger write:',
-    dropped.sort().join(', '),
-  )
-}
-
 function projectRegisteredValue(
   value: unknown,
   schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } },
@@ -352,14 +332,21 @@ function projectRegisteredValue(
     renderedSchema?: {
       safeParse(value: unknown): { success: true; data: unknown } | { success: false }
     }
-    reportStrippedKeys?: boolean
+    stripReport?: { toolName: string; operationKey: string }
   } = {},
 ): Record<string, unknown> {
   const parsed = schema.safeParse(value)
   if (!parsed.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
-  if (options.reportStrippedKeys) warnOnStrippedKeys(value, parsed.data)
+  if (options.stripReport) {
+    reportStrippedCheckpointKeys({
+      value,
+      parsed: parsed.data,
+      toolName: options.stripReport.toolName,
+      operationKey: options.stripReport.operationKey,
+    })
+  }
   const rendered = render(parsed.data)
   const renderedOutput = (options.renderedSchema ?? schema).safeParse(rendered)
   if (!renderedOutput.success) {
@@ -867,7 +854,12 @@ export async function executeAgentEffectCommand(
     value,
     checkpoint.schema,
     checkpoint.renderSafeCheckpoint,
-    { reportStrippedKeys: true },
+    {
+      stripReport: {
+        toolName: command.toolName,
+        operationKey: command.operationKey,
+      },
+    },
   )
   const projectFinal = (value: unknown) => projectRegisteredValue(
     value,

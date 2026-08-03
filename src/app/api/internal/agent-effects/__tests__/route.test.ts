@@ -1094,9 +1094,74 @@ describe('executeAgentEffectCommand', () => {
       const logged = warn.mock.calls.flat().map((entry) => JSON.stringify(entry)).join(' ')
       expect(logged).toContain('output')
       expect(logged).toContain('usage')
+      expect(logged).toContain('generate_full_pipeline')
+      expect(logged).toContain('prepare')
       // Key names only. The values behind them are exactly what must not escape.
       expect(logged).not.toContain('provider-1')
       expect(logged).not.toContain('credits')
+      expect(logged).not.toContain('"internal"')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('stays quiet when only intentional pipeline working-payload keys are stripped', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const command = pipelineCommand('build-storyboard')
+      const effectLedger = ledger()
+      ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+      ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({
+          ...commandResult(claimed('generate_full_pipeline')),
+          effect: {
+            ...claimed('generate_full_pipeline').effect,
+            toolCallId: 'pipeline-call',
+            canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+          },
+          operation: {
+            ...operation(),
+            operationKey: 'build-storyboard',
+          },
+        })
+        .mockResolvedValue({
+          kind: 'replay_succeeded',
+          effect: {
+            ...claimed('generate_full_pipeline').effect,
+            toolCallId: 'pipeline-call',
+            canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+            state: 'claimed',
+            safeResult: null,
+          },
+          operation: {
+            ...operation('succeeded', { runId: 'run-1', storyboardId: 'storyboard-v1' }),
+            operationKey: 'build-storyboard',
+          },
+        })
+      const { dependencies } = executorDeps({
+        ledger: effectLedger,
+        handlers: {
+          generate_full_pipeline: vi.fn(async (context: unknown) => {
+            const effects = (context as {
+              effects?: { markSucceeded(checkpoint: unknown): Promise<void> }
+            }).effects
+            await effects?.markSucceeded({
+              runId: 'run-1',
+              storyboardId: 'storyboard-v1',
+              storyboardData: { scenes: [{ id: 's1', secret: 'provider-leak' }] },
+            })
+            return { state: 'succeeded' as const, result: { ignored: true } }
+          }),
+        },
+      })
+
+      await executeAgentEffectCommand(command, dependencies)
+
+      expect(effectLedger.completeOperation).toHaveBeenCalledWith(expect.objectContaining({
+        newState: 'succeeded',
+        safeResult: { runId: 'run-1', storyboardId: 'storyboard-v1' },
+      }))
+      expect(warn.mock.calls).toEqual([])
     } finally {
       warn.mockRestore()
     }

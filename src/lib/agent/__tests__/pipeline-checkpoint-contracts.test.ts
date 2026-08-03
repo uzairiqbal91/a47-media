@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
-import { TOOL_OPERATION_CHECKPOINT_SCHEMAS } from '@/lib/agent/tool-operation-checkpoints'
+import {
+  INTENTIONAL_CHECKPOINT_STRIP_KEYS,
+  TOOL_OPERATION_CHECKPOINT_SCHEMAS,
+} from '@/lib/agent/tool-operation-checkpoints'
 
 /**
  * Real returns from `createDefaultContentPipelineOperations` — not the trimmed fixtures the
@@ -57,6 +60,17 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
       expect(parsed.data).not.toHaveProperty('isCarousel')
       expect(parsed.data).not.toHaveProperty('isAudio')
       expect(parsed.data).not.toHaveProperty('isGraphicQueued')
+
+      const kept = new Set(Object.keys(parsed.data as Record<string, unknown>))
+      for (const key of Object.keys(value)) {
+        if (kept.has(key)) continue
+        // Any key the real return strips must be declared intentional, or ENG-218
+        // will treat it as unexpected provider junk and warn on every happy path.
+        expect(
+          INTENTIONAL_CHECKPOINT_STRIP_KEYS.has(key),
+          `${operationKey} strips undeclared key ${key}`,
+        ).toBe(true)
+      }
 
       // Projection must also succeed — this is the path markSucceeded takes.
       expect(() => registration.operationCheckpoints[operationKey]!.renderSafeCheckpoint(value))
