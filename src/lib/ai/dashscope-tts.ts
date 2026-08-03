@@ -194,8 +194,8 @@ export async function synthesizeSpeechWithConfig(
   config: VoiceConfig,
   options?: { language?: string; instructions?: string }
 ): Promise<SynthesizeResult> {
-  if (config.type === 'elevenlabs') {
-    throw new Error('ElevenLabs voices should be routed via getProvider() from tts-provider.ts')
+  if (config.type === 'elevenlabs' || config.type === 'ilmu') {
+    throw new Error(`${config.type} voices should be routed via getProvider() from tts-provider.ts`)
   }
   if (config.type === 'stock') {
     return synthesizeSpeech({ text, voice: config.voiceId, ...options })

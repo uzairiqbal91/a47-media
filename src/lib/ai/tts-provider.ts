@@ -9,6 +9,8 @@
 import type { QwenTTSVoice } from './dashscope-tts'
 import { DashScopeProvider } from './dashscope-tts'
 import { ElevenLabsProvider } from './elevenlabs-tts'
+import { IlmuProvider } from './ilmu-tts'
+import { isValidVoiceForModel, ILMU_TTS_MODEL } from './ai-voice-models'
 
 // ============================================
 // VOICE CONFIG (provider-neutral)
@@ -19,6 +21,7 @@ export type VoiceConfig =
   | { type: 'design'; dashscopeVoiceId: string; model?: string }
   | { type: 'clone'; dashscopeVoiceId: string; model?: string }
   | { type: 'elevenlabs'; voiceId: string }
+  | { type: 'ilmu'; voiceId: string }
 
 // ============================================
 // PROVIDER INTERFACE
@@ -43,6 +46,7 @@ export interface TTSProvider {
 
 let dashScopeProviderInstance: TTSProvider | undefined
 let elevenLabsProviderInstance: TTSProvider | undefined
+let ilmuProviderInstance: TTSProvider | undefined
 
 /**
  * Get the appropriate TTSProvider for a given VoiceConfig.
@@ -54,6 +58,13 @@ export function getProvider(config: VoiceConfig): TTSProvider {
       elevenLabsProviderInstance = new ElevenLabsProvider()
     }
     return elevenLabsProviderInstance
+  }
+
+  if (config.type === 'ilmu') {
+    if (!ilmuProviderInstance) {
+      ilmuProviderInstance = new IlmuProvider()
+    }
+    return ilmuProviderInstance
   }
 
   // DashScope handles 'stock', 'design', and 'clone' types
@@ -77,6 +88,8 @@ export function getVoiceIdFromConfig(config: VoiceConfig): string {
       return `clone:${config.dashscopeVoiceId}`
     case 'elevenlabs':
       return config.voiceId
+    case 'ilmu':
+      return config.voiceId
     default:
       return (config as VoiceConfig).type
   }
@@ -84,6 +97,9 @@ export function getVoiceIdFromConfig(config: VoiceConfig): string {
 
 /**
  * Determine the provider name from a VoiceConfig.
+ * NOTE: only the podcast/wizard audio pipeline calls this, and its metadata
+ * types persist 'dashscope' | 'elevenlabs' — 'ilmu' configs don't flow there
+ * today. Widen this (and AudioFileMetadata.provider) if that ever changes.
  */
 export function getProviderName(config: VoiceConfig): 'dashscope' | 'elevenlabs' {
   return config.type === 'elevenlabs' ? 'elevenlabs' : 'dashscope'
@@ -93,7 +109,7 @@ export function getProviderName(config: VoiceConfig): 'dashscope' | 'elevenlabs'
 // VOICE CONFIG VALIDATION
 // ============================================
 
-const VALID_VOICE_CONFIG_TYPES = ['stock', 'design', 'clone', 'elevenlabs'] as const
+const VALID_VOICE_CONFIG_TYPES = ['stock', 'design', 'clone', 'elevenlabs', 'ilmu'] as const
 // ElevenLabs voice IDs are 20-char alphanumeric strings
 const ELEVENLABS_VOICE_ID_PATTERN = /^[a-zA-Z0-9]{15,30}$/
 
@@ -136,6 +152,16 @@ export function validateVoiceConfig(config: unknown): string | null {
   if (c.type === 'clone') {
     if (!c.dashscopeVoiceId || typeof c.dashscopeVoiceId !== 'string') {
       return 'Clone voice config must include a dashscopeVoiceId string'
+    }
+  }
+
+  if (c.type === 'ilmu') {
+    if (!c.voiceId || typeof c.voiceId !== 'string') {
+      return 'ILMU voice config must include a voiceId string'
+    }
+    // Closed roster (voice_1/voice_2/voice_3) — validated against the model registry.
+    if (!isValidVoiceForModel(ILMU_TTS_MODEL, c.voiceId)) {
+      return 'Invalid ILMU voice ID'
     }
   }
 
