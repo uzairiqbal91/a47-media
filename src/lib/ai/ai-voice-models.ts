@@ -14,6 +14,9 @@
 
 export const ILMU_TTS_MODEL = 'ilmu-tts-v2'
 
+/** Private storage bucket for generated voiceovers (signed-URL access only). */
+export const AI_VOICE_BUCKET = 'ai-voice'
+
 export interface VoiceModelVoice {
   /** Provider-native voice id — what the TTS API receives (e.g. 'voice_1'). */
   id: string
