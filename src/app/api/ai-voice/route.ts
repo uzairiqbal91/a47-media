@@ -1,0 +1,386 @@
+/**
+ * AI Voice Studio API
+ * POST: Generate speech from text (ILMU ilmu-tts-v2), billed per word
+ * GET:  Fetch the caller's generation history with fresh signed URLs
+ *
+ * Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md (U4)
+ */
+
+// A full-length synthesis runs minutes (ILMU generates ~2.4x realtime). The input
+// cap is derived from this ceiling in ai-voice-models.ts, and a test asserts the
+// number below still matches ROUTE_MAX_DURATION_S there.
+export const maxDuration = 300
+
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import {
+  AI_VOICE_BUCKET,
+  AI_VOICE_SELECT_COLUMNS,
+  SYNTHESIS_BUDGET_MS,
+  billableWords,
+  calculateVoiceCreditCost,
+  isValidVoiceForModel,
+  isValidVoiceModelId,
+  maxCharsFor,
+} from '@/lib/ai/ai-voice-models'
+import { ilmuSynthesize, isIlmuQuotaError } from '@/lib/ai/ilmu-tts'
+import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
+
+// Must match the RAISE EXCEPTION text in deduct_credits()
+const INSUFFICIENT_CREDITS_ERROR = 'Insufficient credits'
+const SIGNED_URL_TTL_SECONDS = 3600
+const HISTORY_PAGE_SIZE = 50
+
+// MP3 at 128kbps CBR = 16,000 bytes/second (approximation for display only;
+// billing never derives from duration).
+const MP3_BYTES_PER_SECOND = 16_000
+
+/**
+ * Classified on our own bracket TAGS, never on free text.
+ *
+ * The provider's message is interpolated into some of these errors and the user
+ * controls the script the provider may echo, so any word-matching here is a
+ * channel they can drive — a 400 whose text merely mentions "timeout" would tell
+ * the user to shorten a script that was actually rejected for something else.
+ * `ilmu-tts.ts` strips square brackets from all provider text, which is what makes
+ * a tag trustworthy.
+ */
+function classifyError(error: unknown): 'quota' | 'timeout' | 'provider' {
+  if (isIlmuQuotaError(error)) return 'quota'
+  const msg = error instanceof Error ? error.message : String(error)
+  if (msg.includes('[ilmu-timeout]')) return 'timeout'
+  return 'provider'
+}
+
+/**
+ * What the USER is told, per failure class.
+ *
+ * Deliberately fixed strings. The upstream provider's own error text used to be
+ * interpolated straight into the 502 body and into `error_message`, which the
+ * library renders — so vendor internals, and any text the provider echoed back,
+ * reached the browser. The detailed message stays in `console.error` for
+ * operators.
+ */
+const USER_FACING_ERROR: Record<'quota' | 'timeout' | 'provider', string> = {
+  quota: 'Voice generation is temporarily unavailable. Please try again shortly.',
+  timeout: 'That script took too long to synthesise. Try splitting it into shorter pieces.',
+  provider: 'Voice generation failed. Please try again.',
+}
+
+export async function POST(request: NextRequest) {
+  // Anchored once, at the top of the invocation, because every downstream budget
+  // is measured against the platform ceiling — not against when the provider call
+  // happened to start.
+  const deadlineMs = Date.now() + SYNTHESIS_BUDGET_MS
+  try { // rpc-trycatch-ok: handler-wide error boundary; the deduct_credits inside checks { error }
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    const body = await request.json().catch(() => null)
+    const text = typeof body?.text === 'string' ? body.text.trim() : ''
+    const model = typeof body?.model === 'string' ? body.model : ''
+    const voiceId = typeof body?.voiceId === 'string' ? body.voiceId : ''
+
+    // ---- Validation, all BEFORE any spend --------------------------------
+    if (!isValidVoiceModelId(model)) {
+      return NextResponse.json({ error: `Unknown voice model: ${model}` }, { status: 400 })
+    }
+    if (!isValidVoiceForModel(model, voiceId)) {
+      return NextResponse.json({ error: `Unknown voice for ${model}: ${voiceId}` }, { status: 400 })
+    }
+    if (!text) {
+      return NextResponse.json({ error: 'Text is required' }, { status: 400 })
+    }
+    const maxChars = maxCharsFor(model)
+    if (text.length > maxChars) {
+      return NextResponse.json(
+        { error: `Text is ${text.length.toLocaleString()} characters — the limit for this model is ${maxChars.toLocaleString()}.` },
+        { status: 400 }
+      )
+    }
+
+    // Billing inputs are computed SERVER-SIDE — a client-supplied count is never trusted.
+    // `billableWords`, not `countWords`: a script written without spaces (CJK, or
+    // any text with its spaces removed) is a single whitespace-delimited word, and
+    // charging it one credit for a full-length synthesis let one caller drain the
+    // shared prepaid provider pool for free.
+    const wordCount = billableWords(model, text)
+    if (wordCount === 0) {
+      return NextResponse.json({ error: 'Text contains no words' }, { status: 400 })
+    }
+    const creditCost = calculateVoiceCreditCost(model, wordCount)
+
+    const serviceClient = await createServiceClient()
+
+    // ---- Pre-insert the row so its id anchors deduct idempotency ---------
+    const { data: row, error: insertError } = await serviceClient
+      .from('ai_voice_generations')
+      .insert({
+        publisher_id: user.id,
+        model,
+        voice_id: voiceId,
+        input_text: text,
+        word_count: wordCount,
+        char_count: text.length,
+        credits_charged: creditCost,
+        status: 'pending',
+      })
+      .select()
+      .single()
+    if (insertError || !row) {
+      console.error('[ai-voice] insert failed:', insertError)
+      return NextResponse.json({ error: 'Failed to create generation record. No credits were taken.' }, { status: 500 })
+    }
+
+    // ---- Deduct upfront (atomic; dedupe on the row id) --------------------
+    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+      p_publisher_id: user.id,
+      p_amount: creditCost,
+      p_description: `AI Voice — ${wordCount} words (${model}/${voiceId}) — ${creditCost} credits`,
+      p_dedupe_id: row.id,
+      // related_run_id is FK'd to runs(id); voice generations are not runs.
+      p_related_id: null,
+    })
+    if (deductError) {
+      // .rpc() resolves { error } — it does NOT throw. A try/catch alone would
+      // proceed as if the deduction succeeded (the PR #216 free-credit trap).
+      //
+      // Insufficient credits is the one DETERMINATE failure: the function raised
+      // before writing anything, so nothing was charged and the placeholder row can
+      // safely go.
+      if (deductError.message?.includes(INSUFFICIENT_CREDITS_ERROR)) {
+        const { error: cleanupError } = await serviceClient.from('ai_voice_generations').delete().eq('id', row.id)
+        if (cleanupError) {
+          console.error(`[ai-voice] failed to remove pending row ${row.id} after a 402:`, cleanupError)
+        }
+        return NextResponse.json(
+          { error: `Insufficient credits. You need ${creditCost} credit${creditCost === 1 ? '' : 's'} for this generation.`, required: creditCost },
+          { status: 402 }
+        )
+      }
+
+      /**
+       * Any OTHER error is INDETERMINATE, and the row must survive it.
+       *
+       * `deduct_credits` can commit in Postgres and still hand back an error if the
+       * response is lost in transit. Deleting the row then destroys the only handle
+       * on that charge — `p_dedupe_id` is this row's id, and it is what
+       * `credit_transactions.dedupe_id` recorded. Keeping the row failed-but-present
+       * leaves the charge traceable and lets the stranded-row sweep reconcile it.
+       * The message no longer promises nothing was taken, because we cannot know.
+       */
+      console.error('[ai-voice] deduct_credits failed (indeterminate):', deductError)
+      const { error: markError } = await serviceClient.from('ai_voice_generations')
+        .update({
+          status: 'failed',
+          error_code: 'validation',
+          error_message: 'Could not start the generation.',
+        })
+        .eq('id', row.id)
+      if (markError) {
+        console.error(`[ai-voice] failed to mark ${row.id} failed after an indeterminate deduct:`, markError)
+      }
+      /**
+       * A human reconciles this one — deliberately NOT an automatic refund.
+       *
+       * We cannot tell "the charge never happened" from "the charge committed and
+       * the reply was lost", and the two need opposite actions. Refunding blindly
+       * would mint credits for every failure that never charged; leaving it silent
+       * would keep a real charge. So the row stays `failed` (out of the sweep's
+       * reach, which would otherwise refund it blindly) and an alert carries the
+       * generation id — which IS the `p_dedupe_id`, so `credit_transactions.dedupe_id`
+       * answers definitively whether the charge landed.
+       */
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: row.id,
+        message: `AI Voice deduct returned an error that may still have committed — reconcile credit_transactions.dedupe_id = ${row.id}`,
+        context: { table: 'ai_voice_generations', publisherId: user.id, amount: creditCost, error: deductError.message },
+      })
+      return NextResponse.json(
+        { error: 'Could not start the generation. If any credits were taken, our team has been notified to return them.' },
+        { status: 500 }
+      )
+    }
+
+    // ---- Charged from here on: every failure path must refund -------------
+    // Tracked so a failure AFTER the object landed can remove it. Without this a
+    // failed finalize leaves a paid-for orphan in a private bucket that no row
+    // points at, so nothing can ever find or clean it.
+    let uploadedPath: string | null = null
+    try {
+      const { error: processingError } = await serviceClient.from('ai_voice_generations')
+        .update({ status: 'processing' })
+        .eq('id', row.id)
+      if (processingError) {
+        console.error(`[ai-voice] failed to mark ${row.id} processing:`, processingError)
+      }
+
+      // The provider gets the remaining budget, not a fresh per-attempt timeout.
+      const audio = await ilmuSynthesize(text, voiceId, 'mp3', { deadlineMs })
+
+      const storagePath = `${user.id}/${row.id}.mp3`
+      const { error: uploadError } = await serviceClient.storage
+        .from(AI_VOICE_BUCKET)
+        .upload(storagePath, audio, { contentType: 'audio/mpeg', upsert: true })
+      if (uploadError) {
+        throw new Error(`Storage upload failed: ${uploadError.message}`)
+      }
+      uploadedPath = storagePath
+
+      const durationSec = Math.round((audio.byteLength / MP3_BYTES_PER_SECOND) * 10) / 10
+      const { data: completed, error: completeError } = await serviceClient
+        .from('ai_voice_generations')
+        .update({
+          status: 'completed',
+          storage_path: storagePath,
+          duration_sec: durationSec > 0 ? durationSec : null,
+          completed_at: new Date().toISOString(),
+        })
+        .eq('id', row.id)
+        // CAS, mirroring the cron's mark-failed: never overwrite a terminal status
+        // another writer already set. Without it a sweep that just failed-and-
+        // refunded this row would be overwritten back to `completed`, delivering the
+        // audio AND keeping the refund.
+        .in('status', ['pending', 'processing'])
+        // Same narrowed column list GET uses — a bare .select() returned every
+        // column, so the two endpoints described the same resource differently.
+        .select(AI_VOICE_SELECT_COLUMNS)
+        .single()
+      if (completeError || !completed) {
+        throw new Error(`Failed to finalize generation record: ${completeError?.message ?? 'no row'}`)
+      }
+
+      /**
+       * A failed signed URL must NOT undo a finished generation.
+       *
+       * supabase-storage-js re-throws anything that is not a StorageError, so an
+       * unwrapped throw here would land in the catch below — which removes the
+       * object, flips the completed row to failed and refunds. The audio exists and
+       * is paid for; the worst honest outcome is a row the library re-signs on the
+       * next load.
+       */
+      let signedUrl: string | null = null
+      try {
+        const { data: signed } = await serviceClient.storage
+          .from(AI_VOICE_BUCKET)
+          .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS)
+        signedUrl = signed?.signedUrl ?? null
+      } catch (signError) {
+        console.error(`[ai-voice] signed URL mint failed for ${storagePath}:`, signError)
+      }
+
+      return NextResponse.json({ generation: completed, audioUrl: signedUrl })
+    } catch (error) {
+      const errorCode = classifyError(error)
+      const message = error instanceof Error ? error.message : 'Generation failed'
+      console.error(`[ai-voice] generation ${row.id} failed (${errorCode}):`, message)
+
+      // The object outlived the row's usefulness — drop it before we mark the row
+      // failed, so a paid-for orphan is not left behind in a private bucket.
+      if (uploadedPath) {
+        const { error: orphanError } = await serviceClient.storage.from(AI_VOICE_BUCKET).remove([uploadedPath])
+        if (orphanError) {
+          console.error(`[ai-voice] failed to remove orphaned object ${uploadedPath}:`, orphanError)
+        }
+      }
+
+      // An empty prepaid pool fails everyone at once — one deduped ops alert (R18),
+      // never one per user; the user-facing message stays generic.
+      if (errorCode === 'quota') {
+        await reportProviderQuotaExhausted(serviceClient, 'ilmu', message)
+      }
+
+      // The RETURN VALUE is load-bearing. `refundVoiceCredits` resolves false for a
+      // failed RPC, a missing credits row, the 100,000-credit balance ceiling, and
+      // for the "already refunded" sentinel a concurrent DELETE produces. Telling
+      // the user their credits came back in any of those cases is the one lie this
+      // path must never tell — they have no other way to find out.
+      // The amount is read back from the ROW, never recomputed: `refund-voice-credits`
+      // states that invariant because the per-model rate is config-driven and can
+      // drift between the charge and the refund.
+      const refunded = await refundVoiceCredits(serviceClient, row.id, user.id, row.credits_charged ?? creditCost, errorCode)
+
+      const refundNote = refunded
+        ? 'Your credits have been refunded.'
+        : 'We could not return your credits automatically — our team has been notified.'
+
+      const { error: failedWriteError } = await serviceClient.from('ai_voice_generations')
+        .update({
+          status: 'failed',
+          error_code: errorCode,
+          // The FAILURE REASON only — no refund verdict. `credits_refunded` is the
+          // single renderer of refund state (VoiceHistoryList reads that column), and
+          // freezing a verdict here would both duplicate that sentence in the UI and
+          // keep asserting "not refunded" forever after an operator remediates.
+          error_message: USER_FACING_ERROR[errorCode].slice(0, 500),
+        })
+        .eq('id', row.id)
+      if (failedWriteError) {
+        // Loud: the row is now charged-and-refunded (or charged-and-not) while
+        // still reading as in-flight, which is exactly what the stranded-row sweep
+        // has to clean up later.
+        console.error(`[ai-voice] failed to mark ${row.id} failed:`, failedWriteError)
+      }
+
+      return NextResponse.json(
+        { error: `${USER_FACING_ERROR[errorCode]} ${refundNote}`, refunded },
+        { status: 502 }
+      )
+    }
+  } catch (error) {
+    console.error('[ai-voice] unhandled error:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}
+
+export async function GET() {
+  try {
+    const supabase = await createClient()
+    const { data: { user }, error: authError } = await supabase.auth.getUser()
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
+    // User-scoped client: RLS confines the read to the caller's own rows.
+    const { data: rows, error } = await supabase
+      .from('ai_voice_generations')
+      .select(AI_VOICE_SELECT_COLUMNS)
+      // Belt-and-braces alongside RLS, matching the ai-avatars read path: the
+      // filter is what keeps this correct if the policy is ever loosened.
+      .eq('publisher_id', user.id)
+      .order('created_at', { ascending: false })
+      .limit(HISTORY_PAGE_SIZE)
+    if (error) {
+      console.error('[ai-voice] history query failed:', error)
+      return NextResponse.json({ error: 'Failed to load history' }, { status: 500 })
+    }
+
+    // Signed URLs come from the service client — the bucket is private.
+    const serviceClient = await createServiceClient()
+    const paths = (rows ?? []).filter((r) => r.storage_path).map((r) => r.storage_path as string)
+    const urlByPath = new Map<string, string>()
+    if (paths.length > 0) {
+      const { data: signed } = await serviceClient.storage
+        .from(AI_VOICE_BUCKET)
+        .createSignedUrls(paths, SIGNED_URL_TTL_SECONDS)
+      for (const s of signed ?? []) {
+        if (s.path && s.signedUrl) urlByPath.set(s.path, s.signedUrl)
+      }
+    }
+
+    return NextResponse.json({
+      generations: (rows ?? []).map((r) => ({
+        ...r,
+        audioUrl: r.storage_path ? urlByPath.get(r.storage_path) ?? null : null,
+      })),
+    })
+  } catch (error) {
+    console.error('[ai-voice] unhandled error:', error)
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+  }
+}

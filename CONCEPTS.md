@@ -408,6 +408,9 @@ The distinction is load-bearing on the money path. Treating an Indeterminate pai
 
 ## Platform & hosts
 
+### Gated user
+The default dashboard persona: a signed-in user confined to the creator-tool routes by a client-side route guard, with any other dashboard path silently replaced back to the AI Videos home. Gating is the resting state — the unlock flag is a dormant legacy setting almost no account carries — so every ordinary user is gated, while the sidebar itself shows the same creator tools to everyone. The guard keeps its own allowlist of permitted routes, separate from the nav's list of links, and a section added to one but not the other renders a link that bounces; the two lists must move together.
+
 ### Canonical host
 The single public host the app treats as definitive — the apex domain, with the www alias permanent-redirecting to it. Anything that names the app to an outside system must use it: webhook registrations, OAuth callback URLs, published API documentation, and env-derived absolute URLs. Webhook senders do not follow POST redirects, and HTTP clients drop the Authorization header on the cross-host hop, so naming the wrong twin breaks delivery silently.
 
