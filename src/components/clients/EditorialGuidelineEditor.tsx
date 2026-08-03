@@ -109,6 +109,21 @@ export type EditorialGuidelineEditorError =
   | { type: 'network'; message?: string; fieldKey?: string }
 
 /**
+ * `json_payload` is JSONB supplied by the database, so the TypeScript cast at
+ * its read boundary cannot guarantee this container exists at runtime. Keep
+ * malformed legacy rows from crashing either editor mount.
+ */
+function getPayloadSections(
+  payload: EditorialGuidelinePayload,
+): Record<string, EditorialGuidelineSectionValue> | null {
+  const sections = payload?.sections
+  if (!sections || typeof sections !== 'object' || Array.isArray(sections)) {
+    return null
+  }
+  return sections
+}
+
+/**
  * Re-arm a saved-snapshot patch back into `pendingPatchRef` after a failed
  * save (stale, network error) so the user's typing isn't lost (adv-02).
  *
@@ -353,8 +368,9 @@ export function EditorialGuidelineEditor({
   // ─── Per-section NEEDS_INTERVIEW counts ───
   const needsInterviewCounts = useMemo(() => {
     const counts: Record<string, number> = {}
+    const sections = getPayloadSections(localPayload)
     for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
-      const sectionValue = localPayload.sections[section.id]
+      const sectionValue = sections?.[section.id]
       let count = 0
       for (const field of section.fields) {
         const marker = resolveFieldMarker(field, sectionValue)
@@ -369,6 +385,18 @@ export function EditorialGuidelineEditor({
   // loss — presenting it as "not recognized" would be a false alarm. Only the classes where an
   // edit genuinely failed to persist reach the banner.
   const alarmingDrops = droppedKeys.filter(d => d.reason !== 'read_only')
+
+  const sections = getPayloadSections(localPayload)
+  if (!sections) {
+    return (
+      <p
+        role="alert"
+        className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 font-sans text-sm text-destructive"
+      >
+        This editorial guideline could not be loaded because its saved data is invalid. Regenerate it from onboarding.
+      </p>
+    )
+  }
 
   return (
     <div className="space-y-3">
@@ -390,7 +418,7 @@ export function EditorialGuidelineEditor({
       )}
       <Accordion type="multiple" className="border rounded-lg bg-card">
       {EDITORIAL_GUIDELINE_SECTION_SPEC.map(section => {
-        const sectionValue = localPayload.sections[section.id]
+        const sectionValue = sections[section.id]
         const needsInterviewCount = needsInterviewCounts[section.id] ?? 0
         return (
           <AccordionItem

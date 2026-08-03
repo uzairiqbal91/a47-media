@@ -126,6 +126,23 @@ describe('<EditorialGuidelineEditor>', () => {
     expect(screen.getByText(/5 needs interview/i)).toBeInTheDocument()
   })
 
+  it('shows a recovery message instead of crashing when a stored payload lacks sections', () => {
+    render(
+      <EditorialGuidelineEditor
+        workspaceId="w1"
+        guidelineId="g1"
+        payload={{ schema_version: 1 } as EditorialGuidelinePayload}
+        version={1}
+        onPatch={vi.fn()}
+        onError={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      /could not be loaded because its saved data is invalid/i,
+    )
+  })
+
   it('readOnly disables every interactive control in editable sections', () => {
     render(
       <EditorialGuidelineEditor
