@@ -1,0 +1,272 @@
+/**
+ * ENG-126 U5–U9 — the seam helper, the R17 re-entry guard, and the module-graph bound.
+ */
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+import { describe, expect, it, vi } from 'vitest'
+
+import { emptyRecord, hasFilteredMarker, withFilterMetadata } from './record'
+import { filterAtSeam, filterFieldsAtSeam, type SeamContext } from './seam'
+import { SEAM_CEILINGS } from './seam-ceilings'
+import { STORYBOARD_READER_FACING_PATHS, readStoryboardField, writeStoryboardField } from './seam-fields'
+
+const SRC = resolve(__dirname, '../../..')
+
+const context = (over: Partial<SeamContext> = {}): SeamContext => ({
+  seam: over.seam ?? 'pipeline-text',
+  surface: over.surface ?? 'written',
+  workspaceId: over.workspaceId ?? null,
+  client: (over.client ?? {}) as SeamContext['client'],
+  metadata: over.metadata ?? null,
+  disclaimerTexts: over.disclaimerTexts ?? [],
+  outletNames: over.outletNames ?? [],
+  ...over,
+})
+
+const passthroughFilter = vi.fn(async (input: { text: string }) => ({
+  text: `${input.text} [filtered]`,
+  changed: true,
+  record: emptyRecord({ filteredAt: '2026-08-04T00:00:00.000Z', configName: 'shipped', surface: 'written' }),
+}))
+
+describe('R17 — re-entry is impossible, proved on the MARKER (AE12)', () => {
+  it('returns the body byte-identical when the artifact already carries a marker', async () => {
+    const alreadyFiltered = withFilterMetadata(
+      {},
+      emptyRecord({ filteredAt: '2026-08-03T00:00:00.000Z', configName: 'shipped', surface: 'written' }),
+    )
+    const filter = vi.fn()
+    const result = await filterAtSeam('The team utilized a tool.', context({ metadata: alreadyFiltered, filter: filter as never }))
+    expect(result.text).toBe('The team utilized a tool.')
+    expect(result.skipped).toBe('re-entry')
+    expect(filter).not.toHaveBeenCalled()
+  })
+
+  it('filters a body carrying a model-emitted "Sources:" string but no marker', async () => {
+    // Presence of the text is not proof of a prior pass — the bare substring is documented in
+    // sources.ts as unsafe as a guard.
+    const text = 'Follow us. Sources: link in bio.'
+    const result = await filterAtSeam(text, context({ filter: passthroughFilter as never }))
+    expect(result.skipped).toBeNull()
+    expect(result.text).toContain('[filtered]')
+  })
+
+  it('holds at every seam, including the five that never receive a Sources footnote', async () => {
+    for (const row of SEAM_CEILINGS) {
+      const alreadyFiltered = withFilterMetadata(
+        {},
+        emptyRecord({ filteredAt: '2026-08-03T00:00:00.000Z', configName: 'shipped', surface: 'written' }),
+      )
+      const result = await filterAtSeam('body', context({ seam: row.seam, metadata: alreadyFiltered }))
+      expect(result.skipped, row.seam).toBe('re-entry')
+    }
+  })
+
+  it('writes a marker the next pass will see', async () => {
+    const result = await filterAtSeam('body', context({ filter: passthroughFilter as never }))
+    expect(hasFilteredMarker(result.metadata)).toBe(true)
+  })
+})
+
+describe('a filter failure does not fail generation', () => {
+  it('persists the unfiltered body and records the failure', async () => {
+    const result = await filterAtSeam(
+      'The team utilized a tool.',
+      context({
+        filter: (async () => {
+          throw new Error('rules module exploded')
+        }) as never,
+      }),
+    )
+    expect(result.text).toBe('The team utilized a tool.')
+    expect(result.changed).toBe(false)
+    expect(hasFilteredMarker(result.metadata)).toBe(true)
+  })
+
+  it('skips the filter rather than applying a default ruleset when the guideline cannot be read', async () => {
+    const filter = vi.fn()
+    const result = await filterAtSeam(
+      'The team utilized a tool.',
+      context({
+        workspaceId: 'ws-1',
+        loadDeclaration: (async () => {
+          throw new Error('guideline read failed')
+        }) as never,
+        filter: filter as never,
+      }),
+    )
+    expect(result.text).toBe('The team utilized a tool.')
+    expect(filter).not.toHaveBeenCalled()
+  })
+})
+
+describe('the seam passes an in-filter deadline only where no route declares a ceiling (R26)', () => {
+  it.each(SEAM_CEILINGS.map((r) => r.seam))('%s', async (seam) => {
+    const row = SEAM_CEILINGS.find((r) => r.seam === seam)!
+    let seen: { deadlineMs?: number } | undefined
+    await filterAtSeam('body', {
+      ...context({ seam }),
+      filter: (async (input: { deadlineMs?: number }) => {
+        seen = input
+        return { text: 'body', changed: false, record: emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }) }
+      }) as never,
+    })
+    if (row.inFilterDeadline) expect(seen?.deadlineMs).toBe(row.residualBudgetMs)
+    else expect(seen?.deadlineMs).toBeUndefined()
+  })
+})
+
+describe('field-level filtering (U6, U7)', () => {
+  it('filters each field independently — a tell in field 3 does not alter field 1', async () => {
+    const seen: string[] = []
+    const result = await filterFieldsAtSeam(
+      [{ value: 'one', charCap: 10 }, { value: 'two', charCap: 10 }, { value: 'three utilized', charCap: 20 }],
+      {
+        ...context({ seam: 'carousel' }),
+        filter: (async (input: { text: string; charCap?: number }) => {
+          seen.push(`${input.text}@${input.charCap}`)
+          return {
+            text: input.text.replace('utilized', 'used'),
+            changed: input.text.includes('utilized'),
+            record: emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }),
+          }
+        }) as never,
+      },
+    )
+    expect(result.values).toEqual(['one', 'two', 'three used'])
+    expect(seen).toEqual(['one@10', 'two@10', 'three utilized@20'])
+  })
+
+  it('checks the marker once for the whole artifact', async () => {
+    const alreadyFiltered = withFilterMetadata(
+      {},
+      emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }),
+    )
+    const filter = vi.fn()
+    const result = await filterFieldsAtSeam([{ value: 'a' }, { value: 'b' }], {
+      ...context({ metadata: alreadyFiltered }),
+      filter: filter as never,
+    })
+    expect(result.skipped).toBe('re-entry')
+    expect(result.values).toEqual(['a', 'b'])
+    expect(filter).not.toHaveBeenCalled()
+  })
+
+  it('does not let one field’s marker write make the next field look already-filtered', async () => {
+    const calls: string[] = []
+    await filterFieldsAtSeam([{ value: 'a' }, { value: 'b' }, { value: 'c' }], {
+      ...context(),
+      filter: (async (input: { text: string }) => {
+        calls.push(input.text)
+        return {
+          text: input.text,
+          changed: false,
+          record: emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }),
+        }
+      }) as never,
+    })
+    expect(calls).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('R23 — the storyboard allowlist', () => {
+  const storyboard = {
+    caption: 'The caption delves into it.',
+    pacing_notes: 'Delve here, then cut.',
+    narrative_framework: 'Delve framing.',
+    slides: [
+      { headline: 'Delve headline', body: 'Delve body', art_direction: 'Delve direction' },
+      { headline: 'Second', body: 'Second body' },
+    ],
+  }
+
+  it('reads only reader-facing fields', () => {
+    const fields = readStoryboardField(storyboard)
+    const paths = fields.map((f) => f.path.join('.'))
+    expect(paths).toContain('caption')
+    expect(paths).toContain('slides.0.headline')
+    expect(paths).toContain('slides.0.body')
+    expect(paths).not.toContain('pacing_notes')
+    expect(paths).not.toContain('narrative_framework')
+    expect(paths.some((p) => p.includes('art_direction'))).toBe(false)
+  })
+
+  it('leaves a storyboard that gains an unknown key untouched, by construction (allowlist not denylist)', () => {
+    const withNewField = { ...storyboard, brand_new_direction_field: 'Delve in the new field' }
+    const paths = readStoryboardField(withNewField).map((f) => f.path.join('.'))
+    expect(paths).not.toContain('brand_new_direction_field')
+    // And the allowlist is a checked-in constant, so adding a path is a visible diff.
+    expect(STORYBOARD_READER_FACING_PATHS.length).toBeGreaterThan(0)
+  })
+
+  it('returns nothing for a storyboard with no graphic structure', () => {
+    expect(readStoryboardField(undefined)).toEqual([])
+    expect(readStoryboardField(null)).toEqual([])
+    expect(readStoryboardField('a string')).toEqual([])
+  })
+
+  it('writes a field back without touching the non-allowlisted subtree', () => {
+    const next = writeStoryboardField(storyboard, ['slides', '0', 'headline'], 'Clean headline') as typeof storyboard
+    expect(next.slides[0]!.headline).toBe('Clean headline')
+    expect(next.pacing_notes).toBe(storyboard.pacing_notes)
+    expect(next.slides[0]!.art_direction).toBe('Delve direction')
+    expect(next.slides[1]).toEqual(storyboard.slides[1])
+    // Byte-compare the non-allowlisted subtree.
+    expect(JSON.stringify({ p: next.pacing_notes, n: next.narrative_framework })).toBe(
+      JSON.stringify({ p: storyboard.pacing_notes, n: storyboard.narrative_framework }),
+    )
+  })
+
+  it('creates no key that was not already there', () => {
+    const next = writeStoryboardField(storyboard, ['does_not_exist'], 'x') as Record<string, unknown>
+    expect('does_not_exist' in next).toBe(false)
+    expect(next).toBe(storyboard)
+  })
+
+  it('does not mutate the artifact it was given', () => {
+    writeStoryboardField(storyboard, ['caption'], 'changed')
+    expect(storyboard.caption).toBe('The caption delves into it.')
+  })
+})
+
+describe('module graph — the filter is imported only by enumerated seam modules', () => {
+  /** Walk the real import graph rather than grepping for a helper name. */
+  function importersOf(target: string): string[] {
+    const hits: string[] = []
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry)
+        if (statSync(full).isDirectory()) {
+          if (entry === 'node_modules' || entry === '.next') continue
+          walk(full)
+          continue
+        }
+        if (!/\.tsx?$/.test(entry) || /\.test\.tsx?$/.test(entry)) continue
+        const source = readFileSync(full, 'utf8')
+        if (new RegExp(`from ['"][^'"]*${target}['"]`).test(source)) {
+          hits.push(full.slice(SRC.length + 1))
+        }
+      }
+    }
+    walk(SRC)
+    return hits.sort()
+  }
+
+  it('only the six seams import the seam helper', () => {
+    const allowed = [
+      'app/api/podcasts/generate/route.ts',
+      'lib/agent/video/build-storyboard.ts',
+      'lib/ai/reel/write-explainer-script.ts',
+      'lib/automation/pipeline.ts',
+      'lib/story-studio/generate-narration.ts',
+    ]
+    const importers = importersOf('slop/seam').filter((f) => !f.startsWith('lib/content/slop/'))
+    expect(importers).toEqual(allowed.sort())
+  })
+
+  it('nothing outside the slop module and the baseline script imports the filter directly', () => {
+    const importers = importersOf('slop/filter').filter((f) => !f.startsWith('lib/content/slop/'))
+    expect(importers).toEqual([])
+  })
+})

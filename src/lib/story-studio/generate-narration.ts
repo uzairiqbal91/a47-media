@@ -3,6 +3,7 @@ import { synthesizeSpeech, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
 import { callOpenRouter, HAIKU_MODEL } from '@/lib/ai/openrouter'
 import { deliveryInstruction } from '@/lib/story-studio/emotion'
+import { filterAtSeam } from '@/lib/content/slop/seam'
 import {
   LANGUAGE_LABELS, DEFAULT_NARRATION_VOICE, beatSheetSchema,
   type DramaSubgenre, type StoryGenre, type StoryLanguage, type NarrationVoice, type StoryValence,
@@ -149,7 +150,7 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
 
   let scenesQuery = serviceClient
     .from('story_scenes')
-    .select('id, scene_number, script_text')
+    .select('id, scene_number, script_text, slop_filter')
     .eq('episode_id', episodeId)
   if (sceneIds && sceneIds.length > 0) scenesQuery = scenesQuery.in('id', sceneIds)
   const { data: scenes } = await scenesQuery.order('scene_number')
@@ -175,6 +176,33 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
       // per-scene delivery from this scene's beat emotion (Phase 2)
       const instructions = narrationTone(genre, subGenre, beatByNumber.get(scene.scene_number))
       let script = scene.script_text
+
+      // ENG-126 U8 — filter the scene script BEFORE synthesis and BEFORE the fit loop below.
+      //
+      // Order is load-bearing in both directions. Filtering AFTER synthesis would voice the
+      // unfiltered line; filtering after the FIT LOOP can lengthen a line back past the shot budget
+      // the loop just enforced, and R17 forbids re-running the filter to recover it. The fit loop's
+      // own shortening is outside R9's scope — it is a production constraint, not a style edit.
+      //
+      // Spoken rule set: no reader-only rule is present to fire, so nothing here can change a line
+      // in a way a listener could not hear.
+      const filtered = await filterAtSeam(script, {
+        seam: 'story-studio-script',
+        surface: 'spoken',
+        workspaceId: null,
+        client: serviceClient as unknown as SupabaseClient,
+        metadata: scene.slop_filter,
+        disclaimerTexts: [],
+        outletNames: [],
+      })
+      if (filtered.changed) script = filtered.text
+      if (filtered.skipped === null) {
+        await serviceClient
+          .from('story_scenes')
+          .update({ slop_filter: filtered.metadata as Record<string, unknown> })
+          .eq('id', scene.id)
+      }
+
       let audioBuffer = await synthesizeScene(script, voice, language, instructions)
 
       // Fit loop: if the take overruns the scene, shorten the SCRIPT (preserving

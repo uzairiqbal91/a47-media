@@ -8,6 +8,7 @@ import type { PodcastScriptOutput } from '@/types/audio-content'
 import type { NewsArticle } from '@/types/database'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
+import { filterAtSeam } from '@/lib/content/slop/seam'
 
 const STUCK_EPISODE_THRESHOLD_MS = 15 * 60 * 1000 // 15 minutes
 const MAX_TOPIC_LENGTH = 500
@@ -204,7 +205,50 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
       throw new Error('AI returned invalid podcast script structure')
     }
 
-    const scriptJson = parsed as PodcastScriptOutput
+    let scriptJson = parsed as PodcastScriptOutput
+
+    // ENG-126 U8 — filter every dialogue turn BEFORE speech synthesis.
+    //
+    // This path runs UNATTENDED to speech: there is no operator review step between here and the
+    // audio, which R18 names as the one exception to "the operator sees the filtered text". So the
+    // filter applies with no review, and it has to apply before synthesis or the audio carries the
+    // unfiltered line.
+    //
+    // The seam takes an explicit IN-FILTER deadline rather than trusting a route ceiling: this work
+    // runs in a detached continuation after the response has already returned, so the handler's
+    // `maxDuration` governs the handler and not this.
+    //
+    // Spoken rule set — no reader-only rule is present to fire on a script nobody reads.
+    {
+      const { data: episodeRow } = await serviceClient
+        .from('podcast_episodes')
+        .select('script_json')
+        .eq('id', episodeId)
+        .maybeSingle()
+      // R17's marker rides `script_json`, which is this seam's own jsonb column (KTD6). A regenerate
+      // that finds a marker there leaves the script byte-identical.
+      const marker = (episodeRow as { script_json?: unknown } | null)?.script_json ?? null
+      const segments = await Promise.all(
+        scriptJson.script.segments.map(async (segment) => ({
+          ...segment,
+          dialogue: await Promise.all(
+            segment.dialogue.map(async (turn) => {
+              const filtered = await filterAtSeam(turn.text, {
+                seam: 'podcast-script',
+                surface: 'spoken',
+                workspaceId: null,
+                client: serviceClient,
+                metadata: marker,
+                disclaimerTexts: [],
+                outletNames: [],
+              })
+              return filtered.changed ? { ...turn, text: filtered.text } : turn
+            }),
+          ),
+        })),
+      )
+      scriptJson = { ...scriptJson, script: { ...scriptJson.script, segments } }
+    }
 
     // Calculate word count
     const wordCount = scriptJson.script.segments.reduce((total, seg) =>
