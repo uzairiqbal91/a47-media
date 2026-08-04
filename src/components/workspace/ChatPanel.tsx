@@ -31,6 +31,8 @@ import {
   MAX_CHAT_ATTACHMENT_BYTES,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
+import { streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
+
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentTaskInputCard } from './AgentTaskInputCard'
@@ -468,21 +470,28 @@ export function ChatPanel() {
   )
 
   /**
-   * ENG-212 — what the header badge says while a turn is in flight.
+   * ENG-212 / ENG-213 — what the header badge says while a turn is in flight.
    *
    * Read off the SAME grouped list the accordion renders, so the badge and the open group can never
-   * disagree about which step is running. Scans from the end and stops at the newest group: if that
-   * one has settled the agent is writing prose, not running a tool, and the generic label is honest.
+   * disagree about which step is running. Distinguishes Thinking… (pre-tool) from the active
+   * TOOL_LABELS phrase and Writing… once tools have settled and tokens are still flowing.
+   *
+   * Mid-stream client retry (ENG-24) stays deferred: Workflow stream-tail reconnect already covers
+   * transport loss; a second model call mid-turn would race the durable effect ledger. See
+   * docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md § ENG-24.
    */
   const activityLabel = useMemo(() => {
-    if (!streaming) return null
+    let runningToolLabel: string | null = null
+    let sawToolGroup = false
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].messageType !== 'tool_group') continue
+      sawToolGroup = true
       const steps = (messages[i].metadata?.steps as ToolGroupStep[] | undefined) ?? []
       const running = steps.find((s) => s.status === 'running')
-      return running ? running.label : null
+      runningToolLabel = running ? running.label : null
+      break
     }
-    return null
+    return streamingHeaderActivityLabel({ streaming, runningToolLabel, sawToolGroup })
   }, [messages, streaming])
 
   // Auto-scroll only when new messages are added (not on content updates)
@@ -933,7 +942,7 @@ export function ChatPanel() {
             </span>
             <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
             <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0 max-w-[9rem] truncate">
-              {streaming ? `${activityLabel ?? 'Working'}...` : 'Online'}
+              {streaming && activityLabel ? `${activityLabel}...` : 'Online'}
             </span>
           </button>
 

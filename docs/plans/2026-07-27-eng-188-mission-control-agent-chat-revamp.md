@@ -108,11 +108,13 @@ These survive the ENG-19 cutover. Any ENG-188 client work must preserve them.
 
 | Goal | Current state | Next step |
 | --- | --- | --- |
-| Clear “Thinking…” at turn start | Partial — `stripTrailingStatus` on first text/tool chunk | Keep; ensure grouped-tool header replaces generic “Working…” |
-| Stage label during tools | Not done — per-tool “Calling …” rows | Phase A: `TOOL_LABELS` on group header (from PR #471 UI) |
-| Grouped multi-tool activity | Not done — one bubble per tool | Phase A: cherry-pick `tool_group` accordion |
-| Mid-stream client retry button | Deferred | Optional after `useChat`; server reconnect covers transport loss today |
+| Clear “Thinking…” at turn start | **Done (ENG-213)** — header badge says Thinking… until the first tool; clears to the tool phrase / Writing… | Keep |
+| Stage label during tools | **Done (ENG-212 + ENG-213)** — header + `AgentTaskStatus` map through `TOOL_LABELS` / `progress-labels.ts` | Keep |
+| Grouped multi-tool activity | **Done (ENG-212)** — adjacent tools collapse into one timeline | Keep |
+| Mid-stream client retry button | **Explicitly deferred (ENG-213)** | Do not ship a client “Retry mid-stream” control. Workflow stream-tail reconnect (`A47WorkflowChatTransport` + active-task snapshot) already covers transport loss; a second model call mid-turn would race the durable effect ledger (`indeterminate` effects must not be double-submitted). Revisit only if product still wants an operator-visible retry *after* reconnect UX is proven insufficient in the field. |
 | Disconnect resume | Done — `A47WorkflowChatTransport` + active-task snapshot + stream tail | No change |
+
+**ENG-24 close condition:** grouping (ENG-188a / ENG-212) + human progress labels (ENG-213) land. Mid-stream retry is deferred as above, not a blocker.
 
 ## Phased remaining work
 
@@ -131,9 +133,9 @@ Adapt handlers to emit/update `tool_group` from `tool-input-*` / `tool-output-*`
 
 ### Phase B — Progress polish
 
-- Header / group badge shows active `TOOL_LABELS` phrase for the running step.
+- **Done (ENG-213)** — Header badge + `AgentTaskStatus` share `src/lib/agent/progress-labels.ts` (`TOOL_LABELS` + wait/status/stage maps). Thinking… / tool phrase / Writing… in the badge; durable enums never shown raw in the status rail.
 - Confirm feed placeholder + completion note behavior unchanged under grouped display.
-- Optional: surface `currentStage` from `ActiveAgentTaskSnapshot` in the chat chrome during long async effects.
+- Optional: richer detail beside long async effects (operation key) if operators need it.
 
 ### Phase C — Client `useChat`
 
