@@ -110,11 +110,11 @@ export function LearningRulesPanel({ workspaceId }: { workspaceId: string }) {
   const loadRules = useCallback(async () => {
     try {
       const res = await fetch(`/api/clients/${workspaceId}/learning/rules`)
-      if (!res.ok) throw new Error('Failed to load')
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Failed to load')
       setRules(data.rules ?? [])
-    } catch {
-      toast.error('Could not load learned rules')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not load learned rules')
     } finally {
       setLoading(false)
     }

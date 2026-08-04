@@ -1,7 +1,13 @@
--- ENG-39 · Workspace learning loop (SIMPLIFIED — pending review, NOT APPLIED)
+-- ENG-39 · Workspace learning loop (SIMPLIFIED)
 --
 -- One table. One row per rule. Rejection → proposed rule → operator approve → agent prompt.
 -- No separate signals table. No guideline json merge (prompt reads applied rules directly).
+--
+-- Apply status:
+--   • Staging (tizwxetsanhgrwuzldim): applied 2026-07-26
+--   • Production (cfsktcwxalknmohpuocg): HAND-RUN REQUIRED — this repo never auto-applies DDL.
+--     Pre-check:  SELECT to_regclass('public.workspace_learning_rules');
+--     Post-check: staff SELECT policy + service_role write; authenticated has SELECT only.
 --
 -- Review checklist:
 --   • client_workspace_id scopes everything (no cross-client leak)
@@ -9,7 +15,7 @@
 --   • origin_reason keeps the raw rejection for audit (no jsonb payload table)
 --   • failure_signature dedupes proposed/applied rules per workspace
 --
--- Do NOT run until reviewed. If an earlier two-table draft was applied, drop those tables first.
+-- Idempotent (IF NOT EXISTS). If an earlier two-table draft was applied, drop those tables first.
 
 BEGIN;
 

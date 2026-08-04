@@ -1446,8 +1446,11 @@ async function executeReviewContent(
     return { success: false, error: 'Failed to update review status' }
   }
 
+  // Await on the agent path: `review_content` is local_cas inside a durable step (30s ceiling),
+  // and distill is capped at 15s. Bare `void` here was the same Vercel freeze bug as the HTTP
+  // review route — the step could settle before the proposed rule was written.
   if (action === 'reject' && reason) {
-    void recordRejectionLearning({
+    await recordRejectionLearning({
       client: serviceClient,
       workspaceId: scoped.workspaceId,
       contentOutputId,

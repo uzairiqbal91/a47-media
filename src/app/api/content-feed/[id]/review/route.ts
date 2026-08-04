@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextRequest, NextResponse, after } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
@@ -109,15 +109,26 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     return NextResponse.json({ error: 'Failed to update review status' }, { status: 500 })
   }
 
+  // Learning distill + insert must ride `after()`, not bare `void`. On Vercel the isolate
+  // freezes once the response is sent, so a fire-and-forget Haiku call + DB write was routinely
+  // killed before a proposed rule landed — reject looked broken even when review_status flipped.
+  // Do NOT move this onto WorkflowAgent: human review is a sync HTTP action; `after()` is the
+  // established pattern for best-effort post-response work in this repo.
   if (contentOutput.client_workspace_id && action === 'reject') {
-    void recordRejectionLearning({
-      client: serviceClient,
-      workspaceId: contentOutput.client_workspace_id as string,
-      contentOutputId: id,
-      createdBy: user.id,
-      rejectionReason: rejection_reason,
-      content: contentOutput.content,
-    })
+    const workspaceId = contentOutput.client_workspace_id as string
+    const rejectionReason = String(rejection_reason)
+    const content = contentOutput.content
+    const createdBy = user.id
+    after(() =>
+      recordRejectionLearning({
+        client: serviceClient,
+        workspaceId,
+        contentOutputId: id,
+        createdBy,
+        rejectionReason,
+        content,
+      }),
+    )
   }
 
   return NextResponse.json({ contentOutput: updated })
