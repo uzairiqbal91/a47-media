@@ -48,3 +48,22 @@ jobs:
           node-version: "24"
       - name: No Supabase .rpc() inside try/catch (new occurrences)
         run: npm run lint:rpc-guard
+
+      # A tracked .md carrying a raw NUL is classified BINARY by git: it renders as
+      # `Bin 0 -> N bytes` in every diff and returns no hits from grep. Two docs/solutions
+      # writeups shipped that way — 23 KB of documentation entered main with 0 insertions
+      # visible and unreachable by the "grep docs/solutions/ before debugging" workflow
+      # CLAUDE.md prescribes. The failure is silent by construction, so it needs a check.
+      - name: No NUL bytes in tracked markdown
+        run: |
+          bad=$(git ls-files -z '*.md' | xargs -0 -I{} sh -c '
+            n=$(LC_ALL=C tr -cd "\0" < "{}" | wc -c | tr -d " ")
+            [ "$n" != "0" ] && echo "{} ($n NUL)"
+          ')
+          if [ -n "$bad" ]; then
+            echo "Tracked markdown containing raw NUL bytes (git treats these as binary):"
+            echo "$bad"
+            echo "Write the escape (\\u0000), not the byte."
+            exit 1
+          fi
+          echo "OK: no tracked .md contains a NUL byte"

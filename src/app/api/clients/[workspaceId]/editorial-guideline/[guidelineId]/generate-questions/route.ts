@@ -221,6 +221,11 @@ export async function POST(request: NextRequest, { params }: Params) {
         { status: 400 },
       )
     }
+    if (saved.status === 'invalid') {
+      // Same reason: never swallow a rejected payload. This route patches `question_set` only, so
+      // reaching here means the validator found something it must not persist.
+      return NextResponse.json({ error: 'invalid_payload', detail: saved.reason }, { status: 400 })
+    }
 
     return NextResponse.json({
       question_set: result.questionSet,

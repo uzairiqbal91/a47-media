@@ -122,9 +122,39 @@ const NOUN_LICENSING_PREFIXES = new Set(
 
 /**
  * A relative pronoun or subordinator licenses a verb INSIDE a noun phrase: "a penalty **that** hit
- * Forest" is still an appositive. Once one appears, nothing after it is evidence of a main clause.
+ * Forest" is still an appositive.
+ *
+ * It licenses ONE verb — the licensed clause's own — not everything after it. Treating a licenser as
+ * "stop scanning" discarded the main verb whenever a relative clause preceded it, so
+ * "demand for chips **that** firms *stockpiled* **outpaced** supply" read as having no finite verb
+ * and was repaired to a comma splice. See `hasFiniteVerb`.
  */
 const CLAUSE_LICENSERS = new Set('that which who whom whose where when while because since if'.split(/\s+/))
+
+/**
+ * Irregular past-tense forms — the closed tail the `-ed`/`-s` shape test cannot see.
+ *
+ * The shape test was adopted precisely because a general verb LEXICON has an unbounded tail. This
+ * set is different in kind: English irregular preterites are a closed class of a few hundred, and
+ * omitting them is not a conservative error — it makes an independent clause read as an appositive
+ * and ships a comma splice, which is the one outcome the classifier exists to prevent.
+ * Measured before this set existed: "Talks collapsed — the company **withdrew**." and
+ * "Growth stalled — sentiment **sank**." both classified `appositive`.
+ */
+const IRREGULAR_PAST = new Set(
+  (
+    'went came saw took gave made found told became left felt brought began kept held wrote stood ' +
+    'heard let meant set met ran paid sat spoke lay led grew lost fell sent built understood drew ' +
+    'broke spent cut rose driven drove bought wore chose sought caught taught fought thought sold ' +
+    'shot sank sang drank swam rang began withdrew withheld undertook overtook oversaw underwent ' +
+    'arose awoke bore beat bent bid bound bit bled blew broke bred burnt burst cast clung crept ' +
+    'dealt dug dove drank fed fled flew forbade forgot forgave froze ground hung hid hit hurt knelt ' +
+    'knew laid lent lit made mistook mowed outgrew overcame paid proved quit read rid rode rung ' +
+    'sawed shed shone shook shed shrank shut slid slung slit smelt sowed sped spilt spun spat split ' +
+    'spread sprang stole stuck stung stank strode struck strung strove swore swept swelled swung ' +
+    'threw thrust trod woke wove wept wound wrung'
+  ).split(/\s+/),
+)
 
 /**
  * Is this token shaped like a finite verb?
@@ -141,6 +171,7 @@ function isVerbShaped(word: string, previous: string | undefined): boolean {
     if (previous.endsWith("'s") || previous.endsWith('’s')) return false
   }
   if (LEXICAL_VERBS.has(word)) return true
+  if (IRREGULAR_PAST.has(word)) return true
   if (word.length > 3 && /^[a-z][a-z-]*ed$/.test(word)) return true
   if (word.length > 3 && /^[a-z][a-z-]*e?s$/.test(word)) return true
   return false
@@ -150,10 +181,27 @@ function hasFiniteVerb(segment: string): boolean {
   if (AUXILIARIES.test(segment)) return true
   if (CONTRACTED_VERB.test(segment)) return true
   const tokens = segment.toLowerCase().split(/[^a-z'’-]+/).filter(Boolean)
+  // A licenser consumes exactly ONE verb — the clause it opens — rather than the whole tail.
+  //
+  // `return false` here meant a relative clause anywhere in the segment suppressed the main verb
+  // after it, so an independent clause read as an appositive and was repaired to a comma splice.
+  // Counting instead: "…chips [that] firms [stockpiled] [outpaced] supply" spends the licence on
+  // `stockpiled` and still sees `outpaced`, while "a penalty [that] [hit] Forest" spends it on
+  // `hit` and correctly finds nothing left.
+  let licensed = 0
   for (let i = 0; i < tokens.length; i++) {
     const word = tokens[i]!
-    if (CLAUSE_LICENSERS.has(word)) return false // everything after is inside a licensed clause
-    if (isVerbShaped(word, tokens[i - 1])) return true
+    if (CLAUSE_LICENSERS.has(word)) {
+      licensed += 1
+      continue
+    }
+    if (isVerbShaped(word, tokens[i - 1])) {
+      if (licensed > 0) {
+        licensed -= 1
+        continue
+      }
+      return true
+    }
   }
   return false
 }

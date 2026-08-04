@@ -10,6 +10,7 @@ vi.mock('@/lib/ai/openrouter', async () => {
 })
 
 import { buildAgentStoryboard, StoryboardError, MAX_SCENES } from '@/lib/agent/video/build-storyboard'
+import { hasFilteredMarker } from '@/lib/content/slop/record'
 
 const baseInput = {
   prompt: 'A 30-second brand film about a new coffee blend',
@@ -87,5 +88,52 @@ describe('buildAgentStoryboard', () => {
     const [system] = callOpenRouterMock.mock.calls[0] as [string, string, unknown]
     expect(system).toMatch(/Malay/)
     expect(system).toMatch(/ENGLISH/)
+  })
+})
+
+/**
+ * THE SEAM MUST BE ENTERED, not merely importable.
+ *
+ * Every case above passes `slopFilterClient: null`, which short-circuits `filterNarration` at its
+ * first line — so the `filterFieldsAtSeam` call and the `filtered.values[i]` -> section index
+ * mapping were dead code under test. Proved by mutation: replacing `filtered.values[i]` with
+ * `filtered.values[0]` (scene 1's narration copied onto every scene) and hard-disabling the seam
+ * entirely were BOTH green at 379/379. The module-graph check proves an import exists; it says
+ * nothing about whether the call runs.
+ */
+describe('the agent-video seam actually runs when a client is supplied', () => {
+  const threeScenes = {
+    scenes: [
+      { title: 'One', imagePrompt: 'A misty coffee farm at dawn.', narration: 'Alpha utilized a tool.', durationSec: 6 },
+      { title: 'Two', imagePrompt: 'Beans tumbling in a roaster.', narration: 'Bravo delved into the roast.', durationSec: 6 },
+      { title: 'Three', imagePrompt: 'A cup on a counter.', narration: 'Charlie leveraged the blend.', durationSec: 6 },
+    ],
+  }
+
+  const withFilter = { ...baseInput, slopFilterClient: {} as never, clientWorkspaceId: null }
+
+  it('keeps each scene’s OWN narration — an index collapse must not pass', async () => {
+    callOpenRouterMock.mockResolvedValue(JSON.stringify(threeScenes))
+    const out = await buildAgentStoryboard(withFilter)
+    expect(out.sections.map((s) => s.narration)).toEqual([
+      'Alpha utilized a tool.',
+      'Bravo delved into the roast.',
+      'Charlie leveraged the blend.',
+    ])
+  })
+
+  it('returns the seam’s metadata, so the seam demonstrably executed', async () => {
+    callOpenRouterMock.mockResolvedValue(JSON.stringify(threeScenes))
+    const out = await buildAgentStoryboard(withFilter)
+    // Under the shipped detect-only config nothing is edited, but the seam still writes its record
+    // and marker — which is the only way to tell "ran and found nothing" from "never ran".
+    expect(out.slopFilterMetadata).not.toBeNull()
+    expect(hasFilteredMarker(out.slopFilterMetadata, 'agent-video-script')).toBe(true)
+  })
+
+  it('returns null metadata when the caller explicitly opts out', async () => {
+    callOpenRouterMock.mockResolvedValue(JSON.stringify(threeScenes))
+    const out = await buildAgentStoryboard(baseInput)
+    expect(out.slopFilterMetadata).toBeNull()
   })
 })

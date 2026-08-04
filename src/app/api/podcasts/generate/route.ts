@@ -9,6 +9,7 @@ import type { NewsArticle } from '@/types/database'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
 import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
+import { SLOP_FILTER_MARKER_KEY, SLOP_RECORD_KEY } from '@/lib/content/slop/record'
 
 const STUCK_EPISODE_THRESHOLD_MS = 15 * 60 * 1000 // 15 minutes
 const MAX_TOPIC_LENGTH = 500
@@ -283,7 +284,20 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
         status: 'synthesizing_audio',
         // The R17 marker and R19 record ride `script_json`, which is the column this seam's own
         // re-entry check reads back.
-        script_json: slopFilterMetadata ? { ...scriptJson, ...slopFilterMetadata } : scriptJson,
+        //
+        // Pick the two reserved keys, NEVER spread the whole metadata object. `withFilterMetadata`
+        // returns `{...base, marker, record}` and `base` here is the PRIOR `script_json` — a whole
+        // domain object, not a metadata bag. Spreading it put the previous generation's `script`
+        // key on top of the newly generated and filtered one. Unreachable today only because this
+        // route inserts a fresh row per POST; it becomes a live corruption the moment a
+        // regenerate-in-place path exists, with the persisted script disagreeing with the audio.
+        script_json: slopFilterMetadata
+          ? {
+              ...scriptJson,
+              [SLOP_FILTER_MARKER_KEY]: slopFilterMetadata[SLOP_FILTER_MARKER_KEY],
+              [SLOP_RECORD_KEY]: slopFilterMetadata[SLOP_RECORD_KEY],
+            }
+          : scriptJson,
         word_count: wordCount,
         estimated_duration_seconds: estimatedDuration,
       })

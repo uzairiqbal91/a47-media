@@ -23,10 +23,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { PATTERN_IDS } from './catalogue'
+import { readRecord } from './record'
 import { FULL_AGGRESSION_CONFIG, SHIPPED_SLOP_CONFIG } from './config'
 import { filterText } from './filter'
 import { scanText } from './rules'
-import { filterAtSeam } from './seam'
+import { filterAtSeam, filterFieldsAtSeam } from './seam'
 import { SEAM_CEILINGS } from './seam-ceilings'
 
 /** Bodies shaped like what the claim check judges: figures, quotes, outlets, a footnote. */
@@ -131,6 +132,60 @@ describe('R22 — every seam’s own entry point is byte-identical under the shi
       outletNames: [],
     })
     expect(result.record?.fired.length ?? 0).toBeGreaterThan(0)
+  })
+})
+
+/**
+ * AND THROUGH `filterFieldsAtSeam` — the entry point for FIVE of the eight seams.
+ *
+ * The block above pins `filterAtSeam`. It is not "the function every seam actually calls": carousel,
+ * graphic-storyboard, pipeline-audio's spoken fields, agent-video-script and podcast-script all enter
+ * here instead. Proved by mutation that this gap was real — threading
+ * `config: FULL_AGGRESSION_CONFIG` through `filterFieldsAtSeam` left 373 slop tests AND 27
+ * pipeline/storyboard/reel tests green while every carousel slide, storyboard field, audio segment,
+ * narration and dialogue turn was being auto-edited.
+ */
+describe('R22 — the MULTI-FIELD entry point is byte-identical under the shipped config', () => {
+  const seams = SEAM_CEILINGS.map((c) => c.seam)
+
+  it.each(seams)('%s: filterFieldsAtSeam edits nothing and records the shipped config', async (seam) => {
+    // Several fields plus an EMPTY one — the empty final field is what used to erase the marker.
+    const fields = [
+      { value: CALIBRATION_SHAPES[3]! },
+      { value: CALIBRATION_SHAPES[1]! },
+      { value: '' },
+    ]
+    const result = await filterFieldsAtSeam(fields, {
+      seam,
+      surface: 'written',
+      workspaceId: null,
+      client: null as never,
+      metadata: null,
+      disclaimerTexts: [],
+      outletNames: ['Reuters', 'Bloomberg', 'Bank Negara'],
+    })
+    expect(result.values).toEqual(fields.map((f) => f.value))
+    expect(result.records.length).toBeGreaterThan(0)
+    expect(result.records.every((r) => r.configName === SHIPPED_SLOP_CONFIG.name)).toBe(true)
+    expect(result.records.every((r) => r.rewrites.attempted === 0)).toBe(true)
+    // The MERGED record is what actually persists, so assert on it too.
+    expect(readRecord(result.metadata, seam)?.configName).toBe(SHIPPED_SLOP_CONFIG.name)
+  })
+
+  it('still SCANS across fields — the merged record carries every field’s fires', async () => {
+    const result = await filterFieldsAtSeam(
+      [{ value: CALIBRATION_SHAPES[3]! }, { value: CALIBRATION_SHAPES[1]! }],
+      {
+        seam: 'carousel',
+        surface: 'written',
+        workspaceId: null,
+        client: null as never,
+        metadata: null,
+        disclaimerTexts: [],
+        outletNames: [],
+      },
+    )
+    expect(readRecord(result.metadata, 'carousel')?.fired.length ?? 0).toBeGreaterThan(0)
   })
 })
 

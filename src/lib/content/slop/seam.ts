@@ -26,6 +26,13 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { Surface } from './catalogue'
 import { createFilterBudget, filterText, type FilterInput, type SlopFilterBudget } from './filter'
+
+/**
+ * Re-exported so a seam that loops (Story Studio's per-scene pass) can build ONE artifact budget
+ * without importing `filter.ts` directly — the module-graph guard keeps that import inside this
+ * module, and a seam reaching past `seam.ts` is exactly what it exists to stop.
+ */
+export { createFilterBudget, type SlopFilterBudget }
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from './lens-exemptions'
 import {
   emptyRecord,
@@ -145,7 +152,13 @@ export async function filterAtSeam(text: string, context: SeamContext): Promise<
     return {
       text: result.text,
       changed: result.changed,
-      metadata: withFilterMetadata(context.metadata, result.record, context.seam),
+      // R27: a kill-switched pass scanned nothing and edited nothing, so it must NOT claim the
+      // artifact was filtered. Stamping the marker here meant that flipping the switch on,
+      // regenerating, then flipping it off left those artifacts permanently unfilterable — with the
+      // row asserting the opposite. Same reasoning as the failure paths above.
+      metadata: result.record.disabled
+        ? withFilterRecordOnly(context.metadata, result.record, context.seam)
+        : withFilterMetadata(context.metadata, result.record, context.seam),
       record: result.record,
       skipped: null,
     }
@@ -175,7 +188,33 @@ export async function filterFieldsAtSeam(
   }
 
   const filteredAt = new Date().toISOString()
-  const ceiling = ceilingFor(context.seam)
+
+  // Fail safe for the WHOLE artifact rather than half of it, and WITHOUT the marker so a retry
+  // re-enters. Shared by the ceiling lookup and the declaration load.
+  const bail = (guard: string, detail: string) => ({
+    values: fields.map((f) => f.value),
+    metadata: withFilterRecordOnly(
+      context.metadata,
+      {
+        ...emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }),
+        refusals: [{ guard, detail }],
+      },
+      context.seam,
+    ),
+    records: [] as SlopChangeRecord[],
+    skipped: null,
+  })
+
+  // `ceilingFor` THROWS for a seam with no table row, and this is the entry point for five of the
+  // eight seams. It was guarded inside `filterAtSeam` and left bare here — so a missing row degraded
+  // the single-field seams and killed a run on the multi-field ones, after generation was paid for.
+  let ceiling
+  try {
+    ceiling = ceilingFor(context.seam)
+  } catch (e) {
+    return bail('filter-failed', (e as Error).message ?? 'unknown')
+  }
+
   // ONE allowance for the artifact, and ONE declaration read for it.
   const budget = context.budget ?? createFilterBudget(ceiling.inFilterDeadline ? ceiling.residualBudgetMs : undefined)
 
@@ -185,20 +224,7 @@ export async function filterFieldsAtSeam(
     try {
       declaration = await loader(context.client, context.workspaceId)
     } catch (e) {
-      // Fail safe for the WHOLE artifact rather than half of it, and without the marker.
-      return {
-        values: fields.map((f) => f.value),
-        metadata: withFilterRecordOnly(
-          context.metadata,
-          {
-            ...emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }),
-            refusals: [{ guard: 'declaration-load-failed', detail: (e as Error).message ?? 'unknown' }],
-          },
-          context.seam,
-        ),
-        records: [],
-        skipped: null,
-      }
+      return bail('declaration-load-failed', (e as Error).message ?? 'unknown')
     }
   }
 
@@ -223,10 +249,10 @@ export async function filterFieldsAtSeam(
   // Assigning each field's metadata in turn kept only the last field's record — and worse, a field
   // that is empty returns the metadata untouched, so a carousel whose caption was blank persisted
   // no marker at all after filtering ten slides.
-  const metadata = withFilterMetadata(
-    context.metadata,
-    mergeRecords(records, emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface })),
-    context.seam,
-  )
+  const merged = mergeRecords(records, emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }))
+  // R27, same as the single-field path: a kill-switched pass must not claim the artifact was filtered.
+  const metadata = merged.disabled
+    ? withFilterRecordOnly(context.metadata, merged, context.seam)
+    : withFilterMetadata(context.metadata, merged, context.seam)
   return { values, metadata, records, skipped: null }
 }

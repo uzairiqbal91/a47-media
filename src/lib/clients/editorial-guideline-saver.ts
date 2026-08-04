@@ -5,6 +5,7 @@ import {
   type FieldDescriptor,
 } from './editorial-guideline-schema'
 import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
+import { SLOP_FILTER_PAYLOAD_KEY, parseDeclaration } from '@/lib/content/slop/lens-exemptions'
 import type {
   EditorialGuidelineFieldValueWithMarker,
   EditorialGuidelinePayload,
@@ -85,6 +86,13 @@ export type SaveGuidelineResult =
     }
   | { status: 'not_found' }
   | { status: 'needs_tech_immutable'; fieldKey: string }
+  /**
+   * A patched top-level value failed its own validation. ENG-126's `slop_filter` is the first:
+   * an unknown pattern id there would be accepted at write and then throw at every read, which the
+   * seam catches and degrades to "skip this piece" — disabling the filter for that workspace with
+   * no visible error. Rejected at the keyboard instead.
+   */
+  | { status: 'invalid'; reason: string }
 
 export interface SaveGuidelineInPlaceParams {
   versionId: string
@@ -133,12 +141,20 @@ function isKnownFieldKey(fieldKey: string): boolean {
  * generate-questions route on both success and failure so the AM has a
  * trace when the Question Generator AI fails — without an allowlist
  * entry the patch would be silently dropped.
+ *
+ * `slop_filter` (ENG-126 R11/R27) is the ONLY operator control over the
+ * anti-slop filter: the kill switch and the declared-pattern exemptions.
+ * It shipped read-only — `loadWorkspaceDeclaration` read it and nothing
+ * could write it, so a masthead complaint had no answer short of a direct
+ * DB write. Exactly the silent-drop this docstring warns about, on the
+ * one key whose absence disables a client's only lever.
  */
 const ALLOWED_TOP_LEVEL_KEYS = new Set<string>([
   'sections',
   'question_set',
   'transcript_draft',
   'last_extraction_at',
+  'slop_filter',
   'last_question_set_attempt',
 ])
 
@@ -319,6 +335,19 @@ export async function saveGuidelineInPlace(
         { versionId, editSource, key },
       )
       continue
+    }
+    // ENG-126: validate the declaration AT WRITE, where the operator is at the keyboard.
+    //
+    // `parseDeclaration` throws on an unknown pattern id, and the seam catches that throw and
+    // degrades to "skip this piece". So an unvalidated typo (`em_dash` for `em-dash`) would be
+    // accepted here and then silently disable the filter for that workspace forever, with the only
+    // trace a refusal string inside a jsonb column nothing reads. Reject it now instead.
+    if (key === SLOP_FILTER_PAYLOAD_KEY) {
+      try {
+        parseDeclaration(value)
+      } catch (e) {
+        return { status: 'invalid', reason: `slop_filter: ${(e as Error).message}` }
+      }
     }
     nextPayload[key] = value as unknown
   }

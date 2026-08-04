@@ -336,6 +336,8 @@ Make it actionable for content creators to execute from.
   // written, and a storyboard that gains a new direction field is untouched by construction rather
   // than by a check that has to remember it.
   let storyboardContent = parsed
+  /** Held until AFTER the artifacts insert — the marker must never outlive the artifact it certifies. */
+  let storyboardSlopMetadata: Record<string, unknown> | null = null
   const graphicFields = readStoryboardField(parsed?.graphic_structure)
   if (graphicFields.length > 0) {
     const filtered = await filterFieldsAtSeam(
@@ -358,10 +360,7 @@ Make it actionable for content creators to execute from.
       }
     })
     storyboardContent = { ...parsed, graphic_structure: structure }
-    await client
-      .from('runs')
-      .update({ metadata: filtered.metadata as Record<string, unknown> })
-      .eq('id', runId)
+    storyboardSlopMetadata = filtered.metadata as Record<string, unknown>
   }
 
   // Version 1 for automation (first-time generation)
@@ -377,6 +376,26 @@ Make it actionable for content creators to execute from.
 
   if (artifactError) {
     throw new Error(`Failed to save storyboard: ${artifactError.message}`)
+  }
+
+  // AFTER the artifact insert, and never before it.
+  //
+  // The R17 marker certifies the artifact. Written first, a failed insert (the `throw` above) left
+  // the run carrying `slop_filtered_at['graphic-storyboard']` for a storyboard that was never
+  // persisted — so the re-drive regenerated one, read the marker, returned 're-entry', and the
+  // graphics queue lettered the image from copy the filter never saw. Identical to the ordering
+  // defect fixed at the Story Studio seam; this is its twin.
+  //
+  // The error is checked (warn, never throw) for the same reason the content-path funnel does: a
+  // marker that silently fails to persist is indistinguishable from a seam that is quietly clean.
+  if (storyboardSlopMetadata) {
+    const { error: metadataError } = await client
+      .from('runs')
+      .update({ metadata: storyboardSlopMetadata })
+      .eq('id', runId)
+    if (metadataError) {
+      console.warn(`[generateStoryboardForRun] slop filter record not persisted: ${metadataError.message}`)
+    }
   }
 
   return { data: storyboardContent, version: 1 }

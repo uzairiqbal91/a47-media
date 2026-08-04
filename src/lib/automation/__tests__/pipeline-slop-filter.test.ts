@@ -39,7 +39,10 @@ const firstIndex = (needle: string): number => {
 
 describe('U5 — the text/audio seam sits between the placeholder strip and the Sources append (KTD5)', () => {
   it('filters AFTER the inline-image placeholder strip', () => {
-    expect(firstIndex('stripInlineImagePlaceholders')).toBeLessThan(firstIndex('const seamContext = {'))
+    // Anchored on the CALL, not the identifier: `firstIndex('stripInlineImagePlaceholders')` matched
+    // the IMPORT at the top of the file, which is before everything, so this could only fail if the
+    // import were deleted.
+    expect(firstIndex('stripInlineImagePlaceholders(resolvedBody.body)')).toBeLessThan(firstIndex('const seamContext = {'))
   })
 
   it('filters BEFORE the Sources footnote is appended', () => {
@@ -85,7 +88,28 @@ describe('U5 — the text/audio seam sits between the placeholder strip and the 
 
 describe('U6 — the carousel seam filters before truncation, under each field’s cap', () => {
   it('filters before the slice that enforces the field caps', () => {
-    expect(firstIndex('filterFieldsAtSeam')).toBeLessThan(firstIndex('slice(0, CAROUSEL_HEADLINE_CAP)'))
+    // Same defect as above and the more dangerous of the two: `firstIndex('filterFieldsAtSeam')`
+    // resolved to the import statement, so truncating the carousel fields BEFORE the filter — the
+    // exact ordering this test names — was green.
+    expect(firstIndex('await filterFieldsAtSeam(carouselFields')).toBeLessThan(
+      firstIndex('slice(0, CAROUSEL_HEADLINE_CAP)'),
+    )
+  })
+
+  it('no ordering needle resolves to an import line', () => {
+    // The class fix, not just the two instances: an assertion that accidentally matches an import
+    // is always true and reads as coverage. Every needle these tests order on must sit below the
+    // last import.
+    const lastImport = PIPELINE.lastIndexOf('\nimport ')
+    expect(lastImport).toBeGreaterThan(-1)
+    for (const needle of [
+      'stripInlineImagePlaceholders(resolvedBody.body)',
+      'await filterFieldsAtSeam(carouselFields',
+      'const seamContext = {',
+      'appendFootnoteToTextContent(parsed',
+    ]) {
+      expect(firstIndex(needle), `${needle} matches an import, not a call site`).toBeGreaterThan(lastImport)
+    }
   })
 
   it('passes each field’s own hard cap into the filter', () => {
@@ -125,20 +149,50 @@ describe('U7 — the storyboard seam filters before the artifacts row is written
   })
 })
 
-describe('U9 — the record and marker are written back once, at the funnel', () => {
-  it('persists to runs.metadata AFTER the content insert', () => {
-    expect(firstIndex(".from('content_outputs')")).toBeLessThan(firstIndex('slop filter record not persisted'))
+describe('U9 — every marker write happens AFTER the artifact it certifies', () => {
+  // There are TWO runs.metadata writers in this file, not one: the content funnel and the
+  // graphic-storyboard seam. The old assertion counted `slopFilterMetadata = ` occurrences, which
+  // the storyboard writer never used — so it reported "exactly one place" while a second writer
+  // existed AND wrote its marker BEFORE the artifacts insert, permanently exempting a re-drive.
+  it('has exactly the two known runs.metadata writers — a third cannot appear unnoticed', () => {
+    expect(indexOfAll('.update({ metadata')).toHaveLength(2)
+    expect(indexOfAll('slop filter record not persisted')).toHaveLength(2)
   })
 
-  it('does not fail the run when the record write fails', () => {
-    const at = firstIndex('slop filter record not persisted')
-    const region = PIPELINE.slice(at - 400, at + 200)
-    expect(region).toContain('console.warn')
-    expect(region).not.toContain('throw new Error')
+  it('the content funnel persists AFTER the content_outputs insert', () => {
+    expect(firstIndex(".from('content_outputs')")).toBeLessThan(
+      firstIndex('[generateContentForRun] slop filter record not persisted'),
+    )
   })
 
-  it('writes the record from exactly one place, so no branch can diverge', () => {
+  it('the storyboard seam persists AFTER the artifacts insert', () => {
+    // The twin of the Story Studio ordering fix. Written first, a failed artifacts insert left the
+    // run marked for a storyboard that was never persisted.
+    // Anchored on the storyboard artifact specifically — `.from('artifacts')` appears six times in
+    // this file, mostly reads.
+    expect(firstIndex("artifact_type: 'storyboard'")).toBeLessThan(
+      firstIndex('[generateStoryboardForRun] slop filter record not persisted'),
+    )
+    // And the marker is HELD in a variable inside the filter block rather than written inline —
+    // that holding is what makes the ordering possible at all.
+    expect(firstIndex('storyboardSlopMetadata = filtered.metadata')).toBeLessThan(
+      firstIndex("artifact_type: 'storyboard'"),
+    )
+  })
+
+  it('neither write fails the run', () => {
+    for (const needle of [
+      '[generateContentForRun] slop filter record not persisted',
+      '[generateStoryboardForRun] slop filter record not persisted',
+    ]) {
+      const at = firstIndex(needle)
+      const region = PIPELINE.slice(at - 400, at + 200)
+      expect(region).toContain('console.warn')
+      expect(region).not.toContain('throw new Error')
+    }
+  })
+
+  it('the content funnel still assigns from exactly one place per branch', () => {
     expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(3) // article body, spoken body, carousel
-    expect(indexOfAll('slop filter record not persisted')).toHaveLength(1)
   })
 })

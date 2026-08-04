@@ -14,10 +14,22 @@
  *
  * NEITHER IS TRUSTED ON READ (KTD6)
  * ---------------------------------
- * `content_outputs` and `runs` are both client-writable under their `*_update_own` RLS policies, so
- * a forged marker's only effect is a SKIPPED filter pass. That is an accepted degradation, not a
- * trusted control: the marker bounds OUR re-entry, not an adversary's. Nothing downstream may treat
- * "carries a marker" as "was filtered", and nothing may treat the record as evidence of anything.
+ * The marker bounds OUR re-entry, not an adversary's. Nothing downstream may treat "carries a
+ * marker" as "was filtered", and nothing may treat the record as evidence of anything.
+ *
+ * The durable boundary is NOT uniform, and an earlier version of this comment got it wrong in both
+ * directions. Verified against the schema:
+ *   - `runs.metadata` is SERVER-MANAGED. `runs_workspace_anchor_protect` (20260723) is a BEFORE
+ *     UPDATE trigger raising 42501 on any non-service-role change to it. Not client-forgeable.
+ *   - `content_outputs` IS client-writable under `content_outputs_update_own` with no column guard.
+ *   - `story_scenes.slop_filter` is UPDATE-guarded by `story_studio_block_client_writes` but can be
+ *     set at INSERT, because that guard is deliberately UPDATE-only (an INSERT arm would 42501 every
+ *     storyboard generation).
+ *
+ * So a forged marker is reachable on two of the three, and its only effect there is a SKIPPED filter
+ * pass on the forger's own content. That is an accepted degradation (KTD6). Do not use the
+ * server-managed status of `runs.metadata` to argue the record may be trusted — R19 forbids reading
+ * it as evidence regardless of who can write it.
  *
  * The Sources footnote is NOT the mechanism. It is appended on the text path alone, so five of the
  * six seams would otherwise carry no re-entry evidence at all — the structural-marker check is an
@@ -156,8 +168,12 @@ export function hasFilteredMarker(metadata: unknown, seam: SeamId): boolean {
   const bag = markerBag(metadata)
   if (!bag) return false
   // Rows written before the marker was scoped carry a flat `{ filtered_at, version }`. Treated as
-  // "already filtered" for every seam — the conservative reading, and only reachable on a re-run of
-  // a run that predates this change.
+  // "already filtered" for EVERY seam — the conservative reading.
+  //
+  // Reachable two ways, not one: a genuine pre-scoping row, OR a forged value on the surfaces that
+  // accept one (`content_outputs` via its update policy, `story_scenes.slop_filter` at INSERT). On
+  // `runs.metadata` the 20260723 trigger makes it server-managed. In every case the effect is a
+  // skipped pass on the forger's own content, which KTD6 accepts.
   if (typeof (bag as Partial<FilteredMarker>).filtered_at === 'string') return true
   const entry = bag[seam]
   return !!entry && typeof entry === 'object' && typeof (entry as Partial<FilteredMarker>).filtered_at === 'string'
@@ -177,6 +193,20 @@ function objectOrEmpty(value: unknown): Record<string, unknown> {
 }
 
 /**
+ * The RECORD half of the legacy-shape rule, which the marker half already had.
+ *
+ * A flat record (`{version: 1, filteredAt, edits, …}`) is not a per-seam bag. Spreading it as a base
+ * left `version: 1` sitting beside the seam keys, and `readRecord`'s legacy branch — which tests the
+ * top level first — then returned the FLAT object for every seam, permanently shadowing the record
+ * that was just written. The marker path drops a legacy flat value for exactly this reason; this is
+ * the same rule, applied to the sibling key.
+ */
+function perSeamRecordBag(value: unknown): Record<string, unknown> {
+  const bag = objectOrEmpty(value)
+  return (bag as Partial<SlopChangeRecord>).version === SLOP_RECORD_VERSION ? {} : bag
+}
+
+/**
  * Merge a seam's record into an existing metadata object WITHOUT writing the R17 marker.
  *
  * The failure paths use this. Stamping the marker on a declaration-load failure or a filter crash
@@ -191,7 +221,7 @@ export function withFilterRecordOnly(
   const base = objectOrEmpty(metadata)
   return {
     ...base,
-    [SLOP_RECORD_KEY]: { ...objectOrEmpty(base[SLOP_RECORD_KEY]), [seam]: record },
+    [SLOP_RECORD_KEY]: { ...perSeamRecordBag(base[SLOP_RECORD_KEY]), [seam]: record },
   }
 }
 
@@ -218,7 +248,7 @@ export function withFilterMetadata(
       ...markers,
       [seam]: { filtered_at: record.filteredAt, version: SLOP_RECORD_VERSION } satisfies FilteredMarker,
     },
-    [SLOP_RECORD_KEY]: { ...objectOrEmpty(base[SLOP_RECORD_KEY]), [seam]: record },
+    [SLOP_RECORD_KEY]: { ...perSeamRecordBag(base[SLOP_RECORD_KEY]), [seam]: record },
   }
 }
 

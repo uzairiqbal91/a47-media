@@ -203,6 +203,11 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 400 },
     )
   }
+  if (result.status === 'invalid') {
+    // ENG-126: a `slop_filter` declaration naming an unknown pattern id. Rejected here rather than
+    // accepted and thrown at every read — where the seam catches it and silently skips the filter.
+    return NextResponse.json({ error: 'invalid_payload', detail: result.reason }, { status: 400 })
+  }
 
   return NextResponse.json({
     version: result.newVersion,

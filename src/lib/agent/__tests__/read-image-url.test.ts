@@ -22,7 +22,17 @@ const visionMock = vi.fn(async (..._a: unknown[]) => 'A cream editorial card wit
 // (e.g. `slop/rewrite-span.ts`'s `REWRITE_MODEL = HAIKU_MODEL`) fails to evaluate.
 vi.mock('@/lib/ai/openrouter', async (orig) => {
   const actual = await orig<typeof import('@/lib/ai/openrouter')>()
-  return { ...actual, callOpenRouterVision: (...a: unknown[]) => visionMock(...a) }
+  return {
+    ...actual,
+    callOpenRouterVision: (...a: unknown[]) => visionMock(...a),
+    // The spread is needed for the shared model constants (`slop/rewrite-span.ts` reads HAIKU_MODEL
+    // at import time and is in this graph via agent-tools). But spreading also re-exports the REAL
+    // `callOpenRouter`, which would let an unexpected path issue a live provider request from a unit
+    // test — real spend, and a flake that reads as a product bug. Throw instead.
+    callOpenRouter: () => {
+      throw new Error('unexpected live callOpenRouter from read-image-url.test.ts')
+    },
+  }
 })
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()

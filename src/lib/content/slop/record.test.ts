@@ -10,8 +10,10 @@ import {
   SLOP_RECORD_KEY,
   emptyRecord,
   hasFilteredMarker,
+  mergeRecords,
   readRecord,
   withFilterMetadata,
+  type SlopChangeRecord,
 } from './record'
 
 const record = emptyRecord({ filteredAt: '2026-08-04T00:00:00.000Z', configName: 'shipped', surface: 'written' })
@@ -42,6 +44,96 @@ describe('R17 — the marker is the re-entry control', () => {
     delete withoutMarker[SLOP_FILTER_MARKER_KEY]
     expect(hasFilteredMarker(withoutMarker, 'pipeline-text')).toBe(false)
     expect(readRecord(withoutMarker, 'pipeline-text')).not.toBeNull()
+  })
+})
+
+/**
+ * `mergeRecords` had ONE of its six merged fields covered (`fired`, indirectly via seam.test.ts).
+ * Mutating the rewrites reducer to a constant, replacing it with `head.rewrites`, and replacing each
+ * of the four flatMaps with `head.<field>` were all GREEN across 390 tests. The record is the sole
+ * artifact answering "what would the structural stage cost", so a silent 1/N under-count there is
+ * the measurement this whole feature is gated on.
+ */
+describe('mergeRecords folds every field, not just the first', () => {
+  const rec = (over: Partial<SlopChangeRecord>): SlopChangeRecord => ({
+    ...emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }),
+    ...over,
+  })
+
+  // DISTINCT values per field, so a transposed or head-only merge cannot coincidentally pass.
+  const a = rec({
+    fired: [{ patternId: 'em-dash', instances: 2 }],
+    edits: [{ patternId: 'em-dash', start: 0, end: 1, before: 'a', after: 'A' }],
+    refusals: [{ guard: 'g-a', detail: 'd-a' }],
+    unfiltered: [{ patternId: 'em-dash', start: 0, end: 1, match: 'x', reason: 'r-a' }],
+    observations: [{ guard: 'o-a', detail: 'd-a' }],
+    rewrites: { attempted: 1, applied: 2, refused: 3, failed: 4, cappedOut: 5 },
+  })
+  const b = rec({
+    fired: [{ patternId: 'em-dash', instances: 3 }, { patternId: 'curly-quotes', instances: 7 }],
+    edits: [{ patternId: 'curly-quotes', start: 5, end: 6, before: 'b', after: 'B' }],
+    refusals: [{ guard: 'g-b', detail: 'd-b' }],
+    unfiltered: [{ patternId: 'curly-quotes', start: 5, end: 6, match: 'y', reason: 'r-b' }],
+    observations: [{ guard: 'o-b', detail: 'd-b' }],
+    rewrites: { attempted: 10, applied: 20, refused: 30, failed: 40, cappedOut: 50 },
+  })
+
+  const merged = mergeRecords([a, b], emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }))
+
+  it('sums each rewrites counter independently', () => {
+    expect(merged.rewrites).toEqual({ attempted: 11, applied: 22, refused: 33, failed: 44, cappedOut: 55 })
+  })
+
+  it('concatenates edits, refusals, unfiltered and observations', () => {
+    expect(merged.edits.map((e) => e.after)).toEqual(['A', 'B'])
+    expect(merged.refusals.map((r) => r.guard)).toEqual(['g-a', 'g-b'])
+    expect(merged.unfiltered.map((u) => u.reason)).toEqual(['r-a', 'r-b'])
+    expect(merged.observations.map((o) => o.guard)).toEqual(['o-a', 'o-b'])
+  })
+
+  it('sums fired instances per pattern across records', () => {
+    const byId = new Map(merged.fired.map((f) => [f.patternId, f.instances]))
+    expect(byId.get('em-dash')).toBe(5)
+    expect(byId.get('curly-quotes')).toBe(7)
+  })
+
+  it('returns the fallback for an empty set and the record itself for one', () => {
+    const fallback = emptyRecord({ filteredAt: 'f', configName: 'shipped', surface: 'written' })
+    expect(mergeRecords([], fallback)).toBe(fallback)
+    expect(mergeRecords([a], fallback)).toBe(a)
+  })
+})
+
+describe('a legacy FLAT record does not shadow the per-seam records', () => {
+  it('is dropped rather than spread beside the seam keys', () => {
+    // The marker path already did this. The record path spread the flat object as a base, so
+    // `version: 1` sat at the top level and `readRecord`'s legacy branch returned the OLD record
+    // for every seam — the freshly written one was unreachable.
+    const legacyFlat = { [SLOP_RECORD_KEY]: { ...record, configName: 'LEGACY' } }
+    const after = withFilterMetadata(legacyFlat, { ...record, configName: 'FRESH' }, 'carousel')
+    expect(readRecord(after, 'carousel')?.configName).toBe('FRESH')
+    // And a seam that has not run has no record at all, rather than inheriting the legacy one.
+    expect(readRecord(after, 'pipeline-text')).toBeNull()
+  })
+
+  it('still reads a genuinely flat legacy record when nothing has been written per seam', () => {
+    const legacyOnly = { [SLOP_RECORD_KEY]: { ...record, configName: 'LEGACY' } }
+    expect(readRecord(legacyOnly, 'carousel')?.configName).toBe('LEGACY')
+  })
+})
+
+describe('a legacy FLAT marker is not nested under a seam key', () => {
+  it('drops it, so it cannot answer "already filtered" for every seam forever', () => {
+    const legacyFlat = { [SLOP_FILTER_MARKER_KEY]: { filtered_at: '2026-01-01T00:00:00Z', version: 1 } }
+    // Read side: conservative — a genuine pre-scoping row counts as filtered everywhere.
+    expect(hasFilteredMarker(legacyFlat, 'carousel')).toBe(true)
+    expect(hasFilteredMarker(legacyFlat, 'pipeline-text')).toBe(true)
+    // Write side: the flat value must NOT survive into the per-seam bag.
+    const after = withFilterMetadata(legacyFlat, record, 'carousel')
+    const bag = after[SLOP_FILTER_MARKER_KEY] as Record<string, unknown>
+    expect('filtered_at' in bag).toBe(false)
+    expect(hasFilteredMarker(after, 'carousel')).toBe(true)
+    expect(hasFilteredMarker(after, 'pipeline-text')).toBe(false)
   })
 })
 

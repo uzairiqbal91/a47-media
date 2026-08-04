@@ -166,6 +166,33 @@ describe('em dash classification (KTD4, R25)', () => {
     expect(flag!.replacement).toBeUndefined()
   })
 
+  // The SECOND round of the same defect. The shape test replaced two verb lexicons and was recorded
+  // as having closed this — it had not. `-ed`/`-s` cannot see an irregular preterite, and
+  // `hasFiniteVerb` returned false at the first clause licenser, discarding the main verb after it.
+  // All three were measured shipping comma splices at full aggression.
+  it.each([
+    ['the company withdrew.', 'an irregular past-tense verb the -ed/-s shape cannot see'],
+    ['sentiment sank.', 'another irregular preterite'],
+    ['demand for chips that firms stockpiled outpaced supply.', 'a main verb AFTER a relative clause'],
+  ])('never calls "%s" an appositive (%s)', (tail) => {
+    const [flag] = classifyOne(`The lesson is simple — ${tail}`)
+    expect(flag!.subclass).toBe('independent-clause')
+    expect(flag!.replacement).toBeUndefined()
+  })
+
+  // The other direction — the licence must still be SPENT, not ignored. If a licenser stopped
+  // consuming a verb these would become 'independent-clause' and a correct free repair would be
+  // refused, which is how the fix could over-correct.
+  it.each([
+    ['a penalty that hit Forest.', 'the relative clause verb is licensed, nothing else follows'],
+    ['a signal to markets.', 'a plain noun phrase'],
+    ['a milestone for the sector.', 'a noun phrase with a prepositional tail'],
+  ])('still calls "%s" an appositive (%s)', (tail) => {
+    const [flag] = classifyOne(`Reforms stalled — ${tail}`)
+    expect(flag!.subclass).toBe('appositive')
+    expect(flag!.replacement).toBe(', ')
+  })
+
   it('still reads a noun/verb homograph after a determiner as a noun', () => {
     // "a signal" is a noun phrase; an over-eager verb list read it as the verb "signal" and
     // refused a repair that is correct.

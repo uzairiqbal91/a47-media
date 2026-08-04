@@ -3,7 +3,8 @@ import { synthesizeSpeech, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
 import { callOpenRouter, HAIKU_MODEL } from '@/lib/ai/openrouter'
 import { deliveryInstruction } from '@/lib/story-studio/emotion'
-import { filterAtSeam } from '@/lib/content/slop/seam'
+import { createFilterBudget, filterAtSeam } from '@/lib/content/slop/seam'
+import { ceilingFor } from '@/lib/content/slop/seam-ceilings'
 import {
   LANGUAGE_LABELS, DEFAULT_NARRATION_VOICE, beatSheetSchema,
   type DramaSubgenre, type StoryGenre, type StoryLanguage, type NarrationVoice, type StoryValence,
@@ -174,6 +175,15 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
     sceneBudgetSec.set(sh.scene_id, (sceneBudgetSec.get(sh.scene_id) ?? 0) + (sh.duration_sec ?? 0))
   }
 
+  // ENG-126 R26 — ONE rewrite allowance for the EPISODE, not one per scene.
+  //
+  // The cap is per PIECE and an episode is one piece with N scenes. Created per call, a 20-scene
+  // episode re-armed 5 rewrites twenty times with no wall clock at all, inside a route whose 300s
+  // `maxDuration` is a hard kill rather than a graceful stop — and the loop also runs TTS synthesis
+  // and a shorten-to-fit loop per scene. Same fix already applied at the carousel, podcast and
+  // agent-video seams; this loop was missed.
+  const episodeFilterBudget = createFilterBudget(ceilingFor('story-studio-script').residualBudgetMs)
+
   const results: NarrationResult[] = []
   for (const scene of scenes ?? []) {
     if (!scene.script_text?.trim()) continue
@@ -201,6 +211,7 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
         metadata: scene.slop_filter,
         disclaimerTexts: [],
         outletNames: [],
+        budget: episodeFilterBudget,
       })
       if (filtered.changed) script = filtered.text
 

@@ -38,6 +38,14 @@ export const STORYBOARD_READER_FACING_PATHS = [
   { path: ['caption'] as const, charCap: CAROUSEL_CAPTION_CAP },
   { path: ['slides_or_sections', '*', 'headline'] as const, charCap: CAROUSEL_HEADLINE_CAP },
   { path: ['slides_or_sections', '*', 'body_text'] as const, charCap: CAROUSEL_BODY_CAP },
+  // `section_name` is reader-facing by FALLBACK, which is easy to miss by reading the type alone:
+  // `resolveGraphicCaption` composes the caption hook from `lead.headline ?? lead.section_name`, and
+  // the on-image letterer does `title.headline ?? title.section_name` / `section.headline ??
+  // section.section_name`. A storyboard whose sections carry only `section_name` therefore letters
+  // and captions from a string the filter never saw.
+  { path: ['slides_or_sections', '*', 'section_name'] as const, charCap: CAROUSEL_HEADLINE_CAP },
+  { path: ['slides', '*', 'section_name'] as const, charCap: CAROUSEL_HEADLINE_CAP },
+  { path: ['sections', '*', 'section_name'] as const, charCap: CAROUSEL_HEADLINE_CAP },
   { path: ['slides', '*', 'headline'] as const, charCap: CAROUSEL_HEADLINE_CAP },
   { path: ['slides', '*', 'body'] as const, charCap: CAROUSEL_BODY_CAP },
   { path: ['slides', '*', 'text'] as const, charCap: CAROUSEL_BODY_CAP },
