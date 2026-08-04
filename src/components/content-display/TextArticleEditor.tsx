@@ -50,8 +50,11 @@ export function TextArticleEditor({
   // markdown round-trip is normalizing, not identity — bare URLs get linkified, an `hr`/`Sources:`
   // block is re-spaced — so comparing a fresh serialization against the RAW initialMarkdown reports
   // a document as dirty even after a type-then-undo. Comparing against the normalized baseline (the
-  // round-trip is a proven fixpoint) means dirty reflects real content change only. It is also the
-  // exact string sent as the concurrency token on save.
+  // round-trip is a proven fixpoint) means dirty reflects real content change only.
+  //
+  // It is NOT the save concurrency token, and must not be used as one: `handleSave` sends the RAW
+  // `initialMarkdown` as `baseBody`, because that is the exact string the route stored and will
+  // compare against — see the comment there. This one drives the dirty flag and nothing else.
   const baselineRef = useRef<string>('')
 
   const editor = useEditor({
@@ -64,7 +67,14 @@ export function TextArticleEditor({
       onEditorReady?.(editor)
     },
     onUpdate: ({ editor }) => {
-      const isDirty = serializeTextArticleMarkdown(editor) !== baselineRef.current
+      // `trimEnd` on BOTH sides: trailing whitespace is not a content change, and Tiptap appends an
+      // empty trailing paragraph on the FIRST transaction — after `onCreate` captured the baseline.
+      // Serialization therefore gains a trailing "\n\n" the moment anything happens, including a
+      // pure SELECTION, so merely highlighting a sentence reported the article as edited and Cancel
+      // demanded a discard confirmation on work nobody had done. (Measured: that empty paragraph is
+      // the entire difference.) The same drift made the type-then-undo case this baseline was
+      // introduced to solve stay dirty forever.
+      const isDirty = serializeTextArticleMarkdown(editor).trimEnd() !== baselineRef.current.trimEnd()
       if (isDirty !== dirtyRef.current) {
         dirtyRef.current = isDirty
         setDirty(isDirty)
@@ -130,6 +140,17 @@ export function TextArticleEditor({
           RICH_TEXT_CLASSES,
           'rounded-xl border border-black/10 bg-card px-4 py-3 min-h-[280px]',
           '[&_.ProseMirror]:outline-none [&_.ProseMirror]:min-h-[260px]',
+          // The selected passage, kept visible after focus moves into the rewrite popover's
+          // input. Scoped to the UNFOCUSED editor so it never double-paints the browser's own
+          // highlight.
+          //
+          // DELIBERATE EXCEPTION to the design system's "rust #B8451E is the only saturated
+          // accent" rule (CLAUDE.md, Design System): this is Chrome's own selection blue, standing
+          // in for a selection the browser has stopped painting. Rendering it in the brand accent
+          // would read as a flag on the passage — "something is wrong here" — when the only thing
+          // being communicated is "this is what you highlighted". It is a browser affordance we
+          // are redrawing, not a brand surface.
+          '[&_.ProseMirror:not(.ProseMirror-focused)_.rewrite-pending-selection]:bg-[#accef7]',
           'focus-within:border-black/25 transition-colors',
           saving && 'opacity-70 pointer-events-none',
         )}
@@ -221,6 +242,18 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
   const dismissedRef = useRef(false)
   const loadingRef = useRef(false)
   const lastRangeRef = useRef<{ from: number; to: number } | null>(null)
+  /**
+   * The two gesture channels that must BOTH be idle before the popover may open. See the guard in
+   * `update` for what opening it mid-gesture does.
+   *
+   * TWO refs, not one. A single shared flag is cleared by whichever release arrives first, so a
+   * shift-drag — press, then hold Shift and drag to extend, the ordinary way to grow a selection —
+   * settled the instant Shift came up with the mouse button still down. That reopened the popover
+   * mid-drag and pulled focus out of the editor: defect 1 again, reached through a narrower
+   * gesture. Each channel now clears only itself, and `settle` waits for both.
+   */
+  const mouseSelectingRef = useRef(false)
+  const shiftSelectingRef = useRef(false)
 
   useEffect(() => {
     const update = () => {
@@ -231,6 +264,16 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
         dismissedRef.current = false
         return
       }
+      // THE SELECTION IS NOT FINISHED YET — do nothing.
+      //
+      // Opening the popover moves focus into the instruction input, and a contenteditable that
+      // loses focus mid-drag STOPS EXTENDING its selection. Because `selectionUpdate` fires on
+      // every mouse-move, the popover used to open after about one character: focus jumped to the
+      // input, the drag died there, and the operator was left holding the button with one letter
+      // selected and no highlight painted (Chrome renders no selection in a blurred editable).
+      //
+      // `settle` re-runs this the instant the gesture ends, so nothing is lost by waiting.
+      if (mouseSelectingRef.current || shiftSelectingRef.current) return
       const last = lastRangeRef.current
       const isNew = !last || last.from !== from || last.to !== to
       if (isNew) {
@@ -250,9 +293,68 @@ function SelectionRewritePopover({ editor, contentId }: { editor: Editor; conten
       const end = editor.view.coordsAtPos(to)
       setMenu({ from, to, top: start.top, left: (start.left + end.left) / 2 })
     }
+    /** BOTH channels idle — evaluate the selection the operator actually made. */
+    const settle = () => {
+      if (mouseSelectingRef.current || shiftSelectingRef.current) return
+      update()
+    }
+    // PRIMARY BUTTON ONLY. A right- or middle-press is not a selection, and its release is not
+    // guaranteed to reach the page at all — the native context menu commonly swallows it. A press
+    // we arm and never disarm suppresses the popover for the rest of the component's life, which
+    // is the same silent death this component exists to fix.
+    const beginMouseSelecting = (e: MouseEvent) => {
+      if (e.button === 0) mouseSelectingRef.current = true
+    }
+    const endMouseSelecting = () => {
+      if (!mouseSelectingRef.current) return
+      mouseSelectingRef.current = false
+      settle()
+    }
+    const onEditorKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') shiftSelectingRef.current = true
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== 'Shift' || !shiftSelectingRef.current) return
+      shiftSelectingRef.current = false
+      settle()
+    }
+    /**
+     * A press whose release we will never see. Three of them are ordinary here:
+     *   - the native context menu (on macOS a Ctrl+click is `button === 0` AND opens it, so the
+     *     button filter above cannot cover this one);
+     *   - a press that becomes a native drag — article bodies carry in-body images and the Image
+     *     node is `draggable`, so ProseMirror hands the gesture to DnD and no `mouseup` follows;
+     *   - the window losing focus mid-gesture (alt-tab).
+     * Clear both channels WITHOUT settling: none of these is a finished selection, and popping a
+     * dialog open on the way out would be its own surprise.
+     */
+    const abandonGesture = () => {
+      mouseSelectingRef.current = false
+      shiftSelectingRef.current = false
+    }
+
+    const dom = editor.view.dom
+    dom.addEventListener('mousedown', beginMouseSelecting)
+    // Keydown is bound to the EDITOR, not the window: Shift is also held to type a capital letter
+    // into the instruction input, and that must never be read as the start of a selection.
+    dom.addEventListener('keydown', onEditorKeyDown)
+    // Release listens on the window — a drag very often ends with the pointer outside the box, and
+    // a mouseup we miss would leave the popover suppressed until the next gesture.
+    window.addEventListener('mouseup', endMouseSelecting)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('contextmenu', abandonGesture)
+    window.addEventListener('dragend', abandonGesture)
+    window.addEventListener('blur', abandonGesture)
     editor.on('selectionUpdate', update)
     return () => {
       editor.off('selectionUpdate', update)
+      dom.removeEventListener('mousedown', beginMouseSelecting)
+      dom.removeEventListener('keydown', onEditorKeyDown)
+      window.removeEventListener('mouseup', endMouseSelecting)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('contextmenu', abandonGesture)
+      window.removeEventListener('dragend', abandonGesture)
+      window.removeEventListener('blur', abandonGesture)
     }
   }, [editor])
 
