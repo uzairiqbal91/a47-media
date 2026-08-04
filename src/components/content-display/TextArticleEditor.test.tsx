@@ -363,7 +363,11 @@ describe('SelectionRewritePopover (U6)', () => {
       await screen.findByLabelText('Rewrite instruction')
     })
 
-    it('Shift typed INTO the instruction input never re-suppresses the open popover', async () => {
+    it('typing a capital into the instruction box neither closes the popover nor wipes the text', async () => {
+      // Scope note: this pins the TYPING experience only. It does NOT bind the editor-vs-window
+      // keydown scoping its neighbour below covers — under a window-scoped mutation the Shift
+      // keyup settles immediately and `update()` no-ops on an unchanged range, so this test stays
+      // green either way. The next test is the one that reddens.
       const { getEditor } = setup(THREE_PARAS)
       const editor = await waitForEditor(getEditor)
 
@@ -413,6 +417,111 @@ describe('SelectionRewritePopover (U6)', () => {
       release()
 
       expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+    })
+
+    /**
+     * The two channels are independent, and a shift-drag drives BOTH at once — press, hold Shift,
+     * drag to extend. A single shared flag was cleared by whichever release landed first, so
+     * letting go of Shift settled a gesture whose mouse button was still down: the popover opened
+     * on the partial range and took focus, which is defect 1 reached through a narrower gesture.
+     */
+    it('a shift-drag is not settled by the Shift release — the mouse button still owns it', async () => {
+      const { getEditor } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+      const before = document.activeElement
+
+      fireEvent.keyDown(editor.view.dom, { key: 'Shift' })
+      pressOn(editor)
+      selectParagraph(editor, 2)
+
+      // Shift comes up first — the natural order, since Shift only modifies the initial click.
+      fireEvent.keyUp(window, { key: 'Shift' })
+      expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(before)
+
+      release()
+      await screen.findByLabelText('Rewrite instruction')
+    })
+
+    it('and not by the mouse release either, while Shift is still down', async () => {
+      const { getEditor } = setup(THREE_PARAS)
+      const editor = await waitForEditor(getEditor)
+
+      fireEvent.keyDown(editor.view.dom, { key: 'Shift' })
+      pressOn(editor)
+      selectParagraph(editor, 2)
+
+      release()
+      expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+
+      fireEvent.keyUp(window, { key: 'Shift' })
+      await screen.findByLabelText('Rewrite instruction')
+    })
+
+    /**
+     * Every way a press can arrive without the release we are waiting for. Each one used to latch
+     * the flag true for the life of the component, silently killing the rewrite feature — the same
+     * invisible failure this component was written to fix, one layer down.
+     */
+    describe('a press whose release never comes does not kill the feature', () => {
+      it('a right-click never arms the gesture in the first place', async () => {
+        const { getEditor } = setup(THREE_PARAS)
+        const editor = await waitForEditor(getEditor)
+
+        fireEvent.mouseDown(editor.view.dom, { button: 2 })
+        selectParagraph(editor, 2)
+
+        await screen.findByLabelText('Rewrite instruction')
+      })
+
+      // macOS Ctrl+click is button 0 AND opens the context menu, so the button filter alone
+      // cannot cover it.
+      it('the context menu releases a gesture the primary button armed', async () => {
+        const { getEditor } = setup(THREE_PARAS)
+        const editor = await waitForEditor(getEditor)
+
+        pressOn(editor)
+        fireEvent.contextMenu(window)
+        selectParagraph(editor, 2)
+
+        await screen.findByLabelText('Rewrite instruction')
+      })
+
+      // Article bodies carry in-body images and the Image node is draggable: ProseMirror hands the
+      // press to native drag-and-drop, and no mouseup ever follows.
+      it('a native drag ends the gesture', async () => {
+        const { getEditor } = setup(THREE_PARAS)
+        const editor = await waitForEditor(getEditor)
+
+        pressOn(editor)
+        fireEvent.dragEnd(window)
+        selectParagraph(editor, 2)
+
+        await screen.findByLabelText('Rewrite instruction')
+      })
+
+      it('losing the window mid-gesture ends it', async () => {
+        const { getEditor } = setup(THREE_PARAS)
+        const editor = await waitForEditor(getEditor)
+
+        pressOn(editor)
+        fireEvent.blur(window)
+        selectParagraph(editor, 2)
+
+        await screen.findByLabelText('Rewrite instruction')
+      })
+
+      // Recovery is not a finished selection: it must clear the latch WITHOUT opening anything.
+      it('but recovery itself never opens the popover', async () => {
+        const { getEditor } = setup(THREE_PARAS)
+        const editor = await waitForEditor(getEditor)
+
+        pressOn(editor)
+        selectParagraph(editor, 2)
+        fireEvent.contextMenu(window)
+
+        expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument()
+      })
     })
   })
 
@@ -470,6 +579,26 @@ describe('SelectionRewritePopover (U6)', () => {
       fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
       expect(confirmSpy).not.toHaveBeenCalled()
       expect(onCancel).toHaveBeenCalledTimes(1)
+    })
+
+    it('and the widening stops at whitespace — an empty trailing paragraph is clean, typed text is not', async () => {
+      // The exact WIDTH of the `trimEnd()` comparison, pinned from both sides. It has to ignore a
+      // trailing empty paragraph, because that is the Tiptap artifact the test above depends on.
+      // It must not ignore one character more: the end of the document is precisely where a
+      // too-wide comparison would drop real work, since `handleCancel` gates the discard prompt on
+      // this flag alone. Widen the comparison past whitespace and the second half reddens.
+      const { getEditor, onDirtyChange } = setup()
+      const editor = await waitForEditor(getEditor)
+
+      act(() => {
+        editor.commands.insertContentAt(editor.state.doc.content.size, { type: 'paragraph' })
+      })
+      expect(onDirtyChange).not.toHaveBeenCalledWith(true)
+
+      act(() => {
+        appendParagraph(editor, 'A closing line the operator typed.')
+      })
+      await waitFor(() => expect(onDirtyChange).toHaveBeenCalledWith(true))
     })
 
     it('does not mark anything when there is no selection', async () => {
