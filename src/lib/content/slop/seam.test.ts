@@ -9,7 +9,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { emptyRecord, hasFilteredMarker, withFilterMetadata } from './record'
 import { filterAtSeam, filterFieldsAtSeam, type SeamContext } from './seam'
 import { SEAM_CEILINGS } from './seam-ceilings'
-import { STORYBOARD_READER_FACING_PATHS, readStoryboardField, writeStoryboardField } from './seam-fields'
+import {
+  STORYBOARD_READER_FACING_PATHS,
+  readSpokenScriptFields,
+  readStoryboardField,
+  writeSpokenScriptField,
+  writeStoryboardField,
+} from './seam-fields'
 
 const SRC = resolve(__dirname, '../../..')
 
@@ -167,6 +173,65 @@ describe('field-level filtering (U6, U7)', () => {
       }) as never,
     })
     expect(calls).toEqual(['a', 'b', 'c'])
+  })
+})
+
+describe('U5 — the AUDIO branch must be ENTERED, not merely capable of being filtered', () => {
+  // The defect this covers shipped past every unit test and was found by smoke test: the audio
+  // seam was gated on `resolveArticleBody`, which resolves article shapes only, so a real audio row
+  // (`{ script: { segments: [{ script, timing, segment_name }] } }`) resolved to null and the filter
+  // never ran. The run completed, the output was fine, and nothing said the seam had been skipped.
+  //
+  // The old tests passed because they called the filter WITH `surface: 'spoken'`. That proves the
+  // spoken rule set works. It says nothing about whether the audio branch ever reaches it.
+  const realAudioShape = {
+    script: {
+      segments: [
+        { script: 'Google just announced AI that utilized a new approach.', timing: '0:00–0:12', segment_name: 'Hook' },
+        { script: 'They are calling it the agentic era.', timing: '0:12–0:24', segment_name: 'Turn' },
+      ],
+      sound_design: 'Neutral news bed throughout.',
+    },
+    quality_checks: { ok: true },
+  }
+
+  it('finds the spoken body in the shape production actually stores', () => {
+    const fields = readSpokenScriptFields(realAudioShape)
+    expect(fields).toHaveLength(2)
+    expect(fields[0]!.value).toContain('utilized')
+    expect(fields[0]!.path).toEqual(['script', 'segments', '0', 'script'])
+  })
+
+  it('reads ONLY the spoken line — timing, segment name and sound design are direction', () => {
+    const values = readSpokenScriptFields(realAudioShape).map((f) => f.value)
+    expect(values.join(' ')).not.toContain('0:00')
+    expect(values.join(' ')).not.toContain('Hook')
+    expect(values.join(' ')).not.toContain('Neutral news bed')
+  })
+
+  it('writes a filtered line back without disturbing the direction around it', () => {
+    const next = writeSpokenScriptField(
+      realAudioShape,
+      ['script', 'segments', '0', 'script'],
+      'Google just announced AI that used a new approach.',
+    ) as typeof realAudioShape
+    expect(next.script.segments[0]!.script).toContain('used a new approach')
+    expect(next.script.segments[0]!.timing).toBe('0:00–0:12')
+    expect(next.script.segments[0]!.segment_name).toBe('Hook')
+    expect(next.script.sound_design).toBe('Neutral news bed throughout.')
+    expect(next.script.segments[1]).toEqual(realAudioShape.script.segments[1])
+  })
+
+  it('finds nothing in an ARTICLE shape, so the two readers cannot both claim the same body', () => {
+    expect(readSpokenScriptFields({ content: { body: 'An article body.' } })).toEqual([])
+    expect(readSpokenScriptFields({ body: 'An article body.' })).toEqual([])
+  })
+
+  it('tolerates a malformed script rather than throwing mid-generation', () => {
+    expect(readSpokenScriptFields({ script: 'a string' })).toEqual([])
+    expect(readSpokenScriptFields({ script: { segments: 'not an array' } })).toEqual([])
+    expect(readSpokenScriptFields({ script: { segments: [{ timing: '0:00' }] } })).toEqual([])
+    expect(readSpokenScriptFields(null)).toEqual([])
   })
 })
 

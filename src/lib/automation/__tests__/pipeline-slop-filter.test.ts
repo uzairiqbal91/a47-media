@@ -39,28 +39,40 @@ const firstIndex = (needle: string): number => {
 
 describe('U5 — the text/audio seam sits between the placeholder strip and the Sources append (KTD5)', () => {
   it('filters AFTER the inline-image placeholder strip', () => {
-    expect(firstIndex('stripInlineImagePlaceholders')).toBeLessThan(firstIndex("seam: isTextFormat ? 'pipeline-text'"))
+    expect(firstIndex('stripInlineImagePlaceholders')).toBeLessThan(firstIndex('const seamContext = {'))
   })
 
   it('filters BEFORE the Sources footnote is appended', () => {
     // R7's footnote clause has nothing to protect at this seam precisely because the footnote does
     // not exist yet — and the claim check judges the string that actually ships.
-    expect(firstIndex("seam: isTextFormat ? 'pipeline-text'")).toBeLessThan(firstIndex('appendFootnoteToTextContent(parsed'))
+    expect(firstIndex('const seamContext = {')).toBeLessThan(firstIndex('appendFootnoteToTextContent(parsed'))
   })
 
   it('filters BEFORE the content_outputs insert, so the persisted body is the filtered one', () => {
-    expect(firstIndex("seam: isTextFormat ? 'pipeline-text'")).toBeLessThan(firstIndex(".from('content_outputs')"))
+    expect(firstIndex('const seamContext = {')).toBeLessThan(firstIndex(".from('content_outputs')"))
+  })
+
+  it('reaches the SPOKEN body shape too, not only the article one', () => {
+    // The seam was gated on `resolveArticleBody` alone, which resolves article shapes only, so an
+    // audio row never entered the filter at all — caught by smoke test, not by a unit test.
+    expect(PIPELINE).toContain('readSpokenScriptFields(parsed)')
+    expect(PIPELINE).toContain('writeSpokenScriptField(next, field.path, value)')
+    // Both readers run under the SAME seam context, so neither can drift from the other's gating.
+    const seamAt = firstIndex('const seamContext = {')
+    const region = PIPELINE.slice(seamAt, firstIndex('appendFootnoteToTextContent(parsed'))
+    expect(region).toContain('resolveArticleBody(parsed)')
+    expect(region).toContain('readSpokenScriptFields(parsed)')
   })
 
   it('gates the rule set on the format fork — written for text, spoken for audio and video', () => {
     // The insertion point sits AFTER the fork, so audio and generic-video bodies flow through it.
-    expect(PIPELINE).toContain("seam: isTextFormat ? 'pipeline-text' : 'pipeline-audio'")
-    expect(PIPELINE).toContain("surface: isTextFormat ? 'written' : 'spoken'")
+    expect(PIPELINE).toContain("seam: (isTextFormat ? 'pipeline-text' : 'pipeline-audio')")
+    expect(PIPELINE).toContain("surface: (isTextFormat ? 'written' : 'spoken')")
   })
 
   it('resolves the body through the existing resolver and writes back through its counterpart', () => {
-    const seamAt = firstIndex("seam: isTextFormat ? 'pipeline-text'")
-    const region = PIPELINE.slice(seamAt - 600, seamAt + 800)
+    const seamAt = firstIndex('const seamContext = {')
+    const region = PIPELINE.slice(seamAt, seamAt + 1400)
     expect(region).toContain('resolveArticleBody(parsed)')
     expect(region).toContain('replaceArticleBody(parsed, resolvedBody, seamResult.text)')
   })
@@ -126,7 +138,7 @@ describe('U9 — the record and marker are written back once, at the funnel', ()
   })
 
   it('writes the record from exactly one place, so no branch can diverge', () => {
-    expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(2) // text/audio seam and carousel seam
+    expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(3) // article body, spoken body, carousel
     expect(indexOfAll('slop filter record not persisted')).toHaveLength(1)
   })
 })

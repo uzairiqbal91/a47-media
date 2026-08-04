@@ -59,7 +59,9 @@ import {
   CAROUSEL_CAPTION_CAP,
   CAROUSEL_HEADLINE_CAP,
   STORYBOARD_READER_FACING_PATHS,
+  readSpokenScriptFields,
   readStoryboardField,
+  writeSpokenScriptField,
   writeStoryboardField,
 } from '@/lib/content/slop/seam-fields'
 
@@ -978,21 +980,46 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // the SPOKEN one, because their audience is a listener and a rule about em dashes or title case
     // cannot reach them (R15, R16).
     {
+      const seamContext = {
+        seam: (isTextFormat ? 'pipeline-text' : 'pipeline-audio') as 'pipeline-text' | 'pipeline-audio',
+        surface: (isTextFormat ? 'written' : 'spoken') as 'written' | 'spoken',
+        workspaceId: run.client_workspace_id ?? null,
+        client,
+        metadata: run.metadata,
+        disclaimerTexts: [] as string[],
+        outletNames: provenanceSources.map((s) => s.source_name || '').filter(Boolean),
+      }
+
+      // An ARTICLE body — `content` / `body` / `full_text` / `conclusion`.
       const resolvedBody = resolveArticleBody(parsed)
       if (resolvedBody?.body) {
-        const seamResult = await filterAtSeam(resolvedBody.body, {
-          seam: isTextFormat ? 'pipeline-text' : 'pipeline-audio',
-          surface: isTextFormat ? 'written' : 'spoken',
-          workspaceId: run.client_workspace_id ?? null,
-          client,
-          metadata: run.metadata,
-          disclaimerTexts: [],
-          outletNames: provenanceSources.map((s) => s.source_name || '').filter(Boolean),
-        })
+        const seamResult = await filterAtSeam(resolvedBody.body, seamContext)
         if (seamResult.changed) {
           parsed = replaceArticleBody(parsed, resolvedBody, seamResult.text) as typeof parsed
         }
         slopFilterMetadata = seamResult.metadata
+      }
+
+      // A SPOKEN body — `script.segments[].script`. `resolveArticleBody` does not reach this shape,
+      // so gating the whole seam on it meant the audio branch never filtered anything. Caught by
+      // smoke test: an Audio Short completed with no filter log at all. Both shapes are handled now,
+      // and `pipeline-slop-filter.test.ts` asserts the audio branch is ENTERED rather than asserting
+      // that the spoken rule set behaves once you are inside it.
+      const spokenFields = readSpokenScriptFields(parsed)
+      if (spokenFields.length > 0) {
+        const filtered = await filterFieldsAtSeam(
+          spokenFields.map((f) => ({ value: f.value })),
+          seamContext,
+        )
+        let next: unknown = parsed
+        spokenFields.forEach((field, index) => {
+          const value = filtered.values[index]
+          if (typeof value === 'string' && value !== field.value) {
+            next = writeSpokenScriptField(next, field.path, value)
+          }
+        })
+        parsed = next as typeof parsed
+        slopFilterMetadata = filtered.metadata
       }
     }
 

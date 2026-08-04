@@ -35,6 +35,48 @@ export const STORYBOARD_READER_FACING_PATHS = [
   { path: ['sections', '*', 'text'] as const, charCap: CAROUSEL_BODY_CAP },
 ] as const
 
+/**
+ * ENG-126 U5 — the SPOKEN body, which `resolveArticleBody` does not reach.
+ *
+ * FOUND BY SMOKE TEST, NOT BY A UNIT TEST. The audio seam was wired at the right place and gated on
+ * `resolveArticleBody`, which resolves `content` / `body` / `full_text` / `conclusion` — the article
+ * shapes. An audio row is `{ script: { segments: [{ script, timing, segment_name }] } }`, so the
+ * resolver returned null and the filter silently never ran on a single audio piece. The run
+ * completed, the output was fine, and nothing anywhere said the seam had been skipped.
+ *
+ * The unit tests missed it because they exercised the filter WITH `surface: 'spoken'` — which proves
+ * the spoken rule set works, and proves nothing about whether the audio branch ever reaches it. A
+ * seam test has to assert the seam was ENTERED, not that the thing behind it behaves.
+ *
+ * Only `segments[].script` is spoken prose. `timing`, `segment_name` and `article_anchor` are
+ * production direction and a source quotation — the same allowlist discipline as R23's storyboard.
+ */
+export interface SpokenScriptField {
+  readonly path: readonly string[]
+  readonly value: string
+}
+
+export function readSpokenScriptFields(content: unknown): SpokenScriptField[] {
+  if (!content || typeof content !== 'object') return []
+  const script = (content as Record<string, unknown>).script
+  if (!script || typeof script !== 'object') return []
+  const segments = (script as Record<string, unknown>).segments
+  if (!Array.isArray(segments)) return []
+  const out: SpokenScriptField[] = []
+  segments.forEach((segment, index) => {
+    const value = (segment as Record<string, unknown> | null)?.script
+    if (typeof value === 'string' && value.trim()) {
+      out.push({ path: ['script', 'segments', String(index), 'script'], value })
+    }
+  })
+  return out
+}
+
+/** Write one spoken-script field back, non-mutating, creating nothing that was not there. */
+export function writeSpokenScriptField(content: unknown, path: readonly string[], value: string): unknown {
+  return writeStoryboardField(content, path, value)
+}
+
 export interface StoryboardField {
   /** Concrete path with array indices resolved, e.g. `['slides', '2', 'headline']`. */
   readonly path: readonly string[]
