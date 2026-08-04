@@ -99,7 +99,17 @@ describe('R22 — every seam’s own entry point is byte-identical under the shi
   const seams = SEAM_CEILINGS.map((c) => c.seam)
 
   it('covers every seam in the table — a new seam cannot skip this', () => {
-    expect(seams.length).toBe(SEAM_CEILINGS.length)
+    // `seams` is `SEAM_CEILINGS.map(...)`, so the coverage guarantee comes from the DERIVATION, not
+    // from an assertion: a row added to the table appears in `it.each` by construction.
+    //
+    // This used to also assert `seams.length === SEAM_CEILINGS.length`, which is a tautology — the
+    // two lengths cannot differ, so it could not fail under any mutation and credited the derivation
+    // with a check it never performed. Exactly the shape CONCEPTS.md's `Vacuous guard` names.
+    //
+    // What CAN fail is the table being empty, which would make every `it.each` below silently
+    // vacuous by generating zero cases. That is the assertion worth keeping. Completeness against
+    // the `SeamId` union — the genuinely independent check — lives in `seam-ceilings.test.ts`,
+    // which compares the table against a hand-maintained list rather than against itself.
     expect(seams.length).toBeGreaterThan(0)
   })
 
