@@ -155,11 +155,16 @@ export async function POST(
  * inserting it, and gating on anything other than the string we hand back would put the gate's
  * evidence out of step with the text the operator receives.
  *
- * The diff carries its OWN try/catch under its own log prefix. Letting a helper throw fall into the
- * enclosing catch would report a fact-check bug as "Rewrite failed" — a model-call failure the
- * operator would retry forever. A check that did not run degrades to a warning, never to a silent
- * pass and never to a refusal, because refusing on our own bug is a denial of service on a
+ * The whole decision carries its OWN try/catch under its own log prefix. Letting a helper throw fall
+ * into the enclosing catch would report a fact-check bug as "Rewrite failed" — a model-call failure
+ * the operator would retry forever. A check that did not run degrades to a warning, never to a
+ * silent pass and never to a refusal, because refusing on our own bug is a denial of service on a
  * transform that may be perfectly fine.
+ *
+ * The catch spans the DECISION AND THE RESPONSE IT BUILDS, not just the `factDiff` call. Wrapping
+ * only the call left the logging, the refusal, and the warning construction outside the guarantee,
+ * so a throw in any of them produced exactly the 502 the design exists to avoid — the opposite
+ * failure mode, reached through the code that was supposed to prevent it.
  */
 function factGatedResponse(
   contentOutputId: string,
@@ -167,9 +172,8 @@ function factGatedResponse(
   text: string,
   acknowledged: boolean,
 ): NextResponse {
-  let report: ReturnType<typeof factDiff>
   try {
-    report = factDiff(selectionText, text)
+    return decideOnFacts(contentOutputId, selectionText, text, acknowledged)
   } catch (e) {
     console.error('[fact-diff] check did not run:', (e as Error).message)
     return NextResponse.json({
@@ -180,13 +184,29 @@ function factGatedResponse(
       },
     })
   }
+}
 
+function decideOnFacts(
+  contentOutputId: string,
+  selectionText: string,
+  text: string,
+  acknowledged: boolean,
+): NextResponse {
+  const report = factDiff(selectionText, text)
   const invented = report.inventedNumbers
   const refused = invented.length > 0 && !acknowledged
 
   // R11 — BOTH halves of the outcome, on every call that reaches the diff. The gate's own
   // false-positive rate is unmeasured until it ships, so refusal rate, override rate, and the R16
   // locale gap all have to be derivable from this line alone.
+  //
+  // WHAT `acknowledged` DOES AND DOES NOT MEASURE. It counts the bypasses that went through the
+  // front door. It is not a count of every way the gate can be passed: `selectionText` is supplied
+  // by the caller, so the before-text the diff compares against is the caller's claim about what
+  // the passage said, never a re-read of the stored body. A caller that submits a before-text
+  // already containing the figure is not refused and not counted here. That costs no capability
+  // (the same operator can type the figure into the editor and save it), but it does bound this
+  // line: it measures ACKNOWLEDGED bypasses, not all of them.
   //
   // A DELIBERATE DEPARTURE from the `[claim-check] blocked` metadata-only discipline: the numeric
   // token VALUES are logged, because "which figures does this gate refuse" cannot be answered by a

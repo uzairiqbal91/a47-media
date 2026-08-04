@@ -766,7 +766,46 @@ describe('SelectionRewritePopover (U6)', () => {
     await screen.findByText('The fact check did not run on this rewrite.')
   })
 
-  it('a warning is cleared by the next rewrite — it never outlives the text it described', async () => {
+  it('a warning is cleared when the passage it described is itself rewritten clean', async () => {
+    let call = 0
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        ++call === 1
+          ? new Response(
+              JSON.stringify({
+                rewritten: 'Assets reached RM3.1bn.',
+                factWarning: { message: 'still introduces figures', invented_numbers: ['RM3.1bn'] },
+              }),
+              { status: 200 },
+            )
+          : // The SAME passage again, and this time the figure is gone from the document.
+            new Response(JSON.stringify({ rewritten: 'Assets grew strongly.' }), { status: 200 }),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    let input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn'))
+
+    selectParagraph(editor, 2)
+    input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'drop the figure' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(editor.getText()).toContain('Assets grew strongly.'))
+    expect(editor.getText()).not.toContain('RM3.1bn')
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+
+  /**
+   * The other half, and the one that was wrong. A warning describes a figure sitting in the
+   * document; a clean rewrite of a DIFFERENT passage says nothing about it. Retracting it there is
+   * the same defect as clearing on submit — the operator is left holding an accepted invented
+   * figure with nothing on screen saying so.
+   */
+  it('a warning SURVIVES a clean rewrite of a different passage — its figure is still in the document', async () => {
     let call = 0
     mockFetchRoutes({
       'rewrite-selection': () =>
@@ -794,7 +833,9 @@ describe('SelectionRewritePopover (U6)', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
 
     await waitFor(() => expect(editor.getText()).toContain('Third paragraph, tightened.'))
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    // RM3.1bn is still in paragraph 2, so the warning about it is still true.
+    expect(editor.getText()).toContain('RM3.1bn')
+    expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn')
   })
 
   it('a warning SURVIVES a failed retry — the text it describes is still in the document', async () => {

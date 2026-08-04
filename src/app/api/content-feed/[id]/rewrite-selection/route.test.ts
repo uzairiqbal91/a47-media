@@ -304,6 +304,28 @@ describe('fact-preservation gate (ENG-227 U2, R8–R11)', () => {
     expect(errorSpy.mock.calls.some((c) => String(c[0]).startsWith('[rewrite-selection]'))).toBe(false)
     errorSpy.mockRestore()
   })
+
+  it('a throw AFTER the diff degrades the same way — the guarantee covers the decision, not one call', async () => {
+    // The fail-open used to wrap the `factDiff` CALL only, leaving the logging, the refusal and the
+    // warning construction outside it. A throw in any of those fell to the enclosing catch and
+    // surfaced as "Rewrite failed" — the 502 this design exists to avoid, produced by the code
+    // meant to prevent it. Throwing from the R11 log is the cheapest way to reach that region.
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const throwingLog = vi.spyOn(console, 'log').mockImplementation(() => {
+      throw new Error('log sink unavailable')
+    })
+    llmResult = 'Assets reached RM3.1bn across the year.'
+
+    const res = await POST(rewrite(), ctx)
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.rewritten).toBe('Assets reached RM3.1bn across the year.')
+    expect(body.factWarning.message).toMatch(/did not run/i)
+    expect(errorSpy.mock.calls.some((c) => String(c[0]).startsWith('[fact-diff]'))).toBe(true)
+
+    throwingLog.mockRestore()
+    errorSpy.mockRestore()
+  })
 })
 
 /**
@@ -324,13 +346,24 @@ describe('rewrite-selection caller guard (KTD8, R10)', () => {
     'src/components/content-display/TextArticleEditor.tsx',
   ]
 
+  /**
+   * Scanned from the REPO ROOT, not from `src`. A caller under `scripts/`, `worker/`, or a new
+   * top-level directory reaches this route exactly as easily as one under `src`, and a guard that
+   * cannot see them reports "human callers only" about a place it never looked. The ignore list is
+   * build output and vendored code, which cannot be a caller we own.
+   */
+  const IGNORED_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'coverage', 'design-ref', '.vercel'])
+  /** Any source form that can issue a fetch, not just the two this repo happens to use today. */
+  const SCANNED_FILES = /\.(ts|tsx|js|jsx|mjs|cjs)$/
+
   function filesReferencingRoutePath(root: string): string[] {
     const hits: string[] = []
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue
         const full = path.join(dir, entry.name)
         if (entry.isDirectory()) walk(full)
-        else if (/\.(ts|tsx)$/.test(entry.name) && fs.readFileSync(full, 'utf8').includes(ROUTE_PATH_SEGMENT)) {
+        else if (SCANNED_FILES.test(entry.name) && fs.readFileSync(full, 'utf8').includes(ROUTE_PATH_SEGMENT)) {
           hits.push(path.relative(process.cwd(), full))
         }
       }
@@ -340,7 +373,29 @@ describe('rewrite-selection caller guard (KTD8, R10)', () => {
   }
 
   it('no file outside the pinned allowlist reaches the route', () => {
-    expect(filesReferencingRoutePath(path.join(process.cwd(), 'src'))).toEqual(ALLOWED)
+    expect(filesReferencingRoutePath(process.cwd())).toEqual(ALLOWED)
+  })
+
+  it('positive control: the scan covers a caller OUTSIDE src and in another source form', () => {
+    // The two boundaries the guard used to be blind to, asserted together so neither can narrow
+    // again silently. A guard is only as good as the ground it walks.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eng227-caller-guard-root-'))
+    try {
+      fs.mkdirSync(path.join(dir, 'scripts'))
+      fs.writeFileSync(
+        path.join(dir, 'scripts', 'dispatcher.mjs'),
+        `await fetch('/api/content-feed/x/${ROUTE_PATH_SEGMENT}', { method: 'POST' })`,
+      )
+      fs.mkdirSync(path.join(dir, 'node_modules'))
+      fs.writeFileSync(
+        path.join(dir, 'node_modules', 'vendored.ts'),
+        `fetch('/api/content-feed/x/${ROUTE_PATH_SEGMENT}')`,
+      )
+      // The script is seen; the vendored copy is correctly ignored.
+      expect(filesReferencingRoutePath(dir)).toHaveLength(1)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('positive control: the scan finds a fixture that does reference the path', () => {

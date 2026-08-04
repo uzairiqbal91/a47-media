@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import type { Dispatch, SetStateAction } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import type { Editor } from '@tiptap/core'
 import { AlertCircle, Check, Loader2, Sparkles, X } from 'lucide-react'
@@ -303,8 +304,14 @@ function SelectionRewritePopover({
 }: {
   editor: Editor
   contentId: string
-  /** Raised with a warning the route attached to a 200, or `null` to clear a stale one (R12). */
-  onFactWarning: (warning: { message: string; figures: string[] } | null) => void
+  /**
+   * Raised with a warning the route attached to a 200, or `null` to clear a stale one (R12).
+   *
+   * Takes a state ACTION, not just a value, because clearing is conditional on the warning already
+   * standing — the popover has to read it to decide whether it is still true.
+   */
+  onFactWarning: Dispatch<SetStateAction<{ message: string; figures: string[] } | null>>
+
 }) {
   const [menu, setMenu] = useState<SelectionMenu | null>(null)
   const [instruction, setInstruction] = useState('')
@@ -534,7 +541,27 @@ function SelectionRewritePopover({
         .insertContentAt({ from, to }, parseMarkdownToNodes(editor, rewritten))
         .run()
       // Raised only after the swap landed, so a warning never outlives the text it describes.
-      onFactWarning(asFactWarning(data))
+      //
+      // A clean result clears a STANDING warning only when that warning's figures are actually gone
+      // from the document. Clearing unconditionally was the same defect as the submit-start clear
+      // this component already removed, reached from the other side: override a refusal on
+      // paragraph 2, then cleanly rewrite paragraph 3, and the banner naming the accepted figure
+      // vanished while the figure sat untouched in paragraph 2. The operator then saves an
+      // unverified figure with nothing on screen saying so.
+      //
+      // A warning carrying NO figures (the "check did not run" case) is not verifiable this way, so
+      // it keeps the previous behaviour and is cleared by the next clean rewrite.
+      const nextWarning = asFactWarning(data)
+      if (nextWarning) {
+        onFactWarning(nextWarning)
+      } else {
+        const docText = editor.getText()
+        onFactWarning((prev) =>
+          prev && prev.figures.length > 0 && prev.figures.some((figure) => docText.includes(figure))
+            ? prev
+            : null,
+        )
+      }
       setMenu((cur) => (cur && cur.from === from && cur.to === to ? null : cur))
       setInstruction('')
       setPhase({ kind: 'input' })

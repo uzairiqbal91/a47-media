@@ -165,6 +165,28 @@ describe('factDiff — markdown structure is not a figure (R15 / KTD4)', () => {
     expect(report.inventedNumbers).toEqual(['2025'])
   })
 
+  it('AE17 extended: a MULTI-item list of year markers is still figures, not structure', () => {
+    // The item count alone corroborated this as a list and stripped both years — a silent miss of
+    // exactly what the gate exists to catch. `marked` reports the list's `start`, so a first marker
+    // too large to be an ordinal falls to the same fail-open branch as an uncorroborated list.
+    const report = factDiff('Takaful had a strong run.', '2025. A record year.\n2026. Growth continued.')
+    expect(report.inventedNumbers).toEqual(['2025', '2026'])
+  })
+
+  it('and a genuine list numbered above the ordinal bound reports its markers — the declared cost', () => {
+    // The other side of the same tie-break, stated so it cannot drift silently.
+    const high = '100. Takaful demand held up.\n101. Retakaful capacity tightened.'
+    const renumbered = '200. Takaful demand held up.\n201. Retakaful capacity tightened.'
+    expect(figures(high, renumbered).invented).toEqual(['200', '201'])
+  })
+
+  it('a link URL is not prose, but the label a reader sees is', () => {
+    // The URL run stops at the closing quote. Consuming to whitespace swallowed the anchor's own
+    // visible text, so an invented year wearing a link passed clean.
+    const report = factDiff('See the source.', 'See <a href="https://example.com/source">2025</a>.')
+    expect(report.inventedNumbers).toEqual(['2025'])
+  })
+
   it('a heading marker is not a figure, and a figure inside a heading still is', () => {
     const report = factDiff('## Review\n\nCapacity tightened.', '## 2025 review\n\nCapacity tightened.')
     expect(report.inventedNumbers).toEqual(['2025'])
@@ -312,5 +334,77 @@ describe('factDiff — degenerate inputs return a report rather than throwing (R
     const report = factDiff(before, after)
     expect(report.inventedNumbers).toEqual(['RM3.1bn'])
     expect(report.droppedNumbers).toEqual(['RM3.06bn'])
+  })
+})
+
+describe('the sign is part of the figure', () => {
+  it('a loss rewritten as a gain is a changed figure, not an unchanged one', () => {
+    // Without the sign both sides folded to 5 and the report came back completely empty — not
+    // invented, not even dropped. About the largest single-word fact change a financial passage
+    // can carry, and the gate said nothing had happened.
+    expect(figures('The change was -5%.', 'The change was 5%.')).toEqual({
+      invented: ['5%'],
+      dropped: ['-5%'],
+    })
+  })
+
+  it('the same for a signed currency amount', () => {
+    expect(figures('A loss of -RM3.1bn.', 'A gain of RM3.1bn.')).toEqual({
+      invented: ['RM3.1bn'],
+      dropped: ['-RM3.1bn'],
+    })
+  })
+
+  it('normalizes the sign into the magnitude', () => {
+    expect(magnitudeOf('-5')).toBe(-5)
+    expect(magnitudeOf('-3bn')).toBe(-3_000_000_000)
+  })
+
+  it('a hyphen that is not a sign stays not a sign', () => {
+    // A year range, a compound, and a numeric range each keep parsing as unsigned figures — the
+    // lookbehind already rules the hyphen out, and no space is allowed between sign and digits.
+    expect(figures('Covering 2024-2025.', 'Covering 2024-2025.')).toEqual({ invented: [], dropped: [] })
+    expect(figures('Since mid-2025.', 'Since mid-2025.')).toEqual({ invented: [], dropped: [] })
+    expect(magnitudeOf('mid-2025')).toBe(2025)
+  })
+})
+
+/**
+ * The DECLARED limits, pinned. Each is a product decision, not a defect — and each is pinned here
+ * precisely so a later change to it is a decision rather than an accident. The false-negative half
+ * matters most: nothing else in this suite would notice if these silently started or stopped
+ * reporting.
+ */
+describe('declared limits', () => {
+  it('FP: an idiomatic cardinal reads as an invented figure', () => {
+    expect(figures('It is the largest fund.', 'It is one of the largest funds.').invented).toEqual(['one'])
+  })
+
+  it('FP: a space-less script counts as one word, so the length delta understates it', () => {
+    const report = factDiff('short', '這是一個沒有空格的句子')
+    expect(report.wordsAfter).toBe(1)
+  })
+
+  it('FN: semantic kind is not in the key — Q3, third and 3 are one figure', () => {
+    expect(figures('The report covers Q3.', 'The report covers 3.')).toEqual({ invented: [], dropped: [] })
+    expect(magnitudeOf('Q3')).toBe(magnitudeOf('third'))
+  })
+
+  it('FN: non-Latin numerals are invisible to extraction', () => {
+    expect(normalizeNumberToken('٢٠٢٥')).toBeNull()
+  })
+
+  it('FN: word forms above ninety-nine parse as two figures, not one', () => {
+    expect(figures('Revenue hit 250 million.', 'Revenue hit two hundred fifty million.').invented).toEqual([
+      'two hundred',
+      'fifty million',
+    ])
+  })
+
+  it('FN: an unrepresentable digit run is skipped, so an absurd figure is invisible', () => {
+    // Pinned as the declared cost of not refusing on nonsense input. The adjacent test in the
+    // degenerate-input block asserts the same behaviour from the NaN side.
+    const huge = '9'.repeat(400)
+    expect(factDiff('Revenue held.', `Revenue was ${huge}.`).inventedNumbers).toEqual([])
   })
 })

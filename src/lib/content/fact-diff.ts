@@ -40,6 +40,33 @@ import { marked } from 'marked'
  *   3. WHITESPACE WORD COUNTING. `countWords`' documented caveat carries over: a script written
  *      without spaces (Chinese, Japanese, Thai) counts as one word, so the length delta understates
  *      it badly. Length is reported and never enforced, so this costs a signal, not a decision.
+ *   4. LIST → PROSE REFORMATTING. R15 strips a real list's markers, so rewriting `1. Revenue rose.`
+ *      / `2. Costs fell.` as `First, revenue rose. Second, costs fell.` reports `First` and `Second`
+ *      as invented. This fires on ordinary "make this a paragraph" work, not only on idioms.
+ *
+ * KNOWN FALSE-NEGATIVE CLASSES — figures this gate does NOT catch
+ * --------------------------------------------------------------
+ * Listed separately and deliberately. The list above could be read as saying the invented direction
+ * is COMPLETE and only over-eager; it is not, and a gate whose misses are undocumented is the shape
+ * that gets over-trusted. Every entry here is a figure that can change while the check reports
+ * nothing. The publish-time claim check remains the gate that judges a body against its sources.
+ *
+ *   A. SEMANTIC KIND IS NOT IN THE KEY. R2 mandates the percent fold, and ordinal forms fold onto
+ *      cardinals by design, so `Q3` / `third` / `3` / `3%` all share one key. A rewrite turning
+ *      "covers Q3" into "covers 3" — or "3 sources" into "3% growth" — compares equal.
+ *   B. LARGE INTEGERS ROUND, AND UNREPRESENTABLE ONES ARE SKIPPED. Magnitudes are IEEE-754
+ *      doubles, so two integers above 2^53 that differ in their last digits fold together, and a
+ *      digit run too long to be finite at all is dropped from extraction rather than reported.
+ *      Newsroom copy does not carry such figures; the alternative is refusing on nonsense input.
+ *   C. NON-LATIN NUMERALS. `\d` is ASCII 0-9. Arabic-Indic and other decimal-digit scripts are
+ *      invisible to extraction entirely — the Gulf copy this newsroom publishes can carry them.
+ *   D. WORD FORMS ABOVE NINETY-NINE. R3's grammar consumes at most two word tokens, so
+ *      "two hundred fifty million" parses as two figures rather than one. In the DROPPED direction
+ *      that is a missed signal; in the invented direction it produces the false positive of naming
+ *      figures the text never asserts.
+ *   E. THE BEFORE-TEXT IS THE CALLER'S. The helper compares the two strings it is handed. It cannot
+ *      know whether the "before" is really the passage the operator selected, so it measures what a
+ *      transform did to a given input — not what a caller chose to submit as that input.
  */
 
 // ── report ───────────────────────────────────────────────────────────────────────────────────────
@@ -187,29 +214,67 @@ const ENTITY_STOP_WORDS = new Set([
  * exists to catch (AE17). Requiring corroboration — a second item — costs only this: a single-item
  * ordered list that is RENUMBERED between before and after reports its marker. That is a flaggable
  * false positive with an override, versus a silent miss.
+ *
+ * ITEM COUNT ALONE IS NOT ENOUGH, and the original framing of "costs only this" was wrong in the
+ * dangerous direction. `2025. A record year\n2026. Growth continued` is TWO items, so counting
+ * corroborated it as structure and stripped both years — a silent miss of exactly the invented
+ * figures this gate exists to catch. The second corroboration below closes that.
  */
 const MIN_ORDERED_LIST_ITEMS = 2
+
+/**
+ * …and its first marker must be a plausible list ordinal, not a year.
+ *
+ * `marked` hands us the discriminator directly: the list token carries `start`, which is 2025 for
+ * `2025. …`, 1 for `1. / 2.`, and 3 for a list that legitimately begins mid-sequence. A real
+ * numbered list in a selected passage starts at a small ordinal; a pair of years does not. 99 is
+ * generous for a fragment cut out of a document — well above any list a rewritable passage holds,
+ * and far below a year.
+ *
+ * A list above this bound falls to the SAME fail-open branch as an uncorroborated one: its markers
+ * stay in the prose and get compared. The cost is the declared false positive (a high-numbered list
+ * renumbered between before and after reports its markers); the alternative is the silent miss.
+ */
+const MAX_STRUCTURAL_LIST_START = 99
 
 // ── markdown structure (R15 / KTD4) ──────────────────────────────────────────────────────────────
 
 /** The shape of `marked.lexer` output this module reads. Narrower than marked's own union by design. */
 interface LexToken {
-  type: string
+  /** Optional because a TABLE CELL carries none — see `LexCell`. Absent lands on `collect`'s default arm. */
+  type?: string
   raw?: string
   text?: string
   tokens?: LexToken[]
   items?: LexToken[]
   ordered?: boolean
-  header?: LexToken[]
-  rows?: LexToken[][]
+  /** The first marker's value: 2025 for `2025. …`, 1 for `1. / 2.`. See MAX_STRUCTURAL_LIST_START. */
+  start?: number
+  header?: LexCell[]
+  rows?: LexCell[][]
+}
+
+/**
+ * A table cell. Deliberately NOT a `LexToken`: marked's `Tokens.TableCell` has no `type` field at
+ * all, so declaring one here would hand a future maintainer a field that is always `undefined`.
+ * Only `text` is ever read off a cell.
+ */
+interface LexCell {
+  text?: string
 }
 
 /**
  * A URL is a locator, not a figure. `…/2025/takaful-record` carries digits that are not claims, and
  * a rewrite that re-links a source would otherwise read as inventing them.
+ *
+ * The run STOPS at a quote or angle bracket rather than at whitespace. `\S+` ran straight through
+ * the closing quote of an HTML href and swallowed the link's own visible label:
+ * `<a href="https://example.com/source">2025</a>` lost the `2025` a reader plainly sees, so an
+ * invented year wearing a link passed the gate clean. A URL never contains an unescaped `"`, `'`,
+ * `<` or `>`, so stopping there costs nothing and keeps the label in the prose.
  */
 function stripUrls(text: string): string {
-  return text.replace(/(?:https?:\/\/|www\.)\S+/gi, ' ')
+  return text.replace(/(?:https?:\/\/|www\.)[^\s"'<>]+/gi, ' ')
 }
 
 /**
@@ -249,7 +314,12 @@ function collect(tokens: LexToken[] | undefined, out: string[]): void {
         break
       case 'list': {
         const items = token.items ?? []
-        const structural = !token.ordered || items.length >= MIN_ORDERED_LIST_ITEMS
+        // BOTH corroborations for an ordered list: enough items to be a sequence, AND a first
+        // marker small enough to be an ordinal rather than a year. Either one alone is a silent
+        // miss — see MIN_ORDERED_LIST_ITEMS / MAX_STRUCTURAL_LIST_START.
+        const structural =
+          !token.ordered ||
+          (items.length >= MIN_ORDERED_LIST_ITEMS && (token.start ?? 1) <= MAX_STRUCTURAL_LIST_START)
         for (const item of items) {
           if (structural) {
             // `item.tokens` is the content BENEATH the marker, so `1.` / `3)` never reach
@@ -297,9 +367,18 @@ const WORD_NUMBER_ALT = Object.keys({ ...ONES, ...TENS, ...ORDINAL_WORDS })
  * The leading lookbehind is what keeps `PRU15` out — a digit welded to letters is part of a name,
  * not a figure (AE6). Trailing sentence punctuation is never consumed, so `… in 2025.` and a
  * mid-sentence `2025` produce the same token (AE5, R4).
+ *
+ * THE SIGN IS PART OF THE FIGURE. Without it `-5%` and `5%` folded to the same key, so a rewrite
+ * turning a loss into a gain — about the largest single-word fact change a financial passage can
+ * carry — compared EQUAL and reported nothing at all: not invented, not even dropped.
+ *
+ * It is captured tightly on purpose. No space is allowed between the sign and the figure, so a dash
+ * used as punctuation (`revenue — 5% up`) is not read as a minus, and the lookbehind already means a
+ * hyphen with a digit or letter before it (`2024-2025`, `mid-2025`, a `5-10` range) never reaches
+ * this group — those keep parsing as separate unsigned figures, which is correct.
  */
 const DIGIT_NUMBER_RE = new RegExp(
-  `(?<![A-Za-z0-9])(?:(${CURRENCY_PREFIX})\\s?)?` +
+  `(?<![A-Za-z0-9])([-+])?(?:(${CURRENCY_PREFIX})\\s?)?` +
     '(\\d[\\d,]*(?:\\.\\d+)?)' +
     '(?:(?:st|nd|rd|th)(?![A-Za-z]))?' +
     `(?:\\s(${SCALE_WORD_ALT})(?![A-Za-z])|(${SCALE_ABBR_ALT})(?![A-Za-z]))?` +
@@ -350,8 +429,12 @@ function mentionsIn(prose: string): NumberMention[] {
   DIGIT_NUMBER_RE.lastIndex = 0
   let m: RegExpExecArray | null
   while ((m = DIGIT_NUMBER_RE.exec(prose)) !== null) {
-    const [surface, prefix, digits, scaleWord, scaleAbbr, currencyWord] = m
+    const [surface, sign, prefix, digits, scaleWord, scaleAbbr, currencyWord] = m
     const base = Number(digits.replace(/,/g, ''))
+    // A run too long for a double is skipped rather than reported as NaN — a deliberate, tested
+    // decision, and declared as false-negative class B. Surfacing it instead would refuse on
+    // degenerate input; skipping it makes an absurd figure invisible. Both are wrong somewhere,
+    // and this one is wrong only where the input is already nonsense.
     if (!Number.isFinite(base)) continue
     const scale =
       (scaleWord ? SCALE_WORDS[scaleWord.toLowerCase()] : undefined) ??
@@ -359,7 +442,7 @@ function mentionsIn(prose: string): NumberMention[] {
       1
     mentions.push({
       surface: surface.trim(),
-      magnitude: base * scale,
+      magnitude: (sign === '-' ? -1 : 1) * base * scale,
       unit: currencyCode(prefix) || currencyCode(currencyWord),
     })
   }
