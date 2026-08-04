@@ -1,5 +1,5 @@
 ---
-title: "The anti-slop filter's two pre-registered stop conditions were evaluated before any transform was built — one fired and the other could not be evaluated, so the filter ships as a detector"
+title: "The anti-slop filter's two pre-registered stop conditions were evaluated before any transform was built — one fired and was overruled, the other could not be evaluated, so the filter ships as a detector"
 date: "2026-08-04"
 category: "code-quality"
 module: "src/lib/content/slop/, scripts/slop-baseline.ts, scripts/corpus/build-human-reference.ts"
@@ -21,7 +21,7 @@ tags:
   - false-positives
 ---
 
-# Both pre-registered stop conditions were evaluated before a transform existed. One fired; the other could not be evaluated. The filter ships as a detector.
+# Both pre-registered stop conditions were evaluated before a transform existed. One fired and was overruled; the other could not be evaluated. The filter is built in full and ships as a detector.
 
 ## Context
 
@@ -79,13 +79,42 @@ neither fires nor clears, and *that is not the same as "not measured yet"*: the 
 corpus, and the corpus is too small to license a rate. The fixture is committed at
 `scripts/corpus/human-reference.json` with its own floor verdict.
 
-## The consequence, which is the plan's own instruction
+## What was decided, and what shipped
 
-`SHIPPED_SLOP_CONFIG.detectOnly` is **every pattern**. The filter detects and records; it edits
-nothing. That is R28's stated behaviour below the floor, and it is a measured outcome rather than a
-placeholder. The moment more clients connect a site, re-run
-`scripts/corpus/build-human-reference.ts`; if the floor is met, the rules measured under 8 flags per
-1,000 words on human copy begin auto-fixing and the rest stay detect-only.
+Stop condition 2 was surfaced to the operator with its sensitivity analysis and **overruled**: the
+structural stage (U3) was built anyway. That is recorded here rather than argued with — the gate
+existed to make the decision visible and informed, and it did.
+
+Stop condition 1 was not overruled, because it was never adverse: it is unevaluable, and R28's
+consequence for an unmeasured catalogue is not a judgement call.
+
+So all ten units are built and wired at all six seams, and:
+
+`SHIPPED_SLOP_CONFIG.detectOnly` is **every pattern**. The filter runs at every seam, scans, writes
+its change record and its re-entry marker — and edits nothing. That is R28's stated behaviour below
+the floor, and it is a measured outcome rather than a placeholder.
+
+**Turning it on is one line**, and it should not be taken lightly: `detectOnly: PATTERN_IDS` →
+`detectOnly: []` in `src/lib/content/slop/config.ts` makes every rule auto-fix on every client's
+output with no evidence that the catalogue is fair to Malaysian or Gulf English. The measured
+consequence of the deterministic half alone is a 12.7% flag reduction on the text cohort; the
+structural half rewrites sentences with a model. The proper unblock is a corpus: the moment more
+clients connect a site, re-run `scripts/corpus/build-human-reference.ts`, and if the floor is met the
+rules measured under 8 flags per 1,000 words on human copy begin auto-fixing while the rest stay
+detect-only, automatically.
+
+### What is NOT done
+
+- **The migration is not applied.** `supabase/migrations/20260804_story_scenes_slop_filter_marker.sql`
+  is hand-run, like all `story_*` DDL, and must be applied and probed on prod before the Story Studio
+  seam ships. Its verification queries are in the file.
+- **R22's claim-check regression is not re-measured.** Wiring a seam changes the body distribution
+  the ENG-171 calibration was measured against. With every rule detect-only the bodies are currently
+  byte-identical, so there is nothing yet to re-measure — but that stops being true the moment
+  `detectOnly` is emptied, and the re-measurement is a precondition of that change, not a follow-up.
+- **Per-seam residuals for the storyboard and script seams** are unmeasured. The frozen sample
+  carries no Infographic rows, and its audio and video rows store markup rather than prose, so those
+  numbers have to come from each seam's own persisted output.
 
 ## Three things the instrument audit found, which are the reusable part
 
