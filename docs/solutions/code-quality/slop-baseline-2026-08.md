@@ -1,0 +1,141 @@
+# ENG-126 — anti-slop baseline
+
+Run 2026-08-04 · config `shipped` · **no model calls** · read-only.
+
+**Both absolute counts below are FLOORS, not rates.** The catalogue is 27 documented patterns; that
+is what is written down, not what exists. A residual of zero would mean "no documented tell
+survives", never "the writing is good" — the subjective half was measured by ENG-126 and does not
+reproduce.
+
+**Audio and video rows are excluded from every reader-facing claim.** Those rows store SSML markup
+and production direction rather than prose. They are scored and shown, and they mean nothing about
+reader-facing quality.
+
+## Headline
+
+**79.5% of 914 pieces carry at least one flag** from the expanded catalogue.
+Reader-facing cohorts only: **77.9%** of 845 pieces.
+
+## Pre-registered stop conditions
+
+| condition | verdict | detail |
+|---|---|---|
+| 2 — instance repair-class split (text cohort) | **FIRED — stop before U3** | 454/3728 instances mechanical = 12.2% (floor 50%) |
+| 1 — per-rule human vs generated flags/1k | **NOT EVALUABLE** | the corpus was built and is below R28’s floor, so no rate exists to compare — the condition neither fires nor clears |
+
+## Before-figure, by format
+
+| format | pieces | any tell | words | instances | flags/1k words |
+|---|---:|---:|---:|---:|---:|
+| graphic | 562 | 70.1% | 80111 | 864 | 10.79 |
+| text | 283 | 93.3% | 138106 | 3728 | 26.99 |
+| audio | 65 | 100.0% | 52569 | 1477 | 28.10 |
+| video | 4 | 100.0% | 3073 | 39 | 12.69 |
+
+## Before-figure, by prompt path
+
+| prompt path | pieces | any tell | words | instances | flags/1k words |
+|---|---:|---:|---:|---:|---:|
+| carousel prompt — NO rules | 562 | 70.1% | 80111 | 864 | 10.79 |
+| text prompts — rules present | 196 | 98.0% | 88039 | 2711 | 30.79 |
+| freeform prompt — NO rules | 87 | 82.8% | 50067 | 1017 | 20.31 |
+| Audio Short — other | 58 | 100.0% | 38322 | 1140 | 29.75 |
+| Podcast (2-person, 5-10 min) — other | 7 | 100.0% | 14247 | 337 | 23.65 |
+| 30-60 second video — other | 3 | 100.0% | 2491 | 17 | 6.82 |
+| 30-second video — other | 1 | 100.0% | 582 | 22 | 37.80 |
+
+## Before-figure, by spec
+
+| spec | pieces | any tell | words | instances | flags/1k words |
+|---|---:|---:|---:|---:|---:|
+| Carousel 5 | 267 | 61.4% | 28374 | 327 | 11.52 |
+| Carousel 7 | 176 | 76.7% | 27714 | 318 | 11.47 |
+| Carousel 10 | 101 | 83.2% | 23295 | 202 | 8.67 |
+| Custom Text | 78 | 85.9% | 48370 | 981 | 20.28 |
+| Newsletter | 64 | 100.0% | 28897 | 1103 | 38.17 |
+| LinkedIn Post | 63 | 100.0% | 20135 | 685 | 34.02 |
+| Audio Short | 58 | 100.0% | 38322 | 1140 | 29.75 |
+| Tweet Thread 12 | 24 | 100.0% | 10707 | 288 | 26.90 |
+| Blog Post Long | 21 | 100.0% | 21952 | 523 | 23.82 |
+| Quote Card | 16 | 68.8% | 681 | 17 | 24.96 |
+| Tweet Thread 5 | 13 | 100.0% | 2506 | 49 | 19.55 |
+| Text Post | 9 | 55.6% | 1697 | 36 | 21.21 |
+| Podcast (2-person, 5-10 min) | 7 | 100.0% | 14247 | 337 | 23.65 |
+| Tweet Thread 8 | 6 | 33.3% | 1424 | 10 | 7.02 |
+| Blog Post Short | 5 | 100.0% | 2418 | 53 | 21.92 |
+| 30-60 second video | 3 | 100.0% | 2491 | 17 | 6.82 |
+| Single-page carousel | 2 | 0.0% | 47 | 0 | 0.00 |
+| 30-second video | 1 | 100.0% | 582 | 22 | 37.80 |
+
+## Per-rule flags per 1,000 words — reader-facing generated cohort
+
+This is the comparator the first stop condition reads. A per-piece tell rate cannot supply it.
+
+| rule | repair | audience | instances | pieces | flags/1k words |
+|---|---|---|---:|---:|---:|
+| em-dash | mechanical | reader_only | 1314 | 199 | 6.02 |
+| often-empty-adverbs | mechanical | audience_agnostic | 1042 | 332 | 4.78 |
+| rule-of-three | structural | audience_agnostic | 649 | 337 | 2.97 |
+| dramatic-fragmentation | structural | audience_agnostic | 520 | 249 | 2.38 |
+| colon-reveal | structural | audience_agnostic | 466 | 251 | 2.14 |
+| title-case-heading | mechanical | reader_only | 175 | 44 | 0.80 |
+| banned-vocabulary | mechanical | audience_agnostic | 125 | 93 | 0.57 |
+| rhetorical-trope-opener | structural | audience_agnostic | 53 | 43 | 0.24 |
+| superficial-ing | structural | audience_agnostic | 50 | 41 | 0.23 |
+| copula-avoidance | mechanical | audience_agnostic | 41 | 28 | 0.19 |
+| mid-sentence-bold | mechanical | reader_only | 39 | 16 | 0.18 |
+| vague-attribution | structural | audience_agnostic | 28 | 16 | 0.13 |
+| curly-quotes | mechanical | reader_only | 27 | 15 | 0.12 |
+| excessive-hedging | mechanical | audience_agnostic | 23 | 14 | 0.11 |
+| negative-parallelism | structural | audience_agnostic | 16 | 15 | 0.07 |
+| fake-profound-kicker | structural | audience_agnostic | 10 | 10 | 0.05 |
+| faux-insight-setup | structural | audience_agnostic | 5 | 5 | 0.02 |
+| filler-phrases | mechanical | audience_agnostic | 2 | 2 | 0.01 |
+| generic-conclusion | structural | audience_agnostic | 2 | 2 | 0.01 |
+| false-ranges | mechanical | audience_agnostic | 2 | 2 | 0.01 |
+| sycophantic-tone | mechanical | audience_agnostic | 2 | 2 | 0.01 |
+| knowledge-cutoff-disclaimer | structural | audience_agnostic | 1 | 1 | 0.00 |
+| emoji-in-heading | mechanical | reader_only | 0 | 0 | 0.00 |
+| inline-header-vertical-list | structural | reader_only | 0 | 0 | 0.00 |
+| synonym-cycling | structural | audience_agnostic | 0 | 0 | 0.00 |
+| chatbot-artifacts | mechanical | audience_agnostic | 0 | 0 | 0.00 |
+| challenges-future-prospects | structural | audience_agnostic | 0 | 0 | 0.00 |
+
+## Repair-class split over classified flag instances
+
+Instances, not patterns. Em dashes are the largest single rule and their repair class is decided per
+instance, so a pattern-level label on that one rule would decide the gate by itself.
+
+| cohort | mechanical | ambiguous | structural | total | mechanical fraction | upper bound |
+|---|---:|---:|---:|---:|---:|---:|
+| text | 454 | 2048 | 1226 | 3728 | 12.2% | 42.0% |
+| graphic | 47 | 243 | 574 | 864 | 5.4% | 9.3% |
+
+**Upper bound** counts EVERY em dash instance as mechanical, including the ones KTD4 and R25 both
+refuse. It exists so the gate's verdict can be checked for robustness: if the fraction misses the
+floor at the upper bound too, no re-reading of the em dash classification reverses it.
+
+### Em dash sub-classes (reader-facing cohorts)
+
+| sub-class | instances | mechanically repairable |
+|---|---:|---|
+| independent-clause | 692 | no |
+| paired-no-comma | 178 | no |
+| appositive | 170 | yes |
+| paired-with-comma | 118 | no |
+| colon-substitute | 103 | no |
+| fragment-unresolved | 46 | no |
+| cluster | 7 | no |
+
+## Residual (R21)
+
+Not produced. `--filtered` needs the transform stages (U2, U3); until they ship there is no
+after-number, and re-scanning unfiltered rows would print the before-figure twice.
+
+## False-positive arm (R28)
+
+Not produced. **No rate is reported: the corpus is below R28's floor.** 24 pieces across 1 workspaces is below the floor (40/5); no rate may be read from it. Printing per-rule rates from 24 pieces across 1 workspace(s) would produce numbers that read as a measurement and would decide which rules edit a masthead's voice. Every rule therefore ships DETECT-AND-RECORD ONLY (R28), and the first stop condition is NOT EVALUABLE — it neither fires nor clears.
+
+## Findings
+
+- **Lens payload reaches the writer.** 40/40 sampled `lens_versions.json_payload` rows carry the flat six-string shape `lensDataToMarkdown` expects. The deferred type mismatch is NOT live.

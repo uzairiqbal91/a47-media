@@ -63,6 +63,25 @@ export interface EditorialGuidelinePayload {
    * Optional + nullable because pre-rel-007 drafts may not have it.
    */
   last_question_set_attempt?: QuestionSetAttempt | null
+  /**
+   * ENG-126 — the anti-slop filter's per-workspace controls (R11, R27, KTD7).
+   *
+   * It lives on the guideline version rather than on the lens payload because this surface already
+   * carries an approval workflow, which makes declaring a house style an APPROVED act. A draft's
+   * declaration counts for nothing: the filter's loader only ever reads the current approved row.
+   *
+   * `declared_patterns` names catalogue pattern ids and never a rate — the declared-style decision
+   * was taken over an unconditional ban AND over a rate cap.
+   *
+   * Optional + nullable: every guideline predating ENG-126 lacks it, and its absence means the full
+   * ruleset at full strength (R12).
+   */
+  slop_filter?: {
+    /** R27 — kill switch: disable every rule for this workspace on the next generation. */
+    disabled?: boolean
+    /** R11 — catalogue pattern ids this masthead declares as its own house style. */
+    declared_patterns?: string[]
+  } | null
 }
 
 /**
