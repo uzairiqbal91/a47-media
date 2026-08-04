@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { Editor } from '@tiptap/core'
-import { TextArticleEditor } from './TextArticleEditor'
+import { asFactInventedRefusal, asFactWarning, TextArticleEditor } from './TextArticleEditor'
 import { formatSourceFootnote } from '@/lib/content/sources'
+import { serializeTextArticleMarkdown } from '@/lib/editor/text-article-editor'
 
 /**
  * U5 (ENG-33, R7/R8/R9): the WYSIWYG editor loads markdown as formatted text (never showing
@@ -620,5 +621,422 @@ describe('SelectionRewritePopover (U6)', () => {
     // The document is untouched and the selection is still the original range.
     expect(editor.getText()).toContain('Second paragraph gets rewritten.')
     expect(editor.state.selection.empty).toBe(false)
+  })
+
+  // ── ENG-227 U3: the flagged state (R12) ──────────────────────────────────────────────────────
+
+  /** A passage carrying a figure, so a rewrite has something to preserve or invent. */
+  const FIGURE_PARAS = 'First paragraph stays.\n\nAssets reached RM3.06bn.\n\nThird paragraph stays.'
+  const REFUSAL = (figures: string[]) =>
+    new Response(
+      JSON.stringify({
+        error: `This rewrite introduces figures the passage did not contain: ${figures.join(', ')}.`,
+        code: 'fact_invented',
+        invented_numbers: figures,
+      }),
+      { status: 422 },
+    )
+
+  /** Bodies posted to the rewrite route, in call order. */
+  const rewriteBodies = () =>
+    (global.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .filter((c) => String(c[0]).includes('rewrite-selection'))
+      .map((c) => JSON.parse(String(c[1]?.body)) as Record<string, unknown>)
+
+  async function flagIt(figures: string[], initial = FIGURE_PARAS) {
+    const utils = setup(initial)
+    const editor = await waitForEditor(utils.getEditor)
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await screen.findByRole('button', { name: 'Rewrite again, unchecked' })
+    return { ...utils, editor }
+  }
+
+  it('a 422 fact_invented response names the figure, offers both actions, and inserts nothing', async () => {
+    mockFetchRoutes({ 'rewrite-selection': () => REFUSAL(['RM3.1bn']) })
+    const { editor } = await flagIt(['RM3.1bn'])
+
+    expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn')
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Rewrite again, unchecked' })).toBeInTheDocument()
+    // The refusal withheld the text and the editor inserted nothing.
+    expect(editor.getText()).toContain('Assets reached RM3.06bn.')
+    expect(editor.getText()).not.toContain('RM3.1bn')
+    // The decision is reachable from the keyboard without hunting for it.
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Retry' }))
+  })
+
+  it('AE19: a refusal carrying three invented figures renders all three', async () => {
+    mockFetchRoutes({ 'rewrite-selection': () => REFUSAL(['40', '12%', 'RM3.1bn']) })
+    await flagIt(['40', '12%', 'RM3.1bn'])
+
+    const alert = screen.getByRole('alert')
+    for (const figure of ['40', '12%', 'RM3.1bn']) expect(alert).toHaveTextContent(figure)
+  })
+
+  it('the flagged row carries role="alert"; the plain 502 error row does not', async () => {
+    mockFetchRoutes({ 'rewrite-selection': () => REFUSAL(['RM3.1bn']) })
+    const { unmount } = await flagIt(['RM3.1bn'])
+    expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn')
+    unmount()
+
+    mockFetchRoutes({
+      'rewrite-selection': () => new Response(JSON.stringify({ error: 'Rewrite failed — please try again' }), { status: 502 }),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await screen.findByText('Rewrite failed — please try again')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Rewrite again, unchecked' })).not.toBeInTheDocument()
+  })
+
+  it('rewrite-again-unchecked re-submits WITH the acknowledgement and inserts the returned text', async () => {
+    let call = 0
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        ++call === 1
+          ? REFUSAL(['RM3.1bn'])
+          : new Response(JSON.stringify({ rewritten: 'Assets reached RM3.1bn.' }), { status: 200 }),
+    })
+    const { editor } = await flagIt(['RM3.1bn'])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rewrite again, unchecked' }))
+    await waitFor(() => expect(editor.getText()).toContain('Assets reached RM3.1bn.'))
+
+    const bodies = rewriteBodies()
+    expect(bodies).toHaveLength(2)
+    // ONLY the override action carries it — the first, plain submit did not.
+    expect(bodies[0]).not.toHaveProperty('fact_check_override')
+    expect(bodies[1].fact_check_override).toBe(true)
+    expect(bodies[1].instruction).toBe('tighten this')
+  })
+
+  it('AE18: an acknowledged result that still carries a warning renders it alongside the inserted text', async () => {
+    let call = 0
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        ++call === 1
+          ? REFUSAL(['RM3.1bn'])
+          : new Response(
+              JSON.stringify({
+                rewritten: 'Assets reached RM3.1bn.',
+                factWarning: {
+                  message: 'This rewrite still introduces figures the passage did not contain: RM3.1bn.',
+                  invented_numbers: ['RM3.1bn'],
+                },
+              }),
+              { status: 200 },
+            ),
+    })
+    const { editor } = await flagIt(['RM3.1bn'])
+    fireEvent.click(screen.getByRole('button', { name: 'Rewrite again, unchecked' }))
+
+    await waitFor(() => expect(editor.getText()).toContain('Assets reached RM3.1bn.'))
+    // The warning survives the swap and names the figure, beside the text now in the document.
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn'))
+    expect(screen.queryByRole('button', { name: 'Rewrite again, unchecked' })).not.toBeInTheDocument()
+  })
+
+  it('a warning with no figures — the check did not run — still renders its message', async () => {
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        new Response(
+          JSON.stringify({
+            rewritten: 'Assets reached RM3.06bn.',
+            factWarning: { message: 'The fact check did not run on this rewrite.', invented_numbers: [] },
+          }),
+          { status: 200 },
+        ),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await screen.findByText('The fact check did not run on this rewrite.')
+  })
+
+  it('a warning is cleared when the passage it described is itself rewritten clean', async () => {
+    let call = 0
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        ++call === 1
+          ? new Response(
+              JSON.stringify({
+                rewritten: 'Assets reached RM3.1bn.',
+                factWarning: { message: 'still introduces figures', invented_numbers: ['RM3.1bn'] },
+              }),
+              { status: 200 },
+            )
+          : // The SAME passage again, and this time the figure is gone from the document.
+            new Response(JSON.stringify({ rewritten: 'Assets grew strongly.' }), { status: 200 }),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    let input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn'))
+
+    selectParagraph(editor, 2)
+    input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'drop the figure' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(editor.getText()).toContain('Assets grew strongly.'))
+    expect(editor.getText()).not.toContain('RM3.1bn')
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+
+  /**
+   * The other half, and the one that was wrong. A warning describes a figure sitting in the
+   * document; a clean rewrite of a DIFFERENT passage says nothing about it. Retracting it there is
+   * the same defect as clearing on submit — the operator is left holding an accepted invented
+   * figure with nothing on screen saying so.
+   */
+  it('a warning SURVIVES a clean rewrite of a different passage — its figure is still in the document', async () => {
+    let call = 0
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        ++call === 1
+          ? new Response(
+              JSON.stringify({
+                rewritten: 'Assets reached RM3.1bn.',
+                factWarning: { message: 'still introduces figures', invented_numbers: ['RM3.1bn'] },
+              }),
+              { status: 200 },
+            )
+          : new Response(JSON.stringify({ rewritten: 'Third paragraph, tightened.' }), { status: 200 }),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    let input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn'))
+
+    selectParagraph(editor, 3)
+    input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this too' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(editor.getText()).toContain('Third paragraph, tightened.'))
+    // RM3.1bn is still in paragraph 2, so the warning about it is still true.
+    expect(editor.getText()).toContain('RM3.1bn')
+    expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn')
+  })
+
+  it('a warning SURVIVES a failed retry — the text it describes is still in the document', async () => {
+    let call = 0
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        ++call === 1
+          ? new Response(
+              JSON.stringify({
+                rewritten: 'Assets reached RM3.1bn.',
+                factWarning: { message: 'still introduces figures', invented_numbers: ['RM3.1bn'] },
+              }),
+              { status: 200 },
+            )
+          : new Response(JSON.stringify({ error: 'Rewrite failed — please try again' }), { status: 502 }),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    let input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn'))
+
+    selectParagraph(editor, 3)
+    input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this too' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await screen.findByText('Rewrite failed — please try again')
+
+    // Nothing was swapped, so the warned passage stands — and so must its warning.
+    expect(editor.getText()).toContain('Assets reached RM3.1bn.')
+    expect(screen.getByRole('alert')).toHaveTextContent('RM3.1bn')
+  })
+
+  it('the inserted text matches the text the route returned — clean path and overridden path', async () => {
+    const RETURNED = 'Assets reached RM3.06bn in the period under review.'
+    mockFetchRoutes({ 'rewrite-selection': () => new Response(JSON.stringify({ rewritten: RETURNED }), { status: 200 }) })
+    const clean = setup(FIGURE_PARAS)
+    const cleanEditor = await waitForEditor(clean.getEditor)
+    selectParagraph(cleanEditor, 2)
+    let input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    // Byte-for-byte in the serialized document, on the path where the verdict is load-bearing.
+    await waitFor(() => expect(serializeTextArticleMarkdown(cleanEditor)).toContain(RETURNED))
+    clean.unmount()
+
+    let call = 0
+    const OVERRIDDEN = 'Assets reached RM3.1bn in the period under review.'
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        ++call === 1 ? REFUSAL(['RM3.1bn']) : new Response(JSON.stringify({ rewritten: OVERRIDDEN }), { status: 200 }),
+    })
+    const { editor } = await flagIt(['RM3.1bn'])
+    fireEvent.click(screen.getByRole('button', { name: 'Rewrite again, unchecked' }))
+    await waitFor(() => expect(serializeTextArticleMarkdown(editor)).toContain(OVERRIDDEN))
+  })
+
+  it('a GFM table round-trips into the document — figures cluster in tables', async () => {
+    const TABLE = '| Year | Revenue |\n| --- | --- |\n| 2024 | RM3.06bn |'
+    mockFetchRoutes({ 'rewrite-selection': () => new Response(JSON.stringify({ rewritten: TABLE }), { status: 200 }) })
+    const { getEditor, container } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'make this a table' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() => expect(container.querySelector('.ProseMirror table')).not.toBeNull())
+    expect(editor.getText()).toContain('RM3.06bn')
+  })
+
+  it('a preset-initiated rewrite that is flagged can be overridden, replaying the PRESET instruction', async () => {
+    let call = 0
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        ++call === 1
+          ? REFUSAL(['RM3.1bn'])
+          : new Response(JSON.stringify({ rewritten: 'Assets reached RM3.1bn.' }), { status: 200 }),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    await screen.findByLabelText('Rewrite instruction')
+    // A preset never calls setInstruction, so the input stays empty — a retry reading the input
+    // would submit nothing and the override would be unreachable from this entry point.
+    fireEvent.click(screen.getByRole('button', { name: 'Shorter' }))
+
+    await screen.findByRole('button', { name: 'Rewrite again, unchecked' })
+    fireEvent.click(screen.getByRole('button', { name: 'Rewrite again, unchecked' }))
+    await waitFor(() => expect(editor.getText()).toContain('Assets reached RM3.1bn.'))
+
+    const bodies = rewriteBodies()
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1].instruction).toBe('Make this shorter')
+    expect(bodies[1].fact_check_override).toBe(true)
+  })
+
+  it('the presets are hidden while flagged, and a later preset carries NO acknowledgement', async () => {
+    mockFetchRoutes({ 'rewrite-selection': () => REFUSAL(['RM3.1bn']) })
+    const { editor } = await flagIt(['RM3.1bn'])
+    expect(screen.queryByRole('button', { name: 'Shorter' })).not.toBeInTheDocument()
+
+    // A fresh selection clears the flagged state and brings the presets back.
+    selectParagraph(editor, 3)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Rewrite again, unchecked' })).not.toBeInTheDocument())
+    fireEvent.click(await screen.findByRole('button', { name: 'Shorter' }))
+
+    await waitFor(() => expect(rewriteBodies()).toHaveLength(2))
+    expect(rewriteBodies()[1]).not.toHaveProperty('fact_check_override')
+  })
+
+  it('Escape from the flagged state closes the popover and leaves the passage untouched', async () => {
+    mockFetchRoutes({ 'rewrite-selection': () => REFUSAL(['RM3.1bn']) })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    await screen.findByLabelText('Rewrite instruction')
+    fireEvent.click(screen.getByRole('button', { name: 'Shorter' }))
+
+    const override = await screen.findByRole('button', { name: 'Rewrite again, unchecked' })
+    // Focus is on an ACTION, not the input — an input-bound Escape handler would never fire here.
+    fireEvent.keyDown(override, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Rewrite selection' })).not.toBeInTheDocument())
+    expect(editor.getText()).toContain('Assets reached RM3.06bn.')
+    expect(editor.getText()).not.toContain('RM3.1bn')
+  })
+
+  it('a new selection clears the flagged state', async () => {
+    mockFetchRoutes({ 'rewrite-selection': () => REFUSAL(['RM3.1bn']) })
+    const { editor } = await flagIt(['RM3.1bn'])
+
+    selectParagraph(editor, 3)
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(await screen.findByLabelText('Rewrite instruction')).toBeInTheDocument()
+  })
+
+  it('a 422 missing `code` falls through to the plain error path', async () => {
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        new Response(JSON.stringify({ error: 'Something else went wrong', invented_numbers: ['RM3.1bn'] }), { status: 422 }),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await screen.findByText('Something else went wrong')
+    expect(screen.queryByRole('button', { name: 'Rewrite again, unchecked' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(editor.getText()).toContain('Assets reached RM3.06bn.')
+  })
+
+  it('a coded refusal with an EMPTY figure list falls through to the plain error path', async () => {
+    mockFetchRoutes({
+      'rewrite-selection': () =>
+        new Response(JSON.stringify({ error: 'Refused', code: 'fact_invented', invented_numbers: [] }), { status: 422 }),
+    })
+    const { getEditor } = setup(FIGURE_PARAS)
+    const editor = await waitForEditor(getEditor)
+    selectParagraph(editor, 2)
+    const input = await screen.findByLabelText('Rewrite instruction')
+    fireEvent.change(input, { target: { value: 'tighten this' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    // A flagged state that names no figure is exactly the mysterious refusal R9 exists to prevent.
+    await screen.findByText('Refused')
+    expect(screen.queryByRole('button', { name: 'Rewrite again, unchecked' })).not.toBeInTheDocument()
+  })
+})
+
+describe('asFactInventedRefusal / asFactWarning (U3, KTD7)', () => {
+  it('reads a well-formed refusal and rejects everything else', () => {
+    expect(asFactInventedRefusal({ code: 'fact_invented', invented_numbers: ['RM3.1bn'] })).toEqual({
+      figures: ['RM3.1bn'],
+    })
+    expect(asFactInventedRefusal({ invented_numbers: ['RM3.1bn'] })).toBeNull()
+    expect(asFactInventedRefusal({ code: 'other', invented_numbers: ['RM3.1bn'] })).toBeNull()
+    expect(asFactInventedRefusal({ code: 'fact_invented' })).toBeNull()
+    expect(asFactInventedRefusal({ code: 'fact_invented', invented_numbers: [] })).toBeNull()
+    expect(asFactInventedRefusal({ code: 'fact_invented', invented_numbers: 'RM3.1bn' })).toBeNull()
+  })
+
+  it('drops non-string figures rather than rendering them', () => {
+    expect(asFactInventedRefusal({ code: 'fact_invented', invented_numbers: [null, 'RM3.1bn', 7] })).toEqual({
+      figures: ['RM3.1bn'],
+    })
+  })
+
+  it('reads a warning, including a figure-less one, and rejects a message-less shape', () => {
+    expect(asFactWarning({ factWarning: { message: 'did not run', invented_numbers: [] } })).toEqual({
+      message: 'did not run',
+      figures: [],
+    })
+    expect(asFactWarning({ factWarning: { invented_numbers: ['RM3.1bn'] } })).toBeNull()
+    expect(asFactWarning({ factWarning: { message: '   ' } })).toBeNull()
+    expect(asFactWarning({})).toBeNull()
+    expect(asFactWarning({ factWarning: 'nope' })).toBeNull()
   })
 })

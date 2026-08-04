@@ -28,6 +28,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { callOpenRouter } from '../src/lib/ai'
+import { factDiff } from '@/lib/content/fact-diff'
 
 const envPath = ['.env.local', '../../../.env.local'].find((p) => { try { readFileSync(p); return true } catch { return false } })
 if (!envPath) throw new Error('.env.local not found')
@@ -67,14 +68,25 @@ const SYSTEM = [
 ].join('')
 
 // ── fidelity ──────────────────────────────────────────────────────────────────
-const STOP = new Set(['The','A','An','This','That','These','Those','It','In','On','At','For','And',
-  'But','Or','If','When','While','With','From','By','To','As','We','You','They','He','She','His',
-  'Her','Their','Our','Its','What','Why','How','Not','No','So','Here','There','Now','Then','Your'])
-
-const numbersIn = (t: string) => new Set((t.match(/\b\d[\d,.]*\s?(?:%|billion|million|bn|m)?\b/gi) ?? [])
-  .map((s) => s.replace(/\s+/g, ' ').trim().toLowerCase()))
-const entitiesIn = (t: string) => new Set((t.match(/(?<=[a-z,;:]\s)[A-Z][a-zA-Z]{2,}/g) ?? []).filter((w) => !STOP.has(w)))
-const missing = <T,>(a: Set<T>, b: Set<T>) => Array.from(a).filter((x) => !b.has(x))
+// The diff now comes from `src/lib/content/fact-diff.ts` (ENG-227 U1/R14). The inline copy that
+// used to live here is DELETED, not wrapped: it cost two false positives that took real time to
+// disprove — a position-dependent entity matcher that reported `PRU15` as invented when it appeared
+// once in each text, and `2025.` reading as a dropped `2025` — and both were still live here. The
+// helper fixes both and, unlike `scripts/**`, sits inside the vitest include set.
+//
+// FIELD MAPPING — the direction of each diff, written out because a swapped mapping type-checks
+// perfectly and would silently report inventions as drops:
+//
+//   report.droppedNumbers   → numsDropped    (in the ORIGINAL, gone from the edit)
+//   report.inventedNumbers  → numsInvented   (in the EDIT, absent from the original — disqualifying)
+//   report.droppedEntities  → entDropped     (in the ORIGINAL, gone from the edit)
+//   report.addedEntities    → entInvented    (in the EDIT, absent from the original)
+//   report.wordsBefore      → wordsOrig
+//   report.wordsAfter       → wordsEdit
+//   report.wordDeltaPct     → pct            (already rounded; the local expression is gone)
+//
+// `factDiff(original, edited)` — before is the original, after is the edit. Reversing the arguments
+// swaps every row above at once.
 
 async function main() {
   console.log(`system prompt: ${SYSTEM.length} chars (humanizer ${HUMANIZER.length} + no-ai-slop ${NOSLOP.length} + eval ${NOSLOP_EVAL.length})\n`)
@@ -102,16 +114,14 @@ async function main() {
     if (!edited.trim()) throw new Error(`item ${i + 1}: empty edit — refusing to score an empty rewrite`)
     if (/"changed"\s*:|^\s*\{/.test(edited)) throw new Error(`item ${i + 1}: envelope leaked into the draft`)
 
-    const w = (t: string) => t.split(/\s+/).filter(Boolean).length
-    const [nO, nE] = [numbersIn(original), numbersIn(edited)]
-    const [eO, eE] = [entitiesIn(original), entitiesIn(edited)]
+    const fidelity = factDiff(original, edited)
     const flip = Math.random() < 0.5
 
     out.push({
       n: i + 1, ...p, original, edited, changed,
-      wordsOrig: w(original), wordsEdit: w(edited),
-      numsDropped: missing(nO, nE), numsInvented: missing(nE, nO),
-      entDropped: missing(eO, eE), entInvented: missing(eE, eO),
+      wordsOrig: fidelity.wordsBefore, wordsEdit: fidelity.wordsAfter, pct: fidelity.wordDeltaPct,
+      numsDropped: fidelity.droppedNumbers, numsInvented: fidelity.inventedNumbers,
+      entDropped: fidelity.droppedEntities, entInvented: fidelity.addedEntities,
       A: flip ? original : edited, B: flip ? edited : original,
       keyA: flip ? 'ORIGINAL' : 'EDITED', keyB: flip ? 'EDITED' : 'ORIGINAL',
     })
@@ -124,7 +134,7 @@ async function main() {
   console.log('═'.repeat(94))
   console.log(' #  mark  words          numbers                    entities')
   for (const r of out) {
-    const pct = Math.round((r.wordsEdit - r.wordsOrig) / r.wordsOrig * 100)
+    const pct = r.pct
     console.log(
       `${String(r.n).padStart(2)}  ${r.mark}     ${String(r.wordsOrig).padStart(3)}→${String(r.wordsEdit).padEnd(3)} ${String(pct > 0 ? '+' + pct : pct).padStart(4)}%   ` +
       `-${r.numsDropped.length} +${r.numsInvented.length}`.padEnd(27) + `-${r.entDropped.length} +${r.entInvented.length}`,
