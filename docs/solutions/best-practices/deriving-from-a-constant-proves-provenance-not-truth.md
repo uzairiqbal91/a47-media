@@ -1,7 +1,7 @@
 ---
 title: "Deriving a fact from a constant proves provenance, not truth"
 date: "2026-07-25"
-last_updated: "2026-08-03"
+last_updated: "2026-08-04"
 category: "best-practices"
 module: "src/lib/help/knowledge-facts.ts, src/lib/ai/ai-image-models.ts, src/app/api/ai-images/route.ts, src/lib/ai/ai-voice-models.ts"
 problem_type: "best_practice"
@@ -292,3 +292,4 @@ codified in `CONCEPTS.md`, applied to a guard whose vacuity no amount of reading
 - [Structural test guards that match the import, not the call](structural-test-guards-that-match-the-import-not-the-call.md) — the sibling failure: a check that verifies a proxy for the property instead of the property itself. Different mechanics (regex/mock binding vs. constant scoping), same meta-lesson.
 - [Carousel content transform: triple synchronized sites](../code-quality/carousel-content-transform-triple-synchronized-sites.md) — the inverse failure in the same single-source-of-truth family. There the shared source was *absent* and logic was copy-pasted; here a shared source existed and was correctly referenced, and the gap was that its scope did not cover every consumer's actual constraint.
 - [A budget checked between awaits does not bound the call](../conventions/a-budget-checked-between-awaits-does-not-bound-the-call.md) — why the PR #492 cap mattered at all. On a deduct-first path a vacuous guard leaves the stranded-charge window unmonitored, not merely untested.
+- [A guard that documents only its false-positive classes](../conventions/a-guard-documenting-only-false-positives-leaves-false-negatives-unlooked-for.md) — the adjacent family, and deliberately **not** a sixth cause of vacuity. Everything above is an assertion that cannot fail; there the detector works and its tests bind, and what misleads is its *scope* — a declared-limits block listing only over-eagerness, which reads as a completeness claim about the direction it never mentions. The two meet at the docstring: this doc's tautology form is most likely to **claim protections it lacks**, while that one over-claims by **omission**. Same remedy shape — a mutation or pinning test per claimed property, because neither over-claim is reachable by reading.
