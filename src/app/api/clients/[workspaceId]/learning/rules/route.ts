@@ -46,7 +46,18 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   if (error) {
     console.error('[learning/rules] list error:', error.message)
-    return NextResponse.json({ error: 'Failed to load rules' }, { status: 500 })
+    // 42P01 = undefined_table — the ENG-39 migration was never auto-applied (hand-run only).
+    // Surface a specific signal so operators don't confuse a missing DDL with an auth failure.
+    const missingTable =
+      error.code === '42P01' || /workspace_learning_rules/i.test(error.message)
+    return NextResponse.json(
+      {
+        error: missingTable
+          ? 'Learning rules table is missing — apply supabase/migrations/20260726_workspace_learning_loop.sql'
+          : 'Failed to load rules',
+      },
+      { status: 500 },
+    )
   }
 
   return NextResponse.json({ rules: rules ?? [] })

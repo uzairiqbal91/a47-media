@@ -5,11 +5,18 @@
  *    a false 404 (R10).
  *  · A regulated workspace routes the decision to the compliance gate (403), never a review_status
  *    shadow-flip (R14).
+ *  · Reject schedules learning via `after()` (not bare `void`) so the Haiku distill survives the
+ *    response on Vercel.
  * We mock the auth user + service client + the authorizer; this proves the wiring.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
+const afterMock = vi.fn()
+vi.mock('next/server', async () => {
+  const actual = await vi.importActual<typeof import('next/server')>('next/server')
+  return { ...actual, after: (...args: unknown[]) => afterMock(...args) }
+})
 vi.mock('@/lib/supabase/server', () => ({ createClient: vi.fn(), createServiceClient: vi.fn() }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', async () => {
   const actual = await vi.importActual<typeof import('@/lib/workspace/resolve-workspace-actor')>(
@@ -17,9 +24,13 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async () => {
   )
   return { ...actual, resolveWorkspaceActor: vi.fn() }
 })
+vi.mock('@/lib/learning/record-rejection', () => ({
+  recordRejectionLearning: vi.fn().mockResolvedValue(undefined),
+}))
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
+import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { POST } from '@/app/api/content-feed/[id]/review/route'
 
 const WS = '11111111-1111-1111-1111-111111111111'
@@ -43,21 +54,42 @@ function makeService(cfg: { regulated: boolean; onUpdate?: () => void }) {
   let table = ''
   let op: 'select' | 'update' = 'select'
   const b: Record<string, unknown> = {}
-  b.from = (t: string) => { table = t; op = 'select'; return b }
+  b.from = (t: string) => {
+    table = t
+    op = 'select'
+    return b
+  }
   b.select = () => b
   b.eq = () => b
-  b.update = () => { op = 'update'; cfg.onUpdate?.(); return b }
-  b.maybeSingle = () => Promise.resolve({ data: cfg.regulated ? { jurisdiction: 'AE' } : null, error: null })
+  b.update = () => {
+    op = 'update'
+    cfg.onUpdate?.()
+    return b
+  }
+  b.maybeSingle = () =>
+    Promise.resolve({ data: cfg.regulated ? { jurisdiction: 'AE' } : null, error: null })
   b.single = () => {
     if (table === 'content_outputs' && op === 'select') {
       return Promise.resolve({
-        data: { id: CO, review_status: 'pending_review', client_workspace_id: WS, runs: { publisher_id: CLIENT } },
+        data: {
+          id: CO,
+          review_status: 'pending_review',
+          client_workspace_id: WS,
+          content: { body: 'sample' },
+          runs: { publisher_id: CLIENT },
+        },
         error: null,
       })
     }
     if (table === 'content_outputs' && op === 'update') {
       return Promise.resolve({
-        data: { id: CO, review_status: 'approved', reviewed_by: STAFF, reviewed_at: 't', rejection_reason: null },
+        data: {
+          id: CO,
+          review_status: 'approved',
+          reviewed_by: STAFF,
+          reviewed_at: 't',
+          rejection_reason: null,
+        },
         error: null,
       })
     }
@@ -68,10 +100,18 @@ function makeService(cfg: { regulated: boolean; onUpdate?: () => void }) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  afterMock.mockImplementation((_fn: () => unknown) => {
+    // Capture scheduling only — do not run learning inline in the unit harness.
+  })
   getUser.mockResolvedValue({ data: { user: { id: STAFF } } })
   vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
   vi.mocked(resolveWorkspaceActor).mockResolvedValue({
-    ok: true, workspace: { id: WS, created_by: CLIENT }, client: {} as never, workspaceId: WS, actorUserId: STAFF, via: 'staff',
+    ok: true,
+    workspace: { id: WS, created_by: CLIENT },
+    client: {} as never,
+    workspaceId: WS,
+    actorUserId: STAFF,
+    via: 'staff',
   } as never)
 })
 
@@ -84,6 +124,7 @@ describe('content-feed review route (U13)', () => {
     const body = await res.json()
     expect(body.contentOutput.review_status).toBe('approved')
     expect(onUpdate).toHaveBeenCalledTimes(1) // the update actually ran (not RLS-0-rowed into a 404)
+    expect(afterMock).not.toHaveBeenCalled()
   })
 
   it('routes a REGULATED workspace to the compliance gate (403), never a review_status flip', async () => {
@@ -101,5 +142,47 @@ describe('content-feed review route (U13)', () => {
     const res = await POST(req({ action: 'reject', rejection_reason: 'off-brand' }), PARAMS)
     expect(res.status).toBe(403)
     expect(onUpdate).not.toHaveBeenCalled()
+    expect(afterMock).not.toHaveBeenCalled()
+  })
+
+  it('schedules rejection learning via after() so the distill survives the response', async () => {
+    const onUpdate = vi.fn()
+    const service = makeService({ regulated: false, onUpdate })
+    const originalSingle = service.single as () => Promise<{
+      data: Record<string, unknown> | null
+      error: null
+    }>
+    service.single = () =>
+      originalSingle.call(service).then((res) => {
+        if (res.data && 'content' in res.data) return res
+        return {
+          data: {
+            id: CO,
+            review_status: 'rejected',
+            reviewed_by: STAFF,
+            reviewed_at: 't',
+            rejection_reason: 'off-brand tone',
+          },
+          error: null,
+        }
+      })
+    vi.mocked(createServiceClient).mockResolvedValue(service as never)
+
+    const res = await POST(req({ action: 'reject', rejection_reason: 'off-brand tone' }), PARAMS)
+    expect(res.status).toBe(200)
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    expect(afterMock).toHaveBeenCalledTimes(1)
+
+    // Run the scheduled callback — proves we handed after() a real learning invocation.
+    const scheduled = afterMock.mock.calls[0][0] as () => Promise<void>
+    await scheduled()
+    expect(recordRejectionLearning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: WS,
+        contentOutputId: CO,
+        createdBy: STAFF,
+        rejectionReason: 'off-brand tone',
+      }),
+    )
   })
 })
