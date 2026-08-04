@@ -129,8 +129,13 @@ floor at the upper bound too, no re-reading of the em dash classification revers
 
 ## Residual (R21)
 
-Not produced. `--filtered` needs the transform stages (U2, U3); until they ship there is no
-after-number, and re-scanning unfiltered rows would print the before-figure twice.
+| cohort (residual) | pieces | any tell | words | instances | flags/1k words |
+|---|---:|---:|---:|---:|---:|
+| graphic | 562 | 69.2% | 80106 | 810 | 10.11 |
+| text | 283 | 92.6% | 138129 | 3256 | 23.57 |
+
+Residual is produced by applying the shipped filter to each frozen-sample body offline and
+re-scoring it (R21) — not by re-scanning unfiltered rows, which returns the same number forever.
 
 ## False-positive arm (R28)
 

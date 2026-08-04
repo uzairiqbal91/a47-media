@@ -117,6 +117,14 @@ export const STRIPPED_TAG_NAMES = [
   // the judge's instructions. Same belt-and-braces as `source_body`: register the BASE name so the
   // trailing `[^>]*` strips every nonce-variant the body embeds.
   'checked_body',
+  // Anti-slop span rewriter (ENG-126 U3 / rewrite-span.ts). The flagged sentence is model-authored
+  // and, on the pasted-URL path, externally influenced — a paste can put an attacker's phrasing
+  // into a sentence that this stage then hands back to a model with instructions attached. Wrapped
+  // with a per-call nonce SUFFIX (`<slop_sentence_<nonce>>`, plus `<slop_sentence_<nonce>_context>`
+  // for the surrounding lines), so this BASE name plus the trailing `[^>]*` in STRIPPED_TAG_REGEX
+  // strips every nonce-variant the sentence embeds. Both halves are required: the nonce alone fails
+  // if this registration is dropped, and this registration alone fails if the nonce is.
+  'slop_sentence',
 ]
 
 /**
