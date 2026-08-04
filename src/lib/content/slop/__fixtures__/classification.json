@@ -1,0 +1,38 @@
+{
+  "_comment": [
+    "ENG-126 U1 / R3 — the frozen two-axis classification of all 27 catalogue patterns.",
+    "Asserted WHOLE by catalogue.test.ts: adding, removing or re-labelling a pattern without",
+    "editing this file is a red test. The second pre-registered stop condition is evaluated",
+    "against instance counts derived from these labels, so a quiet re-label here would move a",
+    "gate the plan says must be decided in advance."
+  ],
+  "patterns": [
+    { "id": "banned-vocabulary", "repair": "mechanical", "audience": "audience_agnostic" },
+    { "id": "em-dash", "repair": "mechanical", "audience": "reader_only" },
+    { "id": "negative-parallelism", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "superficial-ing", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "vague-attribution", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "copula-avoidance", "repair": "mechanical", "audience": "audience_agnostic" },
+    { "id": "filler-phrases", "repair": "mechanical", "audience": "audience_agnostic" },
+    { "id": "generic-conclusion", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "curly-quotes", "repair": "mechanical", "audience": "reader_only" },
+    { "id": "emoji-in-heading", "repair": "mechanical", "audience": "reader_only" },
+    { "id": "title-case-heading", "repair": "mechanical", "audience": "reader_only" },
+    { "id": "mid-sentence-bold", "repair": "mechanical", "audience": "reader_only" },
+    { "id": "rhetorical-trope-opener", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "faux-insight-setup", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "colon-reveal", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "dramatic-fragmentation", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "fake-profound-kicker", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "rule-of-three", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "often-empty-adverbs", "repair": "mechanical", "audience": "audience_agnostic" },
+    { "id": "false-ranges", "repair": "mechanical", "audience": "audience_agnostic" },
+    { "id": "inline-header-vertical-list", "repair": "structural", "audience": "reader_only" },
+    { "id": "synonym-cycling", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "excessive-hedging", "repair": "mechanical", "audience": "audience_agnostic" },
+    { "id": "sycophantic-tone", "repair": "mechanical", "audience": "audience_agnostic" },
+    { "id": "chatbot-artifacts", "repair": "mechanical", "audience": "audience_agnostic" },
+    { "id": "knowledge-cutoff-disclaimer", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "challenges-future-prospects", "repair": "structural", "audience": "audience_agnostic" }
+  ]
+}
