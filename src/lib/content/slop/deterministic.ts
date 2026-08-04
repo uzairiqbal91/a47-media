@@ -127,15 +127,20 @@ export function runDeterministicStage(input: DeterministicInput): DeterministicR
       continue
     }
 
+    // R28 — a detect-and-record-only rule "records instances and edits nothing", and BOTH stages
+    // are edits. Checked BEFORE the disposition branch on purpose: a structural pattern that is
+    // detect-only must not become a structural candidate either, or the deterministic stage would
+    // decline to touch it while handing the very same span to a model to rewrite. That is the whole
+    // rule, arriving through the other stage.
+    if (input.detectOnly.includes(flag.patternId)) {
+      skip(flag, 'detect-only')
+      continue
+    }
+
     if (flag.disposition !== 'mechanical') {
       // R25 — ambiguous and structural instances are the structural stage's input, or are recorded.
       structuralCandidates.push(flag)
       skip(flag, flag.disposition === 'ambiguous' ? 'ambiguous' : 'structural')
-      continue
-    }
-
-    if (input.detectOnly.includes(flag.patternId)) {
-      skip(flag, 'detect-only')
       continue
     }
 

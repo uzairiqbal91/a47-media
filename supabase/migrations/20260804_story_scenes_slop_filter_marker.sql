@@ -125,7 +125,27 @@ GRANT EXECUTE ON FUNCTION public.story_studio_block_client_writes() TO service_r
 
 COMMIT;
 
--- ─── Verify (after applying) ───
+-- ─── APPLIED AND PROBED ON PROD, 2026-08-04 ───
+--
+-- Before applying, prod's `prosrc` was compared against 20260725's body: byte-identical, no drift,
+-- so this CREATE OR REPLACE reverted nothing. After applying, every check below passed:
+--
+--   column_type              jsonb
+--   guard_enumerates_marker  t
+--   prior_arms_intact        t   (camera_move chain AND the is_ri_detach carve-out both present)
+--   acl                      {postgres=X/postgres,service_role=X/postgres}   — no anon/authenticated
+--   triggers                 story_shots_protect:19, story_reference_assets_protect:19,
+--                            story_scenes_protect:19   (tgtype 19 = ROW | BEFORE | UPDATE — no INSERT arm)
+--   103 existing scene rows, 0 carrying a marker (additive; no backfill)
+--
+-- The guard was then proved to BITE, in a DO block that always RAISEs and therefore always rolls
+-- back: acting as the row's own owner with forged `authenticated` claims, an UPDATE writing
+-- `slop_filter` raised `insufficient_privilege` (42501). A first attempt reported "not guarded" —
+-- that was RLS filtering the row out so the trigger never fired at all, which is the shape of a
+-- vacuous probe rather than a passing one. Re-run against a row the actor owns, it fires. Nothing
+-- persisted: 0 rows carry the forged value.
+--
+-- ─── Verify (re-runnable) ───
 --
 -- 1. The column exists and is jsonb:
 --
