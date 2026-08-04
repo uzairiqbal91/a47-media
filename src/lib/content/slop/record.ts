@@ -26,6 +26,7 @@
 
 import type { PatternId, Surface } from './catalogue'
 import type { GuardRefusal } from './guards'
+import type { SeamId } from './seam-ceilings'
 
 export const SLOP_FILTER_MARKER_KEY = 'slop_filtered_at'
 export const SLOP_RECORD_KEY = 'slop_filter_record'
@@ -52,6 +53,19 @@ export interface SlopUnfilteredRecord {
   readonly end: number
   readonly match: string
   readonly reason: string
+  /**
+   * The per-instance sub-classification, where the rule has one.
+   *
+   * Load-bearing for em dashes and nothing else, but load-bearing THERE: they are ~half of all
+   * flags, their repair class is decided per instance, and the whole cost argument for the
+   * structural stage turns on how many are `appositive` (repairable for free) versus
+   * `independent-clause` / `paired-*` / `colon-substitute` (a model call each, or nothing).
+   *
+   * It was computed and then dropped on the way into the record, so every logged em dash read as an
+   * undifferentiated `—`. Anyone reading the log to decide whether to switch the filter on would
+   * have been reading the one column that answers that question, blank.
+   */
+  readonly subclass?: string
 }
 
 export interface SlopChangeRecord {
@@ -130,40 +144,128 @@ export interface FilteredMarker {
 }
 
 /**
- * R17's precondition. Keyed on the marker the filter itself writes — NOT on the Sources footnote,
- * which exists on one seam of six.
+ * R17's precondition, SCOPED TO THE SEAM.
+ *
+ * The marker is a property of the artifact a seam filtered, and several seams persist onto ONE row.
+ * `runs.metadata` is written by the graphic-storyboard seam and then read by the carousel and
+ * text/audio seams in the same run, so an unscoped marker meant the first seam to run disarmed
+ * every later one — the reader-facing carousel copy was skipped as 're-entry' having never been
+ * scanned. Keyed per seam, each artifact's re-entry bound is its own.
  */
-export function hasFilteredMarker(metadata: unknown): boolean {
-  if (!metadata || typeof metadata !== 'object') return false
-  const marker = (metadata as Record<string, unknown>)[SLOP_FILTER_MARKER_KEY]
-  if (!marker || typeof marker !== 'object') return false
-  return typeof (marker as Partial<FilteredMarker>).filtered_at === 'string'
+export function hasFilteredMarker(metadata: unknown, seam: SeamId): boolean {
+  const bag = markerBag(metadata)
+  if (!bag) return false
+  // Rows written before the marker was scoped carry a flat `{ filtered_at, version }`. Treated as
+  // "already filtered" for every seam — the conservative reading, and only reachable on a re-run of
+  // a run that predates this change.
+  if (typeof (bag as Partial<FilteredMarker>).filtered_at === 'string') return true
+  const entry = bag[seam]
+  return !!entry && typeof entry === 'object' && typeof (entry as Partial<FilteredMarker>).filtered_at === 'string'
+}
+
+function markerBag(metadata: unknown): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object') return null
+  const bag = (metadata as Record<string, unknown>)[SLOP_FILTER_MARKER_KEY]
+  if (!bag || typeof bag !== 'object' || Array.isArray(bag)) return null
+  return bag as Record<string, unknown>
+}
+
+function objectOrEmpty(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? { ...(value as Record<string, unknown>) }
+    : {}
 }
 
 /**
- * Merge the marker and the record into an existing metadata object.
+ * Merge a seam's record into an existing metadata object WITHOUT writing the R17 marker.
  *
- * Non-mutating, and it MERGES: a seam's metadata carries other keys that the pipeline already reads
- * back, and clobbering them would break work that has nothing to do with this feature.
+ * The failure paths use this. Stamping the marker on a declaration-load failure or a filter crash
+ * converted a transient fault into a permanent, silent exemption: the retry read the marker, said
+ * 're-entry', and that artifact was never filterable again.
+ */
+export function withFilterRecordOnly(
+  metadata: unknown,
+  record: SlopChangeRecord,
+  seam: SeamId,
+): Record<string, unknown> {
+  const base = objectOrEmpty(metadata)
+  return {
+    ...base,
+    [SLOP_RECORD_KEY]: { ...objectOrEmpty(base[SLOP_RECORD_KEY]), [seam]: record },
+  }
+}
+
+/**
+ * Merge the marker and the record into an existing metadata object, under this seam's key.
+ *
+ * Non-mutating, and it MERGES at both levels: a seam's metadata carries other keys the pipeline
+ * reads back, and a sibling seam's marker and record on the same row must survive this write.
  */
 export function withFilterMetadata(
   metadata: unknown,
   record: SlopChangeRecord,
+  seam: SeamId,
 ): Record<string, unknown> {
-  const base = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-    ? { ...(metadata as Record<string, unknown>) }
+  const base = objectOrEmpty(metadata)
+  const priorMarkers = markerBag(metadata)
+  // A legacy flat marker is not a per-seam bag; drop it rather than nesting it under a seam name.
+  const markers = priorMarkers && typeof (priorMarkers as Partial<FilteredMarker>).filtered_at !== 'string'
+    ? { ...priorMarkers }
     : {}
   return {
     ...base,
-    [SLOP_FILTER_MARKER_KEY]: { filtered_at: record.filteredAt, version: SLOP_RECORD_VERSION } satisfies FilteredMarker,
-    [SLOP_RECORD_KEY]: record,
+    [SLOP_FILTER_MARKER_KEY]: {
+      ...markers,
+      [seam]: { filtered_at: record.filteredAt, version: SLOP_RECORD_VERSION } satisfies FilteredMarker,
+    },
+    [SLOP_RECORD_KEY]: { ...objectOrEmpty(base[SLOP_RECORD_KEY]), [seam]: record },
   }
 }
 
-/** Read a record back for debugging. Never for a decision — R19 forbids it. */
-export function readRecord(metadata: unknown): SlopChangeRecord | null {
+/**
+ * Fold several fields' records into ONE record for the artifact.
+ *
+ * A multi-field seam produces a record per field. Assigning them in turn kept only the last, so a
+ * 10-slide carousel persisted the caption's (usually empty) result and 20 fields' findings were
+ * computed, serialised and dropped — on exactly the seams where the cost concentrates.
+ */
+export function mergeRecords(records: readonly SlopChangeRecord[], fallback: SlopChangeRecord): SlopChangeRecord {
+  if (records.length === 0) return fallback
+  if (records.length === 1) return records[0]!
+  const fired = new Map<PatternId, number>()
+  for (const r of records) {
+    for (const f of r.fired) fired.set(f.patternId, (fired.get(f.patternId) ?? 0) + f.instances)
+  }
+  const head = records[0]!
+  return {
+    ...head,
+    fired: Array.from(fired.entries()).map(([patternId, instances]) => ({ patternId, instances })),
+    edits: records.flatMap((r) => r.edits),
+    refusals: records.flatMap((r) => r.refusals),
+    unfiltered: records.flatMap((r) => r.unfiltered),
+    observations: records.flatMap((r) => r.observations),
+    rewrites: records.reduce(
+      (acc, r) => ({
+        attempted: acc.attempted + r.rewrites.attempted,
+        applied: acc.applied + r.rewrites.applied,
+        refused: acc.refused + r.rewrites.refused,
+        failed: acc.failed + r.rewrites.failed,
+        cappedOut: acc.cappedOut + r.rewrites.cappedOut,
+      }),
+      { attempted: 0, applied: 0, refused: 0, failed: 0, cappedOut: 0 },
+    ),
+  }
+}
+
+/** Read a seam's record back for debugging. Never for a decision — R19 forbids it. */
+export function readRecord(metadata: unknown, seam: SeamId): SlopChangeRecord | null {
   if (!metadata || typeof metadata !== 'object') return null
-  const raw = (metadata as Record<string, unknown>)[SLOP_RECORD_KEY]
+  const bag = (metadata as Record<string, unknown>)[SLOP_RECORD_KEY]
+  if (!bag || typeof bag !== 'object') return null
+  // Legacy flat record, written before records were scoped per seam.
+  const raw = (bag as Partial<SlopChangeRecord>).version === SLOP_RECORD_VERSION
+    ? bag
+    : (bag as Record<string, unknown>)[seam]
   if (!raw || typeof raw !== 'object') return null
   const record = raw as Partial<SlopChangeRecord>
   return record.version === SLOP_RECORD_VERSION ? (record as SlopChangeRecord) : null

@@ -19,8 +19,10 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import { styleDirective } from '@/lib/ai/story-studio/prompts'
 import { negativesList } from '@/lib/ai/seedance-prompt-kit'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
@@ -87,10 +89,31 @@ export interface BuildStoryboardInput {
   contentLanguage: string
   /** Optional brand-voice context to steer tone (kept short; never trusted as instructions). */
   brandContext?: string | null
+  /**
+   * ENG-126 U8 — server-owned workspace id and a service client, so the narration filter can load
+   * this masthead's declaration (R11) and honour its kill switch (R27).
+   *
+   * REQUIRED, not optional-with-silent-skip. Shipped optional, these defaulted to absent and the
+   * only production caller (`agent-tools.ts`) never passed them — so `filterNarration` returned at
+   * its first line and this seam never ran once, while its ceiling row, its import and the
+   * module-graph test all reported it wired. A caller must not be able to disable a filter by
+   * forgetting an argument; `null` is available and has to be written down.
+   */
+  clientWorkspaceId: string | null
+  slopFilterClient: SupabaseClient | null
 }
 
 export interface BuildStoryboardResult {
   sections: StoryboardSection[]
+  /**
+   * ENG-126 R19 — the seam's change record and R17 marker, returned rather than discarded.
+   *
+   * KNOWN GAP, stated rather than papered over: the agent-video path has no jsonb column of its own
+   * to persist this onto, so the caller currently drops it and R17's re-entry bound does NOT hold at
+   * this seam. The filter runs, scans and records; the marker has nowhere durable to live. Do not
+   * read the plan's "the marker is the mechanism at all six seams" as covering this one.
+   */
+  slopFilterMetadata: unknown
 }
 
 export class StoryboardError extends Error {
@@ -173,6 +196,47 @@ function normalizeScenes(scenes: z.infer<typeof sceneSchema>[]): StoryboardSecti
 }
 
 /**
+ * ENG-126 U8 — filter each scene's spoken narration against the SPOKEN rule set.
+ *
+ * This seam reaches the filter through the durable agent runtime, whose enclosing ceiling is
+ * UNDECLARED: `registration.timeoutMs` is enforced only on the isolated-executor HTTP path and the
+ * default embedded executor does not read it. So the seam carries an explicit in-filter deadline
+ * from the ceiling table rather than assuming 300s it has no claim to.
+ *
+ * Narration only. `title` and `image_prompt` are production direction, not reader- or
+ * listener-facing prose, and R23's discipline applies here for the same reason it applies at the
+ * graphic storyboard: an allowlist cannot quietly acquire a direction field.
+ */
+async function filterNarration(
+  sections: StoryboardSection[],
+  input: BuildStoryboardInput,
+): Promise<{ sections: StoryboardSection[]; metadata: unknown }> {
+  const client = input.slopFilterClient
+  // `null` is a deliberate opt-out that a caller had to write down, not a forgotten argument.
+  if (!client) return { sections, metadata: null }
+
+  // `filterFieldsAtSeam`, not a hand-rolled loop: a storyboard is ONE piece with N narration fields,
+  // so it needs one R26 budget, one declaration read, and one merged record across the scenes — and
+  // each field must see the ORIGINAL metadata, or scene 2 reads scene 1's marker and skips.
+  const narrations = sections.map((s) => ({ value: s.narration }))
+  const filtered = await filterFieldsAtSeam(narrations, {
+    seam: 'agent-video-script',
+    surface: 'spoken',
+    workspaceId: input.clientWorkspaceId,
+    client,
+    metadata: null,
+    disclaimerTexts: [],
+    outletNames: [],
+  })
+
+  const out = sections.map((section, i) => {
+    const next = filtered.values[i]
+    return typeof next === 'string' && next !== section.narration ? { ...section, narration: next } : section
+  })
+  return { sections: out, metadata: filtered.metadata }
+}
+
+/**
  * Generate the storyboard. Retries a malformed / schema-invalid model response up to
  * {@link STORYBOARD_ATTEMPTS} times (mirrors Story Studio's scene-gen re-roll — `callOpenRouter`
  * only retries transport errors, so a 200-OK-but-bad-JSON body must be re-rolled here). Throws
@@ -207,7 +271,10 @@ export async function buildAgentStoryboard(input: BuildStoryboardInput): Promise
     }
 
     const sections = normalizeScenes(validated.data.scenes)
-    if (sections.length >= 1) return { sections }
+    if (sections.length >= 1) {
+      const filtered = await filterNarration(sections, input)
+      return { sections: filtered.sections, slopFilterMetadata: filtered.metadata }
+    }
     lastError = 'storyboard had no usable scenes'
   }
 

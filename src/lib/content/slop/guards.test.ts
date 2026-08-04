@@ -181,18 +181,38 @@ describe('R24 — no input can change a guard’s verdict, asserted BEHAVIORALLY
   // A structural check for a parameter *named* like an override passes against `relaxFloor` or
   // `trustedCaller`. So: construct a span that fails each guard, then call that guard with EVERY
   // combination of every option its signature accepts, truthy and falsy.
+  //
+  // EVERY ENTRY MUST FORWARD `...extra` INTO THE GUARD. These were zero-arg closures — `call(...extra)`
+  // then discarded every element, so the sweep called each guard with its operands and nothing else.
+  // Proved vacuous by mutation: adding `opts: { relaxFloor?: boolean } = {}` to `charCapGuard` with
+  // an early `return verdict([])`, and the same with `trustedCaller` on `sentenceFloorGuard`, left
+  // all 33 tests in this file green. The sibling `rewrite-span.test.ts` spreads correctly; the
+  // discipline was dropped here.
+  const anyArgs = <T>(fn: T) => fn as unknown as (...a: unknown[]) => { ok: boolean }
   const failing: Array<{ name: string; call: (...extra: unknown[]) => { ok: boolean } }> = [
-    { name: 'factGuard', call: () => factGuard('cut of RM10bn', 'cut of RM15bn') },
-    { name: 'linkGuard', call: () => linkGuard('plain', 'see https://x.example.com') },
-    { name: 'sentenceFloorGuard', call: () => sentenceFloorGuard('x'.repeat(100), 'x'.repeat(10)) },
-    { name: 'pieceFloorGuard', call: () => pieceFloorGuard('x'.repeat(100), 'x'.repeat(10)) },
+    { name: 'factGuard', call: (...extra) => anyArgs(factGuard)('cut of RM10bn', 'cut of RM15bn', ...extra) },
+    { name: 'linkGuard', call: (...extra) => anyArgs(linkGuard)('plain', 'see https://x.example.com', ...extra) },
+    {
+      name: 'sentenceFloorGuard',
+      call: (...extra) => anyArgs(sentenceFloorGuard)('x'.repeat(100), 'x'.repeat(10), ...extra),
+    },
+    {
+      name: 'pieceFloorGuard',
+      call: (...extra) => anyArgs(pieceFloorGuard)('x'.repeat(100), 'x'.repeat(10), ...extra),
+    },
     {
       name: 'protectedRangeGuard',
-      call: () => protectedRangeGuard(0, 5, [{ start: 0, end: 10, kind: 'quotation' }]),
+      call: (...extra) => anyArgs(protectedRangeGuard)(0, 5, [{ start: 0, end: 10, kind: 'quotation' }], ...extra),
     },
-    { name: 'charCapGuard', call: () => charCapGuard('x'.repeat(200), 100) },
-    { name: 'sanitisationParityGuard', call: () => sanitisationParityGuard('a  b', 'a b') },
-    { name: 'deterministicAllowanceGuard', call: () => deterministicAllowanceGuard('x'.repeat(100), 'x', 5) },
+    { name: 'charCapGuard', call: (...extra) => anyArgs(charCapGuard)('x'.repeat(200), 100, ...extra) },
+    {
+      name: 'sanitisationParityGuard',
+      call: (...extra) => anyArgs(sanitisationParityGuard)('a  b', 'a b', ...extra),
+    },
+    {
+      name: 'deterministicAllowanceGuard',
+      call: (...extra) => anyArgs(deterministicAllowanceGuard)('x'.repeat(100), 'x', 5, ...extra),
+    },
   ]
 
   const EXTRA_ARGUMENTS: unknown[][] = [
@@ -213,15 +233,44 @@ describe('R24 — no input can change a guard’s verdict, asserted BEHAVIORALLY
   })
 
   it('no guard signature declares an options parameter beyond its operands', () => {
-    // Arity is the type boundary KTD9 relies on: there is no slot to pass a bypass through.
-    expect(factGuard).toHaveLength(2)
-    expect(linkGuard).toHaveLength(2)
-    expect(sentenceFloorGuard).toHaveLength(2)
-    expect(pieceFloorGuard).toHaveLength(2)
-    expect(sanitisationParityGuard).toHaveLength(2)
-    expect(protectedRangeGuard).toHaveLength(3)
-    expect(deterministicAllowanceGuard).toHaveLength(3)
-    expect(charCapGuard).toHaveLength(2)
+    // NOT `Function.length` — it stops counting at the first parameter with a default, so a
+    // `opts: {...} = {}` bypass bag is invisible to it and the arity backstop passed against the
+    // very mutation it exists to catch. Read the real parameter list instead.
+    const parameterList = (fn: unknown): string[] => {
+      const src = String(fn)
+      const open = src.indexOf('(')
+      let depth = 0
+      let close = -1
+      for (let i = open; i < src.length; i++) {
+        if (src[i] === '(') depth++
+        else if (src[i] === ')') {
+          depth--
+          if (depth === 0) { close = i; break }
+        }
+      }
+      return src
+        .slice(open + 1, close)
+        .split(',')
+        .map((p) => p.trim())
+        .filter(Boolean)
+    }
+
+    const expected: Array<[unknown, number, string]> = [
+      [factGuard, 2, 'factGuard'],
+      [linkGuard, 2, 'linkGuard'],
+      [sentenceFloorGuard, 2, 'sentenceFloorGuard'],
+      [pieceFloorGuard, 2, 'pieceFloorGuard'],
+      [sanitisationParityGuard, 2, 'sanitisationParityGuard'],
+      [protectedRangeGuard, 3, 'protectedRangeGuard'],
+      [deterministicAllowanceGuard, 3, 'deterministicAllowanceGuard'],
+      [charCapGuard, 2, 'charCapGuard'],
+    ]
+    for (const [fn, arity, name] of expected) {
+      const params = parameterList(fn)
+      expect(params, `${name} declares ${params.length} parameters: ${params.join(' | ')}`).toHaveLength(arity)
+      // And none of them is a defaulted bag, whatever it is called.
+      for (const p of params) expect(p, `${name}: ${p}`).not.toMatch(/=/)
+    }
   })
 
   it('no guard result type carries a bypass field', () => {

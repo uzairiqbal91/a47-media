@@ -21,7 +21,7 @@
  *   npx tsx scripts/corpus/build-human-reference.ts
  */
 import { createClient } from '@supabase/supabase-js'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import { safeFetch } from '../../src/lib/net/safe-fetch'
@@ -32,6 +32,7 @@ import {
   evaluateCorpusFloor,
   htmlToPlainText,
   isBeforeFirstGenerated,
+  looksPlatformGenerated,
   type HumanCorpusFixture,
   type HumanCorpusPiece,
 } from '../../src/lib/content/slop/human-corpus'
@@ -200,6 +201,10 @@ async function main() {
       if (!isBeforeFirstGenerated(publishedAt, cutoff)) continue
       const text = htmlToPlainText(post.content?.rendered ?? '')
       if (text.length < CORPUS_MIN_CHARS) continue
+      // Second, date-independent exclusion. The dating rule can only reject what it can date; this
+      // rejects anything still carrying the Sources footnote this pipeline appends, whenever it was
+      // published. Both are needed: the first corpus passed the date rule and was our own output.
+      if (looksPlatformGenerated(text)) continue
       pieces.push({
         id: `${candidate.workspaceId}:${post.id}`,
         workspace: candidate.workspaceName,
@@ -221,6 +226,26 @@ async function main() {
       ' ',
     ),
     pieces: pieces.sort((a, b) => a.id.localeCompare(b.id)),
+  }
+
+  // A frozen corpus must be frozen. Silently regenerating it changes which rules are allowed to
+  // auto-fix every masthead's prose, with no reviewable diff of WHY — so an existing fixture is a
+  // refusal, not something to helpfully overwrite.
+  if (existsSync(OUT) && !process.argv.includes('--rebuild')) {
+    const prior = JSON.parse(readFileSync(OUT, 'utf8')) as Partial<HumanCorpusFixture>
+    console.error(
+      [
+        `Refusing to overwrite ${OUT}.`,
+        `  built:      ${prior.builtAt ?? 'unknown'}`,
+        `  workspaces: ${prior.workspaces ?? 'unknown'}`,
+        `  verdict:    ${prior.floorNote ?? 'unknown'}`,
+        '',
+        'This fixture decides which rules may auto-fix client copy. Re-run with --rebuild if you',
+        'intend to replace it, and commit the new numbers with the reason.',
+      ].join('\n'),
+    )
+    process.exitCode = 1
+    return
   }
 
   mkdirSync(dirname(OUT), { recursive: true })

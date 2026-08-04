@@ -53,6 +53,17 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
+import { filterAtSeam, filterFieldsAtSeam } from '@/lib/content/slop/seam'
+import {
+  CAROUSEL_BODY_CAP,
+  CAROUSEL_CAPTION_CAP,
+  CAROUSEL_HEADLINE_CAP,
+  STORYBOARD_READER_FACING_PATHS,
+  readSpokenScriptFields,
+  readStoryboardField,
+  writeSpokenScriptField,
+  writeStoryboardField,
+} from '@/lib/content/slop/seam-fields'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -315,13 +326,51 @@ Make it actionable for content creators to execute from.
     throw new Error('Failed to parse storyboard: AI returned invalid JSON')
   }
 
+  // ENG-126 U7 — filter the reader-facing storyboard copy BEFORE the artifacts row is written, so
+  // the PERSISTED `graphic_structure` is the filtered one.
+  //
+  // Before the write, not after, because the graphics queue re-reads this row out of band to letter
+  // the image: filtering an in-memory storyboard later would reach the derived caption and never the
+  // on-image copy. R23 — an ALLOWLIST of reader-facing paths. Editorial and production direction in
+  // the same artifact (pacing notes, narrative framework, quality checks) is never read and never
+  // written, and a storyboard that gains a new direction field is untouched by construction rather
+  // than by a check that has to remember it.
+  let storyboardContent = parsed
+  const graphicFields = readStoryboardField(parsed?.graphic_structure)
+  if (graphicFields.length > 0) {
+    const filtered = await filterFieldsAtSeam(
+      graphicFields.map((f) => ({ value: f.value, charCap: f.charCap })),
+      {
+        seam: 'graphic-storyboard',
+        surface: 'written',
+        workspaceId: run.client_workspace_id ?? null,
+        client,
+        metadata: run.metadata,
+        disclaimerTexts: [],
+        outletNames: [],
+      },
+    )
+    let structure: unknown = parsed.graphic_structure
+    graphicFields.forEach((field, index) => {
+      const next = filtered.values[index]
+      if (typeof next === 'string' && next !== field.value) {
+        structure = writeStoryboardField(structure, field.path, next)
+      }
+    })
+    storyboardContent = { ...parsed, graphic_structure: structure }
+    await client
+      .from('runs')
+      .update({ metadata: filtered.metadata as Record<string, unknown> })
+      .eq('id', runId)
+  }
+
   // Version 1 for automation (first-time generation)
   const { error: artifactError } = await client
     .from('artifacts')
     .insert({
       run_id: runId,
       artifact_type: 'storyboard',
-      content: parsed,
+      content: storyboardContent,
       version_number: 1,
       is_active: true,
     })
@@ -330,7 +379,7 @@ Make it actionable for content creators to execute from.
     throw new Error(`Failed to save storyboard: ${artifactError.message}`)
   }
 
-  return { data: parsed, version: 1 }
+  return { data: storyboardContent, version: 1 }
 }
 
 // ============================================
@@ -497,6 +546,11 @@ export async function generateContentForRun(
   // ENG-179: set by the infographic branch only. Drives the terminal status below — `awaiting_image`
   // instead of `completed`, because the piece is not finished until its picture is attached.
   let queuedForImage = false
+  // ENG-126 — the R17 filtered-at marker plus the R19 change record, written back onto the run's
+  // metadata at the single funnel below. Set by whichever branch ran the filter; `undefined` means
+  // no seam on this path filtered, which is itself distinguishable from "filtered and found nothing"
+  // because the marker is absent rather than present-with-an-empty-record.
+  let slopFilterMetadata: unknown | undefined
 
   if (isInfographicFormat) {
     // INFOGRAPHIC — copy now, PICTURE LATER (ENG-179 U1).
@@ -590,11 +644,37 @@ Rules:
       throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
     }
 
-    const slides = parsed.slides.slice(0, slideCount).map((s: any, i: number) => ({
+    // ENG-126 U6 — filter each slide field and the caption BEFORE the truncation below, passing
+    // each field's own hard cap into the filter as a ceiling.
+    //
+    // Order and caps both matter. Filtering AFTER the `.slice()` would have nothing to do, and
+    // filtering without the cap produces a longer field that the slice then silently cuts — R9's
+    // no-shrink guarantee arriving as shrinkage through the other door. Each field is filtered
+    // independently: a tell in slide 3 must not alter slide 1.
+    const rawSlides = parsed.slides.slice(0, slideCount)
+    const carouselFields = [
+      ...rawSlides.flatMap((s: any) => [
+        { value: String(s.headline ?? ''), charCap: CAROUSEL_HEADLINE_CAP },
+        { value: String(s.body ?? ''), charCap: CAROUSEL_BODY_CAP },
+      ]),
+      { value: String(parsed.caption ?? ''), charCap: CAROUSEL_CAPTION_CAP },
+    ]
+    const carouselFiltered = await filterFieldsAtSeam(carouselFields, {
+      seam: 'carousel',
+      surface: 'written',
+      workspaceId: run.client_workspace_id ?? null,
+      client,
+      metadata: run.metadata,
+      disclaimerTexts: [],
+      outletNames: provenanceSources.map((s) => s.source_name || '').filter(Boolean),
+    })
+    slopFilterMetadata = carouselFiltered.metadata
+
+    const slides = rawSlides.map((_s: any, i: number) => ({
       position: i + 1,
       content: {
-        headline: String(s.headline ?? '').slice(0, 120),
-        body: String(s.body ?? '').slice(0, 220),
+        headline: String(carouselFiltered.values[i * 2] ?? '').slice(0, CAROUSEL_HEADLINE_CAP),
+        body: String(carouselFiltered.values[i * 2 + 1] ?? '').slice(0, CAROUSEL_BODY_CAP),
       },
     }))
 
@@ -603,7 +683,10 @@ Rules:
     const carouselCopy = {
       figma_template_mode: false,
       slides,
-      caption: String(parsed.caption ?? '').slice(0, 2200),
+      caption: String(carouselFiltered.values[carouselFiltered.values.length - 1] ?? '').slice(
+        0,
+        CAROUSEL_CAPTION_CAP,
+      ),
       news_id: news.id,
       artifact_id: storyboardArtifact.id,
     }
@@ -886,6 +969,60 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // ENG-126 U5 — the anti-slop filter, inserted BETWEEN the placeholder strip and the Sources
+    // footnote append (KTD5). Both existing body-mutating passes already run here and the ordering
+    // comment between them documents why; filtering BEFORE the footnote exists means R7's footnote
+    // clause has nothing to protect at this seam, and filtering before the claim check means the
+    // gate judges the string that actually ships.
+    //
+    // This insertion point sits AFTER the format fork, so audio and generic-video bodies flow
+    // through it too — hence the gate. Text formats get the WRITTEN rule set; audio and video get
+    // the SPOKEN one, because their audience is a listener and a rule about em dashes or title case
+    // cannot reach them (R15, R16).
+    {
+      const seamContext = {
+        seam: (isTextFormat ? 'pipeline-text' : 'pipeline-audio') as 'pipeline-text' | 'pipeline-audio',
+        surface: (isTextFormat ? 'written' : 'spoken') as 'written' | 'spoken',
+        workspaceId: run.client_workspace_id ?? null,
+        client,
+        metadata: run.metadata,
+        disclaimerTexts: [] as string[],
+        outletNames: provenanceSources.map((s) => s.source_name || '').filter(Boolean),
+      }
+
+      // An ARTICLE body — `content` / `body` / `full_text` / `conclusion`.
+      const resolvedBody = resolveArticleBody(parsed)
+      if (resolvedBody?.body) {
+        const seamResult = await filterAtSeam(resolvedBody.body, seamContext)
+        if (seamResult.changed) {
+          parsed = replaceArticleBody(parsed, resolvedBody, seamResult.text) as typeof parsed
+        }
+        slopFilterMetadata = seamResult.metadata
+      }
+
+      // A SPOKEN body — `script.segments[].script`. `resolveArticleBody` does not reach this shape,
+      // so gating the whole seam on it meant the audio branch never filtered anything. Caught by
+      // smoke test: an Audio Short completed with no filter log at all. Both shapes are handled now,
+      // and `pipeline-slop-filter.test.ts` asserts the audio branch is ENTERED rather than asserting
+      // that the spoken rule set behaves once you are inside it.
+      const spokenFields = readSpokenScriptFields(parsed)
+      if (spokenFields.length > 0) {
+        const filtered = await filterFieldsAtSeam(
+          spokenFields.map((f) => ({ value: f.value })),
+          seamContext,
+        )
+        let next: unknown = parsed
+        spokenFields.forEach((field, index) => {
+          const value = filtered.values[index]
+          if (typeof value === 'string' && value !== field.value) {
+            next = writeSpokenScriptField(next, field.path, value)
+          }
+        })
+        parsed = next as typeof parsed
+        slopFilterMetadata = filtered.metadata
+      }
+    }
+
     // #provenance: bake the Sources footnote INTO the text story body so it is part of the story
     // itself (shows in the workspace/history view, copy, download, and the published caption). Text
     // formats only — audio narration + video scripts stay clean (their sources ride the caption at
@@ -945,6 +1082,23 @@ Transform this storyboard into publish-ready content that matches the creator's 
 
   if (contentError || !insertedRow) {
     throw new Error(`Failed to save content: ${contentError?.message}`)
+  }
+
+  // ENG-126 U9/R17 — persist the filtered-at marker and the change record onto `runs.metadata`.
+  //
+  // AFTER the content insert, and its failure is swallowed: the record is advisory telemetry (R19)
+  // and the marker bounds OUR re-entry, not an adversary's (KTD6). Neither is worth failing a run
+  // that has already produced a persisted, publishable piece. `runs.metadata` is client-writable
+  // under `runs_update_own`, which is exactly why no gate, guard, or precondition may read the
+  // record as evidence.
+  if (slopFilterMetadata !== undefined) {
+    const { error: metadataError } = await client
+      .from('runs')
+      .update({ metadata: slopFilterMetadata as Record<string, unknown> })
+      .eq('id', runId)
+    if (metadataError) {
+      console.warn(`[generateContentForRun] slop filter record not persisted: ${metadataError.message}`)
+    }
   }
 
   // Mark the run completed AS SOON AS the content_output is persisted — BEFORE the

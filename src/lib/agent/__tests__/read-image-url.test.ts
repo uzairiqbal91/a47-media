@@ -17,9 +17,13 @@ vi.mock('@/lib/net/safe-fetch', () => ({
   safeFetch: (...a: unknown[]) => safeFetchMock(...a),
 }))
 const visionMock = vi.fn(async (..._a: unknown[]) => 'A cream editorial card with rust accents.')
-vi.mock('@/lib/ai/openrouter', () => ({
-  callOpenRouterVision: (...a: unknown[]) => visionMock(...a),
-}))
+// Spreads the real module, like the three mocks below it. A bare factory drops every other export —
+// including the shared model constants — so any module in the graph that reads one at import time
+// (e.g. `slop/rewrite-span.ts`'s `REWRITE_MODEL = HAIKU_MODEL`) fails to evaluate.
+vi.mock('@/lib/ai/openrouter', async (orig) => {
+  const actual = await orig<typeof import('@/lib/ai/openrouter')>()
+  return { ...actual, callOpenRouterVision: (...a: unknown[]) => visionMock(...a) }
+})
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }

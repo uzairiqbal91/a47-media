@@ -84,7 +84,14 @@ export async function POST(req: NextRequest) {
   // this before generation (like the reel plan review); the cutsheet + assets come later (U5+).
   let script: string
   try {
-    script = await writeExplainerScript(articleText)
+    // ENG-126 U8 — the voiceover seam. This route is publisher-scoped and carries no
+    // `client_workspace_id`, so the workspace declaration and R27 kill switch genuinely do not
+    // apply here; `null` says so explicitly rather than by omission.
+    const written = await writeExplainerScript(articleText, {
+      clientWorkspaceId: null,
+      slopFilterClient: supabase,
+    })
+    script = written.script
   } catch (err) {
     console.error('[reels/from-url] script failed:', err instanceof Error ? err.message : err)
     return NextResponse.json({ error: 'Couldn’t draft a script from that article — please retry.' }, { status: 502 })

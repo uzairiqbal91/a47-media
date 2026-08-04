@@ -2234,6 +2234,10 @@ async function executeGenerateVideo(
         visualStyle: video.visualStyle,
         contentLanguage,
         brandContext: typeof identity.guidelines === 'string' ? identity.guidelines : null,
+        // ENG-126 U8 — server-owned, never a request field. Omitting these is what left the
+        // agent-video seam inert while every structural test reported it wired.
+        clientWorkspaceId: workspaceId,
+        slopFilterClient: serviceClient,
       })
       sections = built.sections
     } catch (err) {

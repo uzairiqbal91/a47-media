@@ -100,6 +100,26 @@ describe('R25 — per-instance disposition drives what is edited', () => {
     expect(result.applied).toEqual([])
     expect(result.skipped.map((s) => s.reason)).toEqual(['detect-only'])
   })
+
+  it('keeps a detect-only STRUCTURAL pattern out of the rewriter too — both stages are edits', () => {
+    // The defect this covers: `detectOnly` was checked only on the mechanical branch, so a
+    // detect-only structural pattern skipped the span edit and was handed to a model to rewrite
+    // instead. R28's rule arriving through the other stage.
+    const text = 'Analysts say the market will move. Experts say the ringgit will hold.'
+    const withGate = run(text, { patternIds: ['vague-attribution'], detectOnly: ['vague-attribution'] })
+    expect(withGate.structuralCandidates).toEqual([])
+    expect(withGate.skipped.map((s) => s.reason)).toEqual(['detect-only', 'detect-only'])
+
+    // …and without the gate the same flags DO route, so the assertion above is not vacuous.
+    const withoutGate = run(text, { patternIds: ['vague-attribution'], detectOnly: [] })
+    expect(withoutGate.structuralCandidates.length).toBe(2)
+  })
+
+  it('checks the protected range before detect-only, so neither can mask the other', () => {
+    const text = 'Run `utilized()` first.'
+    // Masked, so no flag exists at all — detect-only never gets a say, which is the correct order.
+    expect(run(text, { detectOnly: ['banned-vocabulary'] }).skipped).toEqual([])
+  })
 })
 
 describe('R8 — the fact-diff guard runs on the deterministic stage too', () => {

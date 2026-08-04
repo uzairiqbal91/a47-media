@@ -21,11 +21,12 @@
 import { patternById, type PatternId, type Surface } from './catalogue'
 import { FULL_AGGRESSION_CONFIG, SHIPPED_SLOP_CONFIG, type SlopFilterConfig } from './config'
 import { runDeterministicStage, type DeterministicResult } from './deterministic'
-import { pieceFloorChars, type GuardRefusal } from './guards'
+import { pieceFloorChars } from './guards'
 import { resolveRuleSet, type SlopFilterDeclaration } from './lens-exemptions'
+import { computeProtectedRanges } from './protected-ranges'
 import {
   MAX_STRUCTURAL_REWRITES,
-  REWRITE_TIMEOUT_MS,
+  REWRITE_WORST_CASE_MS,
   rewriteSentence,
   type RewriteRequest,
 } from './rewrite-span'
@@ -50,9 +51,41 @@ export interface FilterInput {
    * exactly as a cap overflow is.
    */
   readonly deadlineMs?: number
+  /**
+   * ONE allowance per ARTIFACT, not per call (R26).
+   *
+   * `MAX_STRUCTURAL_REWRITES` and the deadline are properties of the piece a reader receives, but a
+   * multi-field seam calls this function once per field. Left per-call, a 10-slide carousel re-arms
+   * both 21 times: 21 x 5 x 8s against a 100s residual. The seam creates one budget with
+   * `createFilterBudget()` and threads it through every field, so the cap and the clock are
+   * DECREMENTED across the artifact rather than reset.
+   *
+   * Absent, a single-field call gets its own budget and behaves exactly as before.
+   */
+  readonly budget?: SlopFilterBudget
   /** Injected for tests. Production passes nothing. */
   readonly rewrite?: typeof rewriteSentence
   readonly now?: () => number
+}
+
+/** A mutable allowance shared by every field of one artifact. */
+export interface SlopFilterBudget {
+  remainingRewrites: number
+  readonly deadlineAt: number | undefined
+}
+
+/**
+ * One artifact's allowance. `deadlineMs` is measured from the moment this is created — i.e. from the
+ * start of the SEAM, not the start of each field — which is the whole point.
+ */
+export function createFilterBudget(
+  deadlineMs: number | undefined,
+  now: () => number = Date.now,
+): SlopFilterBudget {
+  return {
+    remainingRewrites: MAX_STRUCTURAL_REWRITES,
+    deadlineAt: deadlineMs === undefined ? undefined : now() + deadlineMs,
+  }
 }
 
 export interface FilterResult {
@@ -142,7 +175,17 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
     .flatMap((s) => toRefusalRecords(s.refusals!, s.patternId))
   const unfiltered: SlopUnfilteredRecord[] = deterministic.skipped
     .filter((s) => !s.refusals?.length)
-    .map((s) => ({ patternId: s.patternId, start: s.start, end: s.end, match: s.match, reason: s.reason }))
+    .map((s) => ({
+      patternId: s.patternId,
+      start: s.start,
+      end: s.end,
+      match: s.match,
+      reason: s.reason,
+      // Carry the sub-classification through. Dropping it made every logged em dash an
+      // undifferentiated "—", which is the one column that answers "how much would the structural
+      // stage cost if we switched this on".
+      ...(s.subclass === undefined ? {} : { subclass: s.subclass }),
+    }))
   const observations: SlopRefusalRecord[] = toRefusalRecords(deterministic.recorded)
 
   // ── the structural stage ──────────────────────────────────────────────────────────────────────
@@ -153,10 +196,27 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
   const rescanSpans = splitSentences(afterDeterministic)
   const rewriteTargets = selectSentencesToRewrite(afterDeterministic, remapCandidates(deterministic))
 
+  // The protected ranges the deterministic stage computed index into the PRE-edit text, and the
+  // sentence offsets above index into the post-edit one. Handing the two to `protectedRangeGuard`
+  // together made it inspect the wrong characters — fail-open, in the direction of splicing model
+  // text over a verbatim quotation, an outlet name, or a compliance disclaimer.
+  //
+  // Recomputed rather than remapped: `remapCandidates`' drift arithmetic drops a flag that overlaps
+  // an edit, which is right for a flag and wrong for a protected range — a range that overlaps an
+  // edit must still protect what is left of itself, not disappear.
+  const structuralProtectedRanges = deterministic.applied.length === 0
+    ? deterministic.protectedRanges
+    : computeProtectedRanges({
+        text: afterDeterministic,
+        disclaimerTexts: input.disclaimerTexts,
+        outletNames: input.outletNames,
+      })
+
   const rewriteFn = input.rewrite ?? rewriteSentence
   const now = input.now ?? Date.now
-  const startedAt = now()
-  const deadlineAt = input.deadlineMs === undefined ? undefined : startedAt + input.deadlineMs
+  // One allowance for the whole artifact when a seam supplies it; otherwise this call's own.
+  const budget = input.budget ?? createFilterBudget(input.deadlineMs, now)
+  const deadlineAt = budget.deadlineAt
 
   let out = afterDeterministic
   let attempted = 0
@@ -169,8 +229,9 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
   const pieceFloor = pieceFloorChars(input.text)
   // Splice from the END backwards, so an earlier target's offsets stay valid.
   for (const target of [...rewriteTargets].sort((a, b) => b.span.start - a.span.start)) {
-    const overCap = attempted >= MAX_STRUCTURAL_REWRITES
-    const pastDeadline = deadlineAt !== undefined && now() + REWRITE_TIMEOUT_MS > deadlineAt
+    const overCap = budget.remainingRewrites <= 0
+    // Reserve what a rewrite can actually cost, not what one ATTEMPT costs.
+    const pastDeadline = deadlineAt !== undefined && now() + REWRITE_WORST_CASE_MS > deadlineAt
     if (overCap || pastDeadline) {
       cappedOut += 1
       for (const flag of target.flags) {
@@ -180,6 +241,9 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
           end: flag.end,
           match: afterDeterministic.slice(flag.start, flag.end),
           reason: overCap ? 'rewrite-cap' : 'deadline',
+          // Same reason the deterministic path carries it: these are exactly the instances the
+          // cost question is about, and without the sub-class they log as an undifferentiated "—".
+          ...(flag.subclass === undefined ? {} : { subclass: flag.subclass }),
         })
       }
       continue
@@ -192,9 +256,10 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
       end: target.span.end,
       context: contextFor(afterDeterministic, rescanSpans, target.span),
       patternTitle: patternById(target.flags[0]!.patternId).title,
-      protectedRanges: deterministic.protectedRanges,
+      protectedRanges: structuralProtectedRanges,
     }
     attempted += 1
+    budget.remainingRewrites -= 1
     const result = await rewriteFn(request)
     observations.push(...toRefusalRecords(result.recorded, target.flags[0]!.patternId))
 
@@ -210,7 +275,12 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
     }
 
     const projected = out.length - sentence.length + result.outcome.sentence.length
-    if (projected < pieceFloor) {
+    // R9 part three bounds the COMPOSITION, so the floor stays measured against the original piece.
+    // But it must only ever refuse a rewrite that SHRINKS: once the deterministic stage has legally
+    // spent its own allowance, `out` can already sit below the floor, and an unqualified comparison
+    // then refused every structural rewrite — including ones that lengthen — burning the whole R26
+    // cap on calls that could not land and blaming the floor in the record.
+    if (projected < pieceFloor && projected < out.length) {
       refused += 1
       refusals.push({
         patternId: target.flags[0]!.patternId,

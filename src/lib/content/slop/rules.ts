@@ -394,18 +394,29 @@ const titleCaseHeading: SlopRule = {
       const start = line.start + m[1]!.length
       const end = start + heading.length
       const tokens = heading.split(/(\s+)/)
-      let changed = false
+
+      // ALL OR NOTHING. A partial conversion is worse than no conversion: it leaves the heading
+      // still title-ish AND now internally inconsistent, which is a defect the original did not
+      // have. Measured on a real generated article, the earlier per-word version produced
+      //   "The Licensing Constraint Nobody Talks About" -> "The licensing constraint Nobody Talks about"
+      // because "Nobody"/"Talks" appear nowhere in the body in lowercase. So the rule now emits a
+      // replacement only when EVERY eligible word can be down-cased on the body's own evidence, and
+      // records the heading untouched otherwise.
+      let candidates = 0
+      let downcasable = 0
       const rebuilt = tokens
         .map((tok, idx) => {
           if (idx === 0 || /^\s+$/.test(tok)) return tok
           const bare = tok.replace(/[^A-Za-z'’-]/g, '')
           if (!bare || !/^[A-Z]/.test(bare)) return tok
+          candidates += 1
           if (!lowercaseElsewhere.has(bare.toLowerCase())) return tok
-          changed = true
+          downcasable += 1
           return tok.replace(bare, bare[0]!.toLowerCase() + bare.slice(1))
         })
         .join('')
-      flags.push(makeFlag('title-case-heading', text, start, end, changed ? rebuilt : undefined))
+      const complete = candidates > 0 && downcasable === candidates
+      flags.push(makeFlag('title-case-heading', text, start, end, complete ? rebuilt : undefined))
     }
     return flags
   },

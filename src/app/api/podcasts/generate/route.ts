@@ -8,6 +8,7 @@ import type { PodcastScriptOutput } from '@/types/audio-content'
 import type { NewsArticle } from '@/types/database'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
+import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
 
 const STUCK_EPISODE_THRESHOLD_MS = 15 * 60 * 1000 // 15 minutes
 const MAX_TOPIC_LENGTH = 500
@@ -204,7 +205,66 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
       throw new Error('AI returned invalid podcast script structure')
     }
 
-    const scriptJson = parsed as PodcastScriptOutput
+    let scriptJson = parsed as PodcastScriptOutput
+    /** ENG-126 R17/R19 — merged into `script_json` at persist so the marker has somewhere to live. */
+    let slopFilterMetadata: Record<string, unknown> | null = null
+
+    // ENG-126 U8 — filter every dialogue turn BEFORE speech synthesis.
+    //
+    // This path runs UNATTENDED to speech: there is no operator review step between here and the
+    // audio, which R18 names as the one exception to "the operator sees the filtered text". So the
+    // filter applies with no review, and it has to apply before synthesis or the audio carries the
+    // unfiltered line.
+    //
+    // The seam takes an explicit IN-FILTER deadline rather than trusting a route ceiling: this work
+    // runs in a detached continuation after the response has already returned, so the handler's
+    // `maxDuration` governs the handler and not this.
+    //
+    // Spoken rule set — no reader-only rule is present to fire on a script nobody reads.
+    {
+      const { data: episodeRow } = await serviceClient
+        .from('podcast_episodes')
+        .select('script_json')
+        .eq('id', episodeId)
+        .maybeSingle()
+      // R17's marker rides `script_json`, which is this seam's own jsonb column (KTD6). A regenerate
+      // that finds a marker there leaves the script byte-identical.
+      const marker = (episodeRow as { script_json?: unknown } | null)?.script_json ?? null
+
+      // SEQUENTIAL, through `filterFieldsAtSeam`, over the FLATTENED turns.
+      //
+      // This was `Promise.all` over segments wrapping `Promise.all` over each segment's dialogue —
+      // so a 50-turn episode fanned out 50 concurrent filter contexts, each entitled to its own
+      // 5-rewrite cap and its own 45s deadline, from a detached continuation with no route ceiling
+      // above it. An episode is ONE piece: one budget, one declaration read, one merged record.
+      const turns = scriptJson.script.segments.flatMap((segment) => segment.dialogue)
+      const filtered = await filterFieldsAtSeam(
+        turns.map((turn) => ({ value: turn.text })),
+        {
+          seam: 'podcast-script',
+          surface: 'spoken',
+          workspaceId: null,
+          client: serviceClient,
+          metadata: marker,
+          disclaimerTexts: [],
+          outletNames: [],
+        },
+      )
+
+      let cursor = 0
+      const segments = scriptJson.script.segments.map((segment) => ({
+        ...segment,
+        dialogue: segment.dialogue.map((turn) => {
+          const next = filtered.values[cursor++]
+          return typeof next === 'string' && next !== turn.text ? { ...turn, text: next } : turn
+        }),
+      }))
+      scriptJson = { ...scriptJson, script: { ...scriptJson.script, segments } }
+      // The marker and record MERGED INTO the persisted object. Discarding `filtered.metadata` is
+      // what made this seam's own re-entry check read a key nothing ever wrote — `hasFilteredMarker`
+      // could never return true here, so every regenerate re-filtered from scratch.
+      slopFilterMetadata = filtered.metadata as Record<string, unknown> | null
+    }
 
     // Calculate word count
     const wordCount = scriptJson.script.segments.reduce((total, seg) =>
@@ -221,7 +281,9 @@ Generate a 3–5 minute news roundup podcast script covering all ${articles.leng
       .from('podcast_episodes')
       .update({
         status: 'synthesizing_audio',
-        script_json: scriptJson,
+        // The R17 marker and R19 record ride `script_json`, which is the column this seam's own
+        // re-entry check reads back.
+        script_json: slopFilterMetadata ? { ...scriptJson, ...slopFilterMetadata } : scriptJson,
         word_count: wordCount,
         estimated_duration_seconds: estimatedDuration,
       })

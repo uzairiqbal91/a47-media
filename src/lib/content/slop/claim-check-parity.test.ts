@@ -1,0 +1,198 @@
+/**
+ * ENG-126 R22 — "wiring a seam must not move the claim check off its calibrated 6% false-flag /
+ * 100% detection figures."
+ *
+ * WHY THIS IS THE RIGHT EVIDENCE FOR THE SHIPPED CONFIGURATION, AND WHERE IT STOPS BEING SO
+ * -----------------------------------------------------------------------------------------
+ * The claim check is a judge over a BODY. Its calibration can only move if the body it judges
+ * moves. Under `SHIPPED_SLOP_CONFIG` every rule is detect-and-record only (R28, corpus below its
+ * floor), so the filter returns its input byte-identical at every seam — and a re-run of the
+ * ENG-171 calibration corpus would be feeding the judge the same 218 bodies it was calibrated on,
+ * at Opus prices, to observe that identical inputs produce the same distribution.
+ *
+ * So the honest evidence here is the STRONGER claim: not "we re-measured and it did not move", but
+ * "the input cannot have moved". That is what this file asserts, over a corpus of the shapes the
+ * claim check actually sees — figures, quotations, attributions, a Sources footnote.
+ *
+ * THIS ARGUMENT EXPIRES THE MOMENT `detectOnly` IS EMPTIED.
+ * --------------------------------------------------------
+ * Then bodies change, and R22 becomes a real re-measurement against the ENG-171 corpus rather than
+ * a parity proof. The last test below fails loudly if `detectOnly` is narrowed without this file
+ * being revisited, so the expiry cannot pass unnoticed.
+ */
+import { describe, expect, it } from 'vitest'
+
+import { PATTERN_IDS } from './catalogue'
+import { FULL_AGGRESSION_CONFIG, SHIPPED_SLOP_CONFIG } from './config'
+import { filterText } from './filter'
+import { scanText } from './rules'
+import { filterAtSeam } from './seam'
+import { SEAM_CEILINGS } from './seam-ceilings'
+
+/** Bodies shaped like what the claim check judges: figures, quotes, outlets, a footnote. */
+const CALIBRATION_SHAPES = [
+  'Bank Negara held the overnight policy rate at 3.00% on Thursday, the sixth straight meeting without a move. "We remain data-dependent," the governor said — a signal analysts read as neutral.',
+  'The RM10bn allocation covers everything from flood mitigation to rural broadband, according to Reuters. It is not just a spending line, it is a signal about the 2027 cycle.',
+  'Pakistan\'s May 2026 review unlocked an additional $1.32 billion — $1.1 billion from the EFF and $220 million from the RSF component. Analysts say the milestone was never in doubt.\n\n---\nSources:\n1. Reuters — https://reuters.com/a\n2. Bloomberg — https://bloomberg.com/b',
+  '## Strategic Negotiations And Global Partnerships\n\nThe strategic negotiations continue. Experts say the outcome utilized a robust framework that could potentially possibly work.',
+  'Spain conceded just one goal across all matches in the 2026 World Cup, the lowest by any World Cup-winning team in history. That’s it. That’s the whole story.',
+]
+
+const shipped = (text: string) =>
+  filterText({
+    text,
+    surface: 'written',
+    config: SHIPPED_SLOP_CONFIG,
+    disclaimerTexts: [],
+    outletNames: ['Reuters', 'Bloomberg', 'Bank Negara'],
+    // A rewriter that would corrupt the body if it were ever reached. Under the shipped config it
+    // must not be: detect-only means nothing routes to the structural stage's splice.
+    rewrite: (async () => ({ outcome: { status: 'rewritten' as const, sentence: 'CORRUPTED' }, recorded: [] })) as never,
+  })
+
+/**
+ * THE SAME BODIES THROUGH THE PATH PRODUCTION TAKES — no `config:` argument at all.
+ *
+ * Everything above passes `config: SHIPPED_SLOP_CONFIG` explicitly, so it proves a property of a
+ * config OBJECT and says nothing about whether production RESOLVES to that object. Proved vacuous by
+ * mutation: pointing `filterAtSeam` at `FULL_AGGRESSION_CONFIG`, and separately flipping
+ * `filter.ts`'s `input.config ?? SHIPPED_SLOP_CONFIG` default to `FULL_AGGRESSION_CONFIG`, each left
+ * all 363 tests green — i.e. every seam could begin auto-editing published client copy with a fully
+ * green suite. The gate was tested; the SELECTION was not.
+ */
+const throughDefault = (text: string) =>
+  filterText({
+    text,
+    surface: 'written',
+    disclaimerTexts: [],
+    outletNames: ['Reuters', 'Bloomberg', 'Bank Negara'],
+    rewrite: (async () => ({ outcome: { status: 'rewritten' as const, sentence: 'CORRUPTED' }, recorded: [] })) as never,
+  })
+
+describe('R22 — the DEFAULT config path is the shipped one', () => {
+  it.each(CALIBRATION_SHAPES)('no config argument still returns byte-identical output: %s', async (text) => {
+    const result = await throughDefault(text)
+    expect(result.text).toBe(text)
+    expect(result.changed).toBe(false)
+  })
+
+  it('names the config it actually resolved, so a swapped default is visible in the record', async () => {
+    const result = await throughDefault(CALIBRATION_SHAPES[3]!)
+    expect(result.record.configName).toBe(SHIPPED_SLOP_CONFIG.name)
+    expect(result.record.configName).not.toBe(FULL_AGGRESSION_CONFIG.name)
+  })
+
+  it('the two config objects are genuinely different — otherwise the assertion above is vacuous', () => {
+    expect(SHIPPED_SLOP_CONFIG.name).not.toBe(FULL_AGGRESSION_CONFIG.name)
+    expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).not.toEqual([...FULL_AGGRESSION_CONFIG.detectOnly].sort())
+  })
+})
+
+/**
+ * AND THROUGH `filterAtSeam` — the function every seam actually calls, with the REAL filter.
+ *
+ * The block above pins `filterText`'s default. This pins the layer above it: a seam that constructs
+ * or threads its own config would edit bytes while every `filterText` test still showed a no-op.
+ */
+describe('R22 — every seam’s own entry point is byte-identical under the shipped config', () => {
+  const seams = SEAM_CEILINGS.map((c) => c.seam)
+
+  it('covers every seam in the table — a new seam cannot skip this', () => {
+    expect(seams.length).toBe(SEAM_CEILINGS.length)
+    expect(seams.length).toBeGreaterThan(0)
+  })
+
+  it.each(seams)('%s returns the body unchanged and records the shipped config', async (seam) => {
+    const text = CALIBRATION_SHAPES[3]!
+    const result = await filterAtSeam(text, {
+      seam,
+      surface: 'written',
+      // null: no declaration read, so this exercises the filter path rather than Supabase.
+      workspaceId: null,
+      client: null as never,
+      metadata: null,
+      disclaimerTexts: [],
+      outletNames: ['Reuters', 'Bloomberg', 'Bank Negara'],
+    })
+    expect(result.text).toBe(text)
+    expect(result.changed).toBe(false)
+    expect(result.record?.configName).toBe(SHIPPED_SLOP_CONFIG.name)
+    expect(result.record?.rewrites.attempted).toBe(0)
+  })
+
+  it('the seam still SCANS — parity is because nothing may edit, not because nothing ran', async () => {
+    const result = await filterAtSeam(CALIBRATION_SHAPES[3]!, {
+      seam: 'pipeline-text',
+      surface: 'written',
+      workspaceId: null,
+      client: null as never,
+      metadata: null,
+      disclaimerTexts: [],
+      outletNames: [],
+    })
+    expect(result.record?.fired.length ?? 0).toBeGreaterThan(0)
+  })
+})
+
+describe('R22 — the shipped configuration cannot move the claim check’s input', () => {
+  it.each(CALIBRATION_SHAPES)('returns byte-identical output: %s', async (text) => {
+    const result = await shipped(text)
+    expect(result.text).toBe(text)
+    expect(result.changed).toBe(false)
+  })
+
+  it('still SCANS — the parity is because nothing may edit, not because nothing fires', async () => {
+    // If the filter were silently doing nothing at all, this parity proof would be vacuous.
+    const noisy = CALIBRATION_SHAPES[3]!
+    expect(scanText(noisy).length).toBeGreaterThan(0)
+    const result = await shipped(noisy)
+    expect(result.record.fired.length).toBeGreaterThan(0)
+    expect(result.record.edits).toEqual([])
+    expect(result.text).toBe(noisy)
+  })
+
+  it('never reaches the rewriter, so no model call can alter a calibrated body', async () => {
+    for (const text of CALIBRATION_SHAPES) {
+      const result = await shipped(text)
+      expect(result.text).not.toContain('CORRUPTED')
+      expect(result.record.rewrites.attempted).toBe(0)
+    }
+  })
+
+  it('leaves the Sources footnote the claim check reads exactly as it found it', async () => {
+    const withFootnote = CALIBRATION_SHAPES[2]!
+    const result = await shipped(withFootnote)
+    expect(result.text).toContain('---\nSources:\n1. Reuters — https://reuters.com/a')
+  })
+
+  it('preserves every figure, which is the property the claim check is calibrated against', async () => {
+    const figures = /\d[\d,.]*%?|\$[\d.]+|RM\d+[a-z]*/gi
+    for (const text of CALIBRATION_SHAPES) {
+      const before = text.match(figures) ?? []
+      const after = (await shipped(text)).text.match(figures) ?? []
+      expect(after).toEqual(before)
+    }
+  })
+})
+
+describe('the parity argument’s expiry condition', () => {
+  it('holds only while EVERY rule is detect-and-record only', () => {
+    // The moment this narrows, bodies change and R22 becomes a real re-measurement against the
+    // ENG-171 calibration corpus. Narrowing `detectOnly` without revisiting this file turns the
+    // test red rather than letting the parity claim quietly become false.
+    expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).toEqual([...PATTERN_IDS].sort())
+  })
+
+  it('and the filter demonstrably DOES edit under a configuration that permits it', async () => {
+    // Proves the parity above is a property of the CONFIG, not of a broken transform.
+    const result = await filterText({
+      text: 'The team utilized a tool.',
+      surface: 'written',
+      config: FULL_AGGRESSION_CONFIG,
+      disclaimerTexts: [],
+      outletNames: [],
+    })
+    expect(result.text).toBe('The team used a tool.')
+    expect(result.changed).toBe(true)
+  })
+})
