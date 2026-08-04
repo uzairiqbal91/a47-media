@@ -316,6 +316,8 @@ Its two directions are not symmetric. A number present in the output but absent 
 
 It is an early warning, not a guarantee, and that distinction is load-bearing precisely because the check is cheap enough to invite over-trust. It sees only the transform's two texts and nothing about the piece's sources, so it can observe that a figure appeared from nowhere but never that a figure is true. The **Claim check** remains the gate that decides whether the shipping body is supported, and a fact diff neither substitutes for it nor licenses relaxing it.
 
+Over-trust has a second axis, distinct from that one: the invented direction is not exhaustive either. Normalization is what makes the check usable, and every fold it applies is a chance for two genuinely different figures to compare equal, so a fact diff carries declared classes of figure it does not catch at all. A clean result therefore means "nothing this check can see appeared from nowhere" — not "no figure was introduced." Both limits are properties of the check, not defects awaiting a fix, and both belong in the same breath whenever a clean result is cited as evidence.
+
 ### Pinned source
 A source the operator named rather than retrieval found, guaranteed a place in the Cited set. Retrieval may add sources around it but may never displace it, and the cited-set cap bounds only the searched remainder — otherwise an operator who supplies more sources than the cap allows makes the guarantee unsatisfiable. Being pinned is about provenance authority, not quality: it does not exempt the source from being fetched and excerpted by us, and it does not exempt the piece from the Claim check, which still judges the body against the pinned excerpt like any other evidence.
 
