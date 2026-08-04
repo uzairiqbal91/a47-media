@@ -25,9 +25,16 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import type { Surface } from './catalogue'
-import { filterText, type FilterInput } from './filter'
+import { createFilterBudget, filterText, type FilterInput, type SlopFilterBudget } from './filter'
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from './lens-exemptions'
-import { emptyRecord, hasFilteredMarker, withFilterMetadata, type SlopChangeRecord } from './record'
+import {
+  emptyRecord,
+  hasFilteredMarker,
+  mergeRecords,
+  withFilterMetadata,
+  withFilterRecordOnly,
+  type SlopChangeRecord,
+} from './record'
 import { ceilingFor, type SeamId } from './seam-ceilings'
 
 export interface SeamContext {
@@ -44,6 +51,14 @@ export interface SeamContext {
   readonly disclaimerTexts: readonly string[]
   readonly outletNames: readonly string[]
   readonly charCap?: number
+  /**
+   * Resolved once per ARTIFACT by `filterFieldsAtSeam` and passed down, rather than re-read per
+   * field: the declaration is a property of the workspace, and `getCurrentApprovedVersion` is two
+   * round-trips, so a 10-slide carousel was making 42 serialised queries for one constant value.
+   */
+  readonly declaration?: SlopFilterDeclaration
+  /** One allowance for the whole artifact (R26). Absent, a single call gets its own. */
+  readonly budget?: SlopFilterBudget
   /** Injected for tests. Production passes nothing. */
   readonly filter?: typeof filterText
   readonly loadDeclaration?: typeof loadWorkspaceDeclaration
@@ -69,69 +84,75 @@ export async function filterAtSeam(text: string, context: SeamContext): Promise<
 
   if (!text || !text.trim()) return unchanged('no-text')
 
-  // R17 — refuse to run on anything already filtered. Proved by the marker, at every seam.
-  if (hasFilteredMarker(context.metadata)) return unchanged('re-entry')
+  // R17 — refuse to run on anything already filtered, scoped to THIS seam. Proved by the marker.
+  if (hasFilteredMarker(context.metadata, context.seam)) return unchanged('re-entry')
 
   const filteredAt = new Date().toISOString()
   const runFilter = context.filter ?? filterText
   const loader = context.loadDeclaration ?? loadWorkspaceDeclaration
 
-  let declaration: SlopFilterDeclaration = {}
-  if (context.workspaceId) {
+  // A failure here must be recorded WITHOUT the marker, so a retry can still enter. Stamping it
+  // turned a transient Supabase blip into a permanent exemption for that artifact.
+  const recordFailure = (guard: string, detail: string): SeamResult => ({
+    text,
+    changed: false,
+    metadata: withFilterRecordOnly(
+      context.metadata,
+      {
+        ...emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }),
+        refusals: [{ guard, detail }],
+      },
+      context.seam,
+    ),
+    record: null,
+    skipped: null,
+  })
+
+  let declaration: SlopFilterDeclaration = context.declaration ?? {}
+  if (context.declaration === undefined && context.workspaceId) {
     try {
       declaration = await loader(context.client, context.workspaceId)
     } catch (e) {
       // A guideline that cannot be read must not silently become "declares nothing" — but it also
       // must not fail generation. Fail SAFE for the client: skip the filter for this piece rather
       // than apply a ruleset their guideline may have exempted.
-      return {
-        text,
-        changed: false,
-        metadata: withFilterMetadata(context.metadata, {
-          ...emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }),
-          refusals: [{ guard: 'declaration-load-failed', detail: (e as Error).message ?? 'unknown' }],
-        }),
-        record: null,
-        skipped: null,
-      }
+      return recordFailure('declaration-load-failed', (e as Error).message ?? 'unknown')
     }
   }
 
-  const ceiling = ceilingFor(context.seam)
-  const filterInput: FilterInput = {
-    text,
-    surface: context.surface,
-    declaration,
-    disclaimerTexts: context.disclaimerTexts,
-    outletNames: context.outletNames,
-    ...(context.charCap === undefined ? {} : { charCap: context.charCap }),
-    // Only the seams with no declared route ceiling take an in-filter deadline; the rest are
-    // bounded by their route and adding a second clock would just be a tighter, undocumented one.
-    ...(ceiling.inFilterDeadline ? { deadlineMs: ceiling.residualBudgetMs } : {}),
-  }
-
   try {
+    // Inside the guard: `ceilingFor` THROWS for a seam with no table row, and outside the try that
+    // throw propagated out of the one module whose header promises a filter failure never fails
+    // generation — after the run had already paid for the generation call.
+    const ceiling = ceilingFor(context.seam)
+    const filterInput: FilterInput = {
+      text,
+      surface: context.surface,
+      declaration,
+      disclaimerTexts: context.disclaimerTexts,
+      outletNames: context.outletNames,
+      ...(context.charCap === undefined ? {} : { charCap: context.charCap }),
+      ...(context.budget === undefined ? {} : { budget: context.budget }),
+      // Only the seams with no declared route ceiling take an in-filter deadline; the rest are
+      // bounded by their route and adding a second clock would just be a tighter, undocumented one.
+      // When the artifact supplies a budget its deadline already governs, so this is skipped.
+      ...(ceiling.inFilterDeadline && context.budget === undefined
+        ? { deadlineMs: ceiling.residualBudgetMs }
+        : {}),
+    }
+
     const result = await runFilter(filterInput)
     return {
       text: result.text,
       changed: result.changed,
-      metadata: withFilterMetadata(context.metadata, result.record),
+      metadata: withFilterMetadata(context.metadata, result.record, context.seam),
       record: result.record,
       skipped: null,
     }
   } catch (e) {
     // R: filter failure does not fail generation. The unfiltered body persists, and the failure is
     // recorded rather than swallowed.
-    return {
-      text,
-      changed: false,
-      metadata: withFilterMetadata(context.metadata, {
-        ...emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }),
-        refusals: [{ guard: 'filter-failed', detail: (e as Error).message ?? 'unknown' }],
-      }),
-      record: null,
-      skipped: null,
-    }
+    return recordFailure('filter-failed', (e as Error).message ?? 'unknown')
   }
 }
 
@@ -149,24 +170,63 @@ export async function filterFieldsAtSeam(
   fields: ReadonlyArray<{ readonly value: string; readonly charCap?: number }>,
   context: SeamContext,
 ): Promise<{ values: string[]; metadata: unknown; records: SlopChangeRecord[]; skipped: SeamResult['skipped'] }> {
-  if (hasFilteredMarker(context.metadata)) {
+  if (hasFilteredMarker(context.metadata, context.seam)) {
     return { values: fields.map((f) => f.value), metadata: context.metadata, records: [], skipped: 're-entry' }
+  }
+
+  const filteredAt = new Date().toISOString()
+  const ceiling = ceilingFor(context.seam)
+  // ONE allowance for the artifact, and ONE declaration read for it.
+  const budget = context.budget ?? createFilterBudget(ceiling.inFilterDeadline ? ceiling.residualBudgetMs : undefined)
+
+  let declaration = context.declaration
+  if (declaration === undefined && context.workspaceId) {
+    const loader = context.loadDeclaration ?? loadWorkspaceDeclaration
+    try {
+      declaration = await loader(context.client, context.workspaceId)
+    } catch (e) {
+      // Fail safe for the WHOLE artifact rather than half of it, and without the marker.
+      return {
+        values: fields.map((f) => f.value),
+        metadata: withFilterRecordOnly(
+          context.metadata,
+          {
+            ...emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface }),
+            refusals: [{ guard: 'declaration-load-failed', detail: (e as Error).message ?? 'unknown' }],
+          },
+          context.seam,
+        ),
+        records: [],
+        skipped: null,
+      }
+    }
   }
 
   const values: string[] = []
   const records: SlopChangeRecord[] = []
-  let metadata = context.metadata
   for (const field of fields) {
     // Pass the ORIGINAL metadata to each field so one field's marker write cannot make the next
     // field look already-filtered.
     const result = await filterAtSeam(field.value, {
       ...context,
       metadata: context.metadata,
+      declaration: declaration ?? {},
+      budget,
       ...(field.charCap === undefined ? {} : { charCap: field.charCap }),
     })
     values.push(result.text)
     if (result.record) records.push(result.record)
-    metadata = result.metadata
   }
+
+  // ONE record for the artifact, merged from every field, written ONCE at the end.
+  //
+  // Assigning each field's metadata in turn kept only the last field's record — and worse, a field
+  // that is empty returns the metadata untouched, so a carousel whose caption was blank persisted
+  // no marker at all after filtering ten slides.
+  const metadata = withFilterMetadata(
+    context.metadata,
+    mergeRecords(records, emptyRecord({ filteredAt, configName: 'shipped', surface: context.surface })),
+    context.seam,
+  )
   return { values, metadata, records, skipped: null }
 }

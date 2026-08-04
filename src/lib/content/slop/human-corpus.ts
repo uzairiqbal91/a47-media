@@ -73,13 +73,33 @@ export function assertCorpusHostAllowed(url: string): void {
  *
  * Anything published after that date may itself have come out of this platform, which would make
  * the reference corpus a mirror of the thing it is supposed to be independent of.
+ *
+ * FAILS CLOSED ON AN UNKNOWN GENERATION HISTORY. This returned `true` for a null
+ * `firstGeneratedAt` — "the workspace has generated nothing; everything predates it" — which is a
+ * guess, not a fact: `content_outputs` returning no row also happens when the query is scoped to a
+ * workspace id that never matched, or when the outputs were pruned. The one committed corpus was
+ * built through that branch and admitted 24 pieces off a TEST blog carrying this pipeline's own
+ * fingerprints. Since this corpus is the sole input to `detectOnlyPatterns`, contamination
+ * calibrates the false-positive arm against AI writing and switches off exactly the rules that
+ * work. An unprovable workspace is now excluded, not admitted wholesale.
  */
 export function isBeforeFirstGenerated(publishedAt: string, firstGeneratedAt: string | null): boolean {
-  if (!firstGeneratedAt) return true // the workspace has generated nothing; everything predates it
+  if (!firstGeneratedAt) return false
   const published = Date.parse(publishedAt)
   const firstGenerated = Date.parse(firstGeneratedAt)
   if (Number.isNaN(published) || Number.isNaN(firstGenerated)) return false // undatable ⇒ excluded
   return published < firstGenerated
+}
+
+/**
+ * A provenance check that does not depend on a date at all.
+ *
+ * The dating rule can only exclude what it can date. This catches the other direction: a piece
+ * carrying the structural Sources footnote this pipeline appends is our own output regardless of
+ * when it was published, and must never count as human reference prose.
+ */
+export function looksPlatformGenerated(text: string): boolean {
+  return /\n\s*Sources:\s*\n/.test(text) || /\n---\s*\n\s*Sources\b/.test(text)
 }
 
 export interface FloorVerdict {

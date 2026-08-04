@@ -22,20 +22,27 @@ const MAX_ARTICLE_CONTEXT = 8000
 /**
  * ENG-126 U8 — server-owned context for the voiceover filter.
  *
- * Optional, and both fields are needed together: with no client the filter does not run, so every
- * existing caller keeps working unchanged rather than silently filtering with a default ruleset a
- * client's guideline may have exempted.
+ * REQUIRED, not optional-with-silent-skip. Shipped optional with a `= {}` default, the only
+ * production caller passed nothing and this seam never ran — no scan, no record, no log, and no way
+ * to tell "the filter found nothing" from "the filter was never invoked". `null` is an available
+ * answer, but a caller has to write it down.
  */
 export interface ExplainerScriptContext {
-  readonly clientWorkspaceId?: string | null
-  readonly slopFilterClient?: SupabaseClient | null
+  readonly clientWorkspaceId: string | null
+  readonly slopFilterClient: SupabaseClient | null
   readonly slopFilterMetadata?: unknown
+}
+
+export interface ExplainerScriptResult {
+  readonly script: string
+  /** The seam's marker + record, returned so the caller can persist it onto the reel row. */
+  readonly slopFilterMetadata: unknown
 }
 
 export async function writeExplainerScript(
   articleText: string,
-  context: ExplainerScriptContext = {},
-): Promise<string> {
+  context: ExplainerScriptContext,
+): Promise<ExplainerScriptResult> {
   if (typeof articleText !== 'string' || articleText.trim().length === 0) {
     throw new Error('writeExplainerScript: articleText is required')
   }
@@ -54,18 +61,20 @@ export async function writeExplainerScript(
   // ENG-126 U8 — the SPOKEN rule set: this is a voiceover, so no reader-only rule is present to
   // fire. The character cap is passed in as a hard ceiling so a rewrite that would exceed the
   // paper_explainer limit is refused rather than lengthened into the truncation above.
-  if (context.slopFilterClient) {
-    const filtered = await filterAtSeam(script, {
-      seam: 'reels-voiceover',
-      surface: 'spoken',
-      workspaceId: context.clientWorkspaceId ?? null,
-      client: context.slopFilterClient,
-      metadata: context.slopFilterMetadata ?? null,
-      disclaimerTexts: [],
-      outletNames: [],
-      charCap: maxScriptChars('paper_explainer'),
-    })
-    if (filtered.changed) script = filtered.text
-  }
-  return script
+  if (!context.slopFilterClient) return { script, slopFilterMetadata: null }
+
+  const filtered = await filterAtSeam(script, {
+    seam: 'reels-voiceover',
+    surface: 'spoken',
+    workspaceId: context.clientWorkspaceId,
+    client: context.slopFilterClient,
+    metadata: context.slopFilterMetadata ?? null,
+    disclaimerTexts: [],
+    outletNames: [],
+    charCap: maxScriptChars('paper_explainer'),
+  })
+  if (filtered.changed) script = filtered.text
+  // Returned rather than discarded: the caller owns persistence, and without the metadata the R17
+  // marker has nothing to ride.
+  return { script, slopFilterMetadata: filtered.metadata }
 }

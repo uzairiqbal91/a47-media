@@ -34,20 +34,32 @@ export interface SlopFilterConfig {
  *
  * `detectOnly` is the output of R28's false-positive arm, transcribed here so the shipped behaviour
  * is reviewable in a diff rather than computed at boot from a fixture the runtime would have to
- * trust. `config.test.ts` re-derives it from the committed corpus fixture and fails if the two
- * disagree, so the transcription cannot rot.
+ * trust. The guard is `human-corpus.test.ts` → "with no committed corpus, every rule ships
+ * detect-and-record only", which re-derives this list through `detectOnlyPatterns` and proves the
+ * derivation is not vacuous. (This docstring used to name a `config.test.ts`; no such file has ever
+ * existed, which is a worse failure than an admitted gap — it reads as a guard someone checked.)
  *
  * IT IS CURRENTLY EVERY PATTERN, AND THAT IS A MEASURED OUTCOME, NOT A PLACEHOLDER.
  * ------------------------------------------------------------------------------
  * R28's corpus is client-published articles from a workspace's connected WordPress site or its
  * verified website URL, floored at 40 pieces across 5 workspaces. Production carries ONE connected
- * WordPress site and ZERO completed website-evidence runs, which yields 24 pieces across 1
- * workspace — below the floor on both halves. R28 says what happens then, in as many words: "Below
- * the floor the arm reports no rate and every rule ships detect-and-record only."
+ * WordPress site and ZERO completed website-evidence runs — below the floor on both halves. R28
+ * says what happens then, in as many words: "Below the floor the arm reports no rate and every rule
+ * ships detect-and-record only."
  *
- * So the filter detects and records at every seam and edits nothing, until the corpus exists.
- * Re-run `scripts/corpus/build-human-reference.ts` when more clients connect a site; if the floor
- * is met, this list becomes the rules measured above the threshold and the rest begin auto-fixing.
+ * THERE IS NO COMMITTED CORPUS AT ALL, WHICH IS STRICTER THAN A SMALL ONE.
+ * The 24-piece fixture that used to sit here was DELETED. It came from a single WordPress TEST blog
+ * and was admitted by `isBeforeFirstGenerated`'s old fail-open null branch, and the pieces carried
+ * this pipeline's own fingerprints — the structural Sources footnote, a stray mid-article dateline,
+ * the verification-aware writer voice. A false-positive control measured against our own output
+ * scores the rules that correctly catch AI tells as high-false-positive and switches them off, so a
+ * contaminated corpus is worse than none.
+ *
+ * So the filter detects and records at every seam and edits nothing, until a real corpus exists.
+ * Rebuilding it needs BOTH gates to hold: `isBeforeFirstGenerated` (now fail-closed on an unknown
+ * generation history) and `looksPlatformGenerated`. Re-run
+ * `scripts/corpus/build-human-reference.ts` when more clients connect a site — it now refuses to
+ * overwrite an existing fixture without `--rebuild`.
  */
 export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   name: 'shipped',

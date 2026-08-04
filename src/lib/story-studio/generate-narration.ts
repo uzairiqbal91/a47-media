@@ -153,7 +153,14 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
     .select('id, scene_number, script_text, slop_filter')
     .eq('episode_id', episodeId)
   if (sceneIds && sceneIds.length > 0) scenesQuery = scenesQuery.in('id', sceneIds)
-  const { data: scenes } = await scenesQuery.order('scene_number')
+  const { data: scenes, error: scenesError } = await scenesQuery.order('scene_number')
+  // The error was destructured away. `slop_filter` is hand-run DDL (all `story_*` DDL is), so on any
+  // environment where the migration has not landed PostgREST answers 42703 with `data: null` — the
+  // loop below then iterated zero times and the function returned "narration generated, nothing to
+  // do". A missing column has to be loud, or the manual-run deploy-order contract is unobservable.
+  if (scenesError) {
+    throw new Error(`story_scenes select failed (has 20260804_story_scenes_slop_filter_marker.sql been applied?): ${scenesError.message}`)
+  }
 
   // Per-scene video budget = sum of that scene's shot durations. Narration must
   // fit within it (we never time-stretch audio). Null when a scene has no shots
@@ -196,12 +203,6 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
         outletNames: [],
       })
       if (filtered.changed) script = filtered.text
-      if (filtered.skipped === null) {
-        await serviceClient
-          .from('story_scenes')
-          .update({ slop_filter: filtered.metadata as Record<string, unknown> })
-          .eq('id', scene.id)
-      }
 
       let audioBuffer = await synthesizeScene(script, voice, language, instructions)
 
@@ -231,6 +232,16 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
         narration_audio_url: audioUrl, narration_storage_path: storagePath, narration_status: 'ready',
       }
       if (script !== scene.script_text) sceneUpdate.script_text = script
+      // ENG-126 R17 — the marker goes in the SAME update as the text it certifies.
+      //
+      // It used to be written immediately after filtering, ~30 lines and three failure points
+      // earlier: `synthesizeScene`, the shorten-to-fit loop, and the storage upload all throw, and
+      // the catch below sets `narration_status: 'failed'` without clearing it. So a TTS timeout left
+      // the row saying "this scene was filtered" about a `script_text` that was never filtered, and
+      // the retry read the marker, returned 're-entry', and voiced the unfiltered line — permanently.
+      // Marker and artifact are now atomic, and a failure before this point leaves the row unmarked
+      // so the retry re-filters.
+      if (filtered.skipped === null) sceneUpdate.slop_filter = filtered.metadata as Record<string, unknown>
       await serviceClient.from('story_scenes').update(sceneUpdate).eq('id', scene.id)
       results.push({ sceneId: scene.id, status: 'ready', audioUrl })
     } catch (err) {

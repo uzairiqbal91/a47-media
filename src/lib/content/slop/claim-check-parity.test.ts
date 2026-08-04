@@ -26,6 +26,8 @@ import { PATTERN_IDS } from './catalogue'
 import { FULL_AGGRESSION_CONFIG, SHIPPED_SLOP_CONFIG } from './config'
 import { filterText } from './filter'
 import { scanText } from './rules'
+import { filterAtSeam } from './seam'
+import { SEAM_CEILINGS } from './seam-ceilings'
 
 /** Bodies shaped like what the claim check judges: figures, quotes, outlets, a footnote. */
 const CALIBRATION_SHAPES = [
@@ -47,6 +49,90 @@ const shipped = (text: string) =>
     // must not be: detect-only means nothing routes to the structural stage's splice.
     rewrite: (async () => ({ outcome: { status: 'rewritten' as const, sentence: 'CORRUPTED' }, recorded: [] })) as never,
   })
+
+/**
+ * THE SAME BODIES THROUGH THE PATH PRODUCTION TAKES — no `config:` argument at all.
+ *
+ * Everything above passes `config: SHIPPED_SLOP_CONFIG` explicitly, so it proves a property of a
+ * config OBJECT and says nothing about whether production RESOLVES to that object. Proved vacuous by
+ * mutation: pointing `filterAtSeam` at `FULL_AGGRESSION_CONFIG`, and separately flipping
+ * `filter.ts`'s `input.config ?? SHIPPED_SLOP_CONFIG` default to `FULL_AGGRESSION_CONFIG`, each left
+ * all 363 tests green — i.e. every seam could begin auto-editing published client copy with a fully
+ * green suite. The gate was tested; the SELECTION was not.
+ */
+const throughDefault = (text: string) =>
+  filterText({
+    text,
+    surface: 'written',
+    disclaimerTexts: [],
+    outletNames: ['Reuters', 'Bloomberg', 'Bank Negara'],
+    rewrite: (async () => ({ outcome: { status: 'rewritten' as const, sentence: 'CORRUPTED' }, recorded: [] })) as never,
+  })
+
+describe('R22 — the DEFAULT config path is the shipped one', () => {
+  it.each(CALIBRATION_SHAPES)('no config argument still returns byte-identical output: %s', async (text) => {
+    const result = await throughDefault(text)
+    expect(result.text).toBe(text)
+    expect(result.changed).toBe(false)
+  })
+
+  it('names the config it actually resolved, so a swapped default is visible in the record', async () => {
+    const result = await throughDefault(CALIBRATION_SHAPES[3]!)
+    expect(result.record.configName).toBe(SHIPPED_SLOP_CONFIG.name)
+    expect(result.record.configName).not.toBe(FULL_AGGRESSION_CONFIG.name)
+  })
+
+  it('the two config objects are genuinely different — otherwise the assertion above is vacuous', () => {
+    expect(SHIPPED_SLOP_CONFIG.name).not.toBe(FULL_AGGRESSION_CONFIG.name)
+    expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).not.toEqual([...FULL_AGGRESSION_CONFIG.detectOnly].sort())
+  })
+})
+
+/**
+ * AND THROUGH `filterAtSeam` — the function every seam actually calls, with the REAL filter.
+ *
+ * The block above pins `filterText`'s default. This pins the layer above it: a seam that constructs
+ * or threads its own config would edit bytes while every `filterText` test still showed a no-op.
+ */
+describe('R22 — every seam’s own entry point is byte-identical under the shipped config', () => {
+  const seams = SEAM_CEILINGS.map((c) => c.seam)
+
+  it('covers every seam in the table — a new seam cannot skip this', () => {
+    expect(seams.length).toBe(SEAM_CEILINGS.length)
+    expect(seams.length).toBeGreaterThan(0)
+  })
+
+  it.each(seams)('%s returns the body unchanged and records the shipped config', async (seam) => {
+    const text = CALIBRATION_SHAPES[3]!
+    const result = await filterAtSeam(text, {
+      seam,
+      surface: 'written',
+      // null: no declaration read, so this exercises the filter path rather than Supabase.
+      workspaceId: null,
+      client: null as never,
+      metadata: null,
+      disclaimerTexts: [],
+      outletNames: ['Reuters', 'Bloomberg', 'Bank Negara'],
+    })
+    expect(result.text).toBe(text)
+    expect(result.changed).toBe(false)
+    expect(result.record?.configName).toBe(SHIPPED_SLOP_CONFIG.name)
+    expect(result.record?.rewrites.attempted).toBe(0)
+  })
+
+  it('the seam still SCANS — parity is because nothing may edit, not because nothing ran', async () => {
+    const result = await filterAtSeam(CALIBRATION_SHAPES[3]!, {
+      seam: 'pipeline-text',
+      surface: 'written',
+      workspaceId: null,
+      client: null as never,
+      metadata: null,
+      disclaimerTexts: [],
+      outletNames: [],
+    })
+    expect(result.record?.fired.length ?? 0).toBeGreaterThan(0)
+  })
+})
 
 describe('R22 — the shipped configuration cannot move the claim check’s input', () => {
   it.each(CALIBRATION_SHAPES)('returns byte-identical output: %s', async (text) => {

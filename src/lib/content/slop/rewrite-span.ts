@@ -25,7 +25,7 @@
 
 import { randomBytes } from 'node:crypto'
 
-import { callOpenRouter } from '../../ai/openrouter'
+import { callOpenRouter, HAIKU_MODEL } from '../../ai/openrouter'
 import { sanitizeForPrompt, wrapUserContent } from '../../ai/prompt-safety'
 import {
   combineVerdicts,
@@ -55,18 +55,40 @@ export const SLOP_SENTENCE_BASE_TAG = 'slop_sentence'
  * Opus because it decides whether to publish; this decides whether a sentence reads mechanically,
  * and every one of its outputs passes through guards that a stronger model would not relax.
  */
-export const REWRITE_MODEL = 'anthropic/claude-haiku-4-5-20251001'
+export const REWRITE_MODEL = HAIKU_MODEL
 
-/** Per-call ceiling. Measured against the tightest seam residual, not against a route's raw ceiling. */
+/**
+ * Per-ATTEMPT ceiling, which is the only thing `callOpenRouter`'s `timeout` bounds.
+ *
+ * This was the arithmetic bug: `callOpenRouter` defaults to `MAX_RETRIES = 3` with a
+ * `RETRY_DELAY * (attempt + 1)` backoff, so an 8s "per-call" timeout is really 3×8s + 1s + 2s ≈ 27s
+ * per rewrite, and the R26 sum was understated ~3×. `callRewriter` now pins `maxRetries: 1` — a
+ * surface-form restatement is not worth a retry inside a hard budget — so per-attempt and per-call
+ * coincide and `REWRITE_WORST_CASE_MS` is the honest number to reserve.
+ */
 export const REWRITE_TIMEOUT_MS = 8_000
+
+/** Attempts `callRewriter` allows. Pinned so the per-call cost cannot silently become per-attempt. */
+export const REWRITE_MAX_ATTEMPTS = 1
+
+/**
+ * What ONE `rewriteSentence` can actually cost, derived rather than restated.
+ *
+ * The deadline pre-check must reserve this, not `REWRITE_TIMEOUT_MS`: reserving the per-attempt
+ * figure is what let the filter start a call with 9s left that could burn far more.
+ */
+export const REWRITE_WORST_CASE_MS = REWRITE_TIMEOUT_MS * REWRITE_MAX_ATTEMPTS
 
 /**
  * R26 — structural rewrites per piece.
  *
  * 5 × 8s = 40s, inside the 45s tightest residual in `SEAM_CEILINGS` (the three seams with no
- * declared route ceiling, which carry an in-filter deadline instead). `seam-ceilings.test.ts`
- * asserts the arithmetic against independently named constants rather than against the expression
+ * declared route ceiling, which carry an in-filter deadline instead). The arithmetic is asserted in
+ * `rewrite-span.test.ts` against independently named constants rather than against the expression
  * that derives either.
+ *
+ * The cap is per PIECE, and a multi-field seam must thread ONE `SlopFilterBudget` through every
+ * field to keep it so — see `createFilterBudget`.
  */
 export const MAX_STRUCTURAL_REWRITES = 5
 
@@ -130,6 +152,9 @@ async function callRewriter(request: RewriteRequest): Promise<string> {
     temperature: 0.3,
     maxTokens: 600,
     timeout: REWRITE_TIMEOUT_MS,
+    // Pinned. `timeout` is PER ATTEMPT, so the default 3 attempts plus backoff turns an 8s budget
+    // into ~27s and silently multiplies R26's sum by three.
+    maxRetries: REWRITE_MAX_ATTEMPTS,
   })
   return raw.trim()
 }

@@ -22,7 +22,7 @@ import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
-import { filterAtSeam } from '@/lib/content/slop/seam'
+import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import { styleDirective } from '@/lib/ai/story-studio/prompts'
 import { negativesList } from '@/lib/ai/seedance-prompt-kit'
 import type { StoryAspectRatio, VisualStyle } from '@/types/story-studio'
@@ -93,16 +93,27 @@ export interface BuildStoryboardInput {
    * ENG-126 U8 — server-owned workspace id and a service client, so the narration filter can load
    * this masthead's declaration (R11) and honour its kill switch (R27).
    *
-   * Both optional and both required together: with no client the filter does not run, which keeps
-   * every existing caller working unchanged rather than silently filtering with a default ruleset a
-   * client may have exempted.
+   * REQUIRED, not optional-with-silent-skip. Shipped optional, these defaulted to absent and the
+   * only production caller (`agent-tools.ts`) never passed them — so `filterNarration` returned at
+   * its first line and this seam never ran once, while its ceiling row, its import and the
+   * module-graph test all reported it wired. A caller must not be able to disable a filter by
+   * forgetting an argument; `null` is available and has to be written down.
    */
-  clientWorkspaceId?: string | null
-  slopFilterClient?: SupabaseClient | null
+  clientWorkspaceId: string | null
+  slopFilterClient: SupabaseClient | null
 }
 
 export interface BuildStoryboardResult {
   sections: StoryboardSection[]
+  /**
+   * ENG-126 R19 — the seam's change record and R17 marker, returned rather than discarded.
+   *
+   * KNOWN GAP, stated rather than papered over: the agent-video path has no jsonb column of its own
+   * to persist this onto, so the caller currently drops it and R17's re-entry bound does NOT hold at
+   * this seam. The filter runs, scans and records; the marker has nowhere durable to live. Do not
+   * read the plan's "the marker is the mechanism at all six seams" as covering this one.
+   */
+  slopFilterMetadata: unknown
 }
 
 export class StoryboardError extends Error {
@@ -199,27 +210,30 @@ function normalizeScenes(scenes: z.infer<typeof sceneSchema>[]): StoryboardSecti
 async function filterNarration(
   sections: StoryboardSection[],
   input: BuildStoryboardInput,
-): Promise<StoryboardSection[]> {
+): Promise<{ sections: StoryboardSection[]; metadata: unknown }> {
   const client = input.slopFilterClient
-  if (!client) return sections
-  const out: StoryboardSection[] = []
-  for (const section of sections) {
-    if (!section.narration.trim()) {
-      out.push(section)
-      continue
-    }
-    const filtered = await filterAtSeam(section.narration, {
-      seam: 'agent-video-script',
-      surface: 'spoken',
-      workspaceId: input.clientWorkspaceId ?? null,
-      client,
-      metadata: null,
-      disclaimerTexts: [],
-      outletNames: [],
-    })
-    out.push(filtered.changed ? { ...section, narration: filtered.text } : section)
-  }
-  return out
+  // `null` is a deliberate opt-out that a caller had to write down, not a forgotten argument.
+  if (!client) return { sections, metadata: null }
+
+  // `filterFieldsAtSeam`, not a hand-rolled loop: a storyboard is ONE piece with N narration fields,
+  // so it needs one R26 budget, one declaration read, and one merged record across the scenes — and
+  // each field must see the ORIGINAL metadata, or scene 2 reads scene 1's marker and skips.
+  const narrations = sections.map((s) => ({ value: s.narration }))
+  const filtered = await filterFieldsAtSeam(narrations, {
+    seam: 'agent-video-script',
+    surface: 'spoken',
+    workspaceId: input.clientWorkspaceId,
+    client,
+    metadata: null,
+    disclaimerTexts: [],
+    outletNames: [],
+  })
+
+  const out = sections.map((section, i) => {
+    const next = filtered.values[i]
+    return typeof next === 'string' && next !== section.narration ? { ...section, narration: next } : section
+  })
+  return { sections: out, metadata: filtered.metadata }
 }
 
 /**
@@ -257,7 +271,10 @@ export async function buildAgentStoryboard(input: BuildStoryboardInput): Promise
     }
 
     const sections = normalizeScenes(validated.data.scenes)
-    if (sections.length >= 1) return { sections: await filterNarration(sections, input) }
+    if (sections.length >= 1) {
+      const filtered = await filterNarration(sections, input)
+      return { sections: filtered.sections, slopFilterMetadata: filtered.metadata }
+    }
     lastError = 'storyboard had no usable scenes'
   }
 

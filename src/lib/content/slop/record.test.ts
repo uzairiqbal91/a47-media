@@ -18,30 +18,30 @@ const record = emptyRecord({ filteredAt: '2026-08-04T00:00:00.000Z', configName:
 
 describe('R17 — the marker is the re-entry control', () => {
   it('is written by the filter and read back', () => {
-    const metadata = withFilterMetadata({}, record)
-    expect(hasFilteredMarker(metadata)).toBe(true)
+    const metadata = withFilterMetadata({}, record, 'pipeline-text')
+    expect(hasFilteredMarker(metadata, 'pipeline-text')).toBe(true)
   })
 
   it('is absent on an unfiltered artifact, and on nonsense', () => {
-    expect(hasFilteredMarker({})).toBe(false)
-    expect(hasFilteredMarker(null)).toBe(false)
-    expect(hasFilteredMarker('marker')).toBe(false)
-    expect(hasFilteredMarker({ [SLOP_FILTER_MARKER_KEY]: 'yesterday' })).toBe(false)
-    expect(hasFilteredMarker({ [SLOP_FILTER_MARKER_KEY]: {} })).toBe(false)
+    expect(hasFilteredMarker({}, 'pipeline-text')).toBe(false)
+    expect(hasFilteredMarker(null, 'pipeline-text')).toBe(false)
+    expect(hasFilteredMarker('marker', 'pipeline-text')).toBe(false)
+    expect(hasFilteredMarker({ [SLOP_FILTER_MARKER_KEY]: 'yesterday' }, 'pipeline-text')).toBe(false)
+    expect(hasFilteredMarker({ [SLOP_FILTER_MARKER_KEY]: {} }, 'pipeline-text')).toBe(false)
   })
 
   it('lives in a DIFFERENT key from the record, so neither control reads the other', () => {
     expect(SLOP_FILTER_MARKER_KEY).not.toBe(SLOP_RECORD_KEY)
-    const metadata = withFilterMetadata({}, record)
+    const metadata = withFilterMetadata({}, record, 'pipeline-text')
     // Deleting the advisory record leaves the re-entry control intact…
     const withoutRecord = { ...metadata }
     delete withoutRecord[SLOP_RECORD_KEY]
-    expect(hasFilteredMarker(withoutRecord)).toBe(true)
+    expect(hasFilteredMarker(withoutRecord, 'pipeline-text')).toBe(true)
     // …and deleting the marker leaves the record readable but the precondition open.
     const withoutMarker = { ...metadata }
     delete withoutMarker[SLOP_FILTER_MARKER_KEY]
-    expect(hasFilteredMarker(withoutMarker)).toBe(false)
-    expect(readRecord(withoutMarker)).not.toBeNull()
+    expect(hasFilteredMarker(withoutMarker, 'pipeline-text')).toBe(false)
+    expect(readRecord(withoutMarker, 'pipeline-text')).not.toBeNull()
   })
 })
 
@@ -66,16 +66,16 @@ describe('R19 — the record is advisory and changes no behaviour', () => {
   })
 
   it('a record with an unknown version reads as absent rather than being trusted', () => {
-    expect(readRecord({ [SLOP_RECORD_KEY]: { version: 99 } })).toBeNull()
-    expect(readRecord({ [SLOP_RECORD_KEY]: 'a string' })).toBeNull()
-    expect(readRecord(null)).toBeNull()
+    expect(readRecord({ [SLOP_RECORD_KEY]: { version: 99 } }, 'pipeline-text')).toBeNull()
+    expect(readRecord({ [SLOP_RECORD_KEY]: 'a string' }, 'pipeline-text')).toBeNull()
+    expect(readRecord(null, 'pipeline-text')).toBeNull()
   })
 })
 
 describe('writing the record does not clobber the seam’s own metadata', () => {
   it('merges rather than replaces', () => {
     const existing = { run_stage: 'writing', attempt: 3, nested: { a: 1 } }
-    const merged = withFilterMetadata(existing, record)
+    const merged = withFilterMetadata(existing, record, 'pipeline-text')
     expect(merged.run_stage).toBe('writing')
     expect(merged.attempt).toBe(3)
     expect(merged.nested).toEqual({ a: 1 })
@@ -84,13 +84,13 @@ describe('writing the record does not clobber the seam’s own metadata', () => 
 
   it('does not mutate the object it was given', () => {
     const existing: Record<string, unknown> = { run_stage: 'writing' }
-    withFilterMetadata(existing, record)
+    withFilterMetadata(existing, record, 'pipeline-text')
     expect(existing[SLOP_FILTER_MARKER_KEY]).toBeUndefined()
   })
 
   it('tolerates a null or array metadata column rather than throwing mid-generation', () => {
-    expect(withFilterMetadata(null, record)[SLOP_FILTER_MARKER_KEY]).toBeDefined()
-    expect(withFilterMetadata([1, 2], record)[SLOP_FILTER_MARKER_KEY]).toBeDefined()
+    expect(withFilterMetadata(null, record, 'pipeline-text')[SLOP_FILTER_MARKER_KEY]).toBeDefined()
+    expect(withFilterMetadata([1, 2], record, 'pipeline-text')[SLOP_FILTER_MARKER_KEY]).toBeDefined()
   })
 })
 

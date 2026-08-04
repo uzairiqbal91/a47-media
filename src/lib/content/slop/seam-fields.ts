@@ -21,12 +21,23 @@ export const CAROUSEL_CAPTION_CAP = 2200
 /**
  * The reader-facing paths inside a storyboard's `graphic_structure`.
  *
- * `slides` and `sections` are both used by the storyboard prompt depending on format; both are
- * listed so a format that emits one is not silently unfiltered. A path that does not exist on a
- * given artifact simply yields nothing.
+ * THE PERSISTED KEY IS `slides_or_sections`, AND THE BODY LEAF IS `body_text`.
+ * `GraphicStructure` (src/types/database.ts) is `{ visual_hierarchy, slides_or_sections:
+ * GraphicSlide[], design_specs, caption? }` and `GraphicSlide` is `{ slide_number, section_name,
+ * headline, visual_description, body_text, ... }`. This list originally read `slides` / `sections`
+ * with `body` / `text` — none of which exist on a real artifact — so `readStoryboardField` returned
+ * an empty array for every storyboard, the seam's `if (fields.length > 0)` never fired, and the
+ * graphics queue lettered images from copy the filter had never seen. The seam looked wired: it had
+ * a ceiling row, an import, and a passing module-graph test.
+ *
+ * The legacy `slides` / `sections` spellings are kept because a path that does not exist on a given
+ * artifact simply yields nothing, and older rows may carry them. `visual_description` and
+ * `layout_notes` stay OUT: R23's allowlist is reader-facing copy, not production direction.
  */
 export const STORYBOARD_READER_FACING_PATHS = [
   { path: ['caption'] as const, charCap: CAROUSEL_CAPTION_CAP },
+  { path: ['slides_or_sections', '*', 'headline'] as const, charCap: CAROUSEL_HEADLINE_CAP },
+  { path: ['slides_or_sections', '*', 'body_text'] as const, charCap: CAROUSEL_BODY_CAP },
   { path: ['slides', '*', 'headline'] as const, charCap: CAROUSEL_HEADLINE_CAP },
   { path: ['slides', '*', 'body'] as const, charCap: CAROUSEL_BODY_CAP },
   { path: ['slides', '*', 'text'] as const, charCap: CAROUSEL_BODY_CAP },

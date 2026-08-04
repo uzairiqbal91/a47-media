@@ -1,7 +1,7 @@
 /**
  * ENG-126 U10 — the human reference corpus and R28's false-positive arm.
  */
-import { readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
@@ -18,11 +18,9 @@ import {
   evaluateCorpusFloor,
   htmlToPlainText,
   isBeforeFirstGenerated,
-  type HumanCorpusFixture,
+  looksPlatformGenerated,
   type HumanCorpusPiece,
 } from './human-corpus'
-
-const FIXTURE_PATH = resolve(__dirname, '../../../../scripts/corpus/human-reference.json')
 
 const piece = (over: Partial<HumanCorpusPiece> = {}): HumanCorpusPiece => ({
   id: over.id ?? 'w:1',
@@ -62,12 +60,35 @@ describe('the dating rule (R28)', () => {
     expect(isBeforeFirstGenerated('2026-05-12T00:00:00Z', '2026-05-12T00:00:00Z')).toBe(false)
   })
 
-  it('keeps everything when the workspace has generated nothing', () => {
-    expect(isBeforeFirstGenerated('2026-06-01T00:00:00Z', null)).toBe(true)
+  it('EXCLUDES everything when the generation history cannot be established', () => {
+    // Was `true` — "the workspace has generated nothing, so everything predates it". That is a
+    // guess: no `content_outputs` row also means a mis-scoped query or a pruned table, and the one
+    // corpus ever built came in through this branch carrying our own output. Fails closed.
+    expect(isBeforeFirstGenerated('2026-06-01T00:00:00Z', null)).toBe(false)
   })
 
   it('excludes an undatable piece rather than assuming it predates', () => {
     expect(isBeforeFirstGenerated('not a date', '2026-05-12T00:00:00Z')).toBe(false)
+  })
+})
+
+describe('provenance excludes our own output regardless of date (R28)', () => {
+  it('rejects a piece carrying the structural Sources footnote this pipeline appends', () => {
+    expect(looksPlatformGenerated('A story body.\n\nSources:\n1. Reuters — https://r.com/a\n')).toBe(true)
+    expect(looksPlatformGenerated('A story body.\n---\nSources\n1. Reuters\n')).toBe(true)
+  })
+
+  it('does not reject ordinary prose that merely mentions sources', () => {
+    expect(looksPlatformGenerated('The minister cited sources: two of them, both unnamed.')).toBe(false)
+    expect(looksPlatformGenerated('Sources say the levy will return.')).toBe(false)
+  })
+
+  it('is a SECOND gate, not a replacement — the dating rule cannot see an undated reprint', () => {
+    // Both directions are needed: this catches what the date rule cannot date, and the date rule
+    // catches our output that no longer carries a footnote.
+    const ourOutput = 'Body.\n\nSources:\n1. AP\n'
+    expect(isBeforeFirstGenerated('2020-01-01T00:00:00Z', '2026-05-12T00:00:00Z')).toBe(true)
+    expect(looksPlatformGenerated(ourOutput)).toBe(true)
   })
 })
 
@@ -124,59 +145,51 @@ describe('HTML to plain text', () => {
   })
 })
 
-describe('the committed fixture is the authority, not the live fetch (R28)', () => {
-  const fixture = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as HumanCorpusFixture
+/**
+ * THE GUARD ON `SHIPPED_SLOP_CONFIG.detectOnly` — the one line deciding whether this feature edits
+ * a masthead's prose. `config.ts` names this block; there is no `config.test.ts`.
+ *
+ * The corpus fixture that used to back these assertions was DELETED. It was 24 pieces from a single
+ * WordPress TEST blog, admitted through `isBeforeFirstGenerated`'s fail-open null branch, and they
+ * carried this pipeline's own fingerprints — the structural Sources footnote, a stray dateline, the
+ * verification-aware writer voice. A false-positive control calibrated against our own output
+ * measures AI tells as ordinary human register and disables the rules that work, so the honest state
+ * is NO corpus rather than a contaminated one.
+ */
+describe('with no committed corpus, every rule ships detect-and-record only (R28, DoD)', () => {
+  const FIXTURE_PATH = resolve(__dirname, '../../../../scripts/corpus/human-reference.json')
 
-  it('is committed and self-describing', () => {
-    expect(typeof fixture.builtAt).toBe('string')
-    expect(Array.isArray(fixture.pieces)).toBe(true)
+  it('has no committed fixture — deleting it is the recorded state, not an oversight', () => {
+    expect(existsSync(FIXTURE_PATH)).toBe(false)
   })
 
-  it('records its own floor verdict, and that verdict re-derives from its own pieces', () => {
-    const recomputed = evaluateCorpusFloor(fixture.pieces)
-    expect(recomputed.meetsFloor).toBe(fixture.meetsFloor)
-    expect(recomputed.workspaces).toBe(fixture.workspaces)
+  it('therefore cannot meet the floor, so detectOnly must be EVERY pattern', () => {
+    const noCorpus = evaluateCorpusFloor([])
+    expect(noCorpus.meetsFloor).toBe(false)
+    // Rates deliberately innocuous: below the floor the verdict must not depend on them at all.
+    const innocuous = PATTERN_IDS.map((patternId) => ({ patternId, per1000: 0 }))
+    expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).toEqual([...detectOnlyPatterns(noCorpus, innocuous)].sort())
+    expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).toEqual([...PATTERN_IDS].sort())
   })
 
-  it('carries only pieces long enough for a rate to mean anything', () => {
-    for (const p of fixture.pieces) expect(p.text.length).toBeGreaterThanOrEqual(200)
-  })
-
-  it('re-scoring the committed fixture is stable — the snapshot, not the web, is the input', () => {
-    const first = fixture.pieces.map((p) => scanText(p.text).length)
-    const second = fixture.pieces.map((p) => scanText(p.text).length)
-    expect(first).toEqual(second)
-  })
-})
-
-describe('the shipped config transcribes R28’s verdict (R28, DoD)', () => {
-  const fixture = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')) as HumanCorpusFixture
-
-  it('matches what the committed corpus actually implies — the transcription cannot rot', () => {
-    const floor = evaluateCorpusFloor(fixture.pieces)
-    const words = fixture.pieces.reduce((n, p) => n + countWords(p.text), 0)
-    const rates = PATTERN_IDS.map((patternId) => ({
-      patternId,
-      per1000: flagsPerThousandWords(
-        fixture.pieces.reduce((n, p) => n + scanText(p.text, [patternId]).length, 0),
-        words,
+  it('is NOT vacuous — a met floor with low rates would auto-fix, and this assertion would fail', () => {
+    // Without this, "detectOnly === PATTERN_IDS" could be true because `detectOnlyPatterns` always
+    // returns everything. It does not: given a real corpus and low rates it returns nothing.
+    const metFloor = evaluateCorpusFloor(
+      Array.from({ length: CORPUS_MIN_PIECES }, (_, i) =>
+        piece({ id: `w${i % CORPUS_MIN_WORKSPACES}:${i}`, workspace: `workspace-${i % CORPUS_MIN_WORKSPACES}` }),
       ),
-    }))
-    const derived = detectOnlyPatterns(floor, rates)
-    expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).toEqual([...derived].sort())
+    )
+    const lowRates = PATTERN_IDS.map((patternId) => ({ patternId, per1000: 0 }))
+    expect(detectOnlyPatterns(metFloor, lowRates)).toEqual([])
+    expect(detectOnlyPatterns(metFloor, lowRates)).not.toEqual([...SHIPPED_SLOP_CONFIG.detectOnly])
   })
 
-  it('every rule exceeding the threshold ships detect-and-record only', () => {
-    const floor = evaluateCorpusFloor(fixture.pieces)
-    const words = fixture.pieces.reduce((n, p) => n + countWords(p.text), 0)
-    for (const patternId of PATTERN_IDS) {
-      const per1000 = flagsPerThousandWords(
-        fixture.pieces.reduce((n, p) => n + scanText(p.text, [patternId]).length, 0),
-        words,
-      )
-      if (!floor.meetsFloor || per1000 > FALSE_POSITIVE_THRESHOLD_PER_1000) {
-        expect(SHIPPED_SLOP_CONFIG.detectOnly, `${patternId} @ ${per1000.toFixed(2)}/1k`).toContain(patternId)
-      }
-    }
+  it('a rebuilt corpus must clear BOTH gates before it can license auto-fix', () => {
+    // The floor alone is not enough — a corpus of our own output can meet 40/5. Whatever replaces
+    // the deleted fixture has to pass `looksPlatformGenerated` too, at build time.
+    const contaminated = 'A story body.\n\nSources:\n1. Reuters — https://r.com/a\n'
+    expect(looksPlatformGenerated(contaminated)).toBe(true)
+    expect(isBeforeFirstGenerated('2026-06-01T00:00:00Z', null)).toBe(false)
   })
 })

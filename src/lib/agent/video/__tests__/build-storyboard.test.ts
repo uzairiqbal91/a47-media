@@ -16,6 +16,9 @@ const baseInput = {
   aspectRatio: '9:16' as const,
   visualStyle: 'cinematic' as const,
   contentLanguage: 'en',
+  // Required now: opting the seam out has to be written down, not achieved by omission.
+  clientWorkspaceId: null,
+  slopFilterClient: null,
 }
 
 beforeEach(() => vi.clearAllMocks())

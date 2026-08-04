@@ -6,8 +6,10 @@ import { join, resolve } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { emptyRecord, hasFilteredMarker, withFilterMetadata } from './record'
+import { emptyRecord, hasFilteredMarker, readRecord, withFilterMetadata } from './record'
+import { MAX_STRUCTURAL_REWRITES } from './rewrite-span'
 import { filterAtSeam, filterFieldsAtSeam, type SeamContext } from './seam'
+import type { SeamId } from './seam-ceilings'
 import { SEAM_CEILINGS } from './seam-ceilings'
 import {
   STORYBOARD_READER_FACING_PATHS,
@@ -36,17 +38,40 @@ const passthroughFilter = vi.fn(async (input: { text: string }) => ({
   record: emptyRecord({ filteredAt: '2026-08-04T00:00:00.000Z', configName: 'shipped', surface: 'written' }),
 }))
 
+const markerFor = (seam: SeamId) =>
+  withFilterMetadata(
+    {},
+    emptyRecord({ filteredAt: '2026-08-03T00:00:00.000Z', configName: 'shipped', surface: 'written' }),
+    seam,
+  )
+
 describe('R17 — re-entry is impossible, proved on the MARKER (AE12)', () => {
   it('returns the body byte-identical when the artifact already carries a marker', async () => {
-    const alreadyFiltered = withFilterMetadata(
-      {},
-      emptyRecord({ filteredAt: '2026-08-03T00:00:00.000Z', configName: 'shipped', surface: 'written' }),
-    )
+    const alreadyFiltered = markerFor('pipeline-text')
     const filter = vi.fn()
     const result = await filterAtSeam('The team utilized a tool.', context({ metadata: alreadyFiltered, filter: filter as never }))
     expect(result.text).toBe('The team utilized a tool.')
     expect(result.skipped).toBe('re-entry')
     expect(filter).not.toHaveBeenCalled()
+  })
+
+  it('ONE seam’s marker does not disarm another seam on the same row', async () => {
+    // `runs.metadata` is written by graphic-storyboard and then read by carousel and pipeline-text
+    // in the SAME run. Unscoped, the first seam to run skipped every later one — so the carousel
+    // copy a reader actually sees was returned as 're-entry' having never been scanned.
+    const storyboardRan = markerFor('graphic-storyboard')
+    for (const seam of ['carousel', 'pipeline-text', 'pipeline-audio'] as SeamId[]) {
+      const result = await filterAtSeam('body', context({ seam, metadata: storyboardRan, filter: passthroughFilter as never }))
+      expect(result.skipped, seam).toBeNull()
+      expect(result.text, seam).toContain('[filtered]')
+    }
+  })
+
+  it('preserves a sibling seam’s marker when writing its own', async () => {
+    const storyboardRan = markerFor('graphic-storyboard')
+    const result = await filterAtSeam('body', context({ seam: 'carousel', metadata: storyboardRan, filter: passthroughFilter as never }))
+    expect(hasFilteredMarker(result.metadata, 'carousel')).toBe(true)
+    expect(hasFilteredMarker(result.metadata, 'graphic-storyboard')).toBe(true)
   })
 
   it('filters a body carrying a model-emitted "Sources:" string but no marker', async () => {
@@ -60,18 +85,21 @@ describe('R17 — re-entry is impossible, proved on the MARKER (AE12)', () => {
 
   it('holds at every seam, including the five that never receive a Sources footnote', async () => {
     for (const row of SEAM_CEILINGS) {
-      const alreadyFiltered = withFilterMetadata(
-        {},
-        emptyRecord({ filteredAt: '2026-08-03T00:00:00.000Z', configName: 'shipped', surface: 'written' }),
-      )
-      const result = await filterAtSeam('body', context({ seam: row.seam, metadata: alreadyFiltered }))
+      const result = await filterAtSeam('body', context({ seam: row.seam, metadata: markerFor(row.seam) }))
       expect(result.skipped, row.seam).toBe('re-entry')
     }
   })
 
-  it('writes a marker the next pass will see', async () => {
-    const result = await filterAtSeam('body', context({ filter: passthroughFilter as never }))
-    expect(hasFilteredMarker(result.metadata)).toBe(true)
+  it('round-trips at every seam: the marker one pass writes is the marker the next pass reads', async () => {
+    // The old loop parameterised over a value `filterAtSeam` never read — the marker check runs
+    // before `context.seam` is used — so eight iterations executed byte-identical code and were
+    // reported as eight seams' worth of evidence. Writing then re-entering is the real property.
+    for (const row of SEAM_CEILINGS) {
+      const first = await filterAtSeam('body', context({ seam: row.seam, filter: passthroughFilter as never }))
+      expect(hasFilteredMarker(first.metadata, row.seam), row.seam).toBe(true)
+      const second = await filterAtSeam('body', context({ seam: row.seam, metadata: first.metadata }))
+      expect(second.skipped, row.seam).toBe('re-entry')
+    }
   })
 })
 
@@ -87,7 +115,15 @@ describe('a filter failure does not fail generation', () => {
     )
     expect(result.text).toBe('The team utilized a tool.')
     expect(result.changed).toBe(false)
-    expect(hasFilteredMarker(result.metadata)).toBe(true)
+    // The failure is RECORDED, but NO marker is written.
+    //
+    // It used to stamp one, which turned a transient fault into a permanent exemption: the retry
+    // read the marker, said 're-entry', and that artifact was never filterable again. A filter that
+    // failed must leave the door open.
+    expect(hasFilteredMarker(result.metadata, 'pipeline-text')).toBe(false)
+    const retry = await filterAtSeam('The team utilized a tool.', context({ metadata: result.metadata, filter: passthroughFilter as never }))
+    expect(retry.skipped).toBeNull()
+    expect(retry.text).toContain('[filtered]')
   })
 
   it('skips the filter rather than applying a default ruleset when the guideline cannot be read', async () => {
@@ -145,18 +181,60 @@ describe('field-level filtering (U6, U7)', () => {
   })
 
   it('checks the marker once for the whole artifact', async () => {
-    const alreadyFiltered = withFilterMetadata(
-      {},
-      emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }),
-    )
     const filter = vi.fn()
     const result = await filterFieldsAtSeam([{ value: 'a' }, { value: 'b' }], {
-      ...context({ metadata: alreadyFiltered }),
+      ...context({ seam: 'carousel', metadata: markerFor('carousel') }),
       filter: filter as never,
     })
     expect(result.skipped).toBe('re-entry')
     expect(result.values).toEqual(['a', 'b'])
     expect(filter).not.toHaveBeenCalled()
+  })
+
+  it('keeps EVERY field’s record, not just the last — and an empty final field cannot erase them', async () => {
+    // Each iteration used to overwrite `metadata` with that field's result, so a carousel persisted
+    // the caption's record and dropped the ten slides'. Worse, an empty final field returns the
+    // metadata untouched, so a blank caption erased the marker after ten fields were filtered.
+    const result = await filterFieldsAtSeam(
+      [{ value: 'one utilized' }, { value: 'two utilized' }, { value: '' }],
+      {
+        ...context({ seam: 'carousel' }),
+        filter: (async (input: { text: string }) => ({
+          text: input.text,
+          changed: false,
+          record: {
+            ...emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }),
+            fired: [{ patternId: 'banned-vocabulary' as const, instances: 1 }],
+          },
+        })) as never,
+      },
+    )
+    expect(result.records).toHaveLength(2)
+    expect(hasFilteredMarker(result.metadata, 'carousel')).toBe(true)
+    const persisted = readRecord(result.metadata, 'carousel')
+    const instances = persisted?.fired.find((f) => f.patternId === 'banned-vocabulary')?.instances
+    expect(instances).toBe(2)
+  })
+
+  it('spends ONE rewrite budget across the artifact, not one per field', async () => {
+    // The R26 cap is per PIECE. Per-call, a 21-field carousel re-armed 5 rewrites 21 times.
+    let totalRewriteAttempts = 0
+    await filterFieldsAtSeam(
+      Array.from({ length: 6 }, (_, i) => ({ value: `field ${i} utilized a tool` })),
+      {
+        ...context({ seam: 'carousel' }),
+        filter: (async (input: { budget?: { remainingRewrites: number } }) => {
+          // Simulate one rewrite per field, decrementing the shared allowance.
+          if (input.budget && input.budget.remainingRewrites > 0) {
+            input.budget.remainingRewrites -= 1
+            totalRewriteAttempts += 1
+          }
+          return { text: 'x', changed: false, record: emptyRecord({ filteredAt: 'x', configName: 'shipped', surface: 'written' }) }
+        }) as never,
+      },
+    )
+    expect(totalRewriteAttempts).toBe(MAX_STRUCTURAL_REWRITES)
+    expect(totalRewriteAttempts).toBeLessThan(6)
   })
 
   it('does not let one field’s marker write make the next field look already-filtered', async () => {
