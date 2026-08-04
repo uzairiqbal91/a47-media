@@ -142,7 +142,17 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
     .flatMap((s) => toRefusalRecords(s.refusals!, s.patternId))
   const unfiltered: SlopUnfilteredRecord[] = deterministic.skipped
     .filter((s) => !s.refusals?.length)
-    .map((s) => ({ patternId: s.patternId, start: s.start, end: s.end, match: s.match, reason: s.reason }))
+    .map((s) => ({
+      patternId: s.patternId,
+      start: s.start,
+      end: s.end,
+      match: s.match,
+      reason: s.reason,
+      // Carry the sub-classification through. Dropping it made every logged em dash an
+      // undifferentiated "—", which is the one column that answers "how much would the structural
+      // stage cost if we switched this on".
+      ...(s.subclass === undefined ? {} : { subclass: s.subclass }),
+    }))
   const observations: SlopRefusalRecord[] = toRefusalRecords(deterministic.recorded)
 
   // ── the structural stage ──────────────────────────────────────────────────────────────────────

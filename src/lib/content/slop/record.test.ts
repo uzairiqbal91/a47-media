@@ -113,6 +113,47 @@ describe('an empty result is explicit', () => {
   })
 })
 
+describe('the record keeps the per-instance sub-classification', () => {
+  it('logs each em dash by sub-class, not as an undifferentiated dash', async () => {
+    // Three dashes to trip the rate gate, each a different sub-class. Without this the log reads
+    // "—, —, —" and cannot answer how much the structural stage would cost.
+    const text =
+      'The budget passed — a signal. The clinics — long closed — reopened. Costs rose — the schools had shut.'
+    const result = await filterText({
+      text,
+      surface: 'written',
+      config: FULL_AGGRESSION_CONFIG,
+      disclaimerTexts: [],
+      outletNames: [],
+      rewrite: (async (r: { sentence: string }) => ({
+        outcome: { status: 'rewritten' as const, sentence: r.sentence },
+        recorded: [],
+      })) as never,
+    })
+    const dashes = result.record.unfiltered.filter((u) => u.patternId === 'em-dash')
+    expect(dashes.length).toBeGreaterThan(0)
+    expect(dashes.every((d) => typeof d.subclass === 'string' && d.subclass.length > 0)).toBe(true)
+    expect(new Set(dashes.map((d) => d.subclass)).size).toBeGreaterThan(1)
+  })
+
+  it('omits the field for a rule that has no sub-classification, rather than writing null', async () => {
+    const result = await filterText({
+      text: 'Analysts say the market will move across every ministry in the country today.',
+      surface: 'written',
+      config: FULL_AGGRESSION_CONFIG,
+      disclaimerTexts: [],
+      outletNames: [],
+      rewrite: (async (r: { sentence: string }) => ({
+        outcome: { status: 'rewritten' as const, sentence: r.sentence },
+        recorded: [],
+      })) as never,
+    })
+    for (const u of result.record.unfiltered.filter((x) => x.patternId === 'vague-attribution')) {
+      expect('subclass' in u).toBe(false)
+    }
+  })
+})
+
 describe('a run with several outcomes records all of them', () => {
   it('carries fired rules, a refusal, and cap-skipped sentences together', async () => {
     const flagged = 'Analysts say the market will move in every ministry across the country. '

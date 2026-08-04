@@ -52,6 +52,19 @@ export interface SlopUnfilteredRecord {
   readonly end: number
   readonly match: string
   readonly reason: string
+  /**
+   * The per-instance sub-classification, where the rule has one.
+   *
+   * Load-bearing for em dashes and nothing else, but load-bearing THERE: they are ~half of all
+   * flags, their repair class is decided per instance, and the whole cost argument for the
+   * structural stage turns on how many are `appositive` (repairable for free) versus
+   * `independent-clause` / `paired-*` / `colon-substitute` (a model call each, or nothing).
+   *
+   * It was computed and then dropped on the way into the record, so every logged em dash read as an
+   * undifferentiated `—`. Anyone reading the log to decide whether to switch the filter on would
+   * have been reading the one column that answers that question, blank.
+   */
+  readonly subclass?: string
 }
 
 export interface SlopChangeRecord {
