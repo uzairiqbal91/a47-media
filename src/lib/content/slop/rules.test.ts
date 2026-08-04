@@ -239,11 +239,11 @@ describe('the ported pilot rules keep firing (R2)', () => {
 })
 
 describe('title case (R8 — a repair must not damage an entity)', () => {
-  it('down-cases only words the body itself uses lowercase elsewhere', () => {
+  it('down-cases a heading whose every word the body itself uses lowercase', () => {
     const text =
-      '## Strategic Negotiations And Global Partnerships\n\nThe strategic negotiations over global partnerships continue.'
+      '## Strategic Negotiations And Global Partnerships\n\nThe strategic negotiations and the global partnerships continue.'
     const flag = ruleFor('title-case-heading').scan(text)[0]!
-    expect(flag.replacement).toBe('Strategic negotiations And global partnerships')
+    expect(flag.replacement).toBe('Strategic negotiations and global partnerships')
   })
 
   it('records rather than guesses when no word appears lowercase in the body', () => {
@@ -251,6 +251,32 @@ describe('title case (R8 — a repair must not damage an entity)', () => {
     const flag = ruleFor('title-case-heading').scan(text)[0]!
     expect(flag.disposition).toBe('ambiguous')
     expect(flag.replacement).toBeUndefined()
+  })
+
+  // Measured on a real generated article: the per-word version produced
+  // "The Licensing Constraint Nobody Talks About" -> "The licensing constraint Nobody Talks about",
+  // which is neither title case nor sentence case and is worse than the input.
+  it('refuses a PARTIAL conversion — half a repair is worse than none', () => {
+    const text =
+      '## The Licensing Constraint Nobody Talks About\n\nThe licensing constraint is real and the rules are strict.'
+    const flag = ruleFor('title-case-heading').scan(text)[0]!
+    expect(flag.disposition).toBe('ambiguous')
+    expect(flag.replacement).toBeUndefined()
+  })
+
+  it('never emits a replacement that still contains an inner capitalised word', () => {
+    const bodies = [
+      '## The Licensing Constraint Nobody Talks About\n\nThe licensing constraint is real.',
+      '## How BYD Made It Work: The Numbers Behind the Access\n\nThe numbers behind it work.',
+      '## What Didn\'t Get Solved\n\nWhat was solved is listed below.',
+    ]
+    for (const text of bodies) {
+      for (const flag of ruleFor('title-case-heading').scan(text)) {
+        if (flag.replacement === undefined) continue
+        const inner = flag.replacement.split(/\s+/).slice(1).filter((w) => /^[A-Z][a-z]/.test(w))
+        expect(inner, `${flag.replacement} still carries inner capitals`).toEqual([])
+      }
+    }
   })
 })
 

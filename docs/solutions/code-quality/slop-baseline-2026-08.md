@@ -20,7 +20,7 @@ Reader-facing cohorts only: **77.9%** of 845 pieces.
 
 | condition | verdict | detail |
 |---|---|---|
-| 2 — instance repair-class split (text cohort) | **FIRED — stop before U3** | 454/3728 instances mechanical = 12.2% (floor 50%) |
+| 2 — instance repair-class split (text cohort) | **FIRED — stop before U3** | 343/3728 instances mechanical = 9.2% (floor 50%) |
 | 1 — per-rule human vs generated flags/1k | **NOT EVALUABLE** | the corpus was built and is below R28’s floor, so no rate exists to compare — the condition neither fires nor clears |
 
 ## Before-figure, by format
@@ -108,7 +108,7 @@ instance, so a pattern-level label on that one rule would decide the gate by its
 
 | cohort | mechanical | ambiguous | structural | total | mechanical fraction | upper bound |
 |---|---:|---:|---:|---:|---:|---:|
-| text | 454 | 2048 | 1226 | 3728 | 12.2% | 42.0% |
+| text | 343 | 2159 | 1226 | 3728 | 9.2% | 39.0% |
 | graphic | 47 | 243 | 574 | 864 | 5.4% | 9.3% |
 
 **Upper bound** counts EVERY em dash instance as mechanical, including the ones KTD4 and R25 both
@@ -132,10 +132,16 @@ floor at the upper bound too, no re-reading of the em dash classification revers
 | cohort (residual) | pieces | any tell | words | instances | flags/1k words |
 |---|---:|---:|---:|---:|---:|
 | graphic | 562 | 69.2% | 80106 | 810 | 10.11 |
-| text | 283 | 92.6% | 138129 | 3256 | 23.57 |
+| text | 283 | 92.6% | 138129 | 3366 | 24.37 |
 
-Residual is produced by applying the shipped filter to each frozen-sample body offline and
-re-scoring it (R21) — not by re-scanning unfiltered rows, which returns the same number forever.
+Residual is produced by applying the filter to each frozen-sample body offline and re-scoring it
+(R21) — not by re-scanning unfiltered rows, which returns the same number forever.
+
+**This is the DETERMINISTIC half only, at full aggression.** The structural stage needs a model call
+per flagged sentence, and a residual costing thousands of them is not a measurement anyone reruns.
+So this number is what span edits alone remove, which is why it tracks the mechanical instance
+fraction rather than the total flag count. It is also measured with every rule auto-fixing, because
+R28's detect-only list is a deployment gate rather than a property of the transform.
 
 ## False-positive arm (R28)
 
