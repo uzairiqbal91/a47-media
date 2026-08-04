@@ -49,12 +49,18 @@ tags:
 > and the *floor* stands; the "24 pieces across 1 workspace" figure should be read as "no valid
 > corpus exists".
 >
-> **A third correction.** The em dash appositive detector is described below as fixed by replacing
-> two verb lexicons with a shape test. It is not fixed. Irregular past-tense verbs are not `-ed`/`-s`
-> shaped, and `hasFiniteVerb` returns false at the first clause licenser, discarding the main verb
-> after it. Measured: `Talks collapsed — the company withdrew.` classifies as `appositive` and
-> repairs to `Talks collapsed, the company withdrew.` — a comma splice, the exact defect class this
-> section claims to have closed.
+> **A third correction, itself since superseded — read both halves.** This banner originally said
+> the em dash appositive comma splice was "not fixed". That was true when written and false 54
+> minutes later: the fix landed the same day. `IRREGULAR_PAST` (a closed-class set the `-ed`/`-s`
+> shape cannot see) was added, and `hasFiniteVerb` now spends **one** licence per clause licenser
+> instead of returning false at the first one — so `…chips that firms stockpiled outpaced supply`
+> keeps its main verb. Regression fixtures cover all three measured cases.
+>
+> The lesson stated in the body below is still wrong, though, and differently: it says two verb
+> lexicons failed and a **shape** test succeeded. The shipped classifier is a shape test **plus two
+> lexicons**. The accurate lesson is narrower — an *open-class* lexicon has an unbounded tail; a
+> *closed-class* one (irregular preterites) does not, and the shape test needs it. The code comment
+> is the canonical statement of this; prefer it over any prose here.
 >
 > None of this is load-bearing today: every rule ships detect-only and edits nothing. All of it is
 > load-bearing the moment `detectOnly` is narrowed.
@@ -79,10 +85,12 @@ Both were evaluated. This is what they said.
 
 Measured over the frozen 914-piece sample with the expanded 27-pattern catalogue:
 
-| cohort | mechanical | ambiguous | structural | total | mechanical fraction | upper bound |
-|---|---:|---:|---:|---:|---:|---:|
-| text | 454 | 2048 | 1226 | 3728 | **12.2%** | 42.0% |
-| graphic | 47 | 243 | 574 | 864 | 5.4% | 9.3% |
+**The numbers live in `slop-baseline-2026-08.md`, not here.** This section used to restate them, and
+the restatement went stale: it carried `454 / 12.2% / 42.0%` for the text cohort, measured *before*
+the em-dash appositive classifier was tightened (the "816 → 170" change described further down in
+this very document). The canonical report now measures `343 / 9.2%` with a `39.0%` upper bound over
+the same 3,728-instance denominator. Both are subject to the raw-vs-masked caveat in that report's
+banner. A second copy of a number is a second thing to keep in sync, and this one was not.
 
 The floor was 50%. The **upper bound** column counts every em dash instance as mechanical —
 including every sub-class KTD4 and R25 both refuse — and the fraction still misses the floor. So the
@@ -112,8 +120,9 @@ Production carries:
 That yields **24 pieces across 1 workspace** — below the floor on both halves. Per R28, "below the
 floor the arm reports no rate and every rule ships detect-and-record only". The condition therefore
 neither fires nor clears, and *that is not the same as "not measured yet"*: the arm ran, produced a
-corpus, and the corpus is too small to license a rate. The fixture is committed at
-`scripts/corpus/human-reference.json` with its own floor verdict.
+corpus, and the corpus is too small to license a rate. The fixture was committed at
+`scripts/corpus/human-reference.json` — **since deleted** as contaminated (see the banner above); the
+path now survives only as an output target and as a test that asserts its absence.
 
 ## What was decided, and what shipped
 

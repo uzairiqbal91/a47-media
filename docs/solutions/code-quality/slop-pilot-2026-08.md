@@ -1,7 +1,37 @@
+---
+title: "ENG-126 pilot — the deterministic slop scan that sized the problem, and the frozen 914-piece sample"
+date: "2026-08-03"
+category: "code-quality"
+module: "scripts/slop-pilot.ts; scripts/slop-baseline.ts; src/lib/content/slop/"
+problem_type: "measurement"
+component: "content_generation"
+severity: "medium"
+applies_when:
+  - resolving the frozen 914-piece sample that scripts/slop-baseline.ts reads
+  - comparing a pilot figure against a later baseline or residual figure
+  - reading the 40.2% tell rate as a target to drive down
+tags:
+  - measurement
+  - anti-slop
+  - eng-126
+  - pilot
+  - frozen-sample
+---
+
 # ENG-126 pilot — deterministic slop scan
 
 Run 2026-08-03 · base `661633cd` · **no model calls** · read-only.
 Draft rule set, not a calibrated instrument — this measures a magnitude to decide whether to build.
+
+> **These figures are a RAW, unmasked scan, and that is not a defect here.** Protected-range masking
+> did not exist at base `661633cd` — it arrived with the transform stages — so nothing was masked and
+> nothing could be miscounted by masking. The later baseline report scans raw too, which keeps the
+> two comparable to each other; what has since diverged is **both of them against production**, which
+> masks before scanning. See the banner in `slop-baseline-2026-08.md`.
+>
+> **This file is also a live input, not only a record.** `scripts/slop-baseline.ts` parses the fenced
+> id block under `## Frozen sample` to resolve the 914 pieces. Restructuring that heading, or removing
+> the block, breaks the baseline harness at startup.
 
 **Known limitation:** audio and video rows store SSML markup and production direction rather than
 reader-facing prose, and the scanner scores them anyway. Treat the `audio` and `video` rows in the

@@ -246,4 +246,21 @@ describe('the report', () => {
     expect(belowFloor).toContain('below R28’s floor')
     expect(belowFloor).not.toContain('no human corpus built yet')
   })
+
+  // The report file is OVERWRITTEN on every run, so a caveat hand-added to the markdown is deleted
+  // by the very re-derivation it asks for. This one is emitted by the renderer instead, and this
+  // test is what stops it being dropped from the renderer later.
+  it('emits the raw-vs-masked caveat, because a hand-added one cannot survive a re-run', () => {
+    const md = renderBaselineReport({ runDate: '2026-08-04', configName: 'shipped', scored })
+    // The claim itself, not a heading: this harness scans raw, production masks.
+    expect(md).toContain('DOES NOT SCAN WHAT PRODUCTION SCANS')
+    expect(md).toContain('scorePiece')
+    expect(md).toContain('maskProtected')
+    // The delta/level distinction is the load-bearing half — without it the caveat reads as
+    // "all numbers are wrong", which would discard the before/after comparison that IS valid.
+    expect(md).toMatch(/delta/i)
+    expect(md).toMatch(/level/i)
+    // And the direction must stay stated as unknown; "conservative" is the simplification to resist.
+    expect(md).toMatch(/indeterminate|unknown/i)
+  })
 })

@@ -384,6 +384,30 @@ reproduce.
 and production direction rather than prose. They are scored and shown, and they mean nothing about
 reader-facing quality.
 
+> ### ⚠️ THIS HARNESS DOES NOT SCAN WHAT PRODUCTION SCANS
+>
+> \`scorePiece\` calls \`scanText\` on the **raw** body. Production masks first —
+> \`runDeterministicStage\` computes protected ranges (verbatim quotations, code blocks, outlet
+> names, the Sources footnote) and scans \`maskProtected(text, ranges)\`. So every ABSOLUTE level
+> below — the headline tell rate, the per-format and per-rule instance counts, and the repair-class
+> split the stop conditions turn on — is measured over a string production never sees.
+>
+> The before/after **delta** survives, because both halves of it use this same raw scan. The
+> **level** does not, and the direction is genuinely unknown per rule: masking removes em dashes
+> from the numerator *and* words from the denominator, so the sign is indeterminate. Do not let
+> anyone simplify that to "conservative".
+>
+> The **Residual (R21)** section is the exception in the other direction: it routes through
+> \`filterForBaseline\` → \`runDeterministicStage\`, so it *does* mask — which is why a second
+> defect reaches it and nothing else here. The em dash rate gate divides dashes by
+> \`text.trim().split(/\\s+/)\`, and \`MASK_FILL\` is not whitespace, so one masked region collapses
+> to a single word and the gate can fire on a piece whose unmasked density is below threshold.
+>
+> This banner is emitted by \`renderBaselineReport\` rather than hand-added, because this file is
+> overwritten by \`scripts/slop-baseline.ts\` on every run — a hand-added warning is deleted by the
+> very re-derivation it asks for. It stays until \`scorePiece\` masks like production, at which point
+> delete this block in the same change.
+
 ## Headline
 
 **${pct(summariseCohort('all', scored).tellRate)} of ${scored.length} pieces carry at least one flag** from the expanded catalogue.

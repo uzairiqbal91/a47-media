@@ -16,6 +16,16 @@ already made in `docs/solutions/code-quality/slop-pilot-2026-08.md` (914 UUIDs, 
 Regenerate the sheets with `scripts/slop-*.ts` — every script re-derives its sample from live data
 and `slop-upstream-probe.ts` refuses to run if the run set has drifted.
 
+**The convention is real and it was breached anyway, which is worth knowing before you rebuild
+anything.** A later run of this epic committed `scripts/corpus/human-reference.json` carrying 24
+verbatim client-published article bodies from a live workspace. It was removed — but for *corpus
+contamination*, not for this rule; nobody invoked the rule, and no writeup of the removal mentions
+prose-in-repo at all. The convention held for the artifacts it names and did not generalise on its
+own. This matters operationally rather than historically: the documented unblock for the corpus is to
+re-run `scripts/corpus/build-human-reference.ts`, and that script writes client prose to a tracked
+path **by construction**. Store per-piece counts keyed by id, or accept prose deliberately and say so
+here — but do not let the next rebuild reach the repo unexamined.
+
 ## Experiment 2 — paired prompt A/B (`slop-prompt-ab.ts`)
 
 Ten real Newsletter runs, each generated twice. Only variable: whether the system prompt carries

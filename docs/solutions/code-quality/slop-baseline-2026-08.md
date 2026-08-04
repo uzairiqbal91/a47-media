@@ -20,35 +20,44 @@ tags:
 
 # ENG-126 — anti-slop baseline
 
-> ## ⚠️ EVERY NUMBER BELOW IS STALE. DO NOT ACT ON IT.
+> ## ⚠️ THE ABSOLUTE LEVELS BELOW ARE STALE. THE DELTAS ARE NOT.
 >
-> A review on 2026-08-04 (after this report was generated) found two defects in the instrument that
-> produced it. Both move the numbers, and neither direction is known per rule, so nothing here can
-> be read as conservative.
+> A review on 2026-08-04, after this report was generated, found that **this harness does not scan
+> what production scans.** `scorePiece` calls `scanText` on the raw body; `runDeterministicStage`
+> masks first — verbatim quotations, code blocks, outlet names and the Sources footnote are covered
+> before scanning. So every absolute level here (the 79.5% headline, the per-format and per-rule
+> instance counts, and the repair-class split the stop conditions turn on) is measured over a string
+> production never sees.
 >
-> 1. **The harness scans the raw body; production scans the MASKED one.** `scorePiece` calls
->    `scanText(piece.text, …)` directly, while `runDeterministicStage` calls
->    `maskProtected(...)` first. So every absolute level here — including the 79.5% headline and the
->    per-rule instance counts the stop conditions turn on — was computed over a string production
->    never sees. The before/after *delta* survives (both halves use the raw scan); the *level* does
->    not.
-> 2. **The em dash rate gate is evaluated on the masked copy**, where `MASK_FILL` is `\u0000`
->    rather than whitespace — so a code block or long quotation collapses to a single "word" and
->    craters the denominator. Measured on one piece: 1015 words raw → 14 masked, flipping the gate.
->    Em dashes are ~48% of all flags, so this is the largest rule in the catalogue.
+> The before/after **delta** survives, because both halves use this same raw scan. The **level** does
+> not, and the direction is genuinely unknown per rule — masking removes em dashes from the numerator
+> *and* words from the denominator, so the sign is indeterminate. It is not "conservative".
 >
-> **Consequence for stop condition 2:** the 9.2% mechanical fraction, and the sensitivity analysis
-> that put the upper bound at 42.0%, were both computed this way. The verdict may not change — the
-> floor was 50% and the upper bound missed it by a wide margin — but it has not been re-derived, so
-> treat "FIRED" as unconfirmed rather than settled.
+> **A second defect reaches exactly one section of this report, and it is not the one first reported
+> here.** The em dash rate gate divides dashes by `text.trim().split(/\s+/)`, and `MASK_FILL` is not
+> whitespace, so a masked region collapses to one word and the gate can fire on a piece whose true
+> density is below threshold. That gate runs on masked text — which means it **cannot** touch the
+> `--scan` numbers above (they never mask), and **does** touch the **Residual (R21)** section, which
+> routes through `filterForBaseline` → `runDeterministicStage`. An earlier version of this banner
+> attributed it to the stop-condition-2 cells; that was wrong, and the correction matters because it
+> changes which number is suspect.
 >
-> **Consequence for stop condition 1:** the corpus it needed was deleted as contaminated (see
-> `anti-slop-filter-stop-conditions-fired.md`). NOT EVALUABLE remains correct, for a stronger reason
-> than the one recorded below.
+> **Consequence for stop condition 2:** the 9.2% mechanical fraction and its 39.0% upper bound are
+> affected by the raw-vs-masked defect alone. The verdict may well survive — the floor was 50% and
+> the upper bound misses it widely — but it has not been re-derived, so read "FIRED" as unconfirmed
+> rather than settled. (An earlier version of this banner cited the upper bound as 42.0%; that is the
+> superseded figure from `anti-slop-filter-stop-conditions-fired.md`, taken before the em-dash
+> appositive classifier was tightened. This report's own table is canonical.)
 >
-> **Re-derive before anyone reads a number here to decide whether to narrow
-> `SHIPPED_SLOP_CONFIG.detectOnly`.** That is the decision this report exists to inform, and it is
-> the one decision these figures cannot currently support.
+> **Consequence for stop condition 1:** the corpus was deleted as contaminated (see
+> `anti-slop-filter-stop-conditions-fired.md`). NOT EVALUABLE remains correct for a stronger reason
+> than the one recorded below — and the "the corpus was built and is below the floor" wording further
+> down no longer reproduces, since the fixture is gone and the harness now reports it as absent.
+>
+> **This file is machine-generated** (`scripts/slop-baseline.ts` overwrites it wholesale), so the
+> durable form of this warning lives in `renderBaselineReport` and reprints on every run. A
+> hand-added banner would be deleted by the very re-derivation it asks for — which is what would have
+> happened to this one.
 
 Run 2026-08-04 · config `shipped` · **no model calls** · read-only.
 

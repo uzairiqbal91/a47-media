@@ -84,7 +84,7 @@ with checks in front and the first that held.
 
 ## Reproducing
 
-`scripts/slop-*.ts` on branch `worktree-eng-126-plan-refresh`. Read-only against production, no
+`scripts/slop-*.ts`, now on `main`. Read-only against production, no
 writes. `slop-pilot.ts` makes no model calls at all.
 
 - `slop-pilot.ts` — deterministic scan, prompt-path attribution
