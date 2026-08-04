@@ -354,8 +354,14 @@ export function renderBaselineReport(input: ReportInput): string {
   const residualSection = residual
     ? `${cohortTable('cohort (residual)', groupBy(residual.filter((p) => READER_FACING_FORMATS.includes(p.format)), 'format'))}
 
-Residual is produced by applying the shipped filter to each frozen-sample body offline and
-re-scoring it (R21) — not by re-scanning unfiltered rows, which returns the same number forever.`
+Residual is produced by applying the filter to each frozen-sample body offline and re-scoring it
+(R21) — not by re-scanning unfiltered rows, which returns the same number forever.
+
+**This is the DETERMINISTIC half only, at full aggression.** The structural stage needs a model call
+per flagged sentence, and a residual costing thousands of them is not a measurement anyone reruns.
+So this number is what span edits alone remove, which is why it tracks the mechanical instance
+fraction rather than the total flag count. It is also measured with every rule auto-fixing, because
+R28's detect-only list is a deployment gate rather than a property of the transform.`
     : `Not produced. \`--filtered\` needs the transform stages (U2, U3); until they ship there is no
 after-number, and re-scanning unfiltered rows would print the before-figure twice.`
 

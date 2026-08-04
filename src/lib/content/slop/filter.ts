@@ -1,0 +1,302 @@
+/**
+ * ENG-126 — the composed filter: the one entry point every seam calls (KTD2).
+ *
+ * No seam gets its own copy of a rule, a threshold, or a literal. This repo has a worked failure of
+ * the opposite — an identical regex, threshold and literal copied to three call sites — and this
+ * module is what makes the residual figure a coverage measurement rather than an outcome one.
+ *
+ * THE ORDER, WHICH IS THE WHOLE DESIGN
+ * ------------------------------------
+ *   R27 kill switch → rule set (surface, then declaration) → deterministic stage → structural
+ *   stage under the R26 cap → the R9 piece floor over the composition → change record.
+ *
+ * R25's ROUTING RULE, WHICH DECIDES THE COST OF THE WHOLE FEATURE
+ * ---------------------------------------------------------------
+ * An AMBIGUOUS instance — a mechanical pattern with no safe replacement, of which em dashes are
+ * 48% of all flags — routes to the structural stage ONLY when its own sentence carries another
+ * flag. Otherwise it is left in place and recorded, and NO model call is made. Getting this
+ * backwards is the difference between a handful of calls per piece and one per dash.
+ */
+
+import { patternById, type PatternId, type Surface } from './catalogue'
+import { FULL_AGGRESSION_CONFIG, SHIPPED_SLOP_CONFIG, type SlopFilterConfig } from './config'
+import { runDeterministicStage, type DeterministicResult } from './deterministic'
+import { pieceFloorChars, type GuardRefusal } from './guards'
+import { resolveRuleSet, type SlopFilterDeclaration } from './lens-exemptions'
+import {
+  MAX_STRUCTURAL_REWRITES,
+  REWRITE_TIMEOUT_MS,
+  rewriteSentence,
+  type RewriteRequest,
+} from './rewrite-span'
+import { emptyRecord, toRefusalRecords, type SlopChangeRecord, type SlopEditRecord, type SlopRefusalRecord, type SlopUnfilteredRecord } from './record'
+import { splitSentences, type SentenceSpan } from './sentences'
+import type { SlopFlag } from './rules'
+
+export interface FilterInput {
+  readonly text: string
+  readonly surface: Surface
+  /** R11/R27 — from the workspace's current APPROVED editorial guideline. */
+  readonly declaration?: SlopFilterDeclaration
+  readonly config?: SlopFilterConfig
+  /** R10 + R7 — required, so a caller cannot lose a protection by forgetting an argument. */
+  readonly disclaimerTexts: readonly string[]
+  readonly outletNames: readonly string[]
+  /** A hard field ceiling (carousel slide, caption). Undefined for a body. */
+  readonly charCap?: number
+  /**
+   * An in-filter deadline for the seams whose path declares no route ceiling (R26). Wall-clock ms
+   * from the start of the filter; rewrites stop when it passes and the remainder is recorded
+   * exactly as a cap overflow is.
+   */
+  readonly deadlineMs?: number
+  /** Injected for tests. Production passes nothing. */
+  readonly rewrite?: typeof rewriteSentence
+  readonly now?: () => number
+}
+
+export interface FilterResult {
+  readonly text: string
+  readonly changed: boolean
+  readonly record: SlopChangeRecord
+}
+
+function firedCounts(flags: readonly SlopFlag[]): Array<{ patternId: PatternId; instances: number }> {
+  const counts = new Map<PatternId, number>()
+  for (const f of flags) counts.set(f.patternId, (counts.get(f.patternId) ?? 0) + 1)
+  return [...counts.entries()].map(([patternId, instances]) => ({ patternId, instances }))
+}
+
+/** The sentence containing a flag, in the ORIGINAL text. */
+function sentenceFor(spans: readonly SentenceSpan[], flag: SlopFlag): SentenceSpan | undefined {
+  return spans.find((s) => flag.start >= s.start && flag.end <= s.end)
+}
+
+/**
+ * R25 — which flagged sentences the structural stage is offered, in the order it gets them.
+ *
+ * A sentence qualifies when it carries at least one STRUCTURAL flag, or when it carries an
+ * ambiguous flag ALONGSIDE another flag of any kind. A sentence whose only flag is a lone ambiguous
+ * instance does not qualify: that instance is left in place and recorded, and costs nothing.
+ */
+export function selectSentencesToRewrite(
+  text: string,
+  candidates: readonly SlopFlag[],
+): Array<{ span: SentenceSpan; flags: SlopFlag[] }> {
+  const spans = splitSentences(text)
+  const bySentence = new Map<string, { span: SentenceSpan; flags: SlopFlag[] }>()
+  for (const flag of candidates) {
+    const span = sentenceFor(spans, flag)
+    if (!span) continue
+    const key = `${span.start}:${span.end}`
+    const bucket = bySentence.get(key)
+    if (bucket) bucket.flags.push(flag)
+    else bySentence.set(key, { span, flags: [flag] })
+  }
+  return [...bySentence.values()]
+    .filter(({ flags }) => flags.some((f) => f.disposition === 'structural') || flags.length > 1)
+    .sort((a, b) => a.span.start - b.span.start)
+}
+
+/** Two sentences of context either side, never the whole piece (R5). */
+function contextFor(text: string, spans: readonly SentenceSpan[], target: SentenceSpan): string {
+  const index = spans.findIndex((s) => s.start === target.start && s.end === target.end)
+  const before = index > 0 ? text.slice(spans[index - 1]!.start, spans[index - 1]!.end) : ''
+  const after = index >= 0 && index < spans.length - 1 ? text.slice(spans[index + 1]!.start, spans[index + 1]!.end) : ''
+  return [before, after].filter(Boolean).join(' ')
+}
+
+export async function filterText(input: FilterInput): Promise<FilterResult> {
+  const config = input.config ?? SHIPPED_SLOP_CONFIG
+  const filteredAt = new Date().toISOString()
+  const resolved = resolveRuleSet({ surface: input.surface, declaration: input.declaration, config })
+
+  // R27 — the kill switch, before anything else runs.
+  if (resolved.disabled) {
+    return {
+      text: input.text,
+      changed: false,
+      record: emptyRecord({ filteredAt, configName: config.name, surface: input.surface, disabled: true }),
+    }
+  }
+
+  const deterministic: DeterministicResult = runDeterministicStage({
+    text: input.text,
+    patternIds: resolved.patternIds,
+    detectOnly: config.detectOnly,
+    disclaimerTexts: input.disclaimerTexts,
+    outletNames: input.outletNames,
+    ...(input.charCap === undefined ? {} : { charCap: input.charCap }),
+  })
+
+  const edits: SlopEditRecord[] = deterministic.applied.map((e) => ({
+    patternId: e.patternId,
+    start: e.start,
+    end: e.end,
+    before: e.before,
+    after: e.after,
+    ...(e.subclass === undefined ? {} : { subclass: e.subclass }),
+  }))
+  const refusals: SlopRefusalRecord[] = deterministic.skipped
+    .filter((s) => s.refusals?.length)
+    .flatMap((s) => toRefusalRecords(s.refusals!, s.patternId))
+  const unfiltered: SlopUnfilteredRecord[] = deterministic.skipped
+    .filter((s) => !s.refusals?.length)
+    .map((s) => ({ patternId: s.patternId, start: s.start, end: s.end, match: s.match, reason: s.reason }))
+  const observations: SlopRefusalRecord[] = toRefusalRecords(deterministic.recorded)
+
+  // ── the structural stage ──────────────────────────────────────────────────────────────────────
+  // Sentence offsets are computed against the DETERMINISTIC OUTPUT, which is the string the
+  // rewrites will be spliced into. Reusing the pre-deterministic offsets would be off by every
+  // edit already applied.
+  const afterDeterministic = deterministic.text
+  const rescanSpans = splitSentences(afterDeterministic)
+  const rewriteTargets = selectSentencesToRewrite(afterDeterministic, remapCandidates(deterministic))
+
+  const rewriteFn = input.rewrite ?? rewriteSentence
+  const now = input.now ?? Date.now
+  const startedAt = now()
+  const deadlineAt = input.deadlineMs === undefined ? undefined : startedAt + input.deadlineMs
+
+  let out = afterDeterministic
+  let attempted = 0
+  let applied = 0
+  let refused = 0
+  let failed = 0
+  let cappedOut = 0
+  // R9 part three — the piece floor is a statement about the COMPOSITION, checked before each
+  // splice so a rewrite that would breach it is refused rather than discovered afterwards.
+  const pieceFloor = pieceFloorChars(input.text)
+  // Splice from the END backwards, so an earlier target's offsets stay valid.
+  for (const target of [...rewriteTargets].sort((a, b) => b.span.start - a.span.start)) {
+    const overCap = attempted >= MAX_STRUCTURAL_REWRITES
+    const pastDeadline = deadlineAt !== undefined && now() + REWRITE_TIMEOUT_MS > deadlineAt
+    if (overCap || pastDeadline) {
+      cappedOut += 1
+      for (const flag of target.flags) {
+        unfiltered.push({
+          patternId: flag.patternId,
+          start: flag.start,
+          end: flag.end,
+          match: afterDeterministic.slice(flag.start, flag.end),
+          reason: overCap ? 'rewrite-cap' : 'deadline',
+        })
+      }
+      continue
+    }
+
+    const sentence = out.slice(target.span.start, target.span.end)
+    const request: RewriteRequest = {
+      sentence,
+      start: target.span.start,
+      end: target.span.end,
+      context: contextFor(afterDeterministic, rescanSpans, target.span),
+      patternTitle: patternById(target.flags[0]!.patternId).title,
+      protectedRanges: deterministic.protectedRanges,
+    }
+    attempted += 1
+    const result = await rewriteFn(request)
+    observations.push(...toRefusalRecords(result.recorded, target.flags[0]!.patternId))
+
+    if (result.outcome.status === 'refused') {
+      refused += 1
+      refusals.push(...toRefusalRecords(result.outcome.refusals, target.flags[0]!.patternId))
+      continue
+    }
+    if (result.outcome.status === 'failed') {
+      failed += 1
+      refusals.push({ patternId: target.flags[0]!.patternId, guard: 'rewriter-failed', detail: result.outcome.detail })
+      continue
+    }
+
+    const projected = out.length - sentence.length + result.outcome.sentence.length
+    if (projected < pieceFloor) {
+      refused += 1
+      refusals.push({
+        patternId: target.flags[0]!.patternId,
+        guard: 'piece-floor',
+        detail: `applying this rewrite would take the piece to ${projected} chars, below the ${pieceFloor}-char floor`,
+      })
+      continue
+    }
+    if (input.charCap !== undefined && projected > input.charCap) {
+      refused += 1
+      refusals.push({
+        patternId: target.flags[0]!.patternId,
+        guard: 'char-cap',
+        detail: `applying this rewrite would take the field to ${projected} chars, over its ${input.charCap}-char cap`,
+      })
+      continue
+    }
+
+    out = out.slice(0, target.span.start) + result.outcome.sentence + out.slice(target.span.end)
+    applied += 1
+    edits.push({
+      patternId: target.flags[0]!.patternId,
+      start: target.span.start,
+      end: target.span.end,
+      before: sentence,
+      after: result.outcome.sentence,
+    })
+  }
+
+  const record: SlopChangeRecord = {
+    version: 1,
+    filteredAt,
+    configName: config.name,
+    surface: input.surface,
+    disabled: false,
+    declaredPatterns: resolved.declared,
+    fired: firedCounts([
+      ...deterministic.applied.map((e) => ({ patternId: e.patternId }) as SlopFlag),
+      ...deterministic.skipped.map((s) => ({ patternId: s.patternId }) as SlopFlag),
+    ]),
+    edits,
+    refusals,
+    unfiltered,
+    rewrites: { attempted, applied, refused, failed, cappedOut },
+    observations,
+  }
+
+  return { text: out, changed: out !== input.text, record }
+}
+
+/**
+ * The deterministic stage's structural candidates carry offsets into the PRE-edit text. Remap them
+ * onto the post-edit string by shifting each by the net length change of every edit before it.
+ *
+ * A candidate that overlaps an applied edit is dropped: the sentence it referred to no longer
+ * exists in the form the flag described.
+ */
+function remapCandidates(deterministic: DeterministicResult): SlopFlag[] {
+  const applied = [...deterministic.applied].sort((a, b) => a.start - b.start)
+  const out: SlopFlag[] = []
+  for (const flag of deterministic.structuralCandidates) {
+    if (applied.some((e) => flag.start < e.end && flag.end > e.start)) continue
+    const drift = applied
+      .filter((e) => e.end <= flag.start)
+      .reduce((n, e) => n + (e.after.length - (e.end - e.start)), 0)
+    out.push({ ...flag, start: flag.start + drift, end: flag.end + drift })
+  }
+  return out
+}
+
+/**
+ * The residual measurement's entry point (R21).
+ *
+ * Runs at FULL AGGRESSION — every rule auto-fixing — because the residual answers "what would the
+ * shipped stages remove", and R28's detect-only list is a deployment gate rather than a property of
+ * the transform. Deterministic only: the structural stage needs a provider, and a residual that
+ * costs one model call per flagged sentence across 914 pieces is not a measurement anyone reruns.
+ * The report labels which half produced it.
+ */
+export function filterForBaseline(text: string): string {
+  const resolved = resolveRuleSet({ surface: 'written', config: FULL_AGGRESSION_CONFIG })
+  return runDeterministicStage({
+    text,
+    patternIds: resolved.patternIds,
+    detectOnly: [],
+    disclaimerTexts: [],
+    outletNames: [],
+  }).text
+}

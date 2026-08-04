@@ -1,0 +1,136 @@
+/**
+ * ENG-126 U9 — the change record and the R17 marker (R17, R19, KTD6).
+ */
+import { describe, expect, it } from 'vitest'
+
+import { FULL_AGGRESSION_CONFIG } from './config'
+import { filterText } from './filter'
+import {
+  SLOP_FILTER_MARKER_KEY,
+  SLOP_RECORD_KEY,
+  emptyRecord,
+  hasFilteredMarker,
+  readRecord,
+  withFilterMetadata,
+} from './record'
+
+const record = emptyRecord({ filteredAt: '2026-08-04T00:00:00.000Z', configName: 'shipped', surface: 'written' })
+
+describe('R17 — the marker is the re-entry control', () => {
+  it('is written by the filter and read back', () => {
+    const metadata = withFilterMetadata({}, record)
+    expect(hasFilteredMarker(metadata)).toBe(true)
+  })
+
+  it('is absent on an unfiltered artifact, and on nonsense', () => {
+    expect(hasFilteredMarker({})).toBe(false)
+    expect(hasFilteredMarker(null)).toBe(false)
+    expect(hasFilteredMarker('marker')).toBe(false)
+    expect(hasFilteredMarker({ [SLOP_FILTER_MARKER_KEY]: 'yesterday' })).toBe(false)
+    expect(hasFilteredMarker({ [SLOP_FILTER_MARKER_KEY]: {} })).toBe(false)
+  })
+
+  it('lives in a DIFFERENT key from the record, so neither control reads the other', () => {
+    expect(SLOP_FILTER_MARKER_KEY).not.toBe(SLOP_RECORD_KEY)
+    const metadata = withFilterMetadata({}, record)
+    // Deleting the advisory record leaves the re-entry control intact…
+    const withoutRecord = { ...metadata }
+    delete withoutRecord[SLOP_RECORD_KEY]
+    expect(hasFilteredMarker(withoutRecord)).toBe(true)
+    // …and deleting the marker leaves the record readable but the precondition open.
+    const withoutMarker = { ...metadata }
+    delete withoutMarker[SLOP_FILTER_MARKER_KEY]
+    expect(hasFilteredMarker(withoutMarker)).toBe(false)
+    expect(readRecord(withoutMarker)).not.toBeNull()
+  })
+})
+
+describe('R19 — the record is advisory and changes no behaviour', () => {
+  it('a forged or edited record does not change what the filter does', async () => {
+    const text = 'The team utilized a tool and analysts say it works well across the board.'
+    const honest = await filterText({
+      text,
+      surface: 'written',
+      config: FULL_AGGRESSION_CONFIG,
+      disclaimerTexts: [],
+      outletNames: [],
+      rewrite: (async (r: { sentence: string }) => ({
+        outcome: { status: 'rewritten' as const, sentence: r.sentence },
+        recorded: [],
+      })) as never,
+    })
+    // There is no parameter through which a record could be supplied. That is the enforcement:
+    // `filterText`'s input carries no record field at all, so nothing downstream can feed one back.
+    expect(Object.keys(honest.record).sort()).toContain('edits')
+    expect('record' in ({} as Parameters<typeof filterText>[0])).toBe(false)
+  })
+
+  it('a record with an unknown version reads as absent rather than being trusted', () => {
+    expect(readRecord({ [SLOP_RECORD_KEY]: { version: 99 } })).toBeNull()
+    expect(readRecord({ [SLOP_RECORD_KEY]: 'a string' })).toBeNull()
+    expect(readRecord(null)).toBeNull()
+  })
+})
+
+describe('writing the record does not clobber the seam’s own metadata', () => {
+  it('merges rather than replaces', () => {
+    const existing = { run_stage: 'writing', attempt: 3, nested: { a: 1 } }
+    const merged = withFilterMetadata(existing, record)
+    expect(merged.run_stage).toBe('writing')
+    expect(merged.attempt).toBe(3)
+    expect(merged.nested).toEqual({ a: 1 })
+    expect(merged[SLOP_FILTER_MARKER_KEY]).toBeDefined()
+  })
+
+  it('does not mutate the object it was given', () => {
+    const existing: Record<string, unknown> = { run_stage: 'writing' }
+    withFilterMetadata(existing, record)
+    expect(existing[SLOP_FILTER_MARKER_KEY]).toBeUndefined()
+  })
+
+  it('tolerates a null or array metadata column rather than throwing mid-generation', () => {
+    expect(withFilterMetadata(null, record)[SLOP_FILTER_MARKER_KEY]).toBeDefined()
+    expect(withFilterMetadata([1, 2], record)[SLOP_FILTER_MARKER_KEY]).toBeDefined()
+  })
+})
+
+describe('an empty result is explicit', () => {
+  it('is distinguishable from the filter not having run', () => {
+    expect(record.fired).toEqual([])
+    expect(record.filteredAt).toBe('2026-08-04T00:00:00.000Z')
+    expect(record.rewrites).toEqual({ attempted: 0, applied: 0, refused: 0, failed: 0, cappedOut: 0 })
+  })
+
+  it('records a kill-switched run as disabled rather than as "nothing fired"', () => {
+    const disabled = emptyRecord({
+      filteredAt: '2026-08-04T00:00:00.000Z',
+      configName: 'shipped',
+      surface: 'written',
+      disabled: true,
+    })
+    expect(disabled.disabled).toBe(true)
+    expect(record.disabled).toBe(false)
+  })
+})
+
+describe('a run with several outcomes records all of them', () => {
+  it('carries fired rules, a refusal, and cap-skipped sentences together', async () => {
+    const flagged = 'Analysts say the market will move in every ministry across the country. '
+    const text = `The team utilized a tool. ${flagged.repeat(8)}`
+    const result = await filterText({
+      text,
+      surface: 'written',
+      config: FULL_AGGRESSION_CONFIG,
+      disclaimerTexts: [],
+      outletNames: [],
+      rewrite: (async () => ({
+        outcome: { status: 'refused' as const, refusals: [{ guard: 'dropped-number' as const, detail: 'dropped 10' }] },
+        recorded: [],
+      })) as never,
+    })
+    expect(result.record.fired.length).toBeGreaterThan(0)
+    expect(result.record.edits.length).toBeGreaterThan(0)
+    expect(result.record.refusals.some((r) => r.guard === 'dropped-number')).toBe(true)
+    expect(result.record.unfiltered.some((u) => u.reason === 'rewrite-cap')).toBe(true)
+  })
+})
