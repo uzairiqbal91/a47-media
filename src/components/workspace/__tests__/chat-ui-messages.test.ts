@@ -56,7 +56,14 @@ describe('uiMessagesToChatMessages', () => {
     for (const state of ['input-streaming', 'input-available', 'approval-requested', 'approval-responded']) {
       const [row] = uiMessagesToChatMessages([assistant([toolPart(state)])])
       expect(row.content).toBe('Calling research_topic')
-      expect(row.metadata).toEqual({ toolName: 'research_topic', toolCallId: 'call-1' })
+      // `args` carries the tool's input so the group accordion can show WHAT the step is working
+      // on. ENG-214 deliberately withheld it (it would have been a UI change inside a refactor);
+      // ENG-212 needs it, and `toolStepDetail` picks one readable field rather than dumping it.
+      expect(row.metadata).toEqual({
+        toolName: 'research_topic',
+        toolCallId: 'call-1',
+        args: { topic: 'ai' },
+      })
     }
   })
 
@@ -70,10 +77,51 @@ describe('uiMessagesToChatMessages', () => {
     expect(row.metadata).toEqual({
       toolName: 'research_topic',
       toolCallId: 'call-1',
+      args: { topic: 'ai' },
       done: true,
       success: true,
       result: output,
     })
+  })
+
+  // `output-available` means the call RETURNED, not that it worked. `agent-tool-adapters.ts`
+  // turns a thrown `FatalError: EXECUTION_FAILED: …` into `{ success: false, error }` so the model
+  // can recover from it — so a fatal generation error reaches this projection as an ordinary
+  // result. Reading the state alone showed those steps with a green tick while the agent was
+  // apologising for them one bubble later.
+  it('reads the failure out of the envelope, not just the transport state', () => {
+    const output = { success: false, error: 'House Lens not found or archived' }
+    const [row] = uiMessagesToChatMessages([
+      assistant([toolPart('output-available', { output })]),
+    ])
+
+    expect(row.content).toBe('research_topic: Failed')
+    expect(row.metadata).toMatchObject({
+      done: true,
+      success: false,
+      errorText: 'House Lens not found or archived',
+      // Still carried: "Show raw" matters most when the step went wrong.
+      result: output,
+    })
+  })
+
+  it('falls back to a generic message when the failure envelope names no error', () => {
+    const [row] = uiMessagesToChatMessages([
+      assistant([toolPart('output-available', { output: { success: false } })]),
+    ])
+
+    expect(row.content).toBe('research_topic: Failed')
+    expect(row.metadata).toMatchObject({ success: false, errorText: 'The tool reported a failure.' })
+  })
+
+  // Only an explicit `success: false` is a failure — an unwrapped result, or one whose own data
+  // happens to carry the key, must not be reported as a crash.
+  it('does not invent a failure for a result with no success flag', () => {
+    for (const output of [{ sources: [] }, {}, null, 'ok', { success: true }]) {
+      const [row] = uiMessagesToChatMessages([assistant([toolPart('output-available', { output })])])
+      expect(row.content).toBe('research_topic: Done')
+      expect(row.metadata).not.toHaveProperty('errorText')
+    }
   })
 
   it('renders a failed tool as "<tool>: Failed" with its error text', () => {

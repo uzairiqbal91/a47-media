@@ -5,17 +5,19 @@ import {
   Check,
   Loader2,
   AlertCircle,
-  ChevronDown,
-  ChevronRight,
   ExternalLink,
+  Globe,
   BookmarkPlus,
 } from 'lucide-react'
-import { memo, useState } from 'react'
+import { memo, useState, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { TOOL_LABELS } from '@/lib/agent/tool-labels'
-import type { AgentToolName } from '@/lib/agent/tool-registry'
 import { timeAgo } from '@/components/ai-videos/utils'
+import {
+  sourcesFromToolResult,
+  toolStepFromMessage,
+  type ToolGroupStep,
+} from './chat-tool-group'
 
 interface Source {
   url: string
@@ -102,7 +104,7 @@ function Citations({ sources }: { sources: Source[] }) {
 export interface ChatMessageData {
   id: string
   role: 'user' | 'agent' | 'system'
-  messageType: 'text' | 'status' | 'error' | 'tool_call'
+  messageType: 'text' | 'status' | 'error' | 'tool_call' | 'tool_group'
   content: string
   metadata?: Record<string, unknown>
   createdAt?: string
@@ -121,9 +123,11 @@ interface ChatMessageProps {
  * without a memo boundary each flush re-parses markdown through ReactMarkdown for EVERY prior
  * message — up to the 200 a conversation can load — to redraw the one that changed.
  *
- * Default shallow comparison is correct here: ChatPanel's delta updater rebuilds only the
- * streaming message's object (`updated[idx] = { ...updated[idx], content }`), so every other
- * message keeps its reference and is correctly skipped.
+ * Default shallow comparison: `dbMessages` keeps object identity across renders, so loaded history
+ * — the expensive part, and the bulk of the list — is correctly skipped. Since ENG-214 the LIVE
+ * turn's rows are re-derived from the SDK each render and so can't bail out; that is bounded by the
+ * handful of rows in one turn, and ENG-212's grouping shrinks it further by collapsing a run of
+ * tool rows into one.
  *
  * Every variant's ROOT element carries `data-message-id` (ENG-120, U11): chat search jumps to a
  * matched message by querying for it, and a variant that forgets the attribute becomes silently
@@ -138,13 +142,17 @@ export const ChatMessage = memo(function ChatMessage({ message, onPromoteAttachm
     return <ErrorMessage messageId={message.id} content={message.content} />
   }
 
-  if (message.messageType === 'tool_call') {
+  // ENG-212: ChatPanel groups its list before rendering, so a bare `tool_call` normally never
+  // arrives. It is still the row type the server persists and `chat-ui-messages` projects, so an
+  // ungrouped one is rendered as the group of one it is — rather than falling through to a text
+  // bubble showing the raw "research_topic: Done".
+  if (message.messageType === 'tool_call' || message.messageType === 'tool_group') {
+    const steps =
+      message.messageType === 'tool_call'
+        ? [toolStepFromMessage(message)]
+        : message.metadata?.steps
     return (
-      <ToolCallMessage
-        messageId={message.id}
-        content={message.content}
-        metadata={message.metadata}
-      />
+      <ToolGroupMessage messageId={message.id} metadata={{ ...message.metadata, steps }} />
     )
   }
 
@@ -274,66 +282,262 @@ function ErrorMessage({ messageId, content }: { messageId: string; content: stri
   )
 }
 
-function ToolCallMessage({
+/**
+ * ENG-212 — a run of consecutive tool calls as a vertical activity timeline.
+ *
+ * The one renderer for tool activity: a single ungrouped `tool_call` is dispatched here as a group
+ * of one, so there is no second shell to keep in sync.
+ *
+ * Steps are VISIBLE rather than folded behind a "Worked through N steps" header. Hiding them was
+ * worth it while each row read as a raw function name; now that a row reads as a sentence ("Sourcing
+ * the story — reuters.com, ft.com") the fold costs the operator the one thing they came for, which
+ * is knowing where the piece came from. What stays hidden is the raw JSON, one click down per step.
+ */
+function ToolGroupMessage({
   messageId,
-  content,
   metadata,
 }: {
   messageId: string
-  content: string
   metadata?: Record<string, unknown>
 }) {
-  const [expanded, setExpanded] = useState(false)
-  const toolName = (metadata?.toolName as string) || ''
+  const steps = Array.isArray(metadata?.steps) ? (metadata.steps as ToolGroupStep[]) : []
 
-  // Live stream sends "Calling <tool>" then overwrites to "<tool>: Done" / "<tool>: Failed"; history
-  // keeps "Calling <tool>" but is flagged `metadata.done` (a past turn is finished). Derive the state
-  // from either, and the label from the tool name (present on both paths) so the operator reads a
-  // plain phrase, never the raw tool name — and never a spinner that outlives the work.
-  const failed = /:\s*Failed\s*$/.test(content)
-  const done = /:\s*Done\s*$/.test(content) || metadata?.done === true
-  const running = !done && !failed
-
-  const base =
-    TOOL_LABELS[toolName as AgentToolName] ??
-    content.replace(/^Calling\s+/i, '').replace(/:\s*(Done|Failed)\s*$/i, '')
-  const label = running ? `${base}…` : base
-
-  const StateIcon = failed ? AlertCircle : done ? Check : Loader2
-  const iconClass = failed
-    ? 'text-destructive'
-    : done
-      ? 'text-teal-600'
-      : 'text-primary animate-spin'
-
-  // Sources a research turn pulled from the live web (carried on the tool result). Rendered as
-  // clickable citation chips so the operator can see WHERE the info came from and verify it.
-  const result = metadata?.result as { sources?: Source[] } | undefined
-  const sources = Array.isArray(result?.sources) ? result!.sources! : []
+  // The chip strip is the FALLBACK provenance view: it covers steps whose result this panel cannot
+  // render inline (an unrecognised tool, or a research result in an unexpected shape). A step that
+  // already lists its sources as rows is skipped, or every outlet would appear twice — once as a
+  // row and again as a chip directly beneath it. Deduped by url across the steps it does cover.
+  const seen = new Set<string>()
+  const sources = steps
+    .filter((step) => !hasRenderedResult(step))
+    .flatMap((step) => sourcesFromToolResult(step.result) as Source[])
+    .filter((s) => {
+      if (seen.has(s.url)) return false
+      seen.add(s.url)
+      return true
+    })
 
   return (
-    <div className="flex w-full max-w-[85%] flex-col items-start justify-start" data-message-id={messageId}>
-      <button
-        onClick={() => setExpanded(!expanded)}
-        className="w-full px-3.5 py-2 bg-muted/50 border border-black/10 rounded-xl text-xs text-left"
-      >
-        <div className="flex items-center gap-2 text-muted-foreground">
-          <StateIcon className={cn('h-3.5 w-3.5 flex-shrink-0', iconClass)} />
-          <span className="font-medium">{label}</span>
-          {metadata?.args != null &&
-            (expanded ? (
-              <ChevronDown className="h-3 w-3 ml-auto" />
-            ) : (
-              <ChevronRight className="h-3 w-3 ml-auto" />
-            ))}
-        </div>
-        {expanded && metadata?.args != null && (
-          <pre className="mt-2 text-[10px] text-muted-foreground bg-card rounded p-2 overflow-x-auto">
-            {JSON.stringify(metadata.args, null, 2)}
-          </pre>
-        )}
-      </button>
+    // Full width, not the 85% a chat bubble gets: this is an activity trace rather than something
+    // the agent said, and the extra room is what stops the subject truncating after three words.
+    <div className="flex w-full flex-col items-start justify-start" data-message-id={messageId}>
+      <ol className="w-full">
+        {steps.map((step, i) => (
+          <ToolStepRow
+            key={`${step.toolCallId}-${i}`}
+            step={step}
+            last={i === steps.length - 1}
+          />
+        ))}
+      </ol>
       <Citations sources={sources} />
+    </div>
+  )
+}
+
+/**
+ * One step on the timeline: a status node on a connecting rail, its subject, and its result.
+ *
+ * A research step shows its sources INLINE — that is the operator's actual question ("where did this
+ * come from?") and putting it behind a click means it goes unread. Everything else stays one line
+ * until asked for.
+ */
+function ToolStepRow({ step, last }: { step: ToolGroupStep; last: boolean }) {
+  const StepIcon =
+    step.status === 'failed' ? AlertCircle : step.status === 'done' ? Check : Loader2
+  const iconClass =
+    step.status === 'failed'
+      ? 'text-destructive'
+      : step.status === 'done'
+        ? 'text-teal-600'
+        : 'text-primary animate-spin'
+
+  const rendered = step.errorText ? null : renderedResult(step)
+
+  return (
+    <li className={cn('relative pl-8', !last && 'pb-3')}>
+      {/* The rail is decorative — the <ol> already carries the sequence for a screen reader. */}
+      {!last && (
+        <span
+          className="absolute left-[11px] top-6 bottom-0 w-px bg-black/10"
+          aria-hidden="true"
+        />
+      )}
+      <span className="absolute left-0 top-0 flex h-[22px] w-[22px] items-center justify-center rounded-md border border-black/10 bg-card">
+        <StepIcon className={cn('h-3 w-3', iconClass)} />
+      </span>
+
+      <div className="flex min-h-[22px] flex-wrap items-center gap-x-1.5 text-xs">
+        <span className="font-medium text-foreground">{step.label}</span>
+        {step.detail && <span className="text-muted-foreground">{step.detail}</span>}
+      </div>
+
+      {step.errorText && (
+        <p className="mt-1.5 rounded-md border border-destructive/20 bg-destructive/5 p-2 text-[11px] leading-relaxed text-destructive">
+          {step.errorText}
+        </p>
+      )}
+      {rendered}
+      {hasPayload(step) && <StepPayload step={step} rendered={!!rendered} />}
+    </li>
+  )
+}
+
+/** Whether a step has anything behind its chevron — a running call has an input but no outcome yet. */
+function hasPayload(step: ToolGroupStep): boolean {
+  return step.args != null || step.result != null || !!step.errorText
+}
+
+/**
+ * The exact call behind a step, on demand.
+ *
+ * The AI SDK's `ai-elements` Tool panel — the reference this started from — puts raw JSON in the
+ * step itself, because its reader is the developer who wrote the tool. This panel's reader is a
+ * publisher checking their sourcing, and `"article_id": "a4890aef-…"` tells them nothing. So the
+ * readable view is inline and the JSON is a toggle: still one click away when a result looks wrong,
+ * never the thing occupying the chat.
+ */
+function StepPayload({ step, rendered }: { step: ToolGroupStep; rendered: boolean }) {
+  const [raw, setRaw] = useState(false)
+
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      <button
+        type="button"
+        onClick={() => setRaw(!raw)}
+        aria-expanded={raw}
+        className="text-[10px] uppercase tracking-wide text-muted-foreground underline underline-offset-2 hover:text-foreground"
+      >
+        {raw ? 'Hide details' : rendered ? 'Show raw' : 'Show details'}
+      </button>
+      {raw && (
+        <>
+          {step.args != null && <JsonBlock heading="Parameters" value={step.args} />}
+          {step.result != null && <JsonBlock heading="Result" value={step.result} />}
+        </>
+      )}
+    </div>
+  )
+}
+
+/** The operator-readable view of a step's result, or null when this tool has no bespoke renderer. */
+function renderedResult(step: ToolGroupStep): ReactNode | null {
+  const data = researchData(step)
+  return data ? <ResearchResult data={data} /> : null
+}
+
+/** Whether {@link renderedResult} will produce something — asked before rendering, to avoid
+ *  repeating inline sources as chips. Kept beside it so the two cannot disagree. */
+function hasRenderedResult(step: ToolGroupStep): boolean {
+  return researchData(step) !== undefined
+}
+
+function researchData(step: ToolGroupStep): ResearchResultData | undefined {
+  if (step.toolName !== 'research_topic') return undefined
+  return (step.result as { data?: ResearchResultData } | undefined)?.data
+}
+
+interface ResearchResultData {
+  title?: string
+  summary?: string
+  sources?: Source[]
+  /** Set when every cited source is a social post — the piece cannot be published as factual. */
+  unverified_note?: string
+  /** Operator-pasted URLs the verifier could not read. Their absence from the citations is the point. */
+  unread_urls?: string[]
+}
+
+/**
+ * `research_topic`'s result, as the person deciding whether to publish needs to read it.
+ *
+ * Source order is meaningful (ENG-176 pins operator URLs first), so this is a list rather than the
+ * chip cloud under the group — and every source is shown, not the chips' first eight, because "which
+ * outlets did this come from" is the whole question.
+ */
+function ResearchResult({ data }: { data: ResearchResultData }) {
+  const sources = Array.isArray(data.sources) ? data.sources : []
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      {data.unverified_note && (
+        <p className="rounded-md border border-destructive/20 bg-destructive/5 p-2 text-[11px] leading-relaxed text-destructive">
+          {data.unverified_note}
+        </p>
+      )}
+      {data.unread_urls?.length ? (
+        <p className="rounded-md border border-black/10 bg-card p-2 text-[11px] leading-relaxed text-muted-foreground">
+          Could not read: {data.unread_urls.join(', ')}
+        </p>
+      ) : null}
+      {sources.length > 0 && (
+        // Capped and scrollable rather than clamped to the first few: the count is the operator's
+        // check on how well-sourced the piece is, so a long list must stay countable without pushing
+        // the reply itself off screen.
+        <ul className="max-h-52 overflow-y-auto rounded-md border border-black/10 bg-card/60">
+          {sources.map((s, i) => {
+            const fresh = freshnessLabel(s.published_date)
+            return (
+              <li key={`${s.url}-${i}`} className="border-b border-black/5 last:border-b-0">
+                <a
+                  href={s.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={s.title}
+                  className="flex items-center gap-2 px-2.5 py-1.5 transition-colors hover:bg-black/[0.03]"
+                >
+                  <Globe className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate text-[11px] text-foreground">{s.title}</span>
+                  <span className="ml-auto flex-shrink-0 text-[10px] text-muted-foreground">
+                    {s.source_name || hostOf(s.url)}
+                    {fresh ? ` · ${fresh}` : ''}
+                  </span>
+                </a>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {data.title && (
+        <p className="text-[11px] font-medium leading-snug text-foreground">{data.title}</p>
+      )}
+      {data.summary && (
+        <p className="line-clamp-3 text-[11px] leading-relaxed text-muted-foreground">
+          {data.summary}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** Longest raw payload rendered before it is cut — a tool result can be an entire research corpus. */
+const JSON_BLOCK_MAX_CHARS = 4_000
+
+function JsonBlock({
+  heading,
+  value,
+  tone,
+}: {
+  heading: string
+  value: unknown
+  tone?: 'error'
+}) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+  const shown =
+    text.length > JSON_BLOCK_MAX_CHARS
+      ? `${text.slice(0, JSON_BLOCK_MAX_CHARS)}\n… truncated (${text.length} chars)`
+      : text
+
+  return (
+    <div className="space-y-1">
+      <h4 className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+        {heading}
+      </h4>
+      <pre
+        className={cn(
+          'max-h-56 overflow-auto rounded border border-black/10 bg-card p-2 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-words',
+          tone === 'error' ? 'text-destructive' : 'text-muted-foreground',
+        )}
+      >
+        {shown}
+      </pre>
     </div>
   )
 }

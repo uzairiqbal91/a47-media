@@ -39,6 +39,7 @@ import {
   uiMessagesToChatMessages,
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
+import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
 
 interface DbMessage {
   id: string
@@ -447,11 +448,42 @@ export function ChatPanel() {
 
   const streaming = chat.status === 'submitted' || chat.status === 'streaming'
 
-  /** The rendered list: persisted rows, then the live turn the SDK owns, then client-only notes. */
+  /**
+   * The rendered list: persisted rows, then the live turn the SDK owns, then client-only notes.
+   *
+   * ENG-212 groups it in ONE place, after composition rather than per-source: a turn's tool rows
+   * arrive from the SDK while it streams and from `dbMessages` after the reconcile, so grouping
+   * either source alone would collapse the accordion at the seam. Composing first also means the
+   * history load and the post-reconcile path are covered by the same call, with no third site to
+   * keep in sync.
+   */
   const messages = useMemo(
-    () => [...dbMessages, ...uiMessagesToChatMessages(chat.messages), ...notes],
+    () =>
+      groupToolMessagesForDisplay([
+        ...dbMessages,
+        ...uiMessagesToChatMessages(chat.messages),
+        ...notes,
+      ]),
     [chat.messages, dbMessages, notes],
   )
+
+  /**
+   * ENG-212 — what the header badge says while a turn is in flight.
+   *
+   * Read off the SAME grouped list the accordion renders, so the badge and the open group can never
+   * disagree about which step is running. Scans from the end and stops at the newest group: if that
+   * one has settled the agent is writing prose, not running a tool, and the generic label is honest.
+   */
+  const activityLabel = useMemo(() => {
+    if (!streaming) return null
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].messageType !== 'tool_group') continue
+      const steps = (messages[i].metadata?.steps as ToolGroupStep[] | undefined) ?? []
+      const running = steps.find((s) => s.status === 'running')
+      return running ? running.label : null
+    }
+    return null
+  }, [messages, streaming])
 
   // Auto-scroll only when new messages are added (not on content updates)
   useEffect(() => {
@@ -900,8 +932,8 @@ export function ChatPanel() {
               {conversationTitle || `${workspace.name} Agent`}
             </span>
             <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
-            <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0">
-              {streaming ? 'Working...' : 'Online'}
+            <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0 max-w-[9rem] truncate">
+              {streaming ? `${activityLabel ?? 'Working'}...` : 'Online'}
             </span>
           </button>
 
