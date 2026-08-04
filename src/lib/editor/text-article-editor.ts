@@ -1,9 +1,56 @@
-import { Editor } from '@tiptap/core'
+import { Editor, Extension } from '@tiptap/core'
 import type { JSONContent } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { TableKit } from '@tiptap/extension-table'
 import Image from '@tiptap/extension-image'
 import { Markdown } from '@tiptap/markdown'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
+
+/** The class the live selection carries so it can be painted while the editor is blurred. */
+export const PENDING_REWRITE_CLASS = 'rewrite-pending-selection'
+
+const pendingRewriteKey = new PluginKey('pendingRewriteHighlight')
+
+/**
+ * Keep the selected passage paintable after the editor loses focus (ENG-33 follow-up).
+ *
+ * The rewrite popover moves focus into its instruction input so the operator can type immediately,
+ * and Chrome paints NO selection at all in a blurred contenteditable — so the operator was being
+ * asked to instruct a rewrite of a passage that had visually vanished, and to judge a refusal that
+ * talks about "the passage". A decoration is ours to draw and outlives the focus change.
+ *
+ * IT READS THE SELECTION STRAIGHT OFF THE STATE, AND DISPATCHES NOTHING. Carrying the range in
+ * plugin state and pushing it in with `setMeta` also works, and is what this did first — but a
+ * transaction is never inert: Tiptap appends an empty trailing paragraph on the first one it sees,
+ * which is enough to make the editor's dirty check fire. Deriving the decoration from state that
+ * already exists cannot disturb the document, because there is nothing to dispatch.
+ *
+ * Deriving from the selection also removes the stale-range problem for free: there is no stored
+ * range to remap when the rewrite swaps content at exactly that spot.
+ *
+ * The mark is applied whenever the selection is non-empty; the STYLESHEET decides it is only
+ * visible while the editor is unfocused, so it never double-paints the browser's own highlight.
+ */
+const PendingRewriteHighlight = Extension.create({
+  name: 'pendingRewriteHighlight',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: pendingRewriteKey,
+        props: {
+          decorations(state) {
+            const { from, to, empty } = state.selection
+            if (empty) return null
+            return DecorationSet.create(state.doc, [
+              Decoration.inline(from, to, { class: PENDING_REWRITE_CLASS }),
+            ])
+          },
+        },
+      }),
+    ]
+  },
+})
 
 /**
  * Shared Tiptap configuration for the text-article WYSIWYG editor (ENG-33).
@@ -29,6 +76,7 @@ export function createTextArticleExtensions() {
     Markdown.configure({
       markedOptions: { gfm: true },
     }),
+    PendingRewriteHighlight,
   ]
 }
 

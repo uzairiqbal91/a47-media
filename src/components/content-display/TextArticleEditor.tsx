@@ -72,7 +72,14 @@ export function TextArticleEditor({
       onEditorReady?.(editor)
     },
     onUpdate: ({ editor }) => {
-      const isDirty = serializeTextArticleMarkdown(editor) !== baselineRef.current
+      // `trimEnd` on BOTH sides: trailing whitespace is not a content change, and Tiptap appends an
+      // empty trailing paragraph on the FIRST transaction — after `onCreate` captured the baseline.
+      // Serialization therefore gains a trailing "\n\n" the moment anything happens, including a
+      // pure SELECTION, so merely highlighting a sentence reported the article as edited and Cancel
+      // demanded a discard confirmation on work nobody had done. (Measured: that empty paragraph is
+      // the entire difference.) The same drift made the type-then-undo case this baseline was
+      // introduced to solve stay dirty forever.
+      const isDirty = serializeTextArticleMarkdown(editor).trimEnd() !== baselineRef.current.trimEnd()
       if (isDirty !== dirtyRef.current) {
         dirtyRef.current = isDirty
         setDirty(isDirty)
@@ -138,6 +145,11 @@ export function TextArticleEditor({
           RICH_TEXT_CLASSES,
           'rounded-xl border border-black/10 bg-card px-4 py-3 min-h-[280px]',
           '[&_.ProseMirror]:outline-none [&_.ProseMirror]:min-h-[260px]',
+          // The selected passage, kept visible after focus moves into the rewrite popover's
+          // input. Scoped to the UNFOCUSED editor so it never double-paints the browser's own
+          // highlight, and deliberately the browser's selection blue rather than the rust accent
+          // — it stands in for a selection, it does not flag anything.
+          '[&_.ProseMirror:not(.ProseMirror-focused)_.rewrite-pending-selection]:bg-[#accef7]',
           'focus-within:border-black/25 transition-colors',
           saving && 'opacity-70 pointer-events-none',
         )}
@@ -311,6 +323,11 @@ function SelectionRewritePopover({
    * unreachable from the entry point most likely to trigger it.
    */
   const lastInstructionRef = useRef('')
+  /**
+   * True while the operator is STILL MAKING the selection — mouse button held, or Shift held for a
+   * keyboard extension. See the guard in `update` for what opening the popover mid-gesture does.
+   */
+  const selectingRef = useRef(false)
 
   useEffect(() => {
     const update = () => {
@@ -321,6 +338,16 @@ function SelectionRewritePopover({
         dismissedRef.current = false
         return
       }
+      // THE SELECTION IS NOT FINISHED YET — do nothing.
+      //
+      // Opening the popover moves focus into the instruction input, and a contenteditable that
+      // loses focus mid-drag STOPS EXTENDING its selection. Because `selectionUpdate` fires on
+      // every mouse-move, the popover used to open after about one character: focus jumped to the
+      // input, the drag died there, and the operator was left holding the button with one letter
+      // selected and no highlight painted (Chrome renders no selection in a blurred editable).
+      //
+      // `settle` re-runs this the instant the gesture ends, so nothing is lost by waiting.
+      if (selectingRef.current) return
       const last = lastRangeRef.current
       const isNew = !last || last.from !== from || last.to !== to
       if (isNew) {
@@ -340,9 +367,38 @@ function SelectionRewritePopover({
       const end = editor.view.coordsAtPos(to)
       setMenu({ from, to, top: start.top, left: (start.left + end.left) / 2 })
     }
+    const beginSelecting = () => {
+      selectingRef.current = true
+    }
+    /** The gesture ended — evaluate the selection the operator actually made. */
+    const settle = () => {
+      if (!selectingRef.current) return
+      selectingRef.current = false
+      update()
+    }
+    const onEditorKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') beginSelecting()
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') settle()
+    }
+
+    const dom = editor.view.dom
+    dom.addEventListener('mousedown', beginSelecting)
+    // Keydown is bound to the EDITOR, not the window: Shift is also held to type a capital letter
+    // into the instruction input, and that must never be read as the start of a selection.
+    dom.addEventListener('keydown', onEditorKeyDown)
+    // Release listens on the window — a drag very often ends with the pointer outside the box, and
+    // a mouseup we miss would leave the popover suppressed until the next gesture.
+    window.addEventListener('mouseup', settle)
+    window.addEventListener('keyup', onKeyUp)
     editor.on('selectionUpdate', update)
     return () => {
       editor.off('selectionUpdate', update)
+      dom.removeEventListener('mousedown', beginSelecting)
+      dom.removeEventListener('keydown', onEditorKeyDown)
+      window.removeEventListener('mouseup', settle)
+      window.removeEventListener('keyup', onKeyUp)
     }
   }, [editor])
 
