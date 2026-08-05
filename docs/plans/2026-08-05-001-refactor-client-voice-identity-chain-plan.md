@@ -105,10 +105,20 @@ is overridden deliberately because the contrast it rested on conflated framing w
 values were the half with no detectable effect.
 
 Two further limits were added to the analysis after this amendment was first written, and both bear
-on A3: the study is **underpowered** to call the per-client nulls zero (smallest detectable effect
-~1.3–1.6 violations), and three **scoring defects** were found in the harness after the run — all
-arm-invariant, so the Δ survive, but the absolute rates in A4 are indicative rather than exact.
-A4's "zero of 120" should be read as "no piece came close", not as a precise count.
+on A3.
+
+First, the study is **underpowered** to call the per-client nulls zero — the smallest reliably
+detectable effect is ~1.3–1.6 violations, so "no detectable per-client benefit" is the claim, and
+cutting U4/U5 is a cost-benefit call under that uncertainty rather than a measurement of zero.
+
+Second, **four scoring defects** were found in the harness after the run; three are fixed and one is
+still present. Do not read them as harmless. Each is a constant *procedure*, but its magnitude on a
+given piece depends on that piece's formatting — and formatting is exactly what a block instructing
+the model on sentence and paragraph structure may change. So **how far the Δ survive is not
+established**: the analysis says so in terms, and one of the four is labelled differential there.
+Treat the absolute rates in A4 as wrong — "zero of 120" means "no piece came close", not a count —
+and the Δ this amendment rests on as probably-but-not-provably intact. The check that would settle it
+is named in the analysis and has not been run.
 
 ---
 

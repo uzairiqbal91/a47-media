@@ -42,7 +42,8 @@ points in body. The scorer honours the lens's own carve-outs (closing engagement
 
 ## Result
 
-All figures below are **scorer v1**. Three scoring defects were found after the run; the absolute
+All figures below are **scorer v1**. Four scoring defects were found after the run — three fixed, one
+still present in v2; the absolute
 counts are wrong and the Δ are probably-but-not-provably intact. See *Instrument defects found after
 the run* before quoting any single number.
 
@@ -205,8 +206,9 @@ this evidence, the only thing that would move violations to zero.
 ## Instrument defects found after the run
 
 Code review of this PR found four scoring defects in the harness **as it stood when the table above
-was produced** (scorer v1); three are fixed and the fourth is recorded but unchanged. They are fixed in the committed harness, which is now **scorer v2**. A v2
-run will not reproduce the v1 numbers.
+was produced** (scorer v1). Three are fixed in the committed harness, which is now **scorer v2**; the
+fourth is in the table below and is **still present in v2**. A v2 run will not reproduce the v1
+numbers.
 
 **How far the Δ survive is not established.** Each defect is a constant *procedure*, but its
 *magnitude* on a given piece depends on that piece's formatting — whether the model wrote a heading
@@ -234,16 +236,18 @@ check is an independently-caught thunk — an earlier version built the checks e
 
 The gate is 39 checks and its non-vacuity is established by **mutation, not by it being green**:
 reverts of the closing-paragraph skip, the paragraph threshold, fence stripping, the emoji
-alternative, the abbreviation list's case-sensitivity, the empty-body throw, the scaffold
-classification, and each of the three summands of `total` all turn it red and set a non-zero exit.
+alternative, the abbreviation list's case-sensitivity and its anchoring, the empty-body throw, the
+scaffold classification, and each of the four summands of `total` all turn it red and set a non-zero
+exit.
 Two earlier revisions of this gate were green while a real defect was reinstated — one passed 20/20
 with the closing-paragraph skip restored, and one passed 34/34 with `total` reduced to
 `longSentences` alone. Both are now pinned.
 
-**One known gap, stated rather than papered over:** removing the `(?:^|\s)` token anchor from the
-abbreviation list still passes. It is defence against a mid-word match, and no natural sentence I
-could construct discriminates it. Mutation coverage is evidence of non-vacuity, not of
-completeness.
+**Known gaps, stated rather than papered over.** Removing the `(?:^|\s)` token anchor from the
+abbreviation list still passes — it defends against a mid-word match, and no natural sentence
+discriminates it. The individual bullet, ordered-list and blockquote alternatives of the scaffold
+pattern are also unpinned; they only vary behaviour inside the fourth defect below, which is unfixed
+anyway. Mutation coverage is evidence of non-vacuity, never of completeness.
 
 ## Reproducing
 
@@ -261,7 +265,7 @@ after the run*. `run` exits non-zero if any arm scores fewer trials than request
 arm scores zero.
 
 A scorer defect worth recording — this is the one found *during* the run, before the table was
-believed; the three found afterwards are tabulated above. The first pass reported **zero violations
+believed; the four found afterwards are tabulated above. The first pass reported **zero violations
 in all three arms**,
 which read as a clean result. The writer returns `content` as an *object*, the extractor only handled
 strings, so it stringified the JSON and scored a blob with no line breaks — every paragraph check saw

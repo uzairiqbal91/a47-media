@@ -13,8 +13,12 @@
  *   SPIKE_DATA_DIR=/some/dir npx tsx scripts/spike-projection-delivery.ts run [n]
  *
  * SCORER VERSIONING — read before comparing any new run against the published table.
- * The table in the analysis doc was produced by SCORER v1. Review of this PR found three scoring
- * defects in v1; they are fixed below and the scorer is now v2. A v2 run will NOT reproduce the v1
+ * The table in the analysis doc was produced by SCORER v1. Review of this PR found FOUR scoring
+ * defects in v1. Three are fixed below and the scorer is now v2. The fourth is NOT fixed and is
+ * present in v2: a block whose first line is a list marker has every one of its lines treated as
+ * scaffolding, so an all-bullet passage contributes nothing to the score. It is recorded rather than
+ * fixed because changing it would move the instrument again for no gain on numbers already declared
+ * unreproducible. Do not read "v2" as "clean". A v2 run will NOT reproduce the v1
  * numbers. Both the defects and the direction of each bias are recorded in the analysis doc under
  * "Instrument defects found after the run". Do not silently re-baseline: report the version.
  */
@@ -496,6 +500,12 @@ function selftest() {
     ],
     ['a title abbreviation does not split a sentence', () => sentencesOf('Dr. Smith said it was fine.').length === 1],
     [
+      // Pins the trailing `$`: without it the abbreviation may match anywhere in the previous
+      // sentence, gluing two sentences into one false long-sentence violation.
+      'an abbreviation NOT at the sentence end does not suppress the split',
+      () => sentencesOf('Dr. Smith went home. The next one is separate.').length === 2,
+    ],
+    [
       // Pins the CASE-SENSITIVITY specifically: with /i restored, the unit "ms" matches the "Ms"
       // alternative and this merges into one false long sentence.
       'a lowercase unit that spells an abbreviation does NOT merge',
@@ -551,6 +561,10 @@ function selftest() {
       () => !paragraphsOf('Section title\n---\nBody line.').join(' ').includes('---'),
     ],
     [
+      'scoredParagraphs reports the real count, not a constant',
+      () => scoreViolations('One.\n\nTwo.\n\nThree.\n\nFour.').scoredParagraphs === 4,
+    ],
+    [
       'an ordinary paragraph is never dropped',
       () => paragraphsOf('A perfectly ordinary paragraph of prose.').length === 1,
     ],
@@ -595,8 +609,11 @@ function selftest() {
       () => threw(() => extractProse(JSON.stringify({ quality_checks: { ok: true } }))),
     ],
     [
+      // Paragraph breaks are deliberate here too: JSON.stringify({body:'x'}) has none, so the
+      // no-blank-line arm throws first and this check passed with the '{' arm deleted — the arm that
+      // guards the harness's original all-zeros failure.
       'assertLooksLikeProse rejects a stringified object',
-      () => threw(() => assertLooksLikeProse(JSON.stringify({ body: 'x' }), 'test', 0)),
+      () => threw(() => assertLooksLikeProse('{\n\n"body": "x"\n\n}', 'test', 0)),
     ],
     [
       'assertLooksLikeProse rejects text with no paragraph breaks',
