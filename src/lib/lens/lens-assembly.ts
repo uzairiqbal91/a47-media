@@ -45,6 +45,7 @@
  * the end off in silence.
  */
 
+import { containFidelitySample, FIDELITY_SAMPLE_FRAMING_CHARS } from '@/lib/lens/fidelity-sample'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { LensData } from '@/types/lens'
 
@@ -80,15 +81,29 @@ export const LENS_DOCUMENT_HEADROOM = 1.5
  * `lens-assembly.test.ts` asserts the relationship rather than the value, so a future measurement
  * cannot leave the cap behind.
  *
- * U6 will wrap this text in a delimiter and prepend the projection. That framing is budget the
- * document CANNOT spend, so it must be measured and ADDED (a `LENS_BLOCK_MAX_CHARS` =
- * `LENS_DOCUMENT_MAX_CHARS` + measured framing), never absorbed into this cap — otherwise the
- * delimiter silently shrinks what a lens is allowed to be. Same rule as `buildSynthesisInput`'s
- * computed wrap cap in ENG-170.
+ * U6a wraps the fidelity sample in a delimiter; U6 will prepend the projection. That framing is
+ * budget the document CANNOT spend, so it is measured and ADDED (see {@link LENS_BLOCK_MAX_CHARS}),
+ * never absorbed into this cap — otherwise the delimiter silently shrinks what a lens is allowed to
+ * be. Same rule as `buildSynthesisInput`'s computed wrap cap in ENG-170.
  */
 export const LENS_DOCUMENT_MAX_CHARS = Math.ceil(
   LONGEST_LIVE_LENS_DOCUMENT_CHARS * LENS_DOCUMENT_HEADROOM,
 )
+
+/**
+ * The ceiling on what this module EMITS, as opposed to what a lens may BE.
+ *
+ * The two differ by exactly the containment framing, which is why they are two constants and not
+ * one. `LENS_DOCUMENT_MAX_CHARS` is the budget checked against the stored document — the number an
+ * operator's lens has to fit inside. This is that plus the delimiter and instruction the assembly
+ * adds on the way out, so growing the framing can never quietly reduce the former.
+ *
+ * Nothing asserts the emitted text against this at runtime: stripping only shortens and the framing
+ * is derived, so such a check could not fail and would be the tautology
+ * `docs/solutions/best-practices/deriving-from-a-constant-proves-provenance-not-truth.md` names.
+ * The relationship is proven by mutation in `fidelity-sample.test.ts` instead.
+ */
+export const LENS_BLOCK_MAX_CHARS = LENS_DOCUMENT_MAX_CHARS + FIDELITY_SAMPLE_FRAMING_CHARS
 
 /** Where the assembled text came from. `absent` means the version carries no payload at all. */
 export type LensTextSource = 'document' | 'reconstruction' | 'absent'
@@ -97,6 +112,14 @@ export interface AssembledLens {
   /** The text a model reads. Empty string when `source` is `absent`. */
   text: string
   source: LensTextSource
+  /**
+   * Whether a Voice Fidelity Sample section was found and wrapped (U6a / R13).
+   *
+   * Always false on the reconstruction path, which builds six sections and has never had one.
+   * False on the `document` path means the document carried no such heading — see
+   * `containFidelitySample` for why that is a no-op rather than a throw.
+   */
+  fidelitySampleContained: boolean
 }
 
 /**
@@ -183,14 +206,28 @@ export function assembleLens(version: LensVersionForAssembly): AssembledLens {
   }
 
   const payload = version.json_payload
-  if (!payload) return { text: '', source: 'absent' }
+  if (!payload) return { text: '', source: 'absent', fidelitySampleContained: false }
 
   const doc = readLensDocument(version)
   if (doc !== null) {
+    // Budget is checked against the STORED document, before the framing goes on. Checking the
+    // emitted block instead would make the delimiter eat into what a lens is allowed to be, and a
+    // lens would start failing its budget because we edited an instruction.
     if (doc.length > LENS_DOCUMENT_MAX_CHARS) {
       throw new LensBudgetExceededError(doc.length, LENS_DOCUMENT_MAX_CHARS)
     }
-    return { text: doc, source: 'document' }
+    // U6a / R13. Applied HERE rather than at the writer call site, which is where the plan's U6
+    // places it. The plan was written before U2 shipped alone: with one shared assembly feeding the
+    // writer, the angle stages, the storyboard AND the agent's brand document, containing it at one
+    // consumer would leave the sample raw in the other four. `assembleLens` has no human-facing
+    // consumers — the print and export paths build their own text — so there is nowhere this
+    // reaches a person who wanted the section verbatim.
+    const contained = containFidelitySample(doc)
+    return {
+      text: contained.text,
+      source: 'document',
+      fidelitySampleContained: contained.contained,
+    }
   }
 
   // The six-field reconstruction, byte-identical to the pre-U2 expression at all five converged
@@ -201,6 +238,7 @@ export function assembleLens(version: LensVersionForAssembly): AssembledLens {
   return {
     text: lensDataToMarkdown(payload as unknown as LensData),
     source: 'reconstruction',
+    fidelitySampleContained: false,
   }
 }
 

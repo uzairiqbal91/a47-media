@@ -36,6 +36,13 @@
  *       web_source  — each verified survivor's title/outlet/url/page-body block is
  *       wrapped so the (post-U1) full page text feeding the synthesis prompt is
  *       delimited as data, not instructions. Plain-allowlist tier (v1).
+ *   - lens/fidelity-sample.ts (U6a / R13, R14):
+ *       voice_fidelity_sample  — the Voice Fidelity Sample section of an assembled lens
+ *       document. NOT wrapped with `wrapUserContent`: the lens document must never meet
+ *       `sanitizeForPrompt` (KTD12 — it slices at 10,000 chars, which every live lens
+ *       already exceeds, and collapses the whitespace carrying a markdown document's
+ *       structure). It uses {@link stripPromptTags} instead, which applies this module's
+ *       one regex and nothing else. The tag registration below is what makes that safe.
  *   - grounded-judge.ts (source verifier U2 / claim check U8):
  *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
  *       `<source_body_a3f19c>…`. The BASE name is registered below so the
@@ -125,6 +132,14 @@ export const STRIPPED_TAG_NAMES = [
   // strips every nonce-variant the sentence embeds. Both halves are required: the nonce alone fails
   // if this registration is dropped, and this registration alone fails if the nonce is.
   'slop_sentence',
+  // Voice Fidelity Sample wrapper (U6a / lens/fidelity-sample.ts). The sample is a mock paragraph
+  // the synthesiser writes to demonstrate the client's voice — it is not source material, and 6 of
+  // the 15 live lenses carry a percentage or a million/billion figure inside it. Until U2 the
+  // section reached no model at all; whole-document delivery now puts it in front of the writer, so
+  // it ships inside `<voice_fidelity_sample>` with an instruction to match its rhythm and never its
+  // content. Registering the tag is the half that stops a lens closing its own wrapper: the sample
+  // is derived from the CLIENT's own writing samples, so its text is not ours to trust.
+  'voice_fidelity_sample',
 ]
 
 /**
@@ -143,6 +158,26 @@ const STRIPPED_TAG_REGEX = new RegExp(
   `<\\/?(?:${STRIPPED_TAG_NAMES.join('|')})[^>]*>`,
   'gi',
 )
+
+/**
+ * Strip the wrapper/role tags and NOTHING else — no truncation, no whitespace collapse.
+ *
+ * `sanitizeForPrompt` does three things at once, and two of them destroy a markdown document:
+ * the `.slice(0, maxLength)` silently drops everything past 10,000 characters (every live lens
+ * document is longer than that), and `\s{3,}` → `'  '` flattens indented lists, paragraph breaks
+ * and table padding. KTD12 therefore keeps lens text away from it entirely.
+ *
+ * But the containment boundary in `fidelity-sample.ts` still needs the escape defence — a wrapper
+ * whose closing tag survives inside the wrapped content is not a boundary. This is that one
+ * defence, applied through the same compile-once {@link STRIPPED_TAG_REGEX}, so a tag added to
+ * {@link STRIPPED_TAG_NAMES} covers both callers the day it lands.
+ *
+ * Stripping can only ever shorten the text, which is what lets the caller treat its framing as a
+ * fixed, derivable cost.
+ */
+export function stripPromptTags(text: string): string {
+  return text.replace(STRIPPED_TAG_REGEX, '')
+}
 
 /**
  * Sanitize user-provided text for safe embedding in AI prompts.

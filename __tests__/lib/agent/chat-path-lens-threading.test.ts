@@ -95,9 +95,31 @@ describe('selectAngle on the chat path', () => {
 
     expect(selectAngleSpy).toHaveBeenCalledTimes(1)
     const passed = selectAngleSpy.mock.calls[0][0]
-    expect(passed.lensMarkdown).toBe(LENS_DOCUMENT)
+    // Was `toBe(LENS_DOCUMENT)` until U6a. It is no longer the stored document byte-for-byte,
+    // because the assembly now wraps the Voice Fidelity Sample before any model sees it — so this
+    // asserts what the test is actually about: the chat path gets the LENS, prose and all. Pinning
+    // the exact bytes here would make every future assembly change fail in a file about threading.
+    expect(passed.lensMarkdown).toContain('Acme writes confidently, in short declarative sentences.')
+    expect(passed.lensMarkdown).toContain('## Voice Fidelity Sample')
+    expect(passed.lensMarkdown).toContain('Consider a scenario in which the regulator blinks first.')
     // The regression this closes, stated as its own assertion so a reader sees the old value.
     expect(passed.lensMarkdown).not.toBe('')
+  })
+
+  it('contains the fidelity sample on the chat path too, not only for the writer (U6a)', async () => {
+    // The containment lives in the shared assembly, so every consumer inherits it. This is the
+    // assertion that would go red if it were moved to the writer's call site instead — the chat
+    // path reaches `selectAngle` through a different route and would silently keep the raw sample.
+    const capabilities = createDefaultContentEffectCapabilities()
+    await capabilities.selectAngle({
+      runId: RUN_ID,
+      client: runClient({ id: 'lv-1', lens_type: 'master', json_payload: { master_lens_md: LENS_DOCUMENT } }),
+      context: context(),
+    })
+
+    const passed = selectAngleSpy.mock.calls[0][0]
+    expect(passed.lensMarkdown).toContain('<voice_fidelity_sample>')
+    expect(passed.lensMarkdown).toContain('STYLE DEMONSTRATION ONLY')
   })
 
   it('falls back to the six-field reconstruction for a lens with no document', async () => {
