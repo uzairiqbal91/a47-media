@@ -1,9 +1,36 @@
 -- U1 (R16, R22, R30) · The definitive flag becomes server-managed, and one-Definitive-per-lens
 -- becomes a database fact.
 --
--- PENDING PROD APPLICATION — HAND-RUN (R-S1). Replayed by the integration harness and CI's
--- fresh-replay job; red/green proofs live in __tests__/integration/lens-definitive-guard.test.ts,
--- which was watched failing against a real database before this file existed.
+-- APPLIED TO PROD 2026-08-05 — HAND-RUN (R-S1), `psql -f` against the pooler as `postgres`.
+-- Also replayed by the integration harness and CI's fresh-replay job; red/green proofs live in
+-- __tests__/integration/lens-definitive-guard.test.ts, which was watched failing against a real
+-- database before this file existed.
+--
+-- Verified on prod by querying it directly rather than trusting the apply's success output — the
+-- failure mode this file's siblings exist to document is a DDL statement that reports success and
+-- changes nothing. Structure:
+--   * both triggers BEFORE INSERT OR UPDATE (tgtype bits 2|4|16 set on each) ✓
+--   * has_function_privilege on both guards: anon=f, authenticated=f, service_role=t ✓
+--   * lens_versions_one_definitive_per_lens present, UNIQUE (lens_id) WHERE is_definitive ✓
+--   * the remediation was a no-op (`UPDATE 0`) and all 65 Definitive rows survived ✓
+-- Behaviour, as the OWNING publisher of a real legacy lens, each inside a rolled-back transaction
+-- and each paired with a reachability probe on an unguarded column of the same row (rows=1):
+--   * demote true→false, promote false→true, retype a version, retype a lens, rescope a lens,
+--     and INSERT a version born Definitive → all 42501 ✓
+--   * INSERT a lens scoped to someone else's workspace → 42501 (the squat) ✓
+--   * writing `json_payload` / `lenses.name`, and INSERTing a version born a DRAFT → all succeed,
+--     so the guard is not a blanket write block ✓
+-- Behaviour as the service identity, same discipline:
+--   * always-false insert, sibling-demote, carry-forward insert, and
+--     `promote_master_to_definitive` (status=ok, target left Definitive, exactly one per lens) ✓
+--   * the OLD insert-then-demote order → 23505 on the new index, which is the measured proof that
+--     KTD5's reorder in master-lens-saver.ts is load-bearing and not cosmetic ✓
+-- Post-probe state re-read: 65 Definitive rows, zero probe rows left behind.
+--
+-- One probe misfired first and is worth recording, because it is the shape that makes a guard look
+-- absent: `SET is_definitive = true` on a row where it was ALREADY true raised nothing — correctly,
+-- since `IS DISTINCT FROM` sees no change. Testing a boolean guard requires writing the OTHER
+-- value, or a row holding the other value.
 --
 -- Idempotent (CREATE OR REPLACE + DROP TRIGGER IF EXISTS + CREATE INDEX IF NOT EXISTS), so
 -- re-running it is safe and is the intended way to apply it.
