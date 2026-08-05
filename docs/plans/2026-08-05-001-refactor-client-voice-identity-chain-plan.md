@@ -23,6 +23,71 @@ execution: code
 
 ---
 
+## Status and Amendments (2026-08-05)
+
+| Unit | Status |
+|---|---|
+| U1, U2, U3 | **SHIPPED** — PR #511, merged `ffdcf815`. The U1 migration is applied to production. |
+| U6a (R13, R14) | **SHIPPED** — PR #512. Split out of U6; see A2. |
+| U4, U5 | **CUT** on measured evidence; see A3. |
+| U6 (R11, R12) | **RESHAPED** into a constant block; see A3. |
+| U7, U8, U9, U10 | Unchanged and outstanding. |
+
+**A1. U1–U3 closed the measured deficit.** Lens text reaching the writer went 7,807 → 11,794
+characters on the same story; anti-slop instances 37 → 20. The unlock gate did not move — U9 still
+owns that.
+
+**A2. R13/R14 were split out of U6 as U6a and shipped early, because U2 changed their urgency.**
+Before U2 the Voice Fidelity Sample reached no model at all; whole-document delivery put it in the
+writer's prompt as ordinary prose, and 6 of the 15 live master lenses carry a percentage or a
+million/billion figure inside it. Neither requirement needs the projection, so neither needed U4.
+Containment landed in the **shared assembly** rather than at the writer call site the unit named:
+with U2 shipped, the writer is one of four consumers, and containing it at one would leave the
+sample raw in the other three.
+
+**A3. U4 and U5 are cut. The projection's per-client derivation is inert.**
+Measured over 120 trials against the production writer prompt, pre-registered before any model call
+— full method, limits and reproduction in
+[`docs/analysis/2026-08-05-projection-delivery-spike.md`](../analysis/2026-08-05-projection-delivery-spike.md).
+
+Delivering the constraints as a structured block halves violations (7.60 → 3.97 per piece). Deriving
+them per client does not: an arm carrying the derived arm's exact values under a generic heading
+scored the same as an arm carrying *looser* values (5.65 vs 5.77, p=0.79), and an arm holding only
+the derived heading over a generic body reproduced the full effect (4.25 vs 3.97, p=0.62). A model
+cannot see whether text was derived; it sees the block. About 89% of the gain comes from two
+constants — that a structured block exists, and that its heading presents the limits as binding on
+this publication.
+
+Consequences for the contract:
+
+- **R4, R5, R6, R7, R23 are withdrawn.** They describe emitting, persisting, regenerating and
+  surfacing a per-version projection. Nothing measurable depends on the projection being per-version,
+  so the lifecycle that keeps it fresh has nothing to keep fresh. KD5, KD6, KTD1, KTD2, KTD6 and
+  KTD11 fall with them.
+- **R8 survives in reduced form.** The constraints still reach the writer in machine-checkable form —
+  as a constant block with house-default values, honestly framed as binding for the publication,
+  not as a derived artifact. It must not claim a derivation that did not happen.
+- **R11 and R12 survive**, satisfied by that constant block rather than by a projection. U6 shrinks
+  to inserting it plus pointing the structured-only consumers at it.
+- **KD4 (derived and asserted data never share an artifact) is no longer load-bearing here** — there
+  is no derived artifact left in the lens payload.
+
+**A4. The deferred enforcement item is now the highest-value remaining work in this plan.** Zero of
+120 generated pieces satisfied all four constraints; the best arm still averaged 3.97 violations.
+Delivery halves the problem and nothing validates the finished piece. That was already listed under
+*Deferred to Follow-Up Work*, on the argument that R8 "gives them a checkable form and delivers them
+to the writer". The measurement shows delivery alone does not close it.
+
+**A5. Read A3 with its limits.** Sentence length is ~95% of all violations recorded; the other three
+constraints had floor effects in every arm including the control, so this is effectively a
+one-constraint experiment on one client with one article and one model. Two of the five arms were
+added after the first run to break a confound and carry no multiple-comparison protection. The
+pre-registered decision rule, applied literally to the three original arms, fires "build U4/U5"; it
+is overridden deliberately because the contrast it rested on conflated framing with values, and the
+values were the inert half.
+
+---
+
 ## Product Contract
 
 ### Summary
@@ -301,6 +366,22 @@ A workspace now unlocks before any Editorial Guideline is approved, and under KD
 U1 ships alone and first — it is a prerequisite for U9 and stands on its own merits. U2 is independent of the projection work and can land alongside U4; U3 follows U2. U5 depends on U4. U6 depends on U2 and U4. U7 depends on U6. U9 depends on U1. U10 depends on U8.
 
 U1–U3 form the first landable increment. Together they close the measured deficit — the writer reading 59% of the approved lens — without the projection lifecycle or the guideline reduction, so the team can stop or re-prioritise after them without renegotiating the plan.
+
+**Revised after A2 and A3 (2026-08-05).** U1–U3 and U6a have shipped; U4 and U5 are cut. What
+remains, in order:
+
+1. **U9** — the gate move. Its only dependency, U1, is merged and its migration is on production.
+   The unit is unchanged. It is the largest remaining piece and the one with an authorization
+   boundary, a hand-run migration for R34/R35's new state, and a deploy-time reconciliation.
+2. **U6 (reduced)** — insert the constant constraints block; point the structured-only consumers at
+   it. Depends on U2 only, now that no projection exists.
+3. **U7** — podcast containment. Depends on U6a, which has shipped. `fidelity-sample.test.ts` holds
+   a test asserting the podcast route still bypasses the shared assembly; it goes red when U7 closes
+   the gap, which is the signal to delete it and assert the opposite.
+4. **U8 → U10** — the guideline reduction and house defaults. Last, per the original risk note.
+
+The deferred enforcement item (A4) now outranks items 2 and 3 on measured value, and should be
+scoped before U8.
 
 ---
 
