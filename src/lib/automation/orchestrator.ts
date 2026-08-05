@@ -7,6 +7,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { selectArticle } from './article-selector'
 import {
   generateAnglesForRun,
@@ -365,29 +366,35 @@ export async function prepareRun(
   }
 
   // Load House Lens
+  // The lens row still gates on `archived_at` — an archived lens cannot back a run.
   const { data: lensData, error: lensError } = await client
     .from('lenses')
-    .select(`
-      id, name,
-      lens_versions!inner (
-        id, version_number, json_payload, lens_type
-      )
-    `)
+    .select('id, name')
     .eq('id', lensId)
     .is('archived_at', null)
-    .eq('lens_versions.is_current', true)
-    .eq('lens_versions.is_definitive', true)
     .single()
 
   if (lensError || !lensData) {
     throw new Error('House Lens not found or archived')
   }
 
-  const lensWithVersions = lensData as unknown as { name: string; lens_versions: Array<{ id: string; version_number: number; json_payload: Record<string, unknown> | null; lens_type: string | null }> }
-  const lensVersion = lensWithVersions.lens_versions[0]
-  // U2 / R9: the whole approved document, not the six-field reconstruction of it. `lens_type` was
-  // added to the SELECT above because the document key is `<lens_type>_lens_md` — assembleLens
-  // throws on a row that omits the column rather than falling back and looking fine.
+  // U3 / R26: the version resolves through the ONE approved-lens definition, shared with the
+  // agent's brand document. The old query joined `is_current = true AND is_definitive = true`,
+  // which matches zero rows in the window after a re-generate — the promoted version is no longer
+  // current — so a workspace with a perfectly good approved lens could not generate at all, and
+  // the failure arrived as "House Lens not found or archived", which was true of neither.
+  const resolved = await resolveApprovedLensVersion(client, lensId)
+  if (!resolved.version) {
+    throw new Error(
+      resolved.outcome === 'awaiting_promotion'
+        ? 'House Lens has no Definitive version yet — promote the Master Lens before generating'
+        : 'House Lens not found or archived',
+    )
+  }
+  const lensVersion = resolved.version
+  // U2 / R9: the whole approved document, not the six-field reconstruction of it. The resolver
+  // selects `lens_type` because the document key is `<lens_type>_lens_md` — assembleLens throws on
+  // a row that omits the column rather than falling back and looking fine.
   const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
 
   // Select or validate article
@@ -478,7 +485,7 @@ export async function prepareRun(
       id: lensVersion.id,
       version_number: lensVersion.version_number,
       json_payload: lensVersion.json_payload,
-      lensName: lensWithVersions.name,
+      lensName: (lensData as { name: string }).name,
     },
     lensMarkdown,
     brandContext,

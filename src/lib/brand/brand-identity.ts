@@ -21,6 +21,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { firstOrSelf, type LensWithVersions, type LensVersionRow, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
@@ -181,33 +182,25 @@ export async function resolveWorkspaceVoiceSlug(
 }
 
 /**
- * The lens version the agent prompt must read — deterministic, matching what the generation pipeline
- * renders (#349b / R1). `is_current` is scoped per `(lens_id, lens_type)`, so a single lens can carry
- * up to three `is_current = true` rows (`qa`/`sample`/`master`); a bare `is_current` filter is
- * non-unique and picking the first row is arbitrary. So: fetch every current version, then pick in JS —
- * prefer the `is_definitive = true` row (only master lenses ever have one → this is the definitive
- * version the `orchestrator.prepareRun` render selects for client/master workspaces), else the max
- * `version_number` (the newest current version, for personal `qa`/`sample` lenses that have no
- * definitive). A blind `is_definitive = true` filter would return zero rows for personal lenses.
+ * The lens version the agent prompt must read — deterministic, and the SAME version every other
+ * reader resolves (#349b / R1, then U3 / R26).
+ *
+ * This used to filter `is_current = true` and prefer a definitive row *among the results*. That is
+ * correct right up until a re-generate, after which the promoted version is no longer current, drops
+ * out of the result set, and the agent's brand document silently becomes the newest UNAPPROVED
+ * draft — while `orchestrator.prepareRun`, reading the same data through a stricter filter, refused
+ * to load at all. `resolveApprovedLensVersion` is now the one definition both use; see its module
+ * header for why the currency filter has to come off and why the fallback is keyed on the lens's
+ * TYPE rather than on whether it happens to hold a promoted version today.
+ *
  * `lens_versions` is NOT soft-deleted (no `archived_at`) — filtering on it 400s. Never throws.
  */
 async function loadCurrentLensVersion(
   lensId: string,
   client: SupabaseClient,
 ): Promise<LensVersionRow | null> {
-  const { data, error } = await client
-    .from('lens_versions')
-    // `lens_type` (U2): the full-document key is `<lens_type>_lens_md`, and `assembleLens` throws
-    // on a row that omits the column rather than degrading to the reconstruction unnoticed.
-    .select('id, version_number, is_definitive, json_payload, lens_type')
-    .eq('lens_id', lensId)
-    .eq('is_current', true)
-  if (error) return null
-  const rows = (data ?? []) as LensVersionRow[]
-  if (rows.length === 0) return null
-  const definitive = rows.find((r) => r.is_definitive === true)
-  if (definitive) return definitive
-  return rows.reduce((best, r) => (r.version_number > best.version_number ? r : best), rows[0])
+  const resolved = await resolveApprovedLensVersion(client, lensId)
+  return (resolved.version as LensVersionRow | null) ?? null
 }
 
 /**

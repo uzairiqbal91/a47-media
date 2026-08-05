@@ -7,6 +7,14 @@ import { describe, it, expect } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { prepareRun } from '../orchestrator'
 
+/**
+ * U3 changed the lens read: `prepareRun` no longer joins `lens_versions` off the `lenses` row with
+ * an `is_current AND is_definitive` filter (which matched zero rows in the window after a
+ * re-generate). It reads the lens row for its name and archived_at, then resolves the version
+ * through `resolveApprovedLensVersion` — a `.maybeSingle()` on the promoted row, falling back to a
+ * thenable read of the current ones. This stub models both queries; the version is a promoted
+ * master row so these ad-hoc-reference assertions reach the insert they are about.
+ */
 function makeClient(inserted: Array<Record<string, unknown>>) {
   const b: Record<string, unknown> = {}
   let table = ''
@@ -14,12 +22,18 @@ function makeClient(inserted: Array<Record<string, unknown>>) {
   b.select = () => b
   b.eq = () => b
   b.is = () => b
-  b.single = async () => {
-    if (table === 'lenses') {
+  b.maybeSingle = async () => {
+    if (table === 'lens_versions') {
       return {
-        data: { id: 'lens-1', name: 'Lens', lens_versions: [{ id: 'lv-1', version_number: 3, json_payload: null }] },
+        data: { id: 'lv-1', version_number: 3, is_definitive: true, lens_type: 'master', json_payload: null },
         error: null,
       }
+    }
+    return { data: null, error: null }
+  }
+  b.single = async () => {
+    if (table === 'lenses') {
+      return { data: { id: 'lens-1', name: 'Lens' }, error: null }
     }
     if (table === 'news') return { data: { news_id: 'news-1', title: 'T', summary: 'S' }, error: null }
     return { data: null, error: null }

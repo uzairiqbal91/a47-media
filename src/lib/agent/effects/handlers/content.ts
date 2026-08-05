@@ -12,6 +12,7 @@ import {
   type SelectAngleOperationOutput,
   type BuildStoryboardOperationOutput,
 } from '@/lib/automation/orchestrator'
+import { loadRunLensText } from '@/lib/lens/approved-lens'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { markTurnUrl } from '@/lib/agent/agent-tools'
 import {
@@ -494,12 +495,23 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       return await operations.generateAngles(input)
     },
     async selectAngle(input) {
+      // U3 / R25: the chat path used to hand `selectBestAngle` an EMPTY lens, so every angle the
+      // agent picked was chosen with no brand voice at all — while the automation path, running
+      // the same operation through `runContentPipelineOperations`, passed the real one. Same
+      // decision, two different amounts of the client in it.
+      //
+      // Resolved from the run rather than threaded down from `prepare`: this is a durable effect,
+      // so a value carried between steps rides the checkpoint ledger, and the lens document runs
+      // to ~19k characters. One read at the point of use costs less and cannot go stale.
       return await operations.selectAngle({
         ...input,
-        lensMarkdown: '',
+        lensMarkdown: await loadRunLensText(input.client, input.runId),
       })
     },
     async buildStoryboard(input) {
+      // Deliberately still empty: `buildStoryboard` re-reads the run's lens version itself and
+      // never touches this argument (see `createDefaultContentPipelineOperations`). Passing the
+      // resolved text here would be dead data that reads like a second source of the same thing.
       return await operations.buildStoryboard({
         ...input,
         lensMarkdown: '',
