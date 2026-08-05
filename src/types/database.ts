@@ -3585,6 +3585,11 @@ export type Database = {
           id: string
           is_current: boolean | null
           is_definitive: boolean | null
+          client_confirmed_at: string | null
+          client_confirmed_by_name: string | null
+          client_confirmation_recorded_by: string | null
+          client_confirmation_recorded_by_name: string | null
+          client_confirmation_note: string | null
           json_payload: Json | null
           lens_id: string
           lens_type: string
@@ -3596,6 +3601,11 @@ export type Database = {
           id?: string
           is_current?: boolean | null
           is_definitive?: boolean | null
+          client_confirmed_at?: string | null
+          client_confirmed_by_name?: string | null
+          client_confirmation_recorded_by?: string | null
+          client_confirmation_recorded_by_name?: string | null
+          client_confirmation_note?: string | null
           json_payload?: Json | null
           lens_id: string
           lens_type?: string
@@ -3607,6 +3617,11 @@ export type Database = {
           id?: string
           is_current?: boolean | null
           is_definitive?: boolean | null
+          client_confirmed_at?: string | null
+          client_confirmed_by_name?: string | null
+          client_confirmation_recorded_by?: string | null
+          client_confirmation_recorded_by_name?: string | null
+          client_confirmation_note?: string | null
           json_payload?: Json | null
           lens_id?: string
           lens_type?: string

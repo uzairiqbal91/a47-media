@@ -8,6 +8,10 @@ import { PipelineStepper, type PipelineStepperProps } from '@/components/clients
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
 import {
+  ClientConfirmationCard,
+  type ClientConfirmationState,
+} from '@/components/clients/ClientConfirmationCard'
+import {
   WorkspaceCompletionBanner,
   type WorkspaceCompletionState,
 } from '@/components/clients/WorkspaceCompletionBanner'
@@ -48,6 +52,18 @@ export interface OnboardingFlowProps {
     state: WorkspaceCompletionState
     lensId: string | null
     currentVersionId: string | null
+    liveSince: string | null
+    liveBy: string | null
+  }
+  /**
+   * R35 — the client's confirmation of the current master lens.
+   *
+   * `state` is the read's THREE-way result, not `ClientConfirmation | null`: a failed read must not
+   * render as "none recorded", because the record action's write is an unconditional UPDATE.
+   */
+  clientConfirmation: {
+    state: ClientConfirmationState
+    currentVersionNumber: number | null
   }
 }
 
@@ -83,6 +99,7 @@ export function OnboardingFlow({
   basics,
   pipeline,
   completion,
+  clientConfirmation,
 }: OnboardingFlowProps) {
   const router = useRouter()
   return (
@@ -127,6 +144,17 @@ export function OnboardingFlow({
         workspaceId={basics.workspaceId}
         lensId={completion.lensId}
         currentVersionId={completion.currentVersionId}
+        liveSince={completion.liveSince}
+        liveBy={completion.liveBy}
+      />
+
+      <ClientConfirmationCard
+        workspaceId={basics.workspaceId}
+        lensId={completion.lensId}
+        currentVersionId={completion.currentVersionId}
+        currentVersionNumber={clientConfirmation.currentVersionNumber}
+        state={clientConfirmation.state}
+        isLive={completion.state === 'live'}
       />
 
       <OnboardingSection
