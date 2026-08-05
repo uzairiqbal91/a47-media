@@ -10,8 +10,16 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
  *   `unlocked`         — this call flipped the workspace to `onboarded`.
  *   `already_unlocked` — the workspace was already `onboarded`; the CAS matched nothing.
  *   `not_applicable`   — promotion did not reach a state that unlocks (not_found / stale / no_am).
- *   `skipped`          — the lens is not scoped to a workspace (a legacy operator lens).
- *   `failed`           — the flip was attempted and errored. An ops alert has been raised.
+ *   `skipped`          — the lens exists but is not a workspace-scoped master lens (a legacy
+ *                        operator lens). There is nothing to unlock, so this is not a failure.
+ *   `failed`           — the unlock could not be completed: the lens read errored, the lens row was
+ *                        not visible at all, or the flip itself errored. An ops alert has been
+ *                        raised in every case.
+ *
+ * `already_unlocked` is inferred from a zero-row CAS. Today the only other way to match zero rows is
+ * an absent workspace row, which `lenses_client_workspace_id_fkey` rules out, or a third status
+ * value, which the two-value CHECK rules out. Both of those guarantees live in the schema, not here
+ * — if either is relaxed, this inference has to be replaced with a read-back of the status.
  */
 export type UnlockOutcome =
   | 'unlocked'
@@ -106,11 +114,14 @@ interface PromoteRow {
 async function unlockWorkspaceForPromotedLens(
   client: SupabaseClient,
   lensId: string,
+  changedByUserId: string,
 ): Promise<UnlockOutcome> {
   const { data: lensRow, error: lensErr } = await client
     .from('lenses')
     .select('client_workspace_id, lens_type')
     .eq('id', lensId)
+    // Project-wide lens convention (CLAUDE.md). An archived lens must not take a workspace live.
+    .is('archived_at', null)
     .maybeSingle()
 
   if (lensErr) {
@@ -120,10 +131,23 @@ async function unlockWorkspaceForPromotedLens(
 
   const lens = lensRow as { client_workspace_id?: string | null; lens_type?: string | null } | null
 
+  // NO ROW is not the same fact as "this lens has no workspace". The RPC above just promoted a
+  // version of this lens, so the lens exists — a null row here means the read could not see it
+  // (archived mid-flight, or an RLS-scoped client), which is a failure to ask, not an answer.
+  // Collapsing it into `skipped` would report a workspace that never unlocked as a benign no-op.
+  if (!lens) {
+    await reportUnlockFailure(
+      client,
+      lensId,
+      'lens row not visible after a successful promotion (archived, or hidden from this client)',
+    )
+    return 'failed'
+  }
+
   // A legacy operator lens (no workspace) or a non-master lens promotes without unlocking anything.
   // Not a failure — there is no workspace to unlock. R17's master clause is enforced here as well as
   // in the predicate, because this is the write.
-  if (!lens?.client_workspace_id || lens.lens_type !== 'master') return 'skipped'
+  if (!lens.client_workspace_id || lens.lens_type !== 'master') return 'skipped'
 
   const workspaceId = lens.client_workspace_id
 
@@ -132,11 +156,17 @@ async function unlockWorkspaceForPromotedLens(
   //     'onboarding' → 'onboarded'. No workspace that is already unlocked can be re-locked here.
   //   * The 12 grandfathered rows carrying `onboarded` with a NULL `onboarded_at` are left exactly
   //     as they are; a re-promotion does not rewrite their attribution.
+  //
+  // `onboarded_by` records WHO took the workspace live. The deleted approve-route helper stamped the
+  // approver; dropping it here would have made the column permanently NULL for every future client,
+  // silently retiring the attribution it exists to carry. The CAS keeps the stamp truthful — it is
+  // written only on the one call that actually performs the transition.
   const { data: updated, error: updateErr } = await client
     .from('client_workspaces')
     .update({
       onboarding_status: 'onboarded',
       onboarded_at: new Date().toISOString(),
+      onboarded_by: changedByUserId,
     })
     .eq('id', workspaceId)
     .eq('onboarding_status', 'onboarding')
@@ -214,7 +244,11 @@ export async function markMasterDefinitive(
         status: 'already_definitive',
         definitiveVersionId: row.definitive_version_id ?? params.targetVersionId,
         amName: row.am_name,
-        unlock: await unlockWorkspaceForPromotedLens(client, params.lensId),
+        unlock: await unlockWorkspaceForPromotedLens(
+          client,
+          params.lensId,
+          params.changedByUserId,
+        ),
       }
     case 'ok':
       return {
@@ -222,7 +256,11 @@ export async function markMasterDefinitive(
         definitiveVersionId: row.definitive_version_id ?? params.targetVersionId,
         definitiveAt: row.definitive_at ?? new Date().toISOString(),
         amName: row.am_name,
-        unlock: await unlockWorkspaceForPromotedLens(client, params.lensId),
+        unlock: await unlockWorkspaceForPromotedLens(
+          client,
+          params.lensId,
+          params.changedByUserId,
+        ),
       }
     default:
       throw new Error(

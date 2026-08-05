@@ -18,8 +18,9 @@ import type { GuidelineMarkerSummary } from '@/lib/clients/editorial-guideline-m
  * Approval confirmation dialog for the editorial guideline (U7, R18).
  *
  * This is the last screen between an AI-written document and a human's name on it. Approving
- * renders `rendered_markdown` and switches the agent onto this guideline as the client's rulebook
- * — and, for a workspace still `onboarding`, unlocks the whole workspace. The dialog mirrors the
+ * renders `rendered_markdown` and switches the agent onto this guideline as the client's rulebook.
+ * It does NOT take the workspace live (U9a · R3) — promoting the Master Lens to Definitive does
+ * that, and approval no longer touches `onboarding_status` at all. The dialog mirrors the
  * `DefinitiveConfirmDialog` shape: disabled-during-flight Approve button, 409 stale handled with a
  * reload-toast, idempotent on `already_approved`.
  *

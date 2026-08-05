@@ -33,7 +33,12 @@ function makeClient(opts: {
   lensError?: string
   updateError?: string
   updatedRows?: unknown[]
-  capture?: { update?: Record<string, unknown>; eqs?: Array<[string, unknown]> }
+  capture?: {
+    update?: Record<string, unknown>
+    eqs?: Array<[string, unknown]>
+    /** Every `.is(col, value)` the LENS read applied — the archived_at convention is asserted on it. */
+    lensIs?: Array<[string, unknown]>
+  }
 }) {
   const capture = opts.capture ?? {}
   return {
@@ -51,19 +56,27 @@ function makeClient(opts: {
     }),
     from: vi.fn().mockImplementation((table: string) => {
       if (table === 'lenses') {
-        return {
-          select: () => ({
-            eq: () => ({
-              maybeSingle: () =>
-                Promise.resolve({
-                  data: opts.lensRow === undefined
-                    ? { client_workspace_id: WS, lens_type: 'master' }
-                    : opts.lensRow,
-                  error: opts.lensError ? { message: opts.lensError } : null,
-                }),
-            }),
-          }),
+        // Chainable, and it RECORDS its filters. Recording is the point: `.is('archived_at', null)`
+        // is a project-wide lens convention that a future edit could silently drop, and a mock that
+        // merely tolerated any chain would not notice. See the archived_at test below.
+        const lensIs: Array<[string, unknown]> = []
+        capture.lensIs = lensIs
+        const builder: Record<string, unknown> = {}
+        builder.select = () => builder
+        builder.eq = () => builder
+        builder.is = (col: string, val: unknown) => {
+          lensIs.push([col, val])
+          return builder
         }
+        builder.maybeSingle = () =>
+          Promise.resolve({
+            data:
+              opts.lensRow === undefined
+                ? { client_workspace_id: WS, lens_type: 'master' }
+                : opts.lensRow,
+            error: opts.lensError ? { message: opts.lensError } : null,
+          })
+        return builder
       }
       if (table === 'client_workspaces') {
         const eqs: Array<[string, unknown]> = []
@@ -106,6 +119,19 @@ describe('R15 — promotion is what unlocks', () => {
       ['id', WS],
       ['onboarding_status', 'onboarding'],
     ])
+  })
+
+  it('stamps WHO took the workspace live', async () => {
+    // The deleted approve-route helper set `onboarded_by`. The unlock write is now the only writer
+    // of that column, so dropping the stamp here would make it permanently NULL for every future
+    // client and silently retire the attribution it exists to carry.
+    const capture: { update?: Record<string, unknown> } = {}
+    await markMasterDefinitive(makeClient({ capture }), params)
+    expect(capture.update).toMatchObject({
+      onboarding_status: 'onboarded',
+      onboarded_by: params.changedByUserId,
+    })
+    expect(typeof capture.update?.onboarded_at).toBe('string')
   })
 
   it('fires on already_definitive too, which is what makes R32 retry a real recovery', async () => {
@@ -169,6 +195,24 @@ describe('R17 / AE6 — the workspace is derived from the lens, never from the c
     )
     expect(result.unlock).toBe('skipped')
   })
+
+  it('reads the lens with the archived_at filter every lens read in this repo applies', async () => {
+    // CLAUDE.md: "**Lenses**: always `.is('archived_at', null)`." It is load-bearing here rather
+    // than cosmetic — an archived lens is one an operator retired, and a Definitive version hanging
+    // off it must not take a workspace live. Delete the `.is(...)` in the source and this goes red.
+    const capture: { lensIs?: Array<[string, unknown]> } = {}
+    await markMasterDefinitive(makeClient({ capture }), params)
+    expect(capture.lensIs).toEqual([['archived_at', null]])
+  })
+
+  it('reports FAILED, not skipped, when the lens row is not visible at all', async () => {
+    // The RPC just promoted a version of this lens, so the lens exists. A null row means the read
+    // could not see it (archived mid-flight, or an RLS-scoped client) — a failure to ask, not an
+    // answer. Collapsing it into `skipped` would report a workspace that never unlocked as benign.
+    const result = await markMasterDefinitive(makeClient({ lensRow: null }), params)
+    expect(result.unlock).toBe('failed')
+    expect(vi.mocked(reportOpsAlert)).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('R32 — a failed unlock surfaces and never throws', () => {
@@ -189,6 +233,24 @@ describe('R32 — a failed unlock surfaces and never throws', () => {
     const result = await markMasterDefinitive(makeClient({ lensError: 'nope' }), params)
     expect(result.unlock).toBe('failed')
     expect(vi.mocked(reportOpsAlert)).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the auto-promotion gate can actually see the column it reads', () => {
+  it('the staff workspace session SELECTs onboarding_status', () => {
+    // `master-lens/generate` gates auto-promotion on `session.workspace.onboarding_status`, read
+    // through a `as { … }` cast. A cast cannot verify that the column was fetched: trim it out of
+    // this select string and the field becomes `undefined`, `isWorkspaceUnlocked(undefined)` is
+    // false, `notLiveYet` is permanently true, and EVERY re-generate silently re-promotes — for
+    // live clients too. That is the exact defect the gate was rewritten to remove, reachable again
+    // through an edit in a different file that no type check would flag.
+    const src = readFileSync(
+      join(process.cwd(), 'src/lib/workspace/staff-workspace-client.ts'),
+      'utf8',
+    )
+    const select = src.match(/\.select\(\s*'([^']*)'/)
+    expect(select, 'could not find the select string — did the query shape change?').not.toBeNull()
+    expect(select![1].split(',').map((c) => c.trim())).toContain('onboarding_status')
   })
 })
 

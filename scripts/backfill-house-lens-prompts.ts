@@ -386,6 +386,16 @@ async function processWorkspace(ws: WorkspaceRow, counters: Counters) {
   if (promoteResult.status === 'ok') {
     console.log(`  [definitive] ok — promoted v${masterResult.versionNumber}`)
     counters.definitiveCarried++
+    // U9a: promotion now also takes the workspace live, and that second write never throws — it
+    // reports through `unlock`. Logging only the promotion status would print "ok" for a workspace
+    // that is still locked, which is the one thing an operator running a backfill would not go and
+    // check by hand.
+    if (promoteResult.unlock === 'failed') {
+      console.error(
+        `  [definitive] promoted, but the workspace did NOT go live (unlock=failed) — see ops_alerts`,
+      )
+      counters.definitiveCarryFailed++
+    }
   } else {
     console.error(`  [definitive] failed (${promoteResult.status})`)
     counters.definitiveCarryFailed++

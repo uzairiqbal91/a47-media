@@ -13,25 +13,36 @@ import { UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
  *
  * The obvious design threads the promotion response's `unlock` field down through React state. It
  * does not work here, and the reason is worth keeping: `PipelineStepper` calls the generate route
- * and reads the body only on failure, the two calls that DO parse it live in `MasterLensStep`, and
- * `onDefinitivePromoted` carries only a version id. Every one of those is a place to forget. The
- * server already knows both facts — is there a Definitive master lens, and is the workspace live —
- * so this renders from props and the existing `router.refresh()` keeps it current. The `unlock`
- * field still ships in the response for the one dialog that already parses it, but nothing
- * load-bearing depends on a client remembering to read it.
+ * and reads the body only on failure, and `onDefinitivePromoted` carries only a version id. Every
+ * one of those is a place to forget. The server already knows both facts — is there a Definitive
+ * master lens, and is the workspace live — so this renders from props and the existing
+ * `router.refresh()` keeps it current.
+ *
+ * The `unlock` field still ships on the /definitive response, and two clients now branch on it: this
+ * banner's own retry handler, and `DefinitiveConfirmDialog` (which would otherwise toast success on
+ * a promotion whose unlock failed). Nothing load-bearing depends on it — the state below is derived
+ * server-side either way — but it is what lets those two surfaces tell the operator the truth in the
+ * same breath as the action.
  *
  * ─── Why it lives in OnboardingFlow and not in MasterLensStep ───
  *
  * `WizardAccordion` renders a step's content only while it is ACTIVE and its summary only while it
- * is COMPLETED-and-inactive. For a workspace with no sample lens, `computeInitialStepIndex` returns
- * past the end and `computeMaxStepReached` returns 0 — so no step is either, and a banner inside a
- * step would render to nobody in exactly the state that needs it most.
+ * is COMPLETED-and-inactive. `PipelineStepper` seeds its active step from `maxStepReached`, so a
+ * workspace with no sample lens sits on step 0 with every later step neither active nor completed —
+ * a banner hung off the Master Lens step would render to nobody in exactly the state that needs it
+ * most.
  */
 export type WorkspaceCompletionState =
   /** No Definitive master lens yet. Onboarding is simply in progress — render nothing. */
   | 'pending'
   /** A Definitive master lens exists but the workspace is NOT live. This is the failure R32 exists for. */
   | 'promoted_not_live'
+  /**
+   * The workspace is not live and the "is it promoted?" read FAILED, so we cannot tell which of the
+   * two states above holds. Rendering nothing here would hide the recovery path behind a transient
+   * query error, which is the KTD8 collapse the predicate's `{ ok: false }` exists to prevent.
+   */
+  | 'check_failed'
 
 export interface WorkspaceCompletionBannerProps {
   state: WorkspaceCompletionState
@@ -85,17 +96,32 @@ export function WorkspaceCompletionBanner({
     }
   }
 
+  const checkFailed = state === 'check_failed'
+
   return (
     <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-4">
       <div className="flex items-start gap-3">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
         <div className="space-y-2">
           <p className="font-display text-sm font-semibold text-foreground">
-            Master Lens is Definitive, but this workspace is not live
+            {checkFailed
+              ? 'This workspace is not live, and we could not check whether its Master Lens is Definitive'
+              : 'Master Lens is Definitive, but this workspace is not live'}
           </p>
           <p className="font-sans text-sm text-muted-foreground">
-            {UNLOCK_RULE} That step did not complete for this client, so generating, publishing and
-            automations are still closed. Retrying is safe — it will not create a new lens version.
+            {checkFailed ? (
+              <>
+                {UNLOCK_RULE} The check for that failed, so this client may be promoted but locked.
+                Reload first. If this keeps showing, retrying is safe — it will not create a new lens
+                version.
+              </>
+            ) : (
+              <>
+                {UNLOCK_RULE} That step did not complete for this client, so generating, publishing
+                and automations are still closed. Retrying is safe — it will not create a new lens
+                version.
+              </>
+            )}
           </p>
           {canRetry ? (
             <button

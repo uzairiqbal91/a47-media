@@ -87,11 +87,23 @@ export default async function OnboardClientPage({ params }: Params) {
   // Uses the SCOPED, currency-free unlock predicate (R17), which is the same question the unlock
   // write asks: a version promoted and since superseded still evidences that this lens reached
   // Definitive, and unlocking is write-once.
+  // A FAILED read is not "nothing is promoted" (KTD8, and the predicate's own contract says so).
+  // Folding `ok: false` into `pending` renders the banner to nobody in precisely the case where the
+  // page cannot rule out that this workspace is promoted-but-locked — hiding the only recovery
+  // affordance behind a transient query error. It gets its own state instead.
   const scopedDefinitive = await workspaceHasDefinitiveMasterLens(service, workspaceId)
-  const completionState: WorkspaceCompletionState =
-    scopedDefinitive.ok && scopedDefinitive.present && !isWorkspaceUnlocked(workspace.onboarding_status)
-      ? 'promoted_not_live'
-      : 'pending'
+  const notLive = !isWorkspaceUnlocked(workspace.onboarding_status)
+  let completionState: WorkspaceCompletionState = 'pending'
+  if (!scopedDefinitive.ok) {
+    console.error('[onboard] definitive-master-lens read failed', {
+      workspaceId,
+      error: scopedDefinitive.error,
+    })
+    // Only worth surfacing while the workspace is locked. A live workspace has nothing to recover.
+    if (notLive) completionState = 'check_failed'
+  } else if (scopedDefinitive.present && notLive) {
+    completionState = 'promoted_not_live'
+  }
 
   const sampleInputsUpdatedAt =
     (workspace.sample_inputs?.length ?? 0) > 0 ? workspace.updated_at : null

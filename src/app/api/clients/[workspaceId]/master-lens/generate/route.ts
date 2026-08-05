@@ -10,7 +10,7 @@ import {
   WORKSPACE_UNLOCK_FAILURE_KIND,
   type DefinitiveResult,
 } from '@/lib/clients/master-lens-definitive'
-import { workspaceHasCurrentDefinitiveMasterVersion } from '@/lib/clients/definitive-master-lens'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 
@@ -70,6 +70,9 @@ export async function POST(_req: NextRequest, { params }: Params) {
     interview_date: string | null
     primary_beats: string[] | null
     next_refresh_due: string | null
+    // Read here, at the top of the handler, so the auto-promotion gate below sees the workspace's
+    // live-ness as it was BEFORE this request generated or promoted anything.
+    onboarding_status: string | null
   }
 
   // Resolve AM name (best-effort — null if not set).
@@ -162,28 +165,28 @@ export async function POST(_req: NextRequest, { params }: Params) {
     // The operator never touches the Definitive gate by hand during onboarding: generating the lens
     // promotes it, and under U9a promotion is what takes the workspace live (R15).
     //
-    // THE CONDITION MUST NOT READ A COLUMN PROMOTION WRITES. This used to be
-    // `session.workspace.onboarding_status === 'onboarding'`, which was correct only while approval
-    // owned that column. Once promotion writes it, the trigger becomes its own output: the first
-    // promotion flips the workspace, every later re-generate skips promotion, and because the save
-    // path clears `is_current` on the previously-promoted row the client is left holding a version
-    // that is Definitive but NOT current — which the editorial-guideline generate route refuses.
-    // Under KD13 the guideline is optional, so nothing would ever unstick it. The workspace would be
-    // live, its lens unpromoted, and no error anywhere.
+    // AUTO-PROMOTION IS FOR WORKSPACES THAT ARE NOT LIVE YET, AND ONLY THOSE. Promotion moves the
+    // writer agent's autonomous-publishing anchor, so for a client that is already live it is a
+    // decision an operator makes explicitly, via the /definitive route and its confirm dialog. This
+    // is `notLiveYet`, captured from the session row read at the TOP of this handler — before
+    // anything in this request mutates it.
     //
-    // So the question asked is the one actually being answered: is there already a promoted, live
-    // master version for this workspace? Re-generate therefore re-promotes, which is also what the
-    // refresh-recovery and Re-generate paths in `MasterLensStep` have always assumed.
-    const promotable = await workspaceHasCurrentDefinitiveMasterVersion(session.client, workspaceId)
-    if (!promotable.ok) {
-      // A failed read is not "there is nothing promoted" (KTD8). Skip the auto-promotion rather than
-      // guessing, and say so — the manual /definitive route remains available.
-      console.error('[master-lens/generate] promotable check failed; skipping auto-promote', {
-        workspaceId,
-        error: promotable.error,
-      })
-    }
-    if (promotable.ok && !promotable.present) {
+    // An earlier revision asked `workspaceHasCurrentDefinitiveMasterVersion` instead, to avoid
+    // reading a column that promotion writes. That predicate cannot answer this question here: by
+    // the time it runs, `generateMasterLensForClient` has already cleared `is_current` on every
+    // prior version and inserted the new one with `is_definitive: false`
+    // (`src/lib/clients/lens-persistence.ts:137,173`), so `is_definitive AND is_current` matches
+    // nothing for ANY workspace. The gate was unsatisfiable, which made every re-generate — for a
+    // live client too — silently re-promote.
+    //
+    // The self-reference the earlier revision feared is real but harmless: a live workspace whose
+    // lens is re-generated does hold a version that is Definitive but not current, and the
+    // editorial-guideline generate route does refuse that state. It is not a wedge, because
+    // `MasterLensStep` renders the "Mark as Definitive" submit block for any displayed version that
+    // is not Definitive — recovery is one explicit click, which is exactly the review step a live
+    // client's voice anchor should require.
+    const notLiveYet = !isWorkspaceUnlocked(workspace.onboarding_status)
+    if (notLiveYet) {
       try {
         if (!workspace.am_user_id) {
           // The Definitive RPC hard-requires an AM. This error was previously unchecked, so a
@@ -233,9 +236,12 @@ export async function POST(_req: NextRequest, { params }: Params) {
         lens_id: result.lensId,
         version_id: result.versionId,
         version_number: result.versionNumber,
-        // U9a / R32. Shipped for the one client that already parses this body
-        // (`DefinitiveConfirmDialog`), and deliberately NOT the load-bearing failure signal: the
-        // banner derives its state server-side, so nothing breaks if a caller ignores this.
+        // U9a / R32. Reported for completeness and deliberately NOT the load-bearing failure signal:
+        // the completion banner derives its state server-side, so nothing breaks if a caller ignores
+        // this. No client reads it today — the two surfaces that DO branch on `unlock`
+        // (`DefinitiveConfirmDialog`, `WorkspaceCompletionBanner`) both call the /definitive route,
+        // not this one. `'not_applicable'` here means auto-promotion did not run, which for this
+        // route means exactly one thing: the workspace was already live.
         unlock: promotion?.unlock ?? 'not_applicable',
         json_payload: result.jsonPayload,
         master_lens_md: result.masterLensMd,

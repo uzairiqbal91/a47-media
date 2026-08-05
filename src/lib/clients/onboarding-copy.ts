@@ -9,9 +9,10 @@
  * them.
  *
  * Note none of these strings contains the word "unlock". The scan that keeps them honest
- * (`__tests__/lib/clients/onboarding-copy.test.ts`) therefore matches the CAUSAL CLAIM — approval
- * co-occurring with the guideline and a go-live verb — rather than a keyword, because a keyword
- * scan would have matched none of the sentences it exists to catch.
+ * (the `R29` describe block in `__tests__/lib/clients/unlock-gate-moves-to-lens.test.ts`) therefore
+ * matches the CAUSAL CLAIM — approval co-occurring with the guideline and a go-live verb — rather
+ * than a keyword, because a keyword scan would have matched none of the sentences it exists to
+ * catch.
  */
 
 /** The 403 body ~20 gated call sites render. */

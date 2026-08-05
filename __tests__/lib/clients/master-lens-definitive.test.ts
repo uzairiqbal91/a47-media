@@ -42,17 +42,19 @@ function buildClient(rpcResult: {
   })
   const from = vi.fn().mockImplementation((table: string) => {
     if (table === 'lenses') {
-      return {
-        select: () => ({
-          eq: () => ({
-            maybeSingle: () =>
-              Promise.resolve({
-                data: { client_workspace_id: WORKSPACE_ID, lens_type: 'master' },
-                error: null,
-              }),
-          }),
-        }),
-      }
+      // Chainable: the lens read applies `.select().eq().is().maybeSingle()`. The archived_at
+      // convention itself is asserted in `unlock-gate-moves-to-lens.test.ts`; here the chain only
+      // has to resolve so the result-mapping contract below stays the subject of the test.
+      const builder: Record<string, unknown> = {}
+      builder.select = () => builder
+      builder.eq = () => builder
+      builder.is = () => builder
+      builder.maybeSingle = () =>
+        Promise.resolve({
+          data: { client_workspace_id: WORKSPACE_ID, lens_type: 'master' },
+          error: null,
+        })
+      return builder
     }
     if (table === 'client_workspaces') {
       const builder: Record<string, unknown> = {}

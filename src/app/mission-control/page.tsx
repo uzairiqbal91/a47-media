@@ -4,6 +4,7 @@ import { MissionControlDashboard } from '@/components/mission-control/MissionCon
 import { getDefinitiveLensIds } from '@/lib/clients/staff-client-list'
 import { listExceptions } from '@/lib/mission-control/exceptions'
 import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 /**
  * Mission Control (U2): list is gated by Master-Lens Definitive state.
@@ -96,8 +97,11 @@ export default async function MissionControlPage() {
     return {
       id: ws.id,
       name: ws.name,
-      // Legacy rows read before O1's backfill land could be null → treat as onboarded (grandfathered).
-      onboardingStatus: (ws.onboarding_status === 'onboarding' ? 'onboarding' : 'onboarded') as
+      // Normalised through the ONE shared predicate (U9a). This used to be an inline
+      // `=== 'onboarding'` literal, which failed OPEN in the opposite direction to the server gate:
+      // any value that was not exactly 'onboarding' rendered here as a live client. Downstream
+      // (`ClientRoster`) compares literals, so normalising here is what makes that safe.
+      onboardingStatus: (isWorkspaceUnlocked(ws.onboarding_status) ? 'onboarded' : 'onboarding') as
         | 'onboarding'
         | 'onboarded',
       amName: ws.am_user_id ? amNameById.get(ws.am_user_id) ?? null : null,

@@ -183,13 +183,17 @@ export function requireOnboarded(
     return Response.json(
       {
         // `error` carries the human sentence, `code` the machine token — matching every sibling
-        // error in the four routes this is wired into. The four real callers (ChatPanel,
-        // PublishDialog, the automations wizard, Step1SelectArticle) all render `.error` directly
-        // and none read `.detail`, so putting the token in `error` showed a blocked operator the
-        // literal string "workspace_not_onboarded" instead of what to do about it.
+        // error in the routes this is wired into. Putting the token in `error` would show a blocked
+        // operator the literal string "workspace_not_onboarded" instead of what to do about it.
+        //
+        // Not every caller surfaces this sentence: `ChatPanel` reports a hardcoded generic message
+        // and never reads the failed response body, so the chat surface still says nothing about the
+        // Master Lens. That is a gap this refusal copy cannot close on its own — noted here so the
+        // next person does not assume the string reaches every operator who is blocked.
         error: WORKSPACE_LOCKED_REFUSAL,
-        // The machine token is UNCHANGED on purpose: four client surfaces branch on it, and R29 is
-        // about what the operator is told, not about renaming a contract.
+        // The machine token is UNCHANGED on purpose. No client branches on it today, but it is the
+        // stable contract for this refusal, and R29 is about what the operator is TOLD, not about
+        // renaming a machine token.
         code: 'workspace_not_onboarded',
       },
       { status: 403 },

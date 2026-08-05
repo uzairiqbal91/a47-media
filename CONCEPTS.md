@@ -53,11 +53,15 @@ The approved brand document for a client workspace — simultaneously the client
 It is **not** the brand voice, and it is not the only thing carrying one. The voice is the Master Lens, which reaches the agent's brand document and every generation stage on its own path; the guideline reaches the agent's brand document and the per-masthead anti-slop declaration, and no generation prompt at all. An instrumented trace of five live runs found zero guideline fields in any prompt. The glossary previously called it "the only form of the brand voice the agent is given", which was wrong in both directions: it overstated the guideline's reach and it erased the lens's.
 
 ### Onboarding gate
-The rule that a client workspace stays locked to its onboarding flow — its chat, content and automation surfaces refusing to run — until its Editorial guideline is approved. Approving the guideline is what unlocks a gated workspace, and the same act records who approved it and when.
+The rule that a client workspace stays locked to its onboarding flow — its chat, content and automation surfaces refusing to run — until its Master Lens reaches Definitive. Promoting the lens is what unlocks a gated workspace, and the same act records who took it live and when.
 
-The gate exists to make one state impossible: an unlocked workspace whose agent has no approved brand document. It therefore binds only workspaces that pass through onboarding — clients predating the gate were grandfathered unlocked, and a workspace created around an already-graduated brand voice is born unlocked rather than gated and then released.
+Approving the Editorial guideline used to be the gate and no longer is (U9a, 2026-08-05). The guideline became optional configuration: approving it arms the agent's brand document and the per-masthead anti-slop declaration, and a client may never approve one at all without being considered unfinished.
 
-Its unlock status and approval attribution are Server-managed columns — a client able to set either could unlock their own workspace and forge the approval that authorized it, which is the gate's whole failure mode.
+The gate now exists to make a different state impossible: an unlocked workspace with no voice anchor the writer agent can be held to. It binds only workspaces that pass through onboarding — clients predating the gate were grandfathered unlocked, and a workspace created around an already-graduated brand voice is born unlocked rather than gated and then released.
+
+Whether a workspace is unlocked is asked through a single predicate that fails closed: anything other than the exact unlocked value is treated as locked. Both the server gate and every UI read go through it, because when they were spelled separately they disagreed in opposite directions on the same column and nothing could see the drift.
+
+Its unlock status and attribution are Server-managed columns — a client able to set either could unlock their own workspace and forge the record of what authorized it, which is the gate's whole failure mode.
 
 ### Server-managed column
 A field on a record that only the server may set, even where the client owns the record and may freely edit its other fields. Approval attribution, lifecycle status, generated-asset state, and a lens version's **Definitive** status are the recurring examples.
