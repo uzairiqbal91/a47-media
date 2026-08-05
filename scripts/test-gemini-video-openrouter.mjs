@@ -12,10 +12,12 @@
 //   C  youtube-vertex      public YouTube URL  + provider.only=['google-vertex']     → expect FAIL (Vertex rejects video URLs)
 //   D  base64-ai-studio    tiny base64 MP4     + provider.only=['google-ai-studio']  → docs claim FAIL; empirically PASSES at 15KB (2026-07-22)
 //
-// Model: google/gemini-2.0-flash-001 (the repo's GEMINI_FLASH_MODEL pin) is endpoint-DEAD on
-// OpenRouter (0 providers as of 2026-07-22 — same failure class as the deprecated Grok pin).
-// The probe therefore defaults to google/gemini-2.5-flash, the live Flash served by BOTH
-// google-ai-studio and google-vertex with video input. Override via GEMINI_VIDEO_MODEL.
+// Model: google/gemini-2.0-flash-001 is endpoint-DEAD on OpenRouter (0 providers as of 2026-07-22 —
+// same failure class as the deprecated Grok pin). It was ALSO the GEMINI_FLASH_MODEL pin until
+// 2026-08-05, when a re-probe showed the 404 is not video-specific — it is every modality — and
+// that constant moved to google/gemini-2.5-flash too. The probe defaults to the same 2.5 Flash,
+// the live Flash served by BOTH google-ai-studio and google-vertex with video input.
+// Override via GEMINI_VIDEO_MODEL.
 //
 // Env: reads OPENROUTER_API_KEY from ./.env.local (run from the project root) or process.env.
 // The base64 fixture is generated with ffmpeg (testsrc2, 2s, 320x240) into the OS temp dir.

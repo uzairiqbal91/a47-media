@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterVision } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { loadSeedanceGuide } from '@/lib/ai/load-seedance-guide'
 import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 import { AI_VIDEO_MODELS, getModelProvider, getModelAudioDefault, isValidModelId, type ModelId } from '@/lib/ai/ai-video-models'
@@ -250,7 +250,7 @@ export async function POST(request: NextRequest) {
               'You describe images concisely for a video generation AI. Focus on: subject appearance (gender, age, clothing, hairstyle, expression), setting/environment, lighting, color palette, and composition. Be factual and brief — max 200 words total.',
               visionImages,
               `Describe these images briefly:\n${labelList}`,
-              { temperature: 0.2, maxTokens: 300, timeout: 10_000, model: 'google/gemini-2.0-flash-001' }
+              { temperature: 0.2, maxTokens: 300, timeout: 10_000, model: GEMINI_FLASH_MODEL }
             )
             // Motion Control inverts the usual instruction: its prompt SHOULD restate the
             // character's wardrobe (the official pattern) and must NOT describe motion.
