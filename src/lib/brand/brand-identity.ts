@@ -20,7 +20,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { firstOrSelf, type LensWithVersions, type LensVersionRow, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
@@ -197,7 +197,9 @@ async function loadCurrentLensVersion(
 ): Promise<LensVersionRow | null> {
   const { data, error } = await client
     .from('lens_versions')
-    .select('id, version_number, is_definitive, json_payload')
+    // `lens_type` (U2): the full-document key is `<lens_type>_lens_md`, and `assembleLens` throws
+    // on a row that omits the column rather than degrading to the reconstruction unnoticed.
+    .select('id, version_number, is_definitive, json_payload, lens_type')
     .eq('lens_id', lensId)
     .eq('is_current', true)
   if (error) return null
@@ -289,9 +291,10 @@ export async function loadBrandIdentity(
     // not whatever `firstOrSelf` returned arbitrarily.
     const version = lens ? await loadCurrentLensVersion(lens.id, serviceClient) : null
     const lensPayload = (version?.json_payload as Record<string, unknown> | null) ?? null
-    const lensMarkdown = lensPayload
-      ? lensDataToMarkdown(lensPayload as unknown as Parameters<typeof lensDataToMarkdown>[0])
-      : null
+    // U2 / R9, R25: the agent's brand document now carries the whole approved lens rather than a
+    // six-field reconstruction of it, through the same helper the automation paths use — so
+    // "what the agent thinks the brand is" and "what the writer reads" cannot drift apart.
+    const lensMarkdown = assembleLensText(version, null)
 
     const kit = firstOrSelf(
       (ws?.brand_kits ?? null) as
@@ -326,7 +329,13 @@ export async function loadBrandIdentity(
       video,
       voice: { tts, narrationSlug: video.voiceSlug },
     }
-  } catch {
+  } catch (err) {
+    // Still never throws — image generation and the agent prompt must never be blocked on
+    // branding. But it must not be SILENT either: since U2 the lens assembly throws above its
+    // derived budget (AE7), and an empty brand identity is exactly the "voice never reached the
+    // model" failure this plan exists to close. Swallowing that without a trace would make the
+    // loud budget check quiet again, one layer up.
+    console.error('[brand-identity] falling back to an EMPTY identity', { workspaceId, err })
     return emptyIdentity(workspaceId)
   }
 }

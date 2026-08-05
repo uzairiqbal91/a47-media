@@ -61,7 +61,11 @@ function makeClient(opts: {
     automation_id: null,
     selected_angle_index: 0,
     brand_context_cache: '',
-    lens_versions: { id: 'lv1', json_payload: null, lenses: { id: 'l1', name: 'House' } },
+    // U2: the run's lens-version SELECT now carries `lens_type` — the full-document key is
+    // `<lens_type>_lens_md`, and `assembleLens` throws on a row that omits the column rather than
+    // degrading to the six-field reconstruction unnoticed. This fixture models what the widened
+    // query returns; `json_payload: null` still exercises the no-lens sentinel.
+    lens_versions: { id: 'lv1', json_payload: null, lens_type: 'master', lenses: { id: 'l1', name: 'House' } },
     format_specs: {
       id: 'fs1',
       spec_name: opts.specName ?? 'Infographic',

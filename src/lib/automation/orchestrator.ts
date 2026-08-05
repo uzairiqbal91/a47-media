@@ -6,7 +6,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { selectArticle } from './article-selector'
 import {
   generateAnglesForRun,
@@ -370,7 +370,7 @@ export async function prepareRun(
     .select(`
       id, name,
       lens_versions!inner (
-        id, version_number, json_payload
+        id, version_number, json_payload, lens_type
       )
     `)
     .eq('id', lensId)
@@ -383,11 +383,12 @@ export async function prepareRun(
     throw new Error('House Lens not found or archived')
   }
 
-  const lensWithVersions = lensData as unknown as { name: string; lens_versions: Array<{ id: string; version_number: number; json_payload: Record<string, unknown> | null }> }
+  const lensWithVersions = lensData as unknown as { name: string; lens_versions: Array<{ id: string; version_number: number; json_payload: Record<string, unknown> | null; lens_type: string | null }> }
   const lensVersion = lensWithVersions.lens_versions[0]
-  const lensMarkdown = lensVersion.json_payload
-    ? lensDataToMarkdown(lensVersion.json_payload as unknown as Parameters<typeof lensDataToMarkdown>[0])
-    : '(No creator lens defined)'
+  // U2 / R9: the whole approved document, not the six-field reconstruction of it. `lens_type` was
+  // added to the SELECT above because the document key is `<lens_type>_lens_md` — assembleLens
+  // throws on a row that omits the column rather than falling back and looking fine.
+  const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
 
   // Select or validate article
   let article: { news_id: string; title: string; summary?: string }

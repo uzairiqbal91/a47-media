@@ -16,6 +16,10 @@ interface VersionRow {
   version_number: number
   is_definitive: boolean | null
   json_payload: Record<string, unknown> | null
+  /** U2: the SELECT now carries `lens_type` — the full-document key is `<lens_type>_lens_md`, and
+   *  `assembleLens` throws on a row that omits the column rather than degrading to the six-field
+   *  reconstruction unnoticed. These fixtures model what the widened query returns. */
+  lens_type: string | null
 }
 
 /**
@@ -61,9 +65,9 @@ describe('loadBrandIdentity — lens-version pick', () => {
   it('client/master: resolves the is_definitive+is_current version (parity with the render)', async () => {
     // Three current rows for the one lens (qa/sample/master). Only the master row is definitive.
     const versions: VersionRow[] = [
-      { id: 'v-qa', version_number: 5, is_definitive: false, json_payload: payload('QA_VOICE') },
-      { id: 'v-sample', version_number: 4, is_definitive: false, json_payload: payload('SAMPLE_VOICE') },
-      { id: 'v-master', version_number: 2, is_definitive: true, json_payload: payload('DEFINITIVE_VOICE') },
+      { id: 'v-qa', version_number: 5, is_definitive: false, lens_type: 'qa', json_payload: payload('QA_VOICE') },
+      { id: 'v-sample', version_number: 4, is_definitive: false, lens_type: 'sample', json_payload: payload('SAMPLE_VOICE') },
+      { id: 'v-master', version_number: 2, is_definitive: true, lens_type: 'master', json_payload: payload('DEFINITIVE_VOICE') },
     ]
     const id = await loadBrandIdentity('ws-1', makeClient(WORKSPACE, versions))
     // The definitive row wins even though it is NOT the max version_number.
@@ -73,8 +77,8 @@ describe('loadBrandIdentity — lens-version pick', () => {
 
   it('personal qa lens with two current rows (qa + sample): resolves the max version_number, never arbitrary', async () => {
     const versions: VersionRow[] = [
-      { id: 'v-sample', version_number: 3, is_definitive: false, json_payload: payload('SAMPLE_VOICE') },
-      { id: 'v-qa', version_number: 7, is_definitive: false, json_payload: payload('NEWEST_QA_VOICE') },
+      { id: 'v-sample', version_number: 3, is_definitive: false, lens_type: 'sample', json_payload: payload('SAMPLE_VOICE') },
+      { id: 'v-qa', version_number: 7, is_definitive: false, lens_type: 'qa', json_payload: payload('NEWEST_QA_VOICE') },
     ]
     const id = await loadBrandIdentity('ws-1', makeClient(WORKSPACE, versions))
     expect((id.lensPayload as { brand_voice?: string })?.brand_voice).toBe('NEWEST_QA_VOICE')
@@ -82,8 +86,8 @@ describe('loadBrandIdentity — lens-version pick', () => {
 
   it('personal qa lens, no definitive: resolves the newest current version, not empty', async () => {
     const versions: VersionRow[] = [
-      { id: 'v1', version_number: 1, is_definitive: false, json_payload: payload('V1') },
-      { id: 'v2', version_number: 2, is_definitive: false, json_payload: payload('V2') },
+      { id: 'v1', version_number: 1, is_definitive: false, lens_type: 'qa', json_payload: payload('V1') },
+      { id: 'v2', version_number: 2, is_definitive: false, lens_type: 'qa', json_payload: payload('V2') },
     ]
     const id = await loadBrandIdentity('ws-1', makeClient(WORKSPACE, versions))
     expect((id.lensPayload as { brand_voice?: string })?.brand_voice).toBe('V2')
