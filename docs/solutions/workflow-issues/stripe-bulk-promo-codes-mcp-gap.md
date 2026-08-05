@@ -70,7 +70,8 @@ create_one() {
   local CODE=$(generate_code)
   local RESULT=$(curl -s -w "\n%{http_code}" https://api.stripe.com/v1/promotion_codes \
     -u "$STRIPE_KEY:" \
-    -d "coupon=$COUPON_ID" \
+    -d "promotion[type]=coupon" \
+    -d "promotion[coupon]=$COUPON_ID" \
     -d "max_redemptions=1" \
     -d "expires_at=$EXPIRES_AT" \
     -d "restrictions[first_time_transaction]=false" \
@@ -113,6 +114,13 @@ echo "Done! Success: $(grep -c ',success' "$LOGFILE"), Failed: $(grep -c ',fail'
 
 **Result**: 600/600 codes created successfully, 0 failures.
 
+> **Updated 2026-08-05 — the create parameter changed.** As originally run (2026-03-27) this script sent `-d "coupon=$COUPON_ID"`, and 600/600 succeeded on the account's then-current API version. That parameter is now **rejected** on the A47 Media account's default API version with `parameter_unknown` ("Received unknown parameter: coupon"), so the original script would 400 on every one of its 600 calls. The script above has been updated to the current shape. Two forms work, both verified live on 2026-08-05:
+>
+> - **Preferred** — `promotion[type]=coupon` + `promotion[coupon]=<coupon_id>` on the account's default version. The object now nests the link as `promotion: {coupon, type}`, so a retrieve has no top-level `coupon` key either (reading `response['coupon']` raises).
+> - **Legacy** — keep `coupon=<coupon_id>` but pin the request with a `Stripe-Version: 2023-10-16` header.
+>
+> See [Stripe Checkout promo redemption is hCaptcha-gated](../integration-issues/stripe-checkout-promo-code-hcaptcha-headless-false-invalid.md), where this surfaced.
+
 ## Why This Works
 
 When an MCP integration is missing a tool, the Stripe REST API is always available as a direct fallback — the same credentials (`STRIPE_SECRET_KEY` from `.env.local`) authenticate both. The trailing colon in `-u "$STRIPE_KEY:"` is required (Stripe uses HTTP Basic Auth with the key as username, empty password). Parallel workers (10 concurrent) keep the batch fast without hitting Stripe rate limits. The retry loop on code collision handles the rare case where a randomly generated 8-char code already exists.
@@ -121,6 +129,9 @@ When an MCP integration is missing a tool, the Stripe REST API is always availab
 
 ### Stripe MCP gaps
 When an MCP tool does not exist for a Stripe resource, fall back to `curl` against `https://api.stripe.com/v1/<resource>` using `-u "$STRIPE_SECRET_KEY:"`. The MCP is convenient but incomplete — always verify the tool exists before planning a workflow around it.
+
+### Record the API version any raw-curl recipe was verified against
+A documented `curl` recipe reads as version-independent when it is not. Stripe resolves an unpinned request against the **account's default API version**, and that default moves underneath you — Stripe advances it, and it is not tied to any SDK pin in the app. A recipe that worked on every call can start failing on every call with nothing in the repo having changed. Either send an explicit `Stripe-Version:` header so the recipe is reproducible, or note in the doc which version it was verified against and when. This doc originally recorded neither, which is why "600/600, 0 failures" read as a durable guarantee rather than a dated observation.
 
 ### Timestamp calculation
 Always use the system `date` command — never hand-calculate Unix timestamps. Off-by-one-year errors are silent and Stripe only rejects at request time:
@@ -138,4 +149,5 @@ Always use the system `date` command — never hand-calculate Unix timestamps. O
 
 - [Stripe Checkout Credit Purchase Integration](../integration-issues/stripe-checkout-credit-purchase-integration.md) — full Stripe Checkout flow for credit packages
 - [Stripe Webhook Null Payment Intent on Free Checkout](../integration-issues/stripe-webhook-null-payment-intent-on-free-checkout.md) — webhook edge case when 100% off promo codes make `payment_intent: null`
+- [Stripe Checkout promo redemption is hCaptcha-gated](../integration-issues/stripe-checkout-promo-code-hcaptcha-headless-false-invalid.md) — the redemption half, and the source of the `promotion[coupon]` parameter change above
 - [Figma MCP HTML Capture Per-Page Split](../integration-issues/figma-mcp-html-capture-per-page-split.md) — structurally similar pattern: MCP tool limitation → parallel direct approach workaround

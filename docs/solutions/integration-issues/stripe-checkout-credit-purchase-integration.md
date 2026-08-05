@@ -72,6 +72,11 @@ export function getStripePriceId(tierName: string): string | undefined {
 **Fix:** Fall back to `cs_${session.id}` as the idempotency key when `payment_intent` is null. The `cs_` prefix prevents collisions with real payment intent IDs (`pi_` prefix) in the unique partial index. See [detailed writeup](./stripe-webhook-null-payment-intent-on-free-checkout.md).
 **Commit:** `d9f8103` (2026-03-23)
 
+### 6. Valid Promo Code Reads as "Invalid" in Headless Automation
+**Symptom:** An active, unexpired promotion code typed into hosted Checkout's "Add promotion code" field returns `This code is invalid.` — every code, every attempt — while the same code attaches fine server-side via `discounts[0][promotion_code]`.
+**Root cause:** Not a coupon problem. Stripe gates promo redemption on the hosted page behind hCaptcha; headless Chromium fails the check and the page reuses its one generic error slot, so a bot-check rejection is indistinguishable from a misconfigured coupon.
+**Fix:** Verify coupon validity server-side (`discounts[0][promotion_code]`, then read `amount_total`), and verify the human redemption path in a **headed** browser. See [detailed writeup](./stripe-checkout-promo-code-hcaptcha-headless-false-invalid.md).
+
 ## Prevention
 
 - **Always use `printf` (not `echo`) when piping values to `vercel env add`** to avoid trailing newlines.
@@ -80,6 +85,7 @@ export function getStripePriceId(tierName: string): string | undefined {
 - **Credit amounts must be derived server-side** from `PRICING_TIERS`, never from the client request body (prevents manipulation).
 - **Webhook idempotency** via unique partial index on `stripe_payment_id` + `EXCEPTION WHEN unique_violation` handler in `add_credits()`.
 - **Never gate provisioning on `payment_intent` presence** — use `payment_status === 'paid'` as the source of truth. `payment_intent` is null for $0 sessions (100% off coupons). Use `session.id` as fallback idempotency key.
+- **`stripe listen` verifies the webhook leg only — the hosted page needs a headed browser.** Issue 4's `stripe listen --forward-to` recipe is not a complete local check for this flow. The hosted-Checkout half (promo entry in particular) is not exercisable from headless automation at all, so a change can pass every documented local check and still be broken for a real user. Verify hosted-page changes headed, and prove coupon validity through the server-side `discounts[]` path rather than the UI (see [issue 6](./stripe-checkout-promo-code-hcaptcha-headless-false-invalid.md)).
 
 ## Related Files
 
