@@ -125,6 +125,8 @@ function buildClient(options: {
   rereadVersion?: number | null
   insertedRow?: { id: string; version_number: number; is_definitive: boolean }
   insertError?: { message: string } | null
+  /** Error returned by the sibling-demote UPDATE (U1 / KTD5). */
+  demoteError?: { message: string } | null
 }) {
   // ── READ current ──
   const readMaybeSingle = vi
@@ -178,21 +180,29 @@ function buildClient(options: {
   const clearEq2 = vi.fn().mockReturnValue({ eq: clearEq3 })
   const clearEq1 = vi.fn().mockReturnValue({ eq: clearEq2 })
 
-  // ── Paranoia UPDATE (.update().eq().neq().eq()) — runs only when the
-  // inherited row is Definitive. ──
-  const paranoiaEq = vi.fn().mockResolvedValue({ error: null })
-  const paranoiaNeq = vi.fn().mockReturnValue({ eq: paranoiaEq })
-  const paranoiaEq1 = vi.fn().mockReturnValue({ neq: paranoiaNeq })
+  // ── Sibling-demote UPDATE (.update().eq().eq()) — runs only when the inherited row is
+  // Definitive, and now runs BEFORE the insert (U1 / KTD5). The old shape was
+  // `.eq().neq().eq()` AFTER the insert; it moved because the partial unique index
+  // `lens_versions_one_definitive_per_lens` rejects the two-Definitive window that ordering
+  // opened. The chain shape is part of the contract, so the stub mirrors the new one exactly —
+  // a stub that accepted both would let the ordering regress silently. ──
+  const demoteEq2 = vi.fn().mockResolvedValue({ error: options.demoteError ?? null })
+  const demoteEq1 = vi.fn().mockReturnValue({ eq: demoteEq2 })
+
+  // Call ORDER is the thing under test, so record it rather than inferring it from counters.
+  const callOrder: string[] = []
 
   let updateCallCount = 0
   const update = vi.fn().mockImplementation(() => {
     updateCallCount++
     if (updateCallCount === 1) {
       // First update is the CAS clear path.
+      callOrder.push('cas-clear')
       return { eq: clearEq1 }
     }
-    // Second+ update is the paranoia path.
-    return { eq: paranoiaEq1 }
+    // Second+ update is the sibling demote.
+    callOrder.push('demote')
+    return { eq: demoteEq1 }
   })
 
   const insertSingle = vi.fn().mockResolvedValue({
@@ -200,11 +210,15 @@ function buildClient(options: {
     error: options.insertError ?? null,
   })
   const insertSelect = vi.fn().mockReturnValue({ single: insertSingle })
-  const insert = vi.fn().mockReturnValue({ select: insertSelect })
+  const insert = vi.fn().mockImplementation(() => {
+    callOrder.push('insert')
+    return { select: insertSelect }
+  })
 
   const from = vi.fn().mockReturnValue({ select, update, insert })
   return {
     client: { from } as never,
+    callOrder,
     spies: {
       from,
       select,
@@ -216,6 +230,8 @@ function buildClient(options: {
       clearEq2,
       clearEq3,
       clearSelect,
+      demoteEq1,
+      demoteEq2,
     },
   }
 }
@@ -367,6 +383,94 @@ describe('saveMasterLens', () => {
     // from an absent key in a truthiness check — only `true` proves the absence.
     const insertArg = spies.insert.mock.calls[0]?.[0] as Record<string, unknown>
     expect(insertArg.json_payload).not.toHaveProperty('is_definitive')
+  })
+
+  it('demotes the prior Definitive BEFORE inserting the new one (U1 / KTD5)', async () => {
+    // The ordering IS the fix. `lens_versions_one_definitive_per_lens` is a partial unique index
+    // on (lens_id) WHERE is_definitive, so the old insert-then-demote order put two Definitive
+    // rows on one lens transiently and every save of a Definitive lens would 23505 → 500.
+    // `__tests__/integration/lens-definitive-guard.test.ts` proves that against a real database;
+    // this asserts the statement order that avoids it.
+    const { client, callOrder, spies } = buildClient({
+      currentRow: {
+        id: PRIOR_VERSION_ID,
+        version_number: 5,
+        is_definitive: true,
+        json_payload: {},
+        lens_type: 'master',
+      },
+      insertedRow: { id: NEW_VERSION_ID, version_number: 6, is_definitive: true },
+    })
+
+    const result = await saveMasterLens(client, {
+      workspaceId: WORKSPACE_ID,
+      lensId: LENS_ID,
+      expectedVersion: 5,
+      masterLensMd: VALID_MASTER_MD,
+      changedByUserId: USER_ID,
+    })
+
+    expect(result.status).toBe('ok')
+    expect(callOrder).toEqual(['cas-clear', 'demote', 'insert'])
+    // The demote targets every Definitive row on the lens — there is no new row to exclude yet,
+    // which is why the old `.neq('id', inserted.id)` is gone rather than merely reordered.
+    expect(spies.demoteEq1).toHaveBeenCalledWith('lens_id', LENS_ID)
+    expect(spies.demoteEq2).toHaveBeenCalledWith('is_definitive', true)
+  })
+
+  it('aborts the save when the demote fails, rather than logging and inserting anyway', async () => {
+    // The old code console.error'd and carried on. That is the failure this unit cannot tolerate
+    // any more: continuing to the insert either hits the unique index (a 500 the operator cannot
+    // act on) or, with the index dropped, silently recreates the two-Definitive state.
+    const { client, callOrder } = buildClient({
+      currentRow: {
+        id: PRIOR_VERSION_ID,
+        version_number: 5,
+        is_definitive: true,
+        json_payload: {},
+        lens_type: 'master',
+      },
+      demoteError: { message: 'connection reset' },
+      insertedRow: { id: NEW_VERSION_ID, version_number: 6, is_definitive: true },
+    })
+
+    await expect(
+      saveMasterLens(client, {
+        workspaceId: WORKSPACE_ID,
+        lensId: LENS_ID,
+        expectedVersion: 5,
+        masterLensMd: VALID_MASTER_MD,
+        changedByUserId: USER_ID,
+      })
+    ).rejects.toThrow(/demote prior Definitive/i)
+
+    expect(callOrder).toEqual(['cas-clear', 'demote'])
+  })
+
+  it('does not demote at all when the current version is a draft', async () => {
+    // A draft save inserts is_definitive=false, which cannot collide with the index. Demoting
+    // here would strip Definitive off a sibling row for no reason.
+    const { client, callOrder } = buildClient({
+      currentRow: {
+        id: PRIOR_VERSION_ID,
+        version_number: 2,
+        is_definitive: false,
+        json_payload: {},
+        lens_type: 'master',
+      },
+      insertedRow: { id: NEW_VERSION_ID, version_number: 3, is_definitive: false },
+    })
+
+    const result = await saveMasterLens(client, {
+      workspaceId: WORKSPACE_ID,
+      lensId: LENS_ID,
+      expectedVersion: 2,
+      masterLensMd: VALID_MASTER_MD,
+      changedByUserId: USER_ID,
+    })
+
+    expect(result.status).toBe('ok')
+    expect(callOrder).toEqual(['cas-clear', 'insert'])
   })
 
   it('on a draft version: inserts new version with is_definitive=false', async () => {
