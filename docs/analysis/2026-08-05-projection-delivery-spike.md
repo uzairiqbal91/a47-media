@@ -214,9 +214,10 @@ numbers.
 *magnitude* on a given piece depends on that piece's formatting — whether the model wrote a heading
 with no blank line after it, how many paragraphs it produced. Formatting is exactly what a block
 instructing the model on sentence and paragraph structure may change, so the bias is potentially
-differential across arms rather than constant. This is checkable and has not been checked: the
-harness records `scoredParagraphs` per trial, so per-arm paragraph counts and tight-heading frequency
-can be read straight off the retained raw results. Until that is done, treat the **absolute** counts
+differential across arms rather than constant. This is checkable and has not been checked: scorer v1
+retained the full `prose` string of every trial, so per-arm paragraph counts and tight-heading
+frequency can be recomputed from the raw results with no new model calls. (v2 also records
+`scoredParagraphs` per trial directly; v1 did not, so this is a recomputation, not a column read.) Until that is done, treat the **absolute** counts
 as wrong and the **Δ** as probably-but-not-provably intact. (Contrast the three omitted prompt blocks
 in Design, which are byte-identical across arms — that constancy claim is sound; this one is not.)
 
@@ -230,11 +231,12 @@ in Design, which are byte-identical across arms — that constancy claim is soun
 The first two push in opposite directions and neither magnitude is recoverable without the raw
 trials. Treat the absolute rates as indicative; treat the ordering and the Δ as the result.
 
-The `selftest` gate now covers all three, plus `extractProse` and `assertLooksLikeProse`, and each
+The `selftest` gate covers the three that were fixed, plus `extractProse` and `assertLooksLikeProse`
+(it cannot cover the fourth while that defect stands), and each
 check is an independently-caught thunk — an earlier version built the checks eagerly, so a check that
 *threw* aborted the whole gate and printed nothing, which reads identically to "no failures".
 
-The gate is 39 checks and its non-vacuity is established by **mutation, not by it being green**:
+The gate is 41 checks and its non-vacuity is established by **mutation, not by it being green**:
 reverts of the closing-paragraph skip, the paragraph threshold, fence stripping, the emoji
 alternative, the abbreviation list's case-sensitivity and its anchoring, the empty-body throw, the
 scaffold classification, and each of the four summands of `total` all turn it red and set a non-zero
@@ -246,13 +248,13 @@ with the closing-paragraph skip restored, and one passed 34/34 with `total` redu
 **Known gaps, stated rather than papered over.** Removing the `(?:^|\s)` token anchor from the
 abbreviation list still passes — it defends against a mid-word match, and no natural sentence
 discriminates it. The individual bullet, ordered-list and blockquote alternatives of the scaffold
-pattern are also unpinned; they only vary behaviour inside the fourth defect below, which is unfixed
-anyway. Mutation coverage is evidence of non-vacuity, never of completeness.
+pattern are also unpinned; they only vary behaviour inside the list-block defect tabulated above,
+which is unfixed anyway. Mutation coverage is evidence of non-vacuity, never of completeness.
 
 ## Reproducing
 
 ```bash
-npx tsx scripts/spike-projection-delivery.ts selftest     # scorer non-vacuity gate, 39 checks
+npx tsx scripts/spike-projection-delivery.ts selftest     # scorer non-vacuity gate, 41 checks
 SPIKE_DATA_DIR=/some/dir npx tsx scripts/spike-projection-delivery.ts run 10
 SPIKE_ARMS=A_control,B_derived SPIKE_RUN_TAG=r2 \
   SPIKE_DATA_DIR=/some/dir npx tsx scripts/spike-projection-delivery.ts run 10   # subset of arms
