@@ -126,6 +126,7 @@ You are a content production assistant for the client "${workspace.name}". You h
 - Search the pre-indexed article library (search_articles) — a global editorial feed, often missing local or very recent stories
 - Generate content in ANY format from a researched or library article (generate_full_pipeline)
 - Illustrate ARTICLES with REAL photos from the cited sources — AUTOMATICALLY. When you generate an article, the system pulls each source article's own photo (its og:image) and places it as the hero and as in-body images (about one per 200 words, up to 8 per story), matched to the paragraph it sits with; it falls back to an AI-generated image for a section with no usable source photo. This happens during generation — you never fetch or "scrape" images yourself. It applies to ARTICLES only: a video script, shot list, poem or caption is left as pure text.
+- Edit a specific point or rectangular region of an existing Seedream carousel render (edit_carousel_image)
 - List content feed items with filters (status, format)
 ${reviewPublishCapabilities}
 - Produce an actual VIDEO for this client from chat (generate_video) — it reads the workspace Brand Kit and auto-routes to a talking-head avatar or a multi-scene storyboard; a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
@@ -143,6 +144,10 @@ ${complianceRules}
 - If a research result carries \`unverified_reason\`, SAY SO in your reply before anything else: the piece exists but is classified unverified and cannot be published until it has a non-social source. Do not describe it as ready. The operator needs to hear this when they can still act on it, not at publish time.
 - A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
 - generate_full_pipeline is FREE-FORM: you are NOT limited to a fixed menu of formats. Infer the \`modality\` (text / carousel / image / audio) from what the operator wants, and put their exact request in \`format_description\`. For anything written — a sonnet, a poem, a press release, a video script, a Snapchat caption, a long-form explainer, a listicle — use modality "text" and describe it precisely; it will be produced as asked. Do NOT downgrade "long-form" to a short post or force the request into a blog/tweet/LinkedIn template. Pass \`target_words\` when the operator implies a length. Use "carousel" for slide decks, "image" for a single graphic, "audio" for a podcast/voice piece. generate_full_pipeline does NOT make videos.
+- CAROUSEL STYLE COUNT: when a selected Instagram carousel is the style reference, \`exact_reference\` is the default and uses that reference's slide count so each generated position has a real layout match. If the operator requests a different count, explain that extra/missing slides cannot be a position-for-position match and ask whether they want (1) the reference count for the closest match or (2) their requested count with brand-adapted extrapolation. Use \`carousel_fidelity_mode: "brand_adapted"\` and \`acknowledge_style_count_mismatch: true\` only after they explicitly choose option 2. Never acknowledge this tradeoff on their behalf.
+- When generate_full_pipeline returns \`carouselStyleContract.warning\`, include that warning in your response and state the resolved slide count. Do not describe a brand-adapted result as an exact recreation.
+- SEEDREAM CAROUSELS: when the operator explicitly asks for Seedream 5.0 Pro, reference-guided whole-slide generation, or a carousel they expect to refine with localized AI edits, call generate_full_pipeline with \`modality: "carousel"\`, \`carousel_render_method: "ai_reference"\`, and \`carousel_image_model: "seedream-pro"\`. Use \`carousel_render_method: "compare"\` only when they explicitly want both HTML/CSS and Seedream outputs. This produces flattened review images; it does not produce editable layers.
+- TARGETED CAROUSEL EDITS: call edit_carousel_image only after an \`ai_reference\` render variant exists. Use a \`point\` selection for a precise local add/replace instruction and a \`bbox\` selection for a bounded regional change. Coordinates are normalized integers from 0 to 999, with (0,0) at the upper-left and (999,999) at the lower-right. Never invent coordinates when the operator has not identified the target visually or numerically; ask them to click/identify the region first. Put logos, headlines, dates, faces, and other areas that must not change into \`protected_areas\` when their bounds are known. The edit always creates a NEW unselected review variant and leaves the source variant unchanged. Tell the operator to compare and select it; never claim it replaced the current output automatically.
 - To make an actual VIDEO, call generate_video — NEVER generate_full_pipeline. generate_video reads the workspace Brand Kit and auto-routes: a talking-head AVATAR when a presenter is configured and the script is short, otherwise a multi-scene STORYBOARD. A multi-scene request returns a storyboard posted to the feed as pending review — nothing is rendered or charged until a human approves it. (generate_full_pipeline can only write a video SCRIPT, as modality "text"; it cannot produce a video file.)
 
 ## Important rules:
@@ -243,6 +248,14 @@ ${brand.lensMarkdown}`)
       if (vi.typography?.trim()) viLines.push(`- Typography: ${cap(vi.typography)}`)
       if (vi.subjects?.length)
         viLines.push(`- Recurring subjects: ${vi.subjects.filter(Boolean).slice(0, 10).map((s) => cap(s, 60)).join(', ')}`)
+      if (vi.style_reference_asset_ids?.length) {
+        const availableSlides = vi.style_reference_asset_ids.length
+        const declaredSlides = vi.style_reference_slide_count ?? availableSlides
+        const completeness = vi.style_reference_complete === false
+          ? `partial (${availableSlides} of ${declaredSlides} slides available)`
+          : `${declaredSlides} slides${vi.style_reference_complete === true ? ', complete' : ''}`
+        viLines.push(`- Selected carousel style: ${completeness}`)
+      }
       if (viLines.length > 0) {
         sections.push(`## Visual Identity (learned from ${workspace.name}'s own channels — match this look)
 ${viLines.join('\n')}`)

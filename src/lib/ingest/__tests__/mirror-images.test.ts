@@ -345,6 +345,58 @@ describe('collectImagesFromDataset', () => {
     ])
   })
 
+  it('preserves every child from a direct post-actor carousel row', () => {
+    const images = collectImagesFromDataset('instagram', [
+      {
+        id: 'post-1',
+        type: 'Sidecar',
+        shortCode: 'ABC123',
+        displayUrl: 'https://scontent.cdninstagram.com/v/cover.jpg',
+        images: [],
+        childPosts: [
+          { displayUrl: 'https://scontent.cdninstagram.com/v/cover.jpg' },
+          { displayUrl: 'https://scontent.cdninstagram.com/v/slide-2.jpg' },
+          { displayUrl: 'https://scontent.cdninstagram.com/v/slide-3.jpg' },
+        ],
+        caption: 'A direct post row',
+        ownerUsername: 'beritaks',
+        timestamp: '2026-08-04T10:00:00.000Z',
+      },
+    ])
+
+    expect(images.map((image) => image.url)).toEqual([
+      'https://scontent.cdninstagram.com/v/cover.jpg',
+      'https://scontent.cdninstagram.com/v/slide-2.jpg',
+      'https://scontent.cdninstagram.com/v/slide-3.jpg',
+    ])
+    expect(images.map((image) => image.slideIndex)).toEqual([0, 1, 2])
+    expect(images.every((image) => image.slideCount === 3)).toBe(true)
+    expect(images.every((image) => image.sourcePostUrl === 'https://www.instagram.com/p/ABC123/')).toBe(true)
+    expect(images.every((image) => image.sourcePostKey === 'https://www.instagram.com/p/ABC123/')).toBe(true)
+  })
+
+  it('accepts a direct single-image post row without misclassifying malformed rows', () => {
+    const images = collectImagesFromDataset('instagram', [
+      { nonsense: true },
+      {
+        id: 'post-2',
+        url: 'https://www.instagram.com/p/DEF456/',
+        displayUrl: 'https://scontent.cdninstagram.com/v/single.jpg',
+        ownerUsername: 'beritaks',
+      },
+    ])
+
+    expect(images).toEqual([
+      expect.objectContaining({
+        url: 'https://scontent.cdninstagram.com/v/single.jpg',
+        kind: 'image',
+        slideIndex: 0,
+        slideCount: 1,
+        sourcePostUrl: 'https://www.instagram.com/p/DEF456/',
+      }),
+    ])
+  })
+
   it('pulls the avatar as a logo and every post image, with its untrusted caption', () => {
     const images = collectImagesFromDataset('instagram', [
       {

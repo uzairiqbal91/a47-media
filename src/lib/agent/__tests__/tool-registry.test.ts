@@ -34,6 +34,15 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     article: 'a',
     gatedForApproval: false,
   },
+  edit_carousel_image: {
+    contentOutputId: 'content-1',
+    sourceVariantId: '00000000-0000-4000-8000-000000000001',
+    variantId: '00000000-0000-4000-8000-000000000002',
+    slideNumber: 1,
+    status: 'needs_review',
+    selected: false,
+    model: 'seedream-pro',
+  },
   get_workspace_status: {
     stats: {
       draft_count: 1,
@@ -160,7 +169,7 @@ function injectUnknownFields(value: unknown): unknown {
 }
 
 describe('production agent tool registry', () => {
-  it('is the exact duplicate-free 20-tool inventory', () => {
+  it('is the exact duplicate-free 21-tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
@@ -362,6 +371,14 @@ describe('production agent tool registry', () => {
         },
         finalize: { runId: 'run-1', contentOutputId: 'content-1' },
       },
+      edit_carousel_image: {
+        edit_image: {
+          contentOutputId: 'content-1',
+          sourceVariantId: 'variant-1',
+          variantId: 'variant-2',
+          slideNumber: 1,
+        },
+      },
       review_content: {
         review_status: { contentOutputId: 'content-1', newStatus: 'approved' },
       },
@@ -447,7 +464,7 @@ describe('production agent tool registry', () => {
     }
   })
 
-  it('validates representative success and invalid success results for all 20 tools', () => {
+  it('validates representative success and invalid success results for all 21 tools', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const envelope = {
         success: true,

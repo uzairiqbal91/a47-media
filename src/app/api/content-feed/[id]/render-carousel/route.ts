@@ -1,0 +1,83 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { isCarouselRenderMethod } from '@/lib/content/carousel-render-variants'
+import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
+import { recordCarouselRenderEvent } from '@/lib/content/carousel-render-events'
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
+import {
+  DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
+  isCarouselAiImageModel,
+} from '@/lib/content/carousel-ai-models'
+
+export const maxDuration = 300
+
+export async function POST(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const { id } = await params
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const service = await createServiceClient()
+  const { data: contentOutput } = await service
+    .from('content_outputs')
+    .select('id, run_id, client_workspace_id')
+    .eq('id', id)
+    .single()
+  if (!contentOutput) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
+  if (!contentOutput.client_workspace_id) {
+    return NextResponse.json({ error: 'Rendering is only available for workspace content' }, { status: 403 })
+  }
+
+  const actor = await resolveWorkspaceActor(contentOutput.client_workspace_id as string, user.id)
+  if (!actor.ok) return workspaceActorErrorResponse(actor)
+
+  const body = await request.json().catch(() => ({})) as { method?: unknown; imageModel?: unknown }
+  const method = isCarouselRenderMethod(body.method) ? body.method : 'html_css'
+  if (body.imageModel !== undefined && !isCarouselAiImageModel(body.imageModel)) {
+    return NextResponse.json({ error: 'Invalid carousel image model' }, { status: 400 })
+  }
+  const imageModel = isCarouselAiImageModel(body.imageModel)
+    ? body.imageModel
+    : DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+
+  try {
+    const result = await renderCarouselVariantsForRun({
+      runId: contentOutput.run_id as string,
+      client: service,
+      method,
+      expectedWorkspaceId: contentOutput.client_workspace_id as string,
+      actorUserId: user.id,
+      imageModel,
+    })
+    if (result.qa && result.qaSnapshot) {
+      const generatedAt = typeof result.qaSnapshot.generatedAt === 'string'
+        ? result.qaSnapshot.generatedAt
+        : new Date().toISOString()
+      await recordCarouselRenderEvent({
+        client: service,
+        workspaceId: contentOutput.client_workspace_id as string,
+        runId: contentOutput.run_id as string,
+        contentOutputId: contentOutput.id as string,
+        origin: 'render_all',
+        generatedAt,
+        qa: result.qa,
+      })
+    }
+    if (!result.ok) {
+      return NextResponse.json(
+        { ...result, error: result.error ?? 'Carousel render failed' },
+        { status: 422 },
+      )
+    }
+    return NextResponse.json({ success: true, ...result })
+  } catch (error) {
+    console.error('[render-carousel] failed:', error)
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : 'Carousel render failed' },
+      { status: 500 },
+    )
+  }
+}

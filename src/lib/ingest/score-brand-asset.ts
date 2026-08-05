@@ -28,14 +28,16 @@ import { BRAND_KIT_BUCKET } from './mirror-images'
 
 const scoreSchema = z.object({
   text_density: z.number().min(0).max(1),
-  usable: z.boolean(),
 })
+
+export const MAX_USABLE_TEXT_DENSITY = 0.15
+export const isUsableAiImageReference = (textDensity: number): boolean =>
+  textDensity <= MAX_USABLE_TEXT_DENSITY
 
 const SCORE_SYSTEM = `You are grading a single image for use as a STYLE reference fed to an image generator. Judge ONLY how much readable text it contains.
 
-Return ONLY minified JSON: {"text_density": <number 0..1>, "usable": <true|false>}
+Return ONLY minified JSON: {"text_density": <number 0..1>}
 - text_density: the fraction of the image occupied by readable text, letterforms, captions, headlines, watermarks, or text-bearing logos. 0 = no text at all; 1 = the image is almost entirely text.
-- usable: true if this is a clean visual/photographic style reference with little or no text (text_density roughly <= 0.15); false if text dominates — a screenshot, a headline or quote card, a meme, a slide, or a thumbnail plastered with words. A good style reference shows the LOOK (colour, light, composition), not words.
 
 No prose, no markdown, no code fences.`
 
@@ -93,14 +95,19 @@ async function scoreOne(service: SupabaseClient, id: string, signedUrl: string):
     const raw = await callOpenRouterVision(SCORE_SYSTEM, [{ url: signedUrl }], 'Grade this image.', {
       model: GEMINI_FLASH_MODEL,
       temperature: 0,
-      maxTokens: 150,
+      // Gemini 3.6 Flash requires reasoning tokens. A 150-token ceiling can be exhausted before
+      // the tiny JSON answer is emitted (live probe: ~600 reasoning tokens for one image).
+      maxTokens: 1024,
       timeout: PER_IMAGE_TIMEOUT_MS,
     })
     const parsed = scoreSchema.safeParse(parseAIResponse(raw))
     if (!parsed.success) return // leave NULL — fail-open
     await service
       .from('brand_kit_assets')
-      .update({ text_density: parsed.data.text_density, is_usable: parsed.data.usable })
+      .update({
+        text_density: parsed.data.text_density,
+        is_usable: isUsableAiImageReference(parsed.data.text_density),
+      })
       .eq('id', id)
   } catch (e) {
     // Per-asset best-effort: a timeout / vision error leaves this one NULL, the rest proceed.

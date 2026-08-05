@@ -1,11 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { fetchDatasetItems, fetchRun, isApifyConfigured } from '@/lib/ingest/apify'
-import { isUsableDataset } from '@/lib/ingest/schemas'
-import { collectImagesFromDataset } from '@/lib/ingest/collect-images'
-import { mirrorAll, mirrorRunUpdate } from '@/lib/ingest/mirror-images'
-import { storeVisualIdentityFromIngest } from '@/lib/ingest/store-visual-identity'
-import { scoreIngestRunAssets } from '@/lib/ingest/score-brand-asset'
+import { fetchRun, isApifyConfigured } from '@/lib/ingest/apify'
+import { finalizeClaimedIngestRun } from '@/lib/ingest/finalize-run'
 
 /**
  * GET /api/cron/ingest-reconcile
@@ -117,63 +113,9 @@ export async function GET(req: NextRequest) {
       if (!run) continue
       if (run.status === 'RUNNING' || run.status === 'READY') continue
 
-      if (run.status !== 'SUCCEEDED' || !run.defaultDatasetId) {
-        await markFailed(service, row.id, 'actor_error', run.usageTotalUsd)
-        failed += 1
-        continue
-      }
-
-      const items = await fetchDatasetItems(run.defaultDatasetId)
-
-      // SUCCEEDED is not success — a private profile scrapes cleanly and produces nothing.
-      if (!isUsableDataset(items)) {
-        await markFailed(service, row.id, 'private_or_unavailable', run.usageTotalUsd)
-        failed += 1
-        continue
-      }
-
-      const images = collectImagesFromDataset(row.source_type, items)
-      const mirrorResult = await mirrorAll(
-        service,
-        images.map((img) => ({
-          brandKitId: row.brand_kit_id,
-          clientWorkspaceId: row.client_workspace_id,
-          ingestRunId: row.id,
-          sourceUrl: img.url,
-          kind: img.kind,
-          caption: img.caption,
-          sourceType: row.source_type as 'instagram' | 'youtube' | 'website',
-          sourcePostUrl: img.sourcePostUrl,
-          sourcePostKey: img.sourcePostKey,
-          sourceTimestamp: img.sourceTimestamp,
-          slideIndex: img.slideIndex,
-          slideCount: img.slideCount,
-        })),
-      )
-
-      // Same enrichment the webhook does — parity, via the one shared helper. A lost-webhook
-      // recovery must produce the same visual identity, or the reconciler is a second bug.
-      await storeVisualIdentityFromIngest(service, {
-        brandKitId: row.brand_kit_id,
-        ingestRunId: row.id,
-      })
-
-      await service
-        .from('brand_kit_ingest_runs')
-        .update({
-          ...mirrorRunUpdate(mirrorResult),
-          item_count: items.length,
-          cost_usd: run.usageTotalUsd,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', row.id)
-
-      // #345 parity: score reference images for text density, same as the webhook. Best-effort, and
-      // AFTER the run is marked `completed` — a slow/killed scoring pass must not leave the run
-      // non-terminal, or this very reconciler would re-process and re-spend it next cycle.
-      await scoreIngestRunAssets(service, row.id)
-
-      recovered += 1
+      const result = await finalizeClaimedIngestRun(service, row, run)
+      if (result === 'completed') recovered += 1
+      else failed += 1
     } catch (e) {
       console.error(`[ingest-reconcile] ${row.id} failed:`, (e as Error).message)
     }
@@ -184,21 +126,4 @@ export async function GET(req: NextRequest) {
   }
 
   return NextResponse.json({ ok: true, checked: rows.length, recovered, failed })
-}
-
-async function markFailed(
-  service: Awaited<ReturnType<typeof createServiceClient>>,
-  id: string,
-  reason: string,
-  costUsd: number | null,
-) {
-  await service
-    .from('brand_kit_ingest_runs')
-    .update({
-      status: 'failed',
-      failure_reason: reason,
-      cost_usd: costUsd,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', id)
 }

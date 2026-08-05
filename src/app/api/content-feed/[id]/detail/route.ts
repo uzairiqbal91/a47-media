@@ -3,7 +3,9 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { extractBestText } from '@/lib/social/post-capabilities'
+import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import type { ContentOutputDetails } from '@/types/content-output'
+import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 
 export const maxDuration = 30
 
@@ -89,6 +91,30 @@ export async function GET(
     fmt?.spec_name ?? '',
     outputDetails,
   )
+  let renderVariants = await listCarouselRenderVariants(service, row.id as string).catch((variantError) => {
+    console.error('[content-feed detail] render variants query failed:', variantError)
+    return [] as CarouselRenderVariant[]
+  })
+  if (renderVariants.length === 0 && ((row.generated_image_urls as string[] | null) ?? []).length > 0) {
+    const legacyUrls = (row.generated_image_urls as string[] | null) ?? []
+    renderVariants = [{
+      id: `legacy-${row.id}`,
+      contentOutputId: row.id as string,
+      runId: row.run_id as string,
+      clientWorkspaceId: row.client_workspace_id as string,
+      method: 'html_css',
+      status: readCarouselQaFromCarouselCopy(row.carousel_copy)?.status === 'failed' ? 'failed' : 'needs_review',
+      attemptNumber: 0,
+      isSelected: true,
+      imageUrls: legacyUrls,
+      qaSnapshot: readCarouselQaFromCarouselCopy(row.carousel_copy) as unknown as Record<string, unknown> | null,
+      renderMetadata: { renderer: 'html_css', legacy: true, expected_count: legacyUrls.length },
+      model: null,
+      promptVersion: null,
+      createdAt: '',
+      updatedAt: '',
+    }]
+  }
 
   // A failed query here is indistinguishable from "nothing connected / nothing
   // posted" once it collapses to [], which would silently render the publish
@@ -125,7 +151,9 @@ export async function GET(
     rejectionReason: row.rejection_reason ?? null,
     content: row.content ?? null,
     carouselCopy: row.carousel_copy ?? null,
+    carouselQa: readCarouselQaFromCarouselCopy(row.carousel_copy),
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
+    renderVariants,
     infographicImage: row.infographic_image ?? null,
     heroImage: row.hero_image ?? null,
     audioFile,

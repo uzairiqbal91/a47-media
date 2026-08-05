@@ -297,7 +297,7 @@ RULES:
 - NEVER include any text, words, titles, captions, or typography in the prompt
 - The result should describe a single still frame`,
           videoPromptText,
-          { model: GEMINI_FLASH_MODEL, temperature: 0.2, maxTokens: 512, timeout: 10_000 }
+          { model: GEMINI_FLASH_MODEL, temperature: 0.2, maxTokens: 1024, timeout: 10_000 }
         )
         if (!correctedPrompt || correctedPrompt.length < 10) {
           correctedPrompt = videoPromptText // fallback to raw prompt

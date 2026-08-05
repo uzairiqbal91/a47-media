@@ -16,6 +16,7 @@ import { TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-reference
 const WS = 'ws-1'
 
 interface AssetRow {
+  id?: string
   storage_path: string
   ingest_run_id: string | null
   is_usable: boolean | null
@@ -97,6 +98,42 @@ describe('AE1 — no attachment: brand images + style directive (R7/R8)', () => 
     ])
     expect(branding.adHocCount).toBe(0)
     expect(branding.refTier).toBe('uploaded')
+  })
+
+  it('operator-selected carousel slides take priority over newer uploads and scraped assets', async () => {
+    const selectedA = '11111111-1111-4111-8111-111111111111'
+    const selectedB = '22222222-2222-4222-8222-222222222222'
+    const { client } = makeClient({
+      visualIdentity: {
+        ...VI,
+        style_reference_asset_ids: [selectedA, selectedB],
+      },
+      assets: [
+        { ...uploadedAsset(`${WS}/kit-1/upload.jpg`), id: '33333333-3333-4333-8333-333333333333' },
+        {
+          id: selectedB,
+          storage_path: `${WS}/kit-1/selected-b.jpg`,
+          ingest_run_id: 'run-1',
+          is_usable: true,
+          text_density: 0.2,
+        },
+        {
+          id: selectedA,
+          storage_path: `${WS}/kit-1/selected-a.jpg`,
+          ingest_run_id: 'run-1',
+          is_usable: true,
+          text_density: 0.1,
+        },
+      ],
+    })
+
+    const branding = await loadClientImageBranding(WS, client)
+
+    expect(branding.referenceImageUrls).toEqual([
+      `signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/selected-a.jpg`,
+      `signed:${BRAND_KIT_BUCKET}:${WS}/kit-1/selected-b.jpg`,
+    ])
+    expect(branding.refTier).toBe('scraped')
   })
 })
 

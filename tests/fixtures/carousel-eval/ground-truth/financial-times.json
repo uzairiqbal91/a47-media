@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "accountId": "financial-times",
+  "slides": [
+    {
+      "position": 1,
+      "evaluation": "score",
+      "slideType": "full_bleed_overlay",
+      "components": [
+        {
+          "role": "media",
+          "box": { "x": 0, "y": 0, "width": 1, "height": 1 }
+        },
+        {
+          "role": "headline",
+          "box": { "x": 0.07, "y": 0.08, "width": 0.55, "height": 0.16 },
+          "align": "left",
+          "uppercase": false
+        },
+        {
+          "role": "decoration",
+          "box": { "x": 0.61, "y": 0.13, "width": 0.05, "height": 0.05 }
+        }
+      ]
+    },
+    {
+      "position": 2,
+      "evaluation": "score",
+      "slideType": "image_text_split",
+      "components": [
+        {
+          "role": "media",
+          "box": { "x": 0, "y": 0, "width": 1, "height": 0.66 }
+        },
+        {
+          "role": "body",
+          "box": { "x": 0.07, "y": 0.72, "width": 0.86, "height": 0.2 },
+          "align": "left"
+        }
+      ]
+    },
+    {
+      "position": 3,
+      "evaluation": "score",
+      "slideType": "figure",
+      "components": [
+        {
+          "role": "headline",
+          "box": { "x": 0.07, "y": 0.08, "width": 0.86, "height": 0.12 },
+          "align": "left"
+        },
+        {
+          "role": "figure",
+          "box": { "x": 0.07, "y": 0.22, "width": 0.86, "height": 0.65 }
+        }
+      ]
+    },
+    {
+      "position": 4,
+      "evaluation": "score",
+      "slideType": "image_text_split",
+      "components": [
+        {
+          "role": "body",
+          "box": { "x": 0.06, "y": 0.05, "width": 0.88, "height": 0.25 },
+          "align": "left"
+        },
+        {
+          "role": "media",
+          "box": { "x": 0, "y": 0.32, "width": 1, "height": 0.68 }
+        }
+      ]
+    }
+  ]
+}

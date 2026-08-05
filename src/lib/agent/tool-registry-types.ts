@@ -4,6 +4,7 @@ export const EXPECTED_AGENT_TOOLS = [
   'research_topic',
   'search_articles',
   'generate_full_pipeline',
+  'edit_carousel_image',
   'get_workspace_status',
   'review_content',
   'list_content_feed',

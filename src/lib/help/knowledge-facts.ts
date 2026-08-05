@@ -44,14 +44,14 @@ export type HelpTier = 'self-serve' | 'staff'
 /**
  * Which surface an image-model list describes.
  *   - `studio`   — the AI Images page (`/dashboard/ai-images`), where every model is selectable.
- *   - `pipeline` — automated content generation, which stays on Seedream 5.0 Lite. Pro is a
- *                  studio-only model (ARCHITECTURE.md: "AI Images studio ONLY — pipelines stay
- *                  on Lite, $0.09 vs $0.035/image").
+ *   - `pipeline` — automated content generation. Auto-routing still omits Seedream 5.0 Pro,
+ *                  but an operator or Mission Control may select it explicitly for reference-
+ *                  guided carousel generation and subsequent localized edits.
  */
 export type ImageSurface = 'studio' | 'pipeline'
 
-/** Models the automated pipelines never select. */
-const PIPELINE_EXCLUDED_IMAGE_MODELS: readonly ImageModelId[] = ['seedream-pro']
+/** Models unavailable to automated pipelines, including explicit operator selection. */
+const PIPELINE_EXCLUDED_IMAGE_MODELS: readonly ImageModelId[] = []
 
 const perCreditFormat = new Intl.NumberFormat('en-US', {
   style: 'currency',
@@ -136,12 +136,15 @@ export function renderImageModels(surface: ImageSurface): string {
   const ids = (Object.keys(AI_IMAGE_MODELS) as ImageModelId[]).filter(
     (id) => surface === 'studio' || !PIPELINE_EXCLUDED_IMAGE_MODELS.includes(id)
   )
-  return ids
+  const models = ids
     .map((id) => {
       const m = AI_IMAGE_MODELS[id]
       return `- ${m.label} (${m.provider}) — ${m.description}`
     })
     .join('\n')
+  return surface === 'pipeline'
+    ? `${models}\n- Pipeline routing note — Seedream 5.0 Pro requires explicit operator or agent selection; auto-routing does not choose it.`
+    : models
 }
 
 export function renderImageCosts(): string {

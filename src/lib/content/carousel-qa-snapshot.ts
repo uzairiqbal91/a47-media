@@ -1,0 +1,365 @@
+import { z } from 'zod'
+
+export const CAROUSEL_QA_SNAPSHOT_VERSION = 1 as const
+
+const qaStatusSchema = z.enum(['rendering', 'pass', 'needs_review', 'failed', 'unknown'])
+const reasonCodeSchema = z.string().trim().min(1).max(100)
+const optionalText = z.string().trim().min(1).max(2_048).optional()
+
+const ADVERSE_ASSET_REASON_CODES = new Set([
+  'no_eligible_real_image',
+  'no_semantic_image_match',
+  'vision_matcher_unavailable',
+  'research_source_limit_exhausted',
+  'real_image_fetch_failed',
+  'rights_review_required',
+  'ai_generation_failed',
+])
+
+const HARD_CAROUSEL_QA_REASON_CODES = new Set([
+  'body_incomplete',
+  'headline_required',
+  'body_required',
+  'headline_forbidden',
+  'body_forbidden',
+  'headline_overflow',
+  'body_overflow',
+  'copy_fit_exhausted',
+  'required_copy_unrenderable',
+  'missing_rendered_slide',
+  'render_failed',
+])
+
+const fontSnapshotSchema = z.object({
+  requestedFamily: optionalText,
+  resolvedFamily: optionalText,
+  file: optionalText,
+  source: optionalText,
+  selectionSource: optionalText,
+  confidence: z.number().min(0).max(1).nullable().optional(),
+  exact: z.boolean().optional(),
+  loaded: z.boolean(),
+  fallbackReason: optionalText,
+})
+
+const slotMetricSchema = z.object({
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+  lines: z.number().int().min(0),
+  overflow: z.boolean(),
+})
+
+export const carouselQaSlideSnapshotSchema = z.object({
+  position: z.number().int().positive(),
+  status: qaStatusSchema,
+  reasonCodes: z.array(reasonCodeSchema).max(50),
+  rendered: z.boolean(),
+  style: z.object({
+    archetypeId: optionalText,
+    archetypeRole: optionalText,
+    referenceArchetype: optionalText,
+    paletteSource: optionalText,
+  }),
+  asset: z.object({
+    type: optionalText,
+    reasonCode: optionalText,
+    sourceUrl: optionalText,
+    candidateId: optionalText,
+    matchScore: z.number().nullable().optional(),
+    assigned: z.boolean(),
+    rendered: z.boolean(),
+  }),
+  fonts: z.object({
+    heading: fontSnapshotSchema,
+    body: fontSnapshotSchema,
+    bodyBold: fontSnapshotSchema,
+    accent: fontSnapshotSchema,
+  }),
+  copyFit: z.object({
+    status: z.enum(['pass', 'rewrite_failed', 'blocked', 'unknown']),
+    reasons: z.array(reasonCodeSchema).max(50),
+    rewriteAttempts: z.number().int().min(0),
+    fitScale: z.number().nullable(),
+    headlineLines: z.number().int().min(0),
+    bodyLines: z.number().int().min(0),
+    headlineOverflow: z.boolean(),
+    bodyOverflow: z.boolean(),
+    slots: z.record(z.string(), slotMetricSchema).optional(),
+  }),
+})
+
+export const carouselQaSummarySchema = z.object({
+  status: qaStatusSchema,
+  renderedCount: z.number().int().min(0),
+  expectedCount: z.number().int().min(0),
+  reasonCodes: z.array(reasonCodeSchema).max(50),
+  safeSummary: z.string().trim().min(1).max(1_000),
+})
+
+export const carouselQaSnapshotSchema = carouselQaSummarySchema.extend({
+  version: z.literal(CAROUSEL_QA_SNAPSHOT_VERSION),
+  generatedAt: z.string().datetime({ offset: true }),
+  runId: z.string().trim().min(1).max(500),
+  contentOutputId: z.string().trim().min(1).max(500),
+  paletteStatus: z.enum(['pass', 'degraded', 'unknown']),
+  slides: z.array(carouselQaSlideSnapshotSchema).max(30),
+})
+
+export type CarouselQaStatus = z.infer<typeof qaStatusSchema>
+export type CarouselQaSummary = z.infer<typeof carouselQaSummarySchema>
+export type CarouselQaSnapshot = z.infer<typeof carouselQaSnapshotSchema>
+
+type BuildCarouselQaSnapshotInput = Readonly<{
+  runId: string
+  contentOutputId: string
+  phase: 'rendering' | 'complete' | 'failed'
+  expectedSlideCount: number
+  imageUrls: readonly string[]
+  renderMetadata: Record<string, unknown>
+}>
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
+}
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.map(record) : []
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function number(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function boolean(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined
+}
+
+function boundedReasonCodes(values: Iterable<unknown>): string[] {
+  return Array.from(new Set(Array.from(values)
+    .map(text)
+    .filter((value): value is string => Boolean(value))
+    .map((value) => value.slice(0, 100))))
+    .slice(0, 50)
+}
+
+function fontSnapshot(input: {
+  requestedFamily?: unknown
+  provenance?: unknown
+  loaded?: unknown
+}): z.infer<typeof fontSnapshotSchema> {
+  const provenance = record(input.provenance)
+  return {
+    requestedFamily: text(input.requestedFamily),
+    resolvedFamily: text(provenance.family),
+    file: text(provenance.file),
+    source: text(provenance.source),
+    selectionSource: text(provenance.selectionSource),
+    confidence: number(provenance.confidence) ?? null,
+    exact: boolean(provenance.exact),
+    loaded: boolean(input.loaded) ?? false,
+    fallbackReason: text(provenance.fallbackReason),
+  }
+}
+
+function safeSummary(
+  status: CarouselQaStatus,
+  renderedCount: number,
+  expectedCount: number,
+  reasonCodes: string[],
+): string {
+  if (status === 'rendering') return `Rendering carousel slides (${renderedCount}/${expectedCount}).`
+  if (status === 'pass') return `Rendered ${renderedCount}/${expectedCount} slides; all runtime checks passed.`
+  if (status === 'failed') {
+    return `Carousel render failed (${renderedCount}/${expectedCount} slides available). Review: ${reasonCodes.join(', ') || 'render_failed'}.`
+  }
+  if (status === 'needs_review') {
+    return `Rendered ${renderedCount}/${expectedCount} slides; review required for: ${reasonCodes.join(', ')}.`
+  }
+  return 'Carousel QA evidence is unavailable.'
+}
+
+export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): CarouselQaSnapshot {
+  const metadata = input.renderMetadata
+  const metrics = records(metadata.layout_metrics)
+  const decisions = records(metadata.asset_decisions)
+  const resolvedTheme = record(metadata.resolved_theme)
+  const provenance = record(resolvedTheme.font_provenance)
+  const palette = record(metadata.palette_analysis)
+  const paletteStatus = palette.status === 'pass' || palette.status === 'degraded'
+    ? palette.status
+    : 'unknown'
+  const renderedCount = input.imageUrls.filter(Boolean).length
+
+  const slides = Array.from({ length: input.expectedSlideCount }, (_, index) => {
+    const position = index + 1
+    const metric = metrics.find((candidate) => number(candidate.position) === position) ?? {}
+    const decision = decisions.find((candidate) => number(candidate.position) === position) ?? {}
+    const reasons: unknown[] = []
+    const rendered = Boolean(input.imageUrls[index])
+
+    if (!rendered) reasons.push('missing_rendered_slide')
+    if (metric.copyFitStatus === 'rewrite_failed') reasons.push('copy_rewrite_failed')
+    if (metric.copyFitStatus === 'blocked') {
+      reasons.push('copy_fit_exhausted', 'required_copy_unrenderable')
+      if (Array.isArray(metric.copyFitReasons)) reasons.push(...metric.copyFitReasons)
+    }
+    if (metric.headlineOverflow === true) reasons.push('headline_overflow')
+    if (metric.bodyOverflow === true) reasons.push('body_overflow')
+    if ((number(metric.fitScale) ?? 1) < 0.94) reasons.push('copy_fit_below_threshold')
+    if (metric.headingFontLoaded === false && (number(metric.headlineLines) ?? 0) > 0) {
+      reasons.push('heading_font_not_loaded')
+    }
+    if (metric.bodyFontLoaded === false && (number(metric.bodyLines) ?? 0) > 0) {
+      reasons.push('body_font_not_loaded')
+    }
+    if (decision.image_assigned === true && decision.image_rendered === false) {
+      reasons.push('assigned_image_not_rendered')
+    }
+    if (decision.asset_type === 'ai_fallback') reasons.push('ai_fallback_used')
+    if (decision.asset_type === 'typographic_fallback') reasons.push('typographic_fallback_used')
+    if (Array.isArray(decision.reason_codes)) {
+      reasons.push(...decision.reason_codes.filter(
+        (reason): reason is string => typeof reason === 'string' && ADVERSE_ASSET_REASON_CODES.has(reason),
+      ))
+    }
+    if (typeof decision.reason_code === 'string' && ADVERSE_ASSET_REASON_CODES.has(decision.reason_code)) {
+      reasons.push(decision.reason_code)
+    }
+
+    const reasonCodes = boundedReasonCodes(reasons)
+    const status: CarouselQaStatus = input.phase === 'rendering'
+      ? 'rendering'
+      : !rendered
+        ? 'failed'
+        : reasonCodes.length > 0
+          ? 'needs_review'
+          : 'pass'
+
+    const slotResult = z.record(z.string(), slotMetricSchema).safeParse(metric.slotMetrics)
+    const copyReasons = boundedReasonCodes([
+      ...(Array.isArray(metric.copyFitReasons) ? metric.copyFitReasons : []),
+    ])
+
+    return {
+      position,
+      status,
+      reasonCodes,
+      rendered,
+      style: {
+        archetypeId: text(decision.style_archetype_id),
+        archetypeRole: text(decision.style_archetype_role),
+        referenceArchetype: text(decision.reference_archetype),
+        paletteSource: text(decision.palette_source),
+      },
+      asset: {
+        type: text(decision.asset_type),
+        reasonCode: text(decision.reason_code),
+        sourceUrl: text(decision.source_url),
+        candidateId: text(decision.candidate_id),
+        matchScore: number(decision.match_score) ?? null,
+        assigned: boolean(decision.image_assigned) ?? false,
+        rendered: boolean(decision.image_rendered) ?? false,
+      },
+      fonts: {
+        heading: fontSnapshot({
+          requestedFamily: resolvedTheme.heading_font,
+          provenance: provenance.heading,
+          loaded: metric.headingFontLoaded,
+        }),
+        body: fontSnapshot({
+          provenance: provenance.body,
+          loaded: metric.bodyFontLoaded,
+        }),
+        bodyBold: fontSnapshot({
+          provenance: provenance.bodyBold,
+          loaded: metric.bodyBoldFontLoaded,
+        }),
+        accent: fontSnapshot({
+          provenance: provenance.accent,
+          loaded: metric.accentFontLoaded,
+        }),
+      },
+      copyFit: {
+        status: metric.copyFitStatus === 'pass' ||
+          metric.copyFitStatus === 'rewrite_failed' ||
+          metric.copyFitStatus === 'blocked'
+          ? metric.copyFitStatus
+          : 'unknown',
+        reasons: copyReasons,
+        rewriteAttempts: Math.max(0, Math.trunc(number(metric.copyRewriteAttempts) ?? 0)),
+        fitScale: number(metric.fitScale) ?? null,
+        headlineLines: Math.max(0, Math.trunc(number(metric.headlineLines) ?? 0)),
+        bodyLines: Math.max(0, Math.trunc(number(metric.bodyLines) ?? 0)),
+        headlineOverflow: boolean(metric.headlineOverflow) ?? false,
+        bodyOverflow: boolean(metric.bodyOverflow) ?? false,
+        ...(slotResult.success ? { slots: slotResult.data } : {}),
+      },
+    }
+  })
+
+  const summaryReasons: unknown[] = slides.flatMap((slide) => slide.reasonCodes)
+  if (paletteStatus === 'degraded') summaryReasons.push('palette_measurement_unavailable')
+  if (input.phase === 'failed') summaryReasons.push('render_failed')
+  if (input.phase !== 'rendering' && renderedCount < input.expectedSlideCount) {
+    summaryReasons.push('missing_rendered_slide')
+  }
+  const reasonCodes = boundedReasonCodes(summaryReasons)
+  const status: CarouselQaStatus = input.phase === 'rendering'
+    ? 'rendering'
+    : input.phase === 'failed' || renderedCount < input.expectedSlideCount
+      ? 'failed'
+      : reasonCodes.length > 0
+        ? 'needs_review'
+        : 'pass'
+
+  return carouselQaSnapshotSchema.parse({
+    version: CAROUSEL_QA_SNAPSHOT_VERSION,
+    generatedAt: new Date().toISOString(),
+    runId: input.runId,
+    contentOutputId: input.contentOutputId,
+    status,
+    renderedCount,
+    expectedCount: input.expectedSlideCount,
+    reasonCodes,
+    safeSummary: safeSummary(status, renderedCount, input.expectedSlideCount, reasonCodes),
+    paletteStatus,
+    slides,
+  })
+}
+
+export function summarizeCarouselQa(snapshot: CarouselQaSnapshot): CarouselQaSummary {
+  return carouselQaSummarySchema.parse({
+    status: snapshot.status,
+    renderedCount: snapshot.renderedCount,
+    expectedCount: snapshot.expectedCount,
+    reasonCodes: snapshot.reasonCodes,
+    safeSummary: snapshot.safeSummary,
+  })
+}
+
+export function readCarouselQaSnapshot(value: unknown): CarouselQaSnapshot | null {
+  const parsed = carouselQaSnapshotSchema.safeParse(value)
+  return parsed.success ? parsed.data : null
+}
+
+export function readCarouselQaFromCarouselCopy(value: unknown): CarouselQaSnapshot | null {
+  const copy = record(value)
+  const metadata = record(copy.render_metadata)
+  return readCarouselQaSnapshot(metadata.qa_snapshot)
+}
+
+export function carouselQaHasHardBlocker(
+  qa: CarouselQaSnapshot | CarouselQaSummary | null | undefined,
+): boolean {
+  if (!qa) return false
+  if (qa.status === 'failed') return true
+  return qa.reasonCodes.some((reason) => HARD_CAROUSEL_QA_REASON_CODES.has(reason))
+}

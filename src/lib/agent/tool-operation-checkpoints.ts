@@ -4,6 +4,13 @@ import type { AgentToolName } from './tool-registry-types'
 
 const checkpointId = z.string().trim().min(1).max(500)
 const checkpointIdList = z.array(checkpointId).max(100)
+const carouselQaSummaryCheckpoint = z.object({
+  status: z.enum(['rendering', 'pass', 'needs_review', 'failed', 'unknown']),
+  renderedCount: z.number().int().min(0).max(30),
+  expectedCount: z.number().int().min(0).max(30),
+  reasonCodes: z.array(z.string().trim().min(1).max(100)).max(50),
+  safeSummary: z.string().trim().min(1).max(1_000),
+})
 
 /**
  * Pipeline checkpoints keep a bounded identity set in the ledger. Handler returns from
@@ -34,6 +41,20 @@ const skippedArtifactCheckpoint = z.union([
     runId: checkpointId,
     contentOutputId: checkpointId,
     artifactId: checkpointId,
+  }),
+  pipelineCheckpoint({
+    runId: checkpointId,
+    contentOutputId: checkpointId,
+    skipped: z.literal(true),
+  }),
+])
+
+const carouselArtifactCheckpoint = z.union([
+  pipelineCheckpoint({
+    runId: checkpointId,
+    contentOutputId: checkpointId,
+    artifactId: checkpointId,
+    qa: carouselQaSummaryCheckpoint.optional(),
   }),
   pipelineCheckpoint({
     runId: checkpointId,
@@ -77,12 +98,20 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       contentOutputId: checkpointId,
       compliancePieceId: checkpointId.nullable(),
     }),
-    'render-carousel': skippedArtifactCheckpoint,
+    'render-carousel': carouselArtifactCheckpoint,
     'synthesize-audio': skippedArtifactCheckpoint,
     finalize: pipelineCheckpoint({
       runId: checkpointId,
       contentOutputId: checkpointId,
     }),
+  },
+  edit_carousel_image: {
+    edit_image: z.object({
+      contentOutputId: checkpointId,
+      sourceVariantId: checkpointId,
+      variantId: checkpointId,
+      slideNumber: z.number().int().min(1).max(20),
+    }).strict(),
   },
   get_workspace_status: {},
   review_content: {

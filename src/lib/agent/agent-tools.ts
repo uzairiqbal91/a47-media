@@ -30,8 +30,16 @@ import {
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
   clampIntentInt,
+  isCarouselFidelityMode,
+  resolveCarouselRenderMethod,
   type FormatIntent,
 } from '@/lib/content/format-intent'
+import { isCarouselAiImageModel } from '@/lib/content/carousel-ai-models'
+import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
+import type {
+  SeedreamBoundingBoxSelection,
+  SeedreamEditSelection,
+} from '@/lib/content/carousel-seedream-edit'
 import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/lib/ai/research-topic'
 import { normalizeSources, type Source } from '@/lib/content/sources'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
@@ -48,6 +56,7 @@ import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity, resolveWorkspaceVoiceSlug } from '@/lib/brand/brand-identity'
+import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
 import { resolveWorkspaceReferences, TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
 import { resolveSocialPostMedia, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 import {
@@ -510,6 +519,7 @@ function claimCheckOverrideRefusal(args: Record<string, unknown>): string | null
 }
 
 const EFFECT_TOOL_NAMES = new Set<AgentToolName>([
+  'edit_carousel_image',
   'publish_content',
   'render_video',
   'generate_video',
@@ -694,6 +704,7 @@ export async function executeAgentTool(
 }
 
 export type AgentEffectToolName =
+  | 'edit_carousel_image'
   | 'publish_content'
   | 'render_video'
   | 'generate_video'
@@ -759,6 +770,9 @@ export async function executeAgentEffectTool(
 
     let result: ToolExecutionResult
     switch (toolName) {
+      case 'edit_carousel_image':
+        result = await executeEditCarouselImage(validatedArgs, actor, serviceClient)
+        break
       case 'publish_content':
         result = await executePublishContent(validatedArgs, userId, actor, serviceClient)
         break
@@ -1102,6 +1116,29 @@ async function executeGenerateFullPipeline(
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
+  const carouselFidelityMode = isCarouselFidelityMode(args.carousel_fidelity_mode)
+    ? args.carousel_fidelity_mode
+    : undefined
+  const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
+  const carouselImageModel = isCarouselAiImageModel(args.carousel_image_model)
+    ? args.carousel_image_model
+    : undefined
+  const carouselRenderMethod = resolveCarouselRenderMethod(
+    args.carousel_render_method,
+    carouselImageModel,
+  )
+
+  if (
+    modality === 'carousel'
+    && carouselFidelityMode === 'brand_adapted'
+    && !carouselStyleMismatchAcknowledged
+  ) {
+    return {
+      success: false,
+      error:
+        'Brand-adapted carousel counts require explicit operator acknowledgement. Explain that slides beyond the selected reference are extrapolated and will not match it position-for-position, then retry with acknowledge_style_count_mismatch: true only if the operator agrees.',
+    }
+  }
 
   // Plan 2026-07-22-004 (R10/U2): optional ad-hoc reference images — chat attachments or a
   // re-hosted URL from read_image_url. Validate against the ACTING workspace's own-storage
@@ -1197,6 +1234,12 @@ async function executeGenerateFullPipeline(
       modality,
       description: formatDescription,
       ...(targetSlides ? { slides: targetSlides } : {}),
+      ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
+      ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
+        ? { carouselStyleMismatchAcknowledged: true }
+        : {}),
+      ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
@@ -1282,6 +1325,11 @@ async function executeGenerateFullPipeline(
       // agent enter the gate through one code path. Calling it again here would return
       // `already_bound` and tell the agent its regulated piece was NOT gated when it was.
       gatedForApproval: contentResult.gatedForApproval,
+      ...(() => {
+        const carouselCopy = contentResult.contentData?.carousel_copy
+        const carouselStyleContract = readCarouselStyleContractFromCopy(carouselCopy)
+        return carouselStyleContract ? { carouselStyleContract } : {}
+      })(),
       // ENG-179 (R6): a graphic's PICTURE is rendered off the request by the graphics queue, so the
       // turn ends here with the copy and caption saved and the image outstanding.
       //
@@ -1386,6 +1434,45 @@ async function executeGetWorkspaceStatus(
 }
 
 // ─── New Tool Executors (Phase 1: review loop) ───
+
+async function executeEditCarouselImage(
+  args: Record<string, unknown>,
+  scoped: WorkspaceActorSession,
+  _serviceClient: SupabaseClient,
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id ?? '')
+  const sourceVariantId = String(args.variant_id ?? '')
+  const slideNumber = Number(args.slide_number)
+  const instruction = String(args.instruction ?? '')
+  const selection = args.selection as SeedreamEditSelection
+  const protectedAreas = Array.isArray(args.protected_areas)
+    ? args.protected_areas as SeedreamBoundingBoxSelection[]
+    : undefined
+
+  const variant = await editSeedreamCarouselVariant({
+    client: scoped.client,
+    workspaceId: scoped.workspaceId,
+    contentOutputId,
+    sourceVariantId,
+    slideIndex: slideNumber - 1,
+    instruction,
+    selection,
+    protectedAreas,
+  })
+
+  return {
+    success: true,
+    data: {
+      contentOutputId,
+      sourceVariantId,
+      variantId: variant.id,
+      slideNumber,
+      status: 'needs_review',
+      selected: false,
+      model: 'seedream-pro',
+    },
+  }
+}
 
 async function executeReviewContent(
   args: Record<string, unknown>,

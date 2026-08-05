@@ -51,7 +51,8 @@ describe('generateContentForRun free-form guards (#369)', () => {
     // Stage 2: intent.slides overrides, but the legacy CAROUSEL_SLIDE_COUNTS
     // fallback must remain for non-free-form runs — and the whole expression
     // must pass through the 1-20 clamp (unit-tested in format-intent.test.ts).
-    expect(body).toMatch(/clampSlideCount\(intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7\)/)
+    expect(body).toMatch(/const requestedSlideCount = clampSlideCount\([\s\S]*intent\?\.slides \?\? CAROUSEL_SLIDE_COUNTS\[format\.spec_name\] \?\? 7[\s\S]*\)/)
+    expect(body).toContain('const slideCount = styleContract.slideCount')
   })
 
   it('free-form text still grounds in the selected angle and storyboard outline', () => {

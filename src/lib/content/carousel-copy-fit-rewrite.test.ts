@@ -1,0 +1,183 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const openRouterMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/ai/openrouter', () => ({
+  HAIKU_MODEL: 'test-haiku',
+  callOpenRouter: openRouterMock,
+  parseAIResponse: (value: string) => JSON.parse(value),
+}))
+
+import { rewriteCarouselCopyToFit } from '@/lib/content/carousel-copy-fit'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+
+const slide = {
+  position: 2,
+  kind: 'news' as const,
+  headline: 'The Money Split',
+  body: 'Bahrain and Malaysia divide the costs.',
+  resolvedImageUrl: 'data:image/png;base64,abc',
+  asset: { assetType: 'real_photo' as const, reasonCode: 'verified_source_relevant_image' as const },
+}
+
+const exactEightWordProfile = {
+  ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+  referenceSequence: [{
+    position: 2,
+    archetypeId: 'photo-explainer',
+    layout: {
+      source: 'reconciled_component_analysis' as const,
+      confidence: 0.9,
+      warnings: [],
+      headlineSlot: {
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline,
+        presence: 'required' as const,
+        observedWords: 8,
+        minWords: 7,
+        maxWords: 8,
+      },
+      bodySlot: {
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.body,
+        presence: 'optional' as const,
+        minWords: 0,
+        maxWords: 30,
+      },
+    },
+  }],
+}
+
+describe('rewriteCarouselCopyToFit', () => {
+  afterEach(() => {
+    delete process.env.OPENROUTER_API_KEY
+    openRouterMock.mockReset()
+  })
+
+  it('returns a bounded rewrite whose highlight is present in the headline', async () => {
+    process.env.OPENROUTER_API_KEY = 'test'
+    openRouterMock.mockResolvedValue(JSON.stringify({
+      headline: 'How Malaysia and Bahrain Split Formula One Revenue',
+      body: 'Bahrain pays the hosting fee while Malaysia funds track preparation. Bahrain receives ticket revenue and controls pricing under the arrangement.',
+      highlightPhrase: 'Split Formula One Revenue',
+    }))
+
+    const result = await rewriteCarouselCopyToFit({
+      slide,
+      metric: { headlineLines: 1, bodyLines: 2, fitScale: 1 },
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      articleTitle: 'Malaysia and Bahrain announce Formula One arrangement',
+      articleSummary: 'The parties divide hosting costs and ticket revenue.',
+      reasons: ['headline_underfilled', 'body_underfilled'],
+      siblingSlides: [{
+        position: 1,
+        kind: 'cover',
+        headline: 'Malaysia Will Host the 2026 Bahrain Grand Prix',
+        body: 'The race moves to Sepang under a new arrangement.',
+      }],
+    })
+
+    expect(result?.headline).toContain(result?.highlightPhrase)
+    expect(openRouterMock).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.stringContaining('target 2 rendered lines'),
+      expect.objectContaining({ maxRetries: 1, responseFormat: { type: 'json_object' } }),
+    )
+  })
+
+  it('rejects a highlight phrase that is not in the rewritten headline', async () => {
+    process.env.OPENROUTER_API_KEY = 'test'
+    openRouterMock.mockResolvedValue(JSON.stringify({
+      headline: 'How Malaysia and Bahrain Split Formula One Revenue',
+      body: 'Bahrain pays the hosting fee while Malaysia funds track preparation.',
+      highlightPhrase: 'Unrelated phrase',
+    }))
+
+    await expect(rewriteCarouselCopyToFit({
+      slide,
+      metric: { headlineLines: 1, bodyLines: 2, fitScale: 1 },
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      articleTitle: 'Formula One arrangement',
+      articleSummary: '',
+      reasons: ['headline_underfilled'],
+      siblingSlides: [],
+    })).resolves.toBeNull()
+  })
+
+  it('rejects rewrites outside the exact reference word range', async () => {
+    process.env.OPENROUTER_API_KEY = 'test'
+    openRouterMock.mockResolvedValue(JSON.stringify({
+      headline: 'Malaysia invests in AI access',
+      body: 'The programme provides temporary access to popular artificial intelligence tools.',
+      highlightPhrase: 'AI access',
+    }))
+
+    await expect(rewriteCarouselCopyToFit({
+      slide,
+      metric: { headlineLines: 1, bodyLines: 2, fitScale: 1 },
+      profile: exactEightWordProfile,
+      articleTitle: 'Malaysia offers AI subscriptions to young people',
+      articleSummary: 'The programme will support 100,000 people.',
+      reasons: ['headline_underfilled'],
+      siblingSlides: [],
+    })).resolves.toBeNull()
+  })
+
+  it('rejects a bounded rewrite that still ends mid-sentence', async () => {
+    process.env.OPENROUTER_API_KEY = 'test'
+    openRouterMock.mockResolvedValue(JSON.stringify({
+      headline: 'How Malaysia and Bahrain Split Formula One Revenue',
+      body: 'Bahrain pays the hosting fee while Malaysia funds preparation for.',
+      highlightPhrase: 'Formula One Revenue',
+    }))
+
+    await expect(rewriteCarouselCopyToFit({
+      slide,
+      metric: { headlineLines: 1, bodyLines: 2, fitScale: 1 },
+      profile: DEFAULT_CAROUSEL_STYLE_PROFILE,
+      articleTitle: 'Formula One arrangement',
+      articleSummary: 'The parties divide costs and revenue.',
+      reasons: ['body_incomplete'],
+      siblingSlides: [],
+    })).resolves.toBeNull()
+  })
+
+  it('accepts a meaningful rewrite inside the exact range and preserves figures', async () => {
+    process.env.OPENROUTER_API_KEY = 'test'
+    openRouterMock.mockResolvedValue(JSON.stringify({
+      headline: 'Malaysia brings practical AI access to 100,000 youths',
+      body: 'The programme provides temporary access to popular artificial intelligence tools.',
+      highlightPhrase: 'AI access',
+    }))
+
+    const result = await rewriteCarouselCopyToFit({
+      slide: { ...slide, headline: 'AI access for 100,000 youths' },
+      metric: { headlineLines: 1, bodyLines: 2, fitScale: 1 },
+      profile: exactEightWordProfile,
+      articleTitle: 'Malaysia offers AI subscriptions to young people',
+      articleSummary: 'The programme will support 100,000 people.',
+      reasons: ['headline_underfilled'],
+      siblingSlides: [],
+    })
+
+    expect(result?.headline.split(/\s+/)).toHaveLength(8)
+    expect(result?.headline).toContain('100,000')
+  })
+
+  it('rejects a fitting rewrite that drops a required number', async () => {
+    process.env.OPENROUTER_API_KEY = 'test'
+    openRouterMock.mockResolvedValue(JSON.stringify({
+      headline: 'Malaysia brings practical AI access to young people',
+      body: 'The programme provides temporary access to popular artificial intelligence tools.',
+      highlightPhrase: 'AI access',
+    }))
+
+    await expect(rewriteCarouselCopyToFit({
+      slide: { ...slide, headline: 'AI access for 100,000 youths' },
+      metric: { headlineLines: 1, bodyLines: 2, fitScale: 1 },
+      profile: exactEightWordProfile,
+      articleTitle: 'Malaysia offers AI subscriptions to young people',
+      articleSummary: 'The programme will support 100,000 people.',
+      reasons: ['headline_underfilled'],
+      siblingSlides: [],
+    })).resolves.toBeNull()
+  })
+})

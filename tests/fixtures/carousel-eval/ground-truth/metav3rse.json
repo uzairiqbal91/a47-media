@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "accountId": "metav3rse",
+  "slides": [
+    {
+      "position": 1,
+      "evaluation": "score",
+      "slideType": "cover",
+      "components": [
+        {
+          "role": "media",
+          "box": { "x": 0, "y": 0, "width": 1, "height": 0.68 }
+        },
+        {
+          "role": "headline",
+          "box": { "x": 0.08, "y": 0.72, "width": 0.84, "height": 0.18 },
+          "align": "center",
+          "uppercase": true
+        },
+        {
+          "role": "decoration",
+          "box": { "x": 0.42, "y": 0.67, "width": 0.16, "height": 0.04 }
+        }
+      ],
+      "notes": "One display headline only; no supporting body."
+    },
+    {
+      "position": 2,
+      "evaluation": "score",
+      "slideType": "product_showcase",
+      "components": [
+        {
+          "role": "media",
+          "box": { "x": 0, "y": 0, "width": 1, "height": 0.76 }
+        },
+        {
+          "role": "headline",
+          "box": { "x": 0.2, "y": 0.76, "width": 0.6, "height": 0.16 },
+          "align": "center",
+          "uppercase": true
+        },
+        {
+          "role": "decoration",
+          "box": { "x": 0.45, "y": 0.93, "width": 0.1, "height": 0.03 }
+        }
+      ],
+      "notes": "Integrated product composition with a single two-line headline."
+    },
+    {
+      "position": 5,
+      "evaluation": "classifier_only",
+      "slideType": "image_only",
+      "components": [
+        {
+          "role": "media",
+          "box": { "x": 0, "y": 0, "width": 1, "height": 1 }
+        }
+      ],
+      "notes": "Full-image asset; exclude from typography and copy-density learning."
+    }
+  ]
+}

@@ -1,29 +1,17 @@
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
+const OPENROUTER_IMAGES_API_URL = 'https://openrouter.ai/api/v1/images'
 const MODEL = 'anthropic/claude-sonnet-4.5'
 // For document/image brand analysis — Llama 4 Maverick (high-res vision)
 export const VISION_MODEL = 'meta-llama/llama-4-maverick'
-// For web page URL analysis and cheap structured-JSON vision (very affordable, fast).
-//
-// WAS `google/gemini-2.0-flash-001` until 2026-08-05. That pin is DEAD — OpenRouter answers
-// `404 No endpoints found` for it in EVERY modality, not just video. The 2026-07-22 note below
-// recorded the video half of this and was read as a video-only caveat for two weeks, while six
-// live call sites kept calling it: analyze-video and swap-frame were returning 500s, and the two
-// enhance-prompt routes plus brand-asset scoring were catching the throw and silently continuing
-// without their vision pre-pass. A dead pin behind a catch is invisible — that is the whole
-// failure mode. If this 404s again, the symptom will NOT look like a model outage.
-//
-// 2.5 Flash is reasoning-CAPABLE (`internal_reasoning` pricing, `reasoning` in supported_parameters),
-// which is the JUDGE_MAX_TOKENS trap in `grounded-judge.ts`: a model that thinks before it answers
-// returns `finish_reason: length` with empty content under a tight cap. Probed 2026-08-05 against
-// this file's real callers — the tightest is `score-brand-asset.ts` at maxTokens 150 — and it spends
-// `reasoning_tokens: 0` at 150 / 300 / 1024, because reasoning is opt-in via the `reasoning`
-// parameter and nothing here passes it. Do NOT start passing it without re-checking every cap.
-export const GEMINI_FLASH_MODEL = 'google/gemini-2.5-flash'
-// For native video analysis ("watch this video"). 2.5 Flash is served by BOTH google-ai-studio and
-// google-vertex with video input. See scripts/test-gemini-video-openrouter.mjs (U1 spike, plan
-// 2026-07-22-005). Deliberately a SEPARATE constant from GEMINI_FLASH_MODEL even though the two
-// now hold the same value: they answer different questions ("cheapest structured-JSON vision" vs
-// "video-capable"), and collapsing them would silently couple the next bump of one to the other.
+// For YouTube frame analysis — Llama 3.2 90B Vision
+export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
+// Shared fast multimodal Gemini model. Keep this centralized: the previous 2.0 Flash pin was
+// removed from OpenRouter, and hardcoded callers silently drifted onto a model with zero endpoints.
+export const GEMINI_FLASH_MODEL = 'google/gemini-3.6-flash'
+// For native video analysis ("watch this video"). Kept on the provider-routing-probed 2.5 model
+// until the AI Studio/Vertex compatibility matrix is revalidated for the newer Gemini generation.
+// Flash is served by BOTH google-ai-studio and google-vertex with video input. See
+// scripts/test-gemini-video-openrouter.mjs (U1 spike, plan 2026-07-22-005).
 export const GEMINI_VIDEO_MODEL = 'google/gemini-2.5-flash'
 // Provider slugs for the `provider` routing field. The video split (probe-verified):
 // YouTube URLs → AI Studio ONLY (Vertex 404s); base64 data URLs → BOTH (docs claim AI Studio
@@ -77,6 +65,17 @@ interface OpenRouterRequest {
   temperature?: number
   max_tokens?: number
   stream?: boolean
+}
+
+export interface OpenRouterUrlCitation {
+  url: string
+  title?: string
+  content?: string
+}
+
+export interface OpenRouterResponseWithCitations {
+  content: string
+  citations: OpenRouterUrlCitation[]
 }
 
 interface StreamOptions {
@@ -176,6 +175,86 @@ async function callOpenRouterBase(
   throw new Error(
     `Failed ${label} after ${maxRetries} attempts. ${lastError?.message || ''}`
   )
+}
+
+/**
+ * Call an OpenRouter web-grounded model and preserve its standardized URL citations.
+ *
+ * Most callers only need the answer text, so the shared base intentionally returns a string.
+ * Visual-source discovery is different: downstream code must fetch the actual cited pages rather
+ * than trust URLs repeated in model prose. Keep this narrow helper explicit so citation provenance
+ * is not silently discarded.
+ */
+export async function callOpenRouterWithCitations(
+  systemPrompt: string,
+  userPrompt: string,
+  options: {
+    model?: string
+    temperature?: number
+    maxTokens?: number
+    timeout?: number
+    maxResults?: number
+  } = {},
+): Promise<OpenRouterResponseWithCitations> {
+  const {
+    model = PERPLEXITY_SONAR_MODEL,
+    temperature = 0.1,
+    maxTokens = 1600,
+    timeout = 45_000,
+    maxResults = 10,
+  } = options
+  const response = await fetch(OPENROUTER_API_URL, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      'Content-Type': 'application/json',
+      'HTTP-Referer': process.env.NEXT_PUBLIC_SITE_URL || 'http://localhost:3000',
+      'X-Title': 'Publisher Lens',
+    },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      temperature,
+      max_tokens: maxTokens,
+      stream: false,
+      plugins: [{ id: 'web', engine: 'perplexity', max_results: maxResults }],
+    }),
+    signal: AbortSignal.timeout(timeout),
+  })
+
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok || data.error) {
+    const detail = data.error?.message || data.error || JSON.stringify(data)
+    throw new Error(`OpenRouter cited search error: ${response.status} - ${detail}`)
+  }
+  const message = data.choices?.[0]?.message
+  if (!message || typeof message.content !== 'string') {
+    throw new Error('Invalid response format from OpenRouter cited search')
+  }
+
+  const citations: OpenRouterUrlCitation[] = []
+  const seen = new Set<string>()
+  for (const annotation of Array.isArray(message.annotations) ? message.annotations : []) {
+    const citation = annotation?.type === 'url_citation' ? annotation.url_citation : null
+    if (!citation || typeof citation.url !== 'string') continue
+    try {
+      const url = new URL(citation.url)
+      if (!['http:', 'https:'].includes(url.protocol) || seen.has(url.toString())) continue
+      seen.add(url.toString())
+      citations.push({
+        url: url.toString(),
+        title: typeof citation.title === 'string' ? citation.title : undefined,
+        content: typeof citation.content === 'string' ? citation.content : undefined,
+      })
+    } catch {
+      // Ignore malformed provider annotations.
+    }
+  }
+
+  return { content: message.content, citations }
 }
 
 /**
@@ -353,10 +432,11 @@ export async function callOpenRouterStream(
 
 /**
  * Call OpenRouter API for image generation.
- * Supports Gemini 3 Pro Image (default) and GPT Image 2 via options object.
+ * Supports Gemini 3 Pro Image (default) through chat completions and GPT Image 2 through
+ * OpenRouter's dedicated Images API.
  */
 const IMAGE_MODEL = 'google/gemini-3-pro-image-preview'
-export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-5.4-image-2'
+export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-image-2'
 
 /**
  * Nano Banana Pro — the GA id, not the `-preview` one {@link IMAGE_MODEL} still pins for its existing
@@ -365,10 +445,35 @@ export const GPT_IMAGE_2_OPENROUTER_MODEL = 'openai/gpt-5.4-image-2'
  */
 export const NANO_BANANA_PRO_MODEL = 'google/gemini-3-pro-image'
 
+const GPT_IMAGE_SUPPORTED_ASPECT_RATIOS = new Set([
+  '1:1',
+  '3:2',
+  '2:3',
+  '4:3',
+  '3:4',
+  '16:9',
+  '9:16',
+  '21:9',
+  'auto',
+])
+
+/**
+ * GPT Image 2 exposes a smaller ratio vocabulary than the carousel renderer. Keep the public
+ * render contract at 4:5 and translate only at the provider boundary; the caller normalizes the
+ * returned image to the exact 1080x1350 canvas.
+ */
+function gptImageAspectRatio(aspectRatio: string): string {
+  if (GPT_IMAGE_SUPPORTED_ASPECT_RATIOS.has(aspectRatio)) return aspectRatio
+  if (aspectRatio === '4:5') return '3:4'
+  return 'auto'
+}
+
 export interface ImageGenOptions {
   model?: string
   aspectRatio?: string     // Both Gemini and GPT Image 2: '9:16' | '1:1' | '16:9' etc.
   quality?: 'low' | 'medium' | 'high'  // GPT Image 2 only
+  /** Dedicated Images API resolution tier. Defaults to 2K to preserve existing studio quality. */
+  resolution?: '512' | '1K' | '2K' | '4K'
   referenceImageBase64s?: Array<{ base64: string; mimeType: string }>  // GPT Image 2: up to 10 input images
   /**
    * Per-attempt timeout, overriding the per-model default below.
@@ -401,15 +506,20 @@ export async function callOpenRouterImageGen(
     model = IMAGE_MODEL,
     aspectRatio = '9:16',
     quality,
+    resolution = '2K',
     referenceImageBase64s,
     timeoutMs: timeoutOverride,
     maxRetries: retriesOverride,
   } = options
 
-  // Both models use aspect_ratio in image_config. GPT Image 2 also requires image_size and supports quality.
-  const imageConfig = model === GPT_IMAGE_2_OPENROUTER_MODEL
-    ? { aspect_ratio: aspectRatio, image_size: '2K' as const, ...(quality && { quality }) }
-    : { aspect_ratio: aspectRatio }
+  const isGptImage = model === GPT_IMAGE_2_OPENROUTER_MODEL
+  const providerAspectRatio = isGptImage ? gptImageAspectRatio(aspectRatio) : aspectRatio
+
+  // Chat-based Gemini models keep OpenRouter's multimodal message contract. GPT Image 2 is served
+  // by the dedicated Images API, whose request contract is prompt + input_references rather than
+  // messages + modalities. Mixing those two shapes caused the provider request to sit until our
+  // 180-second abort instead of reaching the intended GPT Image 2 endpoint.
+  const imageConfig = { aspect_ratio: aspectRatio }
 
   // Build message content: reference images (as base64 data URIs) + text prompt
   const contentParts: Array<{ type: string; text?: string; image_url?: { url: string } }> = []
@@ -430,17 +540,34 @@ export async function callOpenRouterImageGen(
 
   contentParts.push({ type: 'text', text: prompt })
 
-  const payload = {
-    model,
-    messages: [{ role: 'user', content: contentParts }],
-    modalities: ['image', 'text'],
-    image_config: imageConfig,
-    stream: false,
-  }
+  const payload = isGptImage
+    ? {
+        model,
+        prompt,
+        n: 1,
+        resolution,
+        aspect_ratio: providerAspectRatio,
+        quality: quality ?? 'medium',
+        output_format: 'png',
+        ...(referenceImageBase64s?.length
+          ? {
+              input_references: referenceImageBase64s.slice(0, 10).map((ref) => ({
+                type: 'image_url',
+                image_url: { url: `data:${ref.mimeType};base64,${ref.base64}` },
+              })),
+            }
+          : {}),
+      }
+    : {
+        model,
+        messages: [{ role: 'user', content: contentParts }],
+        modalities: ['image', 'text'],
+        image_config: imageConfig,
+        stream: false,
+      }
 
   // GPT Image 2 needs longer timeout (high quality can take 60-120s) but fewer retries.
   // 270s leaves ~30s post-success headroom under Vercel's 300s maxDuration for upload + DB write + refund path.
-  const isGptImage = model === GPT_IMAGE_2_OPENROUTER_MODEL
   const timeoutMs = timeoutOverride ?? (isGptImage ? 270_000 : 90_000)   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
   const maxRetries = retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES)   // 2 retries for GPT (502s come back fast, worth retrying once)
 
@@ -448,7 +575,7 @@ export async function callOpenRouterImageGen(
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
-      const response = await fetch(OPENROUTER_API_URL, {
+      const response = await fetch(isGptImage ? OPENROUTER_IMAGES_API_URL : OPENROUTER_API_URL, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
@@ -466,6 +593,30 @@ export async function callOpenRouterImageGen(
       }
 
       const data = await response.json()
+
+      if (isGptImage) {
+        // Dedicated Images API response: { data: [{ b64_json, media_type }], usage }.
+        // It does not return chat choices/message.images.
+        if (data.error) {
+          const errCode = typeof data.error === 'object' ? data.error.code : undefined
+          const errMsg = typeof data.error === 'string'
+            ? data.error
+            : (data.error.message || JSON.stringify(data.error))
+          throw new Error(`OpenRouter error ${errCode || ''}: ${errMsg}`)
+        }
+
+        const image = data.data?.[0]
+        if (!image?.b64_json) {
+          const debugStr = JSON.stringify(data).slice(0, 500)
+          console.error('[OpenRouter Images] Unexpected response structure:', debugStr)
+          throw new Error('Invalid response format from OpenRouter Images API')
+        }
+
+        return {
+          base64Data: image.b64_json,
+          mimeType: image.media_type || 'image/png',
+        }
+      }
 
       // Log raw response structure for debugging (keys only, no image data)
       console.log('[OpenRouter Image] Response keys:', JSON.stringify({

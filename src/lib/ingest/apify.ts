@@ -25,7 +25,7 @@ import { ApifyClient } from 'apify-client'
 
 /** The env var. `APIFY_TOKEN` is what the plan names; `APIFY_API_KEY` is what this repo already has. */
 function apifyToken(): string {
-  const token = process.env.APIFY_TOKEN ?? process.env.APIFY_API_KEY
+  const token = process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim()
   if (!token) {
     throw new Error('APIFY_TOKEN (or APIFY_API_KEY) is not set — brand-kit ingestion is unavailable.')
   }
@@ -33,7 +33,7 @@ function apifyToken(): string {
 }
 
 export function isApifyConfigured(): boolean {
-  return Boolean(process.env.APIFY_TOKEN ?? process.env.APIFY_API_KEY)
+  return Boolean(process.env.APIFY_TOKEN?.trim() || process.env.APIFY_API_KEY?.trim())
 }
 
 /** Server-only. NEVER `NEXT_PUBLIC_` — this token can spend money. */
@@ -42,7 +42,7 @@ export function apifyClient(): ApifyClient {
 }
 
 export const ACTORS = {
-  instagram: 'apify/instagram-profile-scraper',
+  instagram: 'apify/instagram-scraper',
   youtube: 'streamers/youtube-scraper',
 } as const
 
@@ -72,6 +72,53 @@ export interface StartIngestInput {
 export interface StartedRun {
   externalRunId: string
   actorId: string
+}
+
+const INSTAGRAM_RESERVED_PATHS = new Set([
+  'accounts',
+  'explore',
+  'p',
+  'reel',
+  'reels',
+  'stories',
+])
+
+/**
+ * Convert any supported Instagram profile reference into a canonical profile URL for Apify.
+ *
+ * Instagram commonly appends locale/tracking parameters (for example `?hl=en`) to copied
+ * profile URLs. Passing that suffix through can make an actor return the wrong page shape. Brand
+ * source ingestion also must not silently accept post/reel URLs: one source is one profile feed.
+ */
+export function normalizeInstagramUsername(sourceRef: string): string {
+  const trimmed = sourceRef.trim()
+  if (!trimmed) throw new Error('Enter an Instagram handle or profile URL.')
+
+  let candidate = trimmed.replace(/^@/, '')
+  const looksLikeInstagramUrl = /^(?:https?:\/\/)?(?:www\.)?instagram\.com(?:\/|$)/i.test(candidate)
+
+  if (looksLikeInstagramUrl) {
+    const url = new URL(candidate.includes('://') ? candidate : `https://${candidate}`)
+    const path = url.pathname.split('/').filter(Boolean)
+    candidate = decodeURIComponent(path[0] ?? '')
+    if (!candidate || INSTAGRAM_RESERVED_PATHS.has(candidate.toLowerCase())) {
+      throw new Error('Use an Instagram profile URL or @handle, not a post, reel, or story URL.')
+    }
+  } else {
+    // Be forgiving of a copied plain handle with a trailing slash/query, but reject arbitrary
+    // URLs below through the username character allow-list.
+    candidate = candidate.split(/[/?#]/, 1)[0]
+  }
+
+  if (!/^[A-Za-z0-9._]{1,30}$/.test(candidate)) {
+    throw new Error('Enter a valid Instagram @handle or instagram.com profile URL.')
+  }
+
+  return candidate
+}
+
+export function normalizeInstagramProfileUrl(sourceRef: string): string {
+  return `https://www.instagram.com/${normalizeInstagramUsername(sourceRef)}/`
 }
 
 /**
@@ -105,10 +152,11 @@ export async function startIngest(input: StartIngestInput): Promise<StartedRun> 
 /** The per-actor input shape. Kept together so the two actors' quirks live in one place. */
 function buildActorInput(input: StartIngestInput): Record<string, unknown> {
   if (input.sourceType === 'instagram') {
-    const handle = input.sourceRef.trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?instagram\.com\//, '').replace(/\/$/, '')
     return {
-      usernames: [handle],
+      directUrls: [normalizeInstagramProfileUrl(input.sourceRef)],
+      resultsType: 'posts',
       resultsLimit: 30,
+      addParentData: false,
     }
   }
 

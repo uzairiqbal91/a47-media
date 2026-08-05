@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import { instagramProfileSchema, youtubeVideoSchema } from './schemas'
+import {
+  instagramPostSchema,
+  instagramProfileSchema,
+  type InstagramPost,
+  youtubeVideoSchema,
+} from './schemas'
 
 /**
  * Pull the image URLs out of an actor's dataset — and nothing else.
@@ -32,55 +37,93 @@ function fromInstagram(items: unknown[]): CollectedImage[] {
   const images: CollectedImage[] = []
 
   for (const item of items) {
-    const parsed = instagramProfileSchema.safeParse(item)
-    if (!parsed.success) continue
+    const profileResult = instagramProfileSchema.safeParse(item)
+    if (profileResult.success) {
+      const profile = profileResult.data
 
-    const profile = parsed.data
+      // Backward compatibility for datasets produced before the post-capable actor migration.
+      const avatar = profile.profilePicUrlHD ?? profile.profilePicUrl
+      if (avatar) {
+        images.push({ url: avatar, kind: 'logo', caption: profile.biography ?? null })
+      }
 
-    // The avatar is the closest thing to a logo a profile scrape yields.
-    const avatar = profile.profilePicUrlHD ?? profile.profilePicUrl
-    if (avatar) {
-      images.push({ url: avatar, kind: 'logo', caption: profile.biography ?? null })
+      for (const post of profile.latestPosts ?? []) {
+        collectInstagramPost(images, post, profile.username)
+      }
+      continue
     }
 
-    for (const post of profile.latestPosts ?? []) {
-      const postImages = uniqueUrls([
-        ...(post.images ?? []),
-        ...(post.displayUrl ? [post.displayUrl] : []),
-      ])
-      if (postImages.length === 0) continue
+    const postResult = instagramPostSchema.safeParse(item)
+    if (!postResult.success || !hasInstagramMedia(postResult.data)) continue
 
-      const sourcePostKey =
-        post.url ??
-        `instagram:${createHash('sha1')
-          .update(
-            JSON.stringify([
-              profile.username,
-              post.timestamp ?? null,
-              post.displayUrl ?? null,
-              postImages,
-            ]),
-          )
-          .digest('hex')}`
-
-      postImages.forEach((url, slideIndex) => {
-        images.push({
-          url,
-          kind: 'image',
-          caption: post.caption ?? null,
-          sourcePostUrl: post.url ?? null,
-          sourcePostKey,
-          sourceTimestamp: post.timestamp ?? null,
-          slideIndex,
-          slideCount: postImages.length,
-        })
-      })
+    const post = postResult.data
+    if (post.ownerProfilePicUrl) {
+      images.push({ url: post.ownerProfilePicUrl, kind: 'logo', caption: null })
     }
+    collectInstagramPost(images, post, post.ownerUsername ?? null)
   }
 
   // Do not URL-dedupe post images here. The same bytes/URL can legitimately occur in two posts,
   // and each occurrence needs its own source membership. `mirrorAll` deduplicates physical assets.
   return dedupeLogos(images)
+}
+
+function collectInstagramPost(
+  images: CollectedImage[],
+  post: InstagramPost,
+  profileUsername: string | null,
+): void {
+  // `displayUrl` is the canonical cover. `images` and `childPosts` vary by actor/version, so
+  // merge all three in deterministic order and URL-dedupe only within this post.
+  const postImages = uniqueUrls([
+    ...(post.displayUrl ? [post.displayUrl] : []),
+    ...(post.images ?? []),
+    ...(post.childPosts ?? []).flatMap((child) => [
+      ...(child.displayUrl ? [child.displayUrl] : []),
+      ...(child.images ?? []),
+    ]),
+  ])
+  if (postImages.length === 0) return
+
+  const sourcePostUrl = post.url ?? canonicalInstagramPostUrl(post.shortCode)
+  const sourcePostKey =
+    sourcePostUrl ??
+    post.id ??
+    `instagram:${createHash('sha1')
+      .update(
+        JSON.stringify([
+          profileUsername,
+          post.timestamp ?? null,
+          post.displayUrl ?? null,
+          postImages,
+        ]),
+      )
+      .digest('hex')}`
+
+  postImages.forEach((url, slideIndex) => {
+    images.push({
+      url,
+      kind: 'image',
+      caption: post.caption ?? null,
+      sourcePostUrl,
+      sourcePostKey,
+      sourceTimestamp: post.timestamp ?? null,
+      slideIndex,
+      slideCount: postImages.length,
+    })
+  })
+}
+
+function hasInstagramMedia(post: InstagramPost): boolean {
+  return Boolean(
+    post.displayUrl ||
+      post.images?.length ||
+      post.childPosts?.some((child) => child.displayUrl || child.images?.length),
+  )
+}
+
+function canonicalInstagramPostUrl(shortCode?: string): string | null {
+  return shortCode ? `https://www.instagram.com/p/${shortCode}/` : null
 }
 
 function fromYouTube(items: unknown[]): CollectedImage[] {

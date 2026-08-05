@@ -6,6 +6,10 @@ import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { checkClaims } from '@/lib/content/claim-check'
 import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
 import { resolveArticleBody } from '@/lib/content/article-body'
+import {
+  carouselQaHasHardBlocker,
+  readCarouselQaFromCarouselCopy,
+} from '@/lib/content/carousel-qa-snapshot'
 
 // The publish-time claim check runs an LLM judge INSIDE this request. ENG-171 moved that judge to
 // a reasoning model with its own 60s per-call ceiling (`CLAIM_CHECK_TIMEOUT_MS`), measured at ~11s
@@ -66,7 +70,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     // column missing from a gate-read select arrives as undefined → reads as NULL → and for created_at
     // a missing value fails CLOSED, while a missing class would grandfather the row (KTD6). Select the
     // full fixed list so the gate never fails open.
-    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived, content')
+    .select('id, review_status, client_workspace_id, content_class, created_at, sources, research_derived, content, carousel_copy')
     .eq('id', id)
     .single()
 
@@ -82,6 +86,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     sources: unknown
     research_derived: boolean | null
     content: unknown
+    carousel_copy: unknown
   }
 
   // ─── Authorize on the workspace — the real (and only) boundary ───
@@ -109,6 +114,25 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       { error: 'This content must be approved before it can be published.' },
       { status: 400 },
     )
+  }
+
+  const carouselSlides = co.carousel_copy && typeof co.carousel_copy === 'object' && !Array.isArray(co.carousel_copy)
+    ? (co.carousel_copy as Record<string, unknown>).slides
+    : undefined
+  if (Array.isArray(carouselSlides) && carouselSlides.length > 0) {
+    const qa = readCarouselQaFromCarouselCopy(co.carousel_copy)
+    if (!qa || carouselQaHasHardBlocker(qa)) {
+      return NextResponse.json(
+        {
+          error: !qa
+            ? 'Render and verify every carousel slide before publishing.'
+            : 'This carousel has copy or render failures that must be fixed before publishing.',
+          code: !qa ? 'carousel_qa_required' : 'carousel_qa_blocked',
+          reasons: qa?.reasonCodes ?? ['qa_snapshot_unavailable'],
+        },
+        { status: 422 },
+      )
+    }
   }
 
   // ─── The source-verification gate (U7) — a SIBLING of the compliance chokepoint (KTD9) ───

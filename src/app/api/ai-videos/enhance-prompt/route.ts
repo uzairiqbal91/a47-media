@@ -250,7 +250,7 @@ export async function POST(request: NextRequest) {
               'You describe images concisely for a video generation AI. Focus on: subject appearance (gender, age, clothing, hairstyle, expression), setting/environment, lighting, color palette, and composition. Be factual and brief — max 200 words total.',
               visionImages,
               `Describe these images briefly:\n${labelList}`,
-              { temperature: 0.2, maxTokens: 300, timeout: 10_000, model: GEMINI_FLASH_MODEL }
+              { temperature: 0.2, maxTokens: 1024, timeout: 10_000, model: GEMINI_FLASH_MODEL }
             )
             // Motion Control inverts the usual instruction: its prompt SHOULD restate the
             // character's wardrobe (the official pattern) and must NOT describe motion.

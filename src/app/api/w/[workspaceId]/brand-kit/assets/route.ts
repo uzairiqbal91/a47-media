@@ -52,7 +52,7 @@ export async function GET(
     client
       .from('brand_kit_ingest_runs')
       .select(
-        'id, source_type, source_ref, status, item_count, failure_reason, image_attempted_count, image_mirrored_count, image_reused_count, image_skipped_count, image_truncated_count, created_at',
+        'id, source_type, source_ref, status, item_count, failure_reason, image_attempted_count, image_mirrored_count, image_reused_count, image_skipped_count, image_truncated_count, created_at, updated_at',
       )
       .eq('client_workspace_id', workspaceId)
       .order('created_at', { ascending: false })
@@ -483,6 +483,102 @@ export async function PATCH(
     const { client } = actor
 
     const body = await request.json().catch(() => ({}))
+    if (Array.isArray(body?.style_reference_asset_ids)) {
+      const requestedIds: string[] = Array.from(
+        new Set<string>(
+          body.style_reference_asset_ids.filter(
+            (id: unknown): id is string => typeof id === 'string',
+          ),
+        ),
+      )
+      // Older callers only sent IDs. Preserve that contract as a complete reference whose
+      // declared count equals the stored count; Brand Sources now supplies real completeness so a
+      // partial ingest cannot masquerade as an exact position-by-position reference.
+      const sourceSlideCount = body?.style_reference_slide_count == null
+        ? requestedIds.length
+        : Number(body.style_reference_slide_count)
+      const referenceComplete = typeof body?.style_reference_complete === 'boolean'
+        ? body.style_reference_complete
+        : sourceSlideCount === requestedIds.length
+      if (
+        requestedIds.length === 0 ||
+        requestedIds.length > 20 ||
+        requestedIds.some(
+          (id) =>
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+              id,
+            ),
+        )
+      ) {
+        return NextResponse.json(
+          { error: '1-20 valid style reference asset IDs are required' },
+          { status: 400 },
+        )
+      }
+      if (
+        !Number.isInteger(sourceSlideCount)
+        || sourceSlideCount < requestedIds.length
+        || sourceSlideCount > 100
+        || typeof referenceComplete !== 'boolean'
+      ) {
+        return NextResponse.json(
+          { error: 'A valid source slide count and completeness flag are required' },
+          { status: 400 },
+        )
+      }
+
+      const { data: ownedAssets, error: assetError } = await client
+        .from('brand_kit_assets')
+        .select('id')
+        .eq('client_workspace_id', workspaceId)
+        .eq('kind', 'image')
+        .in('id', requestedIds)
+      if (assetError) {
+        return NextResponse.json({ error: 'Failed to validate style references' }, { status: 500 })
+      }
+      if ((ownedAssets ?? []).length !== requestedIds.length) {
+        return NextResponse.json(
+          { error: 'One or more style references were not found' },
+          { status: 404 },
+        )
+      }
+
+      const { data: kit, error: kitError } = await client
+        .from('brand_kits')
+        .select('id, visual_identity')
+        .eq('client_workspace_id', workspaceId)
+        .maybeSingle()
+      if (kitError || !kit) {
+        return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
+      }
+      const currentIdentity =
+        (kit as { visual_identity?: Record<string, unknown> | null }).visual_identity ?? {}
+      // A profile describes ONE selected carousel. Never carry its geometry across a new selection;
+      // the next render will analyze and cache the newly selected references.
+      const { carousel_style_profile: _staleProfile, ...identityWithoutProfile } = currentIdentity
+      const { error: updateError } = await client
+        .from('brand_kits')
+        .update({
+          visual_identity: {
+            ...identityWithoutProfile,
+            style_reference_asset_ids: requestedIds,
+            style_reference_slide_count: sourceSlideCount,
+            style_reference_complete: referenceComplete,
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', (kit as { id: string }).id)
+      if (updateError) {
+        return NextResponse.json({ error: 'Failed to save style references' }, { status: 500 })
+      }
+      return NextResponse.json({
+        success: true,
+        style_reference_asset_ids: requestedIds,
+        style_reference_slide_count: sourceSlideCount,
+        style_reference_complete: referenceComplete,
+      })
+    }
+
     const id = typeof body?.id === 'string' ? body.id : ''
     const usable = body?.is_usable
     if (!id || typeof usable !== 'boolean') {

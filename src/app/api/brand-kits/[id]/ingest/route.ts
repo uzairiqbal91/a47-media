@@ -3,7 +3,12 @@ import { z } from 'zod'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
-import { isApifyConfigured, startIngest, type IngestSourceType } from '@/lib/ingest/apify'
+import {
+  isApifyConfigured,
+  normalizeInstagramUsername,
+  startIngest,
+  type IngestSourceType,
+} from '@/lib/ingest/apify'
 import { publicBaseUrl } from '@/lib/net/public-base-url'
 
 /**
@@ -51,6 +56,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const parsed = bodySchema.safeParse(await req.json().catch(() => ({})))
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid ingest request' }, { status: 400 })
+  }
+
+  let actorSourceRef = parsed.data.sourceRef
+  if (parsed.data.sourceType === 'instagram') {
+    try {
+      actorSourceRef = normalizeInstagramUsername(parsed.data.sourceRef)
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+    }
   }
 
   const service = await createServiceClient()
@@ -119,7 +133,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     try {
       const started = await startIngest({
         sourceType: parsed.data.sourceType,
-        sourceRef: parsed.data.sourceRef,
+        sourceRef: actorSourceRef,
         webhookUrl: `${publicBaseUrl()}/api/webhook/apify`,
         webhookSecret,
       })
@@ -173,4 +187,3 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   return NextResponse.json(outcome.result, { status: 202 })
 }
-

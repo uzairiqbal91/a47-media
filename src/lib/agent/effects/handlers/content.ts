@@ -19,22 +19,38 @@ import {
   loadAgentTurnState,
   saveAgentTurnState,
 } from '@/lib/agent/durable/turn-state-store'
+import { appendTaskEvent } from '@/lib/agent/durable/task-event-store'
 import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
 import {
   graphicQueuedHonestyFields,
   isGraphicImageStillOutstanding,
 } from '@/lib/agent/graphic-queued-honesty'
+import {
+  carouselQaHasHardBlocker,
+  readCarouselQaFromCarouselCopy,
+  summarizeCarouselQa,
+  type CarouselQaSummary,
+} from '@/lib/content/carousel-qa-snapshot'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import {
   categoryForModality,
   clampIntentInt,
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
+  isCarouselFidelityMode,
+  isCarouselRenderMethod,
   isContentModality,
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
+import { isCarouselAiImageModel } from '@/lib/content/carousel-ai-models'
+import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
+import type {
+  SeedreamBoundingBoxSelection,
+  SeedreamEditSelection,
+} from '@/lib/content/carousel-seedream-edit'
 import { resolveWorkspaceReferences } from '@/lib/workspace/workspace-references'
+import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
 import type {
   AgentEffectHandler,
   AgentEffectHandlerContext,
@@ -156,6 +172,26 @@ export interface ContentEffectCapabilities {
       context: AgentEffectHandlerContext
     },
   ) => Promise<{ checkpoint: { contentOutputId: string; newStatus: string }; result: unknown }>
+  editCarouselImage: (
+    input: {
+      contentOutputId: string
+      sourceVariantId: string
+      slideNumber: number
+      instruction: string
+      selection: SeedreamEditSelection
+      protectedAreas?: SeedreamBoundingBoxSelection[]
+      client: SupabaseClient
+      context: AgentEffectHandlerContext
+    },
+  ) => Promise<{
+    checkpoint: {
+      contentOutputId: string
+      sourceVariantId: string
+      variantId: string
+      slideNumber: number
+    }
+    result: unknown
+  }>
 }
 
 const PAID_PIPELINE_OPERATIONS = new Set<string>([
@@ -256,6 +292,26 @@ async function prepareInputFromArgs(
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
+  const carouselFidelityMode = isCarouselFidelityMode(args.carousel_fidelity_mode)
+    ? args.carousel_fidelity_mode
+    : undefined
+  const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
+  const carouselRenderMethod = isCarouselRenderMethod(args.carousel_render_method)
+    ? args.carousel_render_method
+    : undefined
+  const carouselImageModel = isCarouselAiImageModel(args.carousel_image_model)
+    ? args.carousel_image_model
+    : undefined
+
+  if (
+    modality === 'carousel'
+    && carouselFidelityMode === 'brand_adapted'
+    && !carouselStyleMismatchAcknowledged
+  ) {
+    throw new Error(
+      'Brand-adapted carousel counts require explicit operator acknowledgement. Explain that slides beyond the selected reference are extrapolated and will not match it position-for-position, then retry with acknowledge_style_count_mismatch: true only if the operator agrees.',
+    )
+  }
 
   if (!formatSpecId && modality === 'text' && canQuery) {
     const { data } = await client
@@ -299,6 +355,12 @@ async function prepareInputFromArgs(
       description,
       ...(targetWords ? { words: targetWords } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
+      ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
+      ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
+        ? { carouselStyleMismatchAcknowledged: true }
+        : {}),
+      ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
@@ -329,7 +391,7 @@ async function prepareInputFromArgs(
 
 export function createContentEffectHandlers(
   capabilities: ContentEffectCapabilities,
-): Partial<Record<'generate_full_pipeline' | 'research_topic' | 'review_content', AgentEffectHandler>> {
+): Partial<Record<'generate_full_pipeline' | 'edit_carousel_image' | 'research_topic' | 'review_content', AgentEffectHandler>> {
   return {
     async generate_full_pipeline(context) {
       const client = serviceClientFromContext(context)
@@ -466,6 +528,32 @@ export function createContentEffectHandlers(
       throw new Error(`Unsupported research operation: ${context.operationKey}`)
     },
 
+    async edit_carousel_image(context) {
+      const client = serviceClientFromContext(context)
+      const args = context.command.args
+      try {
+        await context.effects.beginSubmission()
+        const edited = await capabilities.editCarouselImage({
+          contentOutputId: stringArg(args, 'content_output_id'),
+          sourceVariantId: stringArg(args, 'variant_id'),
+          slideNumber: Number(args.slide_number),
+          instruction: stringArg(args, 'instruction'),
+          selection: args.selection as SeedreamEditSelection,
+          protectedAreas: Array.isArray(args.protected_areas)
+            ? args.protected_areas as SeedreamBoundingBoxSelection[]
+            : undefined,
+          client,
+          context,
+        })
+        await context.effects.markSucceeded(edited.checkpoint)
+        await context.effects.finalize(edited.result)
+        return { state: 'succeeded', result: edited.result }
+      } catch (error) {
+        await context.effects.markFailed(error)
+        throw error
+      }
+    },
+
     async review_content(context) {
       const client = serviceClientFromContext(context)
       const action = stringArg(context.command.args, 'action')
@@ -524,10 +612,68 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       return await operations.runCompliance(input)
     },
     async renderCarousel(input) {
-      return await operations.renderCarousel({
-        ...input,
-        isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
-      })
+      try {
+        const result = await operations.renderCarousel({
+          ...input,
+          isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
+        })
+        if ('artifactId' in result && result.qa) {
+          await appendTaskEvent({
+            taskId: input.context.task.id,
+            workspaceId: input.context.workspaceId,
+            eventKey: `${input.context.task.id}:carousel-render:${input.context.effect.id}:completed`,
+            eventType: 'carousel_render_completed',
+            toolCallId: input.context.command.toolCallId,
+            effectId: input.context.effect.id,
+            metadata: {
+              taskId: input.context.task.id,
+              toolName: input.context.command.toolName,
+              toolCallId: input.context.command.toolCallId,
+              stage: 'render-carousel',
+              status: result.qa.status,
+              outcome: 'succeeded',
+              success: result.qa.status !== 'failed',
+              runId: result.runId,
+              contentOutputId: result.contentOutputId,
+              renderedCount: result.qa.renderedCount,
+              expectedCount: result.qa.expectedCount,
+              qaStatus: result.qa.status,
+              reasonCodes: result.qa.reasonCodes,
+              safeSummary: result.qa.safeSummary,
+            },
+          }).catch((error) => {
+            console.error('[content effect] carousel render event persistence failed:', error)
+          })
+        }
+        return result
+      } catch (error) {
+        await appendTaskEvent({
+          taskId: input.context.task.id,
+          workspaceId: input.context.workspaceId,
+          eventKey: `${input.context.task.id}:carousel-render:${input.context.effect.id}:failed`,
+          eventType: 'carousel_render_failed',
+          toolCallId: input.context.command.toolCallId,
+          effectId: input.context.effect.id,
+          metadata: {
+            taskId: input.context.task.id,
+            toolName: input.context.command.toolName,
+            toolCallId: input.context.command.toolCallId,
+            stage: 'render-carousel',
+            status: 'failed',
+            outcome: 'failed',
+            success: false,
+            errorCode: 'CAROUSEL_RENDER_FAILED',
+            runId: input.runId,
+            contentOutputId: input.contentOutputId,
+            qaStatus: 'failed',
+            reasonCodes: ['render_failed'],
+            safeSummary: 'Carousel rendering failed. Open the content output for diagnostics and retry controls.',
+          },
+        }).catch((eventError) => {
+          console.error('[content effect] carousel render failure event persistence failed:', eventError)
+        })
+        throw error
+      }
     },
     async synthesizeAudio(input) {
       return await operations.synthesizeAudio({
@@ -540,7 +686,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // ENG-217 honesty markers must be re-derived from the live run row (awaiting_image / rendering).
       const { data: output } = await input.client
         .from('content_outputs')
-        .select('content, review_status, confidence_score, runs(status, news(title), format_specs(spec_name), client_workspaces(agent_config))')
+        .select('content, carousel_copy, review_status, confidence_score, runs(status, news(title), format_specs(spec_name), client_workspaces(agent_config))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -577,11 +723,33 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       const config = configResult.success
         ? configResult.data
         : { autoApproveEnabled: false, autoApproveThreshold: 90 }
-      const reviewStatus = determineReviewStatus(
+      const proposedReviewStatus = determineReviewStatus(
         scoring.score,
         config.autoApproveEnabled,
         config.autoApproveThreshold,
       )
+      const carouselCopy = outputRecord?.carousel_copy
+      const carouselStyleContract = readCarouselStyleContractFromCopy(carouselCopy)
+      const hasCarousel = Boolean(
+        carouselCopy && typeof carouselCopy === 'object' && !Array.isArray(carouselCopy),
+      )
+      const carouselQa = readCarouselQaFromCarouselCopy(carouselCopy)
+      const qaSummary: CarouselQaSummary | undefined = carouselQa
+        ? summarizeCarouselQa(carouselQa)
+        : hasCarousel
+          ? {
+              status: 'unknown',
+              renderedCount: 0,
+              expectedCount: Array.isArray((carouselCopy as Record<string, unknown>).slides)
+                ? ((carouselCopy as Record<string, unknown>).slides as unknown[]).length
+                : 0,
+              reasonCodes: ['qa_snapshot_unavailable'],
+              safeSummary: 'Carousel QA evidence is unavailable; manual review is required.',
+            }
+          : undefined
+      const reviewStatus = qaSummary && qaSummary.status !== 'pass'
+        ? 'pending_review'
+        : proposedReviewStatus
       await input.client
         .from('content_outputs')
         .update({
@@ -611,6 +779,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.
             // Without these markers the model reports a queued graphic as created (ENG-217).
             ...(isGraphicImageStillOutstanding(runStatus) ? graphicQueuedHonestyFields() : {}),
+            ...(carouselStyleContract ? { carouselStyleContract } : {}),
+            ...(qaSummary ? { carouselQa: qaSummary } : {}),
           },
         },
       }
@@ -691,6 +861,25 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
     },
     async review(input) {
       const nextStatus = input.action === 'approve' ? 'approved' : 'rejected'
+      if (input.action === 'approve') {
+        const { data: output, error } = await input.client
+          .from('content_outputs')
+          .select('carousel_copy')
+          .eq('id', input.contentOutputId)
+          .single()
+        if (error) throw new Error(`Could not verify carousel QA before approval: ${error.message}`)
+        const carouselCopy = output?.carousel_copy
+        const slides = carouselCopy && typeof carouselCopy === 'object' && !Array.isArray(carouselCopy)
+          ? (carouselCopy as Record<string, unknown>).slides
+          : undefined
+        if (Array.isArray(slides) && slides.length > 0) {
+          const qa = readCarouselQaFromCarouselCopy(carouselCopy)
+          if (!qa) throw new Error('Render and verify every carousel slide before approval.')
+          if (carouselQaHasHardBlocker(qa)) {
+            throw new Error(`Carousel approval blocked: ${qa.reasonCodes.join(', ') || 'copy or render failure'}.`)
+          }
+        }
+      }
       await input.client
         .from('content_outputs')
         .update({
@@ -716,6 +905,36 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             reason: input.reason ?? null,
           },
         },
+      }
+    },
+    async editCarouselImage(input) {
+      const variant = await editSeedreamCarouselVariant({
+        client: input.client,
+        workspaceId: input.context.workspaceId,
+        contentOutputId: input.contentOutputId,
+        sourceVariantId: input.sourceVariantId,
+        slideIndex: input.slideNumber - 1,
+        instruction: input.instruction,
+        selection: input.selection,
+        protectedAreas: input.protectedAreas,
+      })
+      const data = {
+        contentOutputId: input.contentOutputId,
+        sourceVariantId: input.sourceVariantId,
+        variantId: variant.id,
+        slideNumber: input.slideNumber,
+        status: 'needs_review' as const,
+        selected: false as const,
+        model: 'seedream-pro' as const,
+      }
+      return {
+        checkpoint: {
+          contentOutputId: input.contentOutputId,
+          sourceVariantId: input.sourceVariantId,
+          variantId: variant.id,
+          slideNumber: input.slideNumber,
+        },
+        result: { success: true, data },
       }
     },
   }

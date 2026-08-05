@@ -18,7 +18,10 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
 })
-vi.mock('@/lib/agent/tool-policy', () => ({ assertToolEnabled: vi.fn(async () => {}) }))
+vi.mock('@/lib/agent/tool-policy', async (orig) => {
+  const actual = await orig<typeof import('@/lib/agent/tool-policy')>()
+  return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
+})
 
 import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -57,6 +60,8 @@ describe('#369 tool schema', () => {
     // full pipeline has no video render leg; real videos go through generate_video (U4).
     expect(props.modality.enum).toEqual(['text', 'carousel', 'audio', 'image'])
     expect(props.modality.enum).not.toContain('video')
+    expect(props.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
+    expect(props.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
     expect((def!.function.parameters.required as string[])).toContain('format_description')
   })
 })
@@ -131,5 +136,115 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
     expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 7 })
+  })
+
+  it('requires explicit acknowledgement before accepting a brand-adapted count', async () => {
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'a 5-slide explainer deck',
+        target_slides: 5,
+        carousel_fidelity_mode: 'brand_adapted',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+
+    expect(res.success).toBe(false)
+    expect(res.error).toMatch(/explicit operator acknowledgement/i)
+    expect(prepareRunMock).not.toHaveBeenCalled()
+  })
+
+  it('persists an acknowledged brand-adapted count for the pipeline contract', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'a 5-slide explainer deck',
+        target_slides: 5,
+        carousel_fidelity_mode: 'brand_adapted',
+        acknowledge_style_count_mismatch: true,
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({
+      modality: 'carousel',
+      slides: 5,
+      carouselFidelityMode: 'brand_adapted',
+      carouselStyleMismatchAcknowledged: true,
+    })
+  })
+
+  it('persists the requested carousel render method without changing the default path', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'Compare deterministic and AI-reference output',
+        carousel_render_method: 'compare',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({
+      modality: 'carousel',
+      carouselRenderMethod: 'compare',
+    })
+  })
+
+  it('routes an explicit Seedream Pro selection through AI-reference rendering', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'Use the selected references to generate the complete slide artwork',
+        carousel_image_model: 'seedream-pro',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({
+      modality: 'carousel',
+      carouselRenderMethod: 'ai_reference',
+      carouselImageModel: 'seedream-pro',
+    })
+  })
+
+  it('keeps the legacy render default when the carousel model is auto', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'Create a carousel',
+        carousel_image_model: 'auto',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({
+      modality: 'carousel',
+      carouselImageModel: 'auto',
+    })
+    expect(arg.formatIntent).not.toHaveProperty('carouselRenderMethod')
   })
 })
