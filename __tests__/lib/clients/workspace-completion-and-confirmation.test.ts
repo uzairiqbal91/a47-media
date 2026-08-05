@@ -6,7 +6,7 @@
  * divergence there does not fail loudly — it re-opens R16/R30 while the migration reports success.
  */
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 
@@ -145,24 +145,93 @@ describe('R35 migration — U1’s guard survives the CREATE OR REPLACE', () => 
     expect(stripped).toMatch(/lens_type \/ lens_id are server-managed/)
   })
 
+  const CONFIRMATION_COLUMNS = [
+    'client_confirmed_at',
+    'client_confirmed_by_name',
+    'client_confirmation_recorded_by',
+    'client_confirmation_recorded_by_name',
+    'client_confirmation_note',
+  ] as const
+
+  /**
+   * The guard body, sliced into the two places a clause can actually take effect.
+   *
+   * Matching the whole body is not enough, and that is not theoretical: a review mutation moved
+   * both new arms to dead code after `RETURN NEW;` and every assertion below stayed green. A clause
+   * only guards anything if it sits INSIDE the role check and INSIDE the right `TG_OP` branch, so
+   * the test has to read position, not presence.
+   */
+  function guardArms(path: string): { insertArm: string; updateArm: string } {
+    const body = guardBody(path)
+
+    // Everything the role check governs. A clause outside this is unreachable for the only callers
+    // that matter — the guard deliberately exempts service_role and a claim-less ops session.
+    const roleGuarded = body.match(
+      /IF auth\.role\(\) IS DISTINCT FROM 'service_role' AND auth\.role\(\) IS NOT NULL THEN([\s\S]*)/,
+    )
+    if (!roleGuarded) throw new Error(`no role-check block found in ${path}`)
+
+    // Split that block at the INSERT/ELSE boundary, and BOUND the ELSE branch at its own closing
+    // `END IF;` pair. An unbounded tail is the bug this helper was written to prevent: it would run
+    // past the branch, past the role check and past `RETURN NEW;`, so a clause relocated to dead
+    // code would still be "in the update arm". Review caught exactly that in the first version.
+    const split = roleGuarded[1].match(
+      /IF TG_OP = 'INSERT' THEN([\s\S]*?)\n\s*ELSE\n([\s\S]*?)\n {4}END IF;\n {2}END IF;/,
+    )
+    if (!split) throw new Error(`no bounded TG_OP INSERT/ELSE split found in ${path}`)
+
+    return { insertArm: split[1], updateArm: split[2] }
+  }
+
   it('guards the confirmation columns on BOTH verbs, and in both directions on UPDATE', () => {
-    const body = guardBody(U9B)
-    // INSERT arm: nullable with no default, so the test is IS NOT NULL — not the sibling's IS TRUE.
-    expect(body).toMatch(/NEW\.client_confirmed_at IS NOT NULL/)
-    // UPDATE arm: IS DISTINCT FROM pins BOTH directions. Writing forges a client's sign-off;
-    // CLEARING erases a record — the same defect with the sign flipped.
-    expect(body).toMatch(/NEW\.client_confirmed_at\s+IS DISTINCT FROM OLD\.client_confirmed_at/)
-    for (const col of [
-      'client_confirmed_by_name',
-      'client_confirmation_recorded_by',
-      'client_confirmation_recorded_by_name',
-      'client_confirmation_note',
-    ]) {
-      expect(body, `${col} on INSERT`).toMatch(new RegExp(`NEW\\.${col} IS NOT NULL`))
-      expect(body, `${col} on UPDATE`).toMatch(
+    const { insertArm, updateArm } = guardArms(U9B)
+
+    for (const col of CONFIRMATION_COLUMNS) {
+      // INSERT arm: nullable with no default, so the test is IS NOT NULL — not the sibling's IS TRUE.
+      // Asserted against the INSERT slice specifically, so the clause cannot satisfy this from the
+      // UPDATE branch or from dead code.
+      expect(insertArm, `${col} on INSERT`).toMatch(new RegExp(`NEW\\.${col}\\s+IS NOT NULL`))
+
+      // UPDATE arm: IS DISTINCT FROM pins BOTH directions. Writing forges a client's sign-off;
+      // CLEARING erases a record — the same defect with the sign flipped.
+      expect(updateArm, `${col} on UPDATE`).toMatch(
         new RegExp(`NEW\\.${col}\\s+IS DISTINCT FROM OLD\\.${col}`),
       )
     }
+  })
+
+  it('the arm slicing is non-vacuous — each slice EXCLUDES the other verb’s clauses', () => {
+    // Without this, `guardArms` could return the whole body twice and the positional test above
+    // would be exactly the unanchored check it replaced. Each slice must reject the other's shape.
+    const { insertArm, updateArm } = guardArms(U9B)
+
+    // The INSERT arm has no OLD to compare against — an `IS DISTINCT FROM OLD` there would be a
+    // syntax error in plpgsql, so its absence is what proves the slice really is the INSERT branch.
+    expect(insertArm).not.toMatch(/IS DISTINCT FROM OLD\./)
+
+    // And the UPDATE arm must carry the rescope clause, which lives only in the ELSE branch.
+    expect(updateArm).toMatch(/lens_type \/ lens_id are server-managed/)
+    expect(insertArm).not.toMatch(/lens_type \/ lens_id are server-managed/)
+
+    // Both slices must be real content, not empty strings that vacuously satisfy `not.toMatch`.
+    expect(insertArm.length).toBeGreaterThan(200)
+    expect(updateArm.length).toBeGreaterThan(200)
+
+    // And NEITHER may run past the branch it names. `RETURN NEW;` sits after both `END IF;`s, so
+    // its presence in a slice proves the slice leaked into dead code — which is precisely how a
+    // relocated arm would keep satisfying the positional assertions above.
+    expect(insertArm).not.toMatch(/RETURN NEW;/)
+    expect(updateArm).not.toMatch(/RETURN NEW;/)
+  })
+
+  it('U1’s own arms are still inside the role check, not just present in the file', () => {
+    // The regression this whole describe block exists for: `CREATE OR REPLACE` replaces the entire
+    // body, so U1's protections must survive IN PLACE, not merely survive as text.
+    const { insertArm, updateArm } = guardArms(U9B)
+    expect(insertArm).toMatch(/NEW\.is_definitive IS TRUE/)
+    expect(updateArm).toMatch(/NEW\.is_definitive IS DISTINCT FROM OLD\.is_definitive/)
+    expect(updateArm).toMatch(/NEW\.lens_type\s+IS DISTINCT FROM OLD\.lens_type/)
+    expect(updateArm).toMatch(/NEW\.lens_id\s+IS DISTINCT FROM OLD\.lens_id/)
   })
 
   it('re-asserts the trigger and the revoke footer', () => {
@@ -174,22 +243,131 @@ describe('R35 migration — U1’s guard survives the CREATE OR REPLACE', () => 
 })
 
 describe('R35 — the confirmation never gates', () => {
-  it('no gate, predicate or unlock path reads the confirmation columns', () => {
-    // KD14: the client's confirmation is recorded and displayed, and must never become a second
-    // finish line. This asserts the negative directly against the files that decide whether a
-    // workspace is live or a lens is usable.
-    const gateFiles = [
-      'src/lib/clients/definitive-master-lens.ts',
-      'src/lib/clients/master-lens-definitive.ts',
-      'src/lib/workspace/resolve-workspace-actor.ts',
-      'src/lib/workspace/workspace-types.ts',
-      'src/lib/clients/workspace-completion.ts',
-      'src/lib/lens/approved-lens.ts',
-    ]
-    for (const f of gateFiles) {
-      const src = readFileSync(join(process.cwd(), f), 'utf8')
-      expect(src, f).not.toMatch(/client_confirmed_at|client_confirmation_/)
+  /**
+   * KD14: the client's confirmation is recorded and displayed, and must never become a second
+   * finish line. This asserts that negative.
+   *
+   * ─── How this guard got to its current shape ───
+   *
+   * v1 scanned a hand-written list of six files. That is an anti-rot guard whose rot is invisible:
+   * review found real gate entry points missing from it, including both promotion routes.
+   *
+   * v2 discovered the gate surface from marker strings instead. Adversarial review defeated that
+   * too, and the counterexample is the instructive part: a NEW file, `confirmation-unlock-gate.ts`,
+   * whose `canWorkspaceGoLive()` returned true only when `client_confirmed_at IS NOT NULL` — KD14
+   * reversed, in a real gate — used none of the markers and sailed through. A marker list is still
+   * a hand-written list; it had only moved from filenames to identifiers.
+   *
+   * v3 (this one) inverts the question. Instead of enumerating gates and checking they do not read
+   * the confirmation, it enumerates every READER of the confirmation and checks the set is exactly
+   * what it should be. That set is small and closed, so a novel gate cannot dodge it by being
+   * novel: to gate on the confirmation you must first read it, and reading it puts you in the set.
+   *
+   * Two doors, so both are locked:
+   *   1. Reading the COLUMNS directly (SQL / PostgREST selects).
+   *   2. Reading the VALUE through the R35 module, which returns camelCase fields the column regex
+   *      cannot see. The importer allowlist closes that one.
+   *
+   * Residual, stated rather than papered over: this cannot stop an ALLOWED reader from gating
+   * internally. `page.tsx` legitimately holds both the confirmation and the completion state, so a
+   * gate written inside it is not textually distinguishable from the display code around it. The
+   * targeted assertion below covers the specific shape that would matter — the confirmation
+   * reaching `deriveWorkspaceCompletion` — and nothing claims more than that.
+   */
+  const CONFIRMATION_COLUMN_RE = /client_confirmed_at|client_confirmation_/
+
+  /** Every file allowed to name the confirmation COLUMNS, and why. */
+  const ALLOWED_COLUMN_READERS = [
+    // The R35 module itself. This is the feature.
+    'src/lib/clients/lens-client-confirmation.ts',
+    // The generated Supabase schema mirror: it declares every column and holds no logic.
+    'src/types/database.ts',
+  ]
+
+  /** Every file allowed to import the R35 module, and why. */
+  const ALLOWED_MODULE_CONSUMERS = [
+    // Writes one, via the POST route.
+    'src/app/api/clients/[workspaceId]/master-lens/[lensId]/client-confirmation/route.ts',
+    // Reads one, for display, and passes it to the card.
+    'src/app/mission-control/onboard/[workspaceId]/page.tsx',
+    // Type-only: the card's props.
+    'src/components/clients/ClientConfirmationCard.tsx',
+  ]
+
+  const COMPOSITION_ROOT = 'src/app/mission-control/onboard/[workspaceId]/page.tsx'
+
+  const ROOTS = ['src', 'scripts']
+
+  function walk(dir: string, out: string[] = []): string[] {
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return out
     }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name === '.next') continue
+        walk(full, out)
+      } else if (/\.(ts|tsx)$/.test(entry.name)) {
+        out.push(full)
+      }
+    }
+    return out
+  }
+
+  const sourceFiles = ROOTS.flatMap((r) => walk(join(process.cwd(), r))).map((f) =>
+    f.slice(process.cwd().length + 1),
+  )
+
+  it('the scan actually reaches the codebase', () => {
+    // Guards the guard: an allowlist assertion over an empty file set is vacuously true, which is
+    // the failure mode that defeated v2 in a different disguise.
+    expect(sourceFiles.length).toBeGreaterThan(500)
+    for (const f of [...ALLOWED_COLUMN_READERS, ...ALLOWED_MODULE_CONSUMERS]) {
+      expect(sourceFiles, `${f} must be reachable by the scan`).toContain(f)
+    }
+  })
+
+  it('ONLY the R35 module and the schema mirror name the confirmation columns', () => {
+    const readers = sourceFiles.filter((f) =>
+      CONFIRMATION_COLUMN_RE.test(readFileSync(join(process.cwd(), f), 'utf8')),
+    )
+    // Exact set equality, not a subset check: a new reader fails here whatever it is called and
+    // whatever it imports, which is the whole point of inverting the question.
+    expect(readers.sort()).toEqual([...ALLOWED_COLUMN_READERS].sort())
+  })
+
+  it('ONLY the route, the page and the card import the R35 module', () => {
+    // The second door. `loadClientConfirmation` hands back camelCase fields, so a gate could read
+    // the confirmation without ever naming a column. Bounding the importers closes that path.
+    const consumers = sourceFiles.filter((f) => {
+      if (f === 'src/lib/clients/lens-client-confirmation.ts') return false
+      return /from '@\/lib\/clients\/lens-client-confirmation'/.test(
+        readFileSync(join(process.cwd(), f), 'utf8'),
+      )
+    })
+    expect(consumers.sort()).toEqual([...ALLOWED_MODULE_CONSUMERS].sort())
+  })
+
+  it('the composition root passes the confirmation to the CARD, never to the derivation', () => {
+    // The narrow property for the one file that legitimately holds both. `deriveWorkspaceCompletion`
+    // is what decides live-ness; a confirmation field reaching its argument object would be KD14
+    // broken in the one place an allowlist cannot see.
+    const page = readFileSync(join(process.cwd(), COMPOSITION_ROOT), 'utf8')
+
+    const call = page.match(/deriveWorkspaceCompletion\(\{([\s\S]*?)\n {2}\}\)/)
+    expect(call, 'deriveWorkspaceCompletion call not found in the composition root').not.toBeNull()
+    expect(call![1]).not.toMatch(/client_confirmed_at|client_confirmation_|clientConfirmation/)
+
+    // And the derivation module itself stays clean — asserted directly so this does not depend on
+    // the allowlists above having been maintained.
+    const derivation = readFileSync(
+      join(process.cwd(), 'src/lib/clients/workspace-completion.ts'),
+      'utf8',
+    )
+    expect(derivation).not.toMatch(/client_confirmed_at|client_confirmation_|clientConfirmation/)
   })
 })
 

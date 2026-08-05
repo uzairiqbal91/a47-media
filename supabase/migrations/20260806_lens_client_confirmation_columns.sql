@@ -1,11 +1,31 @@
 -- U9b (R35) · The client-confirmation record on a Master Lens version, and the guard that owns it.
 --
--- NOT APPLIED. Hand-run AFTER the U9b code deploy, and verify by reading production directly rather
--- than trusting the apply's output:
+-- NOT APPLIED. Hand-run **BEFORE** the U9b code deploy, and verify by reading production directly
+-- rather than trusting the apply's output:
 --
 --   set -a; . ./.env.local; set +a
 --   /opt/homebrew/opt/postgresql@17/bin/psql -v ON_ERROR_STOP=1 "$SUPABASE_DB_URL" \
 --     -f supabase/migrations/20260806_lens_client_confirmation_columns.sql
+--
+-- ─── Why BEFORE, not after (corrected in review) ───
+--
+-- This file originally said "AFTER the U9b code deploy". That is backwards, and it contradicts the
+-- plan it implements: `docs/plans/2026-08-05-002-u9-unlock-gate-reviewed-plan.md` step 1 of the U9b
+-- deploy sequence reads "Hand-run … against production **before** deploying U9b's code (the code
+-- writes columns that must exist)", with "Merge U9b → deploy" as step 4.
+--
+-- Running it after opens a window in which the shipped code reads and writes five columns that do
+-- not exist: `loadClientConfirmation` raises on every onboarding page load (caught, but it costs an
+-- ops alert and hides any real confirmation), and `recordClientConfirmation` 500s on every attempt,
+-- so the operator is shown a working affordance that cannot work.
+--
+-- Applying first costs nothing, because this file is INERT against the currently-deployed code:
+--   * all five columns are nullable with no default, so every existing INSERT keeps working;
+--   * the guard's new arms name only columns this file itself creates, so no existing write can
+--     trip them; and
+--   * all application writers to `lens_versions` run as `service_role`, which the guard's outer
+--     `auth.role()` condition skips entirely.
+-- So the migration is safe to land ahead of the code, and doing so removes the broken window.
 --
 -- ─── What R35 is, and what it is NOT ───
 --
@@ -49,13 +69,53 @@
 -- one is erasure of a record someone relies on. A guard that only refused writes would let an owner
 -- delete an inconvenient confirmation, which is the same defect wearing the opposite sign.
 --
--- ─── Rollback, in this order ───
+-- ─── Rollback: ONE transaction, not two steps (corrected in review) ───
 --
---   1. Restore U1's guard from 20260805_lens_definitive_guard_and_uniqueness.sql (re-run that file).
---   2. THEN drop the columns.
+-- The original note said "restore U1's guard first, then drop the columns", and disclosed only the
+-- reversed-order hazard (a guard referencing dropped columns makes every write to lens_versions
+-- raise). That hazard is real, but the prescribed order has its own, and it was undisclosed:
+-- U1's restored body names NONE of the five columns, so between step 1 and step 2 the columns still
+-- exist and nothing guards them. Given the blanket grant to anon/authenticated and the WITH
+-- CHECK-less UPDATE policy described above, that window is exactly the forgery hole this migration
+-- was written to close — reopened by the rollback, for as long as the operator takes to run the
+-- second command.
 --
--- Reversing the order leaves a window where the guard references columns that no longer exist, and
--- every write to lens_versions raises. Dropping the columns also destroys the confirmations.
+-- Both orders are unsafe **as two separate psql invocations**. Run this instead: the guard restore
+-- and the column drop share one transaction, and the ACCESS EXCLUSIVE lock the DDL takes is held
+-- until COMMIT, so no session can write the unguarded columns at any point.
+--
+--   BEGIN;
+--     -- 1. U1's guard body, verbatim and UNMODIFIED, from
+--     --    20260805_lens_definitive_guard_and_uniqueness.sql. Paste it here rather than \i-ing that
+--     --    file: \i cannot run inside this transaction block from a -f script.
+--     CREATE OR REPLACE FUNCTION public.lens_versions_block_client_definitive_writes() ... ;
+--     DROP TRIGGER IF EXISTS lens_versions_block_client_definitive_writes_trg ON public.lens_versions;
+--     CREATE TRIGGER lens_versions_block_client_definitive_writes_trg
+--       BEFORE INSERT OR UPDATE ON public.lens_versions
+--       FOR EACH ROW EXECUTE FUNCTION public.lens_versions_block_client_definitive_writes();
+--     REVOKE ALL ON FUNCTION public.lens_versions_block_client_definitive_writes() FROM PUBLIC, anon, authenticated;
+--     GRANT EXECUTE ON FUNCTION public.lens_versions_block_client_definitive_writes() TO service_role;
+--
+--     -- 2. Only now drop the columns. The FK goes with client_confirmation_recorded_by.
+--     ALTER TABLE public.lens_versions
+--       DROP COLUMN IF EXISTS client_confirmed_at,
+--       DROP COLUMN IF EXISTS client_confirmed_by_name,
+--       DROP COLUMN IF EXISTS client_confirmation_recorded_by,
+--       DROP COLUMN IF EXISTS client_confirmation_recorded_by_name,
+--       DROP COLUMN IF EXISTS client_confirmation_note;
+--   COMMIT;
+--
+-- UNRECOVERABLE: the DROP destroys every confirmation recorded since the apply. If any exist and are
+-- worth keeping, dump them BEFORE rolling back:
+--
+--   \copy (SELECT id, lens_id, version_number, client_confirmed_at, client_confirmed_by_name,
+--                 client_confirmation_recorded_by, client_confirmation_recorded_by_name,
+--                 client_confirmation_note
+--            FROM public.lens_versions WHERE client_confirmed_at IS NOT NULL)
+--     TO 'r35-confirmations-backup.csv' CSV HEADER
+--
+-- If the goal is only to undo a BAD GUARD (not to remove the feature), do step 1 alone and leave the
+-- columns: the app keeps working and nothing is destroyed.
 
 BEGIN;
 

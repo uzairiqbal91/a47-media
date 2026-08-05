@@ -20,12 +20,55 @@ import type { ClientConfirmation } from '@/lib/clients/lens-client-confirmation'
  *
  * It renders nothing until a master lens version exists: there is nothing to confirm before then.
  */
+/**
+ * The read's THREE-way result, not `ClientConfirmation | null`.
+ *
+ * `{ ok: false }` means the read failed and we do not know whether a confirmation exists. That is
+ * not the same as `{ ok: true, confirmation: null }`, and collapsing them is what this shape
+ * exists to prevent: the card would say "Not recorded" and offer a record action whose write is an
+ * unconditional UPDATE, so acting on it would overwrite a real record the page merely failed to
+ * load. Same three-way discipline as the definitive-master predicate (KTD8).
+ */
+export type ClientConfirmationState =
+  | { ok: true; confirmation: ClientConfirmation | null }
+  | { ok: false }
+
 export interface ClientConfirmationCardProps {
   workspaceId: string
   lensId: string | null
   currentVersionId: string | null
   currentVersionNumber: number | null
-  confirmation: ClientConfirmation | null
+  state: ClientConfirmationState
+  /**
+   * Whether the workspace is actually live. Drives the dialog's copy: the card is normally offered
+   * only after promotion (which sets `client_workspaces.lens_id`), but `promoted_not_live` — R32's
+   * failure state, where promotion landed and the unlock CAS did not — reaches here with the
+   * workspace still locked. Telling that operator "the workspace is already live" would be false
+   * in exactly the state R32 exists to surface.
+   */
+  isLive: boolean
+}
+
+/**
+ * The card's chrome, in one place.
+ *
+ * The card has two rendered states — the ordinary one and the read-failed one — and both carry the
+ * same border, icon and heading. Defining that once keeps the two from drifting apart, which for a
+ * warning state is exactly the drift nobody notices: the arm operators see least often is the one
+ * that would quietly stop looking like the rest of the surface.
+ */
+function CardShell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="rounded-lg border border-border bg-card p-4">
+      <div className="flex items-start gap-3">
+        <MessageSquareQuote className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+        <div className="flex-1 space-y-1">
+          <p className="font-display text-sm font-semibold text-foreground">Client confirmation</p>
+          {children}
+        </div>
+      </div>
+    </div>
+  )
 }
 
 function formatDate(iso: string): string {
@@ -45,22 +88,33 @@ export function ClientConfirmationCard({
   lensId,
   currentVersionId,
   currentVersionNumber,
-  confirmation,
+  state,
+  isLive,
 }: ClientConfirmationCardProps) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
 
   if (!lensId || !currentVersionId || currentVersionNumber == null) return null
 
-  return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="flex items-start gap-3">
-        <MessageSquareQuote className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-        <div className="flex-1 space-y-1">
-          <p className="font-display text-sm font-semibold text-foreground">
-            Client confirmation
-          </p>
+  // The read failed. Say so, and offer NO record action: the write is an unconditional UPDATE, so
+  // recording from this state could silently replace a confirmation that already exists.
+  if (!state.ok) {
+    return (
+      <CardShell>
+        <p className="font-sans text-sm text-amber-700">
+          Could not check whether a confirmation has been recorded. Reload to try again — recording
+          one now could overwrite an existing record.
+        </p>
+      </CardShell>
+    )
+  }
 
+  const { confirmation } = state
+
+  return (
+    <>
+      <CardShell>
+        <>
           {confirmation ? (
             <div className="space-y-1">
               <p className="font-sans text-sm text-muted-foreground">
@@ -97,8 +151,8 @@ export function ClientConfirmationCard({
           >
             {confirmation ? 'Record a new confirmation' : 'Record client confirmation'}
           </button>
-        </div>
-      </div>
+        </>
+      </CardShell>
 
       <ClientConfirmationDialog
         open={open}
@@ -107,8 +161,15 @@ export function ClientConfirmationCard({
         lensId={lensId}
         versionId={currentVersionId}
         versionNumber={currentVersionNumber}
+        isLive={isLive}
+        // Only a confirmation on the version being recorded is at risk of replacement. A
+        // SUPERSEDED confirmation lives on an older row, which this write does not touch — telling
+        // the operator it would be replaced is false, and false in exactly the state the card above
+        // exists to surface. `loadClientConfirmation` has no currency filter precisely so that
+        // older record stays visible, so `!== null` alone is the wrong question here.
+        hasExistingConfirmation={confirmation !== null && !confirmation.supersededByNewerVersion}
         onRecorded={() => router.refresh()}
       />
-    </div>
+    </>
   )
 }

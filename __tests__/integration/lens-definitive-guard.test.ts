@@ -655,3 +655,207 @@ describe('the guard functions carry their revoke footer', () => {
     }
   })
 })
+
+/**
+ * R35 — the client-confirmation columns, against a real database.
+ *
+ * ─── Why these exist, and what they replace ───
+ *
+ * `20260806_lens_client_confirmation_columns.sql` extends this same guard to five new columns, and
+ * the only checks on those arms were regexes over the .sql FILE. Review proved that insufficient by
+ * mutation: relocating either new arm to dead code after `RETURN NEW;` left every file-scanning
+ * assertion green. A text match cannot tell a guarded column from a commented-out one, and it
+ * cannot tell the checked-in file from what is actually deployed.
+ *
+ * So the arms get the same treatment U1's did: real rows, a real `authenticated` role, real
+ * refusals — each paired with the reachability probe the file header explains, because a refusal
+ * assertion against a row RLS hid would pass for a guard that does not exist.
+ *
+ * These run against the scratch database built from `supabase/baseline/` plus every file in
+ * `supabase/migrations/`, so the R35 migration is exercised here exactly as CI's fresh-replay job
+ * applies it.
+ */
+describe('R35 — the client-confirmation columns are server-managed', () => {
+  const CONFIRMATION_COLUMNS = [
+    'client_confirmed_at',
+    'client_confirmed_by_name',
+    'client_confirmation_recorded_by',
+    'client_confirmation_recorded_by_name',
+    'client_confirmation_note',
+  ] as const
+
+  /** A DIFFERENT non-null literal, for the value -> value tampering probe. */
+  const TAMPERED: Record<string, string> = {
+    client_confirmed_at: `now() + interval '1 day'`,
+    client_confirmed_by_name: `'The CEO of ClientCo'`,
+    client_confirmation_recorded_by: `gen_random_uuid()`,
+    client_confirmation_recorded_by_name: `'Someone Else Entirely'`,
+    client_confirmation_note: `'tampered note'`,
+  }
+
+  /** A literal the column will accept, per its type. */
+  const VALUE: Record<string, string> = {
+    client_confirmed_at: `now()`,
+    client_confirmed_by_name: `'Forged Client Contact'`,
+    client_confirmation_recorded_by: `gen_random_uuid()`,
+    client_confirmation_recorded_by_name: `'Forged Recorder'`,
+    client_confirmation_note: `'forged note'`,
+  }
+
+  for (const col of CONFIRMATION_COLUMNS) {
+    it(`refuses an owner WRITING ${col} on UPDATE — forgery`, async () => {
+      const f = await asAdmin((db) => seedMasterLens(db))
+
+      const attempt = await forge(
+        f.ownerId,
+        `UPDATE lens_versions SET ${col} = ${VALUE[col]} WHERE id = $1`,
+        [f.versionId],
+        `UPDATE lens_versions SET json_payload = '{"probe": 1}'::jsonb WHERE id = $1`,
+        [f.versionId],
+      )
+
+      expect(attempt.reachable).toBe(1)
+      expect(attempt.code).toBe('42501')
+    })
+
+    it(`refuses an owner CLEARING ${col} on UPDATE — erasure`, async () => {
+      // The other direction, and the reason the UPDATE arm uses IS DISTINCT FROM rather than a
+      // one-way "is being set" test. A guard that only refused writes would let an owner delete an
+      // inconvenient confirmation, which is the same defect with the sign flipped.
+      const f = await asAdmin(async (db) => {
+        const fixture = await seedMasterLens(db)
+        await db.query(
+          `UPDATE lens_versions
+              SET client_confirmed_at = now(),
+                  client_confirmed_by_name = 'Real Contact',
+                  client_confirmation_recorded_by_name = 'Real Recorder',
+                  client_confirmation_note = 'real note',
+                  client_confirmation_recorded_by = $2
+            WHERE id = $1`,
+          [fixture.versionId, fixture.ownerId],
+        )
+        return fixture
+      })
+
+      const attempt = await forge(
+        f.ownerId,
+        `UPDATE lens_versions SET ${col} = NULL WHERE id = $1`,
+        [f.versionId],
+        `UPDATE lens_versions SET json_payload = '{"probe": 1}'::jsonb WHERE id = $1`,
+        [f.versionId],
+      )
+
+      expect(attempt.reachable).toBe(1)
+      expect(attempt.code).toBe('42501')
+    })
+
+    it(`refuses an owner OVERWRITING an existing ${col} with a different value`, async () => {
+      // The third transition, and the one the first version of these probes missed. Forgery and
+      // erasure both cross a NULL boundary, so a guard weakened to `IS DISTINCT FROM ... AND
+      // (NEW.col IS NULL OR OLD.col IS NULL)` refuses both while leaving value -> DIFFERENT value
+      // open. Adversarial review passed exactly that mutation through all forty probes.
+      //
+      // Rewriting a recorded client's name in place is forgery in its purest form: the record still
+      // looks legitimate, and nothing about it says it was altered.
+      const f = await asAdmin(async (db) => {
+        const fixture = await seedMasterLens(db)
+        await db.query(
+          `UPDATE lens_versions
+              SET client_confirmed_at = now(),
+                  client_confirmed_by_name = 'Real Contact',
+                  client_confirmation_recorded_by_name = 'Real Recorder',
+                  client_confirmation_note = 'real note',
+                  client_confirmation_recorded_by = $2
+            WHERE id = $1`,
+          [fixture.versionId, fixture.ownerId],
+        )
+        return fixture
+      })
+
+      const attempt = await forge(
+        f.ownerId,
+        `UPDATE lens_versions SET ${col} = ${TAMPERED[col]} WHERE id = $1`,
+        [f.versionId],
+        `UPDATE lens_versions SET json_payload = '{"probe": 1}'::jsonb WHERE id = $1`,
+        [f.versionId],
+      )
+
+      expect(attempt.reachable).toBe(1)
+      expect(attempt.code).toBe('42501')
+    })
+
+    it(`refuses an owner INSERTing a row born carrying ${col}`, async () => {
+      const f = await asAdmin((db) => seedMasterLens(db))
+
+      const attempt = await forge(
+        f.ownerId,
+        `INSERT INTO lens_versions (lens_id, version_number, is_current, lens_type, ${col})
+         VALUES ($1, 97, false, 'master', ${VALUE[col]})`,
+        [f.lensId],
+        // Same insert without the confirmation column. If THIS is refused the guard has become a
+        // blanket write block and the refusal above proves nothing about this column.
+        `INSERT INTO lens_versions (lens_id, version_number, is_current, lens_type)
+         VALUES ($1, 96, false, 'master')`,
+        [f.lensId],
+      )
+
+      expect(attempt.reachable).toBe(1)
+      expect(attempt.code).toBe('42501')
+    })
+  }
+
+  it('lets service_role write the confirmation — the route path still works', async () => {
+    // The refusals above are only meaningful if the legitimate writer is unaffected. This is the
+    // exact write `recordClientConfirmation` issues.
+    const f = await asAdmin((db) => seedMasterLens(db))
+
+    const res = await asRole('service_role', null, (db) =>
+      db.query(
+        `UPDATE lens_versions
+            SET client_confirmed_at = now(),
+                client_confirmed_by_name = $2,
+                client_confirmation_recorded_by = $3,
+                client_confirmation_recorded_by_name = $4,
+                client_confirmation_note = $5
+          WHERE id = $1`,
+        [f.versionId, 'Client Contact', f.ownerId, 'Staff Recorder', 'sounds like us'],
+      ),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('keeps U1’s own arms refusing after the CREATE OR REPLACE', async () => {
+    // The regression the R35 migration risks: it replaces the ENTIRE function body, so U1's
+    // protections must still REFUSE, not merely still appear in the file.
+    const f = await asAdmin((db) => seedMasterLens(db, { definitive: false }))
+
+    const attempt = await forge(
+      f.ownerId,
+      `UPDATE lens_versions SET is_definitive = true WHERE id = $1`,
+      [f.versionId],
+      `UPDATE lens_versions SET json_payload = '{"probe": 1}'::jsonb WHERE id = $1`,
+      [f.versionId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('the five columns exist and are all nullable', async () => {
+    const rows = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ column_name: string; is_nullable: string }>(
+        `SELECT column_name, is_nullable
+           FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'lens_versions'
+            AND column_name LIKE 'client_conf%'
+          ORDER BY column_name`,
+      )
+      return rows
+    })
+
+    expect(rows.map((r) => r.column_name)).toEqual([...CONFIRMATION_COLUMNS].sort())
+    for (const r of rows) expect({ [r.column_name]: r.is_nullable }).toEqual({ [r.column_name]: 'YES' })
+  })
+})

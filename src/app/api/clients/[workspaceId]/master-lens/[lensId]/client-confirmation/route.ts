@@ -28,11 +28,32 @@ import { recordClientConfirmation } from '@/lib/clients/lens-client-confirmation
  * 401 → not authenticated
  * 403 → not staff / workspace missing / the lens is not a master lens belonging to this workspace
  * 404 → that version does not exist on that lens
+ * 500 → the staff-session RPC failed, or the lens lookup / confirmation write raised
  *
- * Writes as the SERVICE identity: the R35 columns are guarded server-managed
- * (`20260806_lens_client_confirmation_columns.sql`), so the staff session's own client is refused
- * 42501 by design. The staff session is still what AUTHORISES the call — service is the writer, not
- * the authoriser.
+ * ─── What actually protects this route (corrected in review) ───
+ *
+ * NOT the R35 trigger. `createStaffWorkspaceSession` already hands back a **service-role** client
+ * (`staff-workspace-client.ts` opens with `createServiceClient()`), so `auth.role()` is
+ * `service_role` on every staff route and the guard's
+ * `auth.role() IS DISTINCT FROM 'service_role'` predicate never fires here. An earlier version of
+ * this comment claimed the staff session's own client "is refused 42501 by design" — it is not, and
+ * believing otherwise would credit this path with a control it does not have.
+ *
+ * The guard exists to stop a **token-bearing workspace owner** writing these columns directly
+ * through PostgREST, which matters because `lens_versions` carries a blanket grant to
+ * `anon`/`authenticated` and its UPDATE policy has a `USING` clause with no `WITH CHECK`.
+ *
+ * So the only control on THIS path is the workspace → lens → version scoping inside
+ * `recordClientConfirmation`. Treat that scoping as load-bearing and review it as if the trigger
+ * did not exist, because for this caller it does not.
+ *
+ * The explicit `createServiceClient()` below is kept deliberately: it makes the writer identity
+ * legible at the call site instead of depending on an implementation detail of
+ * `createStaffWorkspaceSession`. The staff session is what AUTHORISES the call.
+ *
+ * Helper errors propagate as thrown errors, which Next maps to 500 — the repo convention recorded
+ * in `master-lens-definitive.ts` ("we destructure `{ data, error }` from `.rpc()` calls and never
+ * wrap in try/catch"). The sibling promotion route behaves the same way.
  */
 
 type Params = { params: Promise<{ workspaceId: string; lensId: string }> }

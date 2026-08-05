@@ -6,9 +6,10 @@ import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
 import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
-import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 import { loadClientConfirmation } from '@/lib/clients/lens-client-confirmation'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import type { ClientConfirmationState } from '@/components/clients/ClientConfirmationCard'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
@@ -142,13 +143,40 @@ export default async function OnboardClientPage({ params }: Params) {
   // R35. Read here so the card renders on every visit, not only the one where it was recorded.
   // Never throws the page: a confirmation is a display record, and losing the whole onboarding
   // screen because its read failed would be a far worse outcome than not showing it.
-  let clientConfirmation = null
+  //
+  // ─── But a failed read is NOT "no confirmation" (added in review) ───
+  //
+  // The catch used to collapse both into `null`, which the card rendered as "Not recorded.
+  // Optional." That is the shape `docs/solutions/conventions/
+  // a-never-throwing-catch-turns-a-fail-loud-guard-back-into-a-silent-failure.md` records: the
+  // never-throw contract is right, but on its own it converts a loud failure into a silent one.
+  // Two concrete harms, not one:
+  //   1. The operator is told no confirmation exists when the truth is unknown.
+  //   2. Worse — the card then offers "Record client confirmation", and the write is an
+  //      unconditional UPDATE. Acting on that copy OVERWRITES a real record's name, note,
+  //      timestamp and recorder with no history kept.
+  // So it gets the same three-way shape `scopedDefinitive` uses above (KTD8), and the alert keeps
+  // the failure visible to staff instead of leaving it in a server log nobody reads.
+  let clientConfirmation: ClientConfirmationState = { ok: true, confirmation: null }
   try {
-    clientConfirmation = await loadClientConfirmation(service, workspaceId)
+    clientConfirmation = {
+      ok: true,
+      confirmation: await loadClientConfirmation(service, workspaceId),
+    }
   } catch (err) {
+    clientConfirmation = { ok: false }
     console.error('[onboard] client confirmation read failed', {
       workspaceId,
       error: (err as Error).message,
+    })
+    // Best-effort by contract — `reportOpsAlert` never throws and never changes this path's
+    // behaviour, so awaiting it cannot cost us the page. Deduped per workspace: a persistently
+    // broken read is one row whose count climbs, not a stream.
+    await reportOpsAlert(service, {
+      kind: 'confirmation_read_failed',
+      dedupeKey: workspaceId,
+      message: `Client-confirmation read failed for workspace ${workspace.name}`,
+      context: { workspaceId, error: (err as Error).message },
     })
   }
 
@@ -172,7 +200,7 @@ export default async function OnboardClientPage({ params }: Params) {
         currentVersionId: masterLens?.versionId ?? null,
       }}
       clientConfirmation={{
-        confirmation: clientConfirmation,
+        state: clientConfirmation,
         currentVersionNumber: masterLens?.versionNumber ?? null,
       }}
       pipeline={{

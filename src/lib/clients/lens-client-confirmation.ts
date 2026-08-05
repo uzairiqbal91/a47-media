@@ -79,9 +79,16 @@ async function assertLensBelongsToWorkspace(
  * field. The client contact's NAME is the one genuinely operator-supplied value, because that person
  * has no account here.
  *
- * Runs as the service identity: the R35 columns are guarded server-managed
- * (`20260806_lens_client_confirmation_columns.sql`), so a token-bearing caller is refused 42501 by
- * design. That refusal is the guard working, not a bug to route around.
+ * ─── The guard does NOT constrain this function (corrected in review) ───
+ *
+ * Callers reach here with a **service-role** client — including `session.client`, because
+ * `createStaffWorkspaceSession` itself opens with `createServiceClient()`. The R35 trigger's
+ * `auth.role() IS DISTINCT FROM 'service_role'` predicate therefore never fires on this path. The
+ * guard's job is to refuse a **token-bearing workspace owner** writing these columns directly
+ * through PostgREST; it is not a second line of defence behind this function.
+ *
+ * So the scoping below — lens-belongs-to-workspace, then `lens_id` + `lens_type` re-pinned on the
+ * UPDATE itself — is the ONLY control on this path. Review it as if the trigger did not exist.
  */
 export async function recordClientConfirmation(
   client: SupabaseClient,
@@ -121,9 +128,17 @@ export async function recordClientConfirmation(
   }
   if (!data) return { status: 'not_found' }
 
+  const row = data as unknown as Record<string, unknown>
+
+  // Supersession is read off the row we just wrote, NOT hardcoded false. `is_current` is already in
+  // CONFIRMATION_COLUMNS, so the fact is in hand. It matters because the operator can open v2, a
+  // re-generate can land v3 (which clears `is_current` on v2 — `lens-persistence.ts` demotes every
+  // prior version), and this confirmation still writes to v2. Returning `false` there would tell the
+  // caller the record is current when the row itself says otherwise, and the read path — computing
+  // the same fact the same way — would contradict it on the very next page load.
   return {
     status: 'ok',
-    confirmation: toConfirmation(data as unknown as Record<string, unknown>, false),
+    confirmation: toConfirmation(row, row.is_current !== true),
   }
 }
 

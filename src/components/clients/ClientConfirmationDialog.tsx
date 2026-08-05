@@ -34,6 +34,18 @@ export interface ClientConfirmationDialogProps {
   lensId: string
   versionId: string
   versionNumber: number
+  /**
+   * Whether the workspace is actually live. The card is normally reached only after promotion, but
+   * `promoted_not_live` (R32's failure state — promotion landed, the unlock CAS did not) reaches it
+   * with the workspace still locked. Asserting "already live" there would be false in exactly the
+   * state R32 exists to surface, so the copy is state-aware rather than assumed.
+   */
+  isLive: boolean
+  /**
+   * Whether a confirmation already exists on the current version. Recording is an unconditional
+   * UPDATE with no history, so replacing one must be visible before the operator submits.
+   */
+  hasExistingConfirmation: boolean
   onRecorded: () => void
 }
 
@@ -44,6 +56,8 @@ export function ClientConfirmationDialog({
   lensId,
   versionId,
   versionNumber,
+  isLive,
+  hasExistingConfirmation,
   onRecorded,
 }: ClientConfirmationDialogProps) {
   const [confirmedByName, setConfirmedByName] = useState('')
@@ -111,8 +125,12 @@ export function ClientConfirmationDialog({
         <DialogHeader>
           <DialogTitle>Record the client&apos;s confirmation</DialogTitle>
           <DialogDescription>
-            For your records only — this does not change anything. The workspace is already live, and
-            the client&apos;s confirmation is not required for it to stay that way.
+            {isLive
+              ? 'For your records only — this does not change anything. The workspace is already live, and the client’s confirmation is not required for it to stay that way.'
+              : 'For your records only — this does not change anything. It does not promote the Master Lens and it does not take the workspace live; promoting the lens to Definitive is what does that.'}
+            {hasExistingConfirmation
+              ? ' A confirmation is already recorded against this version — recording again replaces it, including the note.'
+              : ''}
           </DialogDescription>
         </DialogHeader>
 
