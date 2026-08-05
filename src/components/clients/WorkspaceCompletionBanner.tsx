@@ -2,9 +2,9 @@
 
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { AlertTriangle, Loader2 } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
+import { GUIDELINE_OPTIONAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
 import type { WorkspaceCompletionState } from '@/lib/clients/workspace-completion'
 
 /**
@@ -44,6 +44,23 @@ export interface WorkspaceCompletionBannerProps {
   lensId: string | null
   /** The version the retry should target — the current master version. */
   currentVersionId: string | null
+  /** When it went live, ISO. NULL is ordinary — 12 production rows are onboarded with no timestamp. */
+  liveSince: string | null
+  /** Who took it live. Null for grandfathered and reconciled rows. */
+  liveBy: string | null
+}
+
+/** Date only. The operator wants "when did this client go live", not a clock reading. */
+function formatLiveDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    })
+  } catch {
+    return iso
+  }
 }
 
 export function WorkspaceCompletionBanner({
@@ -51,9 +68,37 @@ export function WorkspaceCompletionBanner({
   workspaceId,
   lensId,
   currentVersionId,
+  liveSince,
+  liveBy,
 }: WorkspaceCompletionBannerProps) {
   const router = useRouter()
   const [retrying, setRetrying] = useState(false)
+
+  // R34 — onboarding's one visible finish line. Persistent: it is derived from the workspace row, so
+  // it renders on every later visit, not just the one where promotion happened.
+  if (state === 'live') {
+    return (
+      <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-4">
+        <div className="flex items-start gap-3">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+          <div className="space-y-1">
+            <p className="font-display text-sm font-semibold text-foreground">
+              This workspace is live
+            </p>
+            <p className="font-sans text-sm text-muted-foreground">
+              {/* `liveSince` is null for 12 production rows — grandfathered, and the U9a
+                  reconciliation which deliberately leaves attribution unstamped. Render the plain
+                  sentence for those rather than "Live since —", which reads like a bug. */}
+              {liveSince
+                ? `Live since ${formatLiveDate(liveSince)}${liveBy ? ` · ${liveBy}` : ''}. `
+                : 'Generating, publishing and automations are open. '}
+              {GUIDELINE_OPTIONAL}
+            </p>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   if (state === 'pending') return null
 

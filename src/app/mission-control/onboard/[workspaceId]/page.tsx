@@ -7,7 +7,7 @@ import { loadComplianceConfig } from '@/lib/clients/compliance-config'
 import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
-import type { WorkspaceCompletionState } from '@/components/clients/WorkspaceCompletionBanner'
+import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
@@ -92,24 +92,21 @@ export default async function OnboardClientPage({ params }: Params) {
   // page cannot rule out that this workspace is promoted-but-locked — hiding the only recovery
   // affordance behind a transient query error. It gets its own state instead.
   const scopedDefinitive = await workspaceHasDefinitiveMasterLens(service, workspaceId)
-  const notLive = !isWorkspaceUnlocked(workspace.onboarding_status)
-  let completionState: WorkspaceCompletionState = 'pending'
   if (!scopedDefinitive.ok) {
     console.error('[onboard] definitive-master-lens read failed', {
       workspaceId,
       error: scopedDefinitive.error,
     })
-    // Only worth surfacing while the workspace is locked. A live workspace has nothing to recover.
-    if (notLive) completionState = 'check_failed'
-  } else if (scopedDefinitive.present && notLive) {
-    completionState = 'promoted_not_live'
   }
 
   const sampleInputsUpdatedAt =
     (workspace.sample_inputs?.length ?? 0) > 0 ? workspace.updated_at : null
 
   // AM display name + current-user display name (Approve dialog + stale badge).
-  const publisherIds = [workspace.am_user_id, user.id].filter(
+  // `onboarded_by` joins the lookup for R34: without it the derivation asks the map for a name it
+  // was never given and silently renders "Live" with no attribution, which reads identically to a
+  // grandfathered row that genuinely has none.
+  const publisherIds = [workspace.am_user_id, user.id, workspace.onboarded_by].filter(
     (id): id is string => !!id,
   )
   const { data: publishers } = await service
@@ -125,6 +122,22 @@ export default async function OnboardClientPage({ params }: Params) {
   const amName = workspace.am_user_id ? publisherMap.get(workspace.am_user_id) ?? null : null
   const currentUserDisplayName = publisherMap.get(user.id) ?? 'Unknown'
 
+  // U9b / R34 + U9a / R32 — one derivation, server-side, for all four states.
+  //
+  // `deriveWorkspaceCompletion` is pure and takes the predicate's THREE-way result rather than a
+  // boolean, so "the read failed" cannot be collapsed into "nothing is promoted" here (KTD8). It is
+  // computed on the server specifically so `PipelineStepper`'s optimistic-Definitive latch cannot
+  // reach it: that latch holds a belief the server has not confirmed, and a "this client is live"
+  // banner must never render from one.
+  const completion = deriveWorkspaceCompletion({
+    onboardingStatus: workspace.onboarding_status,
+    onboardedAt: workspace.onboarded_at ?? null,
+    onboardedByName: workspace.onboarded_by
+      ? publisherMap.get(workspace.onboarded_by) ?? null
+      : null,
+    definitiveMaster: scopedDefinitive,
+  })
+
   const regulated = Boolean(compliance.jurisdiction || compliance.regulator)
 
   return (
@@ -138,7 +151,9 @@ export default async function OnboardClientPage({ params }: Params) {
         initialRegulator: compliance.regulator,
       }}
       completion={{
-        state: completionState,
+        state: completion.state,
+        liveSince: completion.liveSince,
+        liveBy: completion.liveBy,
         lensId: workspace.lens_id ?? null,
         currentVersionId: masterLens?.versionId ?? null,
       }}

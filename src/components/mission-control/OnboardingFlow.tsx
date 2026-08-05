@@ -48,6 +48,8 @@ export interface OnboardingFlowProps {
     state: WorkspaceCompletionState
     lensId: string | null
     currentVersionId: string | null
+    liveSince: string | null
+    liveBy: string | null
   }
 }
 
@@ -127,6 +129,8 @@ export function OnboardingFlow({
         workspaceId={basics.workspaceId}
         lensId={completion.lensId}
         currentVersionId={completion.currentVersionId}
+        liveSince={completion.liveSince}
+        liveBy={completion.liveBy}
       />
 
       <OnboardingSection
