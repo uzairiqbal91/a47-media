@@ -7,6 +7,8 @@ import { OnboardingBasicsStep } from './OnboardingBasicsStep'
 import { PipelineStepper, type PipelineStepperProps } from '@/components/clients/PipelineStepper'
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
+import { ClientConfirmationCard } from '@/components/clients/ClientConfirmationCard'
+import type { ClientConfirmation } from '@/lib/clients/lens-client-confirmation'
 import {
   WorkspaceCompletionBanner,
   type WorkspaceCompletionState,
@@ -51,6 +53,11 @@ export interface OnboardingFlowProps {
     liveSince: string | null
     liveBy: string | null
   }
+  /** R35 — the client's confirmation of the current master lens, if one has been recorded. */
+  clientConfirmation: {
+    confirmation: ClientConfirmation | null
+    currentVersionNumber: number | null
+  }
 }
 
 function OnboardingSection({
@@ -85,6 +92,7 @@ export function OnboardingFlow({
   basics,
   pipeline,
   completion,
+  clientConfirmation,
 }: OnboardingFlowProps) {
   const router = useRouter()
   return (
@@ -131,6 +139,14 @@ export function OnboardingFlow({
         currentVersionId={completion.currentVersionId}
         liveSince={completion.liveSince}
         liveBy={completion.liveBy}
+      />
+
+      <ClientConfirmationCard
+        workspaceId={basics.workspaceId}
+        lensId={completion.lensId}
+        currentVersionId={completion.currentVersionId}
+        currentVersionNumber={clientConfirmation.currentVersionNumber}
+        confirmation={clientConfirmation.confirmation}
       />
 
       <OnboardingSection

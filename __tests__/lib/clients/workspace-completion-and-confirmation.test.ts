@@ -192,3 +192,32 @@ describe('R35 — the confirmation never gates', () => {
     }
   })
 })
+
+describe('R35 is actually reachable', () => {
+  // I shipped the helper, the route, the migration and the dialog into a PR with NO entry point —
+  // nothing rendered the dialog and nothing read the confirmation. Built-and-unreachable is the
+  // defect shape this repo keeps recording, and a component test would not have caught it because
+  // the component was fine. This asserts the WIRING.
+  it('the dialog is rendered by a card, and the card by the onboarding flow', () => {
+    const card = readFileSync(
+      join(process.cwd(), 'src/components/clients/ClientConfirmationCard.tsx'),
+      'utf8',
+    )
+    expect(card).toMatch(/<ClientConfirmationDialog/)
+
+    const flow = readFileSync(
+      join(process.cwd(), 'src/components/mission-control/OnboardingFlow.tsx'),
+      'utf8',
+    )
+    expect(flow).toMatch(/<ClientConfirmationCard/)
+  })
+
+  it('the onboarding page actually reads the confirmation', () => {
+    const page = readFileSync(
+      join(process.cwd(), 'src/app/mission-control/onboard/[workspaceId]/page.tsx'),
+      'utf8',
+    )
+    expect(page).toMatch(/loadClientConfirmation\(/)
+    expect(page).toMatch(/clientConfirmation=\{\{/)
+  })
+})

@@ -8,6 +8,7 @@ import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
+import { loadClientConfirmation } from '@/lib/clients/lens-client-confirmation'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
@@ -138,6 +139,19 @@ export default async function OnboardClientPage({ params }: Params) {
     definitiveMaster: scopedDefinitive,
   })
 
+  // R35. Read here so the card renders on every visit, not only the one where it was recorded.
+  // Never throws the page: a confirmation is a display record, and losing the whole onboarding
+  // screen because its read failed would be a far worse outcome than not showing it.
+  let clientConfirmation = null
+  try {
+    clientConfirmation = await loadClientConfirmation(service, workspaceId)
+  } catch (err) {
+    console.error('[onboard] client confirmation read failed', {
+      workspaceId,
+      error: (err as Error).message,
+    })
+  }
+
   const regulated = Boolean(compliance.jurisdiction || compliance.regulator)
 
   return (
@@ -156,6 +170,10 @@ export default async function OnboardClientPage({ params }: Params) {
         liveBy: completion.liveBy,
         lensId: workspace.lens_id ?? null,
         currentVersionId: masterLens?.versionId ?? null,
+      }}
+      clientConfirmation={{
+        confirmation: clientConfirmation,
+        currentVersionNumber: masterLens?.versionNumber ?? null,
       }}
       pipeline={{
         workspaceId,

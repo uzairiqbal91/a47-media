@@ -60,12 +60,20 @@ is_current: true,
 is_definitive: false,
 ```
 
-A workspace has exactly one live master lens row — `upsertLensForType` looks it up with
-`.maybeSingle()` and creates it only if absent (`src/lib/clients/lens-persistence.ts:49-58`) — so
-that single `UPDATE` clears `is_current` across the whole candidate set, and the one row that is
-current is the one just inserted with `is_definitive: false`. By the time the gate ran, no row could
-satisfy the conjunction, for any workspace. `promotable.present` was always `false`, the branch
-always ran, and the guard was dead code that read like a guard.
+A workspace has exactly one master lens row, and that is a **database guarantee**, not an app
+convention: `idx_lenses_workspace_type_unique` is a partial unique index on
+`(client_workspace_id, lens_type)` (`supabase/baseline/0001_public_schema.sql:5168`), with no
+`archived_at` exception — so there is at most one such row, archived or not. `upsertLensForType`
+reads it with `.maybeSingle()` and inserts only if absent
+(`src/lib/clients/lens-persistence.ts:49-58`). That single `UPDATE` therefore clears `is_current`
+across the *whole* candidate set, and the one row left current is the one just inserted with
+`is_definitive: false`. By the time the gate ran, no row could satisfy the conjunction, for any
+workspace. `promotable.present` was always `false`, the branch always ran, and the guard was dead
+code that read like a guard.
+
+That distinction matters for the diagnosis. A guard that is *usually* false is a tuning problem; a
+guard the schema makes *always* false is a structural one. Here the index is what turns "this rarely
+fires" into "this cannot fire".
 
 **Consequence.** Every re-generate auto-promoted the new lens to Definitive — including for clients
 already live. Definitive is the writer agent's autonomous-publishing anchor, and under U9a promotion
