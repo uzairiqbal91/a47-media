@@ -7,6 +7,10 @@ import { OnboardingBasicsStep } from './OnboardingBasicsStep'
 import { PipelineStepper, type PipelineStepperProps } from '@/components/clients/PipelineStepper'
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
+import {
+  WorkspaceCompletionBanner,
+  type WorkspaceCompletionState,
+} from '@/components/clients/WorkspaceCompletionBanner'
 
 /**
  * O4 — the client onboarding flow, hosted at `/mission-control/onboard/[workspaceId]`.
@@ -20,8 +24,10 @@ import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
  *   3. Deep research — staff-triggered multi-source pass (inserted by O5).
  *   4. The guideline — samples → interview → master lens → verify & APPROVE (PipelineStepper).
  *
- * Approving the guideline (inside the stepper) is the hard gate: it flips the workspace to
- * `onboarded` and unlocks its full surface.
+ * U9a moved the hard gate: PROMOTING the Master Lens to Definitive is what flips the workspace to
+ * `onboarded` and opens its full surface (R15). Approving the guideline no longer does — it is
+ * optional configuration that switches on the agent's brand document and the per-masthead anti-slop
+ * check (R21, R29, KD13).
  */
 
 export interface OnboardingFlowProps {
@@ -34,6 +40,15 @@ export interface OnboardingFlowProps {
     initialRegulator: string | null
   }
   pipeline: PipelineStepperProps
+  /**
+   * U9a / R32 — derived on the server, never from a promotion response. See
+   * `WorkspaceCompletionBanner` for why the response-threaded version does not work.
+   */
+  completion: {
+    state: WorkspaceCompletionState
+    lensId: string | null
+    currentVersionId: string | null
+  }
 }
 
 function OnboardingSection({
@@ -63,7 +78,12 @@ function OnboardingSection({
   )
 }
 
-export function OnboardingFlow({ workspaceName, basics, pipeline }: OnboardingFlowProps) {
+export function OnboardingFlow({
+  workspaceName,
+  basics,
+  pipeline,
+  completion,
+}: OnboardingFlowProps) {
   const router = useRouter()
   return (
     <div className="mx-auto max-w-4xl space-y-8">
@@ -80,8 +100,8 @@ export function OnboardingFlow({ workspaceName, basics, pipeline }: OnboardingFl
             Onboarding {workspaceName}
           </h1>
           <p className="mt-1 font-sans text-sm text-muted-foreground">
-            Build this client&apos;s verified editorial guideline. Approving it completes onboarding
-            and unlocks the workspace.
+            Build this client&apos;s Master Lens. It goes live automatically the moment the lens
+            reaches Definitive — no approval step in between.
           </p>
         </div>
       </div>
@@ -102,10 +122,17 @@ export function OnboardingFlow({ workspaceName, basics, pipeline }: OnboardingFl
         <BrandSources workspaceId={basics.workspaceId} />
       </OnboardingSection>
 
+      <WorkspaceCompletionBanner
+        state={completion.state}
+        workspaceId={basics.workspaceId}
+        lensId={completion.lensId}
+        currentVersionId={completion.currentVersionId}
+      />
+
       <OnboardingSection
         index={3}
         title="Build & approve the guideline"
-        description="Paste writing samples and generate the 23-section editorial guideline (the voice lens is built and locked automatically under the hood). Review, correct, and approve it — approval is what unlocks the workspace."
+        description="Paste writing samples and generate the Master Lens. Promoting it to Definitive is what takes the workspace live. The 23-section editorial guideline below is optional configuration you can add at any time afterwards — approving it switches on the agent's brand document and the per-masthead anti-slop check."
       >
         <PipelineStepper {...pipeline} />
       </OnboardingSection>

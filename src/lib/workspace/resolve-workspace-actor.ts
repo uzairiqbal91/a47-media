@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createServiceClient } from '@/lib/supabase/service'
-import type { OnboardingStatus } from './workspace-types'
+import { isWorkspaceUnlocked, type OnboardingStatus } from './workspace-types'
+import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
 
 /**
  * Resolves the human acting on a workspace, and whether they may.
@@ -150,7 +151,7 @@ export async function resolveWorkspaceActor(
   // Folded O6 gate (#361): applied AFTER authorization (an unauthorized actor gets the same 403 either
   // way — never told about onboarding state) and only when the caller opts in. Keeps the same semantics
   // as the standalone requireOnboarded, just un-forgettable by a side-effecting route.
-  if (options?.requireOnboarded && row.onboarding_status !== 'onboarded') {
+  if (options?.requireOnboarded && !isWorkspaceUnlocked(row.onboarding_status)) {
     return { ok: false, reason: 'not_onboarded', workspace: row }
   }
 
@@ -158,30 +159,41 @@ export async function resolveWorkspaceActor(
 }
 
 /**
- * The O6 hard gate, server side. A workspace that has not completed onboarding (its editorial
- * guideline is not yet approved) must not be DRIVEN — no agent turn, no generation, no publish, no
- * automation — even by a crafted request that bypasses the UI redirect. Read surfaces (brand-doc,
- * the onboarding flow's own reads) are NOT gated; only side-effecting routes call this.
+ * The O6 hard gate, server side. A workspace that has not gone live must not be DRIVEN — no agent
+ * turn, no generation, no publish, no automation — even by a crafted request that bypasses the UI
+ * redirect. Read surfaces (brand-doc, the onboarding flow's own reads) are NOT gated; only
+ * side-effecting routes call this.
+ *
+ * WHAT OPENS IT CHANGED IN U9a (R15): a workspace goes live when its Master Lens reaches Definitive,
+ * not when its editorial guideline is approved. Roughly twenty call sites consume this predicate and
+ * none of them changes — they simply start opening one onboarding step earlier in a client's
+ * lifecycle. The publishing surfaces keep their own approval gates, so this widens who can START
+ * work in a workspace, not what can ship from it unreviewed.
  *
  * Grandfathered clients (incl. berita ks) were backfilled `onboarded`, so this is a no-op for
  * every workspace that existed before the release — the gate applies only to NEW clients.
  *
- * @returns a 403 `Response` when the workspace is still onboarding, or `null` when it is
- *   onboarded (the caller proceeds).
+ * @returns a 403 `Response` when the workspace is not live yet, or `null` when it is (the caller
+ *   proceeds).
  */
 export function requireOnboarded(
   workspace: Pick<WorkspaceActorRow, 'onboarding_status'>,
 ): Response | null {
-  if (workspace.onboarding_status !== 'onboarded') {
+  if (!isWorkspaceUnlocked(workspace.onboarding_status)) {
     return Response.json(
       {
         // `error` carries the human sentence, `code` the machine token — matching every sibling
-        // error in the four routes this is wired into. The four real callers (ChatPanel,
-        // PublishDialog, the automations wizard, Step1SelectArticle) all render `.error` directly
-        // and none read `.detail`, so putting the token in `error` showed a blocked operator the
-        // literal string "workspace_not_onboarded" instead of what to do about it.
-        error:
-          'This client is still onboarding. Approve its editorial guideline in Mission Control before generating, publishing, or automating.',
+        // error in the routes this is wired into. Putting the token in `error` would show a blocked
+        // operator the literal string "workspace_not_onboarded" instead of what to do about it.
+        //
+        // Not every caller surfaces this sentence: `ChatPanel` reports a hardcoded generic message
+        // and never reads the failed response body, so the chat surface still says nothing about the
+        // Master Lens. That is a gap this refusal copy cannot close on its own — noted here so the
+        // next person does not assume the string reaches every operator who is blocked.
+        error: WORKSPACE_LOCKED_REFUSAL,
+        // The machine token is UNCHANGED on purpose. No client branches on it today, but it is the
+        // stable contract for this refusal, and R29 is about what the operator is TOLD, not about
+        // renaming a machine token.
         code: 'workspace_not_onboarded',
       },
       { status: 403 },

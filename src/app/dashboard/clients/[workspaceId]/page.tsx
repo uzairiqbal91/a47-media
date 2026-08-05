@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 /**
  * `/dashboard/clients/[workspaceId]` — RETIRED (O6). The per-client detail moved into Mission
@@ -30,6 +31,12 @@ export default async function ClientDetailRedirectPage({ params }: Params) {
     .maybeSingle()
 
   if (!ws) redirect('/mission-control')
+  // Fails CLOSED via the shared predicate (U9a) — this used to test `=== 'onboarding'`, so anything
+  // else routed straight into the live workspace.
   const status = (ws as { onboarding_status?: string }).onboarding_status
-  redirect(status === 'onboarding' ? `/mission-control/onboard/${workspaceId}` : `/w/${workspaceId}`)
+  redirect(
+    isWorkspaceUnlocked(status)
+      ? `/w/${workspaceId}`
+      : `/mission-control/onboard/${workspaceId}?locked=master_lens`
+  )
 }

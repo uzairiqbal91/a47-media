@@ -106,8 +106,20 @@ beforeEach(() => {
   vi.mocked(createClient).mockImplementation(async () => ({ auth: { getUser } }) as never)
 })
 
-describe('approve route flips onboarding_status → onboarded', () => {
-  it('on a successful approval, updates client_workspaces onboarded, stamping the approver, gated to still-onboarding', async () => {
+/**
+ * INVERTED BY U9a (R3, R15, AE4), not deleted.
+ *
+ * This file used to assert that approving the guideline flips `onboarding_status → onboarded`. That
+ * was the gate; it is not any more — promoting the Master Lens is (`markMasterDefinitive`). Deleting
+ * the file would have left nothing watching the seam, and the seam is an authorization boundary
+ * roughly twenty call sites consume. So each assertion is turned around: the same routes, the same
+ * mocks, and the flip must NOT happen.
+ *
+ * `capture.update` records every `client_workspaces` update the route makes. Asserting it is
+ * undefined is the whole point — a future re-introduction of the flip, by any path, turns this red.
+ */
+describe('approve route no longer unlocks the workspace (U9a · R3, AE4)', () => {
+  it('a successful approval does NOT touch client_workspaces', async () => {
     const capture: { update?: Record<string, unknown>; eqs?: Array<[string, unknown]> } = {}
     vi.mocked(createStaffWorkspaceSession).mockResolvedValue({
       ok: true,
@@ -132,20 +144,13 @@ describe('approve route flips onboarding_status → onboarded', () => {
     const res = await POST(req(), PARAMS)
     expect(res.status).toBe(200)
 
-    // The workspace was flipped onboarded + stamped by the signed-in approver…
-    expect(capture.update).toMatchObject({
-      onboarding_status: 'onboarded',
-      onboarded_by: STAFF,
-    })
-    expect(typeof capture.update?.onboarded_at).toBe('string')
-    // …and ONLY when still onboarding (grandfathered rows are a no-op).
-    expect(capture.eqs).toEqual([
-      ['id', WS],
-      ['onboarding_status', 'onboarding'],
-    ])
+    // AE4: the guideline's own consumers still run (status 200 above, approveCurrentVersion called),
+    // and the workspace lifecycle column is untouched.
+    expect(capture.update).toBeUndefined()
+    expect(capture.eqs ?? []).toEqual([])
   })
 
-  it('idempotent already_approved path also converges the flip', async () => {
+  it('the idempotent already_approved path does not flip either', async () => {
     const capture: { update?: Record<string, unknown>; eqs?: Array<[string, unknown]> } = {}
     // already_approved re-reads the version row via from('editorial_guideline_versions'); reuse the
     // same mock, which returns a row shape the route can read.
@@ -191,10 +196,7 @@ describe('approve route flips onboarding_status → onboarded', () => {
 
     const res = await POST(req(), PARAMS)
     expect(res.status).toBe(200)
-    expect(capture.update).toMatchObject({ onboarding_status: 'onboarded', onboarded_by: STAFF })
-    expect(capture.eqs).toEqual([
-      ['id', WS],
-      ['onboarding_status', 'onboarding'],
-    ])
+    expect(capture.update).toBeUndefined()
+    expect(capture.eqs ?? []).toEqual([])
   })
 })

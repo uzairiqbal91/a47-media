@@ -83,7 +83,23 @@ export function DefinitiveConfirmDialog({
         return
       }
 
-      toast.success('Marked as Definitive')
+      // U9a / R32: a 200 means the PROMOTION committed. It does not mean the workspace went live.
+      // The unlock is a second write that runs after the promotion RPC commits and never throws, so
+      // the route reports it as `unlock` on the body instead. Reading only `res.ok` here would toast
+      // "Marked as Definitive" and advance the AM past this step while the client stayed locked —
+      // the exact silent failure the `unlock` field and the completion banner exist to prevent.
+      const body = (await res.json().catch(() => ({}))) as { unlock?: string }
+      const unlockFailed = body.unlock === 'failed'
+
+      // `onConfirmed()` still fires: the promotion is real and the pipeline must record it. Only the
+      // message changes, so the AM knows to go and use the banner's retry rather than assume done.
+      if (unlockFailed) {
+        toast.error(
+          'Marked as Definitive, but this workspace is still not live — staff have been alerted. Retry from the onboarding page.',
+        )
+      } else {
+        toast.success('Marked as Definitive')
+      }
       onConfirmed()
       onClose()
     } catch (err) {

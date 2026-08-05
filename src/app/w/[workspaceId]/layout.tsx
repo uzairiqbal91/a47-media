@@ -10,6 +10,7 @@ import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvide
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 const WORKSPACE_DETAIL_SELECT = `
   *,
@@ -85,13 +86,17 @@ export default async function WorkspaceLayout({
     notFound()
   }
 
-  // O6 hard gate (UI): a workspace still onboarding has no usable full surface yet — send every
-  // tab to the onboarding flow, which is where its guideline is built and approved. Approval flips
-  // it to 'onboarded' and this redirect stops firing. Grandfathered clients are 'onboarded' →
-  // unaffected. A legacy row read before O1's backfill lands would be null; treat only an explicit
-  // 'onboarding' as locked so a missing value never bricks a live workspace.
-  if ((workspace as { onboarding_status?: string }).onboarding_status === 'onboarding') {
-    redirect(`/mission-control/onboard/${workspaceId}`)
+  // O6 hard gate (UI): a workspace that has not gone live has no usable full surface yet — send
+  // every tab to the onboarding flow, which is where its Master Lens is generated and promoted.
+  // Promotion flips it to 'onboarded' and this redirect stops firing (U9a · R15). Grandfathered
+  // clients are 'onboarded' → unaffected.
+  //
+  // This used to compare against 'onboarding' directly, which failed OPEN — any value other than
+  // that literal rendered as unlocked, while the server's own gate failed CLOSED on the same column.
+  // `isWorkspaceUnlocked` is the shared predicate and it fails closed, so the two halves cannot
+  // drift again. The query param lets the destination say WHY it bounced.
+  if (!isWorkspaceUnlocked((workspace as { onboarding_status?: string }).onboarding_status)) {
+    redirect(`/mission-control/onboard/${workspaceId}?locked=master_lens`)
   }
 
   const creditBalance = creditsResult

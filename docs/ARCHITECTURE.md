@@ -322,7 +322,7 @@ graph TB
     subgraph "Authorization"
         RLS["Row-Level Security on all user tables"]
         Predicate["Workspace predicate (ONE rule):<br/>created_by = actor OR is_staff(actor)<br/>resolveWorkspaceActor()"]
-        Onboard["Onboarding gate:<br/>onboarding_status='onboarding' locks workspace<br/>until guideline approval → 'onboarded'"]
+        Onboard["Onboarding gate:<br/>onboarding_status='onboarding' locks workspace<br/>until the Master Lens reaches Definitive → 'onboarded'<br/>(read via isWorkspaceUnlocked, fails closed)"]
     end
 
     subgraph "Privileged paths"
@@ -338,7 +338,7 @@ graph TB
 ```
 
 - **Workspace authorization — ONE predicate** (`resolveWorkspaceActor()` in `src/lib/workspace/resolve-workspace-actor.ts`): `created_by = actor OR is_staff(actor)`. Every workspace surface gates on it — chat, conversations, messages, ContentFeed, automations, brand kit — and **agent tool executors re-verify it per side-effecting call**, acting as `agent_tasks.triggered_by`, never the creator/service identity. The old `createWorkspaceScopedClient` is DELETED. Full rationale: WORKSPACE-MODEL.md.
-- **Onboarding gate**: `client_workspaces.onboarding_status` is server-managed via a `BEFORE INSERT OR UPDATE` trigger (client writes blocked); `onboarding` locks the workspace until the editorial guideline is approved → `onboarded`. Fail-open; grandfathered 2026-07-16.
+- **Onboarding gate** (moved by U9a/ENG-238, 2026-08-05): `client_workspaces.onboarding_status` is server-managed via a `BEFORE INSERT OR UPDATE` trigger (client writes blocked); `onboarding` locks the workspace until its **Master Lens is promoted to Definitive** → `onboarded`. Guideline approval no longer flips it. Both halves of the gate read one predicate, `isWorkspaceUnlocked()`, which **fails CLOSED**. Grandfathered 2026-07-16. Full rationale: WORKSPACE-MODEL.md.
 - **Clients-section `SECURITY DEFINER` RPCs**: must `REVOKE … FROM authenticated, PUBLIC` + `GRANT TO service_role` only — otherwise `p_user_id` audit forgery is possible. `REVOKE FROM PUBLIC` alone is insufficient for tables (default privileges re-grant anon/authenticated, including TRUNCATE, which RLS does not police) — assert the grant, not the policy.
 - **RLS shape**: owner-scoped CRUD on user tables (`publishers` queried `.eq('id', user.id)` — its `publisher_id` column is always NULL); `news` is `editorial=all, user_search=owner`; `brand_kits` are workspace-scoped since `20260720_brand_kits_workspace_rls.sql` (also keep the `.eq('publisher_id', user.id)` filter + PGRST116 handling on legacy paths).
 - **Service role usage** (`createServiceClient()`): webhook handlers, cron jobs, DB-trigger functions, credit deductions, and cross-workspace staff reads after a predicate pre-flight.

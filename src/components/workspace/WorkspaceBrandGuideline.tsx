@@ -11,6 +11,8 @@ import { summarizeGuidelineMarkers } from '@/lib/clients/editorial-guideline-mar
 import { useEditorialGuidelineActions } from '@/lib/clients/use-editorial-guideline-actions'
 import type { EditorialGuidelineVersion } from '@/types/database'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
+import Link from 'next/link'
+import { GUIDELINE_OPTIONAL } from '@/lib/clients/onboarding-copy'
 
 /**
  * O3 — the canonical Brand-doc editorial guideline surface (workspace Brand tab).
@@ -26,8 +28,12 @@ import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guidelin
  * Editing a field flips its StatusMarker (INFERRED → confirmed) via the save route's
  * `transitionMarkerOnEdit`; Approve is a single-row CAS on `version` — a stale version loses the
  * race and the dialog surfaces it, never clobbering a concurrent edit. Approval writes
- * `rendered_markdown` (O2) and — for a workspace still `onboarding` — is what unlocks the agent
- * reading it.
+ * `rendered_markdown` (O2), which is what the agent's brand document reads.
+ *
+ * Approval does NOT unlock the workspace (U9a · R3). Promoting the Master Lens to Definitive does
+ * (R15). Under KD13 a client may never approve a guideline at all, and that is a defined steady
+ * state rather than unfinished onboarding — which is why the empty state below offers a route back
+ * rather than telling the operator to go and finish something.
  */
 
 function formatApprovedAt(iso: string): string {
@@ -68,13 +74,33 @@ export function WorkspaceBrandGuideline({
   const version = state.version
 
   if (!version) {
+    // R33 — a live workspace must keep a way BACK to the guideline. Under KD13 the guideline is
+    // optional and may never be built, so this empty state is a permanent steady state rather than
+    // a transient onboarding one, and "start the client in onboarding" was advice that no longer
+    // matches what the operator is looking at.
+    //
+    // The link is STAFF-ONLY (defect #2): `/mission-control/onboard/[workspaceId]` hard-redirects a
+    // non-staff caller to `/dashboard`, so offering it to a workspace OWNER — who reaches this tab
+    // legitimately — would eject them out of their own workspace. `canApprove` is the staff signal
+    // this component already carries.
     return (
       <div className="rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center">
         <FileText className="mx-auto h-5 w-5 text-muted-foreground" aria-hidden="true" />
         <p className="mt-2 font-sans text-sm text-muted-foreground">
-          No editorial guideline has been generated for this client yet. Start the client in
-          Mission&nbsp;Control&nbsp;→&nbsp;onboarding to build one.
+          No editorial guideline yet. {GUIDELINE_OPTIONAL}
         </p>
+        {canApprove ? (
+          <Link
+            href={`/mission-control/onboard/${workspaceId}`}
+            className="mt-3 inline-flex items-center gap-1 font-sans text-sm text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground"
+          >
+            Open brand setup
+          </Link>
+        ) : (
+          <p className="mt-2 font-sans text-xs text-muted-foreground">
+            A staff account can add one from Mission Control.
+          </p>
+        )}
       </div>
     )
   }
@@ -109,10 +135,11 @@ export function WorkspaceBrandGuideline({
         <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
           <p className="font-sans text-sm text-amber-800">
-            This guideline is a <strong>draft</strong> — the agent is not reading it yet.
+            This guideline is a <strong>draft</strong> — the agent is not reading it yet. Approve it
+            to switch on the agent’s brand document and the per-masthead anti-slop check.
             {onboardingStatus === 'onboarding'
-              ? ' Approving it completes onboarding and unlocks the workspace.'
-              : ' Approve it to make the agent use it.'}
+              ? ' It does not affect whether this workspace is live — promoting the Master Lens does that.'
+              : ''}
           </p>
         </div>
       )}

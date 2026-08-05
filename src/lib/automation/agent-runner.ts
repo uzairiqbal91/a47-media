@@ -88,7 +88,7 @@ export async function runWorkspaceAgentTurn(
       ok: false,
       reason: actor.reason,
       message: actor.reason === 'not_onboarded'
-        ? 'Workspace is not onboarded — automation skipped.'
+        ? 'Workspace is not live yet — its Master Lens has not reached Definitive. Automation skipped.'
         : actor.reason === 'infra_error'
           ? actor.error
           : `Automation actor not resolved: ${actor.reason}.`,

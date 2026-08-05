@@ -124,8 +124,8 @@ export function EditorialGuidelineStep({
             Editorial guideline locked
           </h3>
           <p className="text-sm text-muted-foreground font-sans max-w-md mx-auto">
-            Promote the Master Lens to Definitive in Step 4 before generating
-            the per-client editorial guideline.
+            Generate and promote the Master Lens before generating the per-client editorial
+            guideline. Promoting it also takes the workspace live.
           </p>
         </div>
       </div>

@@ -22,13 +22,19 @@ import { markMasterDefinitive } from '@/lib/clients/master-lens-definitive'
  *   - `target_version_id`: the version_id the AM saw at the moment they
  *     confirmed; if it's not the current draft anymore, we return 409.
  *
- * 200 → `{ definitive_version_id, definitive_at, am_name }`
+ * 200 → `{ definitive_version_id, definitive_at, am_name, unlock }`, or
+ *       `{ …, already_definitive: true, unlock }` on the idempotent path.
+ *       `unlock` (U9a · R32) reports whether the workspace went live. A 200 means the PROMOTION
+ *       committed; `unlock: 'failed'` means the workspace did NOT go live and an ops alert was
+ *       raised. Clients must branch on it — `res.ok` alone does not mean the client is live.
  * 400 → bad body (confirmed !== true or missing target_version_id), or the
  *       workspace has am_user_id IS NULL (U6 — AM-required hard gate)
  * 401 → not authenticated
- * 403 → not staff, or workspace missing / archived
+ * 403 → not staff, or workspace missing / archived, or (U9a · R17/AE6) the lens does not belong to
+ *       this workspace / is not a master lens / is archived — `{ code: 'lens_workspace_mismatch' }`
  * 404 → target version not found
  * 409 → target version is no longer the current draft
+ * 500 → the lens ownership lookup itself failed
  */
 
 type Params = { params: Promise<{ workspaceId: string; lensId: string }> }
@@ -69,6 +75,38 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
 
+  // ─── The lens must belong to THIS workspace (U9a · R17, AE6) ───
+  //
+  // `lensId` comes off the URL and the session above is is_staff-WIDE — it proves the caller may act
+  // on `workspaceId`, not that this lens has anything to do with it. Promotion now takes a workspace
+  // live, so an unchecked pair lets a staff caller promote any lens under any workspace's URL and
+  // unlock that workspace. The unlock write derives its workspace from the lens row rather than from
+  // the URL, so the mismatch would unlock the LENS's workspace while the operator was looking at
+  // another one — this refuses the pair outright instead.
+  const { data: lensRow, error: lensErr } = await session.client
+    .from('lenses')
+    .select('id, client_workspace_id, lens_type')
+    .eq('id', lensId)
+    // Project-wide lens convention (CLAUDE.md: "**Lenses**: always `.is('archived_at', null)`").
+    // Load-bearing here, not cosmetic: without it a retired lens still passes this ownership check
+    // and can be promoted — which now also takes the workspace live.
+    .is('archived_at', null)
+    .maybeSingle()
+
+  if (lensErr) {
+    return NextResponse.json({ error: 'Lens lookup failed' }, { status: 500 })
+  }
+  const lens = lensRow as {
+    client_workspace_id?: string | null
+    lens_type?: string | null
+  } | null
+  if (!lens || lens.client_workspace_id !== workspaceId || lens.lens_type !== 'master') {
+    return NextResponse.json(
+      { error: 'Lens does not belong to this workspace', code: 'lens_workspace_mismatch' },
+      { status: 403 }
+    )
+  }
+
   const result = await markMasterDefinitive(session.client, {
     workspaceId,
     lensId,
@@ -103,6 +141,10 @@ export async function POST(request: NextRequest, { params }: Params) {
       definitive_at: null,
       am_name: result.amName,
       already_definitive: true,
+      // R32's retry lands HERE, on the already-definitive branch — the RPC returns early without
+      // touching the workspace, so this arm carrying a real unlock outcome is what makes a retry a
+      // recovery rather than a no-op that reports success.
+      unlock: result.unlock,
     })
   }
 
@@ -110,5 +152,6 @@ export async function POST(request: NextRequest, { params }: Params) {
     definitive_version_id: result.definitiveVersionId,
     definitive_at: result.definitiveAt,
     am_name: result.amName,
+    unlock: result.unlock,
   })
 }

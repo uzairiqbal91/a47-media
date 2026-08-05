@@ -21,6 +21,7 @@ import {
   MAX_CHAT_ATTACHMENT_BYTES,
   sniffRasterImage,
 } from '@/lib/agent/chat-attachments'
+import { WORKSPACE_LOCKED_REFUSAL } from '@/lib/clients/onboarding-copy'
 
 export type UploadChatAttachmentResult =
   | { ok: true; path: string; signedUrl: string; name: string; size: number }
@@ -49,7 +50,7 @@ export async function uploadChatAttachment(
         ok: false,
         error:
           actor.reason === 'not_onboarded'
-            ? 'This client is still onboarding — approve its editorial guideline before generating.'
+            ? WORKSPACE_LOCKED_REFUSAL
             : 'Workspace not found or access denied',
       }
     }
