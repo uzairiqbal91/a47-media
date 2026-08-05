@@ -76,8 +76,10 @@ const VERSION_COLUMNS = 'id, version_number, is_definitive, lens_type, json_payl
 /**
  * Resolve the approved version of `lensId`.
  *
- * Never throws — a read error resolves to `none`, matching the never-throwing contract of the
- * agent's brand-identity loader, which is one of the two callers.
+ * Never throws, matching the never-throwing contract of the agent's brand-identity loader, which is
+ * one of the two callers. A read error resolves to `error` — NOT to `none`: those are different
+ * facts, and collapsing them made `prepareRun` report a transient failure as "House Lens not found
+ * or archived". Callers that render an outcome to a human must keep them apart.
  */
 export async function resolveApprovedLensVersion(
   client: SupabaseClient,
