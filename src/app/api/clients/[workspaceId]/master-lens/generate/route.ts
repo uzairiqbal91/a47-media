@@ -159,6 +159,9 @@ export async function POST(_req: NextRequest, { params }: Params) {
     // Set by the auto-promotion below when it runs. `undefined` means it did not run — a distinct
     // fact from "it ran and did not unlock", which the banner needs to tell apart.
     let promotion: DefinitiveResult | undefined
+    // …and a third fact: it ran and THREW, so `promotion` is undefined for a reason that is the
+    // opposite of benign. Tracked separately so the response can tell those two apart.
+    let promotionThrew = false
 
     // ─── Auto-promote the freshly-generated Master Lens (KD11) ───
     //
@@ -220,7 +223,11 @@ export async function POST(_req: NextRequest, { params }: Params) {
           }).catch(() => {})
         }
       } catch (err) {
-        // A promotion hiccup must not lose the generated lens — but it must not be invisible either.
+        // A promotion hiccup must not lose the generated lens — but it must not be invisible either,
+        // and it must not read as a benign skip on the way out. `promotion` is still undefined here,
+        // so without this the 201 below would report `not_applicable` — the same value it uses for
+        // "already live" — for a workspace that is locked and alerting.
+        promotionThrew = true
         await reportOpsAlert(session.client, {
           kind: WORKSPACE_UNLOCK_FAILURE_KIND,
           dedupeKey: workspaceId,
@@ -240,9 +247,12 @@ export async function POST(_req: NextRequest, { params }: Params) {
         // the completion banner derives its state server-side, so nothing breaks if a caller ignores
         // this. No client reads it today — the two surfaces that DO branch on `unlock`
         // (`DefinitiveConfirmDialog`, `WorkspaceCompletionBanner`) both call the /definitive route,
-        // not this one. `'not_applicable'` here means auto-promotion did not run, which for this
-        // route means exactly one thing: the workspace was already live.
-        unlock: promotion?.unlock ?? 'not_applicable',
+        // not this one.
+        //
+        // Three states, three values: an outcome when promotion ran; `'failed'` when it threw (an
+        // ops alert has been raised); `'not_applicable'` only when it did not run at all, which for
+        // this route means the workspace was already live.
+        unlock: promotion?.unlock ?? (promotionThrew ? 'failed' : 'not_applicable'),
         json_payload: result.jsonPayload,
         master_lens_md: result.masterLensMd,
       },

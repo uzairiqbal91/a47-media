@@ -94,6 +94,8 @@ interface Counters {
   masterFailed: number
   definitiveCarried: number
   definitiveCarryFailed: number
+  /** Promotion succeeded but the workspace did not go live (U9a). A DIFFERENT failure. */
+  unlockFailed: number
 }
 
 async function main() {
@@ -127,6 +129,7 @@ async function main() {
     masterFailed: 0,
     definitiveCarried: 0,
     definitiveCarryFailed: 0,
+    unlockFailed: 0,
   }
 
   for (const ws of workspaceRows) {
@@ -158,6 +161,9 @@ async function main() {
   )
   console.log(
     `Definitive carry-forward: ok=${counters.definitiveCarried}   failed=${counters.definitiveCarryFailed}`
+  )
+  console.log(
+    `Workspace go-live:        failed=${counters.unlockFailed}  (promoted, but still locked — see ops_alerts)`
   )
 }
 
@@ -394,7 +400,10 @@ async function processWorkspace(ws: WorkspaceRow, counters: Counters) {
       console.error(
         `  [definitive] promoted, but the workspace did NOT go live (unlock=failed) — see ops_alerts`,
       )
-      counters.definitiveCarryFailed++
+      // NOT definitiveCarryFailed: the carry-forward SUCCEEDED. Incrementing that counter would
+      // report this workspace under both headings and let the two halves sum past the number of
+      // workspaces processed. The other two carry-failed sites mean "no promotion happened".
+      counters.unlockFailed++
     }
   } else {
     console.error(`  [definitive] failed (${promoteResult.status})`)

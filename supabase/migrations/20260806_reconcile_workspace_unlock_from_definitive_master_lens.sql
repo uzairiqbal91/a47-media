@@ -105,7 +105,8 @@ WHERE w.onboarding_status = 'onboarding'
     WHERE v.is_definitive
       AND v.lens_type = 'master'          -- the VERSION is a master version
       AND l.lens_type = 'master'          -- its LENS ROW is a master lens
-      AND l.client_workspace_id = w.id    -- and that lens belongs to THIS workspace  (R17)
+      AND l.client_workspace_id = w.id    -- that lens belongs to THIS workspace …
+      AND l.archived_at IS NULL           -- … and has not been retired.  All four, per R17.
   );
 
 \echo '── the reconciliation ──'
@@ -121,6 +122,7 @@ WHERE w.onboarding_status = 'onboarding'   -- CAS. The ONLY transition this file
       AND v.lens_type = 'master'
       AND l.lens_type = 'master'
       AND l.client_workspace_id = w.id
+      AND l.archived_at IS NULL
   )
 RETURNING w.id, w.name, w.onboarding_status, w.onboarded_at;
 -- `onboarded_by` is deliberately NOT set: no human approved these, and stamping a staff id here
@@ -138,6 +140,7 @@ WHERE w.onboarding_status = 'onboarding'
       AND v.lens_type = 'master'
       AND l.lens_type = 'master'
       AND l.client_workspace_id = w.id
+      AND l.archived_at IS NULL
   );
 
 -- ══ END RECONCILE ══
@@ -158,6 +161,7 @@ BEGIN
         AND v.lens_type = 'master'
         AND l.lens_type = 'master'
         AND l.client_workspace_id = w.id
+        AND l.archived_at IS NULL
     );
   IF remaining <> 0 THEN
     RAISE EXCEPTION 'reconciliation left % workspace(s) holding a scoped Definitive master lens while still onboarding', remaining;

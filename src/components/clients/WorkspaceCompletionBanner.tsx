@@ -64,7 +64,16 @@ export function WorkspaceCompletionBanner({
 
   if (state === 'pending') return null
 
-  const canRetry = Boolean(lensId && currentVersionId)
+  // The retry is offered ONLY when a Definitive version is known to exist. On that path the RPC hits
+  // its `already_definitive` early return and the sole effect is the unlock CAS — genuinely
+  // idempotent, which is what the copy promises.
+  //
+  // In `check_failed` the read that would establish that premise is the one that failed. Promotion
+  // is not a no-op against a version that is not yet Definitive: `promote_master_to_definitive`
+  // would PROMOTE it, taking the workspace live and moving the writer agent's autonomous-publishing
+  // anchor — without the confirmation `DefinitiveConfirmDialog` exists to force. So this state gets
+  // no button; the operator reloads, and acts on whatever the reload can actually determine.
+  const canRetry = state === 'promoted_not_live' && Boolean(lensId && currentVersionId)
 
   async function retry() {
     if (!lensId || !currentVersionId) return
@@ -111,9 +120,10 @@ export function WorkspaceCompletionBanner({
           <p className="font-sans text-sm text-muted-foreground">
             {checkFailed ? (
               <>
-                {UNLOCK_RULE} The check for that failed, so this client may be promoted but locked.
-                Reload first. If this keeps showing, retrying is safe — it will not create a new lens
-                version.
+                {UNLOCK_RULE} The check for that failed, so we cannot tell whether this client is
+                promoted-but-locked or simply not finished. Reload. If it keeps showing, open the
+                Master Lens step below and promote from there — no action is offered here, because
+                the safe one depends on the answer we could not get.
               </>
             ) : (
               <>
