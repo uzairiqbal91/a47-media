@@ -160,6 +160,12 @@ const STRIPPED_TAG_REGEX = new RegExp(
 )
 
 /**
+ * Fixed-point bound for {@link stripPromptTags}. Unreachable in practice — every effective pass
+ * removes at least one `<` — so this only exists so a pathological input cannot loop unboundedly.
+ */
+const MAX_TAG_STRIP_PASSES = 16
+
+/**
  * Strip the wrapper/role tags and NOTHING else — no truncation, no whitespace collapse.
  *
  * `sanitizeForPrompt` does three things at once, and two of them destroy a markdown document:
@@ -174,9 +180,32 @@ const STRIPPED_TAG_REGEX = new RegExp(
  *
  * Stripping can only ever shorten the text, which is what lets the caller treat its framing as a
  * fixed, derivable cost.
+ *
+ * ─── Why this iterates instead of replacing once (sec-03 v3) ───
+ *
+ * A SINGLE `.replace` pass is not a boundary. Removing a tag splices its neighbours together, and
+ * that splice can FORM a tag the pass has already moved past:
+ *
+ *   `</voice_<system>fidelity_sample>`  --one pass-->  `</voice_fidelity_sample>`
+ *
+ * The attacker never writes the closing tag; the sanitiser assembles it for them, inside the very
+ * block it is supposed to seal. Measured against the real regex, one pass yields a working escape
+ * and two yield the empty string. So this runs to a FIXED POINT — until a pass changes nothing.
+ *
+ * The bound is belt-and-braces, not a real limit: each pass that changes anything deletes at least
+ * one `<`, so the loop is already bounded by the input's `<` count and cannot spin. Returning the
+ * last value at the bound is the fail-safe direction — strictly more stripped than the input.
  */
 export function stripPromptTags(text: string): string {
-  return text.replace(STRIPPED_TAG_REGEX, '')
+  let out = text
+
+  for (let pass = 0; pass < MAX_TAG_STRIP_PASSES; pass += 1) {
+    const next = out.replace(STRIPPED_TAG_REGEX, '')
+    if (next === out) return out
+    out = next
+  }
+
+  return out
 }
 
 /**
@@ -186,15 +215,24 @@ export function stripPromptTags(text: string): string {
  * - Collapses excessive whitespace
  */
 export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LENGTH): string {
-  return text
-    .slice(0, maxLength)
-    // Strip XML/HTML-like tags that could be used for injection (sec-03).
-    // Covers Claude role tags PLUS every wrapper tag used by
-    // wrapUserContent — see STRIPPED_TAG_NAMES for the audit.
-    .replace(STRIPPED_TAG_REGEX, '')
-    // Collapse excessive whitespace
-    .replace(/\s{3,}/g, '  ')
-    .trim()
+  return (
+    stripPromptTags(
+      // Strip XML/HTML-like tags that could be used for injection (sec-03).
+      // Covers Claude role tags PLUS every wrapper tag used by
+      // wrapUserContent — see STRIPPED_TAG_NAMES for the audit.
+      //
+      // Goes through stripPromptTags rather than applying STRIPPED_TAG_REGEX once, so the
+      // split-tag escape documented on that function is closed HERE TOO. The nonce-suffixed
+      // slots (`source_body`, `checked_body`, `slop_sentence`) were already immune; the plain
+      // allowlist tier (`transcript`, `scraped_content`, `web_source`, `master_lens`,
+      // `current_payload`) was not. Fixing only the new caller would have left the same hole
+      // open on five older ones.
+      text.slice(0, maxLength),
+    )
+      // Collapse excessive whitespace
+      .replace(/\s{3,}/g, '  ')
+      .trim()
+  )
 }
 
 /**

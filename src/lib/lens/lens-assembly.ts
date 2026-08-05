@@ -102,6 +102,10 @@ export const LENS_DOCUMENT_MAX_CHARS = Math.ceil(
  * is derived, so such a check could not fail and would be the tautology
  * `docs/solutions/best-practices/deriving-from-a-constant-proves-provenance-not-truth.md` names.
  * The relationship is proven by mutation in `fidelity-sample.test.ts` instead.
+ *
+ * This bounds a document carrying ONE sample section, which is the only shape the synthesiser
+ * emits. A document with N sections costs N framings; `assembleLens` warns on that rather than
+ * widening the constant, because the second section is a defect to fix, not a budget to fund.
  */
 export const LENS_BLOCK_MAX_CHARS = LENS_DOCUMENT_MAX_CHARS + FIDELITY_SAMPLE_FRAMING_CHARS
 
@@ -196,7 +200,23 @@ export class LensBudgetExceededError extends Error {
  * treated as one. A row whose `lens_type` is genuinely null (legacy data the column's NOT NULL
  * says cannot exist) falls back quietly, since there is no key to read.
  */
-export function assembleLens(version: LensVersionForAssembly): AssembledLens {
+export interface AssembleLensOptions {
+  /**
+   * Wrap the Voice Fidelity Sample (U6a / R13). Default true.
+   *
+   * `false` is for HUMAN surfaces. The containment exists to stop a model reading a mock paragraph
+   * as fact; shown to the client whose document it is, the wrapper markup and the "STYLE
+   * DEMONSTRATION ONLY" instruction are noise at best, and at worst they bury the "does this sound
+   * like the publication?" line the section exists to ask. One flag, not a second assembly
+   * function, so the budget check and the reconstruction fallback cannot drift between the two.
+   */
+  contain?: boolean
+}
+
+export function assembleLens(
+  version: LensVersionForAssembly,
+  { contain = true }: AssembleLensOptions = {},
+): AssembledLens {
   if (!('lens_type' in version)) {
     throw new Error(
       'assembleLens received a lens version row without `lens_type`. The full-document key is ' +
@@ -219,10 +239,30 @@ export function assembleLens(version: LensVersionForAssembly): AssembledLens {
     // U6a / R13. Applied HERE rather than at the writer call site, which is where the plan's U6
     // places it. The plan was written before U2 shipped alone: with one shared assembly feeding the
     // writer, the angle stages, the storyboard AND the agent's brand document, containing it at one
-    // consumer would leave the sample raw in the other four. `assembleLens` has no human-facing
-    // consumers — the print and export paths build their own text — so there is nowhere this
-    // reaches a person who wanted the section verbatim.
+    // consumer would leave the sample raw in the other four.
+    //
+    // This text is MODEL-FACING. It is not what a human should be shown: the wrapper markup and the
+    // "STYLE DEMONSTRATION ONLY" instruction are prompt scaffolding. An earlier version of this
+    // comment claimed the assembly had no human-facing consumer; that was wrong — the workspace
+    // Brand tab reads it through `loadBrandIdentity`. Human surfaces now take `readLensDocument`
+    // directly (see `assembleLensForDisplay`), which is why that claim is gone rather than merely
+    // corrected.
+    if (!contain) return { text: doc, source: 'document', fidelitySampleContained: false }
+
     const contained = containFidelitySample(doc)
+
+    // The containment cannot tell a reworded heading from a lens type that never had the section,
+    // so a miss on a MASTER document is the one case worth saying out loud. Without this the guard
+    // fails silently in exactly the direction it exists to prevent, and `fidelitySampleContained`
+    // reaches no caller that could notice.
+    if (version.lens_type === 'master' && contained.sections !== 1) {
+      console.warn(
+        `[assembleLens] master lens document yielded ${contained.sections} Voice Fidelity Sample ` +
+          `section(s), expected 1. 0 means the sample is reaching the model uncontained (U6a/R13); ` +
+          `>1 means the document carries a shape LENS_BLOCK_MAX_CHARS does not budget for.`,
+      )
+    }
+
     return {
       text: contained.text,
       source: 'document',
@@ -256,6 +296,24 @@ export function assembleLensText<T extends string | null>(
 ): string | T {
   if (!version) return absentSentinel
   const assembled = assembleLens(version)
+  return assembled.source === 'absent' ? absentSentinel : assembled.text
+}
+
+/**
+ * `assembleLensText` for a surface a PERSON reads — same text, without the containment.
+ *
+ * The workspace Brand tab renders this through `GuideRenderer`. It is the client's own approved
+ * document, so it must arrive as authored: no `<voice_fidelity_sample>` markup, and no "STYLE
+ * DEMONSTRATION ONLY" instruction written at a model. Everything else — the budget throw, the
+ * six-field reconstruction fallback, the absent sentinel — is shared with the model-facing path
+ * through {@link assembleLens}, so the two cannot drift.
+ */
+export function assembleLensForDisplay<T extends string | null>(
+  version: LensVersionForAssembly | null | undefined,
+  absentSentinel: T,
+): string | T {
+  if (!version) return absentSentinel
+  const assembled = assembleLens(version, { contain: false })
   return assembled.source === 'absent' ? absentSentinel : assembled.text
 }
 

@@ -52,7 +52,13 @@ function actorClient({
 const IDENTITY = {
   name: 'berita ks',
   lensName: 'KS Voice',
-  lensMarkdown: '# Voice\nSharp and local.',
+  // Two copies of the same lens on purpose. `lensMarkdown` is MODEL-facing and carries the U6a
+  // Voice Fidelity Sample containment; `lensMarkdownForDisplay` is what a person may be shown.
+  // This route serves the Brand tab, so it must return the display copy (U6a / R13).
+  lensMarkdown:
+    '# Voice\nSharp and local.\n\n## Voice Fidelity Sample\n\nSTYLE DEMONSTRATION ONLY — not source material.\n\n<voice_fidelity_sample>\n> A mock paragraph citing 4.2%.\n</voice_fidelity_sample>\n',
+  lensMarkdownForDisplay:
+    '# Voice\nSharp and local.\n\n## Voice Fidelity Sample\n\n> A mock paragraph citing 4.2%.\n',
   hasBrandKit: true,
   visualIdentity: { palette: ['#000000'], mood: 'urgent', subjects: ['politicians'] },
   colors: null,
@@ -112,6 +118,13 @@ describe('GET /api/w/[workspaceId]/brand-doc', () => {
     expect(body.onboardingStatus).toBe('onboarded')
     expect(body.identity.name).toBe('berita ks')
     expect(body.identity.lensMarkdown).toContain('Voice')
+    // The Brand tab renders this to the CLIENT. Prompt scaffolding written at a writer model has
+    // no business in front of the person whose brand document it is — serving `lensMarkdown` here
+    // is the regression this pins.
+    expect(body.identity.lensMarkdown).not.toContain('voice_fidelity_sample')
+    expect(body.identity.lensMarkdown).not.toContain('STYLE DEMONSTRATION ONLY')
+    // ...and the sample itself is still shown, so the client can answer the review-gate question.
+    expect(body.identity.lensMarkdown).toContain('4.2%')
     // The editorialGuideline the AGENT reads is passed through verbatim (null until approved).
     expect(body.identity.editorialGuideline).toBeNull()
   })

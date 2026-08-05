@@ -20,7 +20,11 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { assembleLensText, LensBudgetExceededError } from '@/lib/lens/lens-assembly'
+import {
+  assembleLensForDisplay,
+  assembleLensText,
+  LensBudgetExceededError,
+} from '@/lib/lens/lens-assembly'
 import { resolveApprovedLensVersion, type ApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
@@ -50,8 +54,13 @@ export interface BrandIdentity {
   lensName: string | null
   /** Raw House Lens json (image prompts read tone_style / brand_voice / etc. off this). */
   lensPayload: Record<string, unknown> | null
-  /** Rendered House Lens markdown (the agent system prompt). */
+  /** Rendered House Lens markdown (the agent system prompt). MODEL-FACING: carries the U6a
+   *  Voice Fidelity Sample containment. Never render this to a person — use
+   *  {@link BrandIdentity.lensMarkdownForDisplay}. */
   lensMarkdown: string | null
+  /** The same lens as the client authored it — no containment wrapper, no model-directed
+   *  instruction. This is what the workspace Brand tab renders. */
+  lensMarkdownForDisplay: string | null
   /** True when a brand_kit ROW is linked (even if its fields are empty) — the agent prompt renders a
    *  "Brand Kit" section on row presence, not on field content. */
   hasBrandKit: boolean
@@ -85,6 +94,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     lensName: null,
     lensPayload: null,
     lensMarkdown: null,
+    lensMarkdownForDisplay: null,
     hasBrandKit: false,
     visualIdentity: null,
     colors: null,
@@ -307,6 +317,10 @@ export async function loadBrandIdentity(
     // six-field reconstruction of it, through the same helper the automation paths use — so
     // "what the agent thinks the brand is" and "what the writer reads" cannot drift apart.
     const lensMarkdown = assembleLensText(version, null)
+    // U6a / R13: the model-facing copy above carries the fidelity-sample wrapper. The Brand tab
+    // shows the client their own document, so it reads this uncontained copy instead — same
+    // version, same budget check, same reconstruction fallback, minus the prompt scaffolding.
+    const lensMarkdownForDisplay = assembleLensForDisplay(version, null)
 
     const kit = firstOrSelf(
       (ws?.brand_kits ?? null) as
@@ -329,6 +343,7 @@ export async function loadBrandIdentity(
       lensName: lens?.name ?? null,
       lensPayload,
       lensMarkdown,
+      lensMarkdownForDisplay,
       hasBrandKit: Boolean(kit),
       visualIdentity,
       colors: kit?.colors ?? null,
