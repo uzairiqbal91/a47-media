@@ -160,12 +160,6 @@ const STRIPPED_TAG_REGEX = new RegExp(
 )
 
 /**
- * Fixed-point bound for {@link stripPromptTags}. Unreachable in practice — every effective pass
- * removes at least one `<` — so this only exists so a pathological input cannot loop unboundedly.
- */
-const MAX_TAG_STRIP_PASSES = 16
-
-/**
  * Strip the wrapper/role tags and NOTHING else — no truncation, no whitespace collapse.
  *
  * `sanitizeForPrompt` does three things at once, and two of them destroy a markdown document:
@@ -192,20 +186,31 @@ const MAX_TAG_STRIP_PASSES = 16
  * block it is supposed to seal. Measured against the real regex, one pass yields a working escape
  * and two yield the empty string. So this runs to a FIXED POINT — until a pass changes nothing.
  *
- * The bound is belt-and-braces, not a real limit: each pass that changes anything deletes at least
- * one `<`, so the loop is already bounded by the input's `<` count and cannot spin. Returning the
- * last value at the bound is the fail-safe direction — strictly more stripped than the input.
+ * ─── Why the bound is DERIVED and the tail fails closed ───
+ *
+ * A fixed pass count is not a bound, it is a cap, and a cap on this loop is its own escape: at
+ * nesting depth N a `<sys<sys…<system>…>…>` construction needs N passes, so any constant C lets an
+ * attacker pick N > C and receive text that still carries a live tag. "Return what we have at the
+ * cap" reads as the safe direction and is not — stripping is the operation that FORMS the tag, so
+ * the value at the cap can be strictly MORE dangerous than the input.
+ *
+ * So the bound is derived from the input: every pass that changes anything deletes at least one
+ * `<`, so `count('<') + 1` passes always reach the true fixed point. The post-loop return is
+ * therefore unreachable; it deletes every remaining `<` so that if it ever is reached, the failure
+ * is a mangled prompt rather than an open boundary.
  */
 export function stripPromptTags(text: string): string {
   let out = text
+  const maxPasses = out.split('<').length // count('<') + 1 — a true upper bound, not a cap.
 
-  for (let pass = 0; pass < MAX_TAG_STRIP_PASSES; pass += 1) {
+  for (let pass = 0; pass < maxPasses; pass += 1) {
     const next = out.replace(STRIPPED_TAG_REGEX, '')
     if (next === out) return out
     out = next
   }
 
-  return out
+  // Unreachable. Fail CLOSED rather than returning a value no pass has verified.
+  return out.replace(/</g, '')
 }
 
 /**

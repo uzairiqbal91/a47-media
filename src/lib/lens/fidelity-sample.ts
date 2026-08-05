@@ -67,8 +67,22 @@ export const FIDELITY_SAMPLE_HEADING = `## ${FIDELITY_SAMPLE_PHRASE}`
  * then failed this module's match, which is the silent ship-it-raw direction. `\s` is not the answer
  * either — it matches `\n`, which would let a "heading" span two lines and make the section model
  * meaningless. This is the intersection that is actually correct.
+ *
+ * ALL FOUR JavaScript line terminators are excluded, not just `\r\n`. `\s` also contains U+2028 and
+ * U+2029, and `$` under `/m` breaks on them — so excluding only `\r\n` let a heading "end" at a
+ * U+2028 that {@link scanLines} did not treat as a line break. The scanner then saw one enormous
+ * line, found no terminator, and wrapped the rest of the lens as illustrative sample content. The
+ * regex and the line scanner must agree on what a line break IS, or the section has no boundary.
+ *
+ * Of that pair, {@link LINE_SPLIT_REGEX} is the load-bearing half — mutating it back to `\n`-only
+ * turns the U+2028 test red, while narrowing this class back does NOT, because the scanner already
+ * splits there. This exclusion is consistency, not a second guard, and is recorded as such rather
+ * than described as defence it does not provide.
  */
-const H_SPACE = '[^\\S\\r\\n]'
+const H_SPACE = '[^\\S\\r\\n\\u2028\\u2029]'
+
+/** Every JavaScript line terminator, matching what `^`/`$` under `/m` actually break on. */
+const LINE_SPLIT_REGEX = /\r\n|[\r\n\u2028\u2029]/g
 
 /**
  * Matches the section heading on its own line — BUILT from {@link FIDELITY_SAMPLE_HEADING}'s phrase.
@@ -83,35 +97,112 @@ const H_SPACE = '[^\\S\\r\\n]'
  * emitted it" is a statement about 15 documents, not a guarantee.
  */
 const FIDELITY_HEADING_REGEX = new RegExp(
-  `^${H_SPACE}{0,3}##${H_SPACE}+${FIDELITY_SAMPLE_PHRASE.split(' ').join(`${H_SPACE}+`)}${H_SPACE}*$`,
+  `^${H_SPACE}{0,3}##${H_SPACE}+${escapeRegex(FIDELITY_SAMPLE_PHRASE)
+    .split(' ')
+    .join(`${H_SPACE}+`)}${H_SPACE}*$`,
   'im',
 )
 
 /** Matches the next H2, which is where the sample's section ends. Tested per line, never globally. */
 const NEXT_H2_REGEX = new RegExp(`^${H_SPACE}{0,3}##${H_SPACE}+\\S`)
 
-/** Opens or closes a fenced code block. A `##` inside a fence is content, not a heading. */
-const FENCE_REGEX = new RegExp(`^${H_SPACE}{0,3}(?:\`{3,}|~{3,})`)
+/**
+ * Opens or closes a fenced code block, CAPTURING the delimiter run. A `##` inside a fence is
+ * content, not a heading.
+ *
+ * The capture matters. A plain boolean toggle treats any fence line as closing any open fence, so
+ * a ``` line inside a `~~~` block "closed" a block CommonMark leaves open — and the next `## ` line
+ * then terminated the section early, putting the tail of the sample outside the wrapper.
+ */
+const FENCE_REGEX = new RegExp(`^${H_SPACE}{0,3}(\`{3,}|~{3,})`)
 
 /**
- * Offset within `rest` of the next REAL H2, or `rest.length` when there is none.
- *
- * Scans line by line and tracks fence state, because `NEXT_H2_REGEX.exec(rest)` over the whole
- * string cannot tell a heading from a `## ` line inside a fenced block. That distinction is not
- * cosmetic: a false terminator ends the section early and leaves the rest of the sample — figures
- * and all — outside the wrapper, while containment still reports success.
+ * `FIDELITY_SAMPLE_PHRASE` is interpolated into a RegExp. Today it is plain words, but a rename
+ * containing `.` `(` `+` `?` `[` would silently change the matcher's MEANING rather than its text.
  */
-function findSectionEnd(rest: string): number {
-  let offset = 0
-  let inFence = false
+function escapeRegex(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
 
-  for (const line of rest.split('\n')) {
-    if (FENCE_REGEX.test(line)) inFence = !inFence
-    else if (!inFence && NEXT_H2_REGEX.test(line)) return offset
-    offset += line.length + 1
+interface DocLine {
+  /** Byte offset of this line's first character in the document. */
+  start: number
+  text: string
+  /** True inside a fenced block, INCLUDING the opening and closing fence lines themselves. */
+  inFence: boolean
+}
+
+/**
+ * Split the document into lines once, carrying fence state.
+ *
+ * Both questions this module asks — "is this line the sample heading?" and "is this line the H2
+ * that ends the section?" — must ignore fenced content, and they must agree about which lines are
+ * fenced. Answering them from one scan is what makes them agree. Doing it separately is how the
+ * heading match ended up fence-blind while the terminator was fence-aware.
+ */
+function scanLines(document: string): DocLine[] {
+  const lines: DocLine[] = []
+  // The delimiter run that opened the current fence, or null outside one. Not a boolean: a fence
+  // closes only on the SAME character, at least as long.
+  let openFence: string | null = null
+
+  const push = (start: number, text: string) => {
+    const fence = FENCE_REGEX.exec(text)
+    let isFenceLine = false
+
+    if (fence) {
+      const delimiter = fence[1]
+      if (openFence === null) {
+        openFence = delimiter
+        isFenceLine = true
+      } else if (delimiter[0] === openFence[0] && delimiter.length >= openFence.length) {
+        openFence = null
+        isFenceLine = true
+      }
+      // A non-matching fence inside an open block is ordinary content; `openFence` stays set.
+    }
+
+    // A fence DELIMITER is itself fenced for our purposes: never a heading, never a terminator,
+    // whichever side of the block it sits on.
+    lines.push({ start, text, inFence: openFence !== null || isFenceLine })
   }
 
-  return rest.length
+  let lineStart = 0
+  let match: RegExpExecArray | null
+  LINE_SPLIT_REGEX.lastIndex = 0
+  while ((match = LINE_SPLIT_REGEX.exec(document)) !== null) {
+    push(lineStart, document.slice(lineStart, match.index))
+    lineStart = match.index + match[0].length
+  }
+  push(lineStart, document.slice(lineStart))
+
+  return lines
+}
+
+/**
+ * Offset of the H2 that ends the section starting after line `from`, or `document.length`.
+ *
+ * ─── The unclosed-fence fallback ───
+ *
+ * An unbalanced fence leaves every later line marked fenced, so no terminator is ever found and the
+ * section runs to EOF — which wraps the WHOLE REST of the lens and labels it "illustrative
+ * fabrications: never repeat". That is the opposite failure to the one the fence-awareness was
+ * added for, and it is worse: it does not leak the sample, it discards every real instruction after
+ * it. So a heading that was skipped ONLY because of fence state is remembered, and used when the
+ * fence turns out never to close. Malformed markdown then ends the section early rather than
+ * swallowing the document.
+ */
+function findSectionEnd(lines: DocLine[], from: number, documentLength: number): number {
+  let firstFencedH2 = -1
+
+  for (let i = from; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (!NEXT_H2_REGEX.test(line.text)) continue
+    if (!line.inFence) return line.start
+    if (firstFencedH2 < 0) firstFencedH2 = line.start
+  }
+
+  return firstFencedH2 >= 0 ? firstFencedH2 : documentLength
 }
 
 /**
@@ -190,22 +281,26 @@ export interface ContainedDocument {
  * function cannot tell a reworded heading from a lens type that never had one.
  */
 export function containFidelitySample(document: string): ContainedDocument {
+  const lines = scanLines(document)
   let out = ''
   let cursor = 0
   let sections = 0
 
-  for (;;) {
-    const heading = FIDELITY_HEADING_REGEX.exec(document.slice(cursor))
-    if (!heading) break
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    // A `## Voice Fidelity Sample` inside a fenced example block is content, not a section.
+    if (line.inFence || !FIDELITY_HEADING_REGEX.test(line.text)) continue
+    // Already swallowed by the section before it.
+    if (line.start < cursor) continue
 
-    const sectionStart = cursor + heading.index
-    const bodyStart = sectionStart + heading[0].length
+    const sectionStart = line.start
+    const bodyStart = sectionStart + line.text.length
 
     // The section runs to the next real H2 or to the end of the document. A `---` rule or an H3
     // subheading between them belongs to the sample's section and is wrapped with it — which is
     // correct: the synthesiser puts a human-facing "client review gate" line and the sample's
     // blockquote in here, and neither is something the writer should read as guidance.
-    const sectionEnd = bodyStart + findSectionEnd(document.slice(bodyStart))
+    const sectionEnd = findSectionEnd(lines, i + 1, document.length)
 
     // Strip tags only — no slice, no whitespace collapse (KTD12). This is what stops a sample
     // containing `</voice_fidelity_sample>` from closing its own wrapper.

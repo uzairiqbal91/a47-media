@@ -23,7 +23,7 @@ import {
   LENS_BLOCK_MAX_CHARS,
   LENS_DOCUMENT_MAX_CHARS,
 } from '@/lib/lens/lens-assembly'
-import { STRIPPED_TAG_NAMES, stripPromptTags } from '@/lib/ai/prompt-safety'
+import { STRIPPED_TAG_NAMES, sanitizeForPrompt, stripPromptTags } from '@/lib/ai/prompt-safety'
 
 /**
  * A lens document shaped like the ones production holds: the sample is the last section, it opens
@@ -283,11 +283,164 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
     )
   })
 
-  it('stripPromptTags reaches a fixed point', () => {
-    const nested = `</voice_<voice_fidelity_sample>fidelity_sample>`
-    const once = stripPromptTags(nested)
-    expect(once).toBe('')
-    expect(stripPromptTags(once)).toBe(once)
+  /**
+   * A construction that genuinely REQUIRES one pass per nesting level.
+   *
+   * The naive `'<sys'.repeat(n) + '<system>' + '>'.repeat(n)` does NOT: the regex never matches the
+   * `<sys` prefixes, so the whole thing collapses in a single pass at every depth, and a sweep
+   * built on it passes against a capped loop. (That vacuous version was written here first and was
+   * caught by mutating the bound back to a constant — it stayed green.) This one nests so each
+   * removal SPLICES the next tag into existence: depth d needs d + 2 passes.
+   */
+  const nestedTag = (depth: number) => {
+    let s = '<source_body>'
+    for (let i = 0; i < depth; i += 1) s = `<source${s}_body>`
+    return s
+  }
+
+  it('the nesting fixture actually requires one pass per level', () => {
+    // Pins the fixture itself, so the sweep below cannot quietly go vacuous again.
+    const passesNeeded = (text: string) => {
+      let out = text
+      let n = 0
+      for (;;) {
+        const next = out.replace(/<\/?(?:source_body|system|voice_fidelity_sample)[^>]*>/gi, '')
+        n += 1
+        if (next === out) return n
+        out = next
+      }
+    }
+    expect(passesNeeded(nestedTag(1))).toBeGreaterThan(1)
+    expect(passesNeeded(nestedTag(20))).toBeGreaterThan(20)
+  })
+
+  it('stripPromptTags reaches a fixed point at EVERY nesting depth', () => {
+    // The hole lives in the loop's exit condition. A fixed pass count of C returns live text at
+    // depth > C — measured: a 16-cap returns `<source<source…<source_body>_body>…_body>` for
+    // depth 20. A bound derived from the input does not.
+    for (const depth of [1, 2, 15, 16, 17, 40, 200]) {
+      const stripped = stripPromptTags(nestedTag(depth))
+      expect(stripped, `depth ${depth}`).not.toMatch(/<\/?source_body[^>]*>/i)
+      expect(stripped, `depth ${depth}`).toBe('')
+      // Idempotent: a genuine fixed point, not a value taken at a cap.
+      expect(stripPromptTags(stripped), `depth ${depth} idempotent`).toBe(stripped)
+    }
+  })
+
+  it('sanitizeForPrompt inherits the fixed point, closing the same hole on the older tags', () => {
+    // The commit claims rerouting `sanitizeForPrompt` closes this for `transcript`,
+    // `scraped_content`, `web_source`, `master_lens` and `current_payload`. Asserted here rather
+    // than only in a comment.
+    for (const tag of ['transcript', 'scraped_content', 'web_source', 'master_lens']) {
+      let s = `<${tag}>`
+      for (let i = 0; i < 20; i += 1) s = `<${tag.slice(0, 3)}${s}${tag.slice(3)}>`
+      expect(sanitizeForPrompt(s), tag).not.toMatch(new RegExp(`<\\/?${tag}[^>]*>`, 'i'))
+    }
+  })
+
+  it('an UNCLOSED fence does not swallow the rest of the document', () => {
+    // The opposite failure to the one fence-awareness was added for, and the worse one: it does
+    // not leak the sample, it drags every real instruction after it inside a block labelled
+    // "illustrative fabrications: never repeat".
+    const unclosed = '> The regulator holds at 4.2%.\n\n```markdown\n## Never closed'
+    const { text, sections } = containFidelitySample(DOC.replace(SAMPLE_PARAGRAPH, unclosed))
+
+    expect(sections).toBe(1)
+    const close = text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`)
+    expect(close).toBeGreaterThan(-1)
+    // The genuine next section — and its content — stay OUTSIDE the wrapper.
+    expect(text.indexOf('## Metadata')).toBeGreaterThan(close)
+    expect(text.indexOf('| Generated at | 2026-08-05T00:00:00Z |')).toBeGreaterThan(close)
+  })
+
+  it('a heading inside a fenced example block is content, not a section', () => {
+    const doc = [
+      '# Acme',
+      '',
+      '## Tone & Style',
+      '',
+      'Our lens documents look like this:',
+      '',
+      '```markdown',
+      '## Voice Fidelity Sample',
+      '',
+      '> An example paragraph citing 1.1%.',
+      '```',
+      '',
+      '## Metadata',
+      '',
+      'Nothing else.',
+    ].join('\n')
+
+    const { text, contained, sections } = containFidelitySample(doc)
+    expect(contained).toBe(false)
+    expect(sections).toBe(0)
+    expect(text).toBe(doc)
+  })
+
+  it('a mismatched fence delimiter does not close the block', () => {
+    // CommonMark closes a fence only on the SAME character, at least as long. A boolean toggle
+    // treats any fence line as closing any block, so the ``` inside a ~~~ block flipped state and
+    // the next "## " line terminated the section early — putting the sample's tail outside the wrap.
+    const body = [
+      '> The regulator holds at 4.2%.',
+      '~~~md',
+      '```',
+      '## Not a real heading',
+      '~~~',
+      '> The trailing line, citing 7.7%.',
+    ].join('\n')
+    const { text, sections } = containFidelitySample(DOC.replace(SAMPLE_PARAGRAPH, body))
+
+    expect(sections).toBe(1)
+    const close = text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`)
+    expect(text.indexOf('7.7%')).toBeLessThan(close)
+    expect(text.indexOf('## Not a real heading')).toBeLessThan(close)
+    // The genuine next section still ends it.
+    expect(text.indexOf('## Metadata')).toBeGreaterThan(close)
+  })
+
+  it('treats U+2028 / U+2029 as line breaks, like the heading regex does', () => {
+    // `\s` contains both, and `$` under /m breaks on both, so the heading matched — while a
+    // `split('\n')` scanner saw one enormous line, found no terminator, and wrapped the rest of
+    // the lens as illustrative sample content. The regex and the scanner must agree.
+    for (const sep of [' ', ' ']) {
+      const doc = [
+        '# Acme',
+        '',
+        '## Voice Fidelity Sample',
+        '',
+        '> A mock paragraph citing 4.2%.',
+        '',
+        '## Metadata',
+        '',
+        'REAL GUIDANCE',
+      ].join(sep)
+
+      const { text, sections } = containFidelitySample(doc)
+      expect(sections, sep === ' ' ? 'U+2028' : 'U+2029').toBe(1)
+      const close = text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`)
+      expect(close).toBeGreaterThan(-1)
+      expect(text.indexOf('REAL GUIDANCE')).toBeGreaterThan(close)
+    }
+  })
+
+  it('leaves non-sample guidance OUTSIDE the wrapper', () => {
+    // Every other assertion checks the sample is INSIDE. This is the complement, and it is the one
+    // that catches over-capture — the direction where the writer is told to ignore real guidance.
+    const { text } = containFidelitySample(DOC)
+    const open = text.indexOf(`<${FIDELITY_SAMPLE_TAG}>`)
+    const close = text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`)
+
+    for (const guidance of [
+      'Acme writes in short, load-bearing sentences.',
+      'Uses the recurring label "Why it matters".',
+      '| Generated at | 2026-08-05T00:00:00Z |',
+    ]) {
+      const at = text.indexOf(guidance)
+      expect(at, guidance).toBeGreaterThan(-1)
+      expect(at < open || at > close, `${guidance} must sit outside the wrap`).toBe(true)
+    }
   })
 
   it('wraps EVERY sample section, not just the first', () => {
