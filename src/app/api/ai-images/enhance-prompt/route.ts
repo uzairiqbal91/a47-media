@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { callOpenRouter, callOpenRouterVision } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterVision, GEMINI_FLASH_MODEL } from '@/lib/ai/openrouter'
 import { needsWebSearch } from '@/lib/ai/topic-classifier'
 import { searchTopicContext } from '@/lib/ai/search-topic-context'
 
@@ -95,7 +95,7 @@ export async function POST(request: NextRequest) {
               'You describe images concisely for an image generation AI. Focus on: subject appearance, setting/environment, lighting, color palette, composition, and artistic style. Be factual and brief — max 150 words per image.',
               refUrls.map(url => ({ url })),
               refUrls.length === 1 ? 'Describe this reference image briefly.' : `Describe these ${refUrls.length} reference images briefly.`,
-              { temperature: 0.2, maxTokens: 250 * refUrls.length, timeout: 15_000, model: 'google/gemini-2.0-flash-001' }
+              { temperature: 0.2, maxTokens: 250 * refUrls.length, timeout: 15_000, model: GEMINI_FLASH_MODEL }
             )
             return `The user attached ${refUrls.length} reference image${refUrls.length > 1 ? 's' : ''}. Here's what's in ${refUrls.length > 1 ? 'them' : 'it'}:\n${visionDescription.trim()}\nThe prompt should describe the desired output while drawing visual inspiration from ${refUrls.length > 1 ? 'these references' : 'this reference'} — don't just re-describe ${refUrls.length > 1 ? 'them' : 'it'}.`
           } catch (err) {

@@ -4,12 +4,28 @@ const MODEL = 'anthropic/claude-sonnet-4.5'
 export const VISION_MODEL = 'meta-llama/llama-4-maverick'
 // For YouTube frame analysis — Llama 3.2 90B Vision
 export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
-// For web page URL analysis — Gemini 2.0 Flash (very affordable, fast, great at structured JSON)
-export const GEMINI_FLASH_MODEL = 'google/gemini-2.0-flash-001'
-// For native video analysis ("watch this video"). NOT gemini-2.0-flash-001: that pin has ZERO
-// live endpoints on OpenRouter (probe 2026-07-22 — same dead-pin failure class as Grok). 2.5
-// Flash is served by BOTH google-ai-studio and google-vertex with video input. See
-// scripts/test-gemini-video-openrouter.mjs (U1 spike, plan 2026-07-22-005).
+// For web page URL analysis and cheap structured-JSON vision (very affordable, fast).
+//
+// WAS `google/gemini-2.0-flash-001` until 2026-08-05. That pin is DEAD — OpenRouter answers
+// `404 No endpoints found` for it in EVERY modality, not just video. The 2026-07-22 note below
+// recorded the video half of this and was read as a video-only caveat for two weeks, while six
+// live call sites kept calling it: analyze-video and swap-frame were returning 500s, and the two
+// enhance-prompt routes plus brand-asset scoring were catching the throw and silently continuing
+// without their vision pre-pass. A dead pin behind a catch is invisible — that is the whole
+// failure mode. If this 404s again, the symptom will NOT look like a model outage.
+//
+// 2.5 Flash is reasoning-CAPABLE (`internal_reasoning` pricing, `reasoning` in supported_parameters),
+// which is the JUDGE_MAX_TOKENS trap in `grounded-judge.ts`: a model that thinks before it answers
+// returns `finish_reason: length` with empty content under a tight cap. Probed 2026-08-05 against
+// this file's real callers — the tightest is `score-brand-asset.ts` at maxTokens 150 — and it spends
+// `reasoning_tokens: 0` at 150 / 300 / 1024, because reasoning is opt-in via the `reasoning`
+// parameter and nothing here passes it. Do NOT start passing it without re-checking every cap.
+export const GEMINI_FLASH_MODEL = 'google/gemini-2.5-flash'
+// For native video analysis ("watch this video"). 2.5 Flash is served by BOTH google-ai-studio and
+// google-vertex with video input. See scripts/test-gemini-video-openrouter.mjs (U1 spike, plan
+// 2026-07-22-005). Deliberately a SEPARATE constant from GEMINI_FLASH_MODEL even though the two
+// now hold the same value: they answer different questions ("cheapest structured-JSON vision" vs
+// "video-capable"), and collapsing them would silently couple the next bump of one to the other.
 export const GEMINI_VIDEO_MODEL = 'google/gemini-2.5-flash'
 // Provider slugs for the `provider` routing field. The video split (probe-verified):
 // YouTube URLs → AI Studio ONLY (Vertex 404s); base64 data URLs → BOTH (docs claim AI Studio
