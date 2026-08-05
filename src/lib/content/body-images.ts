@@ -231,9 +231,15 @@ export interface GenerateBodyImagesParams {
    * Body images skip any source whose og:image resolves to this URL so no paragraph repeats the hero.
    */
   heroImageUrl?: string | null
-  /** Story title + creator lens, used to build AI-fallback prompts. */
+  /** Story title, used to build AI-fallback prompts. */
   title: string
-  lensMarkdown?: string
+  /**
+   * A short VISUAL descriptor (palette / mood / photography / composition) from
+   * {@link buildVisualBrief} — NOT the House Lens markdown, which this used to be. A diffusion
+   * model cannot act on editorial voice, and the 160-char slice it received was a markdown
+   * heading plus a fragment of a sentence.
+   */
+  visualBrief?: string
   /** Storage key prefix (the run id) and the row to update. */
   runId: string
   rowId: string
@@ -255,7 +261,7 @@ export interface GenerateBodyImagesResult {
 export async function generateBodyImages(
   params: GenerateBodyImagesParams,
 ): Promise<GenerateBodyImagesResult> {
-  const { content, sources, watermark, heroImageUrl, title, lensMarkdown, runId, rowId, client } = params
+  const { content, sources, watermark, heroImageUrl, title, visualBrief, runId, rowId, client } = params
   try {
     const resolved = resolveArticleBody(content)
     if (!resolved) return { updated: false, bodyImageCount: 0 }
@@ -330,7 +336,7 @@ export async function generateBodyImages(
       plans.push(
         plan ?? {
           kind: 'ai',
-          prompt: buildHeroImagePrompt(title, chunkText, title, [], lensMarkdown),
+          prompt: buildHeroImagePrompt(title, chunkText, title, [], visualBrief),
         },
       )
     }

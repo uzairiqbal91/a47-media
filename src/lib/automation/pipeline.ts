@@ -41,6 +41,7 @@ import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
+import { buildVisualBrief } from '@/lib/brand/brand-brief'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
 import {
   isAudioScriptOutput,
@@ -1159,6 +1160,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // The image URL the hero consumed (its source og:image), shared with the in-body pass below so
     // no paragraph repeats the hero. Stays null when the hero was AI-generated.
     let heroImageUrlForBody: string | null = null
+    // The workspace Brand Identity, loaded ONCE for this whole block: the hero prompt's visual
+    // brief, the watermark below, and the in-body pass all read it. It used to be loaded only
+    // inside the watermark branch, which is why the hero prompt had no visual source at all and
+    // fell back to slicing the House Lens markdown. Watermarking is on by default, so in the
+    // common case this is the same single load, moved earlier rather than added.
+    const heroWsId = run.client_workspace_id ?? null
+    const heroBrand = await loadBrandIdentity(heroWsId, client)
+    const visualBrief = buildVisualBrief(heroBrand.visualIdentity)
     try {
       const headline = contentData?.title || contentData?.headline || news?.title || 'Untitled'
       const themes: string[] = contentData?.tags || contentData?.key_themes || []
@@ -1167,7 +1176,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
         news?.summary || '',
         headline,
         themes,
-        lensMarkdown
+        visualBrief
       )
 
       // Prefer the REAL source photo (#hero-from-source): the article's share image captured on
@@ -1210,16 +1219,15 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
 
       // Paint the client's branded credit bar on EVERY hero — source photo AND AI illustration —
-      // using the masthead name + per-client colour/opacity overrides. Load the (cheap) overrides
-      // first and skip the heavier brand-identity load + compositing entirely when the watermark is
-      // disabled, so a client that opted out pays no extra round trips on the timeout-sensitive hero
-      // step.
-      const wsId = run.client_workspace_id ?? null
+      // using the masthead name + per-client colour/opacity overrides. The brand identity is
+      // already loaded above (the hero prompt needs its visual identity), so only the cheap
+      // overrides read is left here; a client who opted out of the watermark still skips the
+      // compositing work.
+      const wsId = heroWsId
       const overrides = await loadWatermarkOverrides(wsId, client)
       const watermarkEnabled = overrides?.enabled ?? DEFAULT_WATERMARK.enabled
       if (watermarkEnabled) {
-        const brand = await loadBrandIdentity(wsId, client)
-        const watermark = watermarkConfigFor(brand.name, overrides)
+        const watermark = watermarkConfigFor(heroBrand.name, overrides)
         imageBytes = await applyHeroWatermark(imageBytes, watermark)
       }
 
@@ -1276,9 +1284,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // corrupts it (see `isArticleTextFormat`).
     if (isArticleTextFormat) {
       try {
-        const brand = await loadBrandIdentity(run.client_workspace_id ?? null, client)
-        const overrides = await loadWatermarkOverrides(run.client_workspace_id ?? null, client)
-        const watermark = watermarkConfigFor(brand.name, overrides)
+        const overrides = await loadWatermarkOverrides(heroWsId, client)
+        const watermark = watermarkConfigFor(heroBrand.name, overrides)
         const bodyResult = await generateBodyImages({
           content: contentData,
           // The CITED set — the same array the `Sources:` footnote and the publish gate read (ENG-170:
@@ -1288,7 +1295,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
           watermark,
           heroImageUrl: heroImageUrlForBody,
           title: news?.title || contentData?.title || contentData?.headline || 'Untitled',
-          lensMarkdown,
+          visualBrief,
           runId,
           rowId: insertedRow.id,
           client,

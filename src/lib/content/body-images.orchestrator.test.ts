@@ -143,7 +143,7 @@ describe('generateBodyImages orchestrator (beta)', () => {
       sources: SOURCES,
       watermark: WATERMARK,
       title: 'Markets move',
-      lensMarkdown: 'wry, sharp',
+      visualBrief: 'palette #ff0000 #000000; urgent; documentary available light',
       runId: 'RUN1',
       rowId: 'row-1',
       client,

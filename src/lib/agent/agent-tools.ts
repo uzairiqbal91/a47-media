@@ -48,6 +48,7 @@ import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity, resolveWorkspaceVoiceSlug } from '@/lib/brand/brand-identity'
+import { buildBrandVoiceBrief } from '@/lib/brand/brand-brief'
 import { resolveWorkspaceReferences, TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
 import { resolveSocialPostMedia, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 import {
@@ -2236,7 +2237,17 @@ async function executeGenerateVideo(
         aspectRatio,
         visualStyle: video.visualStyle,
         contentLanguage,
-        brandContext: typeof identity.guidelines === 'string' ? identity.guidelines : null,
+        // The `<BRAND_VOICE>` slot caps at 800 chars, so this cannot be the full lens markdown —
+        // that would truncate to a heading plus half a sentence. `buildBrandVoiceBrief` prefers the
+        // lens's own `card_summary` (compact by construction, ~500 chars, and read by nothing until
+        // now), falls back to tone/voice prose, and keeps the legacy `guidelines` free-text column as
+        // the last resort. That column used to be the ONLY source here and is empty in every
+        // production workspace, so the block was omitted on every run and multi-scene video was
+        // directed with no knowledge of the client.
+        brandContext: buildBrandVoiceBrief({
+          lens: identity.lensPayload,
+          legacyGuidelines: identity.guidelines,
+        }),
         // ENG-126 U8 — server-owned, never a request field. Omitting these is what left the
         // agent-video seam inert while every structural test reported it wired.
         clientWorkspaceId: workspaceId,
