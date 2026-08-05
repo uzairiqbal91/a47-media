@@ -378,6 +378,89 @@ describe('R30 — the gate cannot be satisfied by retyping or rescoping', () => 
     expect(attempt.code).toBe('42501')
   })
 
+  it('refuses a signup INSERTing a lens that squats another workspace master slot', async () => {
+    // The INSERT arm, and the one arm of either trigger that had no behavioural test — only the
+    // `pg_trigger` registration assertion, which proves the trigger is ATTACHED to INSERT, not
+    // that it REFUSES anything. A silently weakened INSERT branch would have kept this file green.
+    //
+    // This is the hole the migration header calls the cross-tenant squat: `lenses_insert_own`'s
+    // WITH CHECK pins `publisher_id` and says nothing about which workspace the row points at,
+    // while `idx_lenses_workspace_type_unique` is UNIQUE on (client_workspace_id, lens_type) —
+    // the exact key `upsertLensForType` get-or-creates on. So before U1 any signed-in user could
+    // permanently occupy a stranger's master slot, and that client's next Master Lens generation
+    // would write their brand voice into a row owned by the squatter.
+    //
+    // The victim workspace belongs to a DIFFERENT owner, which is the whole point: an attacker
+    // pointing at their own workspace proves nothing about tenancy.
+    const f = await asAdmin(async (db) => {
+      const victimOwnerId = await seedUser(db, { isStaff: false })
+      const victimWorkspaceId = await seedWorkspace(db, victimOwnerId)
+      const attackerId = await seedUser(db, { isStaff: false })
+      return { attackerId, victimWorkspaceId }
+    })
+
+    const attempt = await forge(
+      f.attackerId,
+      `INSERT INTO lenses (publisher_id, name, client_workspace_id, lens_type)
+       VALUES ($1, 'Squat', $2, 'master')`,
+      [f.attackerId, f.victimWorkspaceId],
+      // Reachability: the SAME actor inserting a legacy-shaped lens (both guarded columns NULL)
+      // must still succeed. Without this half a guard that refused every INSERT — or an RLS policy
+      // that silently ate the write — would read identically to a correctly targeted guard.
+      `INSERT INTO lenses (publisher_id, name) VALUES ($1, 'Legitimate')`,
+      [f.attackerId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.rowCount).toBe(0)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('refuses an owner INSERTing a lens typed master even in their own workspace', async () => {
+    // The `OR` half of the same predicate. Squatting is refused by `client_workspace_id`; this
+    // pins that `lens_type` alone is equally refused, so the arm cannot be satisfied by setting
+    // only one of the two columns.
+    const f = await asAdmin(async (db) => {
+      const ownerId = await seedUser(db, { isStaff: false })
+      const workspaceId = await seedWorkspace(db, ownerId)
+      return { ownerId, workspaceId }
+    })
+
+    const attempt = await forge(
+      f.ownerId,
+      `INSERT INTO lenses (publisher_id, name, lens_type) VALUES ($1, 'Typed', 'master')`,
+      [f.ownerId],
+      `INSERT INTO lenses (publisher_id, name) VALUES ($1, 'Legitimate')`,
+      [f.ownerId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.rowCount).toBe(0)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('leaves the service identity free to INSERT a scoped master lens, so upsertLensForType still runs', async () => {
+    // Every `lenses` INSERT in the application runs through `upsertLensForType` on a service
+    // client. If the INSERT arm caught that too, Master Lens generation would 500 for every
+    // client workspace — so this is the reachability half of the two refusals above, at the
+    // identity that actually matters.
+    const f = await asAdmin(async (db) => {
+      const ownerId = await seedUser(db, { isStaff: true })
+      const workspaceId = await seedWorkspace(db, ownerId)
+      return { ownerId, workspaceId }
+    })
+
+    const res = await asRole('service_role', null, (db) =>
+      db.query(
+        `INSERT INTO lenses (publisher_id, name, client_workspace_id, lens_type)
+         VALUES ($1, 'Real Master Lens', $2, 'master')`,
+        [f.ownerId, f.workspaceId],
+      ),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+
   it('leaves the service identity free to rescope, so workspace-migration still runs', async () => {
     // `migratePublisherToWorkspaces` moves legacy lenses NULL → workspace through a service
     // client. If the guard blocked that, the migration route would 500 on every legacy account.

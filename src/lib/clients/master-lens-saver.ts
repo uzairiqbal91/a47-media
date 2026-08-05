@@ -230,6 +230,36 @@ export async function saveMasterLens(
     .single()
 
   if (insertErr || !inserted) {
+    // COMPENSATING RESTORE. Steps 4-6 are three separate PostgREST calls with no transaction
+    // between them, so by the time we get here the demote at step 5 has already COMMITTED: the
+    // lens holds no Definitive version, and its client's approved voice has silently stopped
+    // existing. Every later reader sees that — `resolveApprovedLensVersion` falls to
+    // `awaiting_promotion` and `prepareRun` refuses to generate for the workspace.
+    //
+    // Put the flag back before surfacing the failure. The service client is exempt from the U1
+    // trigger, and the partial unique index is unoccupied at this exact point (we demoted and the
+    // insert did not land), so the restore is legal and cannot itself 23505.
+    //
+    // This narrows the window; it does not remove it. A process death between the demote and here
+    // still strands the lens, and step 4's `is_current` clear has the same shape and predates this
+    // change. The real fix is one SECURITY DEFINER RPC holding all three writes, matching what
+    // `promote_master_to_definitive` already does — tracked as follow-up, not attempted here.
+    if (current.is_definitive) {
+      const { error: restoreErr } = await client
+        .from('lens_versions')
+        .update({ is_definitive: true })
+        .eq('id', current.id)
+
+      if (restoreErr) {
+        // Do NOT mask the original failure with this one, and do not swallow it either: the lens
+        // is now genuinely without a Definitive version and needs an operator.
+        console.error(
+          `[master-lens-saver] CRITICAL: insert failed AND the compensating restore failed for lens ${params.lensId}; ` +
+            `version ${current.id} is no longer Definitive: ${restoreErr.message}`
+        )
+      }
+    }
+
     throw new Error(
       `Failed to insert new master version for lens ${params.lensId}: ${
         insertErr?.message ?? 'unknown error'

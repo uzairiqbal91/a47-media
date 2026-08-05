@@ -385,6 +385,13 @@ export async function prepareRun(
   // the failure arrived as "House Lens not found or archived", which was true of neither.
   const resolved = await resolveApprovedLensVersion(client, lensId)
   if (!resolved.version) {
+    // Three distinct facts, three distinct messages. `error` is separated from `none` because a
+    // transient read failure reported as "not found or archived" sends the operator to look for a
+    // deleted lens that is sitting right there, and retrying is the correct response to exactly
+    // one of the two.
+    if (resolved.outcome === 'error') {
+      throw new Error('House Lens could not be read — the lens version lookup failed; retry')
+    }
     throw new Error(
       resolved.outcome === 'awaiting_promotion'
         ? 'House Lens has no Definitive version yet — promote the Master Lens before generating'

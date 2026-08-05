@@ -30,10 +30,20 @@
  * is why the fallback is keyed on "this lens can never HAVE a definitive version", not on "this
  * lens does not have one right now". A master lens awaiting promotion is a distinct, named
  * outcome; it is not quietly served as though it were approved.
+ *
+ * ─── Why a read failure is its own outcome ───
+ *
+ * Same principle one step further. `none` (this lens has no versions) and `error` (we could not
+ * find out) are different facts, and they were originally the same value. `prepareRun` rendered
+ * the pair as "House Lens not found or archived", which sent an operator hunting for a deleted
+ * lens that was sitting right there and hid the fact that retrying was the correct response to
+ * one of the two. The resolver still never throws — both callers depend on that — but the caller
+ * can now tell the difference, and the brand-document path raises an ops alert on `error` only.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 
 /** A `lens_versions` row, in the shape every approved-lens reader needs. */
 export interface ApprovedLensVersion {
@@ -51,8 +61,15 @@ export type ApprovedLensResolution =
   | { outcome: 'newest_current'; version: ApprovedLensVersion }
   /** A master lens with no promoted version yet. Named, not silently served as approved. */
   | { outcome: 'awaiting_promotion'; version: null }
-  /** The lens has no versions at all, or the read failed. */
+  /** The lens genuinely has no versions at all. An ordinary state, not a failure. */
   | { outcome: 'none'; version: null }
+  /**
+   * The read itself failed. Distinct from `none` on purpose: a transient database error and a
+   * lens that does not exist are different facts about the world, and collapsing them made
+   * `prepareRun` tell the operator "House Lens not found or archived" — true of neither — while
+   * leaving no trace that anything had failed.
+   */
+  | { outcome: 'error'; version: null }
 
 const VERSION_COLUMNS = 'id, version_number, is_definitive, lens_type, json_payload'
 
@@ -76,7 +93,13 @@ export async function resolveApprovedLensVersion(
     .eq('is_definitive', true)
     .maybeSingle()
 
-  if (definitive.error) return { outcome: 'none', version: null }
+  if (definitive.error) {
+    console.error('[approved-lens] definitive version read failed', {
+      lensId,
+      error: definitive.error.message,
+    })
+    return { outcome: 'error', version: null }
+  }
   if (definitive.data) {
     return { outcome: 'definitive', version: definitive.data as ApprovedLensVersion }
   }
@@ -91,7 +114,13 @@ export async function resolveApprovedLensVersion(
     .eq('lens_id', lensId)
     .eq('is_current', true)
 
-  if (current.error) return { outcome: 'none', version: null }
+  if (current.error) {
+    console.error('[approved-lens] current version read failed', {
+      lensId,
+      error: current.error.message,
+    })
+    return { outcome: 'error', version: null }
+  }
   const rows = (current.data ?? []) as ApprovedLensVersion[]
   if (rows.length === 0) return { outcome: 'none', version: null }
 
@@ -141,10 +170,22 @@ export async function loadRunLensText(client: SupabaseClient, runId: string): Pr
     if (!version) return ''
     return assembleLensText(version, '')
   } catch (err) {
+    // ERROR PATH ONLY. The `!data` / `!version` branches above are legitimate absence — a run with
+    // no lens is an ordinary state and must not raise an alert. This branch is different: the read
+    // or the assembly actually failed, which since U2 includes the deliberately loud
+    // `LensBudgetExceededError` and the missing-`lens_type` programming error. Returning '' here is
+    // still right (an angle-selection step is a durable effect; failing it over branding would
+    // strand a paid run) — but returning it SILENTLY would turn the loud check back into a quiet
+    // one, one layer up, which is the failure this whole plan exists to close.
     console.error('[approved-lens] loadRunLensText failed; angle selection runs unbranded', {
       runId,
       err,
     })
+    await reportBrandVoiceFailure(client, {
+      dedupeKey: runId,
+      message: 'Lens read/assembly failed; angle selection ran with no brand voice',
+      context: { runId, surface: 'loadRunLensText', error: err instanceof Error ? err.message : String(err) },
+    }).catch(() => {})
     return ''
   }
 }

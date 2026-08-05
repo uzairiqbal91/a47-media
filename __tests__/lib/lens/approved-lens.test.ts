@@ -150,16 +150,31 @@ describe('KTD9 — the fallback is for lenses that can NEVER hold a promoted ver
     expect(r).toEqual({ outcome: 'none', version: null })
   })
 
-  it('resolves `none` on a read error rather than throwing', async () => {
-    // `loadBrandIdentity` is documented never-throwing and one of the two callers.
+  it('resolves `error` on a read error rather than throwing, and never `none`', async () => {
+    // `loadBrandIdentity` is documented never-throwing and one of the two callers, so a read
+    // failure must still resolve rather than throw.
+    //
+    // But it must NOT resolve to `none`. `none` means "this lens genuinely has no versions", and
+    // `prepareRun` renders that to the operator as "House Lens not found or archived" — which
+    // sends them looking for a deleted lens that is sitting right there, and hides the fact that
+    // retrying is the correct response. A transient database error and a missing lens are
+    // different facts; this asserts they stay different.
     const rows: Row[] = [
       { id: 'v1', version_number: 1, is_definitive: true, is_current: true, lens_type: 'master', json_payload: payload('X') },
     ]
     await expect(
       resolveApprovedLensVersion(makeLensClient(rows, { failOn: 'definitive' }), 'lens-1'),
-    ).resolves.toEqual({ outcome: 'none', version: null })
+    ).resolves.toEqual({ outcome: 'error', version: null })
     await expect(
       resolveApprovedLensVersion(makeLensClient([], { failOn: 'current' }), 'lens-1'),
+    ).resolves.toEqual({ outcome: 'error', version: null })
+  })
+
+  it('keeps `none` for a genuinely version-less lens, so the two stay distinguishable', async () => {
+    // The other half of the pair above: without this, changing every branch to `error` would
+    // satisfy the test above while collapsing the distinction in the opposite direction.
+    await expect(
+      resolveApprovedLensVersion(makeLensClient([]), 'lens-1'),
     ).resolves.toEqual({ outcome: 'none', version: null })
   })
 })

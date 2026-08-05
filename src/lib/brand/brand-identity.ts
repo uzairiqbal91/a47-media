@@ -20,9 +20,10 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { assembleLensText } from '@/lib/lens/lens-assembly'
-import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
-import { firstOrSelf, type LensWithVersions, type LensVersionRow, type BrandKitRow } from '@/lib/supabase/utils'
+import { assembleLensText, LensBudgetExceededError } from '@/lib/lens/lens-assembly'
+import { resolveApprovedLensVersion, type ApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
+import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
@@ -198,9 +199,27 @@ export async function resolveWorkspaceVoiceSlug(
 async function loadCurrentLensVersion(
   lensId: string,
   client: SupabaseClient,
-): Promise<LensVersionRow | null> {
+): Promise<ApprovedLensVersion | null> {
+  // Returns `ApprovedLensVersion`, NOT `LensVersionRow`. The two differ in exactly the field that
+  // matters here: `LensVersionRow` does not declare `lens_type`, and `assembleLens` THROWS on a row
+  // whose `lens_type` key is absent (the full-document key is `<lens_type>_lens_md`). Casting down
+  // to it compiled only because the cast erased the one guarantee the caller depends on, leaving
+  // the code correct by accident of what the resolver happens to SELECT today.
   const resolved = await resolveApprovedLensVersion(client, lensId)
-  return (resolved.version as LensVersionRow | null) ?? null
+
+  // A read FAILURE does not throw — the resolver is never-throwing by contract — so it would not
+  // reach `loadBrandIdentity`'s catch, and the workspace would lose its voice with nothing but a
+  // debug line to say so. Alert here instead. `awaiting_promotion` and `none` are deliberately
+  // NOT alerted: those are ordinary states, not failures.
+  if (resolved.outcome === 'error') {
+    await reportBrandVoiceFailure(client, {
+      dedupeKey: lensId,
+      message: 'Lens version lookup failed; the agent brand document has NO voice',
+      context: { lensId, surface: 'loadCurrentLensVersion' },
+    }).catch(() => {})
+  }
+
+  return resolved.version ?? null
 }
 
 /**
@@ -328,7 +347,30 @@ export async function loadBrandIdentity(
     // derived budget (AE7), and an empty brand identity is exactly the "voice never reached the
     // model" failure this plan exists to close. Swallowing that without a trace would make the
     // loud budget check quiet again, one layer up.
-    console.error('[brand-identity] falling back to an EMPTY identity', { workspaceId, err })
+    //
+    // A log alone is not a trace anyone sees, so this also raises ONE deduplicated `ops_alerts`
+    // row. The budget breach is named separately because its response differs: every other error
+    // here is "retry / investigate", while an over-budget lens is a document that must be
+    // shortened or a cap that must be raised, and it will fail identically on every subsequent
+    // generation for this workspace until someone does one of those.
+    const overBudget = err instanceof LensBudgetExceededError
+    console.error('[brand-identity] falling back to an EMPTY identity', {
+      workspaceId,
+      overBudget,
+      err,
+    })
+    await reportBrandVoiceFailure(serviceClient, {
+      dedupeKey: workspaceId,
+      message: overBudget
+        ? 'Lens document is over budget; the agent and image generation ran with NO brand identity'
+        : 'Brand identity load failed; the agent and image generation ran with NO brand identity',
+      context: {
+        workspaceId,
+        surface: 'loadBrandIdentity',
+        overBudget,
+        error: err instanceof Error ? err.message : String(err),
+      },
+    }).catch(() => {})
     return emptyIdentity(workspaceId)
   }
 }

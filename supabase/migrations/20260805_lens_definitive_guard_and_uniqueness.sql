@@ -42,6 +42,17 @@
 -- That reopens the hole rather than returning to safety, and it re-permits two Definitive rows
 -- on one lens — which `master-lens-saver.ts` no longer produces, but nothing would then stop.
 --
+-- THE INDEX AND THE CODE ARE COUPLED — do not revert one alone. This file was applied to prod
+-- BEFORE its companion code merged, so the ordering is real rather than hypothetical:
+--   * index live + OLD code (insert-then-demote)  → EVERY save of an already-Definitive Master
+--     Lens 23505s, throws, and surfaces as a 500. Step 4 has already cleared `is_current` by
+--     then, so the lens is also left with no current version and the next save 404s.
+--   * index live + NEW code (demote-then-insert)  → correct. This is the only safe combination.
+--   * index dropped + NEW code                    → still correct; the saver's order is safe on
+--     its own, it simply loses the database backstop.
+-- So reverting the application code REQUIRES also running the DROP INDEX above, and re-applying
+-- the index REQUIRES the new saver already deployed.
+--
 -- ─── Why this exists now ───
 --
 -- KD11 keeps automatic promotion to Definitive during onboarding. After U9 moves the workspace
@@ -149,6 +160,17 @@ BEGIN
       -- `lens_type` is deliberately NOT pinned on INSERT: a fresh version may be born 'master'
       -- because being master buys nothing while `is_definitive` cannot be true. Pinning it here
       -- would refuse writes the gate does not care about.
+      --
+      -- CAVEAT, added after review — "buys nothing" is no longer strictly true. U3's
+      -- `resolveApprovedLensVersion` keys its fallback on whether the lens carries ANY
+      -- master-typed current version: one such row flips the outcome to `awaiting_promotion`,
+      -- which makes `prepareRun` refuse to generate. So an owner CAN insert a master-typed
+      -- `is_current` row onto their own qa/sample lens and lock that workspace out of generation.
+      -- It is self-inflicted, self-scoped (RLS confines the INSERT to lenses they own) and
+      -- self-reversible (`is_current` and DELETE are unguarded), so it is not the cross-tenant
+      -- class this file exists to close and it is NOT fixed here. Widening the arm to also refuse
+      -- `NEW.lens_type = 'master'` is a follow-up migration; all three application insert sites
+      -- run as service_role, so nothing legitimate would be affected.
       IF NEW.is_definitive IS TRUE THEN
         RAISE EXCEPTION 'lens_versions.is_definitive is server-managed; promote through promote_master_to_definitive()'
           USING ERRCODE = '42501';
