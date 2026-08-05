@@ -448,6 +448,18 @@ function threw(fn: () => unknown): boolean {
  */
 function selftest() {
   const checks: Array<[string, () => boolean]> = [
+    // `total` is the number every figure in the analysis is a mean OF, yet only the four detectors
+    // were pinned: `v.total = v.longSentences` passed the whole gate. Pin the sum itself.
+    [
+      'total is the sum of its four parts, and PLANTED scores exactly 4',
+      () => {
+        const r = scoreViolations(PLANTED)
+        return (
+          r.total === r.longSentences + r.longParagraphs + r.bodyQuestions + r.bodyExclamations &&
+          r.total === 4
+        )
+      },
+    ],
     ['detects a >20-word sentence', () => scoreViolations(PLANTED).longSentences >= 1],
     ['detects a >4-sentence paragraph', () => scoreViolations(PLANTED).longParagraphs >= 1],
     ['detects a body question', () => scoreViolations(PLANTED).bodyQuestions >= 1],
@@ -476,7 +488,19 @@ function selftest() {
     ],
     ['a quoted sentence end still splits', () => sentencesOf('He said "it was short." The second sentence is also short.').length === 2],
     ['a markdown-emphasis sentence start still splits', () => sentencesOf('First sentence here. **Bold** lead-in starts the second one.').length === 2],
-    ['an abbreviation does not split a sentence', () => sentencesOf('The U.S. market moved today.').length === 1],
+    // The follower MUST be capitalised, or the splitter never attempts a split here and the check
+    // passes with the entire rejoin loop deleted.
+    [
+      'an abbreviation does not split a sentence',
+      () => sentencesOf('The U.S. Federal Reserve moved today.').length === 1,
+    ],
+    ['a title abbreviation does not split a sentence', () => sentencesOf('Dr. Smith said it was fine.').length === 1],
+    [
+      // Pins the CASE-SENSITIVITY specifically: with /i restored, the unit "ms" matches the "Ms"
+      // alternative and this merges into one false long sentence.
+      'a lowercase unit that spells an abbreviation does NOT merge',
+      () => sentencesOf('The request took 50 ms. The dashboard now shows every call it made.').length === 2,
+    ],
     ['refuses to score a piece with no scorable paragraphs', () => threw(() => scoreViolations('## Only a heading'))],
 
     // --- the closing paragraph is exempt from the QUESTION rule only, and never from length ---
@@ -529,6 +553,14 @@ function selftest() {
     [
       'an ordinary paragraph is never dropped',
       () => paragraphsOf('A perfectly ordinary paragraph of prose.').length === 1,
+    ],
+    [
+      'a quote marker mid-paragraph does not swallow the line',
+      () => paragraphsOf('Body starts here.\n>1000 people attended.').join(' ').includes('1000 people attended'),
+    ],
+    [
+      'a table block is scaffolding, not prose',
+      () => paragraphsOf('Intro line.\n\n| A | B |\n| 1 | 2 |').length === 1,
     ],
     [
       'an emoji-led sentence still splits',

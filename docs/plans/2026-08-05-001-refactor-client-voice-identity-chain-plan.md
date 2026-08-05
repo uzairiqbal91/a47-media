@@ -229,8 +229,8 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 - ~~AE1. Stale projection is never read~~ — **WITHDRAWN (A3): nothing can be stale.**
   - ~~**Covers R7.**~~
   - ~~**Given** a lens whose prose was edited and whose projection regeneration failed.~~
-  - **When** a content run starts.
-  - **Then** the writer uses the lens prose, and the image and video paths run without projection constraints exactly as they do today — neither acts on the pre-edit projection.
+  - ~~**When** a content run starts.~~
+  - ~~**Then** the writer uses the lens prose, and the image and video paths run without projection constraints exactly as they do today — neither acts on the pre-edit projection.~~
 
 - AE2. A lens without a full document still generates
   - **Covers R10.**
@@ -279,7 +279,7 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 #### Deferred to Follow-Up Work
 
 - Harvesting operator rejections into guideline refusals through the learning-rule approval path. Until it exists the twelve fields carry house defaults only, with no per-client divergence.
-- Enforcing the projection's constraints against generated output. R8 gives them a checkable form and delivers them to the writer; nothing validates a finished piece against them, so the Problem Frame's title-case headings remain evidence of non-delivery rather than a defect this plan closes.
+- Enforcing R8's constraints against generated output. R8 gives them a checkable form and delivers them to the writer; nothing validates a finished piece against them, so the Problem Frame's title-case headings remain evidence of non-delivery rather than a defect this plan closes.
 
 - Reconciling the resolved-visual-system modules against the project instructions describing them as mandatory for generation code, given they have no production caller. U8 makes them tolerate the deleted section; whether they should be consumed at all is deferred.
 - Retiring the guideline's approval-era audit enum value if approval is ever removed.
@@ -570,9 +570,9 @@ scoped before U8.
 - **Files:** `src/lib/automation/pipeline.ts`; `src/lib/ai/prompt-safety.ts`; `src/lib/content/render-native-graphic.ts`.
 - **Approach:**
   1. Insert the constant constraints block at the head of the existing brand block, prose below. Leave the storyboard block's position and length untouched — rebalancing it is out of scope. **Check that the block's house-default values do not contradict the client's own approved lens text rendered immediately below it** — two different ceilings for the same constraint in one prompt section is the failure this replaces drift with.
-  2. Replace the fidelity sample's section body in place inside the assembled document with the delimited, instructed block, per KTD13, so the sample appears exactly once and never outside its wrapper.
-  2a. Emit the full lens through the assembly's own delimiter with no sanitiser pass, per KTD12.
-  3. Add that delimiter to the stripped-tag list per R14.
+  2. ~~Replace the fidelity sample's section body in place inside the assembled document with the delimited, instructed block, per KTD13.~~ **SHIPPED as U6a (A2).**
+  2a. ~~Emit the full lens through the assembly's own delimiter with no sanitiser pass, per KTD12.~~ **SHIPPED as U6a (A2).**
+  3. ~~Add that delimiter to the stripped-tag list per R14.~~ **SHIPPED as U6a (A2).**
   4. Point the structured-only consumers at the constant block.
 - **Test scenarios:**
   - The writer's prompt carries the constant constraints block before the prose.
@@ -581,7 +581,7 @@ scoped before U8.
   - The assembled prompt contains the fidelity sample text exactly once. Covers AE3.
   - A lens document longer than the derived budget fails the check rather than being silently sliced, and its markdown structure is preserved. Covers AE7.
   - A structured-only consumer receives no prose.
-  - A lens with no projection still produces a valid writer prompt.
+  - *(Removed, A3: no lens can carry a projection.)*
 - **Verification:** unit suite green; an assembled writer prompt shows the ordering and the containment.
 
 ### U7. Podcast path containment
@@ -590,7 +590,7 @@ scoped before U8.
 - **Requirements:** R27.
 - **Dependencies:** U6a (shipped; the containment landed in the shared assembly — see A2).
 - **Files:** `src/app/api/podcasts/generate/route.ts`.
-- **Approach:** Replace the whole-payload serialisation with the shared assembly from U2 and the containment from U6.
+- **Approach:** Replace the whole-payload serialisation with the shared assembly from U2 and the containment from U6a (shipped).
 - **Test scenarios:**
   - The podcast prompt carries no internal payload key the writer path does not send.
   - The fidelity sample appears contained rather than raw. Covers AE3.
@@ -692,7 +692,7 @@ Three baselines hold. The unit suite has three pre-existing failures in the agen
 
 **Global**
 
-- Every requirement is implemented or explicitly deferred in Scope Boundaries.
+- Every requirement is implemented, explicitly deferred in Scope Boundaries, or withdrawn under A3.
 - The unit suite shows no failing test names beyond the three inherited ones, and the type check shows no errors in touched files.
 - The real-database probe proves both directions for U1: the forged write refused, and all three legitimate service-role writes still succeeding.
 - One story is generated in the same instrumented workspace before and after U2, U3, and U6 land, both outputs are read side by side, and the anti-slop detector's per-run counts are recorded for each. This is a regression check, not a fidelity score; a visibly worse output blocks the merge.
@@ -704,9 +704,9 @@ Three baselines hold. The unit suite has three pre-existing failures in the agen
 - U1: the guard admits all four service-identity writes and refuses a token-bearing writer, proven against a real database; the predicate columns are guarded; pre-existing duplicates are remediated; the uniqueness index holds; the grant probe passes.
 - U2: every converged site returns identical output from the shared helper, and the longest live document survives with its final section.
 - U3: both readers resolve the same version after a re-generate, and angle selection receives lens text on the chat path.
-- U4: generation and hand-edit save both persist a projection, and the sentinel guard fails when a builder omits it.
-- U5: a forced regeneration failure preserves the edit and marks the projection stale, and the operator can see and retry it.
-- U6: the writer's prompt carries projection then prose, with the fidelity sample contained and its tag stripped.
+- ~~U4: generation and hand-edit save both persist a projection, and the sentinel guard fails when a builder omits it.~~ **CUT (A3) — not a completion criterion.**
+- ~~U5: a forced regeneration failure preserves the edit and marks the projection stale, and the operator can see and retry it.~~ **CUT (A3) — not a completion criterion.**
+- U6: the writer's prompt carries the constant constraints block then prose, and the block's house-default values do not contradict the lens text rendered below it. *(A3: fidelity-sample containment and tag-stripping shipped as U6a — see A2.)*
 - U7: the podcast prompt carries no internal payload key the writer path does not send.
 - U8: the spec carries twelve fields, stored payloads still validate, and both approved-guideline consumers behave as before.
 - U9: onboarding has one visible finish line, a client confirmation can be recorded without gating, the guideline sits outside the numbered steps and stays reachable, approval no longer unlocks, promotion through either route does, no foreign or non-master definitive version unlocks anything, no previously-unlocked workspace re-locks, and every enumerated operator surface names the Master Lens and states what the guideline switches on.
@@ -722,4 +722,4 @@ Three baselines hold. The unit suite has three pre-existing failures in the agen
 - `docs/solutions/ui-bugs/master-lens-definitive-flag-reads-stale-json-payload-not-column.md` is the closest precedent for the projection's failure mode, with measured production drift in both directions across 111 rows.
 - `docs/solutions/architecture-issues/writer-and-verifier-must-read-one-corpus.md` supplies the no-threshold-fallback rule and the computed-cap rule that KTD3 follows.
 - `docs/solutions/security-issues/server-managed-column-guard-must-cover-every-write-verb.md` and `docs/solutions/database-issues/supabase-before-update-guard-verification-set-role-false-negative.md` supply KTD4's verb scope and the probe discipline.
-- `src/lib/brand/brand-brief.ts` already implements the derived-projection pattern in miniature for a bounded prompt slot, and is where the projection should displace the existing compact summary.
+- `src/lib/brand/brand-brief.ts` already implements the derived-projection pattern in miniature for a bounded prompt slot. *(A3: retained as background on the pattern only — the projection is cut, so nothing should displace the existing compact summary.)*

@@ -63,8 +63,8 @@ Decomposing the 3.63-violation gap between control and the full derived projecti
 | D → E · the **heading line** (section label *and* derivation claim) | −1.40 | 39% | [−2.56, −0.24] | yes (t=2.44, p=0.019) |
 | E → B · exemptions in the client's **own vocabulary** | −0.28 | 8% | [−1.41, +0.85] | **no** (t=0.50, p=0.62) |
 
-All t are pooled two-sample on sample standard deviations; Welch agrees to the second decimal except
-A → C (3.86) and C → D (0.26). The four Δ telescope to the 3.63 A → B gap **by construction** — that sum is arithmetic,
+The four t above are pooled two-sample on sample standard deviations; Welch agrees to the second
+decimal except A → C (3.86) and C → D (0.26). (The A → B headline t below is pooled 6.61, Welch 6.78.) The four Δ telescope to the 3.63 A → B gap **by construction** — that sum is arithmetic,
 not a consistency check, and must not be cited as one.
 
 **Read the D → E row narrowly.** Arm D's heading is `HOUSE STYLE CONSTRAINTS (apply to every
@@ -124,7 +124,10 @@ measured with a generic heading:
 |---|---|---|---|---|
 | A → C (generic heading, house-default 25/5) | −1.83 | **50%** | 25% – 76% | t=4.01, p=0.0002 |
 
-Arm C is the only honest comparator, and the interval is wide. Do not quote "50%" without it.
+Arm C is the only honest comparator, and the interval is wide. Do not quote "50%" without it. The
+share interval divides the Δ interval by the point-estimate gap, treating 3.63 as fixed when it is
+itself estimated and correlated with the numerator through arm A — a proper ratio interval is wider
+still, so 25–76% is the optimistic reading.
 
 Arm D (generic heading, *per-client* 20/4) scored −1.95 / 54%, and an earlier revision of this
 document quoted "~50–54%" as a range. That was wrong twice over. D carries the per-client values this
@@ -137,7 +140,7 @@ The earlier draft of this document credited the recommendation with ~89%, by add
 (50%) to the D → E heading step (39%). **That addition is not available to this recommendation.** The
 39% was produced by arm E's heading, whose text is "derived from this lens" — exactly the wording the
 next paragraph forbids. No arm ever tested the heading this recommendation actually mandates, so its
-value is bounded below by the ~50–54% measured for a generic heading and is unmeasured above that.
+value is bounded below by arm C's 50% (95% CI 25–76%) and is unmeasured above that.
 
 **Frame it honestly, and accept the cost of doing so.** A hardcoded block must carry limits that
 genuinely bind — house defaults the publication is held to — rather than claiming a derivation that
@@ -178,7 +181,8 @@ this evidence, the only thing that would move violations to zero.
   detectable benefit", never "inert".
 - **The recommended heading was never tested.** Every measured heading either says "apply to every
   publication" (C, D) or "derived from this lens" (B, E). A truthful "these bind this publication's
-  approved lens" heading is an untested fifth wording. This is why the Recommendation claims ~50–54%
+  approved lens" heading is an untested fifth wording. This is why the Recommendation claims ~50%
+  (CI 25–76%)
   and not the ~89% an earlier draft of this document claimed.
 - **The prompt is abbreviated** — see Design. Between-arm Δ unaffected; absolute rates are not the
   deployed prompt's.
@@ -200,8 +204,8 @@ this evidence, the only thing that would move violations to zero.
 
 ## Instrument defects found after the run
 
-Code review of this PR found three scoring defects in the harness **as it stood when the table above
-was produced** (scorer v1). They are fixed in the committed harness, which is now **scorer v2**. A v2
+Code review of this PR found four scoring defects in the harness **as it stood when the table above
+was produced** (scorer v1); three are fixed and the fourth is recorded but unchanged. They are fixed in the committed harness, which is now **scorer v2**. A v2
 run will not reproduce the v1 numbers.
 
 **How far the Δ survive is not established.** Each defect is a constant *procedure*, but its
@@ -218,6 +222,7 @@ in Design, which are byte-identical across arms — that constancy claim is soun
 |---|---|
 | `paragraphsOf` split on blank lines, then discarded any *whole block* starting with `#`, `-`, `>` or a fence. A model writing `## Heading` and its body on the next line lost the body **and its violations**. | Under-counts. Verified on a fixture: identical prose scored 4 violations with blank lines after headings and **0** with tight headings. |
 | `sentencesOf` required whitespace immediately after `.!?`, with no allowance for a closing quote or a following `**bold**`/`(`, and no `u` flag. Real prose (`."  The next…`) merged two sentences into one. | Over-counts the primary metric. Merged sentences are longer, and sentence length is ~95% of all violations. |
+| List blocks are dropped whole. When a block's first line is a list marker every line of it is treated as scaffolding, so an all-bullet passage contributes nothing. Present in v1 **and v2**. | Under-counts, and differentially: a block instructing the model on sentence and paragraph structure plausibly shifts it toward bullets, and bullets are unscored. |
 | `scoreViolations` exempted the **last two** paragraphs from *every* rule. The lens's carve-out is narrower (rhetorical questions in the closing prompt). A piece of ≤2 paragraphs scored an empty body and reported a clean zero — and `assertLooksLikeProse` only requires one paragraph break, so it passed the guard. | Under-counts, and re-opens the blind-zero class the harness was hardened against. |
 
 The first two push in opposite directions and neither magnitude is recoverable without the raw
@@ -227,17 +232,23 @@ The `selftest` gate now covers all three, plus `extractProse` and `assertLooksLi
 check is an independently-caught thunk — an earlier version built the checks eagerly, so a check that
 *threw* aborted the whole gate and printed nothing, which reads identically to "no failures".
 
-The gate is 34 checks and its non-vacuity is established by **mutation, not by it being green**:
-twelve separate reverts — including re-skipping the closing paragraph, loosening the paragraph
-threshold, disabling fence stripping, dropping the emoji alternative, restoring the over-broad
-abbreviation list, and removing the empty-body throw — each turn it red and set a non-zero exit. An
-earlier revision of this gate passed 20/20 while the closing-paragraph skip was reinstated; that is
-the check the current fixtures were written to kill.
+The gate is 39 checks and its non-vacuity is established by **mutation, not by it being green**:
+reverts of the closing-paragraph skip, the paragraph threshold, fence stripping, the emoji
+alternative, the abbreviation list's case-sensitivity, the empty-body throw, the scaffold
+classification, and each of the three summands of `total` all turn it red and set a non-zero exit.
+Two earlier revisions of this gate were green while a real defect was reinstated — one passed 20/20
+with the closing-paragraph skip restored, and one passed 34/34 with `total` reduced to
+`longSentences` alone. Both are now pinned.
+
+**One known gap, stated rather than papered over:** removing the `(?:^|\s)` token anchor from the
+abbreviation list still passes. It is defence against a mid-word match, and no natural sentence I
+could construct discriminates it. Mutation coverage is evidence of non-vacuity, not of
+completeness.
 
 ## Reproducing
 
 ```bash
-npx tsx scripts/spike-projection-delivery.ts selftest     # scorer non-vacuity gate, 20 checks
+npx tsx scripts/spike-projection-delivery.ts selftest     # scorer non-vacuity gate, 39 checks
 SPIKE_DATA_DIR=/some/dir npx tsx scripts/spike-projection-delivery.ts run 10
 SPIKE_ARMS=A_control,B_derived SPIKE_RUN_TAG=r2 \
   SPIKE_DATA_DIR=/some/dir npx tsx scripts/spike-projection-delivery.ts run 10   # subset of arms
