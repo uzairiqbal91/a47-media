@@ -187,7 +187,12 @@ describe('a document without the section is a no-op, not a failure', () => {
     // Sample and Q&A lenses have never carried this section, and personal workspaces run on them.
     // A throw here would blank their brand voice to defend a section they do not have.
     const doc = '# Q&A Lens\n\n## Answers\n\nSome answers.\n'
-    expect(containFidelitySample(doc)).toEqual({ text: doc, contained: false, sections: 0 })
+    expect(containFidelitySample(doc)).toEqual({
+      text: doc,
+      contained: false,
+      sections: 0,
+      fenceStructureDistrusted: false,
+    })
   })
 
   it('does not fire on the phrase appearing in running prose', () => {
@@ -338,19 +343,18 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
     }
   })
 
-  it('an UNCLOSED fence does not swallow the rest of the document', () => {
-    // The opposite failure to the one fence-awareness was added for, and the worse one: it does
-    // not leak the sample, it drags every real instruction after it inside a block labelled
-    // "illustrative fabrications: never repeat".
-    const unclosed = '> The regulator holds at 4.2%.\n\n```markdown\n## Never closed'
-    const { text, sections } = containFidelitySample(DOC.replace(SAMPLE_PARAGRAPH, unclosed))
+  it('an UNCLOSED fence keeps the sample wrapped, and says so', () => {
+    // CommonMark runs an unterminated fence to end-of-document, so the section does too. That
+    // OVER-captures real guidance into the wrapper — accepted deliberately, because the only
+    // alternative (letting a fenced `## ` terminate the section) puts the sample's tail OUTSIDE
+    // the wrapper, and a leak is worse than over-capture. The condition is logged rather than
+    // hidden: `assembleLens` warns on `fenceStructureDistrusted`.
+    const unclosed = '> The regulator holds at 4.2%.\n\n```markdown\n## Never closed\n\n> Tail citing 7.7%.'
+    const result = containFidelitySample(DOC.replace(SAMPLE_PARAGRAPH, unclosed))
 
-    expect(sections).toBe(1)
-    const close = text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`)
-    expect(close).toBeGreaterThan(-1)
-    // The genuine next section — and its content — stay OUTSIDE the wrapper.
-    expect(text.indexOf('## Metadata')).toBeGreaterThan(close)
-    expect(text.indexOf('| Generated at | 2026-08-05T00:00:00Z |')).toBeGreaterThan(close)
+    expect(result.sections).toBe(1)
+    expect(result.fenceStructureDistrusted).toBe(true)
+    assertNoFigureEscaped(result.text, ['4.2%', '7.7%'])
   })
 
   it('a heading inside a fenced example block is content, not a section', () => {
@@ -434,12 +438,17 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
    */
   const assertNoFigureEscaped = (text: string, figures: string[]) => {
     for (const figure of figures) {
-      const at = text.indexOf(figure)
+      // EVERY occurrence, not just the first: a figure appearing both inside and outside a wrapper
+      // passed an indexOf-based check while leaking.
+      let at = text.indexOf(figure)
       expect(at, `${figure} present`).toBeGreaterThan(-1)
-      const before = text.slice(0, at)
-      const opens = before.split(`<${FIDELITY_SAMPLE_TAG}>`).length - 1
-      const closes = before.split(`</${FIDELITY_SAMPLE_TAG}>`).length - 1
-      expect(opens, `${figure} must be inside a wrapper`).toBeGreaterThan(closes)
+      while (at !== -1) {
+        const before = text.slice(0, at)
+        const opens = before.split(`<${FIDELITY_SAMPLE_TAG}>`).length - 1
+        const closes = before.split(`</${FIDELITY_SAMPLE_TAG}>`).length - 1
+        expect(opens, `${figure} at ${at} must be inside a wrapper`).toBeGreaterThan(closes)
+        at = text.indexOf(figure, at + 1)
+      }
     }
   }
 
@@ -489,7 +498,10 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
     assertNoFigureEscaped(text, ['4.2%'])
   })
 
-  it('an unclosed fence between two headings does not drop the second section', () => {
+  it('an unclosed fence between two headings leaks neither sample', () => {
+    // The second heading is inside the unterminated fence, so it is not a heading — the first
+    // section runs to EOF and carries it. Both figures stay wrapped, which is the property that
+    // matters; the unreliable boundary is surfaced rather than silently trusted.
     const doc = [
       '## Voice Fidelity Sample',
       '',
@@ -502,9 +514,9 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
       '> Second, citing 9.9%.',
     ].join('\n')
 
-    const { text, sections } = containFidelitySample(doc)
-    expect(sections).toBe(2)
-    assertNoFigureEscaped(text, ['4.2%', '9.9%'])
+    const result = containFidelitySample(doc)
+    expect(result.fenceStructureDistrusted).toBe(true)
+    assertNoFigureEscaped(result.text, ['4.2%', '9.9%'])
   })
 
   it('a closing-looking fence WITH an info string does not close the block', () => {
@@ -549,6 +561,60 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
     const { text, sections } = containFidelitySample(doc)
     expect(sections).toBe(1)
     assertNoFigureEscaped(text, ['4.2%'])
+  })
+
+  it('a well-formed document never takes the fence-blind path', () => {
+    // Nothing tested the degrade's TRIP CONDITION, so widening it would have silently put every
+    // document through the rescue path with no test going red.
+    for (const doc of [
+      DOC,
+      DOC.replace(SAMPLE_PARAGRAPH, '> Citing 4.2%.\n\n```md\n## Fenced\n```\n\n> Tail 7.7%.'),
+      `${DOC}\n## Voice Fidelity Sample\n\n> Second, citing 9.9%.\n`,
+    ]) {
+      expect(containFidelitySample(doc).fenceStructureDistrusted).toBe(false)
+    }
+  })
+
+  it('a TAB-indented "##" inside the sample is code, not a terminator', () => {
+    // CommonMark counts a tab as four columns, so `\t## fake` is indented CODE. Accepting it as an
+    // H2 ended the section early and shipped the tail outside the wrapper — the silent raw-ship
+    // direction. Indentation for the TERMINATOR is spaces-only for exactly this reason.
+    const body = '> The regulator holds at 4.2%.\n\n\t## Looks like a heading\n\n> The tail, citing 7.7%.'
+    const { text, sections } = containFidelitySample(DOC.replace(SAMPLE_PARAGRAPH, body))
+
+    expect(sections).toBe(1)
+    assertNoFigureEscaped(text, ['4.2%', '7.7%'])
+    // The real next section still ends it.
+    expect(text.indexOf('## Metadata')).toBeGreaterThan(text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`))
+  })
+
+  it('a TAB-indented fence line does not open a fence', () => {
+    // CommonMark counts a tab as four columns, so a tab-indented `~~~` is indented CODE, not a
+    // fence opener. Opening one marked the real heading below as fenced and shipped the sample raw.
+    const doc = [
+      '# Acme',
+      '',
+      'An example of our formatting:',
+      '',
+      '\t~~~',
+      '',
+      '## Voice Fidelity Sample',
+      '',
+      '> A mock paragraph citing 4.2%.',
+      '',
+      '## Metadata',
+      '',
+      'Nothing else.',
+    ].join('\n')
+
+    const result = containFidelitySample(doc)
+    expect(result.sections).toBe(1)
+    // No spurious fence was opened, so nothing is distrusted and no rescue was needed.
+    expect(result.fenceStructureDistrusted).toBe(false)
+    assertNoFigureEscaped(result.text, ['4.2%'])
+    expect(result.text.indexOf('## Metadata')).toBeGreaterThan(
+      result.text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`),
+    )
   })
 
   it('leaves non-sample guidance OUTSIDE the wrapper', () => {

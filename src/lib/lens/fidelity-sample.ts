@@ -103,26 +103,39 @@ const FIDELITY_HEADING_REGEX = new RegExp(
   'im',
 )
 
-/** Matches the next H2, which is where the sample's section ends. Tested per line, never globally. */
-const NEXT_H2_REGEX = new RegExp(`^${H_SPACE}{0,3}##${H_SPACE}+\\S`)
+/**
+ * Matches the next H2, which is where the sample's section ends. Tested per line, never globally.
+ *
+ * Indentation here is SPACES ONLY, deliberately narrower than {@link H_SPACE}, because the two
+ * regexes fail in opposite directions. CommonMark counts a tab as four columns, so `\t## fake`
+ * inside a sample is indented CODE, not a heading — accepting it as a terminator ended the section
+ * early and shipped the sample's tail outside the wrapper, the silent raw-ship direction. The
+ * heading matcher stays permissive for the mirror-image reason: over-matching there only means a
+ * section gets contained.
+ */
+const NEXT_H2_REGEX = new RegExp(`^ {0,3}##${H_SPACE}+\\S`)
 
 /**
  * Fence OPENERS, per CommonMark, split by delimiter character.
+ *
+ * Indentation is SPACES ONLY, as the spec says: a tab counts as four columns, so a tab-indented
+ * `~~~` is indented CODE, not a fence opener. Accepting it opened a spurious fence that could mark
+ * a real `## Voice Fidelity Sample` heading as fenced and ship that sample raw.
  *
  * A backtick fence's info string may not contain a backtick — ```` ```js`x ```` is ordinary text,
  * not a code block. A prefix-only `` /^`{3,}/ `` opened a fence on it, which marked a real
  * `## Voice Fidelity Sample` heading further down as fenced; the heading was then skipped and the
  * sample shipped raw at `sections: 0`. A tilde fence has no such restriction.
  */
-const FENCE_OPEN_BACKTICK = new RegExp(`^${H_SPACE}{0,3}(\`{3,})([^\`]*)$`)
-const FENCE_OPEN_TILDE = new RegExp(`^${H_SPACE}{0,3}(~{3,})(.*)$`)
+const FENCE_OPEN_BACKTICK = new RegExp(`^ {0,3}(\`{3,})([^\`]*)$`)
+const FENCE_OPEN_TILDE = new RegExp(`^ {0,3}(~{3,})(.*)$`)
 
 /**
  * A fence CLOSER carries no info string at all — ```` ```ts ```` opens a block, a bare ```` ``` ````
  * closes one. Treating the former as a close cleared the fence early and let the next `## ` line cut
  * the section short. The delimiter must also match the opener's character and be at least as long.
  */
-const FENCE_CLOSE_REGEX = new RegExp(`^${H_SPACE}{0,3}(\`{3,}|~{3,})${H_SPACE}*$`)
+const FENCE_CLOSE_REGEX = new RegExp(`^ {0,3}(\`{3,}|~{3,})${H_SPACE}*$`)
 
 /** The delimiter run this line opens a fence with, or null when it opens none. */
 function fenceOpenDelimiter(text: string): string | null {
@@ -187,7 +200,6 @@ function scanLines(document: string): ScannedDocument {
     // whichever side of the block it sits on.
     lines.push({ start, text, inFence: openFence !== null || isFenceLine })
   }
-
 
   let lineStart = 0
   let match: RegExpExecArray | null
@@ -262,6 +274,14 @@ export interface ContainedDocument {
   /** Whether at least one Voice Fidelity Sample section was found and wrapped. */
   contained: boolean
   /**
+   * True when a fence was left unclosed and heading detection fell back to ignoring fences.
+   *
+   * The fallback cannot tell a real heading recovered from a stray fence apart from an example
+   * heading promoted out of a code block, so neither direction is left silent: `assembleLens`
+   * logs it.
+   */
+  fenceStructureDistrusted: boolean
+  /**
    * How many sections were wrapped.
    *
    * `assembleLens` reads this, not just `contained`. A canonical master document has exactly one;
@@ -297,14 +317,32 @@ export interface ContainedDocument {
  */
 export function containFidelitySample(document: string): ContainedDocument {
   const scan = scanLines(document)
-  // An unclosed fence means the document's fence structure is not trustworthy, and trusting it is
-  // strictly worse than ignoring it: a fence opened before the heading marks the heading itself as
-  // fenced, so no section is found and the whole sample ships raw with `sections: 0`. Falling back
-  // to fence-BLIND scanning restores the pre-fence-awareness behaviour for malformed documents
-  // only — every well-formed document keeps the fence handling.
-  const lines = scan.unclosedFence
-    ? scan.lines.map((line) => ({ ...line, inFence: false }))
-    : scan.lines
+
+  // Fence-AWARE first. The fence-blind pass below is a rescue for a document whose fence structure
+  // hid its only heading — not a mode the whole document switches into. Making it document-wide
+  // was a regression: a `## ` line inside a code block in the sample then acted as a terminator and
+  // pushed the sample's tail outside the wrapper.
+  const aware = wrapSections(document, scan.lines, false)
+  if (aware.sections > 0 || !scan.unclosedFence) {
+    // The flag tracks the DOCUMENT, not which pass ran. An unclosed fence also makes a section run
+    // to end-of-document, which over-captures real guidance into the wrapper — the opposite error
+    // to the rescue below, and just as much worth a log line.
+    return { ...aware, fenceStructureDistrusted: scan.unclosedFence }
+  }
+
+  // Zero sections AND a fence left open: the fence structure is what hid the heading. Retry with
+  // headings matched fence-blind, while section ENDS stay fence-aware so a fenced `## ` still
+  // cannot terminate anything.
+  const rescued = wrapSections(document, scan.lines, true)
+  return { ...rescued, fenceStructureDistrusted: true }
+}
+
+/** One containment pass. `ignoreFenceForHeadings` only affects which lines can START a section. */
+function wrapSections(
+  document: string,
+  lines: DocLine[],
+  ignoreFenceForHeadings: boolean,
+): { text: string; contained: boolean; sections: number } {
   let out = ''
   let cursor = 0
   let sections = 0
@@ -312,7 +350,8 @@ export function containFidelitySample(document: string): ContainedDocument {
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
     // A `## Voice Fidelity Sample` inside a fenced example block is content, not a section.
-    if (line.inFence || !FIDELITY_HEADING_REGEX.test(line.text)) continue
+    if (!ignoreFenceForHeadings && line.inFence) continue
+    if (!FIDELITY_HEADING_REGEX.test(line.text)) continue
     // Already swallowed by the section before it.
     if (line.start < cursor) continue
 

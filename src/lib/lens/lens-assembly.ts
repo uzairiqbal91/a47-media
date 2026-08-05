@@ -255,6 +255,14 @@ export function assembleLens(
     // so a miss on a MASTER document is the one case worth saying out loud. Without this the guard
     // fails silently in exactly the direction it exists to prevent, and `fidelitySampleContained`
     // reaches no caller that could notice.
+    if (contained.fenceStructureDistrusted) {
+      console.warn(
+        '[assembleLens] lens document leaves a code fence unclosed. Section boundaries are ' +
+          'unreliable: a section may run to end-of-document (over-capturing real guidance into ' +
+          'the sample wrapper), or a heading may have been recovered by ignoring fences.',
+      )
+    }
+
     if (version.lens_type === 'master' && contained.sections !== 1) {
       console.warn(
         `[assembleLens] master lens document yielded ${contained.sections} Voice Fidelity Sample ` +
