@@ -30,7 +30,7 @@ execution: code
 | U1, U2, U3 | **SHIPPED** — PR #511, merged `ffdcf815`. The U1 migration is applied to production. |
 | U6a (R13, R14) | **SHIPPED** — PR #512. Split out of U6; see A2. |
 | U4, U5 | **CUT** on measured evidence; see A3. |
-| U6 (R11, R12) | **RESHAPED** into a constant block; see A3. |
+| U6 (R8, R11, R12) | **RESHAPED** into a constant block; see A3. |
 | U7, U8, U9, U10 | Unchanged and outstanding. |
 
 **A1. U1–U3 closed the measured deficit.** Lens text reaching the writer went 7,807 → 11,794
@@ -45,18 +45,32 @@ Containment landed in the **shared assembly** rather than at the writer call sit
 with U2 shipped, the writer is one of four consumers, and containing it at one would leave the
 sample raw in the other three.
 
-**A3. U4 and U5 are cut. The projection's per-client derivation is inert.**
-Measured over 120 trials against the production writer prompt, pre-registered before any model call
-— full method, limits and reproduction in
+**A3. U4 and U5 are cut. Per-client derivation shows no detectable benefit, and the machinery those
+units build exists only to serve it.**
+Measured over 120 trials, pre-registered before any model call, against the production free-form-text
+writer prompt minus three arm-invariant blocks — full method, limits and reproduction in
 [`docs/analysis/2026-08-05-projection-delivery-spike.md`](../analysis/2026-08-05-projection-delivery-spike.md).
 
 Delivering the constraints as a structured block halves violations (7.60 → 3.97 per piece). Deriving
-them per client does not: an arm carrying the derived arm's exact values under a generic heading
-scored the same as an arm carrying *looser* values (5.65 vs 5.77, p=0.79), and an arm holding only
-the derived heading over a generic body reproduced the full effect (4.25 vs 3.97, p=0.62). A model
-cannot see whether text was derived; it sees the block. About 89% of the gain comes from two
-constants — that a structured block exists, and that its heading presents the limits as binding on
-this publication.
+them per client shows nothing measurable: an arm carrying the derived arm's exact values under a
+generic heading scored the same as an arm carrying *looser* values (5.65 vs 5.77, p=0.79), and an arm
+holding only the derived heading over a generic body reproduced the full effect (4.25 vs 3.97,
+p=0.62). A model cannot see whether text was derived; it sees the block.
+
+Three qualifications the analysis carries and this amendment inherits:
+
+- **The nulls are underpowered, not zero.** At n≈20–30 the smallest detectable effect is ~1.3–1.6
+  violations and the confidence intervals admit up to ~1.0–1.4. This is "no detectable per-client
+  benefit", not "inert". Cutting U4/U5 is a cost-benefit call under that uncertainty.
+- **The replacement is worth ~50–54% of the gap, not ~89%.** The 39% heading step was produced by the
+  wording *"derived from this lens"* — which R8 below forbids a hardcoded block from claiming. The
+  honest constant block's measured value is the generic-heading arms (A → C 50%, A → D 54%). No arm
+  tested the heading R8 actually mandates.
+- **A truthful attribution is the untested arm worth running.** If "derived from this lens" is
+  genuinely worth 1.40 violations, a *truthful* version of that heading is the cheap experiment — and
+  it needs one honest sentence, not a synthesiser, a payload, a regeneration lifecycle, a staleness
+  marker and three drift defences. What the spike does settle for U4/U5 as scoped is that the
+  per-client **values** those units keep fresh bought nothing measurable (3%, n.s.).
 
 Consequences for the contract:
 
@@ -64,9 +78,11 @@ Consequences for the contract:
   surfacing a per-version projection. Nothing measurable depends on the projection being per-version,
   so the lifecycle that keeps it fresh has nothing to keep fresh. KD5, KD6, KTD1, KTD2, KTD6 and
   KTD11 fall with them.
-- **R8 survives in reduced form.** The constraints still reach the writer in machine-checkable form —
-  as a constant block with house-default values, honestly framed as binding for the publication,
-  not as a derived artifact. It must not claim a derivation that did not happen.
+- **R8 survives in reduced form, and its owning unit moves from U4 to U6.** The constraints still
+  reach the writer in machine-checkable form — as a constant block with house-default values,
+  honestly framed as binding for the publication, not as a derived artifact. It must not claim a
+  derivation that did not happen, which is also why its measured value is the ~50–54% of the
+  generic-heading arms rather than the ~89% first reported.
 - **R11 and R12 survive**, satisfied by that constant block rather than by a projection. U6 shrinks
   to inserting it plus pointing the structured-only consumers at it.
 - **KD4 (derived and asserted data never share an artifact) is no longer load-bearing here** — there
@@ -84,7 +100,13 @@ one-constraint experiment on one client with one article and one model. Two of t
 added after the first run to break a confound and carry no multiple-comparison protection. The
 pre-registered decision rule, applied literally to the three original arms, fires "build U4/U5"; it
 is overridden deliberately because the contrast it rested on conflated framing with values, and the
-values were the inert half.
+values were the half with no detectable effect.
+
+Two further limits were added to the analysis after this amendment was first written, and both bear
+on A3: the study is **underpowered** to call the per-client nulls zero (smallest detectable effect
+~1.3–1.6 violations), and three **scoring defects** were found in the harness after the run — all
+arm-invariant, so the Δ survive, but the absolute rates in A4 are indicative rather than exact.
+A4's "zero of 120" should be read as "no piece came close", not as a precise count.
 
 ---
 
@@ -92,7 +114,7 @@ values were the inert half.
 
 ### Summary
 
-The Master Lens becomes the sole source of brand voice and the workspace unlock gate, and gains a derived structured projection that machines read instead of parsing prose. All generation paths send the whole approved lens through one shared assembly. The Editorial Guideline shrinks to 12 asserted business rules and keeps its approval step, which no longer unlocks the workspace.
+The Master Lens becomes the sole source of brand voice and the workspace unlock gate. All generation paths send the whole approved lens through one shared assembly, and the writer additionally receives a constant block of machine-checkable constraints ahead of the prose. *(Amended 2026-08-05, A3: this sentence originally promised a **derived** per-version projection; that was cut.)* The Editorial Guideline shrinks to 12 asserted business rules and keeps its approval step, which no longer unlocks the workspace.
 
 ### Problem Frame
 
@@ -113,9 +135,9 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 - KD1. **The Editorial Guideline serves generation first, not human readers.** (session-settled: user-directed — chosen over a client-facing document, an AM working document, or an approval artifact: duplication with the lens becomes cost rather than helpful context.) Governs R1, R2.
 - KD2. **The Master Lens becomes the client-approved artifact and the workspace unlock gate.** (session-settled: user-directed — chosen over rendering a human view from the config, splitting into a third artifact, or dropping the client-facing document.) Governs R15, R17.
 - KD3. **The lens owns everything derivable from the client's own writing, including stylistic refusals; the guideline owns only what samples cannot reveal.** (session-settled: user-directed — chosen over keeping structured copies for enforceability: the lens already carries its own "words and framings to avoid".) Governs R1, R2, R8.
-- KD4. **Derived and asserted data never share an artifact.** (session-settled: user-directed — chosen over one config with per-field provenance markers: a derived artifact can be regenerated at will only if it holds nothing a human asserted.) Governs R2, R4, R5.
-- KD5. **The synthesiser emits the projection at generation; a narrow extraction pass regenerates it on edit.** (session-settled: user-approved — amended from "synthesiser only, never an extraction pass" once review established the two cannot coexist: the synthesiser rewrites the whole document from the sample and Q&A lenses, so running it on a save would destroy the operator's edit. The original intent — prose and structure born together — is preserved at generation, which is the only moment it can hold.) Governs R4, R6.
-- KD6. **The projection regenerates on every lens save.** (session-settled: user-directed — chosen over hash-stamped fallback, block-promotion-until-rebuilt, or read-only prose.) Governs R6, R7.
+- KD4. *(NO LONGER LOAD-BEARING HERE, A3 — no derived artifact remains in the lens payload.)* **Derived and asserted data never share an artifact.** (session-settled: user-directed — chosen over one config with per-field provenance markers: a derived artifact can be regenerated at will only if it holds nothing a human asserted.) Governs R2, R4, R5.
+- ~~KD5.~~ **(WITHDRAWN, A3.)** ~~The synthesiser emits the projection at generation; a narrow extraction pass regenerates it on edit.~~ (session-settled: user-approved — amended from "synthesiser only, never an extraction pass" once review established the two cannot coexist: the synthesiser rewrites the whole document from the sample and Q&A lenses, so running it on a save would destroy the operator's edit. The original intent — prose and structure born together — is preserved at generation, which is the only moment it can hold.) Governs R4, R6.
+- ~~KD6.~~ **(WITHDRAWN, A3.)** ~~The projection regenerates on every lens save.~~ (session-settled: user-directed — chosen over hash-stamped fallback, block-promotion-until-rebuilt, or read-only prose.) Governs R6, R7.
 - KD7. **The Voice Fidelity Sample ships wrapped and labelled rather than stripped.** (session-settled: user-directed — chosen over removing it from the writer prompt.) Governs R13, R14, R27.
 - KD8. **House-default refusals now, rejection-harvesting as the accretion path, operational interview only on demand.** (session-settled: user-directed — chosen over committing to the interview up front.) Governs R18. Rejection-harvesting is deferred to follow-up work.
 - KD9. **Migration lands before house defaults.** (session-settled: user-directed — chosen over defaults-first or same-release: nothing reads these fields today, so a sparse window is cosmetic.) Governs R20.
@@ -135,21 +157,25 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 - R21. Both consumers of the approved guideline — the chat agent's brand document and the anti-slop per-masthead declaration — behave after the reduction exactly as they do today for a workspace whose guideline is approved. For a workspace that never approves one, both are inert, and that is a defined steady state rather than a transient onboarding phase.
 - R28. The brand-research pass writes only to the surviving competitors field.
 
-**Derived lens projection**
+**Derived lens projection** *(A3: mostly withdrawn — see the note below)*
 
-- R4. The Master Lens synthesiser emits a structured projection alongside the prose in the same generation, from the same input.
-- R5. The projection is derived, never authored. No surface allows a human to edit it independently of the prose it derives from.
-- R6. Saving an edited lens regenerates the projection.
-- R7. A failed regeneration does not fail the save; the projection is marked stale, and a stale projection is treated as absent by every consumer.
-- R8. The projection carries the constraints that have a machine-checkable form — at minimum headline length bounds, headline case, maximum sentence length, and maximum paragraph length.
-- R23. An operator can see that a lens's projection is stale, and can retry the regeneration.
+> **WITHDRAWN 2026-08-05 (A3), except R8.** R4, R5, R6, R7 and R23 describe emitting, persisting,
+> regenerating and surfacing a per-version projection. No such artifact will exist. They are kept
+> here struck rather than deleted so the amendment's reasoning stays auditable.
+
+- ~~R4. The Master Lens synthesiser emits a structured projection alongside the prose in the same generation, from the same input.~~ **(withdrawn, A3)**
+- ~~R5. The projection is derived, never authored. No surface allows a human to edit it independently of the prose it derives from.~~ **(withdrawn, A3)**
+- ~~R6. Saving an edited lens regenerates the projection.~~ **(withdrawn, A3)**
+- ~~R7. A failed regeneration does not fail the save; the projection is marked stale, and a stale projection is treated as absent by every consumer.~~ **(withdrawn, A3)**
+- R8. **(SURVIVES, reduced — now owned by U6.)** The constraints that have a machine-checkable form reach the writer as a structured block — at minimum headline length bounds, headline case, maximum sentence length, and maximum paragraph length. The block is a **constant** carrying house-default values, framed as binding for the publication. It must not claim a derivation that did not happen.
+- ~~R23. An operator can see that a lens's projection is stale, and can retry the regeneration.~~ **(withdrawn, A3)**
 
 **Lens delivery to generation**
 
 - R9. Every generation path sends the whole approved lens document rather than a reconstruction from its structured fields.
 - R10. A lens version with no full document falls back to the six-field reconstruction. The fallback is keyed on the document's absence, never on its length or quality.
-- R11. The writer receives the projection first and the full lens prose below it.
-- R12. Consumers that need only structured values read the projection and never the prose.
+- R11. The writer receives the constraints block first and the full lens prose below it. *(A3: "projection" here is now R8's constant block.)*
+- R12. Consumers that need only structured values read the constraints block and never the prose. *(A3: same.)*
 - R13. The Voice Fidelity Sample reaches a model inside a delimiter marking it a style demonstration and not source material, with an instruction to match its rhythm and never its content.
 - R14. The delimiter tag used by R13 is in the stripped-tag list, so a lens cannot close its own wrapper and escape containment.
 - R24. One shared assembly produces the lens text for every generation consumer, so the call sites cannot drift apart. The print and export paths, which serve humans rather than models, are out of scope per Scope Boundaries.
@@ -182,26 +208,24 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 
 - F1. Lens generation and projection
   - **Trigger:** Staff generates or regenerates a Master Lens.
-  - **Steps:** The synthesiser produces prose and projection together; both persist on the same version; during onboarding the version is auto-promoted to Definitive.
-  - **Outcome:** A lens version whose prose and projection agree by construction, and an unlocked workspace.
-  - **Covers R4, R5, R15.**
+  - **Steps:** The synthesiser produces the prose; the version persists; during onboarding the version is auto-promoted to Definitive. *(A3: the projection half is withdrawn.)*
+  - **Outcome:** An approved lens version, and an unlocked workspace.
+  - **Covers R15.** ~~R4, R5~~ withdrawn (A3).
 
-- F2. Hand-edit and regeneration
-  - **Trigger:** An operator edits one card of the lens prose and saves.
-  - **Steps:** The save writes the new version, then regenerates the projection and patches it onto that version. A regeneration failure leaves the version saved and the projection marked stale.
-  - **Outcome:** Either a matched pair, or a stale projection every consumer ignores in favour of prose, visible to the operator.
-  - **Covers R6, R7, R23.**
+- ~~F2. Hand-edit and regeneration~~ — **WITHDRAWN (A3).** The whole flow existed to keep a projection
+  fresh. With no projection there is nothing to regenerate; a save is just a save.
+  - ~~**Covers R6, R7, R23.**~~
 
 - F3. Generation
   - **Trigger:** The agent or an automation starts a content run.
-  - **Steps:** Angles, angle selection, storyboard, and the writer each receive the whole lens through one shared assembly; the writer additionally receives the projection first; image and video paths take the projection alone.
+  - **Steps:** Angles, angle selection, storyboard, and the writer each receive the whole lens through one shared assembly; the writer additionally receives the constant constraints block first; image and video paths take that block alone. *(A3: "projection" here is now the constant block of R8.)*
   - **Outcome:** Every stage reads the same approved voice, in the form it can act on.
   - **Covers R9, R10, R11, R12, R24, R25, R26.**
 
 ### Acceptance Examples
 
-- AE1. Stale projection is never read
-  - **Covers R7.**
+- ~~AE1. Stale projection is never read~~ — **WITHDRAWN (A3): nothing can be stale.**
+  - ~~**Covers R7.**~~
   - **Given** a lens whose prose was edited and whose projection regeneration failed.
   - **When** a content run starts.
   - **Then** the writer uses the lens prose, and the image and video paths run without projection constraints exactly as they do today — neither acts on the pre-edit projection.
@@ -276,17 +300,17 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 
 ### Key Technical Decisions
 
-- KTD1. **The projection lives inside the lens version's payload, on the version row it derives from.** Concurrent section saves are supported by design, so a per-lens projection would let the second save leave a projection describing a version that no longer exists. The payload is also the only place the current reader already selects. Governs R4, R5, R6.
-- KTD2. **Regeneration runs after the version insert and patches the row.** Running it first puts a model call inside the request that owns the operator's edit, so a platform timeout loses the edit — which R7 forbids. The save route gains a declared duration ceiling in the same change; it is the only AI-touching route in its family without one. Governs R6, R7.
+- ~~KTD1.~~ **(WITHDRAWN, A3.)** ~~The projection lives inside the lens version's payload, on the version row it derives from.~~ Concurrent section saves are supported by design, so a per-lens projection would let the second save leave a projection describing a version that no longer exists. The payload is also the only place the current reader already selects. Governs R4, R5, R6.
+- ~~KTD2.~~ **(WITHDRAWN, A3.)** ~~Regeneration runs after the version insert and patches the row.~~ Running it first puts a model call inside the request that owns the operator's edit, so a platform timeout loses the edit — which R7 forbids. The save route gains a declared duration ceiling in the same change; it is the only AI-touching route in its family without one. Governs R6, R7.
 - KTD3. **The lens budget is derived from the live documents and asserted by a test, never written as a literal.** Every live lens exceeds the default prompt input cap, and the existing explicit cap has three percent headroom over the longest. A literal fails silently the first time a lens outgrows it. Governs R9.
 - KTD4. **The definitive-flag guard is a before-insert-or-update trigger that exempts the service identity.** The insert arm is required because the row is reachable by a direct insert from an owner, not only by update. The exemption is required because the carry-forward insert legitimately writes true. Follow the onboarding-status guard as the template, and wrap function, trigger drop and create, and the revoke footer in one transaction. Governs R16.
 - KTD5. **One-definitive-per-lens becomes a partial unique index, and the saver demotes before it inserts.** Today it is held by a best-effort sibling demote that swallows its own error and runs *after* the carry-forward insert — so two rows hold the flag transiently and the index would reject every save of a Definitive lens. The promotion routine already clears before it sets; the saver must match. A failed demote aborts rather than logging. Governs R22.
-- KTD6. **Both payload builders write the projection and the stale marker.** The generator and the saver build the payload independently, and the saver rebuilds rather than spreads — so a field added to one silently disappears on the first hand-edit. This is the same shape as the payload key deleted for diverging from its column, in the same file that fixed it. Governs R4, R6, R7.
+- ~~KTD6.~~ **(WITHDRAWN, A3.)** ~~Both payload builders write the projection and the stale marker.~~ The generator and the saver build the payload independently, and the saver rebuilds rather than spreads — so a field added to one silently disappears on the first hand-edit. This is the same shape as the payload key deleted for diverging from its column, in the same file that fixed it. Governs R4, R6, R7.
 - KTD7. **The reduction ships as a spec change with no data migration.** The validator tolerates orphaned keys, and this repository has no precedent for reshaping a large stored config. The stored payloads keep their keys and nothing reads them. Governs R1, R20.
 - KTD8. **The unlock gate reuses the existing definitive-lens predicate rather than re-deriving one.** A prior gate query re-derived its own predicate, referenced a column that does not exist, and silently filtered every workspace out because the error was never checked. Governs R15, R17.
 - KTD9. **The approved-lens definition resolves on the definitive version, falling back to the newest current version only for lenses that can never have one.** The two current readers disagree in the window after a re-generate: one refuses to load, the other serves an unapproved draft. Personal workspaces run on sample and Q&A lenses that are never promoted, so a definitive-only rule would blank their brand voice entirely. Governs R26.
 - KTD10. **The shared assembly is one helper the call sites use, not several edited sites.** This repository has a recorded case of one transformation copy-pasted across three sites that had to stay identical. Governs R24.
-- KTD11. **Save-time regeneration is a narrow extraction over the saved prose, not a re-run of the synthesiser.** The synthesiser rewrites the whole document from the sample and Q&A lenses, so re-running it on a save would replace the operator's edit. The extraction reads the edited document and emits only the projection. Its timeout is the source of the save route's declared ceiling, the way the generate route derives its own. Governs R6, R7.
+- ~~KTD11.~~ **(WITHDRAWN, A3.)** ~~Save-time regeneration is a narrow extraction over the saved prose, not a re-run of the synthesiser.~~ The synthesiser rewrites the whole document from the sample and Q&A lenses, so re-running it on a save would replace the operator's edit. The extraction reads the edited document and emits only the projection. Its timeout is the source of the save route's declared ceiling, the way the generate route derives its own. Governs R6, R7.
 - KTD12. **The full lens document bypasses the prompt sanitiser.** That helper slices at a fixed ceiling every live lens already exceeds, and collapses runs of whitespace — which flattens indented lists, paragraph breaks, and table padding in a markdown document. Both are silent. The assembly's derived budget throws above its cap instead. Governs R9.
 - KTD13. **The fidelity sample is replaced in place inside the assembled document, never appended as a second copy.** It is a required section of the lens document, so whole-document delivery already carries it; adding a wrapped copy would put it in the prompt twice, once outside any delimiter, and the raw copy is what leaks. Governs R13.
 - KTD14. **The onboarding flip lands in the shared promotion helper, not in either promotion route.** Two routes promote — the automatic one during generation and the manual one — and both already call the same helper. Wiring one route leaves lenses promoted through the other permanently locked. Governs R15, R32.
@@ -295,18 +319,32 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 
 Where the brand voice comes from, and who reads which form of it.
 
+> **AMENDED 2026-08-05 (A3).** The diagram below is the ORIGINAL design and is kept for the record.
+> The whole right-hand lifecycle — `regenerate projection`, `mark stale`, and the per-version `PROJ`
+> node — is **cut**. In the shipped shape, `CONST` is a constant block in the writer prompt that is
+> not derived from the lens row at all, so no regeneration, staleness or drift path exists:
+>
+> ```mermaid
+> flowchart TB
+>   PROSE["prose document<br/>client-approved"] --> ASM["shared lens assembly<br/>derived budget"]
+>   ASM --> WRITER["writer: constant block, then prose"]
+>   ASM --> ANGLES["angles, angle selection, storyboard"]
+>   CONST["constant constraints block<br/>house defaults, not derived"] --> WRITER
+>   CONST --> IMG["image and video"]
+> ```
+
 ```mermaid
 flowchart TB
-  subgraph Source["Master Lens version - one row"]
+  subgraph Source["Master Lens version - one row (ORIGINAL DESIGN, projection half CUT)"]
     PROSE["prose document<br/>client-approved"]
-    PROJ["projection<br/>derived, regenerated"]
+    PROJ["projection<br/>derived, regenerated - CUT"]
   end
 
   SAVE["operator edits a card"] --> INS["write new version"]
   INS --> PROSE
-  INS --> REGEN["regenerate projection"]
+  INS --> REGEN["regenerate projection - CUT"]
   REGEN --> PROJ
-  REGEN -->|failure| STALE["mark stale"]
+  REGEN -->|failure| STALE["mark stale - CUT"]
 
   PROSE --> ASM["shared lens assembly<br/>derived budget"]
   ASM --> WRITER["writer: projection, then prose"]
@@ -339,7 +377,7 @@ sequenceDiagram
 
 ### Assumptions
 
-- The projection's field set is the machine-checkable subset named in R8. Anything without a checkable form stays in prose.
+- The constraints block's field set is the machine-checkable subset named in R8. Anything without a checkable form stays in prose. *(A3: constant, not derived per client.)*
 - House-default refusals are identical for every client at first pass; per-client divergence arrives through R19.
 
 ### System-Wide Impact
@@ -355,7 +393,7 @@ A workspace now unlocks before any Editorial Guideline is approved, and under KD
 ### Risks & Dependencies
 
 - **The gate stops certifying human review.** KD11 keeps automatic promotion, so the gate certifies that a Definitive master lens exists, not that anyone read it. The database guard (R16) and the workspace-scoped predicate (R17) become the only controls left on it. If either is weak, the gate is decorative.
-- **The projection can drift from its prose.** This is the failure that produced the deleted payload key, in the same files. Three defences are load-bearing together: the projection lives on the version it derives from (KTD1), both payload builders write it (KTD6), and a stale projection reads as absent (R7). Removing any one restores the original defect.
+- ~~**The projection can drift from its prose.**~~ **MOOT (A3)** — there is no projection to drift. The three defences (KTD1, KTD6, R7) fall with it. A constant block cannot drift from prose it was never derived from; the risk it replaces is that the constant's values silently contradict a client's own approved lens text sitting in the same prompt section, which U6 must check.
 - **Regeneration cost scales with editing, not with clients.** Saves are per-card, so an operator revising six sections triggers six model calls. Acceptable because lens editing is an onboarding and refresh activity, but it is the cost KD6 bought.
 - **The guideline reduction is the least-evidenced unit and the riskiest by-key change.** R20 and R21 require no observable behaviour change, so its only proof is that nothing broke — while it touches a module that refuses outright on the deleted section, a prompt text no type check sees, and a saver that returns success on writes to deleted keys.
 - **The full lens grows the agent's system prompt on every turn.** The agent brand document currently carries a six-field reconstruction; after U2 it carries the whole document. No current-cost baseline was available to size this.
@@ -363,7 +401,9 @@ A workspace now unlocks before any Editorial Guideline is approved, and under KD
 
 ### Sequencing
 
-U1 ships alone and first — it is a prerequisite for U9 and stands on its own merits. U2 is independent of the projection work and can land alongside U4; U3 follows U2. U5 depends on U4. U6 depends on U2 and U4. U7 depends on U6. U9 depends on U1. U10 depends on U8.
+> **SUPERSEDED by the revision below (A2/A3).** Kept for the record. ~~U1 ships alone and first — it is a prerequisite for U9 and stands on its own merits. U2 is independent of the projection work and can land alongside U4; U3 follows U2. U5 depends on U4. U6 depends on U2 and U4. U7 depends on U6. U9 depends on U1. U10 depends on U8.~~
+
+Current dependency set: U9 depends on U1 (merged). **U6 depends on U2 only** — its U4 dependency is gone with U4. U7 depends on U6a (shipped). U10 depends on U8.
 
 U1–U3 form the first landable increment. Together they close the measured deficit — the writer reading 59% of the approved lens — without the projection lifecycle or the guideline reduction, so the team can stop or re-prioritise after them without renegotiating the plan.
 
@@ -392,10 +432,10 @@ scoped before U8.
 | U1 | Guard and uniqueness for the definitive flag | `supabase/migrations/`, `src/lib/clients/master-lens-saver.ts`, `__tests__/integration/` | — |
 | U2 | One shared lens assembly with a derived budget | `src/lib/lens/`, `src/lib/automation/`, `src/lib/brand/` | — |
 | U3 | One definition of the approved lens; agent path threaded | `src/lib/automation/orchestrator.ts`, `src/lib/brand/brand-identity.ts`, `src/lib/agent/effects/handlers/content.ts` | U2 |
-| U4 | Synthesiser emits the projection; both builders write it | `docs/master-lens-sysprompt.md`, `src/lib/ai/master-lens-prompt-loader.ts`, `src/lib/clients/master-lens-generator.ts`, `master-lens-saver.ts`, `master-lens-parser.ts` | — |
-| U5 | Regenerate on save, ordering, staleness, operator badge | `src/app/api/clients/[workspaceId]/master-lens/[lensId]/save/route.ts`, `src/lib/clients/master-lens-saver.ts`, `src/components/clients/MasterLensStep.tsx` | U4 |
-| U6 | Writer receives projection then prose; sample contained | `src/lib/automation/pipeline.ts`, `src/lib/ai/prompt-safety.ts`, `src/lib/content/render-native-graphic.ts` | U2, U4 |
-| U7 | Podcast path containment | `src/app/api/podcasts/generate/route.ts` | U6 |
+| ~~U4~~ **CUT (A3)** | ~~Synthesiser emits the projection; both builders write it~~ | `docs/master-lens-sysprompt.md`, `src/lib/ai/master-lens-prompt-loader.ts`, `src/lib/clients/master-lens-generator.ts`, `master-lens-saver.ts`, `master-lens-parser.ts` | — |
+| ~~U5~~ **CUT (A3)** | ~~Regenerate on save, ordering, staleness, operator badge~~ | `src/app/api/clients/[workspaceId]/master-lens/[lensId]/save/route.ts`, `src/lib/clients/master-lens-saver.ts`, `src/components/clients/MasterLensStep.tsx` | U4 |
+| U6 | Writer receives the constant constraints block then prose | `src/lib/automation/pipeline.ts`, `src/lib/ai/prompt-safety.ts`, `src/lib/content/render-native-graphic.ts` | U2 |
+| U7 | Podcast path containment | `src/app/api/podcasts/generate/route.ts` | U6a (shipped) |
 | U8 | Guideline spec reduction and by-key blast radius | `src/lib/clients/editorial-guideline-schema.ts`, `guideline-research.ts`, `src/lib/ai/config-seeder-prompt-loader.ts`, `src/lib/brand/resolved-visual-system.ts`, `src/lib/brand/load-resolved-visual-system.ts` | — |
 | U9 | Unlock gate moves to the lens; operator copy rewritten | `src/lib/clients/master-lens-definitive.ts`, `.../editorial-guideline/[guidelineId]/approve/route.ts`, `src/lib/workspace/resolve-workspace-actor.ts`, `src/components/mission-control/`, `src/components/workspace/`, `src/components/clients/` | U1 |
 | U10 | House-default refusals | `src/lib/clients/` | U8 |
@@ -470,8 +510,11 @@ scoped before U8.
 
 ### U4. Synthesiser emits the projection; both builders write it
 
+> **CUT 2026-08-05 (A3). Do not build.** Retained for the record only. R8 moves to U6; R4 and R5 are
+> withdrawn. Everything below is superseded.
+
 - **Goal:** Produce the structured projection with the prose, in one generation, and persist it from both payload builders.
-- **Requirements:** R4, R5, R8.
+- **Requirements:** ~~R4, R5~~ (withdrawn), ~~R8~~ (moved to U6).
 - **Dependencies:** none.
 - **Files:** `docs/master-lens-sysprompt.md`; `src/lib/ai/master-lens-prompt-loader.ts`; `src/lib/clients/master-lens-generator.ts`; `src/lib/clients/master-lens-saver.ts`; `src/lib/clients/master-lens-parser.ts`; tests alongside.
 - **Approach:**
@@ -490,9 +533,12 @@ scoped before U8.
 
 ### U5. Regenerate on save, ordering, staleness, operator badge
 
+> **CUT 2026-08-05 (A3). Do not build.** Retained for the record only. R6, R7 and R23 are withdrawn.
+> Everything below is superseded.
+
 - **Goal:** Keep the projection current on every save without risking the operator's edit, and show the operator when it is not current.
-- **Requirements:** R6, R7, R23.
-- **Dependencies:** U4.
+- **Requirements:** ~~R6, R7, R23~~ (all withdrawn, A3).
+- **Dependencies:** ~~U4~~ (cut).
 - **Files:** `src/app/api/clients/[workspaceId]/master-lens/[lensId]/save/route.ts`; `src/lib/clients/master-lens-saver.ts`; `src/components/clients/MasterLensStep.tsx`.
 - **Approach:**
   1. Insert the version, then regenerate and patch, per KTD2.
@@ -509,20 +555,24 @@ scoped before U8.
   - The operator sees the stale state and can retry it.
 - **Verification:** unit suite green; a forced regeneration failure preserves the edit.
 
-### U6. Writer receives projection then prose; sample contained
+### U6. Writer receives the constant constraints block then prose
 
-- **Goal:** Give the writer the structured constraints first and the full prose below, with the fidelity sample contained.
-- **Requirements:** R11, R12, R13, R14.
-- **Dependencies:** U2, U4.
+> **RESHAPED 2026-08-05 (A3).** No projection exists. U6 now inserts a **constant** constraints block
+> carrying house-default values, framed as binding for the publication and claiming no derivation.
+> R13/R14 shipped early as U6a (A2). Sizing: worth ~50-54% of the measured control-to-best gap.
+
+- **Goal:** Give the writer the constant structured constraints first and the full prose below.
+- **Requirements:** R8, R11, R12. *(R13, R14 shipped as U6a — see A2.)*
+- **Dependencies:** U2.
 - **Files:** `src/lib/automation/pipeline.ts`; `src/lib/ai/prompt-safety.ts`; `src/lib/content/render-native-graphic.ts`.
 - **Approach:**
-  1. Insert the projection at the head of the existing brand block, prose below. Leave the storyboard block's position and length untouched — rebalancing it is out of scope.
+  1. Insert the constant constraints block at the head of the existing brand block, prose below. Leave the storyboard block's position and length untouched — rebalancing it is out of scope. **Check that the block's house-default values do not contradict the client's own approved lens text rendered immediately below it** — two different ceilings for the same constraint in one prompt section is the failure this replaces drift with.
   2. Replace the fidelity sample's section body in place inside the assembled document with the delimited, instructed block, per KTD13, so the sample appears exactly once and never outside its wrapper.
   2a. Emit the full lens through the assembly's own delimiter with no sanitiser pass, per KTD12.
   3. Add that delimiter to the stripped-tag list per R14.
-  4. Point the structured-only consumers at the projection.
+  4. Point the structured-only consumers at the constant block.
 - **Test scenarios:**
-  - The writer's prompt carries the projection before the prose.
+  - The writer's prompt carries the constant constraints block before the prose.
   - The fidelity sample appears inside its delimiter with its instruction. Covers AE3.
   - A lens whose prose contains the delimiter's closing tag cannot escape containment. Covers AE3.
   - The assembled prompt contains the fidelity sample text exactly once. Covers AE3.

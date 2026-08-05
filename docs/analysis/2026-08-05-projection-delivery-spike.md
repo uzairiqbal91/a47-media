@@ -15,9 +15,16 @@ the entire mechanism, and the question is whether delivery changes anything.
 
 ## Design
 
-Pre-registered before any model call. One client (`xyz-2`), one real source article, the production
-free-form-text writer prompt, temperature 0.7. Arms differ **only** in the block inserted at the head
-of the `## CREATOR LENS` section.
+Pre-registered before any model call. One client (`xyz-2`), one real source article, temperature 0.7,
+`anthropic/claude-sonnet-4.5`. Arms differ **only** in the block inserted at the head of the
+`## CREATOR LENS` section.
+
+The writer prompt is the production free-form-text system prompt (`GENERATE_FREEFORM_TEXT`) with an
+**abbreviated** user prompt: it reproduces `pipeline.ts`'s free-form-text branch minus three blocks
+that branch also injects — `## SELECTED ANGLE`, the `## NARRATIVE OUTLINE` storyboard block, and
+`brandContext`. Those three are identical across arms, so every between-arm Δ in this document is
+unaffected. The **absolute** rates (7.60, 3.97, "0 of 120") are rates for this abbreviated prompt and
+are not measurements of the deployed one.
 
 Constraints scored are the ones `xyz-2`'s approved lens actually states, not a generic list:
 sentences ≤ 20 words, paragraphs ≤ 4 sentences, no rhetorical questions in body, no exclamation
@@ -43,12 +50,23 @@ points in body. The scorer honours the lens's own carve-outs (closing engagement
 
 Decomposing the 3.63-violation gap between control and the full derived projection:
 
-| Step | Δ | Share | Significant |
-|---|---|---|---|
-| A → C · a structured block exists at all | −1.83 | 50% | yes (t=4.1) |
-| C → D · per-client **values** instead of house defaults | −0.12 | 3% | **no** (t=0.27, p=0.79) |
-| D → E · heading claims the constraints bind **this publication** | −1.40 | 39% | yes (t=2.44, p≈0.02) |
-| E → B · exemptions in the client's **own vocabulary** | −0.28 | 8% | **no** (t=0.50, p=0.62) |
+| Step | Δ | Share | 95% CI | Significant |
+|---|---|---|---|---|
+| A → C · a structured block exists at all | −1.83 | 50% | [−2.75, −0.91] | yes (t=4.01, p=0.0002) |
+| C → D · per-client **values** instead of house defaults | −0.12 | 3% | [−1.03, +0.79] | **no** (t=0.27, p=0.79) |
+| D → E · the **heading line** (section label *and* derivation claim) | −1.40 | 39% | [−2.56, −0.24] | yes (t=2.44, p=0.019) |
+| E → B · exemptions in the client's **own vocabulary** | −0.28 | 8% | [−1.41, +0.85] | **no** (t=0.50, p=0.62) |
+
+All t are pooled two-sample on sample standard deviations; Welch agrees to the second decimal except
+A → C (3.86). The four Δ telescope to the 3.63 A → B gap **by construction** — that sum is arithmetic,
+not a consistency check, and must not be cited as one.
+
+**Read the D → E row narrowly.** Arm D's heading is `HOUSE STYLE CONSTRAINTS (apply to every
+publication — these are hard limits)`; arm E's is `STRUCTURED CONSTRAINTS (derived from this lens —
+these are hard limits)`. Two things change at once — the section label and the derivation claim — and
+note that it is **D**, not E, that contains the words "every publication". So this step measures "the
+heading line", and the one wording it definitely contains is a **claim of derivation**. No arm tested
+a heading that asserts the limits bind this publication *without* also claiming derivation.
 
 ## What this means
 
@@ -58,15 +76,26 @@ short and direct, typically 10-20 words" and "No paragraph exceeds four sentence
 PR #511 arm A received that document **in full**. It still violated 7.6 times per piece. Prose
 delivery of a constraint is not delivery of a constraint.
 
-**2. The two things U4/U5 exist to produce account for ~11% of the gain, neither significant.**
-Per-client values bought nothing measurable — D carries B's exact numbers with generic framing and
-is indistinguishable from C, which carries *looser* numbers (5.65 vs 5.77). Per-client exemption
-vocabulary bought 0.28 (n.s.). The other ~89% comes from two constants: that a structured block
-exists, and that its heading presents the limits as binding on this publication.
+**2. The two things U4/U5 exist to produce measured ~11% of the gain, neither significant — but the
+study is not powered to call them zero.** Per-client values bought nothing measurable: D carries B's
+exact numbers with generic framing and is indistinguishable from C, which carries *looser* numbers
+(5.65 vs 5.77). Per-client exemption vocabulary bought 0.28 (n.s.). **Both nulls are wide.** At these
+sample sizes the smallest effect this design could reliably detect (80% power, α=0.05) is ~1.3
+violations for C → D and ~1.6 for E → B, and the confidence intervals above admit effects up to ~1.0
+and ~1.4 respectively — as much as ~39% of the whole gap. So the honest statement is *"no detectable
+per-client benefit at n≈20–30, and an effect worth building for is not ruled out"*, not *"the
+derivation is inert"*. The decision below is a cost-benefit call under that uncertainty, not a
+measurement of zero.
 
 **3. A model cannot see whether text was derived.** It sees the block. Once D showed the values were
 inert, "derivation" had no remaining causal channel except wording — and E confirms a heading
 reproduces it. Anything a derived projection can say to the writer, a constant can say.
+
+**But note the sting in that.** The one wording E is known to carry is the phrase *"derived from this
+lens"*. A constant block can print that sentence, and the model will respond to it — but printing it
+would be a claim the artifact does not satisfy. The measured 39% is therefore available only to a
+block that either really is derived, or lies. That tension is not resolved by this spike; see the
+Recommendation.
 
 **4. Nothing achieved compliance. 0 of 120 pieces.** Not one piece in any arm satisfied all four
 constraints; the best arm still averaged 3.97 violations. Delivery halves the problem. The plan
@@ -76,14 +105,38 @@ already knew what closes it and deferred it: validating finished output against 
 
 **Cut U4 and U5 as specified.** Ship instead a constant constraints block at the head of the lens
 section of the writer prompt — roughly ten lines, honestly framed as binding for the publication,
-carrying house-default values. That captures ~89% of the measured effect without the synthesiser
-change, the projection payload, the regeneration-on-save lifecycle, the staleness marker, the retry
-UI, or the three drift defences. U6's "projection first, prose below" collapses into it.
+carrying house-default values. That drops the synthesiser change, the projection payload, the
+regeneration-on-save lifecycle, the staleness marker, the retry UI, and the three drift defences.
+U6's "projection first, prose below" collapses into it.
 
-**Frame it honestly.** The effective heading asserts the limits bind this publication. A hardcoded
-block must therefore carry limits that genuinely do — house defaults the publication is held to —
-rather than claiming a derivation that did not happen. The measured lever is presenting constraints
-as binding, not the word "derived".
+**What that block is actually worth: about half the gap, not 89%.** The honest block — generic
+heading, house-default values, no derivation claim — is closest to the arms that were actually
+measured with a generic heading:
+
+| Closest measured arm | Δ vs control | Share of the A → B gap | |
+|---|---|---|---|
+| A → C (generic heading, house-default 25/5) | −1.83 | **50%** | t=4.01, p=0.0002 |
+| A → D (generic heading, tighter 20/4 values) | −1.95 | **54%** | t=3.53, p=0.0011 |
+
+The earlier draft of this document credited the recommendation with ~89%, by adding the A → C step
+(50%) to the D → E heading step (39%). **That addition is not available to this recommendation.** The
+39% was produced by arm E's heading, whose text is "derived from this lens" — exactly the wording the
+next paragraph forbids. No arm ever tested the heading this recommendation actually mandates, so its
+value is bounded below by the ~50–54% measured for a generic heading and is unmeasured above that.
+
+**Frame it honestly, and accept the cost of doing so.** A hardcoded block must carry limits that
+genuinely bind — house defaults the publication is held to — rather than claiming a derivation that
+did not happen. Note this is a real trade, not a free one: the derivation claim is the one heading
+wording measured to buy 1.40 violations, and refusing to fake it gives that up.
+
+**The open question this spike does not answer.** If a *truthful* "derived from this lens" heading is
+worth ~1.40 violations, that is an argument for the projection U4 would build — the very unit being
+cut. What the spike does establish is narrower and still decisive for U4/U5 as scoped: the per-client
+**values** are inert (C → D, 3%, n.s.), and U4/U5's entire machinery exists to keep those values
+fresh. A one-line honest attribution does not need a synthesiser, a payload, a regeneration
+lifecycle, a staleness marker, or three drift defences. Before building any of that, run the missing
+arm: a generic-values block whose heading truthfully attributes the limits to this publication's
+approved lens.
 
 **The remaining value is in enforcement, not delivery.** That is the plan's deferred item and, on
 this evidence, the only thing that would move violations to zero.
@@ -100,18 +153,69 @@ this evidence, the only thing that would move violations to zero.
   the pre-registered rule, applied literally to arms A/B/C alone, fires "build U4/U5 as planned".
   **That rule is being overridden deliberately**, because D and E show the contrast it rested on
   (B beats C) conflated framing with values, and the values were the inert half.
+- **The two nulls are underpowered, not zero.** Smallest reliably detectable effect at these sample
+  sizes is ~1.3 (C → D) and ~1.6 (E → B) violations; the CIs admit up to ~1.0 and ~1.4. Read "no
+  detectable benefit", never "inert".
+- **The recommended heading was never tested.** Every measured heading either says "apply to every
+  publication" (C, D) or "derived from this lens" (B, E). A truthful "these bind this publication's
+  approved lens" heading is an untested fifth wording. This is why the Recommendation claims ~50–54%
+  and not the ~89% an earlier draft of this document claimed.
+- **The prompt is abbreviated** — see Design. Between-arm Δ unaffected; absolute rates are not the
+  deployed prompt's.
+- **Arm is confounded with batch.** `run()` completes every trial of one arm before starting the
+  next, and D/E were run in a later session than A/B/C. Provider-side drift between sessions is not
+  separable from the D → E and E → B contrasts. The published run also did not pin a model — it took
+  `callOpenRouter`'s default, which was `anthropic/claude-sonnet-4.5` on the day. The harness now
+  pins it explicitly.
+- **Unequal n came from `SPIKE_ARMS`, not from a single invocation.** `run(n)` requests the same n for
+  every arm it runs; the 20/30/20/20/30 split is the result of several invocations filtered by that
+  env var, merged by hand. The raw per-trial JSON stays out of the repo (production client content),
+  so neither the merge nor the per-constraint "~95% sentence length" split can be reproduced from
+  this repository. Both are reported on the author's record.
+- **The pre-registration file is not committed** — it lives in the untracked `scratchpad/`. The rule
+  it fixed is quoted above; treat that quote as the record.
 - One client, one article, one model, one wording per arm. A different heading might beat E.
 - Nothing here measures voice fidelity, only these four mechanical constraints.
 - U5's regeneration half is untested by construction — the spike never edits a lens.
 
+## Instrument defects found after the run
+
+Code review of this PR found three scoring defects in the harness **as it stood when the table above
+was produced** (scorer v1). They are fixed in the committed harness, which is now **scorer v2**. A v2
+run will not reproduce the v1 numbers. Every defect below is constant across arms, so the between-arm
+Δ and the decomposition survive; the **absolute** counts do not.
+
+| v1 defect | Effect on the numbers |
+|---|---|
+| `paragraphsOf` split on blank lines, then discarded any *whole block* starting with `#`, `-`, `>` or a fence. A model writing `## Heading` and its body on the next line lost the body **and its violations**. | Under-counts. Verified on a fixture: identical prose scored 4 violations with blank lines after headings and **0** with tight headings. |
+| `sentencesOf` required whitespace immediately after `.!?`, with no allowance for a closing quote or a following `**bold**`/`(`, and no `u` flag. Real prose (`."  The next…`) merged two sentences into one. | Over-counts the primary metric. Merged sentences are longer, and sentence length is ~95% of all violations. |
+| `scoreViolations` exempted the **last two** paragraphs from *every* rule. The lens's carve-out is narrower (rhetorical questions in the closing prompt). A piece of ≤2 paragraphs scored an empty body and reported a clean zero — and `assertLooksLikeProse` only requires one paragraph break, so it passed the guard. | Under-counts, and re-opens the blind-zero class the harness was hardened against. |
+
+The first two push in opposite directions and neither magnitude is recoverable without the raw
+trials. Treat the absolute rates as indicative; treat the ordering and the Δ as the result.
+
+The `selftest` gate now covers all three, plus `extractProse` and `assertLooksLikeProse`, and each
+check is an independently-caught thunk — an earlier version built the checks eagerly, so a check that
+*threw* aborted the whole gate and printed nothing, which reads identically to "no failures".
+
 ## Reproducing
 
 ```bash
-npx tsx scripts/spike-projection-delivery.ts selftest     # scorer non-vacuity gate, 6 checks
+npx tsx scripts/spike-projection-delivery.ts selftest     # scorer non-vacuity gate, 20 checks
 SPIKE_DATA_DIR=/some/dir npx tsx scripts/spike-projection-delivery.ts run 10
+SPIKE_ARMS=A_control,B_derived SPIKE_RUN_TAG=r2 \
+  SPIKE_DATA_DIR=/some/dir npx tsx scripts/spike-projection-delivery.ts run 10   # subset of arms
 ```
 
-A scorer defect worth recording: the first pass reported **zero violations in all three arms**,
+`selftest` needs no environment. `run` needs `SPIKE_DATA_DIR` to hold `live-lens-docs.json` and
+`spike-article.json`, both hand-extracted from production and deliberately not committed. **The
+harness is now scorer v2 and will not reproduce the table above** — see *Instrument defects found
+after the run*. `run` exits non-zero if any arm scores fewer trials than requested, or if the control
+arm scores zero.
+
+A scorer defect worth recording — this is the one found *during* the run, before the table was
+believed; the three found afterwards are tabulated above. The first pass reported **zero violations
+in all three arms**,
 which read as a clean result. The writer returns `content` as an *object*, the extractor only handled
 strings, so it stringified the JSON and scored a blob with no line breaks — every paragraph check saw
 one giant paragraph of escaped `\n`. A zero from a blind scorer is indistinguishable from a compliant
