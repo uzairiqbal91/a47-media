@@ -20,6 +20,8 @@ The brand-voice profile bound to a client workspace that governs how its content
 
 What reaches a model is the **whole approved document**, through one shared assembly every generation consumer uses. It used to be a reconstruction from six structured fields, rebuilt independently at five call sites while the approved document sat unread in the same row — which measured out as the writer reading 59% of the lens, with a third to two-fifths of approved voice guidance reaching no model at all, the Voice Fidelity Sample among it. A lens version carrying no document falls back to the six-field reconstruction, and that fallback is keyed on the document's **absence** — never on its length or quality, since a short lens is what that client's lens is.
 
+Assembly refuses rather than degrades: a document over its size budget, or a row read without the field naming which kind of lens it is, is an error and not something to trim or guess at. That refusal only stays visible if every caller keeps it visible — a caller that must not fail (see **Ops alert**) will absorb it, and the voice section is then omitted from the prompt entirely rather than marked as missing, which reads downstream exactly like a workspace that never had a lens.
+
 ### Lens version
 An immutable snapshot of a lens's content. Every generation or edit writes a new version rather than mutating the previous one, so a lens is a series of versions rather than a single mutable document, and exactly one version of each lens is *current* at a time.
 
@@ -394,6 +396,13 @@ A shareable no-login magic-link page — the client's only touchpoint with the p
 
 ### Coverage plan
 A per-client production contract — cadence, format mix, platform mix, and sensitivity rules — that the workspace agent executes continuously in the autopilot posture, while the operator tunes the plan and clears exceptions instead of producing pieces by hand.
+
+### Ops alert
+A staff-visible record that something failed in a way no user-facing error would reveal — the surface for failures a request survived. Raising one is the house alternative to logging and moving on, adopted after a whole class of refunds failed silently for months behind a logged, swallowed error.
+
+Alerts deduplicate on their kind and a caller-chosen key, so a persistently broken workspace is one row whose recurrence count climbs rather than an unbounded stream; a recurrence of an alert someone already resolved reopens it, because a quietly incrementing resolved row is invisible. Raising one is always best-effort and never changes the caller's behavior — an alert that could throw would break the very path it was added to observe.
+
+Its typical caller is a **never-throw boundary**: code that must not fail its caller (branding, image generation, a durable step that would otherwise strand a paid run) and therefore catches everything and returns a fallback. Such a catch is correct, but on its own it converts a deliberately loud failure into a silent one; the alert is what keeps the failure observable while the contract is preserved. Alert on the error path only — raising one for an ordinary absence floods the surface with false alarms that deduplication then keeps looking fresh.
 
 ## Testing & verification
 
