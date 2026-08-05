@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { AlertTriangle, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
+import type { WorkspaceCompletionState } from '@/lib/clients/workspace-completion'
 
 /**
  * Whether the workspace is live, and if not, whether that is expected (U9a · R32).
@@ -32,17 +33,9 @@ import { UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
  * a banner hung off the Master Lens step would render to nobody in exactly the state that needs it
  * most.
  */
-export type WorkspaceCompletionState =
-  /** No Definitive master lens yet. Onboarding is simply in progress — render nothing. */
-  | 'pending'
-  /** A Definitive master lens exists but the workspace is NOT live. This is the failure R32 exists for. */
-  | 'promoted_not_live'
-  /**
-   * The workspace is not live and the "is it promoted?" read FAILED, so we cannot tell which of the
-   * two states above holds. Rendering nothing here would hide the recovery path behind a transient
-   * query error, which is the KTD8 collapse the predicate's `{ ok: false }` exists to prevent.
-   */
-  | 'check_failed'
+// The union lives with the DERIVATION (`workspace-completion.ts`), not here: a component that owns
+// its own copy of a state machine is a component whose states can drift from what produces them.
+export type { WorkspaceCompletionState }
 
 export interface WorkspaceCompletionBannerProps {
   state: WorkspaceCompletionState
