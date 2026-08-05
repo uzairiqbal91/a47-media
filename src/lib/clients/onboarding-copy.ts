@@ -1,0 +1,29 @@
+/**
+ * What operators are told about what takes a workspace live (U9a · R29).
+ *
+ * Spelled once, because the previous sentence — "Approve its editorial guideline … before
+ * generating" — was true, then false, in seven places at once, and only one of them had a test
+ * pinning it. A constant is what makes the next change one edit rather than a search.
+ *
+ * NO IMPORTS. Client components render these, so anything pulled in here would be bundled with
+ * them.
+ *
+ * Note none of these strings contains the word "unlock". The scan that keeps them honest
+ * (`__tests__/lib/clients/onboarding-copy.test.ts`) therefore matches the CAUSAL CLAIM — approval
+ * co-occurring with the guideline and a go-live verb — rather than a keyword, because a keyword
+ * scan would have matched none of the sentences it exists to catch.
+ */
+
+/** The 403 body ~20 gated call sites render. */
+export const WORKSPACE_LOCKED_REFUSAL =
+  'This client is still onboarding. Generate and promote its Master Lens in Mission Control to take ' +
+  'the workspace live — then generating, publishing, and automations open up.'
+
+/** One sentence naming the gate. Use wherever an operator needs to know what to do next. */
+export const UNLOCK_RULE =
+  'A workspace goes live automatically once its Master Lens reaches Definitive.'
+
+/** What the Editorial Guideline is for, now that it is not the gate (R29, KD13). */
+export const GUIDELINE_OPTIONAL =
+  'The Editorial Guideline is optional configuration you can add at any time after go-live. ' +
+  'Approving it switches on the agent’s brand document and the per-masthead anti-slop check.'

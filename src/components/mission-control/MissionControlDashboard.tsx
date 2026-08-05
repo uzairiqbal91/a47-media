@@ -298,8 +298,8 @@ export function MissionControlDashboard({
       ) : (
         <div className="rounded-2xl border border-dashed border-black/10 p-8 text-center">
           <p className="text-sm text-muted-foreground">
-            No clients are live yet. Onboard a client above and approve their guideline to see
-            their scoreboard here.
+            No clients are live yet. Onboard a client above — a client goes live as soon as its
+            Master Lens reaches Definitive, and its scoreboard appears here.
           </p>
         </div>
       )}

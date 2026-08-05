@@ -14,36 +14,18 @@ import {
 } from '@/lib/api/validate-body'
 
 /**
- * O4/O6 hard-gate bridge: approving the guideline unlocks the workspace.
+ * Approving the guideline NO LONGER unlocks the workspace (U9a · R3, R15, KD10).
  *
- * Flips a workspace that is still `onboarding` to `onboarded` and stamps the approver
- * (server-side — never a client-supplied approver id). The `.eq('onboarding_status',
- * 'onboarding')` predicate makes this a NO-OP for a grandfathered `onboarded` client that approves
- * a guideline for the first time, so its original grandfather timestamp survives. Best-effort: a
- * failed flip must not undo the approval — a subsequent re-approve (→ `already_approved`) retries
- * it, so the lifecycle state converges.
+ * The `markWorkspaceOnboarded` helper that used to live here, and its two call sites, are deleted.
+ * The unlock now fires from `markMasterDefinitive` when a Master Lens reaches Definitive, which both
+ * promotion routes pass through (KTD14).
+ *
+ * EVERYTHING ELSE ABOUT THIS ROUTE IS UNCHANGED, deliberately. KD10 keeps approval because it is the
+ * sole writer of the snapshot the agent's brand document reads and the sole gate on the anti-slop
+ * per-masthead declaration — removing it would switch both off silently. R21 requires both consumers
+ * to behave exactly as they do today for a workspace whose guideline is approved, and to be inert
+ * (as a defined steady state, not a transient) for one that never approves.
  */
-async function markWorkspaceOnboarded(
-  client: SupabaseClient,
-  workspaceId: string,
-  approverUserId: string,
-): Promise<void> {
-  const { error } = await client
-    .from('client_workspaces')
-    .update({
-      onboarding_status: 'onboarded',
-      onboarded_at: new Date().toISOString(),
-      onboarded_by: approverUserId,
-    })
-    .eq('id', workspaceId)
-    .eq('onboarding_status', 'onboarding')
-  if (error) {
-    console.error('[approve] failed to flip onboarding_status → onboarded', {
-      workspaceId,
-      error: error.message,
-    })
-  }
-}
 
 /**
  * POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/approve
@@ -229,9 +211,7 @@ export async function POST(request: NextRequest, { params }: Params) {
         { status: 404 },
       )
     }
-    // Converge the lifecycle even on the idempotent path — if the flip failed on the first
-    // approval, re-approving retries it. No-op once the workspace is already onboarded.
-    await markWorkspaceOnboarded(session.client, workspaceId, user.id)
+    // U9a: no workspace flip here. Approval no longer unlocks (R3, R15).
     return NextResponse.json({
       status: 'already_approved',
       version_id: v.id,
@@ -256,9 +236,9 @@ export async function POST(request: NextRequest, { params }: Params) {
     json_payload: unknown
   }
 
-  // Hard-gate unlock (DoD #3): first approval flips the workspace onboarding → onboarded and
-  // stamps this staff approver. No-op for grandfathered clients (already onboarded).
-  await markWorkspaceOnboarded(session.client, workspaceId, user.id)
+  // U9a: no workspace flip here. A workspace goes live when its Master Lens reaches Definitive
+  // (R15); approving the guideline switches on the agent's brand document and the per-masthead
+  // anti-slop declaration, and nothing else (R21, R29).
 
   return NextResponse.json({
     status: 'ok',

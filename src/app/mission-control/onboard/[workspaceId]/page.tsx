@@ -5,6 +5,9 @@ import { getCurrentInterview } from '@/lib/clients/interview-persistence'
 import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
 import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
+import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import type { WorkspaceCompletionState } from '@/components/clients/WorkspaceCompletionBanner'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
@@ -77,6 +80,19 @@ export default async function OnboardClientPage({ params }: Params) {
     }
   }
 
+  // ─── U9a / R32: is this workspace live, and if not, should it be? ───
+  //
+  // Derived here rather than threaded down from a promotion response — see
+  // `WorkspaceCompletionBanner` for why every client-side route to this fact has a place to forget.
+  // Uses the SCOPED, currency-free unlock predicate (R17), which is the same question the unlock
+  // write asks: a version promoted and since superseded still evidences that this lens reached
+  // Definitive, and unlocking is write-once.
+  const scopedDefinitive = await workspaceHasDefinitiveMasterLens(service, workspaceId)
+  const completionState: WorkspaceCompletionState =
+    scopedDefinitive.ok && scopedDefinitive.present && !isWorkspaceUnlocked(workspace.onboarding_status)
+      ? 'promoted_not_live'
+      : 'pending'
+
   const sampleInputsUpdatedAt =
     (workspace.sample_inputs?.length ?? 0) > 0 ? workspace.updated_at : null
 
@@ -108,6 +124,11 @@ export default async function OnboardClientPage({ params }: Params) {
         initialRegulated: regulated,
         initialJurisdiction: compliance.jurisdiction,
         initialRegulator: compliance.regulator,
+      }}
+      completion={{
+        state: completionState,
+        lensId: workspace.lens_id ?? null,
+        currentVersionId: masterLens?.versionId ?? null,
       }}
       pipeline={{
         workspaceId,

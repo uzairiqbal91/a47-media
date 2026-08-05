@@ -69,6 +69,34 @@ export async function POST(request: NextRequest, { params }: Params) {
     )
   }
 
+  // ─── The lens must belong to THIS workspace (U9a · R17, AE6) ───
+  //
+  // `lensId` comes off the URL and the session above is is_staff-WIDE — it proves the caller may act
+  // on `workspaceId`, not that this lens has anything to do with it. Promotion now takes a workspace
+  // live, so an unchecked pair lets a staff caller promote any lens under any workspace's URL and
+  // unlock that workspace. The unlock write derives its workspace from the lens row rather than from
+  // the URL, so the mismatch would unlock the LENS's workspace while the operator was looking at
+  // another one — this refuses the pair outright instead.
+  const { data: lensRow, error: lensErr } = await session.client
+    .from('lenses')
+    .select('id, client_workspace_id, lens_type')
+    .eq('id', lensId)
+    .maybeSingle()
+
+  if (lensErr) {
+    return NextResponse.json({ error: 'Lens lookup failed' }, { status: 500 })
+  }
+  const lens = lensRow as {
+    client_workspace_id?: string | null
+    lens_type?: string | null
+  } | null
+  if (!lens || lens.client_workspace_id !== workspaceId || lens.lens_type !== 'master') {
+    return NextResponse.json(
+      { error: 'Lens does not belong to this workspace', code: 'lens_workspace_mismatch' },
+      { status: 403 }
+    )
+  }
+
   const result = await markMasterDefinitive(session.client, {
     workspaceId,
     lensId,
@@ -103,6 +131,10 @@ export async function POST(request: NextRequest, { params }: Params) {
       definitive_at: null,
       am_name: result.amName,
       already_definitive: true,
+      // R32's retry lands HERE, on the already-definitive branch — the RPC returns early without
+      // touching the workspace, so this arm carrying a real unlock outcome is what makes a retry a
+      // recovery rather than a no-op that reports success.
+      unlock: result.unlock,
     })
   }
 
@@ -110,5 +142,6 @@ export async function POST(request: NextRequest, { params }: Params) {
     definitive_version_id: result.definitiveVersionId,
     definitive_at: result.definitiveAt,
     am_name: result.amName,
+    unlock: result.unlock,
   })
 }

@@ -28,6 +28,26 @@ export type AgentConfig = z.infer<typeof agentConfigSchema>
 export const ONBOARDING_STATUSES = ['onboarding', 'onboarded'] as const
 export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number]
 
+/**
+ * Is this workspace's full surface open? (U9a — the execution note's "both must move together".)
+ *
+ * The server and the UI disagreed on this, in opposite directions, and the disagreement was invisible
+ * because both read the same column. The server failed CLOSED (`!== 'onboarded'` → locked), while the
+ * three UI reads failed OPEN (`=== 'onboarding'` → locked, so any other value rendered as unlocked).
+ * A gate rewritten on the server alone would have left the looser half silently preserving the old
+ * behaviour — the change would look done and one half of it would not be.
+ *
+ * So both go through here, and this one fails CLOSED: anything that is not exactly `onboarded` is
+ * locked. Measured safe before the flip — the column is NOT NULL with a CHECK constraint admitting
+ * exactly the two values above, across all 33 live rows, so no third value exists to be re-classified.
+ *
+ * Takes a plain string rather than `OnboardingStatus` on purpose: the callers read it off untyped
+ * row objects, and a cast at the call site would defeat the point.
+ */
+export function isWorkspaceUnlocked(status: string | null | undefined): boolean {
+  return status === 'onboarded'
+}
+
 // ─── Workspace Row (matches DB schema) ───
 
 export interface WorkspaceRow {
@@ -52,9 +72,12 @@ export interface WorkspaceRow {
   // Draft writing samples for SampleStep — persisted so the AM does not
   // lose pasted content on page reload (2026-05-12).
   sample_inputs: string[]
-  // ─── Onboarding lifecycle (O1, 2026-07-16) ───
+  // ─── Onboarding lifecycle (O1, 2026-07-16 · gate moved U9a, 2026-08-05) ───
   // 'onboarding' = locked to the onboarding flow; 'onboarded' = full surface unlocked.
-  // Approving the editorial guideline is the CAS that flips this and stamps onboarded_at/by.
+  // PROMOTING THE MASTER LENS TO DEFINITIVE is the CAS that flips this (R15) — it used to be
+  // approving the editorial guideline, which no longer touches this column (R3). The write lives in
+  // `markMasterDefinitive`, which both promotion routes pass through (KTD14).
+  // Read it through `isWorkspaceUnlocked` rather than comparing literals — see that function.
   // Existing clients (incl. berita ks) are grandfathered 'onboarded' by the migration.
   onboarding_status: OnboardingStatus
   onboarded_at: string | null
