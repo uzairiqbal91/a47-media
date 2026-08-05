@@ -308,6 +308,33 @@ The record of the external sources an agent consulted to produce a piece, surfac
 ### Internal publish
 The client-workspace publish action that runs the entire publish gate chain and flips a piece's Review status to published without posting to any external account — a deliberate dry run of everything except the outward call. It now sits alongside real external posting on the same client-workspace surface rather than standing in for it: the two are separate actions, and marking a piece published internally still posts nothing outward. An audit that reads the internal publish as proof no real publishing exists is misreading a gate as an absence.
 
+## Prompt safety
+
+### Wrapper tag
+A named delimiter that marks a span of a prompt as **data rather than instructions**, so a model reads
+the span as material to work on and not as directions to follow. Every slot that carries text the
+platform did not author — a fetched page, a transcript, a scraped site, a client's own lens document,
+a sentence being rewritten — ships inside one.
+
+A wrapper tag is only a boundary if two halves are both present: the name is registered in the shared
+list of tags to remove, **and** the wrapped content is passed through the strip before the wrapper
+goes on. Either half alone is decorative. Registration without the strip leaves a planted closing tag
+sitting in the body; the strip without registration stops covering the tag the day someone renames
+it. The strip must also run to a **fixed point** rather than once, because removing one tag splices
+its neighbours together and the splice can form another — a single pass can hand back a working
+closing tag that appeared in no input.
+
+### Nonce-suffixed slot
+A Wrapper tag whose name carries a per-call random suffix, used where the wrapped text is chosen live
+by an attacker. Guessing the delimiter is then infeasible, so the slot resists a closing tag written
+blind; the shared strip still covers every variant because it matches the registered base name plus
+any suffix.
+
+The weaker plain form is the right choice where the wrapped text is staff-approved and the assembled
+output must be identical across two reads of the same record — a random suffix would buy nothing
+against that threat and would make the output non-deterministic. Choosing between the two is a
+judgement about who authored the text, not about how important the slot is.
+
 ## Source grounding
 
 ### Grounded judge
@@ -409,11 +436,13 @@ Its typical caller is a **never-throw boundary**: code that must not fail its ca
 ### Vacuous guard
 A test or check that passes whether or not the thing it exists to catch is present, so it reports a safety it never verified. It is worse than no guard, because it is believed — and it fails silently, since its failure mode is *not catching something* rather than asserting a wrong value.
 
-Vacuity has five distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); a double that cannot represent the failure the test exists to catch, so a correct assertion describes a world the double never enters (see **Double fidelity**); and simply having no test on the guard at all, which a matcher blind to unexpected keys quietly produces for one property at a time.
+Vacuity has nine distinct causes and no single reading heuristic finds them all: matching an identifier that survives in an unused import rather than binding to the call; asserting against a fixture shape the real source never produces; comparing two values that both come from the same source, which is a tautology (see **Anti-rot guard**); a double that cannot represent the failure the test exists to catch, so a correct assertion describes a world the double never enters (see **Double fidelity**); simply having no test on the guard at all, which a matcher blind to unexpected keys quietly produces for one property at a time; a fixture that satisfies a *different branch* of a multi-branch predicate than the one under test, so the assertion proves only that something rejected the input and the branch it named can be deleted with the check still green; a derived or aggregate value left outside the per-field sweep, where every input to it is pinned and the value computed from them is not; and a check whose expected value coincides with what the broken code also returns, so the input never enters the path the check claims to exercise.
+
+The ninth cause is different in kind from the eight before it, and the difference is worth holding: those are properties of a *guard*, while this is a property of the *runner that reports on guards*. A runner that evaluates its checks eagerly, or otherwise lets one uncaught throw abort the batch, silently truncates its own result set — and a reader or tool that infers success from the absence of reported failures cannot distinguish "every check passed" from "no check ran". Vacuity at this level is invisible to every technique aimed at the guards themselves, because it removes the evidence rather than falsifying it; the runner must report positive evidence that work happened — a check count, an explicit total — not merely the absence of complaint.
 
 The tautology cause has a form that reading genuinely cannot reach. Where both sides are the same named value, sameness is visible on the line; where one value is *derived* from another, the two sides can be different operations that undo each other, and the assertion still collapses to a constant with nothing on the line to show it. Round-tripping a derivation against its own inverse proves the pair is self-consistent, which it is whether or not either half is correct — so for a derived value, assert that the derivation *responds* to its input, and assert the external constraint the derivation was meant to satisfy against a separately named bound. A guard of this shape is also the one most likely to carry a docstring claiming the protections it lacks, because its author reasoned about the intent rather than the algebra.
 
-A **Mutation probe** catches the first three, because each has a test to revert and watch. The fourth splits: where a test exists but is unfalsifiable the probe catches it, and where the double leaves a path unreachable no test was ever written, so only the inverse sweep — start from the change's defensive lines, ask which test names each one — finds it. The fifth is that sweep's alone.
+A **Mutation probe** catches the first three, because each has a test to revert and watch. The fourth splits: where a test exists but is unfalsifiable the probe catches it, and where the double leaves a path unreachable no test was ever written, so only the inverse sweep — start from the change's defensive lines, ask which test names each one — finds it. The fifth is that sweep's alone. The sixth, seventh and eighth are the probe's, but only when the mutation is aimed at the specific branch, derived value, or code path the check names rather than at the mechanism as a whole. The ninth defeats the probe outright, because the probe reads the runner's output to decide whether a mutation was caught.
 
 ### Double fidelity
 How much of the real dependency's behavior a test double reproduces — specifically, whether it can enter the states the code under test branches on. A double is unfaithful not when it is simple, but when some outcome the production code handles is unreachable through it; the test for that outcome is then written against an argument rather than a behavior, and passes for a reason unrelated to the code.
@@ -430,6 +459,8 @@ The house check that a guard is not vacuous: change exactly one thing in the sou
 The bar is isolation, not redness. A probe that removes a whole mechanism and reddens several tests at once proves only that those tests touch it — one mutation per behavior is what proves each test holds a distinct one. Because the probe starts from a test and asks whether it binds, it structurally cannot see a guard that has **no** test; that gap needs the inverse sweep, which starts from the change's defensive lines and asks which test names each one.
 
 For a guard over a derived value the probe is not merely the cheapest check but the only practical one, since the tautology there is algebraic rather than visible (see **Vacuous guard**). Mutate each input the guard's own description claims it protects, one at a time: a guard that survives all of them is measuring something else, and the survivor set names what it actually measures.
+
+The probe has two failure modes of its own, and both report a survivor that is not one. A mutation whose pattern does not match leaves the source untouched, so the suite runs against clean code and stays green — the probe scores that as a surviving mutation and indicts a guard that is fine. And a probe that reads the run's output for a *failure* signal cannot tell a clean pass from a run that never produced output at all, which is the ninth vacuity cause defeating the instrument sent to detect it. So a probe asserts two things before it believes its own verdict: that the source actually changed, and that the run actually reported checks. Coverage established this way is evidence of non-vacuity, never of completeness — the survivors that remain are worth writing down rather than leaving for a future reader to rediscover as a clean bill of health.
 
 ### Review round
 One numbered pass of adversarial review, where every round after the first takes **the previous round's fix diff** as its subject rather than the original change. Rounds exist because a fix written under review pressure is the least-reviewed code on a branch: it is framed by the finding rather than by the system, it is labelled as a review fix and so reads as already vetted, and it lands after the careful reading of the change is over.
