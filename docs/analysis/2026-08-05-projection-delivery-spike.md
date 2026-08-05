@@ -1,7 +1,9 @@
 # Does delivering the lens's constraints as a structured projection work? — measured
 
 **Date:** 2026-08-05 · **Plan:** `docs/plans/2026-08-05-001-refactor-client-voice-identity-chain-plan.md` (U4, U5)
-**Harness:** `scripts/spike-projection-delivery.ts` · **Trials:** 120 · **Result: cut U4 and U5 as specified.**
+**Harness:** `scripts/spike-projection-delivery.ts` (**scorer v1** — see *Instrument defects found after
+the run*; the committed harness is v2 and will not reproduce these numbers) · **Trials:** 120
+**Result: cut U4 and U5 as specified.**
 
 ## The question
 
@@ -40,6 +42,10 @@ points in body. The scorer honours the lens's own carve-outs (closing engagement
 
 ## Result
 
+All figures below are **scorer v1**. Three scoring defects were found after the run; the absolute
+counts are wrong and the Δ are probably-but-not-provably intact. See *Instrument defects found after
+the run* before quoting any single number.
+
 | Arm | n | Violations per piece | sd | Clean pieces |
 |---|---|---|---|---|
 | A — control | 20 | **7.60** | 1.76 | 0 |
@@ -58,7 +64,7 @@ Decomposing the 3.63-violation gap between control and the full derived projecti
 | E → B · exemptions in the client's **own vocabulary** | −0.28 | 8% | [−1.41, +0.85] | **no** (t=0.50, p=0.62) |
 
 All t are pooled two-sample on sample standard deviations; Welch agrees to the second decimal except
-A → C (3.86). The four Δ telescope to the 3.63 A → B gap **by construction** — that sum is arithmetic,
+A → C (3.86) and C → D (0.26). The four Δ telescope to the 3.63 A → B gap **by construction** — that sum is arithmetic,
 not a consistency check, and must not be cited as one.
 
 **Read the D → E row narrowly.** Arm D's heading is `HOUSE STYLE CONSTRAINTS (apply to every
@@ -88,7 +94,7 @@ derivation is inert"*. The decision below is a cost-benefit call under that unce
 measurement of zero.
 
 **3. A model cannot see whether text was derived.** It sees the block. Once D showed the values were
-inert, "derivation" had no remaining causal channel except wording — and E confirms a heading
+undetectable, "derivation" had no remaining causal channel except wording — and E confirms a heading
 reproduces it. Anything a derived projection can say to the writer, a constant can say.
 
 **But note the sting in that.** The one wording E is known to carry is the phrase *"derived from this
@@ -97,7 +103,8 @@ would be a claim the artifact does not satisfy. The measured 39% is therefore av
 block that either really is derived, or lies. That tension is not resolved by this spike; see the
 Recommendation.
 
-**4. Nothing achieved compliance. 0 of 120 pieces.** Not one piece in any arm satisfied all four
+**4. Nothing achieved compliance — read this as "no piece came close", not as an exact count** (it is
+a scorer-v1 figure). Not one piece in any arm satisfied all four
 constraints; the best arm still averaged 3.97 violations. Delivery halves the problem. The plan
 already knew what closes it and deferred it: validating finished output against the constraints.
 
@@ -113,10 +120,18 @@ U6's "projection first, prose below" collapses into it.
 heading, house-default values, no derivation claim — is closest to the arms that were actually
 measured with a generic heading:
 
-| Closest measured arm | Δ vs control | Share of the A → B gap | |
-|---|---|---|---|
-| A → C (generic heading, house-default 25/5) | −1.83 | **50%** | t=4.01, p=0.0002 |
-| A → D (generic heading, tighter 20/4 values) | −1.95 | **54%** | t=3.53, p=0.0011 |
+| Closest measured arm | Δ vs control | Share of the A → B gap | 95% CI on the share | Significance |
+|---|---|---|---|---|
+| A → C (generic heading, house-default 25/5) | −1.83 | **50%** | 25% – 76% | t=4.01, p=0.0002 |
+
+Arm C is the only honest comparator, and the interval is wide. Do not quote "50%" without it.
+
+Arm D (generic heading, *per-client* 20/4) scored −1.95 / 54%, and an earlier revision of this
+document quoted "~50–54%" as a range. That was wrong twice over. D carries the per-client values this
+recommendation forbids, and D was handed **the exact thresholds the scorer measures against** — the
+same teach-to-the-test confound the Limits section names as the reason B-vs-C could not be trusted.
+The width of that range is also just the C → D step, which this document reports as −0.12, p=0.79,
+i.e. not a detectable difference. A null cannot be the upper bound of a range.
 
 The earlier draft of this document credited the recommendation with ~89%, by adding the A → C step
 (50%) to the D → E heading step (39%). **That addition is not available to this recommendation.** The
@@ -132,11 +147,16 @@ wording measured to buy 1.40 violations, and refusing to fake it gives that up.
 **The open question this spike does not answer.** If a *truthful* "derived from this lens" heading is
 worth ~1.40 violations, that is an argument for the projection U4 would build — the very unit being
 cut. What the spike does establish is narrower and still decisive for U4/U5 as scoped: the per-client
-**values** are inert (C → D, 3%, n.s.), and U4/U5's entire machinery exists to keep those values
+**values** showed no detectable benefit (C → D, 3%, n.s.), and U4/U5's entire machinery exists to keep those values
 fresh. A one-line honest attribution does not need a synthesiser, a payload, a regeneration
 lifecycle, a staleness marker, or three drift defences. Before building any of that, run the missing
-arm: a generic-values block whose heading truthfully attributes the limits to this publication's
-approved lens.
+arm. And name it honestly: a block carrying **the client's own values** under a heading that
+truthfully says they come from this publication's approved lens *is a projection* — a scoped-down U4.
+A generic-values block cannot truthfully claim to attribute anything to a lens that says something
+different, so "truthful attribution" and "house defaults" cannot both hold. Such a block would also
+inherit the staleness question U5 existed to answer, though the cheapest defence is regenerate-or-omit
+rather than the full lifecycle. That is the experiment; it is not free, and this spike did not run
+it.
 
 **The remaining value is in enforcement, not delivery.** That is the plan's deferred item and, on
 this evidence, the only thing that would move violations to zero.
@@ -152,7 +172,7 @@ this evidence, the only thing that would move violations to zero.
   protection. They are a mechanistic decomposition, not a re-slice hunting for significance — but
   the pre-registered rule, applied literally to arms A/B/C alone, fires "build U4/U5 as planned".
   **That rule is being overridden deliberately**, because D and E show the contrast it rested on
-  (B beats C) conflated framing with values, and the values were the inert half.
+  (B beats C) conflated framing with values, and the values were the half with no detectable effect.
 - **The two nulls are underpowered, not zero.** Smallest reliably detectable effect at these sample
   sizes is ~1.3 (C → D) and ~1.6 (E → B) violations; the CIs admit up to ~1.0 and ~1.4. Read "no
   detectable benefit", never "inert".
@@ -182,8 +202,17 @@ this evidence, the only thing that would move violations to zero.
 
 Code review of this PR found three scoring defects in the harness **as it stood when the table above
 was produced** (scorer v1). They are fixed in the committed harness, which is now **scorer v2**. A v2
-run will not reproduce the v1 numbers. Every defect below is constant across arms, so the between-arm
-Δ and the decomposition survive; the **absolute** counts do not.
+run will not reproduce the v1 numbers.
+
+**How far the Δ survive is not established.** Each defect is a constant *procedure*, but its
+*magnitude* on a given piece depends on that piece's formatting — whether the model wrote a heading
+with no blank line after it, how many paragraphs it produced. Formatting is exactly what a block
+instructing the model on sentence and paragraph structure may change, so the bias is potentially
+differential across arms rather than constant. This is checkable and has not been checked: the
+harness records `scoredParagraphs` per trial, so per-arm paragraph counts and tight-heading frequency
+can be read straight off the retained raw results. Until that is done, treat the **absolute** counts
+as wrong and the **Δ** as probably-but-not-provably intact. (Contrast the three omitted prompt blocks
+in Design, which are byte-identical across arms — that constancy claim is sound; this one is not.)
 
 | v1 defect | Effect on the numbers |
 |---|---|
@@ -197,6 +226,13 @@ trials. Treat the absolute rates as indicative; treat the ordering and the Δ as
 The `selftest` gate now covers all three, plus `extractProse` and `assertLooksLikeProse`, and each
 check is an independently-caught thunk — an earlier version built the checks eagerly, so a check that
 *threw* aborted the whole gate and printed nothing, which reads identically to "no failures".
+
+The gate is 34 checks and its non-vacuity is established by **mutation, not by it being green**:
+twelve separate reverts — including re-skipping the closing paragraph, loosening the paragraph
+threshold, disabling fence stripping, dropping the emoji alternative, restoring the over-broad
+abbreviation list, and removing the empty-body throw — each turn it red and set a non-zero exit. An
+earlier revision of this gate passed 20/20 while the closing-paragraph skip was reinstated; that is
+the check the current fixtures were written to kill.
 
 ## Reproducing
 

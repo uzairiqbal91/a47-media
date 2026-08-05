@@ -31,7 +31,8 @@ execution: code
 | U6a (R13, R14) | **SHIPPED** — PR #512. Split out of U6; see A2. |
 | U4, U5 | **CUT** on measured evidence; see A3. |
 | U6 (R8, R11, R12) | **RESHAPED** into a constant block; see A3. |
-| U7, U8, U9, U10 | Unchanged and outstanding. |
+| U7 | Outstanding; dependency retargeted from U6 to U6a (shipped). |
+| U8, U9, U10 | Unchanged and outstanding. |
 
 **A1. U1–U3 closed the measured deficit.** Lens text reaching the writer went 7,807 → 11,794
 characters on the same story; anti-slop instances 37 → 20. The unlock gate did not move — U9 still
@@ -62,10 +63,11 @@ Three qualifications the analysis carries and this amendment inherits:
 - **The nulls are underpowered, not zero.** At n≈20–30 the smallest detectable effect is ~1.3–1.6
   violations and the confidence intervals admit up to ~1.0–1.4. This is "no detectable per-client
   benefit", not "inert". Cutting U4/U5 is a cost-benefit call under that uncertainty.
-- **The replacement is worth ~50–54% of the gap, not ~89%.** The 39% heading step was produced by the
-  wording *"derived from this lens"* — which R8 below forbids a hardcoded block from claiming. The
-  honest constant block's measured value is the generic-heading arms (A → C 50%, A → D 54%). No arm
-  tested the heading R8 actually mandates.
+- **The replacement is worth ~50% of the gap (95% CI 25–76%), not ~89%.** The 39% heading step was
+  produced by the wording *"derived from this lens"* — which R8 below forbids a hardcoded block from
+  claiming. The only honest comparator is arm C (house-default values, generic heading): −1.83, 50%.
+  Arm D is not usable — it carries the per-client values R8 forbids *and* was handed the exact
+  thresholds the scorer measures against. No arm tested the heading R8 actually mandates.
 - **A truthful attribution is the untested arm worth running.** If "derived from this lens" is
   genuinely worth 1.40 violations, a *truthful* version of that heading is the cheap experiment — and
   it needs one honest sentence, not a synthesiser, a payload, a regeneration lifecycle, a staleness
@@ -81,8 +83,8 @@ Consequences for the contract:
 - **R8 survives in reduced form, and its owning unit moves from U4 to U6.** The constraints still
   reach the writer in machine-checkable form — as a constant block with house-default values,
   honestly framed as binding for the publication, not as a derived artifact. It must not claim a
-  derivation that did not happen, which is also why its measured value is the ~50–54% of the
-  generic-heading arms rather than the ~89% first reported.
+  derivation that did not happen, which is also why its measured value is arm C's ~50% (CI 25–76%)
+  rather than the ~89% first reported.
 - **R11 and R12 survive**, satisfied by that constant block rather than by a projection. U6 shrinks
   to inserting it plus pointing the structured-only consumers at it.
 - **KD4 (derived and asserted data never share an artifact) is no longer load-bearing here** — there
@@ -206,7 +208,7 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 
 ### Key Flows
 
-- F1. Lens generation and projection
+- F1. Lens generation *(A3: the projection half is withdrawn)*
   - **Trigger:** Staff generates or regenerates a Master Lens.
   - **Steps:** The synthesiser produces the prose; the version persists; during onboarding the version is auto-promoted to Definitive. *(A3: the projection half is withdrawn.)*
   - **Outcome:** An approved lens version, and an unlocked workspace.
@@ -226,7 +228,7 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 
 - ~~AE1. Stale projection is never read~~ — **WITHDRAWN (A3): nothing can be stale.**
   - ~~**Covers R7.**~~
-  - **Given** a lens whose prose was edited and whose projection regeneration failed.
+  - ~~**Given** a lens whose prose was edited and whose projection regeneration failed.~~
   - **When** a content run starts.
   - **Then** the writer uses the lens prose, and the image and video paths run without projection constraints exactly as they do today — neither acts on the pre-edit projection.
 
@@ -319,7 +321,8 @@ The cost is not theoretical at every layer. The guideline sets sentence case for
 
 Where the brand voice comes from, and who reads which form of it.
 
-> **AMENDED 2026-08-05 (A3).** The diagram below is the ORIGINAL design and is kept for the record.
+> **AMENDED 2026-08-05 (A3).** The diagram below is the original design, **annotated** — its cut nodes
+> are labelled `- CUT` rather than removed, so it is a marked-up record, not a verbatim one.
 > The whole right-hand lifecycle — `regenerate projection`, `mark stale`, and the per-version `PROJ`
 > node — is **cut**. In the shipped shape, `CONST` is a constant block in the writer prompt that is
 > not derived from the lens row at all, so no regeneration, staleness or drift path exists:
@@ -394,7 +397,7 @@ A workspace now unlocks before any Editorial Guideline is approved, and under KD
 
 - **The gate stops certifying human review.** KD11 keeps automatic promotion, so the gate certifies that a Definitive master lens exists, not that anyone read it. The database guard (R16) and the workspace-scoped predicate (R17) become the only controls left on it. If either is weak, the gate is decorative.
 - ~~**The projection can drift from its prose.**~~ **MOOT (A3)** — there is no projection to drift. The three defences (KTD1, KTD6, R7) fall with it. A constant block cannot drift from prose it was never derived from; the risk it replaces is that the constant's values silently contradict a client's own approved lens text sitting in the same prompt section, which U6 must check.
-- **Regeneration cost scales with editing, not with clients.** Saves are per-card, so an operator revising six sections triggers six model calls. Acceptable because lens editing is an onboarding and refresh activity, but it is the cost KD6 bought.
+- ~~**Regeneration cost scales with editing, not with clients.**~~ **MOOT (A3)** — with U5 cut and KD6 withdrawn, no save triggers a model call. A save is just a save.
 - **The guideline reduction is the least-evidenced unit and the riskiest by-key change.** R20 and R21 require no observable behaviour change, so its only proof is that nothing broke — while it touches a module that refuses outright on the deleted section, a prompt text no type check sees, and a saver that returns success on writes to deleted keys.
 - **The full lens grows the agent's system prompt on every turn.** The agent brand document currently carries a six-field reconstruction; after U2 it carries the whole document. No current-cost baseline was available to size this.
 - **Depends on nothing external.** No new services, vendors, or dependencies. The one infrastructure change is a database migration applied by hand in this project, verified by probe rather than by the migration history.
@@ -559,7 +562,7 @@ scoped before U8.
 
 > **RESHAPED 2026-08-05 (A3).** No projection exists. U6 now inserts a **constant** constraints block
 > carrying house-default values, framed as binding for the publication and claiming no derivation.
-> R13/R14 shipped early as U6a (A2). Sizing: worth ~50-54% of the measured control-to-best gap.
+> R13/R14 shipped early as U6a (A2). Sizing: worth ~50% of the measured control-to-best gap (CI 25–76%).
 
 - **Goal:** Give the writer the constant structured constraints first and the full prose below.
 - **Requirements:** R8, R11, R12. *(R13, R14 shipped as U6a — see A2.)*
@@ -585,7 +588,7 @@ scoped before U8.
 
 - **Goal:** Stop the podcast path sending the whole internal payload, and apply the same containment as the writer.
 - **Requirements:** R27.
-- **Dependencies:** U6.
+- **Dependencies:** U6a (shipped; the containment landed in the shared assembly — see A2).
 - **Files:** `src/app/api/podcasts/generate/route.ts`.
 - **Approach:** Replace the whole-payload serialisation with the shared assembly from U2 and the containment from U6.
 - **Test scenarios:**

@@ -53,12 +53,29 @@ function requireDataDir(): string {
 const MAX_SENTENCE_WORDS = 20
 const MAX_PARAGRAPH_SENTENCES = 4
 
-/** A line that is markdown scaffolding rather than body prose. */
-const MARKER_LINE = /^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\|)/
+/** Scaffolding anywhere in a block: a heading, or a horizontal rule / setext underline. */
+const ALWAYS_SCAFFOLD = /^\s*(?:#{1,6}\s|[-=*_]{3,}\s*$)/
+/** Scaffolding only when the block IS a list/quote/table — see paragraphsOf. */
+const BLOCK_SCAFFOLD = /^\s*(?:[-*+]\s|\d+[.)]\s|>|\|)/
 
-/** Fenced code never contains scorable prose; remove it before splitting. */
+/**
+ * Fenced code never contains scorable prose.
+ *
+ * Two shapes the naive `^```[\s\S]*?^``` ` regex got wrong: an UNTERMINATED fence matched nothing,
+ * so every code line plus the literal ``` was scored as prose; and a model that wrapped its whole
+ * answer in ```markdown had its entire body deleted, which now throws rather than scoring zero.
+ * An unterminated fence runs to end of input; a fence that wraps the whole output is unwrapped.
+ */
 function stripFencedCode(markdown: string): string {
-  return markdown.replace(/^```[\s\S]*?^```/gm, '')
+  const whole = markdown.trim().match(/^```[a-zA-Z]*\n([\s\S]*?)\n?```$/)
+  if (whole) return whole[1]
+  // Closed fences first. `[^\n]*$` eats the rest of the closing line (e.g. a trailing language tag).
+  // NOTE: a single pass alternating on `$` does NOT work — under `m` the `$` matches end of LINE, so
+  // the lazy body matched nothing and only the opening ``` marker was removed, leaving the code as
+  // scorable prose. That is why the two shapes are two passes.
+  const closed = markdown.replace(/^```[\s\S]*?^```[^\n]*$/gm, '')
+  // Whatever fence is still open runs to the end of the input.
+  return closed.replace(/^```[\s\S]*$/m, '')
 }
 
 /**
@@ -74,18 +91,32 @@ function stripFencedCode(markdown: string): string {
 function paragraphsOf(markdown: string): string[] {
   return stripFencedCode(markdown)
     .split(/\n\s*\n/)
-    .map((block) =>
-      block
-        .split('\n')
-        .filter((line) => !MARKER_LINE.test(line))
+    .map((block) => {
+      const lines = block.split('\n').filter((l) => l.trim().length > 0)
+      if (lines.length === 0) return ''
+      // A list/quote/table marker only means "scaffolding" when the block actually IS one. Testing
+      // every line for it deleted interior prose: a body line starting "2026. That is when…" matched
+      // the ordered-list pattern, and "|" or ">" opening a sentence swallowed the paragraph whole.
+      const isMarkerBlock = BLOCK_SCAFFOLD.test(lines[0])
+      return lines
+        .filter((line) => !ALWAYS_SCAFFOLD.test(line) && !(isMarkerBlock && BLOCK_SCAFFOLD.test(line)))
         .join(' ')
-        .trim(),
-    )
+        .trim()
+    })
     .filter((p) => p.length > 0)
 }
 
-/** Trailing tokens that end in '.' but do not end a sentence. */
-const ABBREVIATION_TAIL = /(?:^|\s)(?:[A-Z]\.[A-Z]|Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Inc|Ltd|Co|Corp|vs|etc|no|fig|approx|e\.g|i\.e|a\.m|p\.m|U\.S|U\.K)\.$/i
+/**
+ * Trailing tokens that end in '.' but do not end a sentence.
+ *
+ * CASE-SENSITIVE, and closed-class only. An earlier version carried `/i` plus `no|co|fig|vs|approx`,
+ * which turned ordinary English words into abbreviations: "…and the answer was no. The next
+ * sentence…" merged into one 23-word sentence and scored a long-sentence violation that does not
+ * exist. That is a false OVER-count on the metric that is ~95% of the result — the same direction as
+ * the v1 splitter defect this rewrite exists to remove. `Inc.`/`Ltd.`/`Co.` are deliberately absent:
+ * they legitimately end sentences ("The buyer was Acme Inc.") far more often than they precede one.
+ */
+const ABBREVIATION_TAIL = /(?:^|\s)(?:[A-Z]\.[A-Z]|Mr|Mrs|Ms|Dr|Prof|Sr|Jr|e\.g|i\.e|a\.m|p\.m|U\.S|U\.K)\.$/
 
 /**
  * Sentence split: a terminator, an optional closing quote/bracket, whitespace, then something that
@@ -150,7 +181,12 @@ export function scoreViolations(markdown: string): Violations {
   if (paras.length === 0) {
     throw new Error('scoreViolations: no scorable paragraphs — refusing to report a clean zero')
   }
-  const closingIndex = paras.length - 1
+  // The lens exempts rhetorical questions in the CLOSING ENGAGEMENT PROMPT. In practice the tail is
+  // the prompt AND a CTA, which is why v1 sliced off two paragraphs — its error was exempting them
+  // from EVERY rule, not from the question rule. So: the question carve-out covers the final two
+  // paragraphs, and `Math.max(1, …)` guarantees paragraph 0 is never exempt. Without that floor a
+  // one- or two-paragraph piece had every question exempted, which is the blind-zero shape again.
+  const questionExemptFrom = Math.max(1, paras.length - 2)
 
   const v: Violations = {
     longSentences: 0,
@@ -174,8 +210,7 @@ export function scoreViolations(markdown: string): Violations {
         v.longSentences++
         v.examples.push(`sent/${w}w: ${s.slice(0, 70)}…`)
       }
-      // The lens allows rhetorical questions in the closing engagement prompt only.
-      if (index !== closingIndex && s.includes('?')) {
+      if (index < questionExemptFrom && s.includes('?')) {
         v.bodyQuestions++
         v.examples.push(`question: ${s.slice(0, 70)}…`)
       }
@@ -444,6 +479,74 @@ function selftest() {
     ['an abbreviation does not split a sentence', () => sentencesOf('The U.S. market moved today.').length === 1],
     ['refuses to score a piece with no scorable paragraphs', () => threw(() => scoreViolations('## Only a heading'))],
 
+    // --- the closing paragraph is exempt from the QUESTION rule only, and never from length ---
+    // Kills the mutation `if (index === questionExemptFrom) return`, which passed the earlier gate
+    // 20/20 while restoring the blind zero on a heading-plus-one-paragraph piece.
+    [
+      'the CLOSING paragraph is still scored for sentence length',
+      () => scoreViolations(`Body line.\n\n${BOUNDARY_21_WORDS}`).longSentences === 1,
+    ],
+    [
+      'the CLOSING paragraph is still scored for exclamations',
+      () => scoreViolations('Body line.\n\nThis closes loudly!').bodyExclamations === 1,
+    ],
+    [
+      'a question in paragraph 0 is scored even when the piece is a single paragraph',
+      () => scoreViolations('Is this counted?').bodyQuestions === 1,
+    ],
+    [
+      'a question survives a CTA after the engagement prompt',
+      () => scoreViolations('Body.\n\nBody two.\n\nWhat do you think?\n\nSubscribe here.').bodyQuestions === 0,
+    ],
+
+    // --- paragraph-sentence boundary pair, mirroring the 20/21-word pair ---
+    [
+      '5 sentences counts as a long paragraph',
+      () => scoreViolations('One. Two. Three. Four. Five.\n\nClose.').longParagraphs === 1,
+    ],
+    [
+      '4 sentences does NOT count',
+      () => scoreViolations('One. Two. Three. Four.\n\nClose.').longParagraphs === 0,
+    ],
+
+    // --- markdown shapes that must not silently delete or merge prose ---
+    [
+      'fenced code is stripped, not scored',
+      () => scoreViolations('Intro line.\n\n```\ncode line\n```\n\nClose.').scoredParagraphs === 2,
+    ],
+    [
+      'an unterminated fence does not leak code into the score',
+      () => scoreViolations('Intro line.\n\nClose.\n\n```\ncode line').scoredParagraphs === 2,
+    ],
+    [
+      'an interior line starting with a year is not eaten as a list item',
+      () => paragraphsOf('The deadline slipped.\n2026. That is when the rule takes effect.').join(' ').includes('2026'),
+    ],
+    [
+      'a setext underline does not merge into the sentence',
+      () => !paragraphsOf('Section title\n---\nBody line.').join(' ').includes('---'),
+    ],
+    [
+      'an ordinary paragraph is never dropped',
+      () => paragraphsOf('A perfectly ordinary paragraph of prose.').length === 1,
+    ],
+    [
+      'an emoji-led sentence still splits',
+      () => sentencesOf('First sentence here. \u{1F6A8} Second sentence here.').length === 2,
+    ],
+    [
+      'a sentence ending in "no." is NOT merged into the next',
+      () =>
+        sentencesOf('The board asked whether to ship it and the answer was no. The next sentence is separate.')
+          .length === 2,
+    ],
+    [
+      // The fixture carries paragraph breaks deliberately: without them the no-blank-line branch
+      // throws first, and this check would pass even with the '[' branch deleted.
+      'assertLooksLikeProse rejects a JSON array',
+      () => threw(() => assertLooksLikeProse('[\n\n{"body":"x"}\n\n]', 'test', 0)),
+    ],
+
     // --- the extraction path that produced the original all-zeros result ---
     [
       'extractProse reads the nested content object',
@@ -523,8 +626,19 @@ async function run(n: number) {
     body: string
   }
 
-  const wanted = process.env.SPIKE_ARMS?.split(',').map((s) => s.trim())
+  // A typo in SPIKE_ARMS used to filter silently to nothing: the run exited 0, printed `[]`, and
+  // wrote a results file with zero trials. The completeness gate below cannot fire on an empty
+  // summary, so that is a clean-looking zero — the harness's own headline failure shape.
+  const wanted = process.env.SPIKE_ARMS?.split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (wanted) {
+    const unknown = wanted.filter((w) => !(ALL_ARMS as string[]).includes(w))
+    if (unknown.length) throw new Error(`SPIKE_ARMS names no such arm: ${unknown.join(', ')}`)
+    if (wanted.length === 0) throw new Error('SPIKE_ARMS is set but empty')
+  }
   const arms: Arm[] = wanted ? ALL_ARMS.filter((a) => wanted.includes(a)) : ALL_ARMS
+  if (arms.length === 0) throw new Error('no arms selected')
 
   const results: TrialResult[] = []
   const failures: TrialFailure[] = []
