@@ -97,7 +97,25 @@ describe('R9 — the whole approved document reaches the model', () => {
     })
 
     expect(assembled.source).toBe('document')
-    expect(assembled.text).toBe(FULL_DOCUMENT)
+    // Byte-identical up to the fidelity sample's section, which U6a rewrites in place — see
+    // `fidelity-sample.test.ts`. Everything before and after it is the stored document untouched.
+    expect(assembled.text.startsWith(FULL_DOCUMENT.slice(0, FULL_DOCUMENT.indexOf('## Voice')))).toBe(true)
+    expect(assembled.text).toContain('| Generated at | 2026-08-05T00:00:00Z |')
+    expect(assembled.fidelitySampleContained).toBe(true)
+  })
+
+  it('is byte-identical to the stored document when it has no fidelity sample', () => {
+    // The containment is the ONLY thing standing between the stored document and the prompt. A
+    // document without that section must come back exactly as stored — no reflow, no trim, no
+    // whitespace collapse (KTD12).
+    const doc = FULL_DOCUMENT.replace(
+      /## Voice Fidelity Sample\n\n> Consider a scenario in which the regulator blinks first\.\n\n/,
+      '',
+    )
+    const assembled = assembleLens({ lens_type: 'master', json_payload: { master_lens_md: doc } })
+
+    expect(assembled.text).toBe(doc)
+    expect(assembled.fidelitySampleContained).toBe(false)
   })
 
   it('reads the document key off the version’s own type, not a hardcoded master', () => {
@@ -106,7 +124,11 @@ describe('R9 — the whole approved document reaches the model', () => {
         lens_type: lensType,
         json_payload: { [`${lensType}_lens_md`]: `# ${lensType} doc` },
       })
-      expect(assembled, lensType).toEqual({ text: `# ${lensType} doc`, source: 'document' })
+      expect(assembled, lensType).toEqual({
+        text: `# ${lensType} doc`,
+        source: 'document',
+        fidelitySampleContained: false,
+      })
     }
   })
 
@@ -159,7 +181,7 @@ describe('R10 — the fallback is keyed on ABSENCE, never on length or quality (
       lens_type: 'master',
       json_payload: { ...SIX_FIELDS, master_lens_md: 'x' },
     })
-    expect(assembled).toEqual({ text: 'x', source: 'document' })
+    expect(assembled).toEqual({ text: 'x', source: 'document', fidelitySampleContained: false })
   })
 
   it('prefers a document even when the six fields are richer than it', () => {
