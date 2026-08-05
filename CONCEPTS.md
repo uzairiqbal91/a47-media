@@ -18,6 +18,8 @@ The intermediate brand-voice profile produced from the client's answers to the o
 ### Master Lens
 The brand-voice profile bound to a client workspace that governs how its content sounds, synthesized from the Sample Lens and the Q&A Lens. A workspace becomes production-eligible only once its Master Lens reaches the Definitive state; until then it has no lens or only draft versions.
 
+What reaches a model is the **whole approved document**, through one shared assembly every generation consumer uses. It used to be a reconstruction from six structured fields, rebuilt independently at five call sites while the approved document sat unread in the same row — which measured out as the writer reading 59% of the lens, with a third to two-fifths of approved voice guidance reaching no model at all, the Voice Fidelity Sample among it. A lens version carrying no document falls back to the six-field reconstruction, and that fallback is keyed on the document's **absence** — never on its length or quality, since a short lens is what that client's lens is.
+
 ### Lens version
 An immutable snapshot of a lens's content. Every generation or edit writes a new version rather than mutating the previous one, so a lens is a series of versions rather than a single mutable document, and exactly one version of each lens is *current* at a time.
 
@@ -28,6 +30,13 @@ The status of the Master Lens version promoted to a workspace's canonical, in-ef
 
 Definitive is a property of a **version**, not of the lens, and promotion changes only that status — it never rewrites the version's content. Two consequences follow. Re-generating produces a new current version that is not Definitive, so a workspace can hold a Definitive version and a newer draft at once, and promotion is what moves the status forward rather than the act of generating. And because the content is untouched by promotion, a version's stored content is not evidence of its own status: anything deciding whether a lens is Definitive must read the status the promotion actually sets, not a copy of it embedded in the content. Promotion is also idempotent — re-promoting an already-Definitive version is a no-op that reports the existing state rather than an error.
 
+The status is **Server-managed**: only the service identity may set it, and at most one version of a lens may hold it, both enforced at the database boundary rather than by the routes that happen to write it.
+
+### The approved lens
+The version of a workspace's lens that every reader must resolve to: its **Definitive** version, whether or not that version is also the current one. Currency is not part of the definition — after a re-generate the Definitive version is no longer current, and filtering on currency first is what once made the generation path refuse to run ("House Lens not found") while the agent's brand document served the newer unapproved draft as the client's voice.
+
+Some lenses can never hold a Definitive version — only Master versions are promotable, and personal workspaces run on Sample and Q&A lenses. For those, and only those, the newest current version *is* the approved lens. A Master Lens that simply has not been promoted yet is a distinct state: it is awaiting promotion, not approved, and its draft is not served in place of one.
+
 ### Mission Control
 The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
 
@@ -37,7 +46,9 @@ The rule that any staff member can see, open, and act on every client workspace 
 The rule it encodes is that a surface listing workspaces and a surface opening them must share one access model. Splitting them — letting reads widen to all staff while writes stayed creator-only — meant staff could open a colleague's workspace and be refused the instant they used it. That split has shipped as a bug more than once, which is why the two halves are now one predicate rather than two models to keep in sync.
 
 ### Editorial guideline
-The approved brand document for a client workspace — simultaneously the client's profile and the thing whose approval unlocks the workspace. It is the only form of the brand voice the agent is given: an unapproved guideline reaches the agent as nothing at all, so a workspace with a drafted-but-unapproved guideline has an agent working blind.
+The approved brand document for a client workspace — simultaneously the client's profile and the thing whose approval unlocks the workspace. An unapproved guideline reaches the agent as nothing at all.
+
+It is **not** the brand voice, and it is not the only thing carrying one. The voice is the Master Lens, which reaches the agent's brand document and every generation stage on its own path; the guideline reaches the agent's brand document and the per-masthead anti-slop declaration, and no generation prompt at all. An instrumented trace of five live runs found zero guideline fields in any prompt. The glossary previously called it "the only form of the brand voice the agent is given", which was wrong in both directions: it overstated the guideline's reach and it erased the lens's.
 
 ### Onboarding gate
 The rule that a client workspace stays locked to its onboarding flow — its chat, content and automation surfaces refusing to run — until its Editorial guideline is approved. Approving the guideline is what unlocks a gated workspace, and the same act records who approved it and when.
@@ -47,7 +58,9 @@ The gate exists to make one state impossible: an unlocked workspace whose agent 
 Its unlock status and approval attribution are Server-managed columns — a client able to set either could unlock their own workspace and forge the approval that authorized it, which is the gate's whole failure mode.
 
 ### Server-managed column
-A field on a record that only the server may set, even where the client owns the record and may freely edit its other fields. Approval attribution, lifecycle status, and generated-asset state are the recurring examples.
+A field on a record that only the server may set, even where the client owns the record and may freely edit its other fields. Approval attribution, lifecycle status, generated-asset state, and a lens version's **Definitive** status are the recurring examples.
+
+The set is wider than the one field that names the state. Anything a gate *reads* belongs in it too, or the gate is satisfiable sideways: pinning a lens version's Definitive flag while leaving its type, its lens's type, and its lens's owning workspace freely writable would just move the forgery one column over.
 
 Enforcement belongs at the database boundary, as a rule that rejects the write unless the writer is the service identity. Two tempting alternatives do not work: revoking the client's privilege on the individual field silently does nothing while they hold a write grant over the whole record, and a check in the application route is bypassed entirely by a direct API call. The guard must cover every way a forged value can enter — a record *created* already carrying one is the same breach as one *edited* into that state.
 
