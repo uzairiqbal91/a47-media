@@ -1,7 +1,7 @@
 ---
 title: "Vacuous guards: a structural grep matches the import, and a guard with no test is invisible to the negative control"
 date: "2026-07-25"
-last_updated: "2026-08-05"
+last_updated: "2026-08-06"
 category: "best-practices"
 module: "__tests__, src/lib/social, src/lib/clients, src/components/clients"
 problem_type: "best_practice"
@@ -166,7 +166,7 @@ and
 [a server-managed column guard must cover every write verb](../security-issues/server-managed-column-guard-must-cover-every-write-verb.md).
 "The identifier appears in the file" is a proxy for "the guard runs."
 
-This repo has now recorded nine distinct vacuity mechanisms, and they share no root cause:
+This repo has now recorded nine distinct vacuity mechanisms **in tests and their runners**, and they share no root cause:
 
 1. a grep guard matching the **import** rather than the call (this doc's lead case, PR #438);
 2. a fixture asserting a response shape the server never emits — [the ENG-122 post-mortem](../ui-bugs/master-lens-definitive-flag-reads-stale-json-payload-not-column.md), where the UX fix passed its own tests and shipped inert;
@@ -181,6 +181,8 @@ This repo has now recorded nine distinct vacuity mechanisms, and they share no r
 No single reading heuristic catches all nine, and the two checks below divide them unevenly. Mutation catches 1-3 because it tests the *test*. Mechanism 4 splits: where a test exists but is unfalsifiable, mutation catches it — the test stays green under the very mutation it was written for — but where the double makes a path unreachable, no test was ever written and only the diff-first sweep finds it. Mechanism 5 is diff-first only, because there is no test for mutation to start from.
 
 Mechanisms 6-8 are mutation's, but only when the mutation is aimed at the *specific* branch, derived value, or code path the check names — mutating the mechanism wholesale reddens the check for the wrong reason and certifies it anyway. Mechanism 9 defeats mutation outright, because the probe reads the runner's output to decide whether a mutation was caught: an aborted run has no failures to count and scores as a clean pass. A runner must therefore report positive evidence that work happened — a check count, an explicit total — not merely the absence of complaint. That is also the general lesson of 6-9: **mutation coverage is evidence of non-vacuity, never of completeness**, so the mutations that survive are worth writing down rather than leaving for a later reader to rediscover as a clean bill of health.
+
+**Read the nine as a census of *test* vacuity, not of guard vacuity generally.** Every mechanism above is a property of a test, a fixture, a double, or the runner reporting on them — which is this doc's subject. A **guard in production** can be vacuous in the same sense and by a mechanism none of the nine describes: a runtime conditional whose predicate reads state an earlier step in the *same request* already overwrote is unsatisfiable, so the branch it guards runs every time. That family inverts the signature the nine share. A vacuous test reports green while catching nothing; a vacuous production conditional silently *permits*, and the guarded side effect happens unconditionally — which from the outside is indistinguishable from the feature working. Both checks below are aimed at test suites and neither finds it: there is typically no test on the branch at all, and the conditional and its predicate are each individually correct, so the defect exists only in their ordering. See [a guard that queries state its own request already wrote](../logic-errors/guard-predicate-queries-state-its-own-preceding-write-already-changed.md) for the worked instance and the two questions that do find it.
 
 ## When to Apply
 
@@ -248,3 +250,4 @@ Both live in `__tests__/lib/clients/master-lens-saver.test.ts`; the second is at
 - [A server-managed column guard must cover every write verb](../security-issues/server-managed-column-guard-must-cover-every-write-verb.md) — mutation-testing guard tests, one forged column per test
 - [A test double that cannot express a failure makes that failure's handler untestable](../conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md) — the fourth mechanism, where the gap is in the double rather than in the assertion
 - [A gate proven non-vacuous by mutation testing can still be vacuous](../conventions/a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md) — mechanisms 6-9, all found in a gate that had already been mutation-tested and declared proven. Mechanism 9 is the one that breaks the probe itself.
+- [A guard that queries state its own request already wrote](../logic-errors/guard-predicate-queries-state-its-own-preceding-write-already-changed.md) — vacuity in a *production* conditional rather than a test, outside the nine above: the predicate was unsatisfiable, so the branch it guarded ran unconditionally and neither check on this page would have found it.
