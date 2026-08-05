@@ -140,7 +140,7 @@ All LLM/vision/search via OpenRouter. Full roster: [ARCHITECTURE.md](docs/ARCHIT
 |------|-------|
 | Primary | Claude Sonnet 4.5 · classifier: Haiku 4.5 |
 | Search | `GROK_SEARCH_MODEL` (Grok `:online`) · enhance-prompt: Perplexity Sonar |
-| Vision | Llama 4 Maverick (docs) · Llama 3.2 90B (YouTube) · Gemini 2.0 Flash (enhance) |
+| Vision | Llama 4 Maverick (docs) · Gemini 2.5 Flash (`GEMINI_FLASH_MODEL` — enhance, extraction, video) |
 | TTS | Qwen3-TTS (DashScope) · ElevenLabs multilingual v2 · ILMU `ilmu-tts-v2` (AI Voice studio, Malaysian BM/Manglish) |
 | Video | Seedance 2.0 (BytePlus) · Wan 2.7 / HappyHorse 1.1 (DashScope) · Kling 3.0/Turbo/Omni/Motion (ENG-205) · HeyGen Engine IV (I2V) |
 | Image | GPT Image 2 (graphics default) → Nano Banana Pro → Seedream 5.0 fallback ladder · Seedream 5.0 Pro studio only |

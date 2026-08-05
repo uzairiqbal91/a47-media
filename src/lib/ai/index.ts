@@ -85,7 +85,7 @@ export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYN
 export { sanitizeForPrompt, wrapUserContent } from './prompt-safety'
 
 // OpenRouter client
-export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, callOpenRouterVideo, parseAIResponse, VISION_MODEL, YOUTUBE_VISION_MODEL, GEMINI_FLASH_MODEL, GEMINI_VIDEO_MODEL, OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, OPENROUTER_PROVIDER_GOOGLE_VERTEX, HAIKU_MODEL, PERPLEXITY_SONAR_MODEL, GROK_SEARCH_MODEL } from './openrouter'
+export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, callOpenRouterVideo, parseAIResponse, VISION_MODEL, GEMINI_FLASH_MODEL, GEMINI_VIDEO_MODEL, OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, OPENROUTER_PROVIDER_GOOGLE_VERTEX, HAIKU_MODEL, PERPLEXITY_SONAR_MODEL, GROK_SEARCH_MODEL } from './openrouter'
 export type { OpenRouterProviderRouting } from './openrouter'
 
 // Topic-aware web search (enhance-prompt pre-pass)
