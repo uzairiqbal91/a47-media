@@ -1,7 +1,7 @@
 ---
 title: "Vacuous guards: a structural grep matches the import, and a guard with no test is invisible to the negative control"
 date: "2026-07-25"
-last_updated: "2026-07-26"
+last_updated: "2026-08-05"
 category: "best-practices"
 module: "__tests__, src/lib/social, src/lib/clients, src/components/clients"
 problem_type: "best_practice"
@@ -166,15 +166,21 @@ and
 [a server-managed column guard must cover every write verb](../security-issues/server-managed-column-guard-must-cover-every-write-verb.md).
 "The identifier appears in the file" is a proxy for "the guard runs."
 
-This repo has now recorded five distinct vacuity mechanisms, and they share no root cause:
+This repo has now recorded nine distinct vacuity mechanisms, and they share no root cause:
 
 1. a grep guard matching the **import** rather than the call (this doc's lead case, PR #438);
 2. a fixture asserting a response shape the server never emits — [the ENG-122 post-mortem](../ui-bugs/master-lens-definitive-flag-reads-stale-json-payload-not-column.md), where the UX fix passed its own tests and shipped inert;
 3. an assertion **tautological with respect to the bug** — [deriving from a constant proves provenance, not truth](deriving-from-a-constant-proves-provenance-not-truth.md);
 4. a **test double that cannot represent the failure** the test exists to catch, so a correctly written assertion describes a world the double never enters — [a test double that cannot express a failure](../conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md). The callback-never-fired stub above is one shape of it; the others are a fake whose reads hand back the objects its writes mutate (no stale read is representable, so every check-then-act test is a no-op) and a fake whose writes cannot fail (every error path has no reachable caller);
-5. a guard with **no test at all**, plus its enabler above — `objectContaining` blind to a removed key, which leaves the property with no test even though a test file exists.
+5. a guard with **no test at all**, plus its enabler above — `objectContaining` blind to a removed key, which leaves the property with no test even though a test file exists;
+6. a fixture that satisfies a **different branch** of a multi-branch predicate than the one it names, so the assertion proves only that *something* rejected the input and the branch under test can be deleted with the check still green — [a gate proven non-vacuous by mutation testing can still be vacuous](../conventions/a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md);
+7. a **derived or aggregate value left outside the per-field sweep** — every input to it is pinned and the value computed from them is not, so dropping summands passes every check while the aggregate is the number actually published (same doc);
+8. a check whose **expected value coincides with what the broken code also returns**, so the input never enters the path the check names — a negative assertion over an input that never triggers the mechanism is a tautology wearing a test's clothing (same doc);
+9. and, different in kind from the eight above, a **check runner** that evaluates its checks eagerly or otherwise lets one uncaught throw abort the batch: it truncates its own result set, and a reader or tool inferring success from the absence of reported failures cannot tell "every check passed" from "no check ran" (same doc).
 
-No single reading heuristic catches all five, and the two checks below divide them unevenly. Mutation catches 1-3 because it tests the *test*. Mechanism 4 splits: where a test exists but is unfalsifiable, mutation catches it — the test stays green under the very mutation it was written for — but where the double makes a path unreachable, no test was ever written and only the diff-first sweep finds it. Mechanism 5 is diff-first only, because there is no test for mutation to start from.
+No single reading heuristic catches all nine, and the two checks below divide them unevenly. Mutation catches 1-3 because it tests the *test*. Mechanism 4 splits: where a test exists but is unfalsifiable, mutation catches it — the test stays green under the very mutation it was written for — but where the double makes a path unreachable, no test was ever written and only the diff-first sweep finds it. Mechanism 5 is diff-first only, because there is no test for mutation to start from.
+
+Mechanisms 6-8 are mutation's, but only when the mutation is aimed at the *specific* branch, derived value, or code path the check names — mutating the mechanism wholesale reddens the check for the wrong reason and certifies it anyway. Mechanism 9 defeats mutation outright, because the probe reads the runner's output to decide whether a mutation was caught: an aborted run has no failures to count and scores as a clean pass. A runner must therefore report positive evidence that work happened — a check count, an explicit total — not merely the absence of complaint. That is also the general lesson of 6-9: **mutation coverage is evidence of non-vacuity, never of completeness**, so the mutations that survive are worth writing down rather than leaving for a later reader to rediscover as a clean bill of health.
 
 ## When to Apply
 
@@ -232,7 +238,7 @@ const insertArg = spies.insert.mock.calls[0]?.[0] as Record<string, unknown>
 expect(insertArg.json_payload).not.toHaveProperty('is_definitive')
 ```
 
-Both live in `__tests__/lib/clients/master-lens-saver.test.ts`; the second is at line 369. `__tests__/lib/clients/qa-lens-generator.test.ts:225` and `__tests__/lib/clients/master-lens-generator.test.ts` carry the same pairing with a comment explaining why `objectContaining` alone is not enough.
+Both live in `__tests__/lib/clients/master-lens-saver.test.ts`; the second is at line 385. `__tests__/lib/clients/qa-lens-generator.test.ts:225` and `__tests__/lib/clients/master-lens-generator.test.ts` carry the same pairing with a comment explaining why `objectContaining` alone is not enough.
 
 ## Related
 
@@ -240,4 +246,5 @@ Both live in `__tests__/lib/clients/master-lens-saver.test.ts`; the second is at
 - [Deriving from a constant proves provenance, not truth](deriving-from-a-constant-proves-provenance-not-truth.md) — the tautological-assertion sibling
 - [Adversarially re-review the fixes, not just the original diff](../workflow-issues/adversarially-re-review-the-fixes-not-just-the-original-diff.md) — PRs #456/#457 are a second data point: both untested guards were found in a later review round, after full green suites
 - [A server-managed column guard must cover every write verb](../security-issues/server-managed-column-guard-must-cover-every-write-verb.md) — mutation-testing guard tests, one forged column per test
-- [A test double that cannot express a failure makes that failure's handler untestable](../conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md) — the fifth mechanism, where the gap is in the double rather than in the assertion
+- [A test double that cannot express a failure makes that failure's handler untestable](../conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md) — the fourth mechanism, where the gap is in the double rather than in the assertion
+- [A gate proven non-vacuous by mutation testing can still be vacuous](../conventions/a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md) — mechanisms 6-9, all found in a gate that had already been mutation-tested and declared proven. Mechanism 9 is the one that breaks the probe itself.

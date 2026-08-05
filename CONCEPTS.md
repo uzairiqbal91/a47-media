@@ -452,7 +452,7 @@ Three shapes recur. A double whose reads hand back the objects its writes later 
 None of the three is visible in the assertions. The first two are caught by a **Mutation probe** — a test that stays green under the mutation it was written to catch is reporting on the double, not on the code. The third usually is not, because it leaves no test to revert; it surfaces instead by asking, of each new callback, which test fires it. A failure the double simulates must also be a true no-op, or the assertions that read state afterwards pass for the wrong reason.
 
 ### Mutation probe
-*Avoid:* red-then-green
+*Avoid:* red-then-green, negative control
 
 The house check that a guard is not vacuous: change exactly one thing in the source that removes the guard, run the tests that should cover it, confirm the *predicted* test goes red, then restore and re-confirm green. It is a targeted manual check scoped to the change under review, not a mutation-testing framework or a codebase-wide sweep.
 
@@ -461,6 +461,11 @@ The bar is isolation, not redness. A probe that removes a whole mechanism and re
 For a guard over a derived value the probe is not merely the cheapest check but the only practical one, since the tautology there is algebraic rather than visible (see **Vacuous guard**). Mutate each input the guard's own description claims it protects, one at a time: a guard that survives all of them is measuring something else, and the survivor set names what it actually measures.
 
 The probe has two failure modes of its own, and both report a survivor that is not one. A mutation whose pattern does not match leaves the source untouched, so the suite runs against clean code and stays green — the probe scores that as a surviving mutation and indicts a guard that is fine. And a probe that reads the run's output for a *failure* signal cannot tell a clean pass from a run that never produced output at all, which is the ninth vacuity cause defeating the instrument sent to detect it. So a probe asserts two things before it believes its own verdict: that the source actually changed, and that the run actually reported checks. Coverage established this way is evidence of non-vacuity, never of completeness — the survivors that remain are worth writing down rather than leaving for a future reader to rediscover as a clean bill of health.
+
+### Structural marker
+A pattern matched against the *text* of a discovered set of files to assert every member carries some rule — the standing cheap check that a newly added surface has not silently skipped a convention.
+
+A marker's characteristic failure is matching something other than the rule: an identifier survives in an import or a comment long after the call it named is gone, and a proximity match is satisfied by an unrelated occurrence that happens to fall inside its window. What makes a marker discriminate is binding it to its own use — matching the construct that *consumes* the rule's result, not merely the name that invokes it. Even bound, a marker is a **discovery backstop and never the proof**: its job is to fail loudly when a new surface appears without the rule, while a behavioural suite that drives each surface is what proves the rule holds. The pair needs a completeness assertion tying the discovered set to the set the behavioural suite actually drives, or a new surface satisfies the cheap text match alone and nothing notices.
 
 ### Review round
 One numbered pass of adversarial review, where every round after the first takes **the previous round's fix diff** as its subject rather than the original change. Rounds exist because a fix written under review pressure is the least-reviewed code on a branch: it is framed by the finding rather than by the system, it is labelled as a review fix and so reads as already vetted, and it lands after the careful reading of the change is over.
