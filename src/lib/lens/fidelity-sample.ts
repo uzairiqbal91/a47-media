@@ -318,23 +318,25 @@ export interface ContainedDocument {
 export function containFidelitySample(document: string): ContainedDocument {
   const scan = scanLines(document)
 
-  // Fence-AWARE first. The fence-blind pass below is a rescue for a document whose fence structure
-  // hid its only heading — not a mode the whole document switches into. Making it document-wide
-  // was a regression: a `## ` line inside a code block in the sample then acted as a terminator and
-  // pushed the sample's tail outside the wrapper.
+  // Fence-AWARE first. The fence-blind pass below is a rescue for headings a stray fence hid — not
+  // a mode the whole document switches into. Making it document-wide was a regression: a `## ` line
+  // inside a code block then acted as a terminator and pushed the sample's tail outside the wrapper.
   const aware = wrapSections(document, scan.lines, false)
-  if (aware.sections > 0 || !scan.unclosedFence) {
-    // The flag tracks the DOCUMENT, not which pass ran. An unclosed fence also makes a section run
-    // to end-of-document, which over-captures real guidance into the wrapper — the opposite error
-    // to the rescue below, and just as much worth a log line.
-    return { ...aware, fenceStructureDistrusted: scan.unclosedFence }
-  }
+  if (!scan.unclosedFence) return { ...aware, fenceStructureDistrusted: false }
 
-  // Zero sections AND a fence left open: the fence structure is what hid the heading. Retry with
-  // headings matched fence-blind, while section ENDS stay fence-aware so a fenced `## ` still
-  // cannot terminate anything.
+  // A fence was left open, so fence state cannot be trusted to say what is a heading. Try matching
+  // headings fence-blind too and keep whichever pass CONTAINS MORE.
+  //
+  // Gating this on `aware.sections === 0` was too narrow and leaked: a document whose FIRST sample
+  // is visible and whose SECOND is hidden inside an unclosed fence — after the first section has
+  // already been terminated by a real H2 — found one section, skipped the rescue, and shipped the
+  // second sample raw. Comparing the two passes covers that shape without widening anything else.
+  //
+  // Section ENDS stay fence-aware in BOTH passes (see `findSectionEnd`), which is what stops this
+  // from reintroducing the round-4 defect: `ignoreFenceForHeadings` moves starts only.
   const rescued = wrapSections(document, scan.lines, true)
-  return { ...rescued, fenceStructureDistrusted: true }
+  const best = rescued.sections > aware.sections ? rescued : aware
+  return { ...best, fenceStructureDistrusted: true }
 }
 
 /** One containment pass. `ignoreFenceForHeadings` only affects which lines can START a section. */

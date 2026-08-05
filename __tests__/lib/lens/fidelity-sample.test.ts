@@ -573,6 +573,12 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
     ]) {
       expect(containFidelitySample(doc).fenceStructureDistrusted).toBe(false)
     }
+
+    // The flag alone cannot say which PASS ran — it is derived from `unclosedFence`. This does:
+    // a fenced heading in a well-formed document must stay invisible, which is false the moment
+    // headings are matched fence-blind.
+    const fencedOnly = '# Acme\n\n```md\n## Voice Fidelity Sample\n\n> Citing 4.2%.\n```\n'
+    expect(containFidelitySample(fencedOnly).sections).toBe(0)
   })
 
   it('a TAB-indented "##" inside the sample is code, not a terminator', () => {
@@ -615,6 +621,43 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
     expect(result.text.indexOf('## Metadata')).toBeGreaterThan(
       result.text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`),
     )
+  })
+
+  it('a visible first sample does not suppress the rescue for a hidden second', () => {
+    // The leak a "rescue only when zero sections" gate allowed: the first sample is visible and its
+    // section is TERMINATED by a real H2, so the second — hidden inside an unclosed fence further
+    // down — is neither wrapped by the first section nor recovered. It shipped raw with
+    // `sections: 1`, which is also the count the master warning treats as healthy.
+    const doc = [
+      '## Voice Fidelity Sample',
+      '',
+      '> First, citing 4.2%.',
+      '',
+      '## Metadata',
+      '',
+      '| a | b |',
+      '',
+      '```',
+      '',
+      '## Voice Fidelity Sample',
+      '',
+      '> Second, citing 9.9%.',
+    ].join('\n')
+
+    const result = containFidelitySample(doc)
+    expect(result.fenceStructureDistrusted).toBe(true)
+    assertNoFigureEscaped(result.text, ['4.2%', '9.9%'])
+  })
+
+  it('reports the distrust flag on the rescue path itself', () => {
+    // Both other flag assertions take the fence-AWARE path, so nothing pinned the branch that
+    // hard-codes it.
+    const doc = '# Acme\n\n```md\n\n## Voice Fidelity Sample\n\n> Citing 4.2%.'
+    const result = containFidelitySample(doc)
+
+    expect(result.sections).toBe(1)
+    expect(result.fenceStructureDistrusted).toBe(true)
+    assertNoFigureEscaped(result.text, ['4.2%'])
   })
 
   it('leaves non-sample guidance OUTSIDE the wrapper', () => {
@@ -704,6 +747,19 @@ describe('a containment miss is loud, and human surfaces never see the wrapper',
         })
       }
       expect(warn).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('warns when the document leaves a code fence unclosed', () => {
+    // The only operator-visible signal for the over-capture-to-EOF shape. Deleting the branch
+    // turned nothing red before this.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      assembleLens(versionWith(`${DOC}\n\n\`\`\`md\nnever closed\n`))
+      expect(warn).toHaveBeenCalled()
+      expect(warn.mock.calls.some((c) => String(c[0]).includes('unclosed'))).toBe(true)
     } finally {
       warn.mockRestore()
     }

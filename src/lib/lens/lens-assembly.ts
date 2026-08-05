@@ -251,10 +251,6 @@ export function assembleLens(
 
     const contained = containFidelitySample(doc)
 
-    // The containment cannot tell a reworded heading from a lens type that never had the section,
-    // so a miss on a MASTER document is the one case worth saying out loud. Without this the guard
-    // fails silently in exactly the direction it exists to prevent, and `fidelitySampleContained`
-    // reaches no caller that could notice.
     if (contained.fenceStructureDistrusted) {
       console.warn(
         '[assembleLens] lens document leaves a code fence unclosed. Section boundaries are ' +
@@ -263,6 +259,10 @@ export function assembleLens(
       )
     }
 
+    // The containment cannot tell a reworded heading from a lens type that never had the section,
+    // so a miss on a MASTER document is the one case worth saying out loud. Without this the guard
+    // fails silently in exactly the direction it exists to prevent, and `fidelitySampleContained`
+    // reaches no caller that could notice.
     if (version.lens_type === 'master' && contained.sections !== 1) {
       console.warn(
         `[assembleLens] master lens document yielded ${contained.sections} Voice Fidelity Sample ` +
