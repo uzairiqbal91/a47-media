@@ -20,8 +20,10 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
-import { firstOrSelf, type LensWithVersions, type LensVersionRow, type BrandKitRow } from '@/lib/supabase/utils'
+import { assembleLensText, LensBudgetExceededError } from '@/lib/lens/lens-assembly'
+import { resolveApprovedLensVersion, type ApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
+import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
@@ -181,31 +183,43 @@ export async function resolveWorkspaceVoiceSlug(
 }
 
 /**
- * The lens version the agent prompt must read — deterministic, matching what the generation pipeline
- * renders (#349b / R1). `is_current` is scoped per `(lens_id, lens_type)`, so a single lens can carry
- * up to three `is_current = true` rows (`qa`/`sample`/`master`); a bare `is_current` filter is
- * non-unique and picking the first row is arbitrary. So: fetch every current version, then pick in JS —
- * prefer the `is_definitive = true` row (only master lenses ever have one → this is the definitive
- * version the `orchestrator.prepareRun` render selects for client/master workspaces), else the max
- * `version_number` (the newest current version, for personal `qa`/`sample` lenses that have no
- * definitive). A blind `is_definitive = true` filter would return zero rows for personal lenses.
+ * The lens version the agent prompt must read — deterministic, and the SAME version every other
+ * reader resolves (#349b / R1, then U3 / R26).
+ *
+ * This used to filter `is_current = true` and prefer a definitive row *among the results*. That is
+ * correct right up until a re-generate, after which the promoted version is no longer current, drops
+ * out of the result set, and the agent's brand document silently becomes the newest UNAPPROVED
+ * draft — while `orchestrator.prepareRun`, reading the same data through a stricter filter, refused
+ * to load at all. `resolveApprovedLensVersion` is now the one definition both use; see its module
+ * header for why the currency filter has to come off and why the fallback is keyed on the lens's
+ * TYPE rather than on whether it happens to hold a promoted version today.
+ *
  * `lens_versions` is NOT soft-deleted (no `archived_at`) — filtering on it 400s. Never throws.
  */
 async function loadCurrentLensVersion(
   lensId: string,
   client: SupabaseClient,
-): Promise<LensVersionRow | null> {
-  const { data, error } = await client
-    .from('lens_versions')
-    .select('id, version_number, is_definitive, json_payload')
-    .eq('lens_id', lensId)
-    .eq('is_current', true)
-  if (error) return null
-  const rows = (data ?? []) as LensVersionRow[]
-  if (rows.length === 0) return null
-  const definitive = rows.find((r) => r.is_definitive === true)
-  if (definitive) return definitive
-  return rows.reduce((best, r) => (r.version_number > best.version_number ? r : best), rows[0])
+): Promise<ApprovedLensVersion | null> {
+  // Returns `ApprovedLensVersion`, NOT `LensVersionRow`. The two differ in exactly the field that
+  // matters here: `LensVersionRow` does not declare `lens_type`, and `assembleLens` THROWS on a row
+  // whose `lens_type` key is absent (the full-document key is `<lens_type>_lens_md`). Casting down
+  // to it compiled only because the cast erased the one guarantee the caller depends on, leaving
+  // the code correct by accident of what the resolver happens to SELECT today.
+  const resolved = await resolveApprovedLensVersion(client, lensId)
+
+  // A read FAILURE does not throw — the resolver is never-throwing by contract — so it would not
+  // reach `loadBrandIdentity`'s catch, and the workspace would lose its voice with nothing but a
+  // debug line to say so. Alert here instead. `awaiting_promotion` and `none` are deliberately
+  // NOT alerted: those are ordinary states, not failures.
+  if (resolved.outcome === 'error') {
+    await reportBrandVoiceFailure(client, {
+      dedupeKey: lensId,
+      message: 'Lens version lookup failed; the agent brand document has NO voice',
+      context: { lensId, surface: 'loadCurrentLensVersion' },
+    }).catch(() => {})
+  }
+
+  return resolved.version ?? null
 }
 
 /**
@@ -289,9 +303,10 @@ export async function loadBrandIdentity(
     // not whatever `firstOrSelf` returned arbitrarily.
     const version = lens ? await loadCurrentLensVersion(lens.id, serviceClient) : null
     const lensPayload = (version?.json_payload as Record<string, unknown> | null) ?? null
-    const lensMarkdown = lensPayload
-      ? lensDataToMarkdown(lensPayload as unknown as Parameters<typeof lensDataToMarkdown>[0])
-      : null
+    // U2 / R9, R25: the agent's brand document now carries the whole approved lens rather than a
+    // six-field reconstruction of it, through the same helper the automation paths use — so
+    // "what the agent thinks the brand is" and "what the writer reads" cannot drift apart.
+    const lensMarkdown = assembleLensText(version, null)
 
     const kit = firstOrSelf(
       (ws?.brand_kits ?? null) as
@@ -326,7 +341,36 @@ export async function loadBrandIdentity(
       video,
       voice: { tts, narrationSlug: video.voiceSlug },
     }
-  } catch {
+  } catch (err) {
+    // Still never throws — image generation and the agent prompt must never be blocked on
+    // branding. But it must not be SILENT either: since U2 the lens assembly throws above its
+    // derived budget (AE7), and an empty brand identity is exactly the "voice never reached the
+    // model" failure this plan exists to close. Swallowing that without a trace would make the
+    // loud budget check quiet again, one layer up.
+    //
+    // A log alone is not a trace anyone sees, so this also raises ONE deduplicated `ops_alerts`
+    // row. The budget breach is named separately because its response differs: every other error
+    // here is "retry / investigate", while an over-budget lens is a document that must be
+    // shortened or a cap that must be raised, and it will fail identically on every subsequent
+    // generation for this workspace until someone does one of those.
+    const overBudget = err instanceof LensBudgetExceededError
+    console.error('[brand-identity] falling back to an EMPTY identity', {
+      workspaceId,
+      overBudget,
+      err,
+    })
+    await reportBrandVoiceFailure(serviceClient, {
+      dedupeKey: workspaceId,
+      message: overBudget
+        ? 'Lens document is over budget; the agent and image generation ran with NO brand identity'
+        : 'Brand identity load failed; the agent and image generation ran with NO brand identity',
+      context: {
+        workspaceId,
+        surface: 'loadBrandIdentity',
+        overBudget,
+        error: err instanceof Error ? err.message : String(err),
+      },
+    }).catch(() => {})
     return emptyIdentity(workspaceId)
   }
 }

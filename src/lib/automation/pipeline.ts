@@ -37,7 +37,7 @@ import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/co
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
-import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
+import { assembleLensText } from '@/lib/lens/lens-assembly'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
@@ -104,7 +104,7 @@ export async function generateAnglesForRun(
         news_id, title, deep_research_article, sources, date
       ),
       lens_versions!runs_lens_version_id_fkey (
-        id, json_payload, is_definitive,
+        id, json_payload, is_definitive, lens_type,
         lenses!lens_versions_lens_id_fkey ( id, name )
       ),
       format_specs!runs_format_spec_id_fkey (
@@ -122,9 +122,7 @@ export async function generateAnglesForRun(
   const lensVersion = run.lens_versions
   const format = run.format_specs
 
-  const lensMarkdown = lensVersion.json_payload
-    ? lensDataToMarkdown(lensVersion.json_payload)
-    : '(No creator lens defined)'
+  const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
 
   const brandContext = run.brand_context_cache || ''
 
@@ -204,7 +202,7 @@ export async function generateStoryboardForRun(
         news_id, title, deep_research_article, sources, date
       ),
       lens_versions!runs_lens_version_id_fkey (
-        id, json_payload,
+        id, json_payload, lens_type,
         lenses!lens_versions_lens_id_fkey ( id, name )
       ),
       format_specs!runs_format_spec_id_fkey (
@@ -245,9 +243,7 @@ export async function generateStoryboardForRun(
   const lensVersion = run.lens_versions
   const format = run.format_specs
 
-  const lensMarkdown = lensVersion.json_payload
-    ? lensDataToMarkdown(lensVersion.json_payload)
-    : '(No creator lens defined)'
+  const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
 
   const brandContext = run.brand_context_cache || ''
   const formatType = format.format.toLowerCase()
@@ -473,7 +469,7 @@ export async function generateContentForRun(
     .select(`
       *,
       lens_versions!runs_lens_version_id_fkey (
-        id, json_payload, is_definitive,
+        id, json_payload, is_definitive, lens_type,
         lenses!lens_versions_lens_id_fkey ( id, name )
       ),
       format_specs!runs_format_spec_id_fkey (
@@ -517,9 +513,7 @@ export async function generateContentForRun(
   // Attached to the single insert funnel at the bottom, alongside client_workspace_id.
   let provenanceSources = normalizeSources(news?.sources)
 
-  const lensMarkdown = lensVersion.json_payload
-    ? lensDataToMarkdown(lensVersion.json_payload)
-    : '(No creator lens defined)'
+  const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
 
   const brandContext = run.brand_context_cache || ''
 

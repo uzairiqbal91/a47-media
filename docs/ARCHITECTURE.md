@@ -367,7 +367,7 @@ The House Lens is the brand-voice filter that turns generic news into masthead-s
 ### Where lenses live now (Jul 2026)
 
 - Lens authoring happens **per client workspace**: `/dashboard/clients/[workspaceId]/qa-lens` and `…/sample-lens` (with print views), and the workspace **Brand** tab (`/w/[workspaceId]/brand`).
-- The agent path does not read `lenses` directly — it uses the workspace's **brand kit + approved editorial guidelines** as the voice source (see WORKSPACE-MODEL.md). Agent-driven automations write `lens_id = NULL` for the same reason.
+- The agent path **does** read the lens: `loadBrandIdentity` resolves the workspace's lens through `resolveApprovedLensVersion` and puts the whole approved document into the agent's brand document (ENG-235/236, Aug 2026). The brand kit and approved editorial guidelines sit alongside it, not instead of it. Agent-driven automations still write `lens_id = NULL` on the `runs` row — that is about which run a lens version is pinned to, not about whether the agent sees the voice.
 - A read-only export of the merged voice exists at `GET /api/v1/clients/[workspaceId]/master-lens.md` (token: `MASTER_LENS_EXPORT_TOKEN`).
 - **Removed**: the standalone `/dashboard/lens` wizard + `/api/lens/*` + `src/components/lens/` (retired with the Figma/lens-wizard retirement, #408/#411, Jul 2026).
 

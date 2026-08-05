@@ -178,7 +178,37 @@ export async function saveMasterLens(
     }
   }
 
-  // ─── Step 5: insert new version ───
+  // ─── Step 5: demote BEFORE inserting (U1 / KTD5) ───
+  //
+  // This used to run after the insert, as a best-effort "paranoia cleanup" that logged its own
+  // error and carried on. That ordering transiently put two Definitive rows on one lens, which
+  // `lens_versions_one_definitive_per_lens` now rejects — so left as it was, EVERY save of a
+  // Definitive lens would 23505 and surface as a 500. `promote_master_to_definitive` has always
+  // cleared before it set; this matches it.
+  //
+  // A failed demote now aborts instead of logging. It has to: the insert below would either hit
+  // the unique index or, if the index were ever dropped, restore exactly the two-Definitive state
+  // the index exists to prevent — and the old code's console.error was the only trace either way.
+  //
+  // The cost of the order is a window between the demote and the insert in which the lens has no
+  // Definitive version. That window is only reachable when the insert itself fails, which already
+  // leaves the lens with no CURRENT version (step 4 cleared it), so a failed save was never
+  // half-safe. The saver throws in that case and the operator retries from a visible error.
+  if (current.is_definitive) {
+    const { error: demoteErr } = await client
+      .from('lens_versions')
+      .update({ is_definitive: false })
+      .eq('lens_id', params.lensId)
+      .eq('is_definitive', true)
+
+    if (demoteErr) {
+      throw new Error(
+        `Failed to demote prior Definitive version for lens ${params.lensId}: ${demoteErr.message}`
+      )
+    }
+  }
+
+  // ─── Step 6: insert new version ───
   // We do the version_number arithmetic directly here (rather than calling
   // insertLensVersion) because we need to preserve the prior is_definitive
   // flag on the new row — insertLensVersion always inserts with
@@ -200,6 +230,36 @@ export async function saveMasterLens(
     .single()
 
   if (insertErr || !inserted) {
+    // COMPENSATING RESTORE. Steps 4-6 are three separate PostgREST calls with no transaction
+    // between them, so by the time we get here the demote at step 5 has already COMMITTED: the
+    // lens holds no Definitive version, and its client's approved voice has silently stopped
+    // existing. Every later reader sees that — `resolveApprovedLensVersion` falls to
+    // `awaiting_promotion` and `prepareRun` refuses to generate for the workspace.
+    //
+    // Put the flag back before surfacing the failure. The service client is exempt from the U1
+    // trigger, and the partial unique index is unoccupied at this exact point (we demoted and the
+    // insert did not land), so the restore is legal and cannot itself 23505.
+    //
+    // This narrows the window; it does not remove it. A process death between the demote and here
+    // still strands the lens, and step 4's `is_current` clear has the same shape and predates this
+    // change. The real fix is one SECURITY DEFINER RPC holding all three writes, matching what
+    // `promote_master_to_definitive` already does — tracked as follow-up, not attempted here.
+    if (current.is_definitive) {
+      const { error: restoreErr } = await client
+        .from('lens_versions')
+        .update({ is_definitive: true })
+        .eq('id', current.id)
+
+      if (restoreErr) {
+        // Do NOT mask the original failure with this one, and do not swallow it either: the lens
+        // is now genuinely without a Definitive version and needs an operator.
+        console.error(
+          `[master-lens-saver] CRITICAL: insert failed AND the compensating restore failed for lens ${params.lensId}; ` +
+            `version ${current.id} is no longer Definitive: ${restoreErr.message}`
+        )
+      }
+    }
+
     throw new Error(
       `Failed to insert new master version for lens ${params.lensId}: ${
         insertErr?.message ?? 'unknown error'
@@ -207,25 +267,10 @@ export async function saveMasterLens(
     )
   }
 
-  // ─── Step 6: if the new version is Definitive, ensure ALL other versions
-  // for this lens have is_definitive = false (paranoia — only one Definitive
-  // at a time, even though we just inherited the flag from the previous
-  // current version).
-  if (current.is_definitive) {
-    const { error: paranoiaErr } = await client
-      .from('lens_versions')
-      .update({ is_definitive: false })
-      .eq('lens_id', params.lensId)
-      .neq('id', inserted.id as string)
-      .eq('is_definitive', true)
-
-    if (paranoiaErr) {
-      // Don't fail the save — the new row is already in place. Log and move on.
-      console.error(
-        `[master-lens-saver] paranoia cleanup failed for lens ${params.lensId}: ${paranoiaErr.message}`
-      )
-    }
-  }
+  // The old step 6 lived here: a post-insert sibling demote whose error was logged and
+  // swallowed. It is now step 5 above, before the insert, and it aborts. Do not restore a
+  // second demote here — one-Definitive-per-lens is a database fact now, not a convention this
+  // function upholds by sweeping up after itself.
 
   return {
     status: 'ok',

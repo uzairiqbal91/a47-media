@@ -1,0 +1,657 @@
+/**
+ * U1 — the definitive flag, and the three columns the unlock gate reads with it.
+ *
+ * ─── Why this file runs against a real Postgres ───
+ *
+ * After KD11 the workspace unlock gate certifies that a Definitive master lens EXISTS for a
+ * workspace, not that a human read it. The database guard (R16, R30) and the workspace-scoped
+ * predicate (R17) are therefore the only controls left on the gate. A mocked `.rpc()` or a
+ * `vi.fn()` chain returns whatever the test author wrote down; it cannot tell you whether the
+ * trigger fires, whether the index rejects, or whether a `REVOKE` actually revoked. This
+ * repository has a two-month-old scar from exactly that (`promote-master-definitive.test.ts`
+ * header). So: real rows, real roles, real refusals.
+ *
+ * ─── The false negative this file is built to avoid ───
+ *
+ * `SET LOCAL ROLE authenticated` re-enables RLS, and a BEFORE trigger never fires on a row RLS
+ * filtered out. A probe that forges a write against a row it cannot see reports a *working*
+ * guard as broken and — worse — reports a MISSING guard as working, because zero rows updated
+ * looks like nothing happened. Every refusal assertion below therefore pairs with a
+ * reachability assertion: the same actor, on the same row, writing an UNGUARDED column, must
+ * get `rowCount === 1`. If that pair ever inverts, the probe is lying and says so.
+ * See docs/solutions/database-issues/supabase-before-update-guard-verification-set-role-false-negative.md.
+ *
+ * ─── Where the plan's test scenarios landed ───
+ *
+ * U1's scenario list asks for "the service identity's carry-forward insert succeeds while a
+ * prior version of the same lens is still Definitive — the case a real save always presents",
+ * AND for "a second version of the same lens cannot be set definitive once the index exists".
+ * Those two cannot both be literally true: the partial unique index is precisely what makes
+ * two simultaneously-Definitive rows impossible. The first scenario describes the save as it
+ * behaved BEFORE KTD5 — which is why KTD5 reorders the saver to demote before it inserts.
+ * Both intents are kept, split across `demote-then-insert is what a real save now does` (the
+ * new order succeeds and leaves exactly one Definitive row) and `the OLD insert-then-demote
+ * order is rejected by the index` — the latter being the proof that the reorder in
+ * `master-lens-saver.ts` is load-bearing rather than cosmetic.
+ */
+import { describe, it, expect, afterAll } from 'vitest'
+import type { PoolClient } from 'pg'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { asAdmin, asRole, closePool, pgErrorCode, seedUser, seedWorkspace } from './db'
+
+afterAll(closePool)
+
+const GUARD_FNS = [
+  'public.lens_versions_block_client_definitive_writes()',
+  'public.lenses_block_client_gate_writes()',
+] as const
+
+const MIGRATION = join(
+  process.cwd(),
+  'supabase/migrations/20260805_lens_definitive_guard_and_uniqueness.sql',
+)
+
+/**
+ * Pull a statement block out of the shipped migration by its marker comments.
+ *
+ * The remediation test below has to run the dedupe for real, and a hand-copied duplicate of it
+ * in this file would drift from the migration the day someone edits one and not the other —
+ * leaving a green test for SQL that no longer ships. Reading the file binds the two together.
+ */
+function migrationBlock(marker: string): string {
+  const sql = readFileSync(MIGRATION, 'utf8')
+  const open = `-- ══ ${marker} ══`
+  const close = `-- ══ /${marker} ══`
+  const start = sql.indexOf(open)
+  const end = sql.indexOf(close)
+  if (start === -1 || end === -1) {
+    throw new Error(
+      `Migration is missing the ${marker} markers this test extracts. Do not delete them: ` +
+        `they are what keeps the remediation assertion bound to the SQL that actually ships.`,
+    )
+  }
+  return sql.slice(start + open.length, end).trim()
+}
+
+interface LensFixture {
+  ownerId: string
+  workspaceId: string
+  lensId: string
+  versionId: string
+}
+
+/** A master lens scoped to a workspace the owner created — the shape the gate will read. */
+async function seedMasterLens(
+  db: PoolClient,
+  opts: { definitive?: boolean; isStaff?: boolean } = {},
+): Promise<LensFixture> {
+  const ownerId = await seedUser(db, { isStaff: opts.isStaff ?? true })
+  const workspaceId = await seedWorkspace(db, ownerId)
+  await db.query(`UPDATE client_workspaces SET am_user_id = $1 WHERE id = $2`, [
+    ownerId,
+    workspaceId,
+  ])
+
+  const { rows: lens } = await db.query<{ id: string }>(
+    `INSERT INTO lenses (publisher_id, name, client_workspace_id, lens_type)
+     VALUES ($1, 'Master Lens', $2, 'master') RETURNING id`,
+    [ownerId, workspaceId],
+  )
+  const { rows: version } = await db.query<{ id: string }>(
+    `INSERT INTO lens_versions (lens_id, version_number, json_payload, is_current, is_definitive, lens_type, created_by)
+     VALUES ($1, 1, '{"master_lens_md": "# Lens"}'::jsonb, true, $2, 'master', $3) RETURNING id`,
+    [lens[0].id, opts.definitive ?? false, ownerId],
+  )
+
+  return { ownerId, workspaceId, lensId: lens[0].id, versionId: version[0].id }
+}
+
+/**
+ * A legacy operator lens — `client_workspace_id` and `lens_type` both NULL — carrying a
+ * Definitive `qa` version. Production holds 50 of these (created 2026-01-28 … 2026-06-30,
+ * before the Clients pipeline), every one owned by an ordinary publisher who can reach it
+ * through `lenses_update_own` / `lens_versions_update_own`. They are the raw material for the
+ * R30 attack: retype the version, rescope the lens, and a workspace unlocks on a lens nobody
+ * ever promoted.
+ */
+async function seedLegacyDefinitiveLens(db: PoolClient): Promise<LensFixture> {
+  const ownerId = await seedUser(db, { isStaff: false })
+  const workspaceId = await seedWorkspace(db, ownerId)
+
+  const { rows: lens } = await db.query<{ id: string }>(
+    `INSERT INTO lenses (publisher_id, name) VALUES ($1, 'Legacy Lens') RETURNING id`,
+    [ownerId],
+  )
+  const { rows: version } = await db.query<{ id: string }>(
+    `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type, created_by)
+     VALUES ($1, 1, true, true, 'qa', $2) RETURNING id`,
+    [lens[0].id, ownerId],
+  )
+
+  return { ownerId, workspaceId, lensId: lens[0].id, versionId: version[0].id }
+}
+
+interface Attempt {
+  /** SQLSTATE of the refusal, or undefined if the write was allowed through. */
+  code: string | undefined
+  /** Rows the forged write touched. 0 with no error means RLS ate it — see the header. */
+  rowCount: number
+  /** Rows an UNGUARDED write by the same actor on the same row touched. Must be 1. */
+  reachable: number
+}
+
+/**
+ * Run a forged write as a token-bearing owner, and prove in the same breath that the actor
+ * could actually reach the row. `reachable` is the anti-false-negative half.
+ */
+async function forge(
+  ownerId: string,
+  forgedSql: string,
+  forgedParams: unknown[],
+  reachabilitySql: string,
+  reachabilityParams: unknown[],
+): Promise<Attempt> {
+  return asRole('authenticated', ownerId, async (db) => {
+    const probe = await db.query(reachabilitySql, reachabilityParams)
+    const reachable = probe.rowCount ?? 0
+    try {
+      const res = await db.query(forgedSql, forgedParams)
+      return { code: undefined, rowCount: res.rowCount ?? 0, reachable }
+    } catch (err) {
+      return { code: pgErrorCode(err), rowCount: 0, reachable }
+    }
+  })
+}
+
+describe('R16 — the definitive flag is not writable by a token-bearing caller', () => {
+  it('refuses an owner flipping is_definitive true on UPDATE (AE5)', async () => {
+    const f = await asAdmin((db) => seedMasterLens(db, { definitive: false }))
+
+    const attempt = await forge(
+      f.ownerId,
+      `UPDATE lens_versions SET is_definitive = true WHERE id = $1`,
+      [f.versionId],
+      // Unguarded column, same row, same actor: json_payload. If this is 0, the actor never
+      // reached the row and the refusal assertion below would be meaningless.
+      `UPDATE lens_versions SET json_payload = '{"master_lens_md": "# Edited"}'::jsonb WHERE id = $1`,
+      [f.versionId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('refuses an owner INSERTing a row born Definitive', async () => {
+    const f = await asAdmin((db) => seedMasterLens(db, { definitive: false }))
+
+    const attempt = await forge(
+      f.ownerId,
+      `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type)
+       VALUES ($1, 99, false, true, 'master')`,
+      [f.lensId],
+      // The INSERT arm's reachability probe is an insert the guard must NOT block: same
+      // table, same lens, flag false. If THIS is refused the guard has become a blanket
+      // write block and the refusal above proves nothing about is_definitive.
+      `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type)
+       VALUES ($1, 98, false, false, 'master')`,
+      [f.lensId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('leaves an unguarded column writable — the guard is not a blanket block', async () => {
+    const f = await asAdmin((db) => seedMasterLens(db, { definitive: true }))
+
+    const res = await asRole('authenticated', f.ownerId, (db) =>
+      db.query(`UPDATE lens_versions SET json_payload = '{"x": 1}'::jsonb WHERE id = $1`, [
+        f.versionId,
+      ]),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+})
+
+describe('R16 — the four legitimate service-identity writes still succeed', () => {
+  it('admits the always-false insert (insertLensVersion)', async () => {
+    const f = await asAdmin((db) => seedMasterLens(db))
+
+    const res = await asRole('service_role', null, (db) =>
+      db.query(
+        `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type)
+         VALUES ($1, 2, true, false, 'master')`,
+        [f.lensId],
+      ),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('admits the carry-forward insert that preserves Definitive across an edit', async () => {
+    // The trigger's service arm, isolated from the index: the prior Definitive row has already
+    // been demoted, which is the order KTD5 puts the saver in.
+    const f = await asAdmin((db) => seedMasterLens(db, { definitive: true }))
+
+    const res = await asRole('service_role', null, async (db) => {
+      await db.query(`UPDATE lens_versions SET is_definitive = false WHERE lens_id = $1`, [
+        f.lensId,
+      ])
+      return db.query(
+        `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type)
+         VALUES ($1, 2, true, true, 'master')`,
+        [f.lensId],
+      )
+    })
+
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('admits the sibling-demote update', async () => {
+    const f = await asAdmin((db) => seedMasterLens(db, { definitive: true }))
+
+    const res = await asRole('service_role', null, (db) =>
+      db.query(`UPDATE lens_versions SET is_definitive = false WHERE id = $1`, [f.versionId]),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('admits the promotion routine, and leaves its target Definitive', async () => {
+    // `promote_master_to_definitive` is SECURITY DEFINER, which changes the USER but not
+    // `auth.role()` — that reads request.jwt.claims, which the caller owns. So the trigger
+    // fires inside the function body with the caller's role, and a promotion issued by a
+    // service client takes the exempt arm. This test is the one that would go red if the
+    // guard were written against `current_user` instead.
+    const promoted = await asAdmin(async (db) => {
+      const f = await seedMasterLens(db, { definitive: false })
+      return { f }
+    }).then(({ f }) =>
+      asRole('service_role', null, async (db) => {
+        const { rows } = await db.query<{ status: string }>(
+          `SELECT status FROM promote_master_to_definitive($1, $2, $3)`,
+          [f.lensId, f.versionId, f.ownerId],
+        )
+        const { rows: after } = await db.query<{ is_definitive: boolean }>(
+          `SELECT is_definitive FROM lens_versions WHERE id = $1`,
+          [f.versionId],
+        )
+        return { status: rows[0].status, isDefinitive: after[0].is_definitive }
+      }),
+    )
+
+    expect(promoted.status).toBe('ok')
+    expect(promoted.isDefinitive).toBe(true)
+  })
+
+  it('admits a claim-less ops session, so hand-run migrations keep working', async () => {
+    // auth.role() IS NULL is the escape hatch every guard in this repo carries. Without it the
+    // migration that creates the trigger could not run its own remediation UPDATE.
+    const res = await asAdmin(async (db) => {
+      const f = await seedMasterLens(db, { definitive: false })
+      return db.query(`UPDATE lens_versions SET is_definitive = true WHERE id = $1`, [f.versionId])
+    })
+
+    expect(res.rowCount).toBe(1)
+  })
+})
+
+describe('R30 — the gate cannot be satisfied by retyping or rescoping', () => {
+  it('refuses an owner retyping a Definitive version to master', async () => {
+    const f = await asAdmin((db) => seedLegacyDefinitiveLens(db))
+
+    const attempt = await forge(
+      f.ownerId,
+      `UPDATE lens_versions SET lens_type = 'master' WHERE id = $1`,
+      [f.versionId],
+      `UPDATE lens_versions SET json_payload = '{"x": 1}'::jsonb WHERE id = $1`,
+      [f.versionId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('refuses an owner rescoping a lens into a workspace', async () => {
+    const f = await asAdmin((db) => seedLegacyDefinitiveLens(db))
+
+    const attempt = await forge(
+      f.ownerId,
+      `UPDATE lenses SET client_workspace_id = $1 WHERE id = $2`,
+      [f.workspaceId, f.lensId],
+      `UPDATE lenses SET name = 'renamed' WHERE id = $1`,
+      [f.lensId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('refuses an owner retyping a lens row to master', async () => {
+    const f = await asAdmin((db) => seedLegacyDefinitiveLens(db))
+
+    const attempt = await forge(
+      f.ownerId,
+      `UPDATE lenses SET lens_type = 'master' WHERE id = $1`,
+      [f.lensId],
+      `UPDATE lenses SET name = 'renamed' WHERE id = $1`,
+      [f.lensId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('refuses an owner re-parenting a Definitive version onto another lens they own', async () => {
+    // The same rescope one table over: move the Definitive row itself rather than the lens
+    // under it. Nothing in the application ever rewrites `lens_id` — the three insert sites
+    // and every update site leave it alone — so closing it costs nothing and it is the one
+    // variant that survives pinning `lens_type` on both tables.
+    //
+    // The DESTINATION lens must belong to the SAME owner. Re-parenting onto a stranger's lens
+    // is already refused by `lens_versions_update_own`'s WITH CHECK, with the same SQLSTATE
+    // (42501) the guard raises — so that version of this test passes identically with and
+    // without U1 and proves nothing. Both lenses owned by the actor is the case only the
+    // guard can refuse.
+    const f = await asAdmin(async (db) => {
+      const victim = await seedLegacyDefinitiveLens(db)
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO lenses (publisher_id, name, client_workspace_id, lens_type)
+         VALUES ($1, 'Own Master Lens', $2, 'master') RETURNING id`,
+        [victim.ownerId, victim.workspaceId],
+      )
+      return { ...victim, destinationLensId: rows[0].id }
+    })
+
+    const attempt = await forge(
+      f.ownerId,
+      `UPDATE lens_versions SET lens_id = $1 WHERE id = $2`,
+      [f.destinationLensId, f.versionId],
+      `UPDATE lens_versions SET json_payload = '{"x": 1}'::jsonb WHERE id = $1`,
+      [f.versionId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.rowCount).toBe(0)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('refuses a signup INSERTing a lens that squats another workspace master slot', async () => {
+    // The INSERT arm, and the one arm of either trigger that had no behavioural test — only the
+    // `pg_trigger` registration assertion, which proves the trigger is ATTACHED to INSERT, not
+    // that it REFUSES anything. A silently weakened INSERT branch would have kept this file green.
+    //
+    // This is the hole the migration header calls the cross-tenant squat: `lenses_insert_own`'s
+    // WITH CHECK pins `publisher_id` and says nothing about which workspace the row points at,
+    // while `idx_lenses_workspace_type_unique` is UNIQUE on (client_workspace_id, lens_type) —
+    // the exact key `upsertLensForType` get-or-creates on. So before U1 any signed-in user could
+    // permanently occupy a stranger's master slot, and that client's next Master Lens generation
+    // would write their brand voice into a row owned by the squatter.
+    //
+    // The victim workspace belongs to a DIFFERENT owner, which is the whole point: an attacker
+    // pointing at their own workspace proves nothing about tenancy.
+    const f = await asAdmin(async (db) => {
+      const victimOwnerId = await seedUser(db, { isStaff: false })
+      const victimWorkspaceId = await seedWorkspace(db, victimOwnerId)
+      const attackerId = await seedUser(db, { isStaff: false })
+      return { attackerId, victimWorkspaceId }
+    })
+
+    const attempt = await forge(
+      f.attackerId,
+      `INSERT INTO lenses (publisher_id, name, client_workspace_id, lens_type)
+       VALUES ($1, 'Squat', $2, 'master')`,
+      [f.attackerId, f.victimWorkspaceId],
+      // Reachability: the SAME actor inserting a legacy-shaped lens (both guarded columns NULL)
+      // must still succeed. Without this half a guard that refused every INSERT — or an RLS policy
+      // that silently ate the write — would read identically to a correctly targeted guard.
+      `INSERT INTO lenses (publisher_id, name) VALUES ($1, 'Legitimate')`,
+      [f.attackerId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.rowCount).toBe(0)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('refuses an owner INSERTing a lens typed master even in their own workspace', async () => {
+    // The `OR` half of the same predicate. Squatting is refused by `client_workspace_id`; this
+    // pins that `lens_type` alone is equally refused, so the arm cannot be satisfied by setting
+    // only one of the two columns.
+    const f = await asAdmin(async (db) => {
+      const ownerId = await seedUser(db, { isStaff: false })
+      const workspaceId = await seedWorkspace(db, ownerId)
+      return { ownerId, workspaceId }
+    })
+
+    const attempt = await forge(
+      f.ownerId,
+      `INSERT INTO lenses (publisher_id, name, lens_type) VALUES ($1, 'Typed', 'master')`,
+      [f.ownerId],
+      `INSERT INTO lenses (publisher_id, name) VALUES ($1, 'Legitimate')`,
+      [f.ownerId],
+    )
+
+    expect(attempt.reachable).toBe(1)
+    expect(attempt.rowCount).toBe(0)
+    expect(attempt.code).toBe('42501')
+  })
+
+  it('leaves the service identity free to INSERT a scoped master lens, so upsertLensForType still runs', async () => {
+    // Every `lenses` INSERT in the application runs through `upsertLensForType` on a service
+    // client. If the INSERT arm caught that too, Master Lens generation would 500 for every
+    // client workspace — so this is the reachability half of the two refusals above, at the
+    // identity that actually matters.
+    const f = await asAdmin(async (db) => {
+      const ownerId = await seedUser(db, { isStaff: true })
+      const workspaceId = await seedWorkspace(db, ownerId)
+      return { ownerId, workspaceId }
+    })
+
+    const res = await asRole('service_role', null, (db) =>
+      db.query(
+        `INSERT INTO lenses (publisher_id, name, client_workspace_id, lens_type)
+         VALUES ($1, 'Real Master Lens', $2, 'master')`,
+        [f.ownerId, f.workspaceId],
+      ),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('leaves the service identity free to rescope, so workspace-migration still runs', async () => {
+    // `migratePublisherToWorkspaces` moves legacy lenses NULL → workspace through a service
+    // client. If the guard blocked that, the migration route would 500 on every legacy account.
+    const f = await asAdmin((db) => seedLegacyDefinitiveLens(db))
+
+    const res = await asRole('service_role', null, (db) =>
+      db.query(`UPDATE lenses SET client_workspace_id = $1 WHERE id = $2`, [
+        f.workspaceId,
+        f.lensId,
+      ]),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+})
+
+describe('R22 — one Definitive per lens is a database fact', () => {
+  it('rejects a second Definitive version once the index exists', async () => {
+    const f = await asAdmin((db) => seedMasterLens(db, { definitive: true }))
+
+    const err = await asRole('service_role', null, async (db) => {
+      try {
+        await db.query(
+          `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type)
+           VALUES ($1, 2, true, true, 'master')`,
+          [f.lensId],
+        )
+        return undefined
+      } catch (e) {
+        return pgErrorCode(e)
+      }
+    })
+
+    expect(err).toBe('23505')
+  })
+
+  it('demote-then-insert is what a real save now does, and it leaves exactly one Definitive', async () => {
+    // KTD5's ordering, replayed as the statement sequence `saveMasterLens` issues.
+    const state = await asAdmin(async (db) => {
+      const f = await seedMasterLens(db, { definitive: true })
+      return f
+    }).then((f) =>
+      asRole('service_role', null, async (db) => {
+        await db.query(
+          `UPDATE lens_versions SET is_current = false
+             WHERE lens_id = $1 AND is_current = true AND version_number = 1`,
+          [f.lensId],
+        )
+        await db.query(
+          `UPDATE lens_versions SET is_definitive = false
+             WHERE lens_id = $1 AND is_definitive = true`,
+          [f.lensId],
+        )
+        await db.query(
+          `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type)
+           VALUES ($1, 2, true, true, 'master')`,
+          [f.lensId],
+        )
+        const { rows } = await db.query<{ n: string }>(
+          `SELECT count(*) AS n FROM lens_versions WHERE lens_id = $1 AND is_definitive`,
+          [f.lensId],
+        )
+        return Number(rows[0].n)
+      }),
+    )
+
+    expect(state).toBe(1)
+  })
+
+  it('rejects the OLD insert-then-demote order, which is why the saver was reordered', async () => {
+    // The regression detector for KTD5. If someone restores the pre-U1 ordering in
+    // `master-lens-saver.ts`, every save of a Definitive lens 500s — this is that failure,
+    // reproduced at the statement level so the cause is named rather than rediscovered.
+    const err = await asAdmin((db) => seedMasterLens(db, { definitive: true })).then((f) =>
+      asRole('service_role', null, async (db) => {
+        await db.query(
+          `UPDATE lens_versions SET is_current = false WHERE lens_id = $1 AND is_current = true`,
+          [f.lensId],
+        )
+        try {
+          await db.query(
+            `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type)
+             VALUES ($1, 2, true, true, 'master')`,
+            [f.lensId],
+          )
+          return undefined
+        } catch (e) {
+          return pgErrorCode(e)
+        }
+      }),
+    )
+
+    expect(err).toBe('23505')
+  })
+
+  it('remediates a lens carrying two Definitive rows rather than failing the migration', async () => {
+    // Production was clean when U1 was written (65 lenses, one Definitive each, none across
+    // types — probed 2026-08-05), so the remediation has nothing to do there. It still has to
+    // be correct: the migration replays into this harness and into CI's fresh-replay job, and
+    // it is the statement standing between a dirty environment and a failed index build.
+    //
+    // The index is dropped so the duplicate can be seeded at all, then rebuilt after the
+    // remediation — which is also the assertion that the remediation left the data indexable.
+    // Index DDL is transactional in Postgres, so the rollback puts it all back.
+    const outcome = await asAdmin(async (db) => {
+      await db.query('BEGIN')
+      try {
+        const f = await seedMasterLens(db, { definitive: true })
+        await db.query('DROP INDEX IF EXISTS lens_versions_one_definitive_per_lens')
+        await db.query(
+          `INSERT INTO lens_versions (lens_id, version_number, is_current, is_definitive, lens_type)
+           VALUES ($1, 2, true, true, 'master')`,
+          [f.lensId],
+        )
+
+        await db.query(migrationBlock('REMEDIATE'))
+        await db.query(migrationBlock('INDEX'))
+
+        const { rows } = await db.query<{ n: string; kept: number }>(
+          `SELECT count(*) AS n, max(version_number) AS kept
+             FROM lens_versions WHERE lens_id = $1 AND is_definitive`,
+          [f.lensId],
+        )
+        return { survivors: Number(rows[0].n), kept: rows[0].kept }
+      } finally {
+        await db.query('ROLLBACK').catch(() => {})
+      }
+    })
+
+    expect(outcome.survivors).toBe(1)
+    // The current version wins — demoting it and keeping the superseded draft would strip
+    // Definitive from the lens the workspace is actually running on.
+    expect(outcome.kept).toBe(2)
+  })
+})
+
+describe('the guard functions carry their revoke footer', () => {
+  it('is un-executable as anon and authenticated, and executable as service_role', async () => {
+    // `rls-smoke.test.ts` has a standing audit that every SECURITY DEFINER function in public
+    // is un-executable as anon/authenticated. This is the same assertion, named, so a failure
+    // points at U1 rather than at a repo-wide list.
+    const grants = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ fn: string; anon: boolean; auth: boolean; svc: boolean }>(
+        `SELECT fn,
+                has_function_privilege('anon', fn, 'EXECUTE') AS anon,
+                has_function_privilege('authenticated', fn, 'EXECUTE') AS auth,
+                has_function_privilege('service_role', fn, 'EXECUTE') AS svc
+           FROM unnest($1::text[]) AS fn`,
+        [GUARD_FNS as unknown as string[]],
+      )
+      return rows
+    })
+
+    expect(grants).toHaveLength(GUARD_FNS.length)
+    for (const g of grants) {
+      expect({ fn: g.fn, anon: g.anon, auth: g.auth, svc: g.svc }).toEqual({
+        fn: g.fn,
+        anon: false,
+        auth: false,
+        svc: true,
+      })
+    }
+  })
+
+  it('attaches both triggers for INSERT and UPDATE, not UPDATE alone', async () => {
+    // The publishers guard shipped BEFORE UPDATE only and left a DELETE+INSERT self-promotion
+    // path open for months. tgtype bit 2 = BEFORE ROW, 4 = INSERT, 16 = UPDATE.
+    const triggers = await asAdmin(async (db) => {
+      const { rows } = await db.query<{ tgname: string; ins: boolean; upd: boolean }>(
+        `SELECT tgname, (tgtype & 4) <> 0 AS ins, (tgtype & 16) <> 0 AS upd
+           FROM pg_trigger
+          WHERE tgrelid IN ('public.lens_versions'::regclass, 'public.lenses'::regclass)
+            AND NOT tgisinternal
+          ORDER BY tgname`,
+      )
+      return rows
+    })
+
+    // Sorted in JS, not by the database: `ORDER BY` here is collation-dependent (the underscore
+    // in `lens_versions_…` sorts either side of the `e` in `lenses_…` depending on the locale),
+    // and a test that fails on the server's collation teaches nothing about triggers.
+    expect(triggers.map((t) => t.tgname).sort()).toEqual([
+      'lens_versions_block_client_definitive_writes_trg',
+      'lenses_block_client_gate_writes_trg',
+    ])
+    for (const t of triggers) {
+      expect({ tgname: t.tgname, ins: t.ins, upd: t.upd }).toEqual({
+        tgname: t.tgname,
+        ins: true,
+        upd: true,
+      })
+    }
+  })
+})
