@@ -107,14 +107,27 @@ const FIDELITY_HEADING_REGEX = new RegExp(
 const NEXT_H2_REGEX = new RegExp(`^${H_SPACE}{0,3}##${H_SPACE}+\\S`)
 
 /**
- * Opens or closes a fenced code block, CAPTURING the delimiter run. A `##` inside a fence is
- * content, not a heading.
+ * Fence OPENERS, per CommonMark, split by delimiter character.
  *
- * The capture matters. A plain boolean toggle treats any fence line as closing any open fence, so
- * a ``` line inside a `~~~` block "closed" a block CommonMark leaves open — and the next `## ` line
- * then terminated the section early, putting the tail of the sample outside the wrapper.
+ * A backtick fence's info string may not contain a backtick — ```` ```js`x ```` is ordinary text,
+ * not a code block. A prefix-only `` /^`{3,}/ `` opened a fence on it, which marked a real
+ * `## Voice Fidelity Sample` heading further down as fenced; the heading was then skipped and the
+ * sample shipped raw at `sections: 0`. A tilde fence has no such restriction.
  */
-const FENCE_REGEX = new RegExp(`^${H_SPACE}{0,3}(\`{3,}|~{3,})`)
+const FENCE_OPEN_BACKTICK = new RegExp(`^${H_SPACE}{0,3}(\`{3,})([^\`]*)$`)
+const FENCE_OPEN_TILDE = new RegExp(`^${H_SPACE}{0,3}(~{3,})(.*)$`)
+
+/**
+ * A fence CLOSER carries no info string at all — ```` ```ts ```` opens a block, a bare ```` ``` ````
+ * closes one. Treating the former as a close cleared the fence early and let the next `## ` line cut
+ * the section short. The delimiter must also match the opener's character and be at least as long.
+ */
+const FENCE_CLOSE_REGEX = new RegExp(`^${H_SPACE}{0,3}(\`{3,}|~{3,})${H_SPACE}*$`)
+
+/** The delimiter run this line opens a fence with, or null when it opens none. */
+function fenceOpenDelimiter(text: string): string | null {
+  return FENCE_OPEN_BACKTICK.exec(text)?.[1] ?? FENCE_OPEN_TILDE.exec(text)?.[1] ?? null
+}
 
 /**
  * `FIDELITY_SAMPLE_PHRASE` is interpolated into a RegExp. Today it is plain words, but a rename
@@ -140,32 +153,41 @@ interface DocLine {
  * fenced. Answering them from one scan is what makes them agree. Doing it separately is how the
  * heading match ended up fence-blind while the terminator was fence-aware.
  */
-function scanLines(document: string): DocLine[] {
+interface ScannedDocument {
+  lines: DocLine[]
+  /** True when a fence was opened and never closed — i.e. the fence structure cannot be trusted. */
+  unclosedFence: boolean
+}
+
+function scanLines(document: string): ScannedDocument {
   const lines: DocLine[] = []
   // The delimiter run that opened the current fence, or null outside one. Not a boolean: a fence
-  // closes only on the SAME character, at least as long.
+  // closes only on the SAME character, at least as long, and with no info string.
   let openFence: string | null = null
 
   const push = (start: number, text: string) => {
-    const fence = FENCE_REGEX.exec(text)
     let isFenceLine = false
 
-    if (fence) {
-      const delimiter = fence[1]
-      if (openFence === null) {
-        openFence = delimiter
-        isFenceLine = true
-      } else if (delimiter[0] === openFence[0] && delimiter.length >= openFence.length) {
+    if (openFence !== null) {
+      const closer = FENCE_CLOSE_REGEX.exec(text)?.[1]
+      if (closer && closer[0] === openFence[0] && closer.length >= openFence.length) {
         openFence = null
         isFenceLine = true
       }
-      // A non-matching fence inside an open block is ordinary content; `openFence` stays set.
+      // Any other fence-looking line inside an open block is ordinary content.
+    } else {
+      const opener = fenceOpenDelimiter(text)
+      if (opener) {
+        openFence = opener
+        isFenceLine = true
+      }
     }
 
     // A fence DELIMITER is itself fenced for our purposes: never a heading, never a terminator,
     // whichever side of the block it sits on.
     lines.push({ start, text, inFence: openFence !== null || isFenceLine })
   }
+
 
   let lineStart = 0
   let match: RegExpExecArray | null
@@ -176,33 +198,26 @@ function scanLines(document: string): DocLine[] {
   }
   push(lineStart, document.slice(lineStart))
 
-  return lines
+  return { lines, unclosedFence: openFence !== null }
 }
 
 /**
  * Offset of the H2 that ends the section starting after line `from`, or `document.length`.
  *
- * ─── The unclosed-fence fallback ───
- *
- * An unbalanced fence leaves every later line marked fenced, so no terminator is ever found and the
- * section runs to EOF — which wraps the WHOLE REST of the lens and labels it "illustrative
- * fabrications: never repeat". That is the opposite failure to the one the fence-awareness was
- * added for, and it is worse: it does not leak the sample, it discards every real instruction after
- * it. So a heading that was skipped ONLY because of fence state is remembered, and used when the
- * fence turns out never to close. Malformed markdown then ends the section early rather than
- * swallowing the document.
+ * No fence fallback lives here any more. An earlier version remembered the first H2 it skipped
+ * because of fence state and returned it when no unfenced terminator existed — which fired on the
+ * CANONICAL production shape, because `docs/master-lens-sysprompt.md` puts the fidelity sample LAST.
+ * A sample that legitimately contained a fenced `## ` example then had no unfenced H2 after it, so
+ * the fallback cut the section at the fenced one and leaked the sample's tail. Malformed fences are
+ * handled once, in {@link containFidelitySample}, by distrusting fence state wholesale.
  */
 function findSectionEnd(lines: DocLine[], from: number, documentLength: number): number {
-  let firstFencedH2 = -1
-
   for (let i = from; i < lines.length; i += 1) {
     const line = lines[i]
-    if (!NEXT_H2_REGEX.test(line.text)) continue
-    if (!line.inFence) return line.start
-    if (firstFencedH2 < 0) firstFencedH2 = line.start
+    if (!line.inFence && NEXT_H2_REGEX.test(line.text)) return line.start
   }
 
-  return firstFencedH2 >= 0 ? firstFencedH2 : documentLength
+  return documentLength
 }
 
 /**
@@ -281,7 +296,15 @@ export interface ContainedDocument {
  * function cannot tell a reworded heading from a lens type that never had one.
  */
 export function containFidelitySample(document: string): ContainedDocument {
-  const lines = scanLines(document)
+  const scan = scanLines(document)
+  // An unclosed fence means the document's fence structure is not trustworthy, and trusting it is
+  // strictly worse than ignoring it: a fence opened before the heading marks the heading itself as
+  // fenced, so no section is found and the whole sample ships raw with `sections: 0`. Falling back
+  // to fence-BLIND scanning restores the pre-fence-awareness behaviour for malformed documents
+  // only — every well-formed document keeps the fence handling.
+  const lines = scan.unclosedFence
+    ? scan.lines.map((line) => ({ ...line, inFence: false }))
+    : scan.lines
   let out = ''
   let cursor = 0
   let sections = 0

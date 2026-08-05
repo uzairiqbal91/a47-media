@@ -425,6 +425,132 @@ describe('the boundary cannot be escaped, opened twice, or ended early', () => {
     }
   })
 
+  /**
+   * The negative invariant: nothing that belongs to a sample section may sit outside a wrapper.
+   *
+   * Every other assertion here checks something is INSIDE. This checks the complement, and it is
+   * the single property that catches the whole class — early terminators, dropped sections, and
+   * fallbacks that fire when they should not all show up as a figure landing outside the wrap.
+   */
+  const assertNoFigureEscaped = (text: string, figures: string[]) => {
+    for (const figure of figures) {
+      const at = text.indexOf(figure)
+      expect(at, `${figure} present`).toBeGreaterThan(-1)
+      const before = text.slice(0, at)
+      const opens = before.split(`<${FIDELITY_SAMPLE_TAG}>`).length - 1
+      const closes = before.split(`</${FIDELITY_SAMPLE_TAG}>`).length - 1
+      expect(opens, `${figure} must be inside a wrapper`).toBeGreaterThan(closes)
+    }
+  }
+
+  it('sample LAST in the document with a fenced "##" inside it does not leak its tail', () => {
+    // The canonical production shape: `docs/master-lens-sysprompt.md` puts the fidelity sample last,
+    // so there IS no H2 after it. A fallback keyed on "no unfenced terminator found" fires here on
+    // a perfectly well-formed document and cuts the section at the fenced heading.
+    const doc = [
+      '# Acme',
+      '',
+      '## Tone & Style',
+      '',
+      'Sharp and local.',
+      '',
+      '## Voice Fidelity Sample',
+      '',
+      '> The regulator holds at 4.2%.',
+      '',
+      '```markdown',
+      '## An example heading inside the sample',
+      '```',
+      '',
+      '> And the tail, citing 7.7%.',
+    ].join('\n')
+
+    const { text, sections } = containFidelitySample(doc)
+    expect(sections).toBe(1)
+    assertNoFigureEscaped(text, ['4.2%', '7.7%'])
+  })
+
+  it('an unclosed fence BEFORE the heading still contains the sample', () => {
+    // Trusting a broken fence structure marks the heading itself as fenced, so nothing matches and
+    // the whole sample ships raw at `sections: 0` — silently, since the warning keys on !== 1.
+    const doc = [
+      '# Acme',
+      '',
+      '```markdown',
+      'An example block someone forgot to close.',
+      '',
+      '## Voice Fidelity Sample',
+      '',
+      '> A mock paragraph citing 4.2%.',
+    ].join('\n')
+
+    const { text, sections } = containFidelitySample(doc)
+    expect(sections).toBe(1)
+    assertNoFigureEscaped(text, ['4.2%'])
+  })
+
+  it('an unclosed fence between two headings does not drop the second section', () => {
+    const doc = [
+      '## Voice Fidelity Sample',
+      '',
+      '> First, citing 4.2%.',
+      '',
+      '```md',
+      '',
+      '## Voice Fidelity Sample',
+      '',
+      '> Second, citing 9.9%.',
+    ].join('\n')
+
+    const { text, sections } = containFidelitySample(doc)
+    expect(sections).toBe(2)
+    assertNoFigureEscaped(text, ['4.2%', '9.9%'])
+  })
+
+  it('a closing-looking fence WITH an info string does not close the block', () => {
+    // ```ts opens a block; only a bare delimiter closes one. Treating the second as a close cleared
+    // the fence and let the next "## " line cut the section short.
+    const body = [
+      '> The regulator holds at 4.2%.',
+      '```',
+      '## Not a real heading',
+      '```ts',
+      '## Still not a real heading',
+      '```',
+      '> The tail, citing 7.7%.',
+    ].join('\n')
+
+    const { text, sections } = containFidelitySample(DOC.replace(SAMPLE_PARAGRAPH, body))
+    expect(sections).toBe(1)
+    assertNoFigureEscaped(text, ['4.2%', '7.7%'])
+    expect(text.indexOf('## Metadata')).toBeGreaterThan(text.indexOf(`</${FIDELITY_SAMPLE_TAG}>`))
+  })
+
+  it('a backtick "fence" whose info string holds a backtick is text, not a fence', () => {
+    // CommonMark forbids a backtick in a backtick fence's info string, so ```` ```js`x ```` is
+    // ordinary text. A prefix-only opener matched it anyway, marked the real heading below as
+    // fenced, and shipped the whole sample raw at sections: 0 — with a warning and nothing else.
+    // The fence-looking run must start the LINE, and the document must stay fence-BALANCED under a
+    // prefix-only opener — otherwise the unclosed-fence degrade rescues the buggy version and this
+    // test proves nothing. (The first draft of this fixture put the run mid-line and did exactly
+    // that: it stayed green against a prefix-only opener.)
+    const doc = [
+      '# Acme',
+      '',
+      '```js`x',
+      '',
+      '## Voice Fidelity Sample',
+      '',
+      '> A mock paragraph citing 4.2%.',
+      '',
+      '```',
+    ].join('\n')
+
+    const { text, sections } = containFidelitySample(doc)
+    expect(sections).toBe(1)
+    assertNoFigureEscaped(text, ['4.2%'])
+  })
+
   it('leaves non-sample guidance OUTSIDE the wrapper', () => {
     // Every other assertion checks the sample is INSIDE. This is the complement, and it is the one
     // that catches over-capture — the direction where the writer is told to ignore real guidance.
