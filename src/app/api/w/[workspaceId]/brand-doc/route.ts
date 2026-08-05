@@ -81,7 +81,11 @@ export async function GET(_request: NextRequest, { params }: Params) {
     identity: {
       name: identity.name,
       lensName: identity.lensName,
-      lensMarkdown: identity.lensMarkdown,
+      // The Brand tab renders this to the CLIENT, so it gets the document as they authored it.
+      // `identity.lensMarkdown` is the model-facing copy and carries the U6a fidelity-sample
+      // wrapper plus a "STYLE DEMONSTRATION ONLY" instruction written at a writer model — neither
+      // belongs in front of the person whose brand document it is.
+      lensMarkdown: identity.lensMarkdownForDisplay,
       hasBrandKit: identity.hasBrandKit,
       visualIdentity: identity.visualIdentity,
       colors: identity.colors,

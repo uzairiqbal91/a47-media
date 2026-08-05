@@ -36,6 +36,13 @@
  *       web_source  — each verified survivor's title/outlet/url/page-body block is
  *       wrapped so the (post-U1) full page text feeding the synthesis prompt is
  *       delimited as data, not instructions. Plain-allowlist tier (v1).
+ *   - lens/fidelity-sample.ts (U6a / R13, R14):
+ *       voice_fidelity_sample  — the Voice Fidelity Sample section of an assembled lens
+ *       document. NOT wrapped with `wrapUserContent`: the lens document must never meet
+ *       `sanitizeForPrompt` (KTD12 — it slices at 10,000 chars, which every live lens
+ *       already exceeds, and collapses the whitespace carrying a markdown document's
+ *       structure). It uses {@link stripPromptTags} instead, which applies this module's
+ *       one regex and nothing else. The tag registration below is what makes that safe.
  *   - grounded-judge.ts (source verifier U2 / claim check U8):
  *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
  *       `<source_body_a3f19c>…`. The BASE name is registered below so the
@@ -125,6 +132,14 @@ export const STRIPPED_TAG_NAMES = [
   // strips every nonce-variant the sentence embeds. Both halves are required: the nonce alone fails
   // if this registration is dropped, and this registration alone fails if the nonce is.
   'slop_sentence',
+  // Voice Fidelity Sample wrapper (U6a / lens/fidelity-sample.ts). The sample is a mock paragraph
+  // the synthesiser writes to demonstrate the client's voice — it is not source material, and 6 of
+  // the 15 live lenses carry a percentage or a million/billion figure inside it. Until U2 the
+  // section reached no model at all; whole-document delivery now puts it in front of the writer, so
+  // it ships inside `<voice_fidelity_sample>` with an instruction to match its rhythm and never its
+  // content. Registering the tag is the half that stops a lens closing its own wrapper: the sample
+  // is derived from the CLIENT's own writing samples, so its text is not ours to trust.
+  'voice_fidelity_sample',
 ]
 
 /**
@@ -145,21 +160,84 @@ const STRIPPED_TAG_REGEX = new RegExp(
 )
 
 /**
+ * Strip the wrapper/role tags and NOTHING else — no truncation, no whitespace collapse.
+ *
+ * `sanitizeForPrompt` does three things at once, and two of them destroy a markdown document:
+ * the `.slice(0, maxLength)` silently drops everything past 10,000 characters (every live lens
+ * document is longer than that), and `\s{3,}` → `'  '` flattens indented lists, paragraph breaks
+ * and table padding. KTD12 therefore keeps lens text away from it entirely.
+ *
+ * But the containment boundary in `fidelity-sample.ts` still needs the escape defence — a wrapper
+ * whose closing tag survives inside the wrapped content is not a boundary. This is that one
+ * defence, applied through the same compile-once {@link STRIPPED_TAG_REGEX}, so a tag added to
+ * {@link STRIPPED_TAG_NAMES} covers both callers the day it lands.
+ *
+ * Stripping can only ever shorten the text, which is what lets the caller treat its framing as a
+ * fixed, derivable cost.
+ *
+ * ─── Why this iterates instead of replacing once (sec-03 v3) ───
+ *
+ * A SINGLE `.replace` pass is not a boundary. Removing a tag splices its neighbours together, and
+ * that splice can FORM a tag the pass has already moved past:
+ *
+ *   `</voice_<system>fidelity_sample>`  --one pass-->  `</voice_fidelity_sample>`
+ *
+ * The attacker never writes the closing tag; the sanitiser assembles it for them, inside the very
+ * block it is supposed to seal. Measured against the real regex, one pass yields a working escape
+ * and two yield the empty string. So this runs to a FIXED POINT — until a pass changes nothing.
+ *
+ * ─── Why the bound is DERIVED and the tail fails closed ───
+ *
+ * A fixed pass count is not a bound, it is a cap, and a cap on this loop is its own escape: at
+ * nesting depth N a `<sys<sys…<system>…>…>` construction needs N passes, so any constant C lets an
+ * attacker pick N > C and receive text that still carries a live tag. "Return what we have at the
+ * cap" reads as the safe direction and is not — stripping is the operation that FORMS the tag, so
+ * the value at the cap can be strictly MORE dangerous than the input.
+ *
+ * So the bound is derived from the input: every pass that changes anything deletes at least one
+ * `<`, so `count('<') + 1` passes always reach the true fixed point. The post-loop return is
+ * therefore unreachable; it deletes every remaining `<` so that if it ever is reached, the failure
+ * is a mangled prompt rather than an open boundary.
+ */
+export function stripPromptTags(text: string): string {
+  let out = text
+  const maxPasses = out.split('<').length // count('<') + 1 — a true upper bound, not a cap.
+
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    const next = out.replace(STRIPPED_TAG_REGEX, '')
+    if (next === out) return out
+    out = next
+  }
+
+  // Unreachable. Fail CLOSED rather than returning a value no pass has verified.
+  return out.replace(/</g, '')
+}
+
+/**
  * Sanitize user-provided text for safe embedding in AI prompts.
  * - Truncates to max length
  * - Strips XML-like tags that could be used for injection
  * - Collapses excessive whitespace
  */
 export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LENGTH): string {
-  return text
-    .slice(0, maxLength)
-    // Strip XML/HTML-like tags that could be used for injection (sec-03).
-    // Covers Claude role tags PLUS every wrapper tag used by
-    // wrapUserContent — see STRIPPED_TAG_NAMES for the audit.
-    .replace(STRIPPED_TAG_REGEX, '')
-    // Collapse excessive whitespace
-    .replace(/\s{3,}/g, '  ')
-    .trim()
+  return (
+    stripPromptTags(
+      // Strip XML/HTML-like tags that could be used for injection (sec-03).
+      // Covers Claude role tags PLUS every wrapper tag used by
+      // wrapUserContent — see STRIPPED_TAG_NAMES for the audit.
+      //
+      // Goes through stripPromptTags rather than applying STRIPPED_TAG_REGEX once, so the
+      // split-tag escape documented on that function is closed HERE TOO. The nonce-suffixed
+      // slots (`source_body`, `checked_body`, `slop_sentence`) were already immune; the plain
+      // allowlist tier (`transcript`, `scraped_content`, `web_source`, `master_lens`,
+      // `current_payload`) was not. Fixing only the new caller would have left the same hole
+      // open on five older ones.
+      text.slice(0, maxLength),
+    )
+      // Collapse excessive whitespace
+      .replace(/\s{3,}/g, '  ')
+      .trim()
+  )
 }
 
 /**
