@@ -68,7 +68,7 @@ write against a row it cannot see would report a *missing* guard as working. Tha
 `forge()` exists for (`:148-165`): it runs an unguarded write first on the same row as the same
 actor, and the test asserts `attempt.reachable === 1` before it asserts the 42501.
 
-Two transitions were covered per column, ten per verb-arm:
+Two transitions were covered per column — ten probes across the UPDATE arm, plus five on INSERT:
 
 1. `NULL -> value` — forgery (`:706`)
 2. `value -> NULL` — erasure (`:721`)
@@ -107,8 +107,10 @@ There is no error and no red test. That is the whole failure mode.
   legitimate, and nothing about it says it was changed. Forgery from NULL creates a record that at
   least did not exist before; erasure to NULL leaves a visible absence. In-place tampering leaves a
   well-formed, plausible, wrong record.
-- "Mutation-tested" was true and did not help. Every mutation anyone had thought to try crossed the
-  NULL boundary, so every mutation was caught.
+- "Mutation-tested" was true and did not help. The mutations on record for this guard were wholesale
+  removals — relocating an arm to dead code, deleting one outright — which any probe of any
+  transition catches. None was a *partial weakening* that left one transition open, so none tested
+  whether the suite could discriminate between transitions at all.
 
 ## What Didn't Work
 
@@ -121,25 +123,30 @@ a symmetric pair, so a suite covering both reads as exhaustive. It is not. "Both
 claim about a boundary; the state space is not a boundary, it is a set of ordered pairs, and
 `(non-null, different non-null)` sits in neither direction.
 
-**This was a regression, not an oversight — the original suite already covered the third
-transition.** (session history) U1's probes, written a day earlier for the same trigger, enumerate
-four `value -> different value` tampers: retype a version
-(`__tests__/integration/lens-definitive-guard.test.ts:307`), rescope a lens (`:322`), retype a lens
-(`:337`), and move a version between lenses (`:370`). Every one is a non-nullable column, so
-in-place tampering is the *only* interesting transition it has, and the author probed exactly that.
+**The two probe generations covered complementary halves, and each looked complete from inside its
+own framing.** U1's probes on this same trigger do include genuine `value -> different value`
+tampers — retype a version (`__tests__/integration/lens-definitive-guard.test.ts:307`,
+`lens_versions.lens_type`, `NOT NULL`) and move a version between lenses (`:370`,
+`lens_versions.lens_id`, `NOT NULL`). For a column that always holds a value, replacement is the
+only transition there is, so probing it *is* complete coverage.
 
-That reframes the diagnosis and makes it more useful. Nobody failed to think of in-place tampering;
-the pattern was already house practice. What happened is that the third transition became
-*invisible* when nullable columns joined the same guard. For a non-nullable column, "did this value
-change?" is the only question available. For a nullable one, two new NULL-crossing questions appear,
-they are vivid — forgery and erasure have names and threat stories — and they crowd out the question
-that was previously the whole point. The extension inherited the guard's SQL correctly and inherited
-its probe *shape* incompletely.
+The revealing case is `is_definitive`, which is **nullable** (`boolean DEFAULT false`, no `NOT NULL`
+— `supabase/baseline/0001_public_schema.sql:2624`). Its probes are `false -> true` (`:173`) and
+`true -> false` (`:256`). There is no `NULL -> true` and no `true -> NULL` probe for it anywhere in
+the file. So U1 covered replacement and never crossed the NULL boundary; R35 crossed the NULL
+boundary and never covered replacement. **Neither generation covered all three, and the two gaps are
+exact complements.**
 
-The transferable warning is narrower and sharper than "enumerate the transitions": **when you extend
-an existing guard to columns with a different nullability, the probe pattern does not carry over
-unchanged.** The old columns' coverage was complete for their type. The new columns need strictly
-more, and the two obvious new cases are not the superset.
+That is the more useful diagnosis, because it rules out the comfortable explanation. This was not
+one careless extension inheriting a good pattern badly — both suites were written carefully, by the
+same hand, days apart, and each is complete under its own implicit model of what can vary. The
+non-nullable columns taught "a guarded value can be swapped"; the nullable ones taught "a guarded
+value can appear or vanish". Whichever framing you arrive with, the suite you write from it looks
+exhaustive, and the case it omits is not visible from inside it.
+
+The transferable warning is therefore not "don't regress the pattern" but something stronger:
+**a probe suite inherited from columns of one nullability is not a template for columns of
+another** — and neither of the two natural framings, on its own, produces the full set.
 
 **The shipped guard was right the whole time.** `IS DISTINCT FROM` already covers all three
 transitions — this was never a live hole in production SQL. That is precisely why it went unnoticed:
@@ -175,9 +182,13 @@ const TAMPERED: Record<string, string> = {
 ```
 
 It is a second map deliberately, distinct from the `VALUE` map the forgery and INSERT probes use
-(`:697-703`). Reusing one literal for both would make the tamper probe a `value -> SAME value`
-write, which `IS DISTINCT FROM` correctly permits — a no-op update is not tampering — and the probe
-would fail against the correct guard.
+(`:697-703`). The constraint that matters is not which map it differs from but that **each tamper
+literal must differ from what the fixture actually seeded** (`:763-769`, its own hardcoded
+`'Real Contact'` / `'Real Recorder'` / `'real note'` / `now()` / the owner's id). Seed and tamper
+with the same value and the probe becomes a `value -> SAME value` write, which `IS DISTINCT FROM`
+correctly permits — a no-op update is not tampering — so the probe would go red against a correct
+guard. Keeping the tamper literals in their own named map is what makes that constraint checkable at
+a glance instead of by cross-reading two code blocks.
 
 The probe itself (`:752-785`) seeds a real confirmation first, then forges the overwrite:
 
@@ -216,10 +227,13 @@ value whether or not the guard fired. The raised 42501 is the assertion; there i
 inspect afterwards.
 
 **Counts.** The file now holds **45 probes** (29 literal `it` blocks, four of which sit inside a
-`for` loop over the five columns). It held 40 before. Under the exact NULL-boundary weakening above,
-**exactly the 5 new probes fail: 5 failed / 40 passed.** No other probe moves — the WRITING and
-CLEARING probes still cross the boundary the weakened guard still polices, and the INSERT arm is
-untouched by the mutation.
+`for` loop over the five columns). The 40-probe state was the *within-review* state — the R35 block
+and its tamper probes landed in the same commit, so no commit in history holds 40; the predecessor
+holds 22, before any R35 probe existed. Under the exact NULL-boundary weakening above, **exactly the
+5 tamper probes fail: 5 failed / 40 passed.** No other probe moves — the WRITING and CLEARING probes
+still cross the boundary the weakened guard still polices, and the INSERT arm is untouched by the
+mutation. (Re-run during review of this writeup: 45/45 clean, 5 failed / 40 passed under the
+weakening, migration restored.)
 
 Shipped in **PR #517** (merge commit `2f1cce06`); the probes were added by the review-fix commit on
 that PR, which also records the mutation matrix in its message.
@@ -262,12 +276,12 @@ differ from the default. The `TAMPERED`-map shape here generalises: one literal 
 "set it" probe, a *different* literal per column for the "rewrite it" probe.
 
 **When extending a guard to columns of a different nullability, re-derive the transition set — do
-not copy the neighbouring probes.** (session history) This guard's original columns were all
-non-nullable, where `value -> value'` is the only transition and was correctly probed. Adding
-nullable columns added two NULL-crossing transitions without removing the old one, and the extension
-covered only the two new ones. The check is mechanical: for each column the guard names, list the
-ordered pairs of distinct values it can hold, and confirm a probe exists for each. Nullable columns
-have three; non-nullable ones have one; a boolean has two.
+not copy the neighbouring probes.** The check is mechanical and takes a minute: for each column the
+guard names, list the ordered pairs of distinct values it can hold, and confirm a probe exists for
+each. A column that always holds a value has one transition (replacement). A nullable one has three.
+Run that inventory across the *whole* guard, not just the columns you are adding — this file's own
+`is_definitive` probes cover `false -> true` and `true -> false` and never touch NULL, on a column
+that is nullable, so the audit finds a real remaining gap the moment you apply it.
 
 **"Mutation-tested" is not "complete".** A mutation probe only catches the mutations you think to
 try, and the ones you think to try are drawn from the same mental model that wrote the tests. Every
@@ -284,10 +298,19 @@ this family, and none of them addresses coverage of the state space. Rigour abou
 does not substitute for enumerating *what* you assert about.
 
 **Keep the counter-probes when you add the third transition.** `lets service_role write the
-confirmation` (`:807-826`) issues the exact UPDATE `recordClientConfirmation` issues, and the
-per-column INSERT probes carry a reachability insert without the guarded column. Without those, the
-obvious over-correction — a blanket "clients may not UPDATE this table" — passes all fifteen refusal
-probes while breaking the feature. The refusals and the permissions are one suite.
+confirmation` (`:807-826`) issues the exact UPDATE `recordClientConfirmation` issues. It is the only
+thing in the suite that catches the specific over-correction of dropping the guard's outer
+`auth.role()` exemption — refuse *everyone*, service identity included. That mutation passes all 20
+refusal probes (15 UPDATE + 5 INSERT) while taking the feature down, because every refusal probe
+asks only whether a client write is rejected and none of them asks whether the legitimate writer
+still works.
+
+Note which over-correction this is *not*. A blanket "clients may not UPDATE this table" is already
+caught, twice: `forge()` runs its reachability write outside the try/catch (`:156`), so a blanket
+block makes `expect(attempt.reachable).toBe(1)` fail on all 15 UPDATE probes, and the standalone
+`leaves an unguarded column writable — the guard is not a blanket block` (`:205`) catches it again.
+The reachability pairing is load-bearing for more than false negatives. The refusals and the
+permissions are one suite.
 
 **One incidental fact worth knowing before you write a tamper literal for an FK column.**
 `client_confirmation_recorded_by` has a foreign key to `auth.users`
@@ -305,8 +328,8 @@ inverted, the probe would go red on the error code rather than silently pass.
   one says *cover every TRANSITION within a verb*. Verb coverage was already correct here — the
   trigger is `BEFORE INSERT OR UPDATE` and the test file asserts the `tgtype` bits directly
   (`:628-656`) — and the gap was one level down, inside the UPDATE arm. That doc also carries the
-  canonical inventory of this trigger family and its per-instance verb scope; add
-  `lens_versions_block_client_definitive_writes` to it when next touched.
+  canonical inventory of this trigger family and its per-instance verb scope; both lens guards were
+  added to it on 2026-08-06, and it links back here as the fourth axis.
 - [`../database-issues/before-update-guard-rejected-its-own-fk-on-delete-set-null.md`](../database-issues/before-update-guard-rejected-its-own-fk-on-delete-set-null.md)
   — the third axis of the same family: within a verb there are multiple *causes* of a write, and
   `IS DISTINCT FROM OLD` cannot tell a client's UPDATE from Postgres's own `ON DELETE SET NULL`
