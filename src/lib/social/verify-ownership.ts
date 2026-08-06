@@ -106,9 +106,14 @@ export async function verifyContentOutputOwnership(
 /**
  * Workspace equivalent of verifyContentOutputOwnership.
  *
- * The caller must authorize the human with resolveWorkspaceActor first. This
- * helper then binds the output itself to that exact workspace, preventing a
- * valid staff session from publishing an output from a different client.
+ * This helper BINDS the output to that exact workspace, preventing a valid staff session from
+ * publishing an output belonging to a different client.
+ *
+ * ORDER (ENG-244): the caller loads the output FIRST, derives the workspace from the returned
+ * `output.client_workspace_id`, and authorizes with `resolveWorkspaceActor` on that server-owned
+ * value. This docstring used to say authorize first — which is what made the gate optional, since
+ * a caller that omitted `workspaceId` had nothing to authorize against and skipped it entirely.
+ * Authorizing after the load is what makes it unconditional. See `/api/social/post`.
  */
 export async function verifyContentOutputWorkspace(
   supabase: SupabaseClient,

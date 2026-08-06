@@ -11,9 +11,11 @@ import type { ContentOutputDetails } from '@/types/content-output'
 import {
   tryClaimPostUpload,
   handlePostFailure,
+  matchesAuthPattern,
+  getErrorMessage,
   type SocialPlatform,
 } from '@/lib/social/post-helpers'
-import { createPost, isTokenExpiredError, type PlatformConfigurations } from '@/lib/social/postforme-client'
+import { createPost, isTokenExpiredError, extractPfmError, type PlatformConfigurations } from '@/lib/social/postforme-client'
 import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
@@ -72,23 +74,49 @@ export async function POST(req: NextRequest) {
 
     const serviceClient = await createServiceClient()
 
-    if (workspaceId) {
-      const actor = await resolveWorkspaceActor(
-        workspaceId,
-        user.id,
-        serviceClient,
-        { requireOnboarded: true },
-      )
-      if (!actor.ok) return workspaceActorErrorResponse(actor)
-    }
-
-    // IDOR protection: workspace publishes bind the output to the exact client;
-    // legacy/self-serve publishes retain their run-owner check.
+    // IDOR protection: a supplied `workspaceId` binds the output to that exact
+    // client — it can only NARROW the lookup, never widen it; legacy/self-serve
+    // publishes retain their run-owner check.
     const output = workspaceId
       ? await verifyContentOutputWorkspace(serviceClient, contentOutputId, workspaceId)
       : await verifyContentOutputOwnership(serviceClient, contentOutputId, user.id)
     if (!output) {
       return NextResponse.json({ error: 'Not found' }, { status: 404 })
+    }
+
+    // Workspace authorization (`created_by = actor OR is_staff(actor)`) + the O6
+    // onboarding lock — keyed on the SERVER-owned `output.client_workspace_id`,
+    // never on the request's `workspaceId`.
+    //
+    // ENG-244. Keyed on the request field, this gate was optional: omitting one
+    // key sent the request down `verifyContentOutputOwnership`, whose only test
+    // is `runs.publisher_id = user.id` — a historical fact about who once ran
+    // the pipeline, not a live statement about who may act on this client now.
+    // Two things followed. (1) Revocation stopped working: a staff operator
+    // whose `is_staff` was cleared kept publishing every workspace output whose
+    // run they had published — 78 such outputs across 8 publishers, on
+    // workspaces they did not create, measured on prod. `resolveWorkspaceActor`
+    // exists precisely so that flag is re-read on every side-effecting call.
+    // (2) The onboarding lock on a client that has not gone live was skipped.
+    // And this is not only a crafted request: `/dashboard/history/[id]` loads a
+    // run by `publisher_id` with no workspace exclusion, and the `PublishModal`
+    // it renders posts here WITHOUT `workspaceId`.
+    //
+    // Same shape and order as the WordPress surface, the reference
+    // implementation: load the output, derive its workspace, then authorize.
+    // When `workspaceId` IS supplied the two ids are necessarily equal —
+    // `verifyContentOutputWorkspace` already required the match — so this
+    // strictly widens WHEN the gate runs and never narrows it.
+    // Self-serve content (NULL workspace) has no workspace to authorize against.
+    const gatedWorkspaceId = output.client_workspace_id
+    if (gatedWorkspaceId) {
+      const actor = await resolveWorkspaceActor(
+        gatedWorkspaceId,
+        user.id,
+        serviceClient,
+        { requireOnboarded: true },
+      )
+      if (!actor.ok) return workspaceActorErrorResponse(actor)
     }
 
     // Enforce the same format-aware matrix server-side. Hiding a button in the
@@ -158,6 +186,65 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: approval.blocked }, { status: 400 })
     }
 
+    // Look up the Post for Me account for this platform — BEFORE the compliance chokepoint.
+    //
+    // Keyed on `gatedWorkspaceId`, the SAME server-derived value the authorization gate above used,
+    // never the request's `workspaceId`. Deriving the two from different sources is how they
+    // diverge: with the request field, a workspace-bound output published WITHOUT `workspaceId`
+    // (exactly what the history page's PublishModal does) authorized against the CLIENT's workspace
+    // and then posted through the OPERATOR'S PERSONAL connection. The piece ships to the wrong
+    // channel and `rollupFromPosts` records it as the client output's published state. Fixing only
+    // the gate leaves that intact: the gate decides WHETHER we may publish, this decides WHERE it
+    // lands, and a check that authorizes one workspace while acting on another is not a boundary.
+    // When the request DOES supply `workspaceId`, `verifyContentOutputWorkspace` already required
+    // it to equal this value, so that path is byte-identical to before.
+    //
+    // ORDER: this sits above `assertPublishAllowed`/`beginPublishing` for the same reason the
+    // approval gate does, stated at that gate's own comment — a refusal after `beginPublishing`
+    // strands a regulated piece in the `publishing` state with no automatic exit (`rollupFromPosts`
+    // needs a claimed `content_output_posts` row, and none exists this early; `retractPiece` throws
+    // for anything not already published). Keying the lookup on the server workspace made this 400
+    // reachable for a whole new population — every workspace-bound output whose client has no
+    // connector — so the refusal had to move above the chokepoint with it. It needs nothing the
+    // chokepoint provides.
+    let connectionQuery = serviceClient
+      .from('social_connections')
+      .select('postforme_account_id')
+      .eq('platform', platform)
+      .eq('connected', true)
+    connectionQuery = gatedWorkspaceId
+      ? connectionQuery.eq('client_workspace_id', gatedWorkspaceId)
+      : connectionQuery.eq('publisher_id', user.id).is('client_workspace_id', null)
+    const { data: connection, error: connectionError } = await connectionQuery.maybeSingle()
+
+    if (connectionError) {
+      // Do not fold a lookup failure into "not connected" — they are different facts and the
+      // operator's next action differs. `maybeSingle` also errors when the filter matches MORE than
+      // one row, which the unique constraint permits across publishers on the same workspace.
+      console.error('[social-post] social_connections lookup failed', {
+        contentOutputId,
+        platform,
+        workspaceId: gatedWorkspaceId,
+        error: connectionError.message,
+      })
+      return NextResponse.json({ error: 'Could not resolve the connected account.' }, { status: 500 })
+    }
+
+    if (!connection?.postforme_account_id) {
+      // The message follows the SCOPE we actually looked in. Telling a self-serve user to visit
+      // "the client's Connectors tab" names a surface they have no client for.
+      return NextResponse.json(
+        {
+          error: gatedWorkspaceId
+            ? `${PLATFORM_NAMES[platform] || platform} is not connected for this client. Connect it in the client's Connectors tab.`
+            : `${PLATFORM_NAMES[platform] || platform} is not connected. Connect it in Settings → Integrations.`,
+          code: 'not_connected',
+          workspaceId: gatedWorkspaceId ?? null,
+        },
+        { status: 400 }
+      )
+    }
+
     let clearance
     try {
       clearance = await assertPublishAllowed(serviceClient, contentOutputId, user.id, captionToPublish)
@@ -180,25 +267,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
     }
 
-    // Look up Post for Me account ID for this platform
-    let connectionQuery = serviceClient
-      .from('social_connections')
-      .select('postforme_account_id')
-      .eq('platform', platform)
-      .eq('connected', true)
-    connectionQuery = workspaceId
-      ? connectionQuery.eq('client_workspace_id', workspaceId)
-      : connectionQuery.eq('publisher_id', user.id).is('client_workspace_id', null)
-    const { data: connection } = await connectionQuery.maybeSingle()
-
-    if (!connection?.postforme_account_id) {
-      return NextResponse.json(
-        {
-          error: `${PLATFORM_NAMES[platform] || platform} is not connected. Please connect it in the client's Connectors tab.`,
-        },
-        { status: 400 }
-      )
-    }
 
     // Atomically claim the "uploading" slot. Returns false if another
     // concurrent request is already in flight for this (output, platform).
@@ -275,14 +343,40 @@ export async function POST(req: NextRequest) {
           .eq('content_output_id', contentOutputId)
           .eq('platform', platform)
       } catch (error) {
-        // Check for auth errors → auto-disconnect
-        if (isTokenExpiredError(error)) {
+        // Auth errors → auto-disconnect, on the server-derived scope.
+        //
+        // TWO predicates, because they OVERLAP rather than nest. `isTokenExpiredError` needs a
+        // provider error that is HTTP 401/403 or whose message contains the CONTIGUOUS string
+        // "token expired" / "token revoked" / "reconnect". `matchesAuthPattern` carries each
+        // platform's own wording — and almost none of it satisfies the strict test: "token has
+        // expired" does not contain "token expired", nor do "oauthexception", "invalid_grant",
+        // "session has expired" or "token has been revoked".
+        //
+        // Handing `handlePostFailure` a workspace ran the loose test on the CLIENT's live
+        // connector; skipping it entirely, as the previous round did, meant a genuinely revoked
+        // connector stayed flagged `connected` forever while every publish failed — the Connectors
+        // tab showing healthy, no reconnect prompt, one notification per attempt. Neither is
+        // acceptable, and "the strict check makes the loose one redundant" was simply false.
+        //
+        // So the loose table is reused HERE, where the scope is right, gated on
+        // `extractPfmError(error) !== null` — the error actually came back from the provider. That
+        // is what keeps a media-prep failure (which mentions "token" often enough) from
+        // disconnecting anything, which was the real concern behind skipping it.
+        const pfmError = extractPfmError(error)
+        const isAuthFailure =
+          isTokenExpiredError(error) ||
+          (pfmError !== null && matchesAuthPattern(platform, getErrorMessage(error)))
+        if (isAuthFailure) {
+          // INVARIANT: stays keyed on the same value the SELECT above used. Splitting the two
+          // would disconnect a row we did not post through — leaving the expired connection live
+          // and marking a healthy one dead. (Pre-fix both read the request field, so they agreed;
+          // this is the invariant that keeps them agreeing, not a defect that once existed.)
           let disconnectQuery = serviceClient
             .from('social_connections')
             .update({ connected: false, connected_at: null })
             .eq('platform', platform)
-          disconnectQuery = workspaceId
-            ? disconnectQuery.eq('client_workspace_id', workspaceId)
+          disconnectQuery = gatedWorkspaceId
+            ? disconnectQuery.eq('client_workspace_id', gatedWorkspaceId)
             : disconnectQuery.eq('publisher_id', userId).is('client_workspace_id', null)
           await disconnectQuery
         }
@@ -296,7 +390,11 @@ export async function POST(req: NextRequest) {
           notificationTitle: `${platformName} post failed`,
           notificationMessage: `Failed to post to ${platformName}.`,
           logPrefix: 'social-post',
-          workspaceId,
+          // The disconnect is handled ABOVE, on the server-derived scope, using the same pattern
+          // table. Opting out here prevents a SECOND pass that would run the loose table
+          // ungated — on media-prep failures too — against whichever row `workspaceId` happened
+          // to name. Detection is not lost: see the two-predicate check above.
+          skipDisconnect: true,
         })
       }
     })
