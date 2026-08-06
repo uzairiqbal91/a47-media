@@ -63,8 +63,11 @@ function renderWithProp(
   initialCurrentVersion: EditorialGuidelineVersion | null,
   initialVersions: EditorialGuidelineVersion[] = [],
 ) {
-  return renderHook(
-    (props: SyncProps) =>
+  // Props pinned to `SyncProps` explicitly. Inferring them from `initialProps` would make
+  // `initialVersions` REQUIRED on every `rerender`, which is not what the tests below want to say:
+  // most of them vary only the current version and mean "the list did not change".
+  return renderHook<ReturnType<typeof useEditorialGuidelineActions>, SyncProps>(
+    props =>
       useEditorialGuidelineActions({
         workspaceId: 'ws-1',
         initialCurrentVersion: props.initialCurrentVersion,
