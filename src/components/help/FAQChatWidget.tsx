@@ -94,7 +94,6 @@ export function FAQChatWidget() {
       {/* Chat Panel */}
       {isOpen && (
         <div className="fixed bottom-20 right-6 left-6 sm:left-auto z-50 sm:w-[360px] max-h-[500px] bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-          {/* Header */}
           <div className="flex items-center justify-between px-4 py-3 border-b bg-primary text-white rounded-t-2xl">
             <div className="flex items-center gap-2">
               <MessageCircle className="w-4 h-4" />

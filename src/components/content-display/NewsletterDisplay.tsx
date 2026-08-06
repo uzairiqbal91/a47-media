@@ -39,7 +39,6 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
 
   return (
     <div className="max-w-xl mx-auto">
-      {/* Email envelope header */}
       <div className="bg-muted/50 rounded-t-xl border border border-b-0 px-4 py-3 space-y-2">
         <div className="flex items-center gap-2">
           <span className="text-[10px] font-semibold text-muted-foreground/60 uppercase w-16">Subject</span>
@@ -51,15 +50,11 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
         </div>
       </div>
 
-      {/* Email body */}
       <div className="bg-white rounded-b-xl border border px-6 py-5 space-y-4">
-        {/* Greeting */}
         <p className="text-sm text-foreground">{content.greeting}</p>
 
-        {/* Introduction */}
         <p className="text-sm text-foreground leading-relaxed">{content.introduction}</p>
 
-        {/* Sections */}
         {content.sections.map((section, idx) => (
           <div key={idx} className="border-l-3 border-primary/30 pl-4 space-y-2">
             <h3 className="font-bold text-foreground text-sm">{section.heading}</h3>
@@ -74,7 +69,6 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
           </div>
         ))}
 
-        {/* CTA */}
         <div className="pt-2">
           <p className="text-sm text-foreground mb-3">{content.cta.text}</p>
           <div className="inline-block px-5 py-2.5 bg-primary text-white rounded-lg text-sm font-semibold">
@@ -82,13 +76,11 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
           </div>
         </div>
 
-        {/* Sign-off */}
         <div className="pt-2 border-t border">
           <p className="text-sm text-muted-foreground whitespace-pre-wrap">{content.sign_off}</p>
         </div>
       </div>
 
-      {/* Meta bar */}
       <div className="mt-3 flex items-center justify-between">
         <div className="flex items-center gap-3 text-xs text-muted-foreground">
           <span className="font-semibold text-muted-foreground">

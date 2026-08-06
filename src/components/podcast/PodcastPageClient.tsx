@@ -118,7 +118,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
     }
   }, [topic, selectedLens])
 
-  // Handle delete
   const handleDelete = useCallback(async (episodeId: string) => {
     try {
       const res = await fetch(`/api/podcasts/${episodeId}`, { method: 'DELETE' })
@@ -130,7 +129,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
     }
   }, [])
 
-  // Current generation stage label
   const stageLabel = isGenerating && polledEpisode
     ? STAGE_LABELS[polledEpisode.status] || 'Processing...'
     : isGenerating
@@ -139,7 +137,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
 
   return (
     <div className="max-w-5xl mx-auto space-y-8">
-      {/* Header section */}
       <div>
         <h1 className="text-2xl font-display font-bold text-foreground">
           News Roundup Podcasts
@@ -149,7 +146,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
         </p>
       </div>
 
-      {/* Error banner */}
       {(error || pollError) && (
         <div className="bg-destructive/5 border border-destructive/20 text-destructive rounded-lg px-4 py-3 flex items-center gap-2 text-sm">
           <AlertCircle className="h-4 w-4 flex-shrink-0" />
@@ -157,7 +153,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
         </div>
       )}
 
-      {/* Topic input + generate */}
       <div className="bg-card border rounded-lg p-6 space-y-4">
         <div className="flex gap-3">
           <input
@@ -198,7 +193,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
           </Button>
         </div>
 
-        {/* Lens selector */}
         {lensOptions.length > 0 && (
           <div className="flex items-center gap-2">
             <span className="text-xs text-muted-foreground">Voice:</span>
@@ -218,7 +212,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
           </div>
         )}
 
-        {/* Generation progress */}
         {stageLabel && (
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -227,7 +220,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
         )}
       </div>
 
-      {/* Episode history */}
       {episodes.length > 0 && (
         <div>
           <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-3">
@@ -251,10 +243,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
     </div>
   )
 }
-
-// ============================================
-// EPISODE CARD
-// ============================================
 
 function EpisodeCard({
   episode,
@@ -335,10 +323,8 @@ function EpisodeCard({
         </div>
       </div>
 
-      {/* Expanded content */}
       {isExpanded && (
         <div className="border-t px-5 py-4 space-y-4">
-          {/* Audio player */}
           {episode.audio_url && (
             <AudioPlayer
               audioFile={{
@@ -356,7 +342,6 @@ function EpisodeCard({
             />
           )}
 
-          {/* Transcript */}
           {episode.script_json && (
             <div className="mt-4">
               <PodcastScriptDisplay data={episode.script_json} />

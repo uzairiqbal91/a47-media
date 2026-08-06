@@ -18,7 +18,6 @@ export function InternalTemplatesSection() {
 
   return (
     <div className="border-t border-border pt-6">
-      {/* Section header */}
       <div className="flex items-center justify-between gap-4">
         <button
           onClick={() => setExpanded(!expanded)}

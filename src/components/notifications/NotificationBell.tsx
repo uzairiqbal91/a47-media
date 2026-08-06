@@ -182,7 +182,6 @@ export function NotificationBell() {
       {/* Dropdown */}
       {isOpen && (
         <div className="absolute right-0 mt-2 w-80 bg-card rounded-xl shadow-xl border border z-50 overflow-hidden">
-          {/* Header */}
           <div className="px-4 py-3 bg-muted/50 border-b border flex items-center justify-between">
             <h3 className="font-semibold text-foreground">Notifications</h3>
             {unreadCount > 0 && (
@@ -248,7 +247,6 @@ export function NotificationBell() {
             )}
           </div>
 
-          {/* Footer */}
           {notifications.length > 0 && (
             <div className="px-4 py-3 bg-muted/50 border-t border">
               <Link

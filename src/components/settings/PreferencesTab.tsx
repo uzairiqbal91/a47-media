@@ -186,7 +186,6 @@ export function PreferencesTab({ user, preferences, publisher, lenses, formats }
         </CardContent>
       </Card>
 
-      {/* Content Defaults */}
       <Card className="hover:border-editorial-ink/40">
         <CardHeader>
           <CardTitle className="font-display text-xl font-bold text-foreground">

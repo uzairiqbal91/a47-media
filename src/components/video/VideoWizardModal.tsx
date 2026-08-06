@@ -589,7 +589,6 @@ export function VideoWizardModal({
   return (
     <Dialog open={open} onOpenChange={(v) => !v && handleClose()}>
       <DialogContent className="max-w-2xl max-h-[90vh] flex flex-col p-0 gap-0">
-        {/* Header */}
         <DialogHeader className="px-6 pt-6 pb-4 border-b">
           <div className="flex items-center justify-between">
             <DialogTitle className="font-display text-xl font-bold">
@@ -629,10 +628,8 @@ export function VideoWizardModal({
           </div>
         </DialogHeader>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto px-6 py-5">{renderStep()}</div>
 
-        {/* Footer */}
         <div className="px-6 py-4 border-t flex items-center justify-between">
           <Button
             variant="ghost"

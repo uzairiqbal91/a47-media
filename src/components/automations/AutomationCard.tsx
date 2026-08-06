@@ -62,7 +62,6 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
         </div>
       )}
 
-      {/* Header */}
       <div className="p-6 pb-4">
         <div className="flex items-start justify-between mb-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -118,7 +117,6 @@ export function AutomationCard({ automation, onToggle, onDelete, onEdit, onRunNo
         </p>
       </div>
 
-      {/* Footer */}
       <div className="px-6 py-4 bg-muted/50 border-t border flex items-center justify-between">
         <div className="flex items-center gap-4 text-sm text-muted-foreground">
           <span>Last: {getLastRunText()}</span>

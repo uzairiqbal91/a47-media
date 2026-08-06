@@ -60,7 +60,6 @@ export function MissionControlHeader({
       </div>
 
       <div className="flex items-center gap-5">
-        {/* Credits */}
         <div
           className="flex items-center gap-1.5 px-3 py-1.5 bg-background rounded-lg text-xs"
           aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
@@ -72,10 +71,8 @@ export function MissionControlHeader({
           <span className="text-muted-foreground text-[11px]">Credits</span>
         </div>
 
-        {/* Notifications */}
         <NotificationBell />
 
-        {/* User Menu */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button className="focus:outline-none">

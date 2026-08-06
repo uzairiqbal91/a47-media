@@ -65,7 +65,7 @@ export async function synthesizeAudio(
     || ''
   const finalInstructions = getTTSInstructions(formatName)
 
-  // Get provider and voice IDs
+
   const hostProvider = getProvider(hostVoice)
   const hostVoiceId = getVoiceIdFromConfig(hostVoice)
 
