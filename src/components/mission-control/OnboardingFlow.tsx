@@ -25,10 +25,14 @@ import {
  * guideline (Decision 5). It re-mounts the existing pipeline (`PipelineStepper` — a move, not a
  * rebuild) as the visible spine, with the two onboarding-only prerequisites stacked above it:
  *
- *   1. Basics       — content language + regulated flag.
- *   2. Sources      — IG / YouTube / site ingest → visual identity (reuses BrandSources).
- *   3. Deep research — staff-triggered multi-source pass (inserted by O5).
- *   4. The guideline — samples → interview → master lens → verify & APPROVE (PipelineStepper).
+ *   1. Basics        — content language + regulated flag.
+ *   2. Sources       — IG / YouTube / site ingest → visual identity (reuses BrandSources).
+ *   3. Master Lens   — samples → interview → master lens (PipelineStepper's three steps).
+ *   4. Deep research — staff-triggered multi-source pass (inserted by O5).
+ *
+ * Plus ONE unnumbered section between 3 and 4: the Editorial Guideline. R36 took it out of the
+ * numbered sequence because under KD13 it is optional post-launch configuration a client may never
+ * approve — numbered, it made every finished client read as permanently unfinished.
  *
  * U9a moved the hard gate: PROMOTING the Master Lens to Definitive is what flips the workspace to
  * `onboarded` and opens its full surface (R15). Approving the guideline no longer does — it is
@@ -46,11 +50,12 @@ export interface OnboardingFlowProps {
     initialRegulator: string | null
   }
   /**
-   * Everything `PipelineStepper` needs EXCEPT the lifted latch, which this component owns and
-   * supplies. Omitting it here is what stops the server page having to know about a piece of
-   * client-side optimistic state it cannot meaningfully produce.
+   * Everything `PipelineStepper` needs EXCEPT the promotion callback, which this component supplies
+   * because it owns the ENG-122 latch. The server page keeps supplying `masterLensDefinitiveSet` as
+   * server truth; this component OR's the latch into it before passing it down, so the page never
+   * has to know about a piece of client-side optimistic state it cannot meaningfully produce.
    */
-  pipeline: Omit<PipelineStepperProps, 'optimisticDefinitive' | 'onOptimisticDefinitive'>
+  pipeline: Omit<PipelineStepperProps, 'onOptimisticDefinitive'>
   /**
    * U9a / R32 — derived on the server, never from a promotion response. See
    * `WorkspaceCompletionBanner` for why the response-threaded version does not work.
@@ -135,6 +140,12 @@ export function OnboardingFlow({
     propVersionIdAtPromotion: string | null
   } | null>(null)
 
+  /**
+   * The ONE place definitive-ness is decided. Both consumers read this same value: the guideline
+   * section below directly, and the master card via `PipelineStepper`'s `masterLensDefinitiveSet`
+   * prop. Neither re-derives it — a second copy of this rule would let the two surfaces disagree
+   * about one promotion, which is the drift the lift above exists to prevent.
+   */
   const definitiveSet =
     pipeline.masterLensDefinitiveSet ||
     (optimisticDefinitive !== null &&
@@ -203,7 +214,7 @@ export function OnboardingFlow({
       >
         <PipelineStepper
           {...pipeline}
-          optimisticDefinitive={optimisticDefinitive}
+          masterLensDefinitiveSet={definitiveSet}
           onOptimisticDefinitive={setOptimisticDefinitive}
         />
       </OnboardingSection>

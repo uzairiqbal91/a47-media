@@ -7,7 +7,6 @@ import { WizardAccordion, type WizardStep } from '@/components/ui/wizard-accordi
 import { SampleStep } from './SampleStep'
 import { InterviewStep } from './InterviewStep'
 import { MasterLensStep } from './MasterLensStep'
-import { EditorialGuidelineStep } from './EditorialGuidelineStep'
 import type {
   ClientInterview,
   EditorialGuidelineVersion,
@@ -17,20 +16,17 @@ import type { LensVersionLite } from '@/lib/clients/lens-types'
 /**
  * House Lens pipeline stepper.
  *
- * Steps surfaced to the AM:
+ * Steps surfaced to the AM — all three of them, and all onboarding requires (R36):
  *   1. Sample Lens
  *   2. Interview
  *   3. Master Lens
- *   4. Editorial Guideline  <- reactivated
  *
- * The Editorial Guideline was hidden behind this array while its components, API routes and
- * DB paths stayed live (the R29 reactivation guarantee). It is the comprehensive brand
- * document the whole client pipeline exists to produce — 19 section descriptors in code, a
- * 7-value status marker with a pure transition table, a two-counter version model, and a CAS
- * approve — all built, all tested, and reachable by nobody. The guarantee held exactly as
- * written: appending the entry and its `renderContent` branch was the whole change.
+ * The Editorial Guideline is NOT a step here. R36 moved it out of this array into an unnumbered
+ * section owned by `OnboardingFlow`, because under KD13 it is optional post-launch configuration
+ * a client may never approve — numbered, it made every finished client read as 3-of-4 done
+ * forever. See the R36 note under `PIPELINE_STEPS`.
  *
- * The Q&A Lens (formerly step 3) remains hidden under the same guarantee — it is an
+ * The Q&A Lens (formerly step 3) stays hidden under the R29 reactivation guarantee — it is an
  * intermediate artifact the chained generation produces on its way to the Master Lens, not
  * something the AM needs a panel for.
  *
@@ -89,26 +85,24 @@ export interface PipelineStepperProps {
   masterLens: LensVersionLite | null
   interview: ClientInterview | null
   initialSampleInputs: string[]
-  // These feed `EditorialGuidelineStep` (step 4). They were reserved, unused, for exactly
-  // this — the reactivation cost one array entry and one render branch.
+  // NOT read by this component. R36 moved `EditorialGuidelineStep` out to `OnboardingFlow`, which
+  // reads these six off the same object and passes them to the guideline itself. They stay on this
+  // interface only because `OnboardingFlowProps.pipeline` is derived from it; relocating them onto
+  // their own `guideline` prop is a follow-up, not part of R36.
   currentGuidelineVersion: EditorialGuidelineVersion | null
   guidelineVersions: EditorialGuidelineVersion[]
-  /**
-   * The ENG-122 optimistic-Definitive latch, LIFTED to `OnboardingFlow` by R36.
-   *
-   * Owned by the parent because the guideline surface — the latch's other consumer — moved out of
-   * this component. `null` means no promotion has been reported this session; the parent clears it
-   * on positive evidence, never on absence.
-   */
-  optimisticDefinitive: {
-    promotedVersionId: string
-    propVersionIdAtPromotion: string | null
-  } | null
-  /** Called when the master step reports a promotion. Sets the latch the parent owns. */
+  /** Called when the master step reports a promotion. Sets the ENG-122 latch the PARENT owns. */
   onOptimisticDefinitive: (next: {
     promotedVersionId: string
     propVersionIdAtPromotion: string | null
   }) => void
+  /**
+   * Definitive-ness as the parent has already RESOLVED it — the server flag OR'd with the ENG-122
+   * optimistic latch. R36 deliberately gives this component ONE input and no rule of its own: the
+   * latch and the predicate derived from it both live in `OnboardingFlow`, so the guideline and the
+   * master card cannot hold separate beliefs about one promotion. That divergence is the drift
+   * ENG-122 already paid for. Do not re-derive it here.
+   */
   masterLensDefinitiveSet: boolean
   masterLensDefinitiveAt: string | null
   sampleInputsUpdatedAt: string | null
@@ -163,55 +157,17 @@ export function PipelineStepper(props: PipelineStepperProps) {
   )
 
   /**
-   * Same shape, one step later: the Definitive promotion persists server-side
-   * before the route answers, but `masterLensDefinitiveSet` is a server prop and
-   * does not update until the RSC refetch lands. Advancing to the guideline step
-   * on that stale prop would drop the AM on the "Editorial guideline locked"
-   * panel — strictly worse than not advancing at all — so the unlock and the
-   * advance move together, and the OR below lets the real prop supersede this
-   * flag without a flicker back to locked.
+   * R36: the ENG-122 optimistic-Definitive latch, AND the predicate derived from it, both live in
+   * `OnboardingFlow` now. This component reports a promotion upward through
+   * `onOptimisticDefinitive` and reads the resolved answer back down as `masterLensDefinitiveSet`.
    *
-   * We latch the promoted VERSION ID rather than a boolean so the flag expires on
-   * its own. A bare boolean is never cleared, so after promote → "Re-generate
-   * Master Lens" the new draft is genuinely not Definitive (the server prop goes
-   * back to false) while the stale `true` keeps step 4 unlocked — and the generate
-   * route then hard-fails that request, because it re-checks `is_definitive` server
-   * side (`editorial-guideline/generate/route.ts`). Comparing against the current
-   * `versionId` self-clears on exactly that transition, while surviving the RSC
-   * refetch after a promotion (same version, new object).
-   *
-   * This is also the single source of truth for step 3's own badge: it lives here,
-   * on a component that does NOT unmount when the stepper advances, rather than
-   * inside `MasterLensStep`, which does.
-   *
-   * `maxStepReached` deliberately needs no companion change: `computeMaxStepReached`
-   * already returns 3 once a master lens exists (reachability keys off existence,
-   * not promotion — see its doc comment), so step 4 is navigable either way. Only
-   * the CURRENT index and the LOCK state move here.
+   * It owns neither half on purpose. The guideline surface — the latch's other consumer — moved out
+   * of this component, so a copy of the state OR of the rule kept here would give the two surfaces
+   * separate beliefs about one promotion. That is precisely the drift ENG-122 already paid for.
+   * The rationale for the latch's shape (a version id rather than a boolean, and why it clears only
+   * on positive evidence) lives with the state, in `OnboardingFlow`.
    */
-  // R36: the latch is now OWNED BY `OnboardingFlow` and passed in, because the guideline surface —
-  // its other consumer — no longer lives inside this component. The state had to move to their
-  // nearest common parent; leaving a copy here would give the two surfaces separate beliefs about
-  // the same promotion, which is precisely the drift ENG-122 already paid for once.
-  const { optimisticDefinitive, onOptimisticDefinitive } = props
-
-  // The latch clears only on POSITIVE evidence that a different version is now
-  // current. Both escape hatches below matter, and both are lag, not staleness we
-  // can ignore:
-  //   - `masterLens == null`: the window after a chained generation, where the
-  //     server has not told us about the version we just promoted.
-  //   - `propVersionIdAtPromotion`: the master step's local `displayed` can LEAD the
-  //     props (re-generate, then promote before the refetch lands). Seeing that same
-  //     old id come back is not evidence of supersession — it is the lag we already
-  //     knew about. Clearing on it would drop the AM on the "guideline locked" panel
-  //     at the exact moment we advance them there.
-  const definitiveSet =
-    props.masterLensDefinitiveSet ||
-    (optimisticDefinitive !== null &&
-      (props.masterLens == null ||
-        props.masterLens.versionId === optimisticDefinitive.promotedVersionId ||
-        props.masterLens.versionId ===
-          optimisticDefinitive.propVersionIdAtPromotion))
+  const { onOptimisticDefinitive } = props
 
   // CLAMPED. `maxStepReached` returns 3 for a client who has finished all three steps, but the
   // array now holds three entries, so index 3 selects nothing: `WizardAccordion` renders a step's
@@ -377,7 +333,7 @@ export function PipelineStepper(props: PipelineStepperProps) {
           amName={props.amName}
           qaLens={props.qaLens}
           masterLens={props.masterLens}
-          masterLensDefinitiveSet={definitiveSet}
+          masterLensDefinitiveSet={props.masterLensDefinitiveSet}
           onMasterUpdated={refresh}
           onDefinitivePromoted={versionId => {
             onOptimisticDefinitive({

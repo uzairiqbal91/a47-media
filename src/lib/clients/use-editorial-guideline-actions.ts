@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
 import {
@@ -109,6 +109,15 @@ export interface EditorialGuidelineActions {
   refetchEverything: () => Promise<void>
 }
 
+/**
+ * Identity of a served guideline version: the row, plus its CAS token so an in-place draft edit
+ * counts as a change too. `null` when there is no version yet — itself a state worth transitioning
+ * out of, once the first generation lands.
+ */
+function versionIdentity(v: EditorialGuidelineVersion | null): string | null {
+  return v ? `${v.id}:${v.version}` : null
+}
+
 export function useEditorialGuidelineActions({
   workspaceId,
   initialCurrentVersion,
@@ -125,6 +134,31 @@ export function useEditorialGuidelineActions({
   )
   const [history, setHistory] =
     useState<EditorialGuidelineVersion[]>(initialVersions)
+
+  /**
+   * Follow the server when the SERVER changes — R36.
+   *
+   * These two are seeded once. That was survivable while every host unmounted the guideline sooner
+   * or later: `WizardAccordion` unmounts a step that is not active (`PipelineStepper` passes no
+   * `keepAliveStepIds`), so switching steps and back re-seeded this hook from fresh props. R36
+   * mounts the guideline permanently in `OnboardingFlow`, which removed that self-heal — a
+   * `router.refresh()` from deep research (whose whole purpose is to enrich §17/§18 and flag the
+   * guideline for re-approval) would then never reach the panel for the rest of the session.
+   *
+   * The guard is deliberately on the PROP's identity, not on prop-vs-local difference. Local state
+   * legitimately LEADS the props: an operation here sets `version` from its own response while
+   * `initialCurrentVersion` still names the old one until the refetch lands. Syncing on "they
+   * differ" would clobber that fresher local value with a stale server one. Syncing on "the prop
+   * moved" cannot: an unchanged prop is not evidence of anything.
+   */
+  const seededVersionKeyRef = useRef(versionIdentity(initialCurrentVersion))
+  useEffect(() => {
+    const incoming = versionIdentity(initialCurrentVersion)
+    if (incoming === seededVersionKeyRef.current) return
+    seededVersionKeyRef.current = incoming
+    setVersion(initialCurrentVersion)
+    setHistory(initialVersions)
+  }, [initialCurrentVersion, initialVersions])
 
   const [isGenerating, setIsGenerating] = useState(false)
   const [isGeneratingQuestions, setIsGeneratingQuestions] = useState(false)

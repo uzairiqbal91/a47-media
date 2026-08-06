@@ -378,4 +378,63 @@ describe('<EditorialGuidelineStep>', () => {
       expect(confirmSpy).not.toHaveBeenCalled()
     })
   })
+
+  /**
+   * R36 — this component is now mounted PERMANENTLY by `OnboardingFlow`, outside the wizard.
+   *
+   * It used to sit inside `WizardAccordion`, which unmounts a step that is not active, so moving
+   * off the step and back re-seeded the hook from fresh server props. That was the only thing
+   * making a `router.refresh()` visible here. Mounted forever, a hook that seeds once would show
+   * the operator a stale guideline for the rest of the session — deep research finishes, refreshes
+   * the page data to surface the enriched sections, and the panel never changes.
+   */
+  describe('follows the server across a refresh (R36)', () => {
+    it('re-seeds when the served version changes underneath it', () => {
+      const { rerender } = render(
+        <EditorialGuidelineStep
+          {...defaultProps()}
+          currentGuidelineVersion={makeVersion({ id: 'version-1', version: 1 })}
+        />,
+      )
+      expect(
+        screen.getByTestId('editorial-guideline-editor-stub').getAttribute('data-version'),
+      ).toBe('1')
+
+      // Deep research lands: a new version row arrives via router.refresh().
+      rerender(
+        <EditorialGuidelineStep
+          {...defaultProps()}
+          currentGuidelineVersion={makeVersion({ id: 'version-2', version: 4 })}
+        />,
+      )
+      expect(
+        screen.getByTestId('editorial-guideline-editor-stub').getAttribute('data-version'),
+      ).toBe('4')
+    })
+
+    it('re-seeds on an in-place draft edit, where only the CAS token moves', () => {
+      // Same row, bumped `version`. Keying the sync on `id` alone would miss this.
+      const { rerender } = render(
+        <EditorialGuidelineStep
+          {...defaultProps()}
+          currentGuidelineVersion={makeVersion({ id: 'version-1', version: 1 })}
+        />,
+      )
+      rerender(
+        <EditorialGuidelineStep
+          {...defaultProps()}
+          currentGuidelineVersion={makeVersion({ id: 'version-1', version: 2 })}
+        />,
+      )
+      expect(
+        screen.getByTestId('editorial-guideline-editor-stub').getAttribute('data-version'),
+      ).toBe('2')
+    })
+
+    // The companion rule — that a re-render with an UNCHANGED prop must not clobber local state
+    // that legitimately leads it — is pinned in
+    // `__tests__/lib/clients/use-editorial-guideline-actions-prop-sync.test.tsx`, not here.
+    // Asserting it at this level needs local state to actually diverge from the props, which only
+    // an operation on the hook produces; a plain re-render passes against the wrong guard too.
+  })
 })

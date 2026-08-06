@@ -221,6 +221,46 @@ describe('ENG-122 latch — re-homed to OnboardingFlow (R36)', () => {
     expect(screen.queryByText(/editorial guideline locked/i)).not.toBeInTheDocument()
   })
 
+  it('promotion unlocks the Master card too — not just the guideline', () => {
+    // The guideline reads the parent's resolved flag directly; the master card reads it back down
+    // through PipelineStepper. Asserting only the guideline would stay green against a regression
+    // that fed the raw server prop to the master step while the guideline used the latch — the
+    // operator would then promote and watch their own card stay Draft.
+    render(<OnboardingFlow {...flowProps({ masterLensDefinitiveSet: false })} />)
+    openMasterStep()
+    expect(screen.getByTestId('master-step-stub').getAttribute('data-definitive-set')).toBe('false')
+
+    fireEvent.click(screen.getByTestId('master-definitive-promoted'))
+
+    // No server rerender in between: this is the optimistic window, and BOTH surfaces must see it.
+    expect(screen.getByTestId('master-step-stub').getAttribute('data-definitive-set')).toBe('true')
+    expect(screen.getByTestId('guideline-step-stub').getAttribute('data-definitive-set')).toBe(
+      'true',
+    )
+  })
+
+  it('leaves the Master step rendered and navigable afterwards — promotion advances nothing', () => {
+    // Re-homed from PipelineStepper.test.tsx, where R36 dropped it rather than moving it. It is the
+    // one scenario pinning R36's headline behavioural change: promotion used to advance to step 4,
+    // and there is no step 4. `stepIndexById('guideline')` would now return -1, which selects NO
+    // step — WizardAccordion renders content only while ACTIVE and a summary only while
+    // COMPLETED-and-inactive, so an out-of-range index leaves a card with neither. A blank card is
+    // exactly what the removed advance would produce, and nothing else asserts it.
+    render(<OnboardingFlow {...flowProps({ masterLensDefinitiveSet: false })} />)
+    promoteFromMasterStep()
+
+    // Still on Master, still rendering its content — not a blank card.
+    expect(screen.getByTestId('master-step-stub')).toBeInTheDocument()
+
+    // And still navigable: the step is reachable, so maxStepReached was untouched.
+    const masterBtn = screen
+      .getAllByRole('button', { name: /master lens/i })
+      .find((btn) => !(btn as HTMLButtonElement).disabled)
+    expect(masterBtn).toBeDefined()
+    fireEvent.click(masterBtn!)
+    expect(screen.getByTestId('master-step-stub')).toBeInTheDocument()
+  })
+
   it('feeds the same flag to the Master step, so its badge follows server truth', () => {
     const { rerender } = render(
       <OnboardingFlow {...flowProps({ masterLensDefinitiveSet: false })} />,
@@ -330,15 +370,69 @@ describe('ENG-122 latch — re-homed to OnboardingFlow (R36)', () => {
     expect(screen.getByTestId('guideline-step-stub').getAttribute('data-definitive-set')).toBe('true')
   })
 
-  it('the latch has ONE owner — the stepper holds no copy of it', () => {
-    // R36's structural claim. If a future edit re-adds `useState` for the latch inside
-    // PipelineStepper, the two surfaces get separate beliefs about one promotion — the drift
-    // ENG-122 already paid for — and every behavioural test above would still pass.
+  /**
+   * The pre-R36 code, verbatim from `PipelineStepper.tsx` at 187a339a — the exact shape the guard
+   * below exists to reject, kept as a fixture so the guard can be PROVEN to fire.
+   *
+   * This fixture is the point. R36 originally shipped the guard as
+   * `/useState[^\n]*optimisticDefinitive/`, which matches nothing here: the identifier precedes
+   * `useState` on the declaration line, and `[^\n]` cannot cross the line break. A structural guard
+   * that cannot match its own target is worse than no guard — it reports a safety property nobody
+   * is checking. Note these patterns are applied to RAW source, never whitespace-normalised:
+   * collapsing newlines would make even the broken original pattern match, and the proof below
+   * would then prove nothing.
+   */
+  const PRE_R36_STEPPER = `
+  const [optimisticDefinitive, setOptimisticDefinitive] = useState<{
+    /** The version the AM actually promoted, as reported by the master step. */
+    promotedVersionId: string
+    /** What \`props.masterLens\` said at that moment — which may already be stale. */
+    propVersionIdAtPromotion: string | null
+  } | null>(null)
+
+  const definitiveSet =
+    props.masterLensDefinitiveSet ||
+    (optimisticDefinitive !== null &&
+      (props.masterLens == null ||
+        props.masterLens.versionId === optimisticDefinitive.promotedVersionId ||
+        props.masterLens.versionId ===
+          optimisticDefinitive.propVersionIdAtPromotion))
+`
+
+  /** A latch declared locally — the STATE half of the drift. `\s` spans newlines; no normalising. */
+  const LOCAL_LATCH_STATE = /const\s*\[\s*optimisticDefinitive\b/
+  /**
+   * Any READ of the latch — the RULE half, which the state guard alone does not see. A component
+   * could hold no `useState` and still re-derive the predicate from a latch handed to it as a prop.
+   *
+   * Matching a read (`optimisticDefinitive` followed by a dot or a comparison) rather than the bare
+   * field name is deliberate: `propVersionIdAtPromotion` still appears in the stepper twice, both
+   * legitimately — in `onOptimisticDefinitive`'s parameter type, and where the promotion callback
+   * REPORTS it upward. Reporting the value is this component's job. Deriving an answer from it is
+   * not, and only the latter reads the latch object. (`onOptimisticDefinitive` cannot false-match:
+   * there is no word boundary between its `n` and `O`.)
+   */
+  const LATCH_RULE = /\boptimisticDefinitive\b\s*(?:\.|!==|===)/
+
+  it('the ONE-owner guard fires against the pre-R36 source it rejects', () => {
+    // Without this, the guard below is unfalsifiable: it would pass just as happily against a
+    // pattern that matches nothing at all. That is exactly how R36 first shipped it.
+    expect(PRE_R36_STEPPER).toMatch(LOCAL_LATCH_STATE)
+    expect(PRE_R36_STEPPER).toMatch(LATCH_RULE)
+  })
+
+  it('the latch has ONE owner — the stepper holds neither the state nor the rule', () => {
+    // R36's structural claim, in both halves. Re-adding either a local `useState` for the latch OR
+    // a second copy of the derivation gives the two surfaces separate beliefs about one promotion —
+    // the drift ENG-122 already paid for — while every behavioural test above still passes.
     const src = readFileSync(
       join(process.cwd(), 'src/components/clients/PipelineStepper.tsx'),
       'utf8',
     )
-    expect(src).not.toMatch(/useState[^\n]*optimisticDefinitive/)
-    expect(src).toMatch(/props\.optimisticDefinitive|const \{ optimisticDefinitive/)
+    expect(src).not.toMatch(LOCAL_LATCH_STATE)
+    expect(src).not.toMatch(LATCH_RULE)
+    // ...and it consumes the parent's already-resolved answer, rather than any input it could
+    // build a rule out of.
+    expect(src).toMatch(/masterLensDefinitiveSet=\{props\.masterLensDefinitiveSet\}/)
   })
 })

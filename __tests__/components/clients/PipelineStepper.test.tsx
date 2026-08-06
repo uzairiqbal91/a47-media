@@ -101,35 +101,9 @@ vi.mock('@/components/clients/MasterLensStep', () => ({
   ),
 }))
 
-/**
- * Stubbed by default; the ENG-122 block below flips `useRealGuideline` so the
- * locked-vs-CTA assertion runs against the component that actually owns that branch.
- * Advancing to step 4 on a stale `masterLensDefinitiveSet` would land the AM on the
- * "Editorial guideline locked" panel — worse than not advancing — so a stub that
- * reproduced the branch itself would be asserting the wrong thing.
- */
-const { useRealGuideline } = vi.hoisted(() => ({ useRealGuideline: { current: false } }))
-vi.mock('@/components/clients/EditorialGuidelineStep', async () => {
-  const actual = await vi.importActual<
-    typeof import('@/components/clients/EditorialGuidelineStep')
-  >('@/components/clients/EditorialGuidelineStep')
-  return {
-    EditorialGuidelineStep: (
-      props: Parameters<typeof actual.EditorialGuidelineStep>[0]
-    ) =>
-      useRealGuideline.current ? (
-        <actual.EditorialGuidelineStep {...props} />
-      ) : (
-        <div
-          data-testid="guideline-step-stub"
-          data-definitive-set={String(props.masterLensDefinitiveSet)}
-          data-definitive-at={props.masterLensDefinitiveAt ?? ''}
-        >
-          {props.workspaceId}
-        </div>
-      ),
-  }
-})
+// No `EditorialGuidelineStep` stub here any more: R36 moved that component out of this one, so
+// nothing in this file can render it. Its ENG-122 scenarios — and the mock they needed — live in
+// `__tests__/components/mission-control/OnboardingFlow.test.tsx`, at the latch's new home.
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
@@ -224,7 +198,6 @@ describe('<PipelineStepper>', () => {
       <PipelineStepper
         workspaceId="workspace-1"
         workspaceName="Acme Newsroom"
-        optimisticDefinitive={null}
         onOptimisticDefinitive={() => {}}
         amName="Jamie Lee"
         sampleLens={sampleLens}
