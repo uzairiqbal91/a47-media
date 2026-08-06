@@ -461,14 +461,6 @@ describe('<PipelineStepper>', () => {
 })
 
 /**
- * ENG-122 — auto-advance to the Editorial Guideline after a Definitive promotion.
- *
- * Advancing alone would be a regression: `masterLensDefinitiveSet` is a server prop that
- * does not update until the RSC refetch lands, so the AM would arrive on the "Editorial
- * guideline locked" panel — told to go do the thing they just did. So the unlock and the
- * advance move together, and both are pinned here.
- */
-/**
  * The ENG-122 latch suite MOVED to `__tests__/components/mission-control/OnboardingFlow.test.tsx`.
  *
  * R36 lifted the latch to `OnboardingFlow`, the nearest common parent of its two consumers, because

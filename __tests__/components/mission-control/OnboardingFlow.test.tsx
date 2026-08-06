@@ -450,6 +450,14 @@ describe('ENG-122 latch — re-homed to OnboardingFlow (R36)', () => {
     )
     expect(src).not.toMatch(LOCAL_LATCH_STATE)
     expect(src).not.toMatch(LATCH_RULE)
+    // A NAMING-INDEPENDENT backstop. Both patterns above are bound to the identifier
+    // `optimisticDefinitive`, so a latch reintroduced under any other name — or held in a
+    // `useRef` — would evade them. The latch's payload field cannot be renamed as freely: it is
+    // half of `onOptimisticDefinitive`'s parameter type, which the parent's setter signature
+    // fixes. The stepper mentions it exactly twice, in the type and where the callback reports it
+    // (`PipelineStepper.tsx:96` and `:340`). Any locally held or re-derived latch has to read it a
+    // third time, whatever it calls itself.
+    expect(src.match(/promotedVersionId/g) ?? []).toHaveLength(2)
     // ...and it consumes the parent's already-resolved answer, rather than any input it could
     // build a rule out of.
     expect(src).toMatch(/masterLensDefinitiveSet=\{props\.masterLensDefinitiveSet\}/)
