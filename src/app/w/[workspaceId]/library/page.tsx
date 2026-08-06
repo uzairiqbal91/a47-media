@@ -6,10 +6,6 @@ import { ContentFeed } from '@/components/workspace/ContentFeed'
 import { ContentFeedFilters } from '@/components/workspace/ContentFeedFilters'
 import { cn } from '@/lib/utils'
 
-/**
- * Content Library tab — full-width browsable content view.
- * Reuses the same ContentFeed component as Chat + Feed but without the chat panel.
- */
 export default function WorkspaceLibraryPage() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [formatFilter, setFormatFilter] = useState('all')
@@ -30,7 +26,6 @@ export default function WorkspaceLibraryPage() {
           onFormatChange={setFormatFilter}
           onSourceChange={setSourceFilter}
         />
-        {/* List / grid view toggle */}
         <div className="flex items-center rounded-md border border-border p-0.5" role="group" aria-label="View mode">
           <button
             type="button"

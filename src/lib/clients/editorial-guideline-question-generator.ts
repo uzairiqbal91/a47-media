@@ -119,9 +119,6 @@ Now produce the operational question set per the system prompt. Probes target ON
     const blockId =
       typeof blockIdRaw === 'string' ? blockIdRaw : String(blockIdRaw ?? '')
     if (!VALID_BLOCK_IDS.has(blockId as OperationalQuestionBlock['block_id'])) {
-      console.log(
-        `[editorial-guideline-question-generator] dropping block with invalid block_id=${JSON.stringify(blockIdRaw)}`,
-      )
       continue
     }
     const blockTitle = typeof r.block_title === 'string' ? r.block_title : ''

@@ -94,7 +94,6 @@ ${candidateList}`
     }
 
     if (validIds.length < MIN_ARTICLES) {
-      console.log(`[PodcastArticleSelector] Only ${validIds.length} valid articles selected (need ${MIN_ARTICLES}+)`)
       return []
     }
 
@@ -102,7 +101,6 @@ ${candidateList}`
     const candidateMap = new Map(candidates.map(a => [a.news_id, a]))
     const selected = validIds.map(id => candidateMap.get(id)!).filter(Boolean)
 
-    console.log(`[PodcastArticleSelector] AI selected ${selected.length} articles for topic "${topic}"`)
     return selected
   } catch (err) {
     console.error('[PodcastArticleSelector] AI selection failed:', err)

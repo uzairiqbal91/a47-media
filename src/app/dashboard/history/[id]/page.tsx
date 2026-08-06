@@ -11,7 +11,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
   const { id: runId } = await params
   const supabase = await createClient()
 
-  // Check authentication
   const {
     data: { user },
   } = await supabase.auth.getUser()
@@ -20,7 +19,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     redirect('/auth/login')
   }
 
-  // Fetch run with all related data
   const { data: run, error: runError } = await supabase
     .from('runs')
     .select(`
@@ -57,7 +55,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     notFound()
   }
 
-  // Fetch artifacts (angles, styles, storyboard) - get active ones
   const { data: artifacts } = await supabase
     .from('artifacts')
     .select('*')
@@ -65,7 +62,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     .eq('is_active', true)
     .order('created_at', { ascending: true })
 
-  // Fetch all content versions (newest first)
   const { data: rawContentVersions } = await supabase
     .from('content_outputs')
     .select('*')
@@ -88,7 +84,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     return { ...version, audio_file: audioFile }
   }))
 
-  // Fetch cloned voices for display-name mapping in version history UI
   const { data: clonedVoices } = await supabase
     .from('cloned_voices')
     .select('name, preferred_name, dashscope_voice_id')
@@ -102,12 +97,10 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     ])
   )
 
-  // Extract artifacts by type
   const anglesArtifact = artifacts?.find(a => a.artifact_type === 'angles')
   const stylesArtifact = artifacts?.find(a => a.artifact_type === 'styles')
   const storyboardArtifact = artifacts?.find(a => a.artifact_type === 'storyboard')
 
-  // Get angle menu from artifact
   const angleMenu = anglesArtifact?.content?.angle_menu || []
   const styleOptions = stylesArtifact?.content?.story_style_options || []
   const storyboard = storyboardArtifact?.content
@@ -118,16 +111,13 @@ export default async function HistoryDetailPage({ params }: PageProps) {
   const lensPayload = lensVersion?.json_payload
   const format = run.format_specs as any
 
-  // Get selected angle and style
   const selectedAngle = angleMenu[run.selected_angle_index] || null
   const selectedStyle = styleOptions[run.selected_style_index] || null
 
-  // Extract lens description (30 words max) from brand_voice section
   const getLensDescription = (payload: any): string => {
     if (!payload) return 'No description available'
     const brandVoice = payload.brand_voice || payload.brandVoice || ''
     if (!brandVoice) {
-      // Try to get first section content
       const firstSection = Object.values(payload)[0]
       if (typeof firstSection === 'string') {
         return firstSection.split(' ').slice(0, 30).join(' ') + (firstSection.split(' ').length > 30 ? '...' : '')
@@ -141,7 +131,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
 
   return (
     <div className="max-w-5xl mx-auto">
-      {/* Header */}
       <div className="mb-8">
         <Link
           href="/mission-control"
@@ -165,7 +154,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
               minute: 'numeric',
             })}
           </p>
-          {(run as any).automation_id && (
+          {run.automation_id && (
             <span className="px-2 py-0.5 bg-editorial-callout text-editorial-teal rounded-lg text-xs font-medium">
               Automated
             </span>
@@ -173,7 +162,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         </div>
       </div>
 
-      {/* Article Information */}
       <div className="rounded-lg border bg-card p-6 mb-6">
         <div className="flex items-start justify-between mb-4">
           <h2 className="text-xl font-bold text-foreground">Source Article</h2>
@@ -191,9 +179,7 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         )}
       </div>
 
-      {/* Configuration Cards - 2x2 Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-        {/* House Lens */}
         <div className="rounded-lg border bg-card p-5">
           <div className="flex items-center gap-2 mb-3">
             <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -210,7 +196,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
           <p className="text-xs text-muted-foreground leading-relaxed">{lensDescription}</p>
         </div>
 
-        {/* Format */}
         <div className="rounded-lg border bg-card p-5">
           <div className="flex items-center gap-2 mb-3">
             <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -222,7 +207,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
           <p className="text-xs text-muted-foreground">{format?.format}</p>
         </div>
 
-        {/* Selected Angle - Expandable */}
         <details className="rounded-lg border bg-card group">
           <summary className="p-5 cursor-pointer list-none">
             <div className="flex items-center justify-between">
@@ -271,7 +255,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
           </div>
         </details>
 
-        {/* Narrative Style / Framework - Expandable */}
         <details className="rounded-lg border bg-card group">
           <summary className="p-5 cursor-pointer list-none">
             <div className="flex items-center justify-between">
@@ -348,7 +331,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         </details>
       </div>
 
-      {/* Storyboard - Accordion */}
       {storyboard && (
         <details className="rounded-lg border bg-card mb-6 group">
           <summary className="p-6 cursor-pointer list-none flex items-center justify-between hover:bg-white/20 rounded-2xl transition-colors">
@@ -579,7 +561,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         </details>
       )}
 
-      {/* Final Content - Accordion */}
       <details className="rounded-lg border bg-card mb-6 group" open>
         <summary className="p-6 cursor-pointer list-none flex items-center justify-between hover:bg-white/20 rounded-2xl transition-colors">
           <div className="flex items-center gap-3">
@@ -606,7 +587,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
         </div>
       </details>
 
-      {/* Actions */}
       <div className="flex items-center justify-between">
         <Link
           href="/mission-control"

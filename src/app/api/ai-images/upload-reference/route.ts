@@ -1,6 +1,5 @@
 /**
  * Upload a reference image for image-to-image generation.
- * Accepts multipart form data, validates, and stores in Supabase.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
@@ -21,12 +20,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     }
 
-    // Validate type
     if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
       return NextResponse.json({ error: 'Only JPEG, PNG, and WebP images are accepted' }, { status: 400 })
     }
 
-    // Validate size
     if (file.size > MAX_REFERENCE_IMAGE_SIZE) {
       return NextResponse.json({ error: 'Reference image must be 10MB or smaller' }, { status: 400 })
     }

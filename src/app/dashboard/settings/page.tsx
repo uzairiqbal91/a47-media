@@ -13,7 +13,6 @@ export default async function SettingsPage() {
     redirect('/auth/login')
   }
 
-  // Fetch all settings data in parallel (credit balance comes from CreditBalanceProvider at the layout level)
   const [
     publisherResult,
     preferencesResult,

@@ -106,7 +106,6 @@ export default async function WorkspaceLayout({
     status: 'idle' as const,
   }))
 
-  // Extract stats from the nested relation
   const stats = Array.isArray(workspace.workspace_content_stats)
     ? workspace.workspace_content_stats[0] ?? null
     : workspace.workspace_content_stats ?? null

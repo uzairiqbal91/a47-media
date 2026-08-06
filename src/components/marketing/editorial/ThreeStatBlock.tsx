@@ -22,8 +22,6 @@ function parseStat(value: string): { num: number; prefix: string; suffix: string
   return { num, prefix: m[1], suffix: m[3] }
 }
 
-// §6.4 Three-stat block. Tabular figures, large editorial weight; numbers count
-// up once on scroll into view (reduced-motion shows the final value).
 export function ThreeStatBlock({ stats, className }: Props) {
   return (
     <dl className={cn('grid grid-cols-1 gap-10 sm:grid-cols-3 sm:gap-8', className)}>

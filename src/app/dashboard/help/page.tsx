@@ -1,9 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
-// Content lives in a data module built from the same renderers that assemble the Help Assistant's
-// prompt, so the page and the assistant cannot disagree about a price or a model roster. This
-// file is a renderer only — it holds no pricing, model, or credit literal of its own.
 import { FAQ_ENTRIES, GETTING_STARTED_STEPS } from '@/lib/help/faq-entries'
 
 export default async function HelpPage() {
@@ -28,7 +25,6 @@ export default async function HelpPage() {
         </p>
       </div>
 
-      {/* Getting Started */}
       <div className="rounded-lg border bg-card p-8 mb-8">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
@@ -63,7 +59,6 @@ export default async function HelpPage() {
         </div>
       </div>
 
-      {/* FAQ */}
       <div className="rounded-lg border bg-card p-8 mb-8">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center">
@@ -100,7 +95,6 @@ export default async function HelpPage() {
         </div>
       </div>
 
-      {/* Support */}
       <div className="bg-gradient-to-br from-primary/5 to-primary/10 border border-primary/20 rounded-2xl p-8">
         <div className="flex items-center gap-3 mb-4">
           <div className="w-12 h-12 rounded-xl bg-primary text-white flex items-center justify-center">

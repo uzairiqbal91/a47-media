@@ -27,7 +27,6 @@ export async function POST(request: NextRequest) {
       lensVersionId?: string
     }
 
-    // Validate topic
     const topic = (rawTopic || '').trim()
     if (!topic) {
       return NextResponse.json({ error: 'Topic is required.' }, { status: 400 })
@@ -39,7 +38,6 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Auth check
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {

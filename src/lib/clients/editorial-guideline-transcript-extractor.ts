@@ -38,9 +38,6 @@ import type {
  *   - Drop overrides whose \`proposed_value\` shape doesn't match the field's
  *     declared control kind.
  *
- * All drops are logged at console.log level so the AM's toast surface can
- * stay clean while the operator has a trace if the extractor misbehaves.
- *
  * Retry posture: maxRetries: 1 per
  * \`docs/solutions/performance-issues/retry-amplification-timeout-enhance-prompt.md\`.
  */
@@ -137,24 +134,15 @@ Now emit the per-field override array per the system prompt. JSON array only —
   const cleaned: FieldOverride[] = []
   for (const candidate of parsed) {
     if (!candidate || typeof candidate !== 'object') {
-      console.log(
-        '[editorial-guideline-transcript-extractor] dropping non-object override',
-      )
       continue
     }
     const c = candidate as Record<string, unknown>
     const fieldKey = typeof c.field_key === 'string' ? c.field_key : ''
     if (!fieldKey) {
-      console.log(
-        '[editorial-guideline-transcript-extractor] dropping override missing field_key',
-      )
       continue
     }
     const field = fieldByKey.get(fieldKey)
     if (!field) {
-      console.log(
-        `[editorial-guideline-transcript-extractor] dropping override targeting unknown field_key=${fieldKey}`,
-      )
       continue
     }
 
@@ -166,17 +154,11 @@ Now emit the per-field override array per the system prompt. JSON array only —
       field.alwaysMarker === 'NEEDS_TECH' ||
       currentMarker === 'NEEDS_TECH'
     ) {
-      console.log(
-        `[editorial-guideline-transcript-extractor] dropping override targeting NEEDS_TECH field_key=${fieldKey}`,
-      )
       continue
     }
 
     // Shape check against the declared control kind.
     if (!isValueShapeValid(c.proposed_value, field.control)) {
-      console.log(
-        `[editorial-guideline-transcript-extractor] dropping override with shape mismatch field_key=${fieldKey} control=${field.control}`,
-      )
       continue
     }
 

@@ -9,7 +9,6 @@ type Props = {
   cta?: string
 }
 
-// Reusable closing CTA section. Used on Home §7.1.9 and most subpages.
 export function FinalCTA({ heading, body, cta = 'Book a pilot' }: Props) {
   return (
     <Section spacing="lg" callout className="border-y border-editorial-ink/10">

@@ -1,8 +1,6 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import {
-  createStaffWorkspaceSession,
-} from '@/lib/workspace/staff-workspace-client'
+import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-client'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
 import { ComplianceConfigForm } from '@/components/clients/ComplianceConfigForm'
 

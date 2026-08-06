@@ -5,11 +5,6 @@ import { ContentFeed } from '@/components/workspace/ContentFeed'
 import { ContentFeedFilters } from '@/components/workspace/ContentFeedFilters'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 
-/**
- * Default workspace view: Content Feed panel, scoped to the OPEN chat conversation.
- * ChatPanel is rendered in the layout (persists across tab navigation) and publishes the active
- * conversation into WorkspaceProvider. The all-content view lives in the Content Library tab.
- */
 export default function WorkspaceChatFeedPage() {
   const { activeConversationId } = useWorkspace()
   const [statusFilter, setStatusFilter] = useState('all')

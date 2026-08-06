@@ -19,7 +19,6 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Fetch the image (RLS ensures ownership)
     const { data: image, error: fetchError } = await supabase
       .from('ai_image_generations')
       .select('id, publisher_id, image_url')
@@ -34,7 +33,6 @@ export async function DELETE(
       return NextResponse.json({ error: 'Image not found' }, { status: 404 })
     }
 
-    // Delete from storage if URL exists
     if (image.image_url) {
       try {
         const serviceClient = await createServiceClient()

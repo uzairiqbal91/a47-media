@@ -18,7 +18,6 @@ const MAX_INSTRUCTION_LENGTH = 10000
  */
 const MAX_AUTOMATIONS_PER_CLIENT = 10
 
-// GET - List user's automations (optionally filtered by workspace)
 export async function GET(request: NextRequest) {
   try {
     const supabase = await createClient()
@@ -86,7 +85,6 @@ export async function GET(request: NextRequest) {
   }
 }
 
-// POST - Create new automation
 export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient()
@@ -101,7 +99,6 @@ export async function POST(request: NextRequest) {
     // is known. See the comment there; it was blocking the entire Clients product.
     const body = await request.json()
 
-    // Validate required fields
     if (!body.name || !body.name.trim()) {
       return NextResponse.json({ error: 'Name is required' }, { status: 400 })
     }
@@ -114,7 +111,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Schedule time is required for daily/weekly automations' }, { status: 400 })
     }
 
-    // Validate weekly schedule_days
     if (body.schedule_type === 'weekly') {
       if (!Array.isArray(body.schedule_days) || body.schedule_days.length === 0) {
         return NextResponse.json({ error: 'At least one day must be selected for weekly automations' }, { status: 400 })

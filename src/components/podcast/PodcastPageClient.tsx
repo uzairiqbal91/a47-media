@@ -35,7 +35,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
   const [error, setError] = useState<string | null>(null)
   const { episode: polledEpisode, error: pollError } = usePodcastPolling(pollingEpisodeId)
 
-  // Fetch episode history on mount + auto-resume polling for in-progress episodes
   useEffect(() => {
     async function fetchEpisodes() {
       try {
@@ -44,7 +43,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
           const data: PodcastEpisode[] = await res.json()
           setEpisodes(data)
 
-          // Auto-resume polling for any in-progress episode
           const inProgress = data.find(ep =>
             ep.status === 'pending' || ep.status === 'generating_script' || ep.status === 'synthesizing_audio'
           )
@@ -60,7 +58,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
     fetchEpisodes()
   }, [])
 
-  // When polled episode completes, refresh episode list and stop polling
   useEffect(() => {
     if (polledEpisode?.status === 'completed' || polledEpisode?.status === 'failed') {
       setIsGenerating(false)
@@ -83,7 +80,6 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
     }
   }, [polledEpisode?.status, polledEpisode?.id])
 
-  // Handle generate
   const handleGenerate = useCallback(async () => {
     const trimmedTopic = topic.trim()
     if (!trimmedTopic) return
@@ -274,10 +270,9 @@ function EpisodeCard({
   const articleCount = episode.podcast_episode_articles?.length || 0
   const articleTitles = episode.podcast_episode_articles
     ?.sort((a, b) => a.display_order - b.display_order)
-    .map((a) => (a.news as any)?.title || `Article ${a.news_id}`)
+    .map((a) => a.news?.title || `Article ${a.news_id}`)
     || []
 
-  // Truncate topic for display
   const topicLabel = episode.category.length > 60
     ? episode.category.slice(0, 57) + '...'
     : episode.category
@@ -291,7 +286,6 @@ function EpisodeCard({
 
   return (
     <div className="bg-card border rounded-lg overflow-hidden">
-      {/* Episode header */}
       <div
         className="px-5 py-4 flex items-center gap-4 cursor-pointer hover:bg-muted/50 transition-colors"
         onClick={onToggleExpand}

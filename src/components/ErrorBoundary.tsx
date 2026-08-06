@@ -36,7 +36,6 @@ export class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       if (this.props.fallback) return this.props.fallback
 
-      // Default fallback UI with error details in dev mode
       return (
         <div className="min-h-[400px] flex items-center justify-center p-8">
           <div className="max-w-md bg-destructive/5 border border-destructive/20 rounded-lg p-6">

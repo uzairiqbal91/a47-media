@@ -3,22 +3,18 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { callOpenRouter, parseAIResponse, ARTICLE_EXTRACTION_PROMPT } from '@/lib/ai'
 
 export async function GET(
-  request: NextRequest,
+  _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id } = await params
+    const { id: articleId } = await params
     const supabase = await createClient()
 
-    // Check auth
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const articleId = id
-
-    // Fetch article with privacy filter
     const { data: article, error: fetchError } = await supabase
       .from('news')
       .select('news_id, title, summary, context, explainer, signal, deep_research_article, article_detail_json')
@@ -30,7 +26,6 @@ export async function GET(
       return NextResponse.json({ error: 'Article not found' }, { status: 404 })
     }
 
-    // If cached, return immediately
     if (article.article_detail_json) {
       return NextResponse.json({ data: article.article_detail_json, cached: true })
     }
@@ -47,7 +42,6 @@ export async function GET(
         pull_quote: article.signal || article.summary || null,
       }
 
-      // Cache the partial result
       const serviceClient = await createServiceClient()
       await serviceClient
         .from('news')
@@ -57,7 +51,6 @@ export async function GET(
       return NextResponse.json({ data: partialData, cached: false, partial: true })
     }
 
-    // Call AI extraction
     const aiResponse = await callOpenRouter(
       ARTICLE_EXTRACTION_PROMPT,
       `Article Title: ${article.title}\n\nArticle Text:\n${article.deep_research_article}`,

@@ -137,7 +137,6 @@ Score each article 0-10 for relevance to the topic description above.`
     if (valid.length === 0) return null
 
     const best = valid[0]
-    console.log(`[ArticleSelector] AI selected article index ${best.index} (score: ${best.score}): ${best.reason}`)
 
     return articles[best.index]
   } catch (err) {

@@ -13,7 +13,6 @@ export async function GET(
   try {
     const { id: episodeId } = await params
 
-    // Auth check
     const supabase = await createClient()
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) {
@@ -54,7 +53,6 @@ export async function GET(
       return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
     }
 
-    // Generate fresh signed URL if completed
     let audioUrl: string | undefined
     if (episode.status === 'completed' && episode.storage_path) {
       const serviceClient = await createServiceClient()
@@ -94,7 +92,6 @@ export async function DELETE(
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Fetch episode to get storage path
     const { data: episode } = await supabase
       .from('podcast_episodes')
       .select('storage_path')
@@ -106,13 +103,11 @@ export async function DELETE(
       return NextResponse.json({ error: 'Episode not found' }, { status: 404 })
     }
 
-    // Delete audio file from storage
     if (episode.storage_path) {
       const serviceClient = await createServiceClient()
       await serviceClient.storage.from('audio-files').remove([episode.storage_path])
     }
 
-    // Delete episode (cascade deletes podcast_episode_articles)
     await supabase
       .from('podcast_episodes')
       .delete()

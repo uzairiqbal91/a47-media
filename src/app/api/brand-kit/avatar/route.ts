@@ -3,7 +3,6 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
 import { MAX_AVATAR_SIZE, ALLOWED_AVATAR_TYPES } from '@/types/brand-kit'
 
-// POST - Upload avatar image
 export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient()
@@ -20,17 +19,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     }
 
-    // Validate file size
     if (file.size > MAX_AVATAR_SIZE) {
       return NextResponse.json({ error: 'File must be under 10MB' }, { status: 400 })
     }
 
-    // Validate file type
     if (!ALLOWED_AVATAR_TYPES.includes(file.type)) {
       return NextResponse.json({ error: 'File must be PNG, JPEG, WebP, or GIF' }, { status: 400 })
     }
 
-    // Get file extension from mime type
     const extMap: Record<string, string> = {
       'image/png': 'png',
       'image/jpeg': 'jpg',
@@ -42,18 +38,15 @@ export async function POST(request: NextRequest) {
     // #344 — the brand kit resolves workspace-first (personal workspace) with a legacy fallback.
     const service = await createServiceClient()
 
-    // Delete old avatar if exists
     const { kit: existingKit } = await resolvePersonalBrandKit(service, user.id, 'avatar_url')
     const oldAvatarUrl = existingKit?.avatar_url as string | undefined
     if (oldAvatarUrl) {
-      // Extract file path from URL and delete
       const urlParts = oldAvatarUrl.split('/storage/v1/object/public/avatars/')
       if (urlParts[1]) {
         await supabase.storage.from('avatars').remove([urlParts[1]])
       }
     }
 
-    // Upload new avatar
     const filePath = `${user.id}/avatar.${ext}`
     const arrayBuffer = await file.arrayBuffer()
     const uint8Array = new Uint8Array(arrayBuffer)
@@ -70,7 +63,6 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Failed to upload avatar' }, { status: 500 })
     }
 
-    // Get public URL
     const { data: publicUrl } = supabase.storage
       .from('avatars')
       .getPublicUrl(filePath)
@@ -97,7 +89,6 @@ export async function POST(request: NextRequest) {
   }
 }
 
-// DELETE - Remove avatar image
 export async function DELETE() {
   try {
     const supabase = await createClient()
@@ -113,13 +104,11 @@ export async function DELETE() {
     const avatarUrl = brandKit?.avatar_url as string | undefined
 
     if (brandKit && avatarUrl) {
-      // Extract file path from URL and delete
       const urlParts = avatarUrl.split('/storage/v1/object/public/avatars/')
       if (urlParts[1]) {
         await supabase.storage.from('avatars').remove([urlParts[1]])
       }
 
-      // Update brand kit to remove avatar URL
       await service
         .from('brand_kits')
         .update({ avatar_url: null, updated_at: new Date().toISOString() })

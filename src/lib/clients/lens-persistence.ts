@@ -131,7 +131,6 @@ export async function insertLensVersion(
 }> {
   const { lensId, jsonPayload, createdByUserId, lensType } = params
 
-  // Step 1: mark prior versions stale.
   const { error: updateError } = await client
     .from('lens_versions')
     .update({ is_current: false })
@@ -144,8 +143,7 @@ export async function insertLensVersion(
     )
   }
 
-  // Step 2: compute next version_number. We rely on the
-  // (lens_id, version_number) unique index for safety against races.
+  // (lens_id, version_number) unique index guards against races.
   const { data: maxRow, error: maxError } = await client
     .from('lens_versions')
     .select('version_number')
@@ -163,7 +161,6 @@ export async function insertLensVersion(
   const nextVersion =
     typeof maxRow?.version_number === 'number' ? maxRow.version_number + 1 : 1
 
-  // Step 3: INSERT the new version.
   const { data: inserted, error: insertError } = await client
     .from('lens_versions')
     .insert({

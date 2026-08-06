@@ -8,7 +8,6 @@ import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
 
 export const maxDuration = 30
 
-// GET - Fetch workspace's linked brand kit
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> }
@@ -26,7 +25,6 @@ export async function GET(
     if (!actor.ok) return workspaceActorErrorResponse(actor)
     const { client } = actor
 
-    // Fetch workspace to get brand_kit_id
     const { data: workspace } = await client
       .from('client_workspaces')
       .select('brand_kit_id')
@@ -65,7 +63,6 @@ export async function GET(
   }
 }
 
-// POST - Create or update workspace's brand kit
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> }
@@ -152,7 +149,6 @@ export async function POST(
       }
     }
 
-    // Validate colors if provided
     if (body.colors) {
       const hexRegex = /^#[0-9A-Fa-f]{6}$/
       const colorKeys: (keyof BrandColors)[] = ['primary', 'secondary', 'accent', 'background', 'text']
@@ -163,7 +159,6 @@ export async function POST(
       }
     }
 
-    // Validate templates if provided
     if (body.templates) {
       if (body.templates.length > MAX_TEMPLATES) {
         return NextResponse.json({ error: `Maximum ${MAX_TEMPLATES} templates allowed` }, { status: 400 })
@@ -178,12 +173,10 @@ export async function POST(
       }
     }
 
-    // Validate guidelines if provided
     if (body.guidelines && body.guidelines.length > MAX_GUIDELINES_LENGTH) {
       return NextResponse.json({ error: `Guidelines must be under ${MAX_GUIDELINES_LENGTH} characters` }, { status: 400 })
     }
 
-    // Fetch workspace to get brand_kit_id
     const { data: workspace } = await client
       .from('client_workspaces')
       .select('brand_kit_id')
@@ -192,7 +185,6 @@ export async function POST(
 
     let result
     if (workspace?.brand_kit_id) {
-      // Update existing brand kit
       const { data, error } = await client
         .from('brand_kits')
         .update({
@@ -244,7 +236,6 @@ export async function POST(
         return NextResponse.json({ error: 'Failed to create brand kit' }, { status: 500 })
       }
 
-      // Link brand kit to workspace
       await client
         .from('client_workspaces')
         .update({ brand_kit_id: data.id })

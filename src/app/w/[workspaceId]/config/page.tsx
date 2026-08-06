@@ -54,7 +54,6 @@ export default function WorkspaceConfigPage() {
   }, [])
 
   const handleSave = useCallback(async () => {
-    // Validate thresholds
     if (config.reviewThreshold >= config.autoApproveThreshold) {
       toast.error('Review threshold must be lower than auto-approve threshold')
       return
@@ -90,7 +89,6 @@ export default function WorkspaceConfigPage() {
         Configure how the AI agent behaves for this workspace.
       </p>
 
-      {/* ── Auto-Approve ── */}
       <section className="bg-card border rounded-lg p-5 mb-6">
         <div className="flex items-center justify-between mb-4">
           <div>
@@ -158,7 +156,6 @@ export default function WorkspaceConfigPage() {
         </div>
       </section>
 
-      {/* ── Preferred Content Formats ── */}
       <section className="bg-card border rounded-lg p-5 mb-6">
         <h2 className="font-display text-base font-semibold text-foreground mb-1">
           Preferred Content Formats
@@ -194,7 +191,6 @@ export default function WorkspaceConfigPage() {
         </div>
       </section>
 
-      {/* ── Token Budget ── */}
       <section className="bg-card border rounded-lg p-5 mb-6">
         <h2 className="font-display text-base font-semibold text-foreground mb-1">
           Daily Token Budget
@@ -218,7 +214,6 @@ export default function WorkspaceConfigPage() {
         </div>
       </section>
 
-      {/* ── Custom Instructions ── */}
       <section className="bg-card border rounded-lg p-5 mb-8">
         <h2 className="font-display text-base font-semibold text-foreground mb-1">
           Custom Instructions
@@ -251,7 +246,6 @@ export default function WorkspaceConfigPage() {
         </div>
       </section>
 
-      {/* ── Save ── */}
       <div className="flex justify-end">
         <Button onClick={handleSave} disabled={saving} className="min-w-[120px]">
           {saving ? 'Saving...' : 'Save Changes'}
