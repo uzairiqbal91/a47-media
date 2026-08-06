@@ -377,6 +377,15 @@ third, `prevent_self_grant_approver`, was already live at the 2026-07-25 recount
 missed — a reminder that this table is only as good as the enumeration behind it. Re-derive it by
 listing the guard functions in the tree, not by adding a row for whatever you happened to touch.
 
+**Subtract the drops.** A tree scan finds every `CREATE`, including guards a later migration removed
+— `agent_tasks_block_external_run_id_writes` is created in `20260721_agent_tasks_workflow_run.sql`
+and dropped, trigger and function, in `20260722180000_agent_workflow_cutover_cleanup.sql`, which
+moved `external_run_id` to RPC-only management. Counting it would be worse than missing it: the
+inventory's whole purpose is assurance, and a guard listed here is a guard nobody re-checks. So
+enumerate against the **post-replay** state (`pg_trigger` / `pg_proc`), or subtract every
+`DROP TRIGGER` / `DROP FUNCTION` in migration order — and where a column is protected by an RPC
+rather than a trigger, say so, instead of leaving it absent and looking unprotected.
+
 | Instance | Verb scope | Admits FK-cascade UPDATEs? | Where |
 |---|---|---|---|
 | `prevent_self_update_is_staff` — only `service_role` may flip `publishers.is_staff` | BEFORE **INSERT OR** UPDATE — extended from UPDATE-only to close the DELETE + re-INSERT self-grant chain | n/a — boolean, no FK | `supabase/baseline/0001_public_schema.sql:667` (fn) / `:5707` (trigger), extended `supabase/migrations/20260722_publishers_privileged_columns_block_insert.sql` (fn `:45-69`, trigger `:101-104`) |
