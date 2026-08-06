@@ -1115,6 +1115,12 @@ export function ChatPanel() {
           ))
         )}
 
+        {/*
+          Live progress sits IN the thread like a reply, not on the composer chrome.
+          Approval / input cards stay below — they need to sit next to the controls.
+        */}
+        <AgentTaskStatus task={activeTask} label={activityLabel} />
+
         <div ref={messagesEndRef} />
       </div>
 
@@ -1122,7 +1128,6 @@ export function ChatPanel() {
       <div className={`border-t flex-shrink-0 transition-colors ${
         dragOver ? 'border-primary/60 bg-primary/5' : 'border-black/10'
       }`}>
-        <AgentTaskStatus task={activeTask} />
         {activeTask?.approvals.map((approval) => (
           <AgentApprovalCard
             key={approval.id}

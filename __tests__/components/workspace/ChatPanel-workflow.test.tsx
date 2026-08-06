@@ -211,8 +211,9 @@ describe('ChatPanel durable workflow integration', () => {
     fireEvent.click(screen.getByTitle('Send'))
 
     expect(await screen.findByText('Work has started')).toBeInTheDocument()
-    // ENG-213 — status rail is human-readable; never the raw `running` enum.
+    // ENG-213 — progress is an in-thread reply bubble with a human label (never raw enums).
     expect(screen.getByText('Working')).toBeInTheDocument()
+    expect(document.querySelector('[data-message-id="task-status-task-streaming"]')).toBeTruthy()
     expect(screen.queryByText('running')).not.toBeInTheDocument()
     expect(screen.queryByText('dispatching')).not.toBeInTheDocument()
   })

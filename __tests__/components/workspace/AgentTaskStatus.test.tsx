@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { AgentTaskStatus } from '@/components/workspace/AgentTaskStatus'
 
 describe('AgentTaskStatus', () => {
-  it('does not print the same status and stage twice', () => {
-    render(<AgentTaskStatus task={{
+  it('renders as an in-chat reply bubble, not raw enums', () => {
+    const { container } = render(<AgentTaskStatus task={{
       taskId: 'task-1',
       status: 'cancelling',
       currentStage: 'cancelling',
@@ -17,6 +17,9 @@ describe('AgentTaskStatus', () => {
 
     expect(screen.getAllByText('Stopping')).toHaveLength(1)
     expect(screen.queryByText('cancelling')).not.toBeInTheDocument()
+    // Reply-chat layout: left-aligned bubble in the thread.
+    expect(container.querySelector('[data-message-id="task-status-task-1"]')).toBeTruthy()
+    expect(container.querySelector('.rounded-xl')).toBeTruthy()
   })
 
   it('shows a tool phrase instead of raw running / publish_content enums', () => {
@@ -35,8 +38,8 @@ describe('AgentTaskStatus', () => {
     expect(screen.queryByText('publish_content')).not.toBeInTheDocument()
   })
 
-  it('names approval waits in plain language', () => {
-    render(<AgentTaskStatus task={{
+  it('hides while waiting — approval / input cards remain the source of truth', () => {
+    const { container } = render(<AgentTaskStatus task={{
       taskId: 'task-3',
       status: 'waiting',
       currentStage: 'approval:publish_content',
@@ -46,8 +49,25 @@ describe('AgentTaskStatus', () => {
       approvals: [],
     }} />)
 
-    expect(screen.getByText('Waiting for approval')).toBeInTheDocument()
-    expect(screen.queryByText('waiting')).not.toBeInTheDocument()
-    expect(screen.queryByText(/approval:publish_content/)).not.toBeInTheDocument()
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('prefers the live streaming label when provided', () => {
+    render(<AgentTaskStatus
+      task={{
+        taskId: 'task-4',
+        status: 'dispatching',
+        currentStage: 'dispatching',
+        statusReason: null,
+        waitSequence: 0,
+        streamTailIndex: null,
+        approvals: [],
+      }}
+      label="Thinking"
+    />)
+
+    expect(screen.getByText('Thinking')).toBeInTheDocument()
+    expect(screen.queryByText('Starting')).not.toBeInTheDocument()
+    expect(screen.queryByText('dispatching')).not.toBeInTheDocument()
   })
 })
