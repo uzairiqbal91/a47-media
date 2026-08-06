@@ -1,0 +1,48 @@
+# AGENTS.md — A47 Newsroom
+
+Guidance for Codex, Cursor, Claude Code, and other coding agents working in **a47-newsroom-platform-andre**.
+
+## Product
+
+Agentic newsroom for digital publishers (a47media.com): workspace chat, House Lens, multi-format generation, social publish.
+
+**Stack:** Next.js 16 App Router · React 19 · TypeScript · Supabase · OpenRouter · Vercel Workflow DevKit
+
+## Read first
+
+1. [CLAUDE.md](./CLAUDE.md) — critical gotchas (DB, publish gates, sources, media, credits)
+2. [DESIGN.md](./DESIGN.md) — visual system when touching UI
+3. Repo pick: [.cursor/skills/a47-ecosystem/SKILL.md](./.cursor/skills/a47-ecosystem/SKILL.md) (mirrored in `.claude/skills/`)
+
+## Do not confuse
+
+| Repo | Use for |
+|------|---------|
+| **This repo** | Agency workbench, Workflow agent, Supabase workspaces |
+| **a47news-nextjs** | Public News site (Pages Router, Neon `story`) |
+| **a47-trigger** | RSS/intel Trigger.dev worker — **not** newsroom chat |
+
+Newsroom chat runtime is **Workflow DevKit** (`src/lib/agent/`). Do not add `@trigger.dev` here or revive `agent-loop.ts`.
+
+## Skills (Cursor + Claude)
+
+| Skill | When |
+|-------|------|
+| `a47-ecosystem` | Before choosing a repo or filing cross-product work |
+| `engineering-discipline` | Every non-trivial coding/research task |
+| `devil-review` | Multi-step plans before implementation |
+| `deslop-council` | Post-implementation AI-slop cleanup |
+| `codebase-council` | Onboarding / architecture / deep explore |
+
+Cursor rules: `.cursor/rules/`. Claude mirrors: `.claude/skills/`. File-scoped agent runtime: `.cursor/rules/agent-workflow.mdc`.
+
+## Linear
+
+Default project for this repo: **A47 Newsroom**. See `.cursor/rules/linear-tickets.mdc`.
+
+## Quick commands
+
+```bash
+npm run dev    # :3000 — webpack + 8GB heap
+npm run build  # prebuild fetches internal template manifest
+```
