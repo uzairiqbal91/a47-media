@@ -1,13 +1,7 @@
 /**
  * ENG-213 — operator-facing progress phrases for Mission Control chat.
- *
- * Two surfaces read the same mapping so the header badge and the task status rail can never
- * disagree about what a stage means:
- *   - ChatPanel header badge (live turn)
- *   - AgentTaskStatus (durable task snapshot, including waits / cancel / reconcile)
- *
- * Internal enums (`dispatching`, `effect_claimed`, `approval:publish_content`) stay on the wire;
- * only this module turns them into English.
+ * Header badge + AgentTaskStatus share this map so they never disagree;
+ * wire enums stay as-is, only this module turns them into English.
  */
 
 import type { AgentTaskStatus, AgentWaitReason } from './durable/contracts'
@@ -16,7 +10,7 @@ import { EXPECTED_AGENT_TOOLS, type AgentToolName } from './tool-registry-types'
 
 const TOOL_NAME_SET = new Set<string>(EXPECTED_AGENT_TOOLS)
 
-/** Stages the durable runtime writes that are not tool names. */
+/** Durable `current_stage` tokens that are not tool names. */
 const INTERNAL_STAGE_LABELS: Record<string, string> = {
   queued: 'Queued',
   dispatching: 'Starting',
@@ -54,24 +48,13 @@ const WAIT_REASON_LABELS: Record<AgentWaitReason, string> = {
   external_job: 'Waiting on a long step',
 }
 
-export function isAgentToolName(value: string): value is AgentToolName {
+function isAgentToolName(value: string): value is AgentToolName {
   return TOOL_NAME_SET.has(value)
 }
 
-/** Tool name → `TOOL_LABELS` phrase; unknown names fall through unchanged. */
-export function labelForAgentTool(toolName: string): string {
-  if (isAgentToolName(toolName)) return TOOL_LABELS[toolName]
-  return toolName
-}
-
 /**
- * Turn a durable `current_stage` into an operator phrase.
- *
- * Stages arrive as:
- *   - bare tool names (`research_topic`)
- *   - `approval:<tool>` while an approval card is up
- *   - `<tool>:<operationKey>` while an async effect runs
- *   - internal tokens (`dispatching`, `effect_claimed`, `clarify`, …)
+ * Map a durable `current_stage` (`research_topic`, `approval:<tool>`,
+ * `<tool>:<op>`, or an internal token) to an operator phrase.
  */
 export function labelForAgentStage(stage: string | null | undefined): string | null {
   if (!stage) return null
@@ -95,11 +78,11 @@ export function labelForAgentStage(stage: string | null | undefined): string | n
   return INTERNAL_STAGE_LABELS[trimmed] ?? humanizeToken(trimmed)
 }
 
-export function labelForAgentTaskStatus(status: AgentTaskStatus): string {
+function labelForAgentTaskStatus(status: AgentTaskStatus): string {
   return STATUS_LABELS[status]
 }
 
-export function labelForWaitReason(reason: AgentWaitReason | null | undefined): string | null {
+function labelForWaitReason(reason: AgentWaitReason | null | undefined): string | null {
   if (!reason) return null
   return WAIT_REASON_LABELS[reason]
 }
@@ -111,24 +94,15 @@ export type AgentProgressSnapshot = {
 }
 
 export type AgentProgressLabels = {
-  /** Primary line — what the operator should read first. */
   primary: string
-  /**
-   * Optional secondary detail when it adds information the primary does not already carry
-   * (e.g. status "Working" + stage "Researching the topic").
-   */
   secondary: string | null
 }
 
-/**
- * Compact, readable copy for `AgentTaskStatus`. Prefer the most specific signal:
- * wait reason → mapped stage → status enum.
- */
+/** Prefer wait reason → stage → status for the in-thread progress bubble. */
 export function formatAgentTaskProgress(task: AgentProgressSnapshot): AgentProgressLabels {
   const waitLabel = labelForWaitReason(task.statusReason)
   if (task.status === 'waiting' && waitLabel) {
     const stageLabel = labelForAgentStage(task.currentStage)
-    // Avoid "Waiting for approval / Waiting for approval" when stage echoes the wait reason.
     const secondary =
       stageLabel && stageLabel !== waitLabel && !stageLabel.startsWith('Waiting')
         ? stageLabel
@@ -146,8 +120,6 @@ export function formatAgentTaskProgress(task: AgentProgressSnapshot): AgentProgr
   const stageLabel = labelForAgentStage(task.currentStage)
   const statusLabel = labelForAgentTaskStatus(task.status)
 
-  // A tool/effect stage is the useful signal while the task is in flight — prefer it over the
-  // generic status word so operators never have to decode `running` / `publish_content`.
   if (
     stageLabel
     && (task.status === 'running' || task.status === 'dispatching' || task.status === 'cancelling')
@@ -162,18 +134,10 @@ export function formatAgentTaskProgress(task: AgentProgressSnapshot): AgentProgr
   return { primary: statusLabel, secondary: null }
 }
 
-/**
- * Header badge copy while `useChat` reports streaming.
- *
- * - No tool group yet → Thinking (model pre-text)
- * - A step still running → that step's `TOOL_LABELS` phrase
- * - Tools settled, tokens still flowing → Writing
- */
+/** Header badge while streaming: Thinking → tool phrase → Writing. */
 export function streamingHeaderActivityLabel(args: {
   streaming: boolean
-  /** Newest-first scan already done by the caller; pass the running step label or null. */
   runningToolLabel: string | null
-  /** True when the composed message list has at least one tool_group in this turn. */
   sawToolGroup: boolean
 }): string | null {
   if (!args.streaming) return null
@@ -182,7 +146,6 @@ export function streamingHeaderActivityLabel(args: {
   return 'Thinking'
 }
 
-/** `snake_case` / `kebab-case` → Title case words for unknown future stages. */
 function humanizeToken(value: string): string {
   const words = value
     .replace(/[_-]+/g, ' ')

@@ -470,15 +470,9 @@ export function ChatPanel() {
   )
 
   /**
-   * ENG-212 / ENG-213 — what the header badge says while a turn is in flight.
-   *
-   * Read off the SAME grouped list the accordion renders, so the badge and the open group can never
-   * disagree about which step is running. Distinguishes Thinking… (pre-tool) from the active
-   * TOOL_LABELS phrase and Writing… once tools have settled and tokens are still flowing.
-   *
-   * Mid-stream client retry (ENG-24) stays deferred: Workflow stream-tail reconnect already covers
-   * transport loss; a second model call mid-turn would race the durable effect ledger. See
-   * docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md § ENG-24.
+   * ENG-212 / ENG-213 — header badge tracks the newest tool_group's running step
+   * (Thinking… → TOOL_LABELS → Writing…). Mid-stream client retry stays deferred;
+   * see docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md § ENG-24.
    */
   const activityLabel = useMemo(() => {
     let runningToolLabel: string | null = null
@@ -1115,10 +1109,6 @@ export function ChatPanel() {
           ))
         )}
 
-        {/*
-          Live progress sits IN the thread like a reply, not on the composer chrome.
-          Approval / input cards stay below — they need to sit next to the controls.
-        */}
         <AgentTaskStatus task={activeTask} label={activityLabel} />
 
         <div ref={messagesEndRef} />

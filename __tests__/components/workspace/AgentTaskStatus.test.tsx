@@ -17,7 +17,6 @@ describe('AgentTaskStatus', () => {
 
     expect(screen.getAllByText('Stopping')).toHaveLength(1)
     expect(screen.queryByText('cancelling')).not.toBeInTheDocument()
-    // Reply-chat layout: left-aligned bubble in the thread.
     expect(container.querySelector('[data-message-id="task-status-task-1"]')).toBeTruthy()
     expect(container.querySelector('.rounded-xl')).toBeTruthy()
   })

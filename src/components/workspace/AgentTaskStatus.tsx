@@ -1,15 +1,10 @@
 import { Loader2, AlertCircle } from 'lucide-react'
 
 import type { ActiveAgentTaskSnapshot } from '@/lib/agent/client/a47-workflow-chat-transport'
-import { formatAgentTaskProgress } from '@/lib/agent/progress-labels'
 import type { AgentTaskStatus as DurableTaskStatus } from '@/lib/agent/durable/contracts'
+import { formatAgentTaskProgress } from '@/lib/agent/progress-labels'
 
-/**
- * ENG-213 — live task progress as an in-chat reply bubble (not a bar above the composer).
- *
- * Approval / user-input cards stay near the input; those are actionable. This row is only the
- * "agent is working" signal that used to sit on top of the composer as raw `dispatching`.
- */
+/** Hide once wait cards / terminal outcomes own the UI. */
 const HIDDEN_STATUSES = new Set<DurableTaskStatus>([
   'waiting',
   'completed',
@@ -17,9 +12,9 @@ const HIDDEN_STATUSES = new Set<DurableTaskStatus>([
   'cancelled',
 ])
 
+/** In-thread progress bubble (ENG-213). Prefer `label` while streaming. */
 export function AgentTaskStatus({
   task,
-  /** Prefer the live header phrase (Thinking… / tool label / Writing…) when streaming. */
   label,
 }: {
   task: ActiveAgentTaskSnapshot | null
