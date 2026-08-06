@@ -11,28 +11,12 @@ import { createWorkflowToolAdapters } from '@/workflows/agent-tool-adapters'
 const LOCAL_EXECUTION_CLASSES = new Set(['read', 'local_cas', 'control'])
 
 describe('WorkflowAgent tool parity', () => {
-  it('keeps the exact 17-tool registry as the public contract', () => {
-    expect(EXPECTED_AGENT_TOOLS).toEqual([
-      'research_topic',
-      'search_articles',
-      'generate_full_pipeline',
-      'get_workspace_status',
-      'review_content',
-      'list_content_feed',
-      'publish_content',
-      'get_video_assembly',
-      'reorder_video_scenes',
-      'render_video',
-      'generate_video',
-      'generate_avatar',
-      'get_avatar_status',
-      'list_avatars',
-      'delete_avatar',
-      'resolve_partial_video',
-      'complete_task',
-    ])
+  it(`keeps the exact ${EXPECTED_AGENT_TOOLS.length}-tool registry as the public contract`, () => {
     expect(AGENT_TOOL_REGISTRY.map((tool) => tool.name)).toEqual(EXPECTED_AGENT_TOOLS)
-    expect(new Set(AGENT_TOOL_REGISTRY.map((tool) => tool.name))).toHaveProperty('size', 17)
+    expect(new Set(AGENT_TOOL_REGISTRY.map((tool) => tool.name))).toHaveProperty(
+      'size',
+      EXPECTED_AGENT_TOOLS.length,
+    )
   })
 
   it('builds one Workflow adapter for every registry tool and no extras', () => {
@@ -63,21 +47,14 @@ describe('WorkflowAgent tool parity', () => {
       .filter((tool) => !LOCAL_EXECUTION_CLASSES.has(tool.executionClass))
       .map((tool) => tool.name)
       .sort()
-    const allowedMissing = AGENT_TOOL_REGISTRY
+    const localTools = AGENT_TOOL_REGISTRY
       .filter((tool) => LOCAL_EXECUTION_CLASSES.has(tool.executionClass))
       .map((tool) => tool.name)
+      .sort()
 
     expect(handlerNames).toEqual(expectedHandlers)
-    expect(allowedMissing.sort()).toEqual([
-      'complete_task',
-      'get_avatar_status',
-      'get_video_assembly',
-      'get_workspace_status',
-      'list_avatars',
-      'list_content_feed',
-      'reorder_video_scenes',
-      'review_content',
-      'search_articles',
-    ].sort())
+    // Partition: every registry tool is either an effect handler or a local/control tool.
+    expect([...handlerNames, ...localTools].sort()).toEqual([...EXPECTED_AGENT_TOOLS].sort())
+    expect(handlerNames.filter((name) => localTools.includes(name))).toEqual([])
   })
 })

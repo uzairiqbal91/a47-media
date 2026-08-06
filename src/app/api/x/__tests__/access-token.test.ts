@@ -43,8 +43,19 @@ function request() {
   }) as any
 }
 
-/** Both X calls succeed unless a test overrides them. */
-function mockX({ token = OK_TOKEN, tokenOk = true, profile = OK_PROFILE, profileOk = true } = {}) {
+/** Both X calls succeed unless a test overrides them. Error bodies are wider than the
+ * happy-path shapes — failure fixtures pass `title` / `error_description` / `error`. */
+function mockX({
+  token = OK_TOKEN as Record<string, unknown>,
+  tokenOk = true,
+  profile = OK_PROFILE as Record<string, unknown>,
+  profileOk = true,
+}: {
+  token?: Record<string, unknown>
+  tokenOk?: boolean
+  profile?: Record<string, unknown>
+  profileOk?: boolean
+} = {}) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string) =>
