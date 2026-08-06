@@ -208,6 +208,20 @@ const AUTH_ERROR_PATTERNS: Record<SocialPlatform, string[]> = {
  * If the error message suggests an expired/revoked OAuth token, mark the
  * social connection as disconnected so the user is prompted to reconnect.
  */
+/**
+ * Does this error message carry a platform auth signature?
+ *
+ * Exported so a caller that owns its own disconnect can reuse the SAME table rather than
+ * reproducing it. The patterns are loose on purpose (they have to match six vendors' wording), so
+ * a caller applying this outside `disconnectOnAuthError` must gate it on the error genuinely
+ * coming from the provider — see the call site in `social/post`.
+ */
+export function matchesAuthPattern(platform: SocialPlatform, errorMessage: string): boolean {
+  const patterns = AUTH_ERROR_PATTERNS[platform] ?? []
+  const lower = errorMessage.toLowerCase()
+  return patterns.some((p) => lower.includes(p))
+}
+
 export async function disconnectOnAuthError(
   serviceClient: SupabaseClient,
   userId: string,
@@ -215,9 +229,7 @@ export async function disconnectOnAuthError(
   errorMessage: string,
   workspaceId?: string,
 ): Promise<void> {
-  const patterns = AUTH_ERROR_PATTERNS[platform] ?? []
-  const lower = errorMessage.toLowerCase()
-  const isAuthError = patterns.some((p) => lower.includes(p))
+  const isAuthError = matchesAuthPattern(platform, errorMessage)
 
   if (isAuthError) {
     let query = serviceClient
@@ -247,6 +259,15 @@ export async function handlePostFailure(
     notificationMessage: string
     logPrefix?: string
     workspaceId?: string
+    /**
+     * Skip the auth-error auto-disconnect entirely.
+     *
+     * For a caller that already ran its own, stricter disconnect. `disconnectOnAuthError`
+     * classifies by loose substring (`instagram: ['token','oauth','expired']`) and runs on EVERY
+     * failure passed here, so a second pass can take a connection offline on an error that was
+     * never about OAuth. Opting out is safer than choosing a wrong scope for it.
+     */
+    skipDisconnect?: boolean
   }
 ): Promise<void> {
   const rawError = getErrorMessage(opts.error)
@@ -263,13 +284,15 @@ export async function handlePostFailure(
     message: `${opts.notificationMessage} ${sanitizeErrorForUser(rawError)}`,
   })
 
-  await disconnectOnAuthError(
-    serviceClient,
-    opts.userId,
-    opts.platform,
-    rawError,
-    opts.workspaceId,
-  )
+  if (!opts.skipDisconnect) {
+    await disconnectOnAuthError(
+      serviceClient,
+      opts.userId,
+      opts.platform,
+      rawError,
+      opts.workspaceId,
+    )
+  }
 }
 
 /**

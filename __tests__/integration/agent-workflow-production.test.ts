@@ -687,7 +687,7 @@ describe('production WorkflowAgent task foundation', () => {
         `SELECT public.release_agent_compute_slot($1, $2)`,
         [fixture.taskId, fixture.claimOwner],
       )
-      expect(await waitForBackendLock(releaser.processID)).toBe(true)
+      expect(await waitForBackendLock((releaser as PoolClient & { processID: number }).processID)).toBe(true)
 
       const acquireError = await workspaceLocker.query(
         `SELECT public.acquire_agent_compute_slot($1, $2, 120)`,
@@ -735,7 +735,7 @@ describe('production WorkflowAgent task foundation', () => {
         `SELECT public.begin_agent_wait($1, 'running', 'external_job', 'provider_wait')`,
         [fixture.taskId],
       )
-      const blockedOnWorkspace = await waitForBackendLock(waiter.processID)
+      const blockedOnWorkspace = await waitForBackendLock((waiter as PoolClient & { processID: number }).processID)
       await workspaceLocker.query('COMMIT')
       const { rows } = await waitPromise
 
@@ -783,7 +783,7 @@ describe('production WorkflowAgent task foundation', () => {
         `SELECT public.request_agent_cancellation($1, $2, 'test cancellation')`,
         [fixture.taskId, fixture.actor],
       )
-      expect(await waitForBackendLock(canceller.processID)).toBe(true)
+      expect(await waitForBackendLock((canceller as PoolClient & { processID: number }).processID)).toBe(true)
 
       const acquireError = await workspaceLocker.query(
         `SELECT public.acquire_agent_compute_slot($1, $2, 120)`,

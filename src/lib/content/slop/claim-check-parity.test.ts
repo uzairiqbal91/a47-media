@@ -146,10 +146,10 @@ describe('R22 — every seam’s own entry point is byte-identical under the shi
 })
 
 /**
- * AND THROUGH `filterFieldsAtSeam` — the entry point for FIVE of the eight seams.
+ * AND THROUGH `filterFieldsAtSeam` — the entry point for FOUR of the seven seams.
  *
  * The block above pins `filterAtSeam`. It is not "the function every seam actually calls": carousel,
- * graphic-storyboard, pipeline-audio's spoken fields, agent-video-script and podcast-script all enter
+ * graphic-storyboard, pipeline-audio's spoken fields, agent-video-script all enter
  * here instead. Proved by mutation that this gap was real — threading
  * `config: FULL_AGGRESSION_CONFIG` through `filterFieldsAtSeam` left 373 slop tests AND 27
  * pipeline/storyboard/reel tests green while every carousel slide, storyboard field, audio segment,

@@ -1,7 +1,7 @@
 ---
 title: "Server-managed column guard must cover every write verb: column REVOKE no-op, then UPDATE-only trigger left INSERT wide open"
 date: 2026-07-16
-last_updated: 2026-07-25
+last_updated: 2026-08-06
 category: security-issues
 module: client-workspaces-onboarding-gate
 problem_type: security_issue
@@ -358,15 +358,39 @@ reject and breaks Add Client.
   until a probe confirms it" to a doc's applied-state claim. Its probe-both-ways discipline (forged
   write blocked **and** the real write path still succeeding) is the generalisation of this doc's
   "keep the happy-path test next to the guard tests".
+- [`server-managed-column-guard-must-cover-every-state-transition.md`](server-managed-column-guard-must-cover-every-state-transition.md)
+  — **the fourth axis.** This doc says cover every write VERB; the third-axis doc says a verb has
+  multiple *causes*; that one says a verb has multiple *transitions*. Where the field may be empty,
+  an edit can fill it, empty it, or replace one value with another, and a probe suite built only
+  from the two NULL-crossing cases cannot tell a correct guard from one that polices only the NULL
+  boundary — leaving in-place tampering, the worst of the three, open. Caught by mutation on
+  `lens_versions_block_client_definitive_writes` (the last row of the table above), where the guard
+  was correct and the *evidence* was not.
 
-**The trigger-not-grant pattern is now the house idiom for a server-managed column, with nine live
-instances** (was three when this doc was written — re-counted 2026-07-25 against the live catalog).
+**The trigger-not-grant pattern is now the house idiom for a server-managed column, with twelve live
+instances** (was three when this doc was written; nine at the 2026-07-25 recount — re-counted
+2026-08-06 by enumerating guard functions across `supabase/baseline/` and `supabase/migrations/`).
 This table is the canonical inventory; other docs in the family point here rather than duplicating it.
+
+Two of the three added on 2026-08-06 are genuinely new (the lens guards, shipped 2026-08-05). The
+third, `prevent_self_grant_approver`, was already live at the 2026-07-25 recount and was simply
+missed — a reminder that this table is only as good as the enumeration behind it. Re-derive it by
+listing the guard functions in the tree, not by adding a row for whatever you happened to touch.
+
+**Subtract the drops.** A tree scan finds every `CREATE`, including guards a later migration removed
+— `agent_tasks_block_external_run_id_writes` is created in `20260721_agent_tasks_workflow_run.sql`
+and dropped, trigger and function, in `20260722180000_agent_workflow_cutover_cleanup.sql`, which
+moved `external_run_id` to RPC-only management. Counting it would be worse than missing it: the
+inventory's whole purpose is assurance, and a guard listed here is a guard nobody re-checks. So
+enumerate against the **post-replay** state (`pg_trigger` / `pg_proc`), or subtract every
+`DROP TRIGGER` / `DROP FUNCTION` in migration order — and where a column is protected by an RPC
+rather than a trigger, say so, instead of leaving it absent and looking unprotected.
 
 | Instance | Verb scope | Admits FK-cascade UPDATEs? | Where |
 |---|---|---|---|
 | `prevent_self_update_is_staff` — only `service_role` may flip `publishers.is_staff` | BEFORE **INSERT OR** UPDATE — extended from UPDATE-only to close the DELETE + re-INSERT self-grant chain | n/a — boolean, no FK | `supabase/baseline/0001_public_schema.sql:667` (fn) / `:5707` (trigger), extended `supabase/migrations/20260722_publishers_privileged_columns_block_insert.sql` (fn `:45-69`, trigger `:101-104`) |
 | `prevent_self_update_full_platform_access` — same, for `publishers.full_platform_access` | BEFORE INSERT OR UPDATE | n/a — boolean, no FK | `supabase/migrations/20260722_publishers_privileged_columns_block_insert.sql` (fn `:71-91`, trigger `:106-109`) |
+| `prevent_self_grant_approver` — nobody may grant themselves the compliance approver role | BEFORE INSERT OR UPDATE | n/a — fires on a self-grant (`NEW.approver_id = auth.uid()` with `revoked_at IS NULL`), not on a value change, so a referential action cannot trip it | `supabase/baseline/0001_public_schema.sql:627` (fn) / `:5693` (trigger) |
 | `story_studio_block_client_writes` — server-managed `story_*` output columns | **BEFORE UPDATE only** — an INSERT arm would break every storyboard generation (the route inserts via the user's RLS client) | **No — latent defect** via `story_shots.video_generation_id` (`SET NULL` → `ai_video_generations`); dormant only because the app's delete route uses the service client | `supabase/migrations-archive/20260612_create_story_studio_tables.sql`, extended `supabase/migrations-archive/20260623_extend_story_block_client_writes.sql`, then `supabase/migrations/20260716_extend_story_block_client_writes_camera_move.sql` and `supabase/migrations/20260720_extend_story_block_client_writes_motion_board_status.sql` |
 | `client_workspaces_block_client_writes` — the onboarding gate columns + `is_personal` (this doc) | BEFORE INSERT OR UPDATE — INSERT is the easier door here, and the legitimate insert writes a fixed default a narrow arm can admit | **No, but documented and dormant** — `onboarded_by` is `SET NULL` → `auth.users`; GoTrue deletes as `supabase_auth_admin` with no JWT, so the escape hatch admits the cascade | `supabase/migrations/20260716_client_onboarding_status_block_writes.sql`, extended `supabase/migrations/20260720_client_workspaces_personal_flag.sql:43-73` |
 | `agent_video_block_client_writes` — `runs.storyboard` | BEFORE UPDATE | n/a | `supabase/migrations/20260718_agent_video_block_client_writes.sql` |
@@ -374,6 +398,8 @@ This table is the canonical inventory; other docs in the family point here rathe
 | `agent_messages_block_attribution_writes` — `sender_id` | BEFORE INSERT OR UPDATE | **Yes** — `is_ri_detach` carve-out | same two files as above |
 | `runs_block_workspace_reanchor` — `runs.client_workspace_id` / `metadata` | BEFORE UPDATE | n/a | `supabase/migrations/20260723_runs_block_workspace_reanchor.sql` |
 | `content_outputs_block_sources_writes` — `sources`, `research_derived`, `content_class`, `created_at` | BEFORE INSERT OR UPDATE | n/a | `supabase/migrations/20260721_add_content_output_sources.sql`, extended `supabase/migrations/20260724_add_content_output_class.sql` |
+| `lenses_block_client_gate_writes` — `lenses.lens_type`, `client_workspace_id` (the columns the unlock gate reads) | BEFORE INSERT OR UPDATE — INSERT arm is `IS NOT NULL` (both columns are nullable with no default, so a fresh row that omits them has claimed nothing) | n/a — `lenses_client_workspace_id_fkey` declares no `ON DELETE` action, so no referential action ever edits a guarded column | `supabase/migrations/20260805_lens_definitive_guard_and_uniqueness.sql` (fn `:208`, trigger `:241`) |
+| `lens_versions_block_client_definitive_writes` — `is_definitive`, `lens_type`, `lens_id`, plus the five R35 client-confirmation columns | BEFORE INSERT OR UPDATE — INSERT arm mixes tests by column type: `IS TRUE` for the boolean, `IS NOT NULL` for the nullable confirmation columns | **No, but documented and dormant** — `client_confirmation_recorded_by` is `SET NULL` → `auth.users`; GoTrue deletes as `supabase_auth_admin` with no JWT, so the `auth.role() IS NOT NULL` escape hatch admits the cascade (same shape as the `client_workspaces` row above) | `supabase/migrations/20260805_lens_definitive_guard_and_uniqueness.sql` (fn, trigger `:202`), extended `supabase/migrations/20260806_lens_client_confirmation_columns.sql` (trigger `:254`) |
 
 The two right-hand columns are the point of the table: **both differ per instance, and every instance
 is right for its own table.** Read the row before borrowing the shape. The FK column was added

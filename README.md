@@ -52,7 +52,7 @@ A47 is **two products sharing one editorial design system** (see [PRODUCT.md](PR
 
 Workspace access follows **one predicate** — `created_by = actor OR is_staff(actor)` — for both reads and writes (see the Workspace Model note in CLAUDE.md).
 
-> **Retired surfaces** (kept as redirect stubs so bookmarks don't 404): `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/templates` + `/dashboard/video-templates` → `/dashboard/handbook`; `/dashboard/history`, `/dashboard/podcasts` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), and Brand RAG (`src/lib/rag`, `/api/rag/*`).
+> **Retired surfaces** (kept as redirect stubs so bookmarks don't 404): `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/templates` + `/dashboard/video-templates` → `/dashboard/handbook`; `/dashboard/history` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), Brand RAG (`src/lib/rag`, `/api/rag/*`), and the standalone podcast surface (ENG-243 — `/dashboard/podcasts` and `/api/podcasts/*` are deleted and now 404; the `podcast_episodes` tables are left in place). The pipeline's **audio formats are untouched** — Audio Short, Audio Essay and Podcast (2-person) are live content-pipeline formats and have nothing to do with the retired page.
 
 ---
 
@@ -67,7 +67,7 @@ src/
 │   │   ├── ai-videos/ ai-images/ ai-avatars/ story-studio/ reels/   # studio tools
 │   │   ├── clients/[workspaceId]/   # staff: master/sample/qa lens, approvals, compliance
 │   │   ├── handbook/ help/ settings/ notifications/ articles/
-│   │   └── (redirect stubs: create, brand-rag, templates, history, podcasts, automations)
+│   │   └── (redirect stubs: create, brand-rag, templates, history, automations)
 │   ├── mission-control/    # staff cockpit + onboarding flow
 │   ├── w/[workspaceId]/    # per-client agentic workspace (chat, feed, library, brand, automations, config)
 │   └── api/                # see API groups below

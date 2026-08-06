@@ -111,7 +111,7 @@ The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md
 | Surface | Audience | Contents |
 |---------|----------|----------|
 | `(marketing)` | Public | a47media.com: `/`, `/how-it-works`, `/solutions/*`, `/customers`, `/company`, `/contact`, `/investors`, legal |
-| `/dashboard` | Public creators | The five AI studio tools — **AI Videos, AI Images, Story Studio, Reels, Podcasts** — plus AI Avatars, articles, history, automations, templates, video-templates, handbook, notifications, settings, help |
+| `/dashboard` | Public creators | The five AI studio tools — **AI Videos, AI Images, AI Voice, Story Studio, Reels** — plus AI Avatars, articles, history, automations, templates, video-templates, handbook, notifications, settings, help |
 | `/mission-control` | Staff only | Cross-client ops dashboard (stat cards, attention queue, agent activity, ops-alerts) |
 | `/w/[workspaceId]` | Staff + client owner | One client workspace: Chat + Feed, Content Library, Brand, Automations, Config tabs; `video/[id]` smart assembly |
 
@@ -134,7 +134,7 @@ The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md
 | AI Images | `/dashboard/ai-images` | Seedream 5.0 / 5.0 Pro / GPT Image 2 | `ai_image_generations` | this doc (canonical) |
 | Story Studio | `/dashboard/story-studio` | GPT Image 2 stills + HappyHorse R2V / Seedance I2V, auto-routed | `story_projects`, `story_episodes`, `story_scenes`, `story_shots`, `story_shot_references`, `story_reference_assets` | STORY-STUDIO.md |
 | UGC Reels + Paper-explainer | `/dashboard/reels` | HeyGen/VO + b-roll; local ffmpeg handover | `ugc_reels` | UGC-REELS.md |
-| Podcasts | `/dashboard/podcasts` | article selection → episode audio | `podcast_episodes`, `podcast_episode_articles` | this doc |
+| ~~Podcasts~~ (retired, ENG-243) | ~~`/dashboard/podcasts`~~ — route and API deleted, now a 404 | was: article selection → episode audio | `podcast_episodes`, `podcast_episode_articles` (rows kept; 3 episodes, last 2026-03-09 — no code reads them) | this doc |
 | Classic video pipeline | `/dashboard/video` | VPS worker (Express + FFmpeg + Remotion) | `videos`, `video_types`, `video_overlay_templates`, `presenters`, `video_voices` | VIDEO-PIPELINE.md |
 | Feed (articles → clusters → idea cards) | `/dashboard/articles`, workspace feed | crons: `feed-ingest`, `feed-embed`, `feed-cluster`, `feed-build`, `classify-articles` | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
 | Graphics (Seedream-native) | workspace + studio | `render-native-graphic`, `infographic-image`, server-side text overlays | `content_outputs` | CAROUSEL.md (surviving path) |
@@ -300,7 +300,7 @@ Live schema = `supabase/baseline/0001_public_schema.sql` + `supabase/migrations/
 | Avatars & voices | `presenters`, `presenter_backgrounds`, `presenter_composites`, `cloned_voices`, `tts_voices`, `voice_samples`, `ai_avatar_generations` | AI-VIDEOS.md |
 | Images | `ai_image_generations` | this doc |
 | Feed | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
-| Podcasts | `podcast_episodes`, `podcast_episode_articles` | this doc |
+| ~~Podcasts~~ (retired, ENG-243) | `podcast_episodes`, `podcast_episode_articles` — rows kept, no code reads them | this doc |
 | Compliance | `compliance_rulesets`, `compliance_rules`, `compliance_ruleset_snapshots`, `compliance_pieces`, `compliance_approvals`, `compliance_audit_log`, `compliance_audit_chain_head`, `compliance_workspace_config`, `compliance_workspace_approvers` | this doc |
 | Billing | `credits`, `credit_transactions` | this doc |
 | Social | `social_connections`, `content_output_posts` | SOCIAL-POSTING.md |
@@ -584,7 +584,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   ├── api/                       # ~40 route groups — see Component & File Path Index
 │   ├── auth/                      # login / signup / callback
 │   ├── dashboard/                 # public creator front (post-consolidation)
-│   │   ├── ai-videos/  ai-images/  story-studio/  reels/  podcasts/   # the five AI studio tools
+│   │   ├── ai-videos/  ai-images/  ai-voice/  story-studio/  reels/   # the five AI studio tools
 │   │   ├── ai-avatars/  video/  video-templates/  templates/  handbook/
 │   │   ├── articles/  history/  automations/  notifications/  settings/  help/
 │   │   ├── create/                # redirect → /dashboard/ai-videos (#370, consolidation R7)
@@ -596,7 +596,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   ├── layout.tsx  globals.css  fonts.ts  sitemap.ts  robots.ts  not-found.tsx
 ├── components/                    # one directory per surface:
 │   │                              #   workspace, mission-control, story-studio, reels, ai-videos,
-│   │                              #   ai-images, ai-avatars, podcast, feed, compliance, clients, brand,
+│   │                              #   ai-images, ai-voice, ai-avatars, feed, compliance, clients, brand,
 │   │                              #   credits, marketing, video, video-assembly, video-templates, voices,
 │   │                              #   dashboard, library, articles, history, automations, notifications,
 │   │                              #   settings, help, handbook, content-display, auth, shared, ui
@@ -615,7 +615,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   ├── compliance/                # gate, audit-chain, audit-store, publish-guard, disclaimers
 │   ├── credits/                   # constants + credit helpers
 │   ├── social/                    # Post for Me client + shared posting helpers
-│   ├── clients/  mission-control/  content/  search/  podcast/  audio/  ingest/  email/
+│   ├── clients/  mission-control/  content/  search/  audio/  ingest/  email/
 │   ├── net/                       # safe-fetch (SSRF guard — relocated from RAG)
 │   ├── storage/                   # video upload, TOS client, completion handler
 │   ├── supabase/                  # client.ts (browser), server.ts (server + service role)

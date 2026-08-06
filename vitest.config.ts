@@ -22,6 +22,7 @@ export default defineConfig({
     // The real-Postgres suite lives in __tests__/integration and needs a node environment,
     // a database, and a global setup that builds one. It runs under
     // `npm run test:integration` (vitest.integration.config.ts), never here.
+    // Src-importing agent contract tests live in __tests__/agent/ (unit suite) — see ENG-222.
     exclude: [
       'node_modules',
       '.next',

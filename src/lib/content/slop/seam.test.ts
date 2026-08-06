@@ -396,9 +396,17 @@ describe('module graph — the filter is imported only by enumerated seam module
     return hits.sort()
   }
 
-  it('only the six seams import the seam helper', () => {
+  it('only the enumerated seam modules import the seam helper', () => {
+    // `app/api/podcasts/generate/route.ts` used to head this list. ENG-243 retired the standalone
+    // podcast surface and DELETED that route, so the `podcast-script` seam now has no importer —
+    // the file is gone, not merely unwired. This is a removal from an allowlist, which only ever
+    // narrows what may import the filter; nothing here got permission it did not have.
+    //
+    // The `podcast-script` member of `SeamId` and its ceiling-table row were retired with the
+    // route, so the table no longer carries a row no code can reach. That row declared
+    // `owningRoute: null`, which means nothing would ever have resolved it against disk and nothing
+    // would have caught it — the defect class `seam-ceilings.ts` records shipping with once before.
     const allowed = [
-      'app/api/podcasts/generate/route.ts',
       'lib/agent/video/build-storyboard.ts',
       'lib/ai/reel/write-explainer-script.ts',
       'lib/automation/pipeline.ts',

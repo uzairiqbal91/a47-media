@@ -55,9 +55,20 @@ async function busyFixture(): Promise<Buffer> {
   return busyCache
 }
 
-/** What the PNG rung of the ladder actually produces for this image. */
+/**
+ * What the PNG rung of the ladder actually produces for this image.
+ *
+ * MEMOISED for the busy fixture, which is the only image any caller passes. This is the expensive
+ * call — `effort: 10` on incompressible noise, ~2.1s — and four cases derive their budget from it
+ * on the identical cached buffer with identical options, so it deterministically returned the same
+ * 452564 bytes four times over. Caching the fixture BUILD (21ms) while recomputing the encode was
+ * most of this file's runtime.
+ */
+let busyPngSize: number | null = null
 async function pngSizeOf(image: Buffer): Promise<number> {
+  if (image === busyCache && busyPngSize !== null) return busyPngSize
   const png = await sharp(image).png({ compressionLevel: 9, effort: 10 }).toBuffer()
+  if (image === busyCache) busyPngSize = png.byteLength
   return png.byteLength
 }
 
@@ -68,7 +79,43 @@ async function flat(width: number, height: number): Promise<Buffer> {
     .toBuffer()
 }
 
-describe('encodeWithinBudget', () => {
+/**
+ * A wider budget for this block, whose five cases each drive real sharp encoding.
+ *
+ * The repo default is 20s (vitest.config.ts). These tests encode at `effort: 10` on deliberately
+ * incompressible noise — the most expensive thing sharp can be asked to do, and the whole point of
+ * the fixture. One such encode measures ~2.1s on a warm local machine; the file runs ~19s locally
+ * with a slowest single case of ~4.5s.
+ *
+ * CI runs it about 4x slower, which puts that slowest case within a second or two of the 20s
+ * ceiling — so it does not fail consistently, it straddles. `main` run 31082760849 shows this file
+ * at `(10 tests | 2 failed) 81271ms`. It went green at 41s and red at 81s and 87s across one day,
+ * on branches whose diffs do not touch it — including one whose only change was a comment — and
+ * both PRs merged that day needed a manual re-run.
+ *
+ * (An earlier draft of this comment blamed 4 of main's last 6 unit failures on this file. Only one
+ * of them was: the other three were an unrelated agent-effects regression, since fixed. The
+ * inflated figure would have outlived the PR and been cited the next time someone raised a
+ * timeout.)
+ *
+ * The fixture is NOT the thing to shrink. It is already 500x900 rather than the real 2160x3840,
+ * and the docblock above records why noise and real encoding are load-bearing: the property under
+ * test is "does the output actually get smaller", which a stub cannot answer, and noise is the
+ * worst case for PNG — the case that actually failed in production. Trading that away to save CI
+ * seconds would keep the test green and stop it testing anything.
+ *
+ * So the budget moves and the property stays. This is a timeout for a genuinely slow test, not a
+ * mask over a slow code path: review instrumented sharp and confirmed the ladder is minimal —
+ * exactly one PNG encode, immediate return when it fits, at most three JPEG rungs with an early
+ * exit. `encodeWithinBudget` is unchanged.
+ *
+ * 60s is ~3x the worst observed single-case need. Deliberately not larger: nothing here asserts
+ * duration, so the budget is the only thing that would ever notice an encode-cost regression, and
+ * a genuinely hung call burns this number once per case before CI says anything.
+ */
+const SHARP_ENCODE_TIMEOUT_MS = 60_000
+
+describe('encodeWithinBudget', { timeout: SHARP_ENCODE_TIMEOUT_MS }, () => {
   it('keeps PNG when the image fits — the common path is unchanged apart from being smaller', async () => {
     const result = await encodeWithinBudget(await flat(400, 700))
     expect(result.mimeType).toBe('image/png')
@@ -109,18 +156,27 @@ describe('encodeWithinBudget', () => {
     expect(meta.height).toBe(900)
   })
 
-  it('throws a TYPED, terminal error when even the lowest quality overshoots', async () => {
+  it('throws a TYPED, terminal error that says by how much, not merely that it is too big', async () => {
+    // Two assertions, ONE call. These were two cases issuing the identical
+    // `encodeWithinBudget(busy, 1024)` — a budget no encoding of this image can meet, so it walks
+    // every rung before throwing — to assert two properties of the same rejection. That is ~2.5s
+    // spent twice for one outcome.
     const busy = await busyFixture()
-    // A budget no encoding of this image can meet.
-    await expect(encodeWithinBudget(busy, 1024)).rejects.toBeInstanceOf(InfographicTooLargeError)
-  })
+    const rejection = encodeWithinBudget(busy, 1024)
 
-  it('the too-large error says by how much, not merely that it is too big', async () => {
-    const busy = await busyFixture()
-    await expect(encodeWithinBudget(busy, 1024)).rejects.toThrow(/MB larger than/)
+    await expect(rejection).rejects.toBeInstanceOf(InfographicTooLargeError)
+    await expect(rejection).rejects.toThrow(/MB larger than/)
   })
+})
 
-  it('the default budget leaves headroom under the real 10 MB bucket limit', () => {
+/**
+ * Deliberately OUTSIDE the block above, which carries a 60s budget for sharp work. This case does
+ * no encoding — it compares two constants in 0ms — so it has no business inheriting an encode
+ * timeout, and leaving it there made "a wider budget for the sharp-backed cases" untrue of one of
+ * the cases it covered.
+ */
+describe('INFOGRAPHIC_MAX_UPLOAD_BYTES', () => {
+  it('leaves headroom under the real 10 MB bucket limit', () => {
     // The number that matters is the one the STORE enforces; we fall back before it refuses us
     // rather than discovering the ceiling by hitting it.
     expect(INFOGRAPHIC_MAX_UPLOAD_BYTES).toBeLessThan(10 * 1024 * 1024)

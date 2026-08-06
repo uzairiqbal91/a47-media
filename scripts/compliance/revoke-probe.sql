@@ -53,7 +53,8 @@ FROM secdef
 WHERE proname NOT IN (
         -- read-only RLS predicate helpers (no writes; safe for authenticated)
         'is_staff',
-        'is_workspace_approver'
+        'is_workspace_approver',
+        'workspace_is_active' -- ENG-222: archival check that must bypass client_workspaces RLS
       )
   AND (
         proacl IS NULL

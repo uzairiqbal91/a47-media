@@ -128,6 +128,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ### Git / Merge Safety
 - After pulling upstream, `git diff HEAD~1 HEAD --stat`; never "accept mine" wholesale on conflicts (recovery: `git show HEAD~1:<file>`).
+- **A red `main` is a stop-the-line condition (ENG-222).** Do not merge past inherited red checks by proving "I didn't cause this" alone — that answers ownership of the diff, not safety of the reds. Compare failing test *names* (not counts) against `main`; if a red is untracked, file it or fix it before merging. Path filters that omit `src/**` on suites that import `src/` turn gates into silent skips — see [writeup](docs/solutions/workflow-issues/a-red-main-turns-inherited-into-a-rubber-stamp.md).
 
 ### Uploads / body size
 - `serverActions.bodySizeLimit: 100mb` covers Server Actions ONLY — API routes cap at 4.5MB on Vercel; large uploads must use a Server Action.
@@ -160,6 +161,6 @@ All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.m
 
 ## Active Issues
 
-- ~~**ENG-122 (P1)**: Master Lens "Mark Definitive" 500s on resubmit~~ — FIXED 2026-07-25 (PR #442). SQL is **live in prod**; the UX half (optimistic Definitive flip + auto-advance to the guideline step) lands with the merge. Note for future `CREATE OR REPLACE` work: measured on PG17, replacing an **existing** function PRESERVES its ACL — the default-privilege footgun fires on `CREATE` and `DROP`+`CREATE`, not on a replace. Keep writing the revoke footer anyway (idempotent; covers signature changes), but don't assume a footerless replace re-opened `anon`/`authenticated` — probe `proacl`.
+- ~~**ENG-122 (P1)**: Master Lens "Mark Definitive" 500s on resubmit~~ — FIXED 2026-07-25 (PR #442). SQL is **live in prod**; the UX half (the optimistic Definitive flip) lands with the merge. The **auto-advance is gone** — R36/#519 dropped the guideline from the numbered steps, so promotion unlocks and advances nothing; `stepIndexById('guideline')` would return `-1` and blank the card. The latch itself now lives in **`OnboardingFlow`**, the nearest common parent of its two consumers, and the predicate derived from it lives there too — `PipelineStepper` takes the resolved `masterLensDefinitiveSet` and holds no rule of its own, or the two surfaces get separate beliefs about one promotion. Note for future `CREATE OR REPLACE` work: measured on PG17, replacing an **existing** function PRESERVES its ACL — the default-privilege footgun fires on `CREATE` and `DROP`+`CREATE`, not on a replace. Keep writing the revoke footer anyway (idempotent; covers signature changes), but don't assume a footerless replace re-opened `anon`/`authenticated` — probe `proacl`.
 - **DashScope webhook gap (P2)**: Wan completion relies on 60s polling — may rate-limit at 500+ jobs; prefer Seedance at scale.
 - **API timeout (P2)**: `src/app/api/runs/[id]/storyboard/route.ts` lacks a `maxDuration` export — Vercel may kill long AI calls.

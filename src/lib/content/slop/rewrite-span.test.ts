@@ -12,7 +12,7 @@ import {
   rewriteSentence,
   type RewriteRequest,
 } from './rewrite-span'
-import { SEAM_CEILINGS, ceilingFor, smallestResidualBudgetMs, type SeamId } from './seam-ceilings'
+import { ALL_SEAMS, SEAM_CEILINGS, ceilingFor, smallestResidualBudgetMs, type SeamId } from './seam-ceilings'
 import type { ProtectedRange } from './protected-ranges'
 
 const request = (over: Partial<RewriteRequest> = {}): RewriteRequest => ({
@@ -217,19 +217,13 @@ describe('R26 — the cap fits inside the SMALLEST residual budget', () => {
     expect(MAX_STRUCTURAL_REWRITES * REWRITE_TIMEOUT_MS).toBeLessThan(smallestResidualBudgetMs())
   })
 
-  it('the table covers all six seams R14 names, and a seam absent from it FAILS rather than defaults', () => {
-    const seams: SeamId[] = [
-      'pipeline-text',
-      'pipeline-audio',
-      'carousel',
-      'graphic-storyboard',
-      'story-studio-script',
-      'agent-video-script',
-      'reels-voiceover',
-      'podcast-script',
-    ]
-    for (const seam of seams) expect(ceilingFor(seam).seam).toBe(seam)
-    expect(SEAM_CEILINGS).toHaveLength(seams.length)
+  it('the table covers every seam R14 names, and a seam absent from it FAILS rather than defaults', () => {
+    // `ALL_SEAMS` is DERIVED from the `SeamId` union (`satisfies Record<SeamId, 1>`), not a third
+    // hand-typed copy of it. A hand-typed list here made the length check compare the table to a
+    // mirror that could drift with it; against the union, a member added to `SeamId` and to
+    // `SEAM_CEILINGS` but nowhere else is now a build error, not a silently narrowed test.
+    for (const seam of ALL_SEAMS) expect(ceilingFor(seam).seam).toBe(seam)
+    expect(SEAM_CEILINGS).toHaveLength(ALL_SEAMS.length)
     expect(() => ceilingFor('not-a-seam' as SeamId)).toThrow(/no ceiling-table row/)
   })
 
@@ -245,8 +239,11 @@ describe('R26 — the cap fits inside the SMALLEST residual budget', () => {
     }
   })
 
-  it('treats the agent-video and podcast seams as UNDECLARED, not as 300s', () => {
-    for (const seam of ['agent-video-script', 'podcast-script'] as const) {
+  it('treats the agent-video seam as UNDECLARED, not as 300s', () => {
+    // `podcast-script` was the other member of this pair until the standalone podcast surface was
+    // retired. Its route is deleted, so the seam is gone from the union rather than merely unwired —
+    // there is no undeclared-ceiling risk left to assert for it.
+    for (const seam of ['agent-video-script'] as const) {
       const row = ceilingFor(seam)
       expect(row.declaredCeilingMs).toBeNull()
       expect(row.inFilterDeadline).toBe(true)

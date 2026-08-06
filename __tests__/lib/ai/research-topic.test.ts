@@ -407,7 +407,7 @@ describe('citation freshness dates (#360.1 / U6)', () => {
     expect(result.ok).toBe(true)
     if (!result.ok) return
     // The reason a date exists at all: research_topic queries the NEWS topic (dates 8/8 vs 0/8 general).
-    expect(JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body).topic).toBe('news')
+    expect(tavilyBody(fetchMock).topic).toBe('news')
 
     const dated = result.article.sources.find((s) => s.url.includes('thestar'))
     expect(dated?.published_date).toBe('Sun, 19 Jul 2026 01:30:58 GMT')

@@ -16,20 +16,9 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { MAX_STRUCTURAL_REWRITES, REWRITE_TIMEOUT_MS, REWRITE_WORST_CASE_MS } from './rewrite-span'
-import { SEAM_CEILINGS, ceilingFor, smallestResidualBudgetMs, type SeamId } from './seam-ceilings'
+import { ALL_SEAMS, SEAM_CEILINGS, ceilingFor, smallestResidualBudgetMs, type SeamId } from './seam-ceilings'
 
 const REPO_ROOT = resolve(__dirname, '../../../..')
-
-const ALL_SEAMS: SeamId[] = [
-  'pipeline-text',
-  'pipeline-audio',
-  'carousel',
-  'graphic-storyboard',
-  'story-studio-script',
-  'agent-video-script',
-  'reels-voiceover',
-  'podcast-script',
-]
 
 describe('every seam has a row, and no row is invented', () => {
   it('resolves a ceiling for every seam in the union', () => {

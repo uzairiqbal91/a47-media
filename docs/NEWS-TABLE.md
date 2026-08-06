@@ -184,7 +184,7 @@ Shows which platform features read each column.
 | Create Page | `src/app/dashboard/create/page.tsx` |
 | Video Studio | `src/app/dashboard/video/page.tsx`, `src/components/video/VideoStudio.tsx` |
 | Automation Selector | `src/lib/automation/article-selector.ts` |
-| Podcast Selector | `src/lib/podcast/article-selector.ts` |
+| ~~Podcast Selector~~ | ~~`src/lib/podcast/article-selector.ts`~~ — deleted with the standalone podcast surface (ENG-243). The live news-roundup podcast FORMAT is a content-pipeline audio format and never used this file. |
 | Content Generation | `src/app/api/runs/[id]/content/route.ts` |
 | Automation Pipeline | `src/lib/automation/pipeline.ts` |
 | Keyword Search Panel | `src/components/wizard/KeywordSearchPanel.tsx` |

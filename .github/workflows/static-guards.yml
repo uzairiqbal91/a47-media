@@ -1,16 +1,18 @@
 # Static source guards — cheap, dependency-light checks that block known
 # antipattern classes from re-entering the codebase.
 #
-# Currently enforces: no Supabase `.rpc()` wrapped in try/catch (the catch is
-# dead code — .rpc() resolves { error }, it does not throw — so an
-# insufficient-credits/RPC failure is silently swallowed and the code proceeds,
-# e.g. a free paid render). Documented + recurred twice:
-#   docs/solutions/code-review/pr216-credit-billing-anti-pattern-rejected.md
+# Currently enforces:
+#   * no Supabase `.rpc()` wrapped in try/catch (the catch is dead code — .rpc()
+#     resolves { error }, it does not throw — so an insufficient-credits/RPC failure
+#     is silently swallowed and the code proceeds, e.g. a free paid render).
+#     Documented + recurred twice:
+#       docs/solutions/code-review/pr216-credit-billing-anti-pattern-rejected.md
+#   * no raw NUL bytes in tracked markdown (git classifies those files binary, so
+#     they enter main with 0 visible insertions and are unreachable by grep).
 #
-# The guard is baseline-gated: 17 pre-existing sites are grandfathered in
-# scripts/lint/rpc-trycatch-baseline.json (pending separate triage); only NEW
-# occurrences fail the build. Intentional exceptions use an inline
-# `rpc-trycatch-ok` comment, not a baseline edit.
+# The rpc-trycatch guard is zero-tolerance: the baseline
+# (`scripts/lint/rpc-trycatch-baseline.json`) is intentionally empty. Intentional
+# exceptions use an inline `rpc-trycatch-ok` comment, not a baseline edit.
 name: static-guards
 
 on:
@@ -56,9 +58,13 @@ jobs:
       # CLAUDE.md prescribes. The failure is silent by construction, so it needs a check.
       - name: No NUL bytes in tracked markdown
         run: |
+          # `true` at the end of the per-file body is load-bearing: when a file is clean,
+          # `[ "$n" != "0" ]` exits 1, and under `bash -e` that made xargs return 123 —
+          # failing the step on a clean tree (ENG-222).
           bad=$(git ls-files -z '*.md' | xargs -0 -I{} sh -c '
             n=$(LC_ALL=C tr -cd "\0" < "{}" | wc -c | tr -d " ")
             [ "$n" != "0" ] && echo "{} ($n NUL)"
+            true
           ')
           if [ -n "$bad" ]; then
             echo "Tracked markdown containing raw NUL bytes (git treats these as binary):"

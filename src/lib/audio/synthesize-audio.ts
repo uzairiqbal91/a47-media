@@ -3,8 +3,11 @@
  *
  * Consolidates the duplicated TTS logic from:
  * - /api/runs/[id]/audio/route.ts (wizard)
- * - /api/podcasts/generate/route.ts (standalone podcast)
  * - /src/lib/automation/pipeline.ts (automation)
+ *
+ * A third caller, /api/podcasts/generate/route.ts (the standalone podcast surface), was deleted by
+ * ENG-243. The pipeline's audio formats — Audio Short, Audio Essay, Podcast (2-person) — are
+ * unaffected and still route through here; only the separate podcast page and its API are gone.
  *
  * Accepts voice configs as parameters — callers resolve their own voices.
  */
