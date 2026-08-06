@@ -210,22 +210,49 @@ describe('a document without the section is a no-op, not a failure', () => {
   })
 })
 
-describe('what this unit does NOT cover', () => {
-  it('names the podcast path as a still-uncontained sink (U7)', () => {
-    // No silent caps. Containment rides `assembleLens`, so it covers the writer, the angle stages,
-    // the storyboard and the agent's brand document — every consumer that goes through the shared
-    // assembly. The podcast route does not: it serialises `json_payload` directly, which carries
-    // `master_lens_md` and therefore the raw sample. That predates U2 and is R27/U7's job.
+describe('the podcast path is contained too (R27)', () => {
+  const ROUTE = join(process.cwd(), 'src/app/api/podcasts/generate/route.ts')
+
+  it('goes through the shared assembly, so it inherits the containment', () => {
+    // This replaces its own inverse. Until now it asserted the route STILL bypassed the assembly —
+    // a deliberate tripwire so "containment shipped" could not be read as "contained everywhere".
+    // Converging the route turned it red; this is the opposite assertion.
     //
-    // This assertion exists so "containment shipped" cannot be read as "the sample is contained
-    // everywhere". When U7 converges the route onto the assembly this goes RED — at which point
-    // delete it and assert the opposite.
-    const route = readFileSync(
-      join(process.cwd(), 'src/app/api/podcasts/generate/route.ts'),
-      'utf8',
-    )
-    expect(route).toMatch(/Object\.entries\(payload\)/)
-    expect(route).not.toMatch(/from '@\/lib\/lens\/lens-assembly'/)
+    // History worth keeping, because it explains why this landed twice: the first fix (#520) was
+    // closed in favour of deleting the podcast surface outright, deletion being the stronger fix.
+    // That deletion was then reverted by team direction, which put the gap back and made the
+    // original fix the right answer again.
+    const route = readFileSync(ROUTE, 'utf8')
+    expect(route).toMatch(/from '@\/lib\/lens\/lens-assembly'/)
+    expect(route).toMatch(/assembleLensText\(/)
+  })
+
+  it('no longer serialises the whole payload to the model', () => {
+    // The half of R27 that is not about the fidelity sample: the old shape sent EVERY key of
+    // `json_payload`, JSON-stringified under a `## key` heading, where the writer path sends none.
+    // Comments are stripped first, so a mention in prose cannot satisfy this.
+    const code = readFileSync(ROUTE, 'utf8')
+      .split('\n')
+      .filter((l) => {
+        const t = l.trim()
+        return !t.startsWith('//') && !t.startsWith('*') && !t.startsWith('/*')
+      })
+      .join('\n')
+    expect(code).not.toMatch(/Object\.entries\(payload\)/)
+    expect(code).not.toMatch(/JSON\.stringify\(content\)/)
+  })
+
+  it('selects lens_type, without which the assembly would refuse the row', () => {
+    const route = readFileSync(ROUTE, 'utf8')
+    expect(route).toMatch(/\.select\(\s*'json_payload,\s*lens_type'\s*\)/)
+  })
+
+  it('the assembly really does refuse a row without lens_type', () => {
+    // Non-vacuity for the test above, which asserts a SELECT string — only worth asserting if
+    // omitting the column actually breaks something. It does, loudly, by design.
+    expect(() =>
+      assembleLens({ json_payload: { master_lens_md: '# doc' } } as never),
+    ).toThrow(/without `lens_type`/)
   })
 })
 

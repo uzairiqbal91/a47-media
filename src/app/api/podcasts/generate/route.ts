@@ -6,6 +6,7 @@ import { GENERATE_NEWS_ROUNDUP_PODCAST } from '@/lib/ai/audio-prompts'
 import { isPodcastScriptOutput } from '@/types/audio-content'
 import type { PodcastScriptOutput } from '@/types/audio-content'
 import type { NewsArticle } from '@/types/database'
+import { assembleLensText, type LensVersionForAssembly } from '@/lib/lens/lens-assembly'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
 import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
@@ -157,20 +158,34 @@ async function generatePodcastBackground(
       .update({ status: 'generating_script' })
       .eq('id', episodeId)
 
-    // Fetch lens if provided
+    // ─── The lens, through the ONE shared assembly (R24, R27) ───
+    //
+    // This used to serialise the WHOLE payload: `Object.entries(json_payload)` with every value
+    // `JSON.stringify`d under a `## key` heading. Two defects in one expression.
+    //
+    // 1. It sent every internal key the payload carries — generation metadata, structural
+    //    scaffolding, whatever a future field adds — to a model, as JSON, labelled like prose. The
+    //    writer path sends none of that.
+    // 2. It sent the Voice Fidelity Sample RAW. That paragraph is a style demonstration whose facts
+    //    are invented on purpose; 6 of the 15 live master lenses carry a percentage or a
+    //    million/billion figure inside it. U6a wrapped it in a delimiter with an instruction to
+    //    match its rhythm and never its content — but only for consumers of `assembleLens`, and
+    //    this route was not one.
+    //
+    // `lens_type` is REQUIRED in the SELECT: the full-document key is `<lens_type>_lens_md`, and
+    // `assembleLens` THROWS on a row that omits the column rather than quietly falling back to the
+    // six-field reconstruction — the silent 59%-of-the-lens degradation U2 exists to end. Narrowing
+    // this SELECT turns the podcast into a loud 500 instead of a quiet regression.
     let lensMarkdown = ''
     if (lensVersionId) {
       const { data: lensVersion } = await serviceClient
         .from('lens_versions')
-        .select('json_payload')
+        .select('json_payload, lens_type')
         .eq('id', lensVersionId)
         .single()
 
-      if (lensVersion?.json_payload) {
-        const payload = lensVersion.json_payload as Record<string, unknown>
-        lensMarkdown = Object.entries(payload)
-          .map(([section, content]) => `## ${section}\n${JSON.stringify(content)}`)
-          .join('\n\n')
+      if (lensVersion) {
+        lensMarkdown = assembleLensText(lensVersion as LensVersionForAssembly, '')
       }
     }
 
