@@ -240,10 +240,7 @@ describe('R26 — the cap fits inside the SMALLEST residual budget', () => {
   })
 
   it('treats the agent-video seam as UNDECLARED, not as 300s', () => {
-    // `podcast-script` was the other member of this pair until the standalone podcast surface was
-    // retired. Its route is deleted, so the seam is gone from the union rather than merely unwired —
-    // there is no undeclared-ceiling risk left to assert for it.
-    for (const seam of ['agent-video-script'] as const) {
+    for (const seam of ['agent-video-script', 'podcast-script'] as const) {
       const row = ceilingFor(seam)
       expect(row.declaredCeilingMs).toBeNull()
       expect(row.inFilterDeadline).toBe(true)

@@ -10,23 +10,18 @@
  * sized against time that was already spent.
  *
  * CEILINGS ARE OWNED BY ENTRY ROUTES, NOT BY LIBRARY MODULES. `maxDuration` is a Next.js route
- * export; the script seams are libraries and cannot declare one. FIVE of the seven rows have no
- * owning route ceiling at all (`owningRoute: null`) and take an explicit IN-FILTER deadline
- * instead — the four orchestrator-reached seams (pipeline-text, pipeline-audio, carousel,
- * graphic-storyboard), plus:
+ * export; the four script seams are libraries and cannot declare one. Two paths have no owning
+ * route ceiling at all and take an explicit IN-FILTER deadline instead:
  *
  *   - agent-video, which reaches the filter through the durable runtime. `registration.timeoutMs`
  *     is NOT the same guarantee: it is enforced only on the isolated-executor HTTP path, and the
  *     default embedded topology does not read it. The plan is explicit that this seam's ceiling is
  *     UNDECLARED, so treating it as 300s would be inventing a bound.
+ *   - the podcast route, whose script generation runs in a DETACHED continuation after the
+ *     response has returned. A `maxDuration` there governs the handler, not the work.
  *
- * A sixth row used to sit here: the podcast route, whose script generation ran in a DETACHED
- * continuation after the response returned. ENG-243 retired that surface and DELETED the route, so
- * the row went with it — a `null` owning route is never resolved against disk (see
- * `seam-ceilings.test.ts`), which is exactly why an unreachable row could have sat here unnoticed.
- *
- * ONE CAP SERVES ALL SEVEN, SIZED BY THE TIGHTEST RESIDUAL. Seven caps would be seven chances for
- * the seam in front of you to be the one you sized against.
+ * ONE CAP SERVES ALL SIX, SIZED BY THE TIGHTEST RESIDUAL. Six caps would be six chances for the
+ * seam in front of you to be the one you sized against.
  */
 
 /** Every seam R14 names. A seam missing from this union cannot be added to the table by accident. */
@@ -38,6 +33,7 @@ export type SeamId =
   | 'story-studio-script'
   | 'agent-video-script'
   | 'reels-voiceover'
+  | 'podcast-script'
 
 /**
  * Every member of `SeamId`, DERIVED from the union rather than hand-mirrored beside it.
@@ -57,6 +53,7 @@ export const ALL_SEAMS: readonly SeamId[] = Object.keys({
   'story-studio-script': 1,
   'agent-video-script': 1,
   'reels-voiceover': 1,
+  'podcast-script': 1,
 } satisfies Record<SeamId, 1>) as SeamId[]
 
 export interface SeamCeiling {
@@ -141,6 +138,15 @@ export const SEAM_CEILINGS: readonly SeamCeiling[] = [
     residualBudgetMs: 45_000,
     inFilterDeadline: false,
     note: 'The route declares 180s, not 300s — scoreSuitability plus the script call precede the filter, and b-roll and synthesis follow it. Sized against the real export; the earlier 300s/240s row left this seam with a NEGATIVE residual it never noticed.',
+  },
+  {
+    seam: 'podcast-script',
+    owningRoute: null,
+    declaredCeilingMs: null,
+    preFilterSpendMs: 0,
+    residualBudgetMs: 45_000,
+    inFilterDeadline: true,
+    note: 'Script generation runs in a detached continuation AFTER the response returns, so the route’s maxDuration governs the handler and not this work.',
   },
 ]
 
