@@ -1,0 +1,588 @@
+/**
+ * Behavioural tests for the confirmed writer-constraints helpers (U2 · R1, R4, R6).
+ *
+ * ─── The split with the integration suite ───
+ *
+ * The write's SCOPING — lens-belongs-to-workspace, then `lens_id` + `lens_type` re-pinned on the
+ * UPDATE — is the only control on the service-role path (KTD3), so it is exercised against a real
+ * Postgres in `__tests__/integration/lens-writer-constraints.test.ts`, where the predicates hit real
+ * rows. What is covered HERE is what a database cannot answer: the three-way read discriminant, the
+ * resolver's two outcomes, the plausibility bands, and the structural bind between the write's
+ * columns and the read's.
+ *
+ * The mock records every filter each query applies, because the filters ARE the control — asserting
+ * only the returned status would pass for a helper that scoped nothing.
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  WRITER_CONSTRAINT_COLUMNS,
+  WRITER_CONSTRAINT_SELECT,
+  buildConfirmationPatch,
+  loadConfirmedConstraints,
+  prefillFromExtraction,
+  recordConfirmedConstraints,
+  resolveWriterConstraints,
+  validateWriterConstraintValues,
+  type WriterConstraintValues,
+} from '@/lib/clients/lens-writer-constraints'
+import {
+  HOUSE_DEFAULTS,
+  PLAUSIBLE_PARAGRAPH_SENTENCES,
+  PLAUSIBLE_SENTENCE_WORDS,
+  deriveConstraintsFromLens,
+} from '@/lib/lens/writer-constraints'
+
+const WS = '11111111-1111-1111-1111-111111111111'
+const LENS = '33333333-3333-3333-3333-333333333333'
+const VERSION = '44444444-4444-4444-4444-444444444444'
+const OTHER_VERSION = '55555555-5555-5555-5555-555555555555'
+const STAFF = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+
+type Result = { data: unknown; error: { message: string } | null }
+interface Recorded {
+  table: string
+  op: 'select' | 'update'
+  select: string | null
+  eqs: Array<[string, unknown]>
+  is: Array<[string, unknown]>
+  payload: Record<string, unknown> | null
+}
+
+/** A chainable Supabase double that RECORDS every filter and returns a queued result per table hit. */
+function makeClient(queue: Result[]): { client: SupabaseClient; calls: Recorded[] } {
+  const calls: Recorded[] = []
+  let i = 0
+
+  const client = {
+    from(table: string) {
+      const rec: Recorded = { table, op: 'select', select: null, eqs: [], is: [], payload: null }
+      calls.push(rec)
+      const result = queue[i++] ?? { data: null, error: null }
+
+      const builder: Record<string, unknown> = {
+        select: (cols?: string) => {
+          rec.select = cols ?? null
+          return builder
+        },
+        update: (payload: Record<string, unknown>) => {
+          rec.op = 'update'
+          rec.payload = payload
+          return builder
+        },
+        eq: (col: string, val: unknown) => {
+          rec.eqs.push([col, val])
+          return builder
+        },
+        // RECORDED, not swallowed. This was `() => builder`, so `.is('archived_at', null)` — the
+        // filter that stops an ARCHIVED lens being confirmed against — left no trace, and deleting
+        // it from the source kept every test green. A mock that silently accepts a call cannot
+        // witness its absence.
+        is: (col: string, val: unknown) => {
+          rec.is.push([col, val])
+          return builder
+        },
+        maybeSingle: () => Promise.resolve(result),
+        then: (resolve: (r: Result) => unknown) => Promise.resolve(result).then(resolve),
+      }
+      return builder
+    },
+  } as unknown as SupabaseClient
+
+  return { client, calls }
+}
+
+/** A `lenses` row that passes the workspace/type check. */
+const LENS_OK: Result = {
+  data: { id: LENS, client_workspace_id: WS, lens_type: 'master' },
+  error: null,
+}
+
+const VALUES: WriterConstraintValues = {
+  maxSentenceWords: 18,
+  maxParagraphSentences: 3,
+  forbidBodyQuestions: true,
+  forbidBodyExclamations: false,
+}
+
+/** A `lens_versions` row carrying a complete confirmation. */
+function confirmedRow(overrides: Record<string, unknown> = {}) {
+  return {
+    id: VERSION,
+    version_number: 2,
+    writer_max_sentence_words: 18,
+    writer_max_paragraph_sentences: 3,
+    writer_forbid_body_questions: true,
+    writer_forbid_body_exclamations: false,
+    writer_constraints_confirmed_at: '2026-08-07T09:00:00.000Z',
+    writer_constraints_confirmed_by: STAFF,
+    writer_constraints_confirmed_by_name: 'Andre',
+    ...overrides,
+  }
+}
+
+/** A `lens_versions` row that was selected correctly and holds no confirmation. */
+function unconfirmedRow(id = VERSION) {
+  return {
+    id,
+    version_number: 3,
+    writer_max_sentence_words: null,
+    writer_max_paragraph_sentences: null,
+    writer_forbid_body_questions: null,
+    writer_forbid_body_exclamations: null,
+    writer_constraints_confirmed_at: null,
+    writer_constraints_confirmed_by: null,
+    writer_constraints_confirmed_by_name: null,
+  }
+}
+
+afterEach(() => vi.restoreAllMocks())
+
+describe('the write is scoped, and its attribution is server-derived', () => {
+  it('round-trips the four values, pinned to the version they were written against', async () => {
+    const { client, calls } = makeClient([LENS_OK, { data: confirmedRow(), error: null }])
+
+    const result = await recordConfirmedConstraints(client, {
+      workspaceId: WS,
+      lensId: LENS,
+      versionId: VERSION,
+      values: VALUES,
+      confirmedByUserId: STAFF,
+      confirmedByName: 'Andre',
+    })
+
+    expect(result.status).toBe('ok')
+    if (result.status !== 'ok') return
+    // Asserted against what came BACK from the database, which is what the helper parses — not
+    // against `VALUES`, which would only prove the object was passed along.
+    expect({
+      versionId: result.constraints.versionId,
+      versionNumber: result.constraints.versionNumber,
+      maxSentenceWords: result.constraints.maxSentenceWords,
+      maxParagraphSentences: result.constraints.maxParagraphSentences,
+      forbidBodyQuestions: result.constraints.forbidBodyQuestions,
+      forbidBodyExclamations: result.constraints.forbidBodyExclamations,
+      confirmedByName: result.constraints.confirmedByName,
+    }).toEqual({
+      versionId: VERSION,
+      versionNumber: 2,
+      maxSentenceWords: 18,
+      maxParagraphSentences: 3,
+      forbidBodyQuestions: true,
+      forbidBodyExclamations: false,
+      confirmedByName: 'Andre',
+    })
+
+    // The UPDATE re-pins all three, so a version id from another lens cannot be reached by naming
+    // this workspace's lens in the URL.
+    const update = calls[1]
+    expect(update.op).toBe('update')
+    expect(update.eqs).toEqual([
+      ['id', VERSION],
+      ['lens_id', LENS],
+      ['lens_type', 'master'],
+    ])
+  })
+
+  it('derives the timestamp and the recorder server-side, and accepts neither from the caller', async () => {
+    const { client, calls } = makeClient([LENS_OK, { data: confirmedRow(), error: null }])
+
+    await recordConfirmedConstraints(client, {
+      workspaceId: WS,
+      lensId: LENS,
+      versionId: VERSION,
+      values: VALUES,
+      confirmedByUserId: STAFF,
+      confirmedByName: 'Andre',
+    })
+
+    const payload = calls[1].payload as Record<string, unknown>
+    // The signature has no slot for a timestamp, so the only way to check it is stamped here is to
+    // look at what was written. A recent ISO string is the assertion; the exact value cannot be.
+    expect(typeof payload.writer_constraints_confirmed_at).toBe('string')
+    expect(
+      Date.now() - Date.parse(payload.writer_constraints_confirmed_at as string),
+    ).toBeLessThan(60_000)
+    expect(payload.writer_constraints_confirmed_by).toBe(STAFF)
+  })
+
+  it('refuses a lens that belongs to another workspace, and writes nothing', async () => {
+    const { client, calls } = makeClient([
+      { data: { id: LENS, client_workspace_id: 'someone-else', lens_type: 'master' }, error: null },
+    ])
+
+    const result = await recordConfirmedConstraints(client, {
+      workspaceId: WS,
+      lensId: LENS,
+      versionId: VERSION,
+      values: VALUES,
+      confirmedByUserId: STAFF,
+      confirmedByName: 'Andre',
+    })
+
+    expect(result.status).toBe('lens_workspace_mismatch')
+    // The refusal must be that no write HAPPENED, not that a write returned a refusing status.
+    expect(calls.filter((c) => c.op === 'update')).toEqual([])
+  })
+
+  it('refuses a lens whose type is not master, and writes nothing', async () => {
+    const { client, calls } = makeClient([
+      { data: { id: LENS, client_workspace_id: WS, lens_type: 'qa' }, error: null },
+    ])
+
+    const result = await recordConfirmedConstraints(client, {
+      workspaceId: WS,
+      lensId: LENS,
+      versionId: VERSION,
+      values: VALUES,
+      confirmedByUserId: STAFF,
+      confirmedByName: 'Andre',
+    })
+
+    expect(result.status).toBe('lens_workspace_mismatch')
+    expect(calls.filter((c) => c.op === 'update')).toEqual([])
+  })
+
+  it('refuses an ARCHIVED lens, and the filter that does it is witnessed', async () => {
+    // `.is('archived_at', null)` had no test and the mock's `is()` was a no-op returning the
+    // builder, so deleting the filter from the source left the whole suite green. An archived lens
+    // is a lens the operator retired; confirming constraints onto its versions writes to prose
+    // nobody is generating from, under a card that would report the confirmation as recorded.
+    //
+    // The sibling `lens-client-confirmation.test.ts` has exactly this test — the omission here was
+    // a gap in the copy, not a difference in the design.
+    const { client, calls } = makeClient([{ data: null, error: null }])
+
+    const result = await recordConfirmedConstraints(client, {
+      workspaceId: WS,
+      lensId: LENS,
+      versionId: VERSION,
+      values: VALUES,
+      confirmedByUserId: STAFF,
+      confirmedByName: 'Andre',
+    })
+
+    expect(result.status).toBe('lens_workspace_mismatch')
+    // Refused by NOT WRITING, not by writing and rolling back.
+    expect(calls.filter((c) => c.op === 'update')).toEqual([])
+    // And the refusal came from the archived filter being on the query at all. Without this the
+    // test would still pass with `.is()` deleted, because the seeded `data: null` alone produces
+    // the same result — the assertion that makes the mutation red is this one.
+    expect(calls[0].is).toContainEqual(['archived_at', null])
+  })
+
+  it('reports not_found when the version is not on this lens', async () => {
+    // The UPDATE's own re-pin doing its job: the lens check passed, the row did not match.
+    const { client } = makeClient([LENS_OK, { data: null, error: null }])
+
+    const result = await recordConfirmedConstraints(client, {
+      workspaceId: WS,
+      lensId: LENS,
+      versionId: OTHER_VERSION,
+      values: VALUES,
+      confirmedByUserId: STAFF,
+      confirmedByName: 'Andre',
+    })
+
+    expect(result.status).toBe('not_found')
+  })
+})
+
+describe('the read is version-pinned and three-way (KTD5, KTD7)', () => {
+  it('returns the confirmation for the version asked about', async () => {
+    const { client, calls } = makeClient([{ data: confirmedRow(), error: null }])
+
+    const result = await loadConfirmedConstraints(client, VERSION)
+
+    expect(result.status).toBe('confirmed')
+    expect(calls[0].eqs).toEqual([['id', VERSION]])
+  })
+
+  it('returns unconfirmed — not read_failed — for a version nobody confirmed', async () => {
+    const { client } = makeClient([{ data: unconfirmedRow(), error: null }])
+    expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('unconfirmed')
+  })
+
+  it('returns unconfirmed for a version id that matches no row', async () => {
+    // "No such version" is an answer, not a failure to find out.
+    const { client } = makeClient([{ data: null, error: null }])
+    expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('unconfirmed')
+  })
+
+  it('returns read_failed on a query error — asserted on the discriminant, not the values', async () => {
+    const { client } = makeClient([{ data: null, error: { message: 'connection reset' } }])
+
+    const result = await loadConfirmedConstraints(client, VERSION)
+
+    // The whole point of KTD7 is that this is NOT `unconfirmed`. Asserting the status is the test;
+    // asserting values here would pass for a helper that collapsed the two, because both carry none.
+    expect(result.status).toBe('read_failed')
+    if (result.status === 'read_failed') expect(result.error).toBe('connection reset')
+  })
+
+  it('returns read_failed when the client THROWS rather than returning an error', async () => {
+    // A rejected promise and an `{ error }` result are the same fact about the world, and only one
+    // of the two shapes is what Supabase actually produces on a network failure.
+    const client = {
+      from: () => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: () => Promise.reject(new Error('socket hang up')),
+          }),
+        }),
+      }),
+    } as unknown as SupabaseClient
+
+    expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('read_failed')
+  })
+
+  it('treats a PARTIAL row as unconfirmed rather than confirmed', async () => {
+    // Unreachable through any sanctioned path — the write sets all seven columns at once and the
+    // guard refuses everyone else — but the direction matters: house defaults are safe, and a
+    // half-written row licensing the block's provenance claim is exactly what this unit prevents.
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client } = makeClient([
+      { data: confirmedRow({ writer_max_sentence_words: null }), error: null },
+    ])
+
+    expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('unconfirmed')
+    expect(console.error).toHaveBeenCalled()
+  })
+
+  /**
+   * ONE CASE PER DISJUNCT.
+   *
+   * The guard is a six-way OR and only `typeof words !== 'number'` was exercised, so five of the six
+   * could each be deleted individually and the suite stayed green — the shape a conjunction/
+   * disjunction guard fails in, and the reason "it has a test" is not the same as "it is tested".
+   *
+   * The `Date` case is not hypothetical: it is the defect this PR hit in its own integration
+   * adapter. Raw `pg` returns `timestamptz` as a `Date` while PostgREST returns an ISO string, and
+   * the reader's early return had been swallowing it — reading a REAL confirmation as unconfirmed,
+   * silently, in the safe-looking direction.
+   */
+  it.each([
+    ['a Date timestamp (raw pg, not PostgREST)', { writer_constraints_confirmed_at: new Date() }],
+    ['an empty-string timestamp', { writer_constraints_confirmed_at: '' }],
+    ['a non-numeric paragraph limit', { writer_max_paragraph_sentences: '3' }],
+    ['a non-boolean question flag', { writer_forbid_body_questions: 'true' }],
+    ['a non-boolean exclamation flag', { writer_forbid_body_exclamations: 1 }],
+    ['a missing version_number', { version_number: undefined }],
+    ['a non-string id', { id: 42 }],
+    // The disjunct the previous round's docblock CLAIMED to cover and did not: removing
+    // `versionId.length === 0` from the source left every test in this family green.
+    ['an empty-string id', { id: '' }],
+  ])('refuses to read %s as a confirmation, and says so', async (_label, override) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { client } = makeClient([{ data: confirmedRow(override), error: null }])
+
+    expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('unconfirmed')
+    // LOUD, not silent: each of these means the caller loaded the row the wrong way, which is a
+    // different fact from "this client never confirmed anything" and must not read as one.
+    expect(console.error).toHaveBeenCalled()
+  })
+})
+
+describe('the resolver refuses a row the select narrowed', () => {
+  /**
+   * ONE CASE PER NAME IN THE PRESENCE LOOP, `id` and `version_number` included.
+   *
+   * Those two are not in `WRITER_CONSTRAINT_COLUMNS` — they ride along in each select string — and
+   * when they were added to the loop NOTHING went red: the only test that would have caught it was
+   * a pipeline fixture, and that fixture was corrected in the same change. A guard whose removal
+   * costs nothing is not a guard.
+   */
+  it.each([
+    'id',
+    'version_number',
+    ...WRITER_CONSTRAINT_COLUMNS,
+  ])('throws when the row is missing %s, rather than house-defaulting in silence', (column) => {
+    const row = confirmedRow()
+    delete (row as Record<string, unknown>)[column]
+
+    expect(() => resolveWriterConstraints(row)).toThrow(column)
+  })
+
+  it('does NOT throw for a legitimately unconfirmed row — every column present and NULL', () => {
+    // The other side of the same guard: absent KEYS mean a narrowed select, NULL VALUES mean a
+    // client who has not confirmed. Collapsing those would make every unconfirmed client a crash.
+    expect(() => resolveWriterConstraints(unconfirmedRow())).not.toThrow()
+    expect(resolveWriterConstraints(unconfirmedRow()).provenance).toBe('house')
+  })
+})
+
+describe('the resolver hands both consumers the same answer (KTD4)', () => {
+  it('resolves a confirmed row to its values, marked as this publication’s', () => {
+    const resolved = resolveWriterConstraints(confirmedRow())
+
+    expect(resolved.provenance).toBe('confirmed')
+    expect(resolved.confirmedForVersionId).toBe(VERSION)
+    expect(resolved.constraints.maxSentenceWords).toBe(18)
+    expect(resolved.constraints.maxParagraphSentences).toBe(3)
+    expect(resolved.constraints.forbidBodyQuestions).toBe(true)
+    expect(resolved.constraints.forbidBodyExclamations).toBe(false)
+  })
+
+  it('resolves an unconfirmed row to house defaults, as a real answer (R6)', () => {
+    const resolved = resolveWriterConstraints(unconfirmedRow())
+
+    expect(resolved.provenance).toBe('house')
+    expect(resolved.confirmedForVersionId).toBeNull()
+    expect(resolved.constraints.maxSentenceWords).toBe(HOUSE_DEFAULTS.maxSentenceWords)
+    expect(resolved.constraints.maxParagraphSentences).toBe(HOUSE_DEFAULTS.maxParagraphSentences)
+  })
+
+  it('resolves a run with no lens version at all to house defaults', () => {
+    expect(resolveWriterConstraints(null).provenance).toBe('house')
+    expect(resolveWriterConstraints(undefined).provenance).toBe('house')
+  })
+
+  it('carries NO exemptions and NO derivedFields on the confirmed path', () => {
+    // Both would be claims nobody made. `derivedFields` in particular would tell a reader these
+    // values came from a regex, which is the one thing confirmation exists to stop being true.
+    const resolved = resolveWriterConstraints(confirmedRow())
+
+    expect(resolved.constraints.questionExemption).toBeNull()
+    expect(resolved.constraints.exclamationExemption).toBeNull()
+    expect(resolved.constraints.derivedFields).toEqual([])
+  })
+
+  it('THROWS on a row whose select omitted the columns, rather than silently house-defaulting', () => {
+    // The failure this guard exists for: a narrowed select would make every client on earth resolve
+    // to house defaults with nothing in the output saying a confirmed publication's limits had been
+    // replaced by ours.
+    expect(() => resolveWriterConstraints({ id: VERSION, version_number: 2 })).toThrow(
+      /WRITER_CONSTRAINT_COLUMNS/,
+    )
+  })
+
+  it('does NOT throw for a row where the columns are present and null', () => {
+    // The distinction the guard rests on: an absent KEY is a select that forgot; a null VALUE is a
+    // client nobody confirmed. Collapsing them would make the guard fire on every ordinary run.
+    expect(() => resolveWriterConstraints(unconfirmedRow())).not.toThrow()
+  })
+})
+
+describe('the write cannot outrun the read (the shared column constant)', () => {
+  it('names every column the write sets', () => {
+    // Fails if the write starts writing a column the read does not select — a value stored,
+    // guarded, and invisible to both consumers, which looks exactly like an unconfirmed client.
+    const written = Object.keys(
+      buildConfirmationPatch(VALUES, { confirmedByUserId: STAFF, confirmedByName: 'Andre' }),
+    )
+
+    expect([...written].sort()).toEqual([...WRITER_CONSTRAINT_COLUMNS].sort())
+  })
+
+  it('selects every column it names, plus the version identity', () => {
+    const selected = WRITER_CONSTRAINT_SELECT.split(', ')
+    for (const column of WRITER_CONSTRAINT_COLUMNS) expect(selected).toContain(column)
+    expect(selected).toContain('id')
+    expect(selected).toContain('version_number')
+  })
+
+  it('is what the write actually passes to select()', async () => {
+    // Binds the constant to the call site. A write that hand-wrote its select string would pass the
+    // two assertions above and still drift.
+    const { client, calls } = makeClient([LENS_OK, { data: confirmedRow(), error: null }])
+    await recordConfirmedConstraints(client, {
+      workspaceId: WS,
+      lensId: LENS,
+      versionId: VERSION,
+      values: VALUES,
+      confirmedByUserId: STAFF,
+      confirmedByName: 'Andre',
+    })
+    expect(calls[1].select).toBe(WRITER_CONSTRAINT_SELECT)
+  })
+})
+
+describe('out-of-band values are refused, not stored and clamped', () => {
+  const base = {
+    maxSentenceWords: 18,
+    maxParagraphSentences: 3,
+    forbidBodyQuestions: true,
+    forbidBodyExclamations: false,
+  }
+
+  it('accepts a plausible set', () => {
+    const result = validateWriterConstraintValues(base)
+    expect(result.ok).toBe(true)
+  })
+
+  it.each([
+    ['maxSentenceWords below the band', { maxSentenceWords: PLAUSIBLE_SENTENCE_WORDS.min - 1 }],
+    ['maxSentenceWords above the band', { maxSentenceWords: PLAUSIBLE_SENTENCE_WORDS.max + 1 }],
+    [
+      'maxParagraphSentences below the band',
+      { maxParagraphSentences: PLAUSIBLE_PARAGRAPH_SENTENCES.min - 1 },
+    ],
+    [
+      'maxParagraphSentences above the band',
+      { maxParagraphSentences: PLAUSIBLE_PARAGRAPH_SENTENCES.max + 1 },
+    ],
+  ])('refuses %s and names the bound', (_label, override) => {
+    const result = validateWriterConstraintValues({ ...base, ...override })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      // The message has to be actionable — "invalid" tells an operator nothing about what to type.
+      expect(result.error).toMatch(/between \d+ and \d+/)
+    }
+  })
+
+  it('accepts the exact band edges', () => {
+    // Off-by-one in the other direction: a band that refused its own bounds would make the card's
+    // labelled minimum unenterable.
+    expect(
+      validateWriterConstraintValues({
+        ...base,
+        maxSentenceWords: PLAUSIBLE_SENTENCE_WORDS.min,
+        maxParagraphSentences: PLAUSIBLE_PARAGRAPH_SENTENCES.max,
+      }).ok,
+    ).toBe(true)
+  })
+
+  it.each([
+    ['a fractional word count', { maxSentenceWords: 12.5 }],
+    ['a numeric string', { maxSentenceWords: '18' }],
+    ['a missing value', { maxSentenceWords: undefined }],
+    ['a non-boolean flag', { forbidBodyQuestions: 'yes' }],
+    ['a missing flag', { forbidBodyExclamations: undefined }],
+  ])('refuses %s', (_label, override) => {
+    expect(validateWriterConstraintValues({ ...base, ...override }).ok).toBe(false)
+  })
+})
+
+describe('extraction pre-fills the operator and reaches nothing else (R5)', () => {
+  it('seeds the card from what the lens states', () => {
+    const extracted = deriveConstraintsFromLens(
+      'Sentences are short and direct, typically 10-20 words.\nNo paragraph exceeds four sentences.',
+    )
+    expect(prefillFromExtraction(extracted)).toEqual({
+      maxSentenceWords: 20,
+      maxParagraphSentences: 4,
+      forbidBodyQuestions: false,
+      forbidBodyExclamations: false,
+    })
+  })
+
+  it('falls back to house defaults when there is nothing to extract from', () => {
+    expect(prefillFromExtraction(null)).toEqual({
+      maxSentenceWords: HOUSE_DEFAULTS.maxSentenceWords,
+      maxParagraphSentences: HOUSE_DEFAULTS.maxParagraphSentences,
+      forbidBodyQuestions: false,
+      forbidBodyExclamations: false,
+    })
+  })
+
+  it('a pre-filled value is NOT a resolved value — the resolver never sees extraction', () => {
+    // The dotted edge in the plan's design diagram, stated as a test. A lens plainly stating a
+    // 12-word cap still resolves to house defaults until a person confirms it, because the row
+    // carries no confirmation.
+    const lens = 'Keep sentences to no more than 12 words.'
+    expect(prefillFromExtraction(deriveConstraintsFromLens(lens)).maxSentenceWords).toBe(12)
+    expect(resolveWriterConstraints(unconfirmedRow()).constraints.maxSentenceWords).toBe(
+      HOUSE_DEFAULTS.maxSentenceWords,
+    )
+  })
+})

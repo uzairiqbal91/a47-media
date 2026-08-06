@@ -859,3 +859,265 @@ describe('R35 — the client-confirmation columns are server-managed', () => {
     for (const r of rows) expect({ [r.column_name]: r.is_nullable }).toEqual({ [r.column_name]: 'YES' })
   })
 })
+
+/**
+ * R1 / R4 — the confirmed writer-constraint columns, against a real database.
+ *
+ * `20260807_lens_writer_constraints_columns.sql` extends this same guard again, to seven more
+ * columns. The same argument the R35 block makes applies unchanged and is not repeated: a regex over
+ * the .sql FILE cannot tell a guarded column from a commented-out one, and cannot tell the
+ * checked-in file from what is deployed. Review proved that by mutation on the R35 arms.
+ *
+ * ─── What is different here, and why it is worth its own block ───
+ *
+ * These four values are the ones the enforcement plan will REWRITE COPY against. An
+ * `writer_max_sentence_words = 8` forged onto a client's lens version is not a bad suggestion; it is
+ * an instruction to rewrite every sentence that client publishes to eight words, delivered under a
+ * heading asserting their own lens asked for it (R7). The failure is silent — the piece simply reads
+ * differently.
+ *
+ * Two of the seven are BOOLEANS, which is the one place this block's assertions are not a copy of
+ * R35's. `writer_forbid_body_questions = false` is a CLAIM ("an operator confirmed this publication
+ * permits rhetorical questions in body text"), not an absence — so the INSERT arm tests `IS NOT
+ * NULL`, not `IS TRUE`, and the probe below forges exactly `false` to prove it. An `IS TRUE` arm
+ * would pass every other test in this file and leave half of each boolean forgeable.
+ */
+describe('R1 — the confirmed writer-constraint columns are server-managed', () => {
+  const CONSTRAINT_COLUMNS = [
+    'writer_max_sentence_words',
+    'writer_max_paragraph_sentences',
+    'writer_forbid_body_questions',
+    'writer_forbid_body_exclamations',
+    'writer_constraints_confirmed_at',
+    'writer_constraints_confirmed_by',
+    'writer_constraints_confirmed_by_name',
+  ] as const
+
+  /**
+   * A literal the column will accept, per its type.
+   *
+   * The booleans forge `false` deliberately. `true` would pass against an `IS TRUE` INSERT arm too,
+   * so a probe using it could not tell the shipped guard from the weakened one — and `false` is the
+   * more damaging forgery anyway: it silently licenses a device the client's lens forbids.
+   */
+  const VALUE: Record<string, string> = {
+    writer_max_sentence_words: `8`,
+    writer_max_paragraph_sentences: `1`,
+    writer_forbid_body_questions: `false`,
+    writer_forbid_body_exclamations: `false`,
+    writer_constraints_confirmed_at: `now()`,
+    writer_constraints_confirmed_by: `gen_random_uuid()`,
+    writer_constraints_confirmed_by_name: `'Forged Operator'`,
+  }
+
+  /** A DIFFERENT non-null literal, for the value -> value tampering probe. */
+  const TAMPERED: Record<string, string> = {
+    writer_max_sentence_words: `6`,
+    writer_max_paragraph_sentences: `2`,
+    writer_forbid_body_questions: `false`,
+    writer_forbid_body_exclamations: `false`,
+    writer_constraints_confirmed_at: `now() + interval '1 day'`,
+    writer_constraints_confirmed_by: `gen_random_uuid()`,
+    writer_constraints_confirmed_by_name: `'Someone Else Entirely'`,
+  }
+
+  /** Seed a version carrying a REAL confirmation, so clearing and overwriting have something to hit. */
+  async function seedConfirmed(db: PoolClient): Promise<LensFixture> {
+    const fixture = await seedMasterLens(db)
+    await db.query(
+      `UPDATE lens_versions
+          SET writer_max_sentence_words = 18,
+              writer_max_paragraph_sentences = 3,
+              writer_forbid_body_questions = true,
+              writer_forbid_body_exclamations = true,
+              writer_constraints_confirmed_at = now(),
+              writer_constraints_confirmed_by = $2,
+              writer_constraints_confirmed_by_name = 'Real Operator'
+        WHERE id = $1`,
+      [fixture.versionId, fixture.ownerId],
+    )
+    return fixture
+  }
+
+  for (const col of CONSTRAINT_COLUMNS) {
+    it(`refuses an owner WRITING ${col} on UPDATE — forgery`, async () => {
+      const f = await asAdmin((db) => seedMasterLens(db))
+
+      const attempt = await forge(
+        f.ownerId,
+        `UPDATE lens_versions SET ${col} = ${VALUE[col]} WHERE id = $1`,
+        [f.versionId],
+        `UPDATE lens_versions SET json_payload = '{"probe": 1}'::jsonb WHERE id = $1`,
+        [f.versionId],
+      )
+
+      expect(attempt.reachable).toBe(1)
+      expect(attempt.code).toBe('42501')
+    })
+
+    it(`refuses an owner CLEARING ${col} on UPDATE — erasure`, async () => {
+      // The quieter direction, and the reason the UPDATE arm uses IS DISTINCT FROM rather than a
+      // one-way "is being set" test. Clearing a confirmed value returns that client to house
+      // defaults with nothing about the resulting copy saying a limit went missing.
+      const f = await asAdmin(seedConfirmed)
+
+      const attempt = await forge(
+        f.ownerId,
+        `UPDATE lens_versions SET ${col} = NULL WHERE id = $1`,
+        [f.versionId],
+        `UPDATE lens_versions SET json_payload = '{"probe": 1}'::jsonb WHERE id = $1`,
+        [f.versionId],
+      )
+
+      expect(attempt.reachable).toBe(1)
+      expect(attempt.code).toBe('42501')
+    })
+
+    it(`refuses an owner OVERWRITING an existing ${col} with a different value`, async () => {
+      // The third transition. Forgery and erasure both cross a NULL boundary, so a guard weakened
+      // to `IS DISTINCT FROM ... AND (NEW.col IS NULL OR OLD.col IS NULL)` refuses both while
+      // leaving value -> DIFFERENT value open. Adversarial review passed exactly that mutation
+      // through all forty of the R35 probes.
+      //
+      // The fixture seeds the booleans TRUE and the probe writes FALSE, so both boolean columns are
+      // genuinely value -> different value here rather than value -> same value (which the guard
+      // correctly permits, and which would make this assertion vacuous).
+      const f = await asAdmin(seedConfirmed)
+
+      const attempt = await forge(
+        f.ownerId,
+        `UPDATE lens_versions SET ${col} = ${TAMPERED[col]} WHERE id = $1`,
+        [f.versionId],
+        `UPDATE lens_versions SET json_payload = '{"probe": 1}'::jsonb WHERE id = $1`,
+        [f.versionId],
+      )
+
+      expect(attempt.reachable).toBe(1)
+      expect(attempt.code).toBe('42501')
+    })
+
+    it(`refuses an owner INSERTing a row born carrying ${col}`, async () => {
+      const f = await asAdmin((db) => seedMasterLens(db))
+
+      const attempt = await forge(
+        f.ownerId,
+        `INSERT INTO lens_versions (lens_id, version_number, is_current, lens_type, ${col})
+         VALUES ($1, 95, false, 'master', ${VALUE[col]})`,
+        [f.lensId],
+        // Same insert without the constraint column. If THIS is refused the guard has become a
+        // blanket write block and the refusal above proves nothing about this column.
+        `INSERT INTO lens_versions (lens_id, version_number, is_current, lens_type)
+         VALUES ($1, 94, false, 'master')`,
+        [f.lensId],
+      )
+
+      expect(attempt.reachable).toBe(1)
+      expect(attempt.code).toBe('42501')
+    })
+  }
+
+  it('lets an owner keep editing the lens prose — the guard is not a blanket block', async () => {
+    // The plan's "an unrelated client-role UPDATE still succeeds" scenario, on a row that already
+    // CARRIES a confirmation. The reachability probes above run against unconfirmed rows, so a
+    // guard that refused every write to a confirmed row would pass all of them: `IS DISTINCT FROM`
+    // must compare the columns, not merely notice that they are populated.
+    const f = await asAdmin(seedConfirmed)
+
+    const res = await asRole('authenticated', f.ownerId, (db) =>
+      db.query(`UPDATE lens_versions SET json_payload = '{"master_lens_md": "# Edited"}'::jsonb WHERE id = $1`, [
+        f.versionId,
+      ]),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('lets service_role write the confirmation — KTD3, the trigger does not police our own routes', async () => {
+    // The exact write `recordConfirmedConstraints` issues. Staff sessions run as service_role
+    // (`createStaffWorkspaceSession` opens with `createServiceClient()`), so this arm is the one
+    // the application actually takes — which is why the plan says to review that helper's scoping
+    // as if this trigger did not exist. It does not fire there.
+    const f = await asAdmin((db) => seedMasterLens(db))
+
+    const res = await asRole('service_role', null, (db) =>
+      db.query(
+        `UPDATE lens_versions
+            SET writer_max_sentence_words = $2,
+                writer_max_paragraph_sentences = $3,
+                writer_forbid_body_questions = $4,
+                writer_forbid_body_exclamations = $5,
+                writer_constraints_confirmed_at = now(),
+                writer_constraints_confirmed_by = $6,
+                writer_constraints_confirmed_by_name = $7
+          WHERE id = $1`,
+        [f.versionId, 18, 3, true, false, f.ownerId, 'Staff Operator'],
+      ),
+    )
+
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('keeps the U1 and R35 arms refusing after this CREATE OR REPLACE', async () => {
+    // The regression this migration risks: it replaces the ENTIRE function body, so every earlier
+    // protection must still REFUSE, not merely still appear in the file. Both predecessors are
+    // checked, because a bad reproduction can drop either one silently.
+    const f = await asAdmin((db) => seedMasterLens(db, { definitive: false }))
+
+    const definitive = await forge(
+      f.ownerId,
+      `UPDATE lens_versions SET is_definitive = true WHERE id = $1`,
+      [f.versionId],
+      `UPDATE lens_versions SET json_payload = '{"probe": 1}'::jsonb WHERE id = $1`,
+      [f.versionId],
+    )
+    const confirmation = await forge(
+      f.ownerId,
+      `UPDATE lens_versions SET client_confirmed_by_name = 'Forged' WHERE id = $1`,
+      [f.versionId],
+      `UPDATE lens_versions SET json_payload = '{"probe": 2}'::jsonb WHERE id = $1`,
+      [f.versionId],
+    )
+
+    expect({ reachable: definitive.reachable, code: definitive.code }).toEqual({
+      reachable: 1,
+      code: '42501',
+    })
+    expect({ reachable: confirmation.reachable, code: confirmation.code }).toEqual({
+      reachable: 1,
+      code: '42501',
+    })
+  })
+
+  it('the seven columns exist, are all nullable, and carry the types the module reads', async () => {
+    // Types are asserted, not just presence: `loadConfirmedConstraints` reads the numerics as
+    // numbers and the two flags as booleans, and a column typed `text` would satisfy a
+    // presence-only check while silently handing the resolver strings.
+    const rows = await asAdmin(async (db) => {
+      const { rows } = await db.query<{
+        column_name: string
+        is_nullable: string
+        data_type: string
+      }>(
+        `SELECT column_name, is_nullable, data_type
+           FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'lens_versions'
+            AND column_name LIKE 'writer\\_%'
+          ORDER BY column_name`,
+      )
+      return rows
+    })
+
+    expect(
+      rows.map((r) => ({ [r.column_name]: `${r.data_type}/${r.is_nullable}` })),
+    ).toEqual([
+      { writer_constraints_confirmed_at: 'timestamp with time zone/YES' },
+      { writer_constraints_confirmed_by: 'uuid/YES' },
+      { writer_constraints_confirmed_by_name: 'text/YES' },
+      { writer_forbid_body_exclamations: 'boolean/YES' },
+      { writer_forbid_body_questions: 'boolean/YES' },
+      { writer_max_paragraph_sentences: 'integer/YES' },
+      { writer_max_sentence_words: 'integer/YES' },
+    ])
+  })
+})

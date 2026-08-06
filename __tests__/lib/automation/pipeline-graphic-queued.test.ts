@@ -61,11 +61,32 @@ function makeClient(opts: {
     automation_id: null,
     selected_angle_index: 0,
     brand_context_cache: '',
-    // U2: the run's lens-version SELECT now carries `lens_type` — the full-document key is
+    // U2: the run's lens-version SELECT carries `lens_type` — the full-document key is
     // `<lens_type>_lens_md`, and `assembleLens` throws on a row that omits the column rather than
     // degrading to the six-field reconstruction unnoticed. This fixture models what the widened
     // query returns; `json_payload: null` still exercises the no-lens sentinel.
-    lens_versions: { id: 'lv1', json_payload: null, lens_type: 'master', lenses: { id: 'l1', name: 'House' } },
+    //
+    // U1/U5 widened it again with the seven confirmed writer-constraint columns, and
+    // `resolveWriterConstraints` throws on a row that omits them for the same reason: absent KEYS
+    // mean a select that forgot, and silently house-defaulting there would replace a confirmed
+    // publication's limits with ours in every prompt. NULL VALUES are the ordinary unconfirmed
+    // state and resolve to house defaults without complaint — which is what this fixture models.
+    lens_versions: {
+      id: 'lv1',
+      // Named because the real select names it. The fixture mirrored an earlier select that omitted
+      // it, which is how `versionNumber` came to be `undefined` behind a `number` on this very path.
+      version_number: 1,
+      json_payload: null,
+      lens_type: 'master',
+      writer_max_sentence_words: null,
+      writer_max_paragraph_sentences: null,
+      writer_forbid_body_questions: null,
+      writer_forbid_body_exclamations: null,
+      writer_constraints_confirmed_at: null,
+      writer_constraints_confirmed_by: null,
+      writer_constraints_confirmed_by_name: null,
+      lenses: { id: 'l1', name: 'House' },
+    },
     format_specs: {
       id: 'fs1',
       spec_name: opts.specName ?? 'Infographic',

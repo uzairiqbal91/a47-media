@@ -1,17 +1,26 @@
 /**
  * The constraints block the writer receives above the lens prose.
  *
- * WHAT SHIPS: a CONSTANT block, identical for every client, carrying house values and claiming
- * nothing about where they came from. Its wording is arm C/D's verbatim, which is the only
- * arm-generic result the spike found significant — "a structured block exists at all", −1.83
- * violations, p=0.0002 (`docs/analysis/2026-08-05-projection-delivery-spike.md`). Read that doc's
- * Limits section before quoting any number from it: one client, one article, one model, arm
- * confounded with batch, and absolute rates it tells you not to trust.
+ * WHAT SHIPS: two blocks, and which one a client gets is decided by whether a PERSON confirmed its
+ * four values (`src/lib/clients/lens-writer-constraints.ts`).
  *
- * The extraction below reaches NO prompt. It survives as the pre-fill for the operator-confirmation
- * surface in `docs/plans/2026-08-06-002-feat-lens-constraint-provenance-plan.md`, where a person
- * sees each value before it binds anything. That is why its known defects are tolerable: they are
- * operator-visible there, and silent nowhere.
+ *   unconfirmed — house values under arm D's heading, claiming nothing about where they came from
+ *   confirmed   — the confirmed values under arm E's heading, which asserts derivation
+ *
+ * Both headings are arm text verbatim. Arm C/D carries the only arm-generic result the spike found
+ * significant — "a structured block exists at all", −1.83 violations, p=0.0002
+ * (`docs/analysis/2026-08-05-projection-delivery-spike.md`) — and the D → E heading step is the only
+ * wording contrast it found significant, −1.40, t=2.44, p=0.019. Read that doc's Limits section
+ * before quoting any number from it: one client, one article, one model, arm confounded with batch,
+ * and absolute rates it tells you not to trust.
+ *
+ * The confirmed arm is the doc's own open question taken up: it says a *truthful* "derived from this
+ * lens" heading being worth ~1.40 is an argument for building the thing that makes it truthful.
+ * Operator confirmation is that thing, and it is the ONLY way into this branch.
+ *
+ * The extraction below reaches NO prompt, on either arm. It survives as the pre-fill for the
+ * operator-confirmation card, where a person sees each value before it binds anything. That is why
+ * its known defects are tolerable: they are operator-visible there, and silent nowhere.
  *
  * ─── Why the header used to be five sections long, and is not any more ───
  *
@@ -33,8 +42,15 @@
  * not reintroduce them here.
  */
 
-/** House defaults, used for any constraint the lens does not state. */
-const HOUSE_DEFAULTS: { maxSentenceWords: number; maxParagraphSentences: number } = {
+/**
+ * House defaults, used for any constraint the lens does not state — and, since the provenance work,
+ * for every client nobody has confirmed constraints for (R6).
+ *
+ * Exported because the confirmation card seeds its inputs from them when extraction recovers
+ * nothing, and a second copy of these two numbers in the UI would be a place for the writer's limits
+ * and the operator's starting point to drift apart.
+ */
+export const HOUSE_DEFAULTS: { maxSentenceWords: number; maxParagraphSentences: number } = {
   maxSentenceWords: 20,
   maxParagraphSentences: 4,
 }
@@ -49,9 +65,13 @@ const HOUSE_DEFAULTS: { maxSentenceWords: number; maxParagraphSentences: number 
  * cost of the two directions is not symmetric. A missed limit falls back to a default and the block
  * stays correct. A wrong one puts a number in front of the writer the client never asked for AND
  * flips the heading to claim the lens said it.
+ *
+ * Exported since the provenance work: the confirmation route rejects an out-of-band value rather
+ * than storing it, and the card labels its inputs with the same bounds. A literal in either place
+ * would be a second definition of "plausible" that nothing keeps in step with this one.
  */
-const PLAUSIBLE_SENTENCE_WORDS = { min: 5, max: 60 }
-const PLAUSIBLE_PARAGRAPH_SENTENCES = { min: 1, max: 10 }
+export const PLAUSIBLE_SENTENCE_WORDS = { min: 5, max: 60 }
+export const PLAUSIBLE_PARAGRAPH_SENTENCES = { min: 1, max: 10 }
 
 /**
  * The text pipeline.ts passes when a workspace has no lens at all.
@@ -189,8 +209,47 @@ export interface DerivedConstraints {
   questionExemption: string | null
   /** The carve-out the lens actually stated, e.g. "emoji-prefixed headlines". */
   exclamationExemption: string | null
-  /** Which fields came from the lens rather than from a house default. Drives the heading's honesty. */
+  /**
+   * Which fields came from the lens rather than from a house default.
+   *
+   * It drives the CONFIRMATION CARD's pre-fill — which values an operator should look hardest at —
+   * and NOTHING the writer sees. It used to decide whether the block claimed derivation; a regex
+   * cannot decide whether a cue governs a particular number, so the claim is keyed on
+   * {@link ResolvedWriterConstraints.provenance} instead.
+   */
   derivedFields: string[]
+}
+
+/**
+ * Where a resolved set of constraints came from — and therefore what the block may claim (R7, KD5).
+ *
+ * `confirmed` means a person looked at these four values for THIS publication and accepted them.
+ * `house` means nobody has. There is deliberately no third value for "extraction matched":
+ * extraction is a pre-fill and never reaches a consumer (R5), so there is no state in which the
+ * writer sees a derived-but-unconfirmed number.
+ */
+export type ConstraintsProvenance = 'confirmed' | 'house'
+
+/**
+ * The one shape both consumers receive (KTD4, R8).
+ *
+ * `constraints` is an unchanged {@link DerivedConstraints}, so the enforcement plan's
+ * `makeLensConstraintRules` factory takes it as-is whatever the source. `provenance` rides ALONGSIDE
+ * it rather than inside it for the same reason: a factory that only wants thresholds should not have
+ * to know this field exists, and the heading branch should not be reachable from a value.
+ */
+export interface ResolvedWriterConstraints {
+  constraints: DerivedConstraints
+  provenance: ConstraintsProvenance
+  /**
+   * The `lens_versions.id` the confirmation was written against, or null when nobody confirmed.
+   *
+   * Present so a caller can say WHICH version's confirmation it is running on. It is never used to
+   * go and fetch anything: the row a resolution came from is the version, which is what makes KTD5
+   * ("reads are pinned to the version, never the lens") a property of the data rather than of a
+   * query someone has to remember to write correctly.
+   */
+  confirmedForVersionId: string | null
 }
 
 /**
@@ -376,11 +435,37 @@ export function deriveConstraintsFromLens(lensText: string): DerivedConstraints 
 }
 
 /**
+ * The heading a CONFIRMED client gets — arm E of the spike, byte-for-byte.
+ *
+ * Reproduced rather than reworded because the measurement is of THIS wording. Arm E scored 4.25
+ * violations per piece (n=20, sd 1.89) against arm D's 5.65 under the same values, and the D → E
+ * step is the only heading contrast the spike found significant.
+ *
+ * EXPORTED for the same reason {@link CONSTRAINTS_HEADING} is: a needle spelled twice can go stale.
+ * The suite imports this rather than re-spelling it, so a rename moves every guard with it.
+ */
+export const CONFIRMED_HEADING = '### STRUCTURED CONSTRAINTS (derived from this lens — these are hard limits)'
+
+/**
  * Render the block.
  *
- * NO PROVENANCE CLAIM, in any form. The heading used to claim the client's own lens whenever the
- * extraction matched — and the extraction is wrong on 24 of 45 realistic lens lines. A claim is a
- * claim wherever it sits, so the tests pin this block LITERALLY rather than by phrase.
+ * THE PROVENANCE CLAIM IS BACK, ON A DIFFERENT KEY. The heading used to claim the client's own lens
+ * whenever the EXTRACTION matched — and the extraction is wrong on 24 of 45 realistic lens lines, so
+ * the claim was withdrawn. It now keys on `resolved.provenance`, which is `confirmed` only when a
+ * person confirmed these four values for this publication and a row carries that record (R7, KD5).
+ * Extraction cannot reach this branch: it is a pre-fill and never reaches a consumer (R5). "The
+ * extraction matched every field" therefore still produces the HOUSE heading, and a test fails if
+ * that stops being true.
+ *
+ * This is the question the spike left open, now answerable. Its D → E step measured the heading
+ * LINE at −1.40 violations, 39% of the control-to-projection gap, t=2.44, p=0.019 — the only wording
+ * contrast it found significant — and the doc says plainly that a *truthful* "derived from this
+ * lens" heading being worth that is an argument for building the thing that makes it truthful. This
+ * is that thing. Read the doc's Limits section before quoting any of those numbers: one client, one
+ * article, one model, arm confounded with batch.
+ *
+ * Both headings are arm text VERBATIM (D for house, E for confirmed). A reworded heading would be an
+ * unmeasured arm wearing a measured number.
  *
  * A not-forbidden prohibition emits NO LINE. It used to emit `allowed`, which under house values
  * asserted a permission contradicting the lens printed directly beneath it — the mirror of the false
@@ -412,8 +497,25 @@ export function deriveConstraintsFromLens(lensText: string): DerivedConstraints 
 export const CONSTRAINTS_HEADING =
   '### HOUSE STYLE CONSTRAINTS (apply to every publication — these are hard limits)'
 
-export function renderConstraintsBlock(c: DerivedConstraints): string {
-  const heading = CONSTRAINTS_HEADING
+export function renderConstraintsBlock(resolved: ResolvedWriterConstraints): string {
+  const c = resolved.constraints
+  // THE ONE BRANCH, and it reads `provenance` — set by whether a row carries a confirmation, and
+  // reachable from nothing else. Branching on `c.derivedFields.length` is what this line used to do;
+  // the suite makes that mutation go red.
+  //
+  // House arm: arm D's heading byte-for-byte. It is the only wording TRUE of a house value — this
+  // block does apply to every publication, because it is the same block for all of them.
+  // Confirmed arm: arm E's heading byte-for-byte, which asserts derivation. It is true exactly when
+  // a person confirmed these values for this publication, and unreachable otherwise.
+  //
+  // "hard limits for this publication" is deliberately absent from BOTH. It has no committed result
+  // and asserts a per-client standard neither branch can back: under house values it is false, and
+  // under confirmed values arm E's wording is the one with evidence.
+  //
+  // BOTH arms read an exported const, for the reason round 8 exported the house one: a heading
+  // spelled a second time can go stale against the first. The tests import these rather than
+  // re-spelling them, so a rename moves every needle with it.
+  const heading = resolved.provenance === 'confirmed' ? CONFIRMED_HEADING : CONSTRAINTS_HEADING
 
   // The carve-out is the lens's own, or none. An earlier version printed one client's exemptions
   // ("a closing prompt to the reader", "headlines") for EVERY client, so a lens permitting
@@ -475,8 +577,22 @@ Every sentence and paragraph you write must satisfy these before you consider th
  *
  * Constraints ABOVE the prose. The measurement placed the block at the head of the lens section and
  * that is the only position it has evidence for.
+ *
+ * ─── `resolved` is a PARAMETER, and that is the design (KTD4, KTD5) ───
+ *
+ * This function does not read a database, resolve a workspace, or derive anything from `lensText`.
+ * The caller resolves once per artifact from the version row it is already holding and passes the
+ * answer in, so the writer and the enforcement filter cannot end up on different values — and so
+ * "which version were these confirmed against" is decided by the row the caller loaded rather than
+ * by a query somebody has to remember to pin correctly.
+ *
+ * It defaults to house limits, which is the SAFE arm: a caller that forgets the argument makes no
+ * provenance claim rather than the strongest one available.
  */
-export function buildLensPromptBlock(lensText: string): string {
+export function buildLensPromptBlock(
+  lensText: string,
+  resolved: ResolvedWriterConstraints = HOUSE_RESOLVED_CONSTRAINTS,
+): string {
   // A workspace with no lens has stated no publication standard, so there is none to assert. The
   // block would otherwise print numeric limits above the literal words "(No creator lens defined)",
   // which reads as a standard for a client who has set none. NOTE the tension, since the file argues
@@ -484,19 +600,21 @@ export function buildLensPromptBlock(lensText: string): string {
   // lens-less workspace has no prose for the limits to sit above, not because the heading claims
   // anything — it no longer does.
   if (statesNoGuidance(lensText)) return lensText
-  // HOUSE DEFAULTS, not the extraction's output — see HOUSE_DEFAULT_CONSTRAINTS.
-  return `${renderConstraintsBlock(HOUSE_DEFAULT_CONSTRAINTS)}\n${lensText}`
+  return `${renderConstraintsBlock(resolved)}\n${lensText}`
 }
 
 /**
- * What the writer actually receives: the house numbers, for every client, always.
+ * What an UNCONFIRMED client's writer receives: the house numbers, under the house heading.
  *
- * Once the provenance claim was withdrawn (see `renderConstraintsBlock`), the extraction had no
- * upside left in this path. Its values were never the lever — the arm carrying correct values and
- * the arm carrying looser ones were statistically indistinguishable — so printing house defaults
- * costs nothing that was ever measured, and it removes every wrong-number path from a production
- * prompt. That is also what the spike's own recommendation said to ship: "a constant constraints
- * block … carrying house-default values".
+ * The extraction's values are not here and were never the alternative. They were not the lever — the
+ * arm carrying correct values and the arm carrying looser ones were statistically indistinguishable
+ * (C → D, 3%, p=0.79) — so printing house defaults costs nothing that was ever measured, and it
+ * removes every wrong-number path from a production prompt. That is also what the spike's own
+ * recommendation said to ship: "a constant constraints block … carrying house-default values".
+ *
+ * The provenance work does NOT put extraction back. The confirmed path carries values a PERSON
+ * accepted; this path carries these. There is no third path in which a regex's output reaches a
+ * writer, which is what makes the paragraph below a permanent property rather than a temporary one.
  *
  * Why this is not merely tidier. Review reproduced a live extraction defect on the shipped code:
  * `Sentences carry the rhythm; subheads use no more than 6 words.` yields `max_sentence_words: 6`,
@@ -508,16 +626,15 @@ export function buildLensPromptBlock(lensText: string): string {
  * than correct. The harm it does is to voice, and the analysis doc states plainly that nothing there
  * measures voice fidelity.
  *
- * So the harmlessness of the open extraction defects is now a structural fact — nothing in the
+ * So the harmlessness of the open extraction defects is a structural fact — no consumer in the
  * shipped tree reads a derived value — rather than an extrapolation from a measurement that cannot
  * see the failure mode.
  *
- * `deriveConstraintsFromLens` stays exported and tested. Its job is to PRE-FILL the operator
- * confirmation surface in `docs/plans/2026-08-06-002-feat-lens-constraint-provenance-plan.md`, where
- * a person sees each value before it binds anything. Wrong there costs a correction, not a silently
- * mis-instructed writer.
+ * `deriveConstraintsFromLens` stays exported and tested. Its job is to PRE-FILL the operator's
+ * confirmation card, where a person sees each value before it binds anything. Wrong there costs a
+ * correction, not a silently mis-instructed writer.
  */
-const HOUSE_DEFAULT_CONSTRAINTS: DerivedConstraints = {
+export const HOUSE_DEFAULT_CONSTRAINTS: DerivedConstraints = {
   maxSentenceWords: HOUSE_DEFAULTS.maxSentenceWords,
   maxParagraphSentences: HOUSE_DEFAULTS.maxParagraphSentences,
   forbidBodyQuestions: false,
@@ -525,6 +642,19 @@ const HOUSE_DEFAULT_CONSTRAINTS: DerivedConstraints = {
   questionExemption: null,
   exclamationExemption: null,
   derivedFields: [],
+}
+
+/**
+ * What every unconfirmed client resolves to (R6, R9).
+ *
+ * A real answer, not an error state — that is R6 stated as a value. The workspaces already holding a
+ * Definitive lens run on exactly this until someone confirms for them, which is why shipping does
+ * not wait on a backfill.
+ */
+export const HOUSE_RESOLVED_CONSTRAINTS: ResolvedWriterConstraints = {
+  constraints: HOUSE_DEFAULT_CONSTRAINTS,
+  provenance: 'house',
+  confirmedForVersionId: null,
 }
 
 /**

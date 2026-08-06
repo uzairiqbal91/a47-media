@@ -14,6 +14,10 @@ import {
   type ClientConfirmationState,
 } from '@/components/clients/ClientConfirmationCard'
 import {
+  WriterConstraintsCard,
+  type WriterConstraintsState,
+} from '@/components/clients/WriterConstraintsCard'
+import {
   WorkspaceCompletionBanner,
   type WorkspaceCompletionState,
 } from '@/components/clients/WorkspaceCompletionBanner'
@@ -77,6 +81,28 @@ export interface OnboardingFlowProps {
     state: ClientConfirmationState
     currentVersionNumber: number | null
   }
+  /**
+   * R1/R2 — the four writing constraints an operator confirmed for the current master version.
+   *
+   * Same three-way shape and the same reason: a failed read must not render as "not confirmed"
+   * beside an action whose write is an unconditional UPDATE. It never gates anything (R3) — a
+   * client with nothing confirmed generates on house defaults.
+   */
+  writerConstraints: {
+    state: WriterConstraintsState
+    currentVersionNumber: number | null
+    /**
+     * The master lens's own id, from the same read that produced the version. Deliberately NOT
+     * `completion.lensId`, which comes from the denormalised `workspace.lens_id` pointer: a version
+     * id and a lens id resolved by two different reads are a pair that can disagree.
+     */
+    lensId: string | null
+    /**
+     * Which version the WRITER will generate from, and whether that version carries a confirmation.
+     * `null` when the page could not resolve it — the card then makes no claim either way.
+     */
+    applied: { versionId: string | null; confirmed: boolean } | null
+  }
 }
 
 function OnboardingSection({
@@ -112,6 +138,7 @@ export function OnboardingFlow({
   pipeline,
   completion,
   clientConfirmation,
+  writerConstraints,
 }: OnboardingFlowProps) {
   const router = useRouter()
 
@@ -205,6 +232,15 @@ export function OnboardingFlow({
         currentVersionNumber={clientConfirmation.currentVersionNumber}
         state={clientConfirmation.state}
         isLive={completion.state === 'live'}
+      />
+
+      <WriterConstraintsCard
+        workspaceId={basics.workspaceId}
+        lensId={writerConstraints.lensId}
+        currentVersionId={completion.currentVersionId}
+        currentVersionNumber={writerConstraints.currentVersionNumber}
+        state={writerConstraints.state}
+        applied={writerConstraints.applied}
       />
 
       <OnboardingSection

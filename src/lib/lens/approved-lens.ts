@@ -45,13 +45,27 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 
-/** A `lens_versions` row, in the shape every approved-lens reader needs. */
+/**
+ * A `lens_versions` row, in the shape every approved-lens reader needs.
+ *
+ * The `writer_*` columns ride along because the confirmed writing constraints live ON this row (U1,
+ * KTD1) and every caller here is already loading it. Selecting them with the row rather than in a
+ * second query is what makes `resolveWriterConstraints` a pure function of the version — and a
+ * version-keyed read is KTD5 obtained structurally rather than by remembering to filter correctly.
+ */
 export interface ApprovedLensVersion {
   id: string
   version_number: number
   is_definitive: boolean | null
   lens_type: string | null
   json_payload: Record<string, unknown> | null
+  writer_max_sentence_words?: number | null
+  writer_max_paragraph_sentences?: number | null
+  writer_forbid_body_questions?: boolean | null
+  writer_forbid_body_exclamations?: boolean | null
+  writer_constraints_confirmed_at?: string | null
+  writer_constraints_confirmed_by?: string | null
+  writer_constraints_confirmed_by_name?: string | null
 }
 
 export type ApprovedLensResolution =
@@ -71,7 +85,24 @@ export type ApprovedLensResolution =
    */
   | { outcome: 'error'; version: null }
 
-const VERSION_COLUMNS = 'id, version_number, is_definitive, lens_type, json_payload'
+/**
+ * The shared column list, including the confirmed writer constraints.
+ *
+ * ─── Why these are spelled out rather than composed from `WRITER_CONSTRAINT_COLUMNS` ───
+ *
+ * `supabase-js` parses the select string AT THE TYPE LEVEL. Composing `WRITER_CONSTRAINT_COLUMNS`
+ * in was the first attempt and `tsc` rejected it — every row in this module degraded to
+ * `GenericStringError` and the casts below stopped meaning anything. That is the better outcome: a
+ * type checker refusing beats a silently untyped read. (Even `'a, b' + 'c, d'` of two literals is
+ * not parseable to it, which is why this is one unbroken string rather than a wrapped concatenation.)
+ *
+ * The copy is therefore deliberate, and it is BOUND — `writer-constraints.test.ts` asserts that
+ * every name in `WRITER_CONSTRAINT_COLUMNS` appears in this literal and in each of pipeline.ts's
+ * three selects. A column added to the constant without being added here fails the suite, which is
+ * the property composition would have given for free.
+ */
+const VERSION_COLUMNS =
+  'id, version_number, is_definitive, lens_type, json_payload, writer_max_sentence_words, writer_max_paragraph_sentences, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
 
 /**
  * Resolve the approved version of `lensId`.

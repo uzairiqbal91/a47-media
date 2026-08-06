@@ -1,0 +1,650 @@
+/**
+ * Render tests for `<WriterConstraintsCard>` (U4 · R2, R3, R5).
+ *
+ * ─── Why these assert DOM rather than source text ───
+ *
+ * The sibling R35 card shipped once with no entry point, then gained "reachability" tests that
+ * `readFileSync` the source and regex for the component name. Those pass for a component that
+ * renders nothing — this one early-returns `null` whenever it lacks a lens id, a version id or a
+ * version number, and a text match cannot see a return statement. So: what an operator can actually
+ * see and click, in each state the card can be in.
+ *
+ * ─── The re-sync scenario is the one worth writing first ───
+ *
+ * A local draft seeded from a version prop that does not re-seed when the version changes has
+ * recurred three times in this component family. Here it is not merely stale UI: the operator would
+ * be looking at the PREVIOUS version's confirmed values while the card names the new version, and
+ * confirming would post numbers chosen against prose that no longer exists. It is checked by
+ * mutation — deleting the re-seed in the component turns that test red and nothing else.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+
+const { toastSpy, refreshSpy } = vi.hoisted(() => ({
+  toastSpy: { success: vi.fn(), error: vi.fn() },
+  refreshSpy: vi.fn(),
+}))
+vi.mock('sonner', () => ({ toast: toastSpy }))
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshSpy }) }))
+
+// The onboarding flow's other children pull in the whole pipeline stepper, the brand-source
+// scrapers and a research panel. None of them is under test here — what is under test is that the
+// flow RENDERS the card, which a source-text grep cannot tell from an unused import.
+vi.mock('@/components/mission-control/OnboardingBasicsStep', () => ({
+  OnboardingBasicsStep: () => <div />,
+}))
+vi.mock('@/components/clients/PipelineStepper', () => ({ PipelineStepper: () => <div /> }))
+// R36 lifted the guideline OUT of `PipelineStepper`, so `OnboardingFlow` renders it directly and
+// stubbing the stepper no longer covers it. Stubbed for the same reason as the stepper: it is a
+// sibling onboarding surface, not the card, and rendering it for real would need the full guideline
+// prop set this test deliberately does not supply.
+vi.mock('@/components/clients/EditorialGuidelineStep', () => ({
+  EditorialGuidelineStep: () => <div />,
+}))
+vi.mock('@/components/workspace/BrandSources', () => ({ BrandSources: () => <div /> }))
+vi.mock('@/components/clients/BrandResearchPanel', () => ({ BrandResearchPanel: () => <div /> }))
+vi.mock('@/components/clients/WorkspaceCompletionBanner', () => ({
+  WorkspaceCompletionBanner: () => <div />,
+}))
+vi.mock('@/components/clients/ClientConfirmationCard', () => ({
+  ClientConfirmationCard: () => <div />,
+}))
+
+beforeEach(() => {
+  toastSpy.success.mockReset()
+  toastSpy.error.mockReset()
+  refreshSpy.mockReset()
+  vi.stubGlobal('fetch', vi.fn())
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+import {
+  WriterConstraintsCard,
+  type WriterConstraintsState,
+} from '@/components/clients/WriterConstraintsCard'
+import type { ConfirmedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
+
+const SUGGESTION = {
+  maxSentenceWords: 18,
+  maxParagraphSentences: 3,
+  forbidBodyQuestions: true,
+  forbidBodyExclamations: false,
+}
+
+const CONFIRMED: ConfirmedWriterConstraints = {
+  versionId: 'ver-1',
+  versionNumber: 2,
+  maxSentenceWords: 22,
+  maxParagraphSentences: 5,
+  forbidBodyQuestions: false,
+  forbidBodyExclamations: true,
+  confirmedAt: '2026-08-07T00:00:00Z',
+  confirmedByName: 'Andre',
+}
+
+const UNCONFIRMED: WriterConstraintsState = {
+  ok: true,
+  confirmed: null,
+  suggestion: SUGGESTION,
+  suggestedFields: ['max_sentence_words', 'max_paragraph_sentences'],
+}
+
+function renderCard(
+  overrides: Partial<{
+    lensId: string | null
+    currentVersionId: string | null
+    currentVersionNumber: number | null
+    state: WriterConstraintsState
+    applied: { versionId: string | null; confirmed: boolean } | null
+  }> = {},
+) {
+  return render(
+    <WriterConstraintsCard
+      workspaceId="w1"
+      lensId={overrides.lensId === undefined ? 'lens-1' : overrides.lensId}
+      currentVersionId={
+        overrides.currentVersionId === undefined ? 'ver-1' : overrides.currentVersionId
+      }
+      currentVersionNumber={
+        overrides.currentVersionNumber === undefined ? 2 : overrides.currentVersionNumber
+      }
+      state={overrides.state ?? UNCONFIRMED}
+      // The ordinary case: the version the card is pinned to IS the one the writer generates from.
+      // The tests that care about the divergence pass their own `applied`.
+      applied={
+        overrides.applied === undefined ? { versionId: 'ver-1', confirmed: false } : overrides.applied
+      }
+    />,
+  )
+}
+
+const words = () => screen.getByLabelText(/max words per sentence/i) as HTMLInputElement
+const sentences = () => screen.getByLabelText(/max sentences per paragraph/i) as HTMLInputElement
+const questionsToggle = () =>
+  screen.getByLabelText(/forbid rhetorical questions/i) as HTMLInputElement
+const exclamationsToggle = () =>
+  screen.getByLabelText(/forbid exclamation points/i) as HTMLInputElement
+
+describe('the three states are visibly different (KTD7)', () => {
+  it('unconfirmed offers the suggestion and an action to confirm it', () => {
+    renderCard()
+
+    expect(screen.getByText(/not confirmed/i)).toBeTruthy()
+    // The suggestion is labelled as one. An operator must not read a regex's guess as a decision.
+    expect(screen.getByText(/is only a\s+suggestion/i)).toBeTruthy()
+    expect(screen.getByText(/often wrong — check each one/i)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    expect(words().value).toBe('18')
+    expect(sentences().value).toBe('3')
+    expect(questionsToggle().checked).toBe(true)
+    expect(exclamationsToggle().checked).toBe(false)
+  })
+
+  it('says the values are house defaults when extraction recovered nothing', () => {
+    renderCard({ state: { ...UNCONFIRMED, suggestedFields: [] } })
+    expect(screen.getByText(/nothing could be read out of the lens/i)).toBeTruthy()
+  })
+
+  it('read-failed renders distinctly and offers NO write action', () => {
+    // The write is an unconditional UPDATE. Offering it from a state where we do not know whether a
+    // confirmation exists is an offer to overwrite one with a regex's guess.
+    renderCard({ state: { ok: false } })
+
+    expect(screen.getByText(/could not check which writing constraints are confirmed/i)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /confirm/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /change these constraints/i })).toBeNull()
+    // …and it is not silently the unconfirmed arm wearing different copy.
+    expect(screen.queryByText(/not confirmed/i)).toBeNull()
+  })
+
+  it('confirmed renders the stored values and the version they belong to', () => {
+    renderCard({ state: { ...UNCONFIRMED, confirmed: CONFIRMED } })
+
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('22 words per sentence')
+    expect(text).toContain('5 sentences per paragraph')
+    expect(text).toContain('rhetorical questions allowed in body')
+    expect(text).toContain('exclamation points forbidden in body')
+    expect(text).toContain('v2')
+    expect(text).toContain('Andre')
+    // And it says what the confirmation buys, which is the provenance claim in the writer prompt.
+    expect(text).toMatch(/came from this publication/i)
+  })
+
+  /**
+   * ─── The claim is about the version the WRITER reads, not the one this card shows ───
+   *
+   * This card is pinned to the CURRENT master version; generation resolves the APPROVED
+   * (Definitive) one. Those are independent columns, and they diverge for a live workspace whose
+   * lens was re-generated, because auto-promotion is skipped once a workspace is live.
+   *
+   * In that window the confirmation is genuinely recorded and genuinely NOT in force — the writer
+   * falls back to house limits. The values are safe either way; the sentence is not. A card that
+   * says "the writer is told these came from this publication's lens" on evidence about a different
+   * row is the precise failure this whole feature exists to remove, reintroduced in the UI.
+   */
+  it('does NOT claim the writer was told, when a different version is the live one', () => {
+    renderCard({
+      state: { ...UNCONFIRMED, confirmed: CONFIRMED },
+      applied: { versionId: 'ver-0-promoted', confirmed: false },
+    })
+
+    const text = document.body.textContent ?? ''
+    expect(text).not.toMatch(/came from this publication/i)
+    expect(text).toMatch(/not in force yet/i)
+    // The confirmation itself is still reported — it happened, and hiding it would be its own lie.
+    expect(text).toContain('22 words per sentence')
+  })
+
+  it('does not say "house limits" when the promoted version has its OWN confirmation', () => {
+    // The second half of the not-in-force branch, and its own false claim if ignored. A workspace
+    // that has been through this card twice has a promoted version carrying confirmed values and a
+    // newer draft carrying different ones. The writer is on the PROMOTED version's confirmed
+    // limits — telling the operator it is on house limits is wrong in the opposite direction to
+    // the provenance claim, and just as confidently stated.
+    renderCard({
+      state: { ...UNCONFIRMED, confirmed: CONFIRMED },
+      applied: { versionId: 'ver-0-promoted', confirmed: true },
+    })
+
+    const text = document.body.textContent ?? ''
+    expect(text).toMatch(/not in force yet/i)
+    expect(text).toMatch(/confirmed against that one/i)
+    expect(text).not.toMatch(/house limits/i)
+  })
+
+  it('says nothing is promoted, rather than pointing at a promoted version that does not exist', () => {
+    // `awaiting_promotion` / `none` both resolve a null version id. "The writer still generates
+    // from the promoted version" is false there — generation does not fall back, it refuses. Same
+    // sentinel-collapse shape as reading a failed read as "not confirmed".
+    renderCard({
+      state: { ...UNCONFIRMED, confirmed: CONFIRMED },
+      applied: { versionId: null, confirmed: false },
+    })
+
+    const text = document.body.textContent ?? ''
+    expect(text).toMatch(/no version of this lens is promoted/i)
+    expect(text).not.toMatch(/came from this publication/i)
+  })
+
+  it('does not say house limits on the UNCONFIRMED branch either, when the promoted version is confirmed', () => {
+    // The same false claim as the confirmed branch had, on the branch most clients actually sit on:
+    // this draft is unconfirmed, but the PROMOTED version carries a confirmation, so the writer is
+    // on those limits and not on house ones.
+    renderCard({ applied: { versionId: 'ver-0-promoted', confirmed: true } })
+
+    const text = document.body.textContent ?? ''
+    expect(text).toMatch(/confirmed against that one/i)
+    expect(text).not.toMatch(/this client runs on house limits/i)
+  })
+
+  /**
+   * BOTH BRANCHES, EVERY STATE.
+   *
+   * The reason the same defect survived two rounds is that every `applied` test passed
+   * `confirmed: CONFIRMED`, so only the confirmed branch was ever exercised. The unconfirmed branch
+   * is where most clients actually sit, and it was the one still asserting "house limits" when the
+   * promoted version had its own confirmation, and again when nothing was promoted at all.
+   */
+  it.each([
+    [
+      'nothing promoted',
+      { versionId: null, confirmed: false },
+      /no version of this lens is promoted/i,
+      /house limits|generation works either way/i,
+    ],
+    [
+      'a different, confirmed promoted version',
+      { versionId: 'ver-0', confirmed: true },
+      /confirmed against that one/i,
+      /this client runs on house limits/i,
+    ],
+    [
+      'an unresolvable applied version',
+      null,
+      /could not check what the writer generates from/i,
+      /this client runs on house limits/i,
+    ],
+  ])(
+    'the UNCONFIRMED branch tells the truth about %s',
+    (_label, applied, expected, forbidden) => {
+      renderCard({ applied: applied as never })
+
+      const text = document.body.textContent ?? ''
+      expect(text).toMatch(/not confirmed/i)
+      expect(text).toMatch(expected)
+      expect(text).not.toMatch(forbidden)
+    },
+  )
+
+  it('makes no claim in either direction when the live version could not be resolved', () => {
+    // `applied: null` is "we could not find out". Collapsing it into either branch is the exact
+    // confusion the three-way read state elsewhere in this feature exists to prevent.
+    renderCard({ state: { ...UNCONFIRMED, confirmed: CONFIRMED }, applied: null })
+
+    const text = document.body.textContent ?? ''
+    expect(text).not.toMatch(/came from this publication/i)
+    expect(text).not.toMatch(/not in force yet/i)
+    expect(text).toMatch(/could not check which version/i)
+  })
+
+  it('seeds the editor from the CONFIRMED values, not the suggestion, once confirmed', () => {
+    // The suggestion is 18/3; the confirmation is 22/5. Editing a confirmed card that opened on the
+    // suggestion would quietly revert a person's decision to a regex's guess on the next save.
+    renderCard({ state: { ...UNCONFIRMED, confirmed: CONFIRMED } })
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+
+    expect(words().value).toBe('22')
+    expect(sentences().value).toBe('5')
+    expect(questionsToggle().checked).toBe(false)
+    expect(exclamationsToggle().checked).toBe(true)
+  })
+
+  it('renders nothing before a master lens version exists', () => {
+    const { container } = renderCard({ currentVersionId: null, currentVersionNumber: null })
+    expect(container.innerHTML).toBe('')
+  })
+})
+
+describe('R3 — it never gates, and it stays reachable after promotion', () => {
+  it('is fully usable with the lens already Definitive — the ordinary auto-promoted case', () => {
+    // `generate/route.ts` auto-promotes workspaces that are not live yet without rendering any
+    // dialog, so "already Definitive, nothing confirmed" is the state almost every client is in.
+    // The card takes no `isDefinitive` prop at all, which is the strongest form of this guarantee:
+    // there is no promotion state it could branch on.
+    renderCard()
+    expect(screen.getByRole('button', { name: /review and confirm constraints/i })).toBeTruthy()
+  })
+
+  it('says out loud that the workspace does not wait on it', () => {
+    renderCard()
+    expect(screen.getByText(/the workspace does not wait on it/i)).toBeTruthy()
+  })
+})
+
+describe('confirming posts exactly the four values', () => {
+  it('sends the four values and the version id, and nothing derived client-side', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+
+    fireEvent.change(words(), { target: { value: '12' } })
+    fireEvent.click(exclamationsToggle())
+    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/clients/w1/master-lens/lens-1/writer-constraints')
+    // EXACT equality, not a subset match. A subset assertion would pass for a body that also
+    // shipped a provenance hint or a derived-fields list — values the browser has no business
+    // deciding, since they are what the writer's claim keys on.
+    expect(JSON.parse(init.body as string)).toEqual({
+      version_id: 'ver-1',
+      max_sentence_words: 12,
+      max_paragraph_sentences: 3,
+      forbid_body_questions: true,
+      forbid_body_exclamations: true,
+    })
+    await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
+  })
+
+  it('keeps a half-typed number instead of destroying it', () => {
+    // Clearing "18" to type "8" passes through "" and then "8". A number-typed state turns the
+    // empty string into 0 or NaN and writes it back into the box, so the operator cannot get there.
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+
+    fireEvent.change(words(), { target: { value: '' } })
+    expect(words().value).toBe('')
+    fireEvent.change(words(), { target: { value: '1' } })
+    expect(words().value).toBe('1')
+  })
+
+  it('refuses a FRACTIONAL value instead of silently truncating it', async () => {
+    // `Number.parseInt('12.5', 10)` is 12: it stops at the decimal point. The server validator's
+    // `Number.isInteger` check would then never see the fraction, so the operator would get a
+    // success toast for a limit of 12 — a number nobody chose, which is the class of defect this
+    // whole feature exists to remove, arriving through the browser's parse rather than a regex's.
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.change(words(), { target: { value: '12.5' } })
+
+    expect(screen.getByText(/must be a whole number/i)).toBeTruthy()
+    const submit = screen.getByRole('button', { name: /confirm constraints/i }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    fireEvent.click(submit)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('shows the confirmation immediately, without waiting for the refresh to land', async () => {
+    // `state` is a server prop and does not change when the write succeeds. The card used to
+    // collapse straight back to "Not confirmed — this client runs on house limits" under the
+    // success toast, and stayed there for as long as the RSC refetch took — which reads as the
+    // write having failed. The route already returns the values AS PERSISTED, so the card can show
+    // the server's own answer rather than an optimistic guess.
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ constraints: { ...CONFIRMED, maxSentenceWords: 12 } }),
+    } as Response)
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.change(words(), { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+
+    await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('12 words per sentence')
+    expect(text).not.toMatch(/not confirmed/i)
+  })
+
+  it('does not attach a late response to a version the card has since moved on from', async () => {
+    // The cross-version leak, arriving through the fix for the stale-prop bug. The POST closes over
+    // the version id at click time; if a re-generate lands while it is in flight, the re-seed clears
+    // the local override — and then the response's continuation runs AFTER that clear and would put
+    // the OLD version's numbers under the NEW version's name. That is exactly R4.
+    let resolveFetch: (r: Response) => void = () => {}
+    vi.mocked(fetch).mockReturnValue(
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve
+      }),
+    )
+
+    const { rerender } = render(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={UNCONFIRMED}
+        applied={{ versionId: 'ver-1', confirmed: false }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.change(words(), { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+
+    // The re-generate lands first: a new version, nothing confirmed against it.
+    rerender(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-2"
+        currentVersionNumber={3}
+        state={UNCONFIRMED}
+        applied={{ versionId: 'ver-2', confirmed: false }}
+      />,
+    )
+
+    // Only now does the write for ver-1 come back.
+    resolveFetch({
+      ok: true,
+      json: async () => ({ constraints: { ...CONFIRMED, versionId: 'ver-1', maxSentenceWords: 12 } }),
+    } as Response)
+
+    await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
+    const text = document.body.textContent ?? ''
+    // ver-2 has no confirmation, and ver-1's numbers must not stand in for one.
+    expect(text).toMatch(/not confirmed/i)
+    expect(text).not.toContain('12 words per sentence')
+  })
+
+  it('lets a fresher server answer for the same version supersede the local one', async () => {
+    // The other inversion: held only until the refetch catches up. Another operator's later write to
+    // the SAME version must not stay invisible behind this operator's own cache.
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        constraints: { ...CONFIRMED, maxSentenceWords: 12, confirmedAt: '2026-08-07T00:00:00Z' },
+      }),
+    } as Response)
+    const { rerender } = renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.change(words(), { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    await waitFor(() => expect(document.body.textContent).toContain('12 words per sentence'))
+
+    // A refresh delivers a LATER confirmation for the same version.
+    rerender(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={{
+          ...UNCONFIRMED,
+          confirmed: { ...CONFIRMED, maxSentenceWords: 9, confirmedAt: '2026-08-07T06:00:00Z' },
+        }}
+        applied={{ versionId: 'ver-1', confirmed: true }}
+      />,
+    )
+
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('9 words per sentence')
+    expect(text).not.toContain('12 words per sentence')
+  })
+
+  it('Cancel returns the form to the just-confirmed values, not to the suggestion', async () => {
+    // Cancel reset from the raw prop, which straight after a write is still pre-refresh — so it
+    // rewound the form past the operator's own confirmation and back to the regex's guess. Saving
+    // again from there overwrites a real confirmation with that guess.
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ constraints: { ...CONFIRMED, maxSentenceWords: 12 } }),
+    } as Response)
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.change(words(), { target: { value: '12' } })
+    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+    fireEvent.change(words(), { target: { value: '7' } })
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+
+    // 12 is what was confirmed. 18 is the suggestion this must not fall back to.
+    expect(words().value).toBe('12')
+  })
+
+  it('refuses to submit an out-of-band value, and names the bound', async () => {
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.change(words(), { target: { value: '900' } })
+
+    expect(screen.getByText(/must be between \d+ and \d+/i)).toBeTruthy()
+    const submit = screen.getByRole('button', { name: /confirm constraints/i }) as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    fireEvent.click(submit)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('surfaces a server refusal and does not claim success', async () => {
+    vi.mocked(fetch).mockResolvedValue({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'maxSentenceWords must be between 5 and 60' }),
+    } as Response)
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+
+    await waitFor(() => expect(toastSpy.error).toHaveBeenCalled())
+    expect(toastSpy.success).not.toHaveBeenCalled()
+    expect(refreshSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('the onboarding flow actually renders it (KTD2)', () => {
+  it('mounts the card beside the client-confirmation card, outside the lens step', async () => {
+    // A source-text grep for `<WriterConstraintsCard` cannot tell a rendered component from an
+    // unused import, and it cannot see the early `return null`. Rendering the flow can.
+    //
+    // The placement claim is the point: `WizardAccordion` renders a step's content only while that
+    // step is ACTIVE, so a card inside `PipelineStepper` would vanish the moment the operator
+    // navigated away — and the "come back later" visit is the whole use case (R2). Here the stepper
+    // is mocked to an empty div, so the card can only be visible if it sits OUTSIDE it.
+    const { OnboardingFlow } = await import('@/components/mission-control/OnboardingFlow')
+
+    render(
+      <OnboardingFlow
+        workspaceName="Client Co"
+        basics={{
+          workspaceId: 'w1',
+          initialContentLanguage: 'en',
+          initialRegulated: false,
+          initialJurisdiction: null,
+          initialRegulator: null,
+        }}
+        pipeline={{} as never}
+        completion={{
+          state: 'live',
+          lensId: 'lens-1',
+          currentVersionId: 'ver-1',
+          liveSince: null,
+          liveBy: null,
+        }}
+        clientConfirmation={{ state: { ok: true, confirmation: null }, currentVersionNumber: 2 }}
+        writerConstraints={{
+          state: UNCONFIRMED,
+          currentVersionNumber: 2,
+          // The MASTER LENS's own id, which is what the flow must hand the card — not
+          // `completion.lensId`, which comes from the denormalised workspace pointer.
+          lensId: 'lens-1',
+          applied: { versionId: 'ver-1', confirmed: false },
+        }}
+      />,
+    )
+
+    expect(screen.getByText('Writing constraints')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /review and confirm constraints/i })).toBeTruthy()
+  })
+})
+
+describe('the card re-syncs when the version underneath it changes (R4)', () => {
+  it('drops the previous version’s confirmation when a re-generate lands a new version', () => {
+    // The failure this exists for: a re-generate replaces the version without unmounting the card.
+    // Without a re-seed the operator sees v2's confirmed 22/5 while the card names v3, and
+    // confirming posts numbers chosen against prose that no longer exists.
+    const { rerender } = render(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={{ ...UNCONFIRMED, confirmed: CONFIRMED }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+    expect(words().value).toBe('22')
+
+    // The re-generate: new version id, new number, and nothing confirmed against it yet.
+    rerender(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-2"
+        currentVersionNumber={3}
+        state={UNCONFIRMED}
+      />,
+    )
+
+    expect(screen.getByText(/not confirmed/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    // The SUGGESTION for the new version, not the confirmation from the old one.
+    expect(words().value).toBe('18')
+    expect(sentences().value).toBe('3')
+  })
+
+  it('does not discard an in-progress edit when the version is unchanged', () => {
+    // The other direction, and the reason the re-seed is keyed on the version id rather than on the
+    // state object. A parent re-render — `router.refresh()` fires one — must not wipe what the
+    // operator is halfway through typing.
+    const { rerender } = render(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={UNCONFIRMED}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.change(words(), { target: { value: '9' } })
+
+    rerender(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={UNCONFIRMED}
+      />,
+    )
+
+    expect(words().value).toBe('9')
+  })
+})

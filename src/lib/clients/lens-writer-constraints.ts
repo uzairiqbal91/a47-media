@@ -1,0 +1,495 @@
+/**
+ * The four writing constraints an operator CONFIRMED for a client (U2 · R1, R4, R6).
+ *
+ * Both directions live here — the write the confirmation route issues, and the read both consumers
+ * resolve through — because two stores is the shape that made an approval-void a complete no-op
+ * elsewhere in this codebase, and a test mocking one consumer's read proved nothing about the other
+ * (KTD4).
+ *
+ * ─── What "confirmed" buys, and what it costs to get wrong ───
+ *
+ * `deriveConstraintsFromLens` recovers these four numbers by matching regexes against LLM-written
+ * prose. Four review rounds on PR #526 failed to make that work: 24 of 45 realistic lens lines
+ * produce a wrong answer, five of them printing a hard limit the client never stated under a heading
+ * asserting the client's own lens stated it. The root cause is not a missing pattern — a regex
+ * lexicon is being asked to decide SCOPE, whether a cue governs a particular number, which regexes
+ * cannot express.
+ *
+ * That was survivable while nothing consumed the values. The enforcement plan removes the
+ * survivability: its four counting rules rewrite copy against these thresholds, so a
+ * `max_sentence_words: 8` recovered from a headline rule stops being a bad suggestion and becomes an
+ * instruction to rewrite every sentence that client publishes to eight words. So a person confirms
+ * (KD2). Extraction still runs — it PRE-FILLS the card so the operator corrects rather than types —
+ * and it never reaches a consumer (R5).
+ *
+ * ─── Version binding is the row itself (KTD1, KTD5) ───
+ *
+ * The record lives on the `lens_versions` row, so "which prose was confirmed" cannot drift: it is
+ * that row's identity. `master-lens-saver` builds a fresh payload naming each preserved key
+ * individually, so a `json_payload` field would be dropped on every lens edit — and adding a
+ * preserve line would carry values onto prose they were never confirmed against. Those are R4's two
+ * failure directions, and they are the bidirectional divergence ENG-173 removed from this same
+ * table. Columns give R4 by construction: an edit inserts a new version whose columns are NULL.
+ *
+ * Every read here is pinned to a VERSION, never to a lens. "Confirmed values exist for a version of
+ * this lens" must not clear a question about *this* version — the same distinction that already
+ * governs how definitive-ness is read.
+ *
+ * ─── The database guard does NOT constrain this module (KTD3) ───
+ *
+ * Callers reach {@link recordConfirmedConstraints} with a **service-role** client, including
+ * `session.client`, because `createStaffWorkspaceSession` itself opens with `createServiceClient()`.
+ * The migration's `auth.role() IS DISTINCT FROM 'service_role'` predicate therefore never fires on
+ * this path. The guard's job is to refuse a token-bearing workspace owner writing these columns
+ * directly through PostgREST — `lens_versions` carries a blanket grant and its UPDATE policy has a
+ * `USING` with no `WITH CHECK`, so every column is client-writable unless a trigger names it.
+ *
+ * So the scoping below — lens-belongs-to-workspace, then `lens_id` + `lens_type` re-pinned on the
+ * UPDATE itself — is the ONLY control on this path. Review it as if the trigger did not exist.
+ */
+
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  HOUSE_DEFAULT_CONSTRAINTS,
+  HOUSE_RESOLVED_CONSTRAINTS,
+  PLAUSIBLE_PARAGRAPH_SENTENCES,
+  PLAUSIBLE_SENTENCE_WORDS,
+  type DerivedConstraints,
+  type ResolvedWriterConstraints,
+} from '@/lib/lens/writer-constraints'
+
+/**
+ * The four values an operator supplies. Nothing else — every attribution field is server-derived.
+ *
+ * `forbid…`, not `allow…`, matching {@link DerivedConstraints} and the column names 1:1. There is no
+ * polarity flip anywhere between the column and the rendered block, which is deliberate: an
+ * inversion is a one-character defect that reads as correct and produces the exact opposite
+ * instruction.
+ */
+export interface WriterConstraintValues {
+  maxSentenceWords: number
+  maxParagraphSentences: number
+  forbidBodyQuestions: boolean
+  forbidBodyExclamations: boolean
+}
+
+/** A confirmation as stored, with the attribution the card renders. */
+export interface ConfirmedWriterConstraints extends WriterConstraintValues {
+  versionId: string
+  versionNumber: number
+  confirmedAt: string
+  confirmedByName: string | null
+}
+
+/**
+ * The read's THREE-way result (KTD7).
+ *
+ * `unconfirmed` and `read_failed` are different answers and must not be collapsed. House defaults
+ * are a real answer for an unconfirmed client (R6); a failed read is not, and rendering it as "not
+ * confirmed" beside an action whose write is an unconditional UPDATE offers the operator a button
+ * that would overwrite a real record the page merely failed to load.
+ */
+export type LoadConfirmedConstraintsResult =
+  | { status: 'confirmed'; constraints: ConfirmedWriterConstraints }
+  | { status: 'unconfirmed' }
+  | { status: 'read_failed'; error: string }
+
+export type RecordConfirmedConstraintsResult =
+  | { status: 'ok'; constraints: ConfirmedWriterConstraints }
+  | { status: 'not_found' }
+  | { status: 'lens_workspace_mismatch' }
+
+/**
+ * ONE column list, used by the read AND by the write.
+ *
+ * A widened write cannot outrun the read: `buildConfirmationPatch` builds its payload from these
+ * names, and a test asserts every key it emits appears here. A column the write set and the read
+ * did not select would be a value stored, guarded, and invisible to both consumers — which looks
+ * exactly like an unconfirmed client and is the failure this constant exists to make impossible.
+ *
+ * `id` and `version_number` ride along because a confirmation is only meaningful with the version
+ * it was made against, and re-fetching that separately is a second query that can disagree.
+ */
+export const WRITER_CONSTRAINT_COLUMNS = [
+  'writer_max_sentence_words',
+  'writer_max_paragraph_sentences',
+  'writer_forbid_body_questions',
+  'writer_forbid_body_exclamations',
+  'writer_constraints_confirmed_at',
+  'writer_constraints_confirmed_by',
+  'writer_constraints_confirmed_by_name',
+] as const
+
+/** The `select()` string, version identity first. */
+export const WRITER_CONSTRAINT_SELECT = ['id', 'version_number', ...WRITER_CONSTRAINT_COLUMNS].join(
+  ', ',
+)
+
+/**
+ * The row patch a confirmation writes.
+ *
+ * Split out of {@link recordConfirmedConstraints} so its KEYS are inspectable without a database —
+ * that is what lets a unit test prove the write cannot name a column the read does not select.
+ * Every attribution field is derived here from the server's own state; the caller supplies the four
+ * values and the recorder's identity, never a timestamp.
+ */
+export function buildConfirmationPatch(
+  values: WriterConstraintValues,
+  attribution: { confirmedByUserId: string; confirmedByName: string | null },
+): Record<string, unknown> {
+  return {
+    writer_max_sentence_words: values.maxSentenceWords,
+    writer_max_paragraph_sentences: values.maxParagraphSentences,
+    writer_forbid_body_questions: values.forbidBodyQuestions,
+    writer_forbid_body_exclamations: values.forbidBodyExclamations,
+    writer_constraints_confirmed_at: new Date().toISOString(),
+    writer_constraints_confirmed_by: attribution.confirmedByUserId,
+    writer_constraints_confirmed_by_name: attribution.confirmedByName,
+  }
+}
+
+/**
+ * Validate operator-supplied values against the plausibility bands, and reject rather than store.
+ *
+ * The bands are imported, never restated: they are the same numbers the extraction uses to throw
+ * out an implausible match, and two copies of "plausible" is two definitions that drift.
+ *
+ * Rejecting is the point. Storing an out-of-band value and clamping it later would put a number in
+ * front of the writer that neither the client nor the operator chose, which is the class of defect
+ * this whole unit exists to remove.
+ */
+export type ValidateResult =
+  | { ok: true; values: WriterConstraintValues }
+  | { ok: false; error: string }
+
+export function validateWriterConstraintValues(input: {
+  maxSentenceWords?: unknown
+  maxParagraphSentences?: unknown
+  forbidBodyQuestions?: unknown
+  forbidBodyExclamations?: unknown
+}): ValidateResult {
+  const band = (
+    raw: unknown,
+    label: string,
+    bounds: { min: number; max: number },
+  ): { ok: true; value: number } | { ok: false; error: string } => {
+    // `Number.isInteger` rather than `Number.isFinite`: 12.5 words per sentence is not a limit
+    // anyone can count against, and JSON will happily carry it. A string is refused outright rather
+    // than coerced — `Number('')` is 0 and `Number(' 8 ')` is 8, so coercion here would silently
+    // accept two shapes the card never sends.
+    if (typeof raw !== 'number' || !Number.isInteger(raw)) {
+      return { ok: false, error: `${label} must be a whole number` }
+    }
+    if (raw < bounds.min || raw > bounds.max) {
+      return { ok: false, error: `${label} must be between ${bounds.min} and ${bounds.max}` }
+    }
+    return { ok: true, value: raw }
+  }
+
+  const words = band(input.maxSentenceWords, 'maxSentenceWords', PLAUSIBLE_SENTENCE_WORDS)
+  if (!words.ok) return words
+  const sentences = band(
+    input.maxParagraphSentences,
+    'maxParagraphSentences',
+    PLAUSIBLE_PARAGRAPH_SENTENCES,
+  )
+  if (!sentences.ok) return sentences
+
+  if (typeof input.forbidBodyQuestions !== 'boolean') {
+    return { ok: false, error: 'forbidBodyQuestions must be true or false' }
+  }
+  if (typeof input.forbidBodyExclamations !== 'boolean') {
+    return { ok: false, error: 'forbidBodyExclamations must be true or false' }
+  }
+
+  return {
+    ok: true,
+    values: {
+      maxSentenceWords: words.value,
+      maxParagraphSentences: sentences.value,
+      forbidBodyQuestions: input.forbidBodyQuestions,
+      forbidBodyExclamations: input.forbidBodyExclamations,
+    },
+  }
+}
+
+/**
+ * Verify the lens is a MASTER lens belonging to THIS workspace before touching it.
+ *
+ * `lensId` comes off the URL and a staff session is is_staff-WIDE, so it proves the caller may act
+ * on the workspace, not that the lens has anything to do with it. The sibling promotion route
+ * shipped without this check and had to have it added in U9a.
+ */
+async function assertLensBelongsToWorkspace(
+  client: SupabaseClient,
+  lensId: string,
+  workspaceId: string,
+): Promise<boolean> {
+  const { data, error } = await client
+    .from('lenses')
+    .select('id, client_workspace_id, lens_type')
+    .eq('id', lensId)
+    .is('archived_at', null)
+    .maybeSingle()
+
+  if (error) throw new Error(`lens lookup failed for ${lensId}: ${error.message}`)
+  const lens = data as { client_workspace_id?: string | null; lens_type?: string | null } | null
+  return Boolean(lens && lens.client_workspace_id === workspaceId && lens.lens_type === 'master')
+}
+
+/**
+ * Record the four confirmed values against ONE master version.
+ *
+ * The returned record is parsed from the row the database now holds, not from the values that were
+ * sent: asserting against the derivation that produced a value proves the two are linked, never that
+ * either is right.
+ */
+export async function recordConfirmedConstraints(
+  client: SupabaseClient,
+  params: {
+    workspaceId: string
+    lensId: string
+    versionId: string
+    values: WriterConstraintValues
+    confirmedByUserId: string
+    confirmedByName: string | null
+  },
+): Promise<RecordConfirmedConstraintsResult> {
+  if (!(await assertLensBelongsToWorkspace(client, params.lensId, params.workspaceId))) {
+    return { status: 'lens_workspace_mismatch' }
+  }
+
+  const { data, error } = await client
+    .from('lens_versions')
+    .update(
+      buildConfirmationPatch(params.values, {
+        confirmedByUserId: params.confirmedByUserId,
+        confirmedByName: params.confirmedByName,
+      }),
+    )
+    .eq('id', params.versionId)
+    // Scoped to the verified lens AND to master, so a version id from another lens cannot be
+    // confirmed by naming this workspace's lens in the URL. This is the re-pin KTD3 leaves
+    // standing as the only control on the service-role path.
+    .eq('lens_id', params.lensId)
+    .eq('lens_type', 'master')
+    .select(WRITER_CONSTRAINT_SELECT)
+    .maybeSingle()
+
+  if (error) {
+    throw new Error(
+      `writer-constraints write failed for version ${params.versionId}: ${error.message}`,
+    )
+  }
+  if (!data) return { status: 'not_found' }
+
+  const parsed = readConfirmationFromRow(data as unknown as Record<string, unknown>)
+  if (!parsed) {
+    // The row came back from the write we just issued, so this is unreachable through any sanctioned
+    // path — and if it ever fires, reporting success would tell the operator a confirmation exists
+    // that the read half cannot see. Loud beats plausible.
+    throw new Error(
+      `writer-constraints write for version ${params.versionId} returned a row the reader does not ` +
+        `recognise as confirmed — the write and read halves have diverged`,
+    )
+  }
+  return { status: 'ok', constraints: parsed }
+}
+
+/**
+ * The confirmation on ONE version, or the fact that there is none — or that we could not find out.
+ *
+ * Pinned to `versionId` (KTD5). There is deliberately no "most recent confirmation on this lens"
+ * variant: that question answers about a DIFFERENT version's prose, and answering it here is how a
+ * value confirmed against v2 would end up presented as covering v3.
+ *
+ * Never throws — the onboarding page must not lose its whole screen because this read failed — but
+ * it does not silently answer `unconfirmed` either. That collapse is the failure recorded in
+ * `docs/solutions/conventions/a-never-throwing-catch-turns-a-fail-loud-guard-back-into-a-silent-failure.md`.
+ */
+export async function loadConfirmedConstraints(
+  client: SupabaseClient,
+  versionId: string,
+): Promise<LoadConfirmedConstraintsResult> {
+  let data: unknown
+  try {
+    const res = await client
+      .from('lens_versions')
+      .select(WRITER_CONSTRAINT_SELECT)
+      .eq('id', versionId)
+      .maybeSingle()
+    if (res.error) return { status: 'read_failed', error: res.error.message }
+    data = res.data
+  } catch (err) {
+    return { status: 'read_failed', error: (err as Error).message }
+  }
+
+  // A missing ROW is not a failed read: the caller asked about a version id, and "no such version"
+  // is an answer. It is also not a confirmation, which is all the caller needs from it.
+  if (!data) return { status: 'unconfirmed' }
+
+  const parsed = readConfirmationFromRow(data as Record<string, unknown>)
+  return parsed ? { status: 'confirmed', constraints: parsed } : { status: 'unconfirmed' }
+}
+
+/**
+ * Resolve what a consumer should USE, from a `lens_versions` row already in hand.
+ *
+ * This is the resolver KTD4 names, and it takes a ROW rather than an id on purpose: the pipeline has
+ * already loaded the version it is generating from, so resolving from that row costs no query and —
+ * more importantly — makes KTD5 structural. There is no id to key wrongly, because the row IS the
+ * version.
+ *
+ * ─── Why a row missing the columns THROWS rather than falling back ───
+ *
+ * If a `select()` were narrowed and stopped naming these columns, the keys would simply be absent
+ * and every client on earth would quietly resolve to house defaults — a confirmed publication's
+ * limits silently replaced by ours, with nothing in the output saying so. That is precisely the
+ * "gate cleared by evidence about a different thing" shape this repo keeps rediscovering. The state
+ * is unreachable in correct code (the selects are literals, and a structural test pins them), so a
+ * throw here costs nothing and is the difference between a red test and a silent loss.
+ *
+ * A NULL row is different and legitimate: a run with no lens at all resolves to house defaults, the
+ * same answer `assembleLensText` gives that case.
+ */
+export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraints {
+  if (row === null || row === undefined) return HOUSE_RESOLVED_CONSTRAINTS
+
+  const record = row as Record<string, unknown>
+  // `id` and `version_number` are checked alongside the seven, because `readConfirmationFromRow`
+  // reads them too. They are not IN `WRITER_CONSTRAINT_COLUMNS` — they ride along in each select
+  // string — so without naming them here a select that dropped one would fall through to the
+  // reader's type check and resolve to house defaults SILENTLY, which is the exact fallback this
+  // throw exists to prevent for the other seven.
+  for (const column of ['id', 'version_number', ...WRITER_CONSTRAINT_COLUMNS]) {
+    if (!Object.prototype.hasOwnProperty.call(record, column)) {
+      throw new Error(
+        `resolveWriterConstraints received a lens_versions row without '${column}'. The select that ` +
+          `loaded it must name 'id', 'version_number' and every column in ` +
+          `WRITER_CONSTRAINT_COLUMNS, or every client silently resolves to house defaults.`,
+      )
+    }
+  }
+
+  const parsed = readConfirmationFromRow(record)
+  if (!parsed) return HOUSE_RESOLVED_CONSTRAINTS
+
+  return {
+    constraints: toDerivedConstraints(parsed),
+    provenance: 'confirmed',
+    confirmedForVersionId: parsed.versionId,
+  }
+}
+
+/**
+ * The confirmed four, in the shape both consumers already speak.
+ *
+ * The exemptions are `null` and that is not a shortfall to be fixed later. The confirmed constraint
+ * is about BODY text — `rhetorical_questions_in_body` — so "forbidden in body" is the whole of what
+ * an operator confirmed. Extraction's carve-outs ("only in the closing engagement prompt") are a
+ * guess at where the device IS allowed, which is a different question and one nobody confirmed.
+ *
+ * `derivedFields` is empty for the same reason: these values did not come from a regex, and putting
+ * the field names in there would invite a reader to conclude they did.
+ */
+function toDerivedConstraints(confirmed: ConfirmedWriterConstraints): DerivedConstraints {
+  return {
+    maxSentenceWords: confirmed.maxSentenceWords,
+    maxParagraphSentences: confirmed.maxParagraphSentences,
+    forbidBodyQuestions: confirmed.forbidBodyQuestions,
+    forbidBodyExclamations: confirmed.forbidBodyExclamations,
+    questionExemption: null,
+    exclamationExemption: null,
+    derivedFields: [],
+  }
+}
+
+/**
+ * ONE definition of "this row carries a confirmation", used by the read, the write's read-back, and
+ * the resolver.
+ *
+ * All five columns must be present and well-typed. A row whose timestamp is set but whose values are
+ * missing is NOT a confirmation: the write sets all seven columns in one statement and the database
+ * guard refuses everyone else, so a partial record cannot arise through any sanctioned path — and
+ * treating one as confirmed would let a half-written row license the block's provenance claim. It
+ * resolves to house defaults instead, which is the safe direction (R6), and says so in the log,
+ * because "impossible" states that happen anyway deserve a trace.
+ */
+function readConfirmationFromRow(row: Record<string, unknown>): ConfirmedWriterConstraints | null {
+  const confirmedAt = row.writer_constraints_confirmed_at
+
+  // NULL is the ordinary, silent answer: this version was never confirmed. Everything else is an
+  // anomaly and gets logged, including a NON-STRING timestamp — a `Date` here means the row came
+  // from a raw driver rather than through PostgREST, and the early return that used to swallow it
+  // would have turned "the caller loaded this row the wrong way" into "this client is unconfirmed",
+  // which reads as normal and downgrades a real confirmation in silence.
+  if (confirmedAt === null || confirmedAt === undefined) return null
+
+  const words = row.writer_max_sentence_words
+  const sentences = row.writer_max_paragraph_sentences
+  const questions = row.writer_forbid_body_questions
+  const exclamations = row.writer_forbid_body_exclamations
+  // The version's own identity is checked with the rest, not asserted. `id` and `version_number`
+  // are not in `WRITER_CONSTRAINT_COLUMNS` — they ride along in the select strings — so the
+  // resolver's presence loop cannot cover them, and a select that named the seven constraint
+  // columns while omitting `version_number` produced a `ConfirmedWriterConstraints` whose
+  // `versionNumber` was `undefined` behind a `number`. That is a type lie regardless of whether
+  // today's readers happen to use the field.
+  const versionId = row.id
+  const versionNumber = row.version_number
+
+  if (
+    typeof confirmedAt !== 'string' ||
+    confirmedAt.length === 0 ||
+    typeof words !== 'number' ||
+    typeof sentences !== 'number' ||
+    typeof questions !== 'boolean' ||
+    typeof exclamations !== 'boolean' ||
+    typeof versionId !== 'string' ||
+    versionId.length === 0 ||
+    typeof versionNumber !== 'number'
+  ) {
+    console.error(
+      '[writer-constraints] confirmation row is partial or wrongly typed — treating as unconfirmed',
+      {
+        versionId,
+        versionNumber,
+        confirmedAt,
+        words,
+        sentences,
+        questions,
+        exclamations,
+      },
+    )
+    return null
+  }
+
+  return {
+    versionId,
+    versionNumber,
+    maxSentenceWords: words,
+    maxParagraphSentences: sentences,
+    forbidBodyQuestions: questions,
+    forbidBodyExclamations: exclamations,
+    confirmedAt,
+    confirmedByName: (row.writer_constraints_confirmed_by_name as string | null) ?? null,
+  }
+}
+
+/**
+ * What the card should show in its inputs before anything is confirmed.
+ *
+ * Extraction where it matched, house defaults where it did not — and `derivedFields` says which is
+ * which, so the card can mark the values worth checking hardest. This is the ONLY place extraction's
+ * output is allowed to travel to; the dotted edge in the plan's design diagram is this function
+ * having no counterpart on the consumer side.
+ */
+export function prefillFromExtraction(extracted: DerivedConstraints | null): WriterConstraintValues {
+  const source = extracted ?? HOUSE_DEFAULT_CONSTRAINTS
+  return {
+    maxSentenceWords: source.maxSentenceWords,
+    maxParagraphSentences: source.maxParagraphSentences,
+    forbidBodyQuestions: source.forbidBodyQuestions,
+    forbidBodyExclamations: source.forbidBodyExclamations,
+  }
+}

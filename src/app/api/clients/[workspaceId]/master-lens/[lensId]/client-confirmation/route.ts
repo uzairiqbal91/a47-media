@@ -6,6 +6,7 @@ import {
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
 import { recordClientConfirmation } from '@/lib/clients/lens-client-confirmation'
+import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 
 /**
  * POST /api/clients/[workspaceId]/master-lens/[lensId]/client-confirmation
@@ -111,16 +112,8 @@ export async function POST(request: NextRequest, { params }: Params) {
 
   // The recorder's display name, resolved server-side and denormalised onto the row — there is no FK
   // from lens_versions to publishers for this column, so a join could not resolve it later and the
-  // UI would render a uuid.
-  const { data: publisher } = await session.client
-    .from('publishers')
-    .select('name, display_name')
-    .eq('id', user.id)
-    .maybeSingle()
-  const recordedByName =
-    (publisher as { display_name?: string | null; name?: string | null } | null)?.display_name ||
-    (publisher as { name?: string | null } | null)?.name ||
-    null
+  // UI would render a uuid. Shared with the writer-constraints route, which stores the same shape.
+  const recordedByName = await resolvePublisherDisplayName(session.client, user.id)
 
   const service = await createServiceClient()
   const result = await recordClientConfirmation(service, {

@@ -8,8 +8,21 @@ import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 import { loadClientConfirmation } from '@/lib/clients/lens-client-confirmation'
+import {
+  loadConfirmedConstraints,
+  prefillFromExtraction,
+  resolveWriterConstraints,
+} from '@/lib/clients/lens-writer-constraints'
+import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
+import {
+  deriveConstraintsFromLens,
+  NO_LENS_SENTINEL,
+  type DerivedConstraints,
+} from '@/lib/lens/writer-constraints'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import type { ClientConfirmationState } from '@/components/clients/ClientConfirmationCard'
+import type { WriterConstraintsState } from '@/components/clients/WriterConstraintsCard'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
@@ -180,6 +193,151 @@ export default async function OnboardClientPage({ params }: Params) {
     })
   }
 
+  // R1/R2 — the four confirmed writing constraints for the CURRENT master version.
+  //
+  // ─── Version-pinned, never lens-pinned (KTD5) ───
+  //
+  // `masterLens.versionId` is the version the operator is looking at, and the read is keyed on it.
+  // "Values were confirmed for a version of this lens" must not answer a question about THIS
+  // version: after a re-generate the previous version's confirmation still exists, and presenting it
+  // here would tell the operator the new prose is covered when nobody has looked at it.
+  //
+  // ─── The pre-fill is extraction, and it stops here (R5) ───
+  //
+  // `deriveConstraintsFromLens` is wrong on 24 of 45 realistic lens lines, which is exactly why it
+  // feeds a person rather than a prompt. Its job is to save the operator typing four numbers from
+  // scratch; `suggestedFields` marks the ones it actually recovered so the card can say which are
+  // worth checking hardest. Nothing downstream ever sees this — the consumers read the CONFIRMED
+  // columns through `resolveWriterConstraints`, and an unconfirmed client gets house defaults.
+  //
+  // ─── A failed read is not "not confirmed" (KTD7) ───
+  //
+  // Same three-way discipline as the client confirmation above, and for a sharper reason: the card's
+  // write is an unconditional UPDATE, so a failed read rendered as "not confirmed" would offer to
+  // replace values a person already chose with numbers a regex guessed. `loadConfirmedConstraints`
+  // never throws, so the page cannot be lost to it either.
+  let writerConstraints: WriterConstraintsState = { ok: false }
+  if (masterLens) {
+    // `assembleLensText` THROWS `LensBudgetExceededError` for an over-budget lens document
+    // (`lens-assembly.ts`), so the pre-fill cannot be computed inline the way the never-throwing
+    // read below can. Unguarded it would take the whole onboarding page down over a cosmetic
+    // convenience — the same loss the `clientConfirmation` block above is wrapped to prevent.
+    //
+    // Degrading to house defaults is the right fallback: the pre-fill only saves the operator typing
+    // four numbers, and `suggestedFields: []` already means "nothing was read out of the lens", which
+    // is exactly true here. `ok` stays true because the CONFIRMED read — the half that gates whether
+    // a confirm action is safe to offer — is unaffected by this failure.
+    let suggestionSource: DerivedConstraints | null = null
+    try {
+      suggestionSource = deriveConstraintsFromLens(
+        assembleLensText(
+          { lens_type: 'master', json_payload: masterLens.jsonPayload },
+          NO_LENS_SENTINEL,
+        ),
+      )
+    } catch (err) {
+      console.error('[onboard] writer-constraints pre-fill failed', {
+        workspaceId,
+        versionId: masterLens.versionId,
+        error: (err as Error).message,
+      })
+      await reportOpsAlert(service, {
+        kind: 'writer_constraints_prefill_failed',
+        dedupeKey: workspaceId,
+        message: `Writer-constraints pre-fill failed for workspace ${workspace.name}`,
+        context: { workspaceId, versionId: masterLens.versionId, error: (err as Error).message },
+      })
+    }
+
+    const read = await loadConfirmedConstraints(service, masterLens.versionId)
+
+    if (read.status === 'read_failed') {
+      console.error('[onboard] writer-constraints read failed', {
+        workspaceId,
+        versionId: masterLens.versionId,
+        error: read.error,
+      })
+      // Best-effort by contract — `reportOpsAlert` never throws. Deduped per workspace: a
+      // persistently broken read is one row whose count climbs, not a stream.
+      await reportOpsAlert(service, {
+        kind: 'writer_constraints_read_failed',
+        dedupeKey: workspaceId,
+        message: `Writer-constraints read failed for workspace ${workspace.name}`,
+        context: { workspaceId, versionId: masterLens.versionId, error: read.error },
+      })
+    } else {
+      writerConstraints = {
+        ok: true,
+        confirmed: read.status === 'confirmed' ? read.constraints : null,
+        suggestion: prefillFromExtraction(suggestionSource),
+        suggestedFields: suggestionSource?.derivedFields ?? [],
+      }
+    }
+  } else {
+    // No master lens version yet, so there is nothing to constrain. `ok: true` with nothing
+    // confirmed is the truthful answer — and the card renders nothing at all without a version id,
+    // so this arm is never seen. It is NOT `ok: false`: that state means "we could not find out",
+    // and we did.
+    writerConstraints = {
+      ok: true,
+      confirmed: null,
+      suggestion: prefillFromExtraction(null),
+      suggestedFields: [],
+    }
+  }
+
+  /**
+   * WHAT THE WRITER WILL ACTUALLY USE — which is not always the version this card confirms.
+   *
+   * The card is pinned to the CURRENT master version (`getCurrentLensVersion`, `is_current`). The
+   * writer generates from the APPROVED one (`prepareRun` → `resolveApprovedLensVersion`,
+   * `is_definitive`). `approved-lens.ts`'s own header records that these are independent columns,
+   * and they diverge for a live workspace whose lens has been re-generated: auto-promotion is
+   * skipped once a workspace is live, so the new draft is current while the older row stays
+   * definitive.
+   *
+   * In that window a confirmation lands on the draft while generation still reads the promoted row,
+   * which has these columns NULL — so the writer correctly falls back to house limits while the
+   * card would otherwise tell the operator "the writer is told these came from this publication's
+   * lens". The VALUES are safe either way (the fallback is house defaults, never another version's
+   * numbers); what is unsafe is the claim. So the page resolves the applied version and the card
+   * states which one is in force.
+   *
+   * Resolving it here also gives `resolveApprovedLensVersion`'s widened select its consumer: the
+   * `writer_*` columns it carries are read by `resolveWriterConstraints` on the very row the writer
+   * would use, rather than re-queried and possibly disagreeing.
+   */
+  let applied: { versionId: string | null; confirmed: boolean } | null = null
+  if (masterLens) {
+    const approved = await resolveApprovedLensVersion(service, masterLens.lensId)
+    if (approved.outcome === 'error') {
+      // `error` leaves `applied` null — "we could not find out" is not "they agree", and the card
+      // suppresses the provenance claim rather than asserting one on a failed read.
+      //
+      // But it is REPORTED, not merely absent. Every other read failure on this page raises an
+      // alert, and so do the resolver's two other callers (`brand-identity` reports a brand-voice
+      // failure; `orchestrator` throws a retryable error). Swallowing it here would leave a
+      // persistently broken read invisible to staff while the card quietly stopped answering the
+      // one question it exists to answer — the silent-failure shape the rest of this change is
+      // written to remove.
+      console.error('[onboard] approved-version read failed', {
+        workspaceId,
+        lensId: masterLens.lensId,
+      })
+      await reportOpsAlert(service, {
+        kind: 'approved_lens_version_read_failed',
+        dedupeKey: workspaceId,
+        message: `Approved-version read failed for workspace ${workspace.name}`,
+        context: { workspaceId, lensId: masterLens.lensId, versionId: masterLens.versionId },
+      })
+    } else {
+      applied = {
+        versionId: approved.version?.id ?? null,
+        confirmed: resolveWriterConstraints(approved.version).provenance === 'confirmed',
+      }
+    }
+  }
+
   const regulated = Boolean(compliance.jurisdiction || compliance.regulator)
 
   return (
@@ -202,6 +360,16 @@ export default async function OnboardClientPage({ params }: Params) {
       clientConfirmation={{
         state: clientConfirmation,
         currentVersionNumber: masterLens?.versionNumber ?? null,
+      }}
+      writerConstraints={{
+        state: writerConstraints,
+        currentVersionNumber: masterLens?.versionNumber ?? null,
+        // The master lens's OWN id, from the same read that produced the version — not
+        // `workspace.lens_id`, which is a denormalised pointer resolved separately. Posting a
+        // version id with a lens id from a different read is a pair that can disagree, and the
+        // write refuses a mismatched pair with a 404 the operator cannot act on.
+        lensId: masterLens?.lensId ?? null,
+        applied,
       }}
       pipeline={{
         workspaceId,

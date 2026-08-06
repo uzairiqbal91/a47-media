@@ -104,6 +104,9 @@ vi.mock('@/components/clients/ClientConfirmationCard', () => ({
 vi.mock('@/components/clients/WorkspaceCompletionBanner', () => ({
   WorkspaceCompletionBanner: () => <div data-testid="completion-banner-stub" />,
 }))
+vi.mock('@/components/clients/WriterConstraintsCard', () => ({
+  WriterConstraintsCard: () => <div data-testid="writer-constraints-stub" />,
+}))
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
@@ -147,6 +150,22 @@ function flowProps(
       liveBy: null,
     },
     clientConfirmation: { state: { ok: true, confirmation: null }, currentVersionNumber: 1 },
+    writerConstraints: {
+      state: {
+        ok: true,
+        confirmed: null,
+        suggestion: {
+          maxSentenceWords: 25,
+          maxParagraphSentences: 4,
+          forbidBodyQuestions: false,
+          forbidBodyExclamations: false,
+        },
+        suggestedFields: [],
+      },
+      currentVersionNumber: 1,
+      lensId: 'lens-1',
+      applied: { versionId: 'version-1', confirmed: false },
+    },
     pipeline: {
       workspaceId: 'workspace-1',
       workspaceName: 'Acme Newsroom',

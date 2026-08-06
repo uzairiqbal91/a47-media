@@ -710,7 +710,15 @@ async function run(n: number) {
   // approximation of it. If the derivation changes, this arm changes with it, which is the only way
   // the number below stays a measurement of what we ship rather than of a lookalike.
   const derived = deriveConstraintsFromLens(lensMarkdown)
-  ARM_HEADS.G_real_derivation = renderConstraintsBlock(derived)
+  // The spike measures the CLAIMING heading against the house one, so arm G is rendered with
+  // `provenance: 'confirmed'` — that is the arm this script exists to compare. It is a measurement
+  // harness, not a consumer: nothing here writes to a lens version, and the values are still the
+  // extraction's, which is what makes G "the shipped derivation" rather than an operator's answer.
+  ARM_HEADS.G_real_derivation = renderConstraintsBlock({
+    constraints: derived,
+    provenance: 'confirmed',
+    confirmedForVersionId: null,
+  })
   console.log('arm G derived from the live lens:', JSON.stringify(derived))
 
   // Arm H tests the escape clause by ADDING it to G, not by removing it from G.

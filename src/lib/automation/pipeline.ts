@@ -39,6 +39,7 @@ import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { buildLensPromptBlock, lensPromptWithoutConstraints, NO_LENS_SENTINEL } from '@/lib/lens/writer-constraints'
+import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
@@ -104,7 +105,11 @@ export async function generateAnglesForRun(
         news_id, title, deep_research_article, sources, date
       ),
       lens_versions!runs_lens_version_id_fkey (
-        id, json_payload, is_definitive, lens_type,
+        id, version_number, json_payload, is_definitive, lens_type,
+        writer_max_sentence_words, writer_max_paragraph_sentences,
+        writer_forbid_body_questions, writer_forbid_body_exclamations,
+        writer_constraints_confirmed_at, writer_constraints_confirmed_by,
+        writer_constraints_confirmed_by_name,
         lenses!lens_versions_lens_id_fkey ( id, name )
       ),
       format_specs!runs_format_spec_id_fkey (
@@ -201,7 +206,11 @@ export async function generateStoryboardForRun(
         news_id, title, deep_research_article, sources, date
       ),
       lens_versions!runs_lens_version_id_fkey (
-        id, json_payload, lens_type,
+        id, version_number, json_payload, lens_type,
+        writer_max_sentence_words, writer_max_paragraph_sentences,
+        writer_forbid_body_questions, writer_forbid_body_exclamations,
+        writer_constraints_confirmed_at, writer_constraints_confirmed_by,
+        writer_constraints_confirmed_by_name,
         lenses!lens_versions_lens_id_fkey ( id, name )
       ),
       format_specs!runs_format_spec_id_fkey (
@@ -466,7 +475,11 @@ export async function generateContentForRun(
     .select(`
       *,
       lens_versions!runs_lens_version_id_fkey (
-        id, json_payload, is_definitive, lens_type,
+        id, version_number, json_payload, is_definitive, lens_type,
+        writer_max_sentence_words, writer_max_paragraph_sentences,
+        writer_forbid_body_questions, writer_forbid_body_exclamations,
+        writer_constraints_confirmed_at, writer_constraints_confirmed_by,
+        writer_constraints_confirmed_by_name,
         lenses!lens_versions_lens_id_fkey ( id, name )
       ),
       format_specs!runs_format_spec_id_fkey (
@@ -510,6 +523,18 @@ export async function generateContentForRun(
   let provenanceSources = normalizeSources(news?.sources)
 
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
+
+  // ONCE PER ARTIFACT, from the row already in hand (U5 · KTD4, KTD5).
+  //
+  // The version this run is pinned to IS the version the constraints were confirmed against, so
+  // resolving from `lensVersion` costs no query and leaves nothing to key wrongly — the row is the
+  // version. Two branches below build a constrained prompt and only one of them runs, so this is
+  // one resolution per generated artifact rather than one per prompt.
+  //
+  // It is also what the enforcement plan's counting rules will count against, sourced from here
+  // rather than from a second read: the writer and the filter disagreeing about a client's limits
+  // is the two-stores failure KTD4 exists to prevent.
+  const writerConstraints = resolveWriterConstraints(lensVersion)
 
   const brandContext = run.brand_context_cache || ''
 
@@ -749,7 +774,7 @@ ${articleContent}
 ${angleContext}
 ${storyboardOutline}
 ## CREATOR LENS
-${buildLensPromptBlock(lensMarkdown)}
+${buildLensPromptBlock(lensMarkdown, writerConstraints)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -883,7 +908,7 @@ ${articleContent}
 ${angleContext}
 ${storyboardContext}
 ## CREATOR LENS
-${buildLensPromptBlock(lensMarkdown)}
+${buildLensPromptBlock(lensMarkdown, writerConstraints)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 

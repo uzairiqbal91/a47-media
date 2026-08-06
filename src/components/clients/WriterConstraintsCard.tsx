@@ -1,0 +1,558 @@
+'use client'
+
+import { useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { Ruler } from 'lucide-react'
+import { toast } from 'sonner'
+import { Input } from '@/components/ui/input'
+import { Button } from '@/components/ui/button'
+import {
+  validateWriterConstraintValues,
+  type ConfirmedWriterConstraints,
+  type WriterConstraintValues,
+} from '@/lib/clients/lens-writer-constraints'
+import {
+  PLAUSIBLE_PARAGRAPH_SENTENCES,
+  PLAUSIBLE_SENTENCE_WORDS,
+} from '@/lib/lens/writer-constraints'
+
+/**
+ * The R1/R2 surface: the four writing constraints, pre-filled, editable, and confirmable.
+ *
+ * ─── Why it lives in OnboardingFlow, not inside the Master Lens step (KTD2) ───
+ *
+ * Two reasons, both already paid for elsewhere in this component family. `WizardAccordion` renders a
+ * step's content only while it is ACTIVE, so a card hung off the Master Lens step disappears the
+ * moment the operator navigates to another step — and the "come back later and set these" visit is
+ * the entire use case (R2 says the surface is reachable whenever the operator opens the client, not
+ * only while promoting). And the promote dialog was the other candidate: `generate/route.ts`
+ * auto-promotes workspaces that are not live yet, so that dialog usually never renders at all.
+ *
+ * It renders nothing until a master lens version exists: there is nothing to constrain before then.
+ *
+ * ─── It NEVER gates (R3, KD4) ───
+ *
+ * Promotion to Definitive, the workspace unlock and generation do not read these values as a
+ * precondition for anything. A client with nothing confirmed runs on house defaults, which is a real
+ * answer (R6) — so the copy offers this as worth doing, never as something the workspace waits on.
+ * The card is also fully usable AFTER promotion, which is the ordinary case.
+ *
+ * ─── Separate card, not folded into the client-confirmation card ───
+ *
+ * The plan left this as a layout call. They are different acts by different people: that card
+ * records that the CLIENT said the lens sounds like them; this one records what the OPERATOR
+ * confirmed the machine-checkable limits are. Folding them would put two unrelated confirmations
+ * behind one heading, and the one an operator skipped would be invisible.
+ */
+
+/**
+ * The read's THREE-way result (KTD7), plus the pre-fill.
+ *
+ * `{ ok: false }` means the read failed and we do not know whether a confirmation exists. That is
+ * not the same as `{ ok: true, confirmed: null }`, and collapsing them is what this shape exists to
+ * prevent: the card would show a suggestion and offer to confirm it, and the write is an
+ * unconditional UPDATE — so acting on it would overwrite values a person had already chosen, with
+ * numbers a regex guessed.
+ */
+export type WriterConstraintsState =
+  | {
+      ok: true
+      confirmed: ConfirmedWriterConstraints | null
+      /** Best-effort extraction, or house defaults where it found nothing. NEVER a consumer's input (R5). */
+      suggestion: WriterConstraintValues
+      /** Which of the four the extraction actually recovered — the ones worth checking hardest. */
+      suggestedFields: readonly string[]
+    }
+  | { ok: false }
+
+export interface WriterConstraintsCardProps {
+  workspaceId: string
+  lensId: string | null
+  currentVersionId: string | null
+  currentVersionNumber: number | null
+  state: WriterConstraintsState
+  /**
+   * Which version the WRITER generates from, and whether it carries a confirmation.
+   *
+   * This card is pinned to the CURRENT version; the writer reads the APPROVED (Definitive) one, and
+   * for a live workspace whose lens was re-generated those are different rows. The confirmation is
+   * still recorded correctly — it just is not in force yet — so the card reports which version is
+   * live rather than asserting the writer was told something it was not.
+   *
+   * `null` means the page could not resolve it; the card then makes no claim in either direction.
+   */
+  applied?: { versionId: string | null; confirmed: boolean } | null
+}
+
+interface Draft {
+  /**
+   * The numerics are held as STRINGS while the operator types.
+   *
+   * Parsing on every keystroke destroys a half-typed value: clearing "20" to type "8" passes through
+   * "" and "2", and a number-typed state turns those into 0 or 2 and re-renders them into the box.
+   * The string is what the input shows; parsing happens once, on submit.
+   */
+  maxSentenceWords: string
+  maxParagraphSentences: string
+  forbidBodyQuestions: boolean
+  forbidBodyExclamations: boolean
+}
+
+function draftFrom(state: WriterConstraintsState): Draft {
+  const values: WriterConstraintValues =
+    state.ok && state.confirmed
+      ? state.confirmed
+      : state.ok
+        ? state.suggestion
+        : // Unreachable: the read-failed arm returns before a draft is needed. A neutral value here
+          // rather than a throw, because a render-time crash in a card is a lost onboarding page.
+          {
+            maxSentenceWords: 0,
+            maxParagraphSentences: 0,
+            forbidBodyQuestions: false,
+            forbidBodyExclamations: false,
+          }
+  return {
+    maxSentenceWords: String(values.maxSentenceWords),
+    maxParagraphSentences: String(values.maxParagraphSentences),
+    forbidBodyQuestions: values.forbidBodyQuestions,
+    forbidBodyExclamations: values.forbidBodyExclamations,
+  }
+}
+
+/**
+ * What the writer is doing with this lens, as one derived state.
+ *
+ * `in_force` — the version this card shows IS the promoted one the writer generates from.
+ * `other_confirmed` / `other_house` — a DIFFERENT version is promoted, with or without its own
+ *   confirmation. Both are ordinary for a live workspace whose lens was re-generated, because
+ *   auto-promotion is skipped once a workspace is live.
+ * `nothing_promoted` — no version is promoted at all; `prepareRun` refuses rather than falling back.
+ * `unknown` — the approved-version read failed. Not collapsed into any of the above.
+ */
+type WriterStatus = 'unknown' | 'nothing_promoted' | 'in_force' | 'other_confirmed' | 'other_house'
+
+/**
+ * The two renderings, keyed by the SAME state so neither can be taught a case the other misses.
+ *
+ * A `Record<WriterStatus, string>` is the enforcement: add a member to the union and TypeScript
+ * fails both tables until both answer it. That is the point — three review rounds in a row added a
+ * case to one branch and left its twin asserting something false.
+ */
+const CONFIRMED_STATUS_COPY: Record<WriterStatus, string> = {
+  in_force: "The writer is told these came from this publication's lens.",
+  other_confirmed:
+    'Not in force yet — the writer generates from the promoted version, using the constraints confirmed against that one. Promoting this version to Definitive is what puts these in effect.',
+  other_house:
+    'Not in force yet — the writer still generates from the promoted version, on house limits. Promoting this version to Definitive is what puts these in effect.',
+  nothing_promoted:
+    'Not in force yet — no version of this lens is promoted, so nothing generates from it at all. Promoting this version to Definitive is what puts these in effect.',
+  unknown: 'Could not check which version the writer is currently generating from.',
+}
+
+const UNCONFIRMED_STATUS_COPY: Record<WriterStatus, string> = {
+  in_force: 'this client runs on house limits',
+  other_confirmed:
+    'the writer generates from the promoted version, using the constraints confirmed against that one',
+  other_house: 'this client runs on house limits',
+  nothing_promoted: 'no version of this lens is promoted, so nothing generates from it at all',
+  unknown: 'we could not check what the writer generates from',
+}
+
+function CardShell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="rounded-lg border border-border bg-card p-4">
+      <div className="flex items-start gap-3">
+        <Ruler className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+        <div className="flex-1 space-y-2">
+          <p className="font-display text-sm font-semibold text-foreground">Writing constraints</p>
+          {children}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function formatDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    })
+  } catch {
+    return iso
+  }
+}
+
+export function WriterConstraintsCard({
+  workspaceId,
+  lensId,
+  currentVersionId,
+  currentVersionNumber,
+  state,
+  applied = null,
+}: WriterConstraintsCardProps) {
+  const router = useRouter()
+  const [draft, setDraft] = useState<Draft>(() => draftFrom(state))
+  const [editing, setEditing] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  /**
+   * The confirmation the SERVER just persisted, held until `router.refresh()` delivers it as a prop.
+   *
+   * `state` is a server prop and does not update when the write succeeds — it updates when the RSC
+   * refetch lands. Without this the card collapsed straight back to "Not confirmed — this client
+   * runs on house limits" immediately after the success toast, which reads as the write having
+   * failed, and reads that way for exactly as long as the refresh takes.
+   *
+   * The route already returns the values AS PERSISTED (read back from the row it wrote, not echoed
+   * from the request), so this is the server's answer rather than an optimistic guess. It is cleared
+   * by the version re-seed above: a new version's confirmation is a different question, and holding
+   * the old answer across that boundary is the R4 failure this card exists to avoid.
+   */
+  const [justConfirmed, setJustConfirmed] = useState<{
+    /** The version this write was FOR, captured at submit time. */
+    versionId: string
+    values: ConfirmedWriterConstraints
+  } | null>(null)
+
+  /**
+   * RE-SYNC ON VERSION CHANGE.
+   *
+   * `draft` is seeded from a prop, and a re-generate replaces the version underneath this card
+   * without unmounting it — so without this the operator would be looking at the PREVIOUS version's
+   * confirmation while the heading named the new one, and confirming would post values chosen
+   * against prose that no longer exists. That failure has recurred three times in this component
+   * family, which is why it is written as an explicit re-seed rather than left to a `key` the
+   * parent has to remember.
+   *
+   * The set-state-during-render form is React's documented way to adjust state when a prop changes;
+   * it re-renders immediately without an extra commit, and it works regardless of how the parent
+   * mounts this component.
+   */
+  const [seededForVersionId, setSeededForVersionId] = useState<string | null>(currentVersionId)
+  if (seededForVersionId !== currentVersionId) {
+    setSeededForVersionId(currentVersionId)
+    setDraft(draftFrom(state))
+    setEditing(false)
+    setJustConfirmed(null)
+  }
+
+  if (!lensId || !currentVersionId || currentVersionNumber == null) return null
+
+  // The read failed. Say so, and offer NO confirm action: the write is an unconditional UPDATE, so
+  // confirming from this state could replace values a person already chose with a regex's guess.
+  if (!state.ok) {
+    return (
+      <CardShell>
+        <p className="font-sans text-sm text-amber-700">
+          Could not check which writing constraints are confirmed. Reload to try again — confirming
+          now could overwrite values that are already set.
+        </p>
+      </CardShell>
+    )
+  }
+
+  const { suggestion, suggestedFields } = state
+
+  /**
+   * The confirmation to DISPLAY: the server's, unless our own write is newer and still about this
+   * version.
+   *
+   * Two guards, and the local value loses both ties — a local override is a bridge across one
+   * refresh, not a second store.
+   *
+   * VERSION-TAGGED. `handleSubmit` closes over `currentVersionId` at click time, so a response that
+   * lands after a re-generate is about a version this card no longer shows. Clearing on the version
+   * change is not enough on its own: the in-flight continuation runs AFTER that clear and would
+   * resurrect the old values under the new version's name — the cross-version leak R4 exists to
+   * prevent, arriving through the fix for the stale-prop bug.
+   *
+   * SUPERSEDED BY A FRESHER SERVER ANSWER. Held only until the refetch catches up, compared on
+   * `confirmedAt`. Without that, another operator's later write to the same version stays invisible
+   * behind this operator's own cache for as long as the card is mounted — round 1's stale-prop bug
+   * inverted into a stale-local-state bug.
+   */
+  const pending =
+    justConfirmed && justConfirmed.versionId === currentVersionId ? justConfirmed.values : null
+  const confirmed =
+    pending && (!state.confirmed || state.confirmed.confirmedAt < pending.confirmedAt)
+      ? pending
+      : state.confirmed
+
+  /** The state as DISPLAYED — what any reset must return to, so Cancel cannot rewind past a write. */
+  const effectiveState: WriterConstraintsState = { ...state, confirmed }
+
+  /**
+   * `Number`, not `parseInt`. `parseInt('12.5', 10)` is `12`: it stops at the decimal point and
+   * hands the validator a whole number, so an operator who typed 12.5 would be shown a success
+   * toast for a limit of 12 — a value neither the client nor the operator chose, which is the exact
+   * defect confirmation exists to remove. `Number('12.5')` is `12.5`, which the validator's
+   * `Number.isInteger` check then refuses, keeping the refusal on the server's definition of
+   * plausible rather than on the browser's parse.
+   *
+   * The empty string maps to NaN rather than `Number('')`'s 0, so a cleared field reports "must be
+   * a whole number" instead of a confusing band error about zero.
+   */
+  const numeric = (raw: string) => (raw.trim() === '' ? Number.NaN : Number(raw))
+
+  const parsed = validateWriterConstraintValues({
+    maxSentenceWords: numeric(draft.maxSentenceWords),
+    maxParagraphSentences: numeric(draft.maxParagraphSentences),
+    forbidBodyQuestions: draft.forbidBodyQuestions,
+    forbidBodyExclamations: draft.forbidBodyExclamations,
+  })
+
+  async function handleSubmit() {
+    if (!parsed.ok || isSubmitting) return
+    setIsSubmitting(true)
+    try {
+      const res = await fetch(
+        `/api/clients/${workspaceId}/master-lens/${lensId}/writer-constraints`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          // Exactly the four values and the version they belong to. Nothing derived client-side —
+          // the timestamp and the confirming user are the server's to decide, and sending a
+          // provenance or derived-fields hint would let the browser influence what the block claims.
+          body: JSON.stringify({
+            version_id: currentVersionId,
+            max_sentence_words: parsed.values.maxSentenceWords,
+            max_paragraph_sentences: parsed.values.maxParagraphSentences,
+            forbid_body_questions: parsed.values.forbidBodyQuestions,
+            forbid_body_exclamations: parsed.values.forbidBodyExclamations,
+          }),
+          signal: AbortSignal.timeout(60_000),
+        },
+      )
+
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string }
+        toast.error(body?.error ?? `Could not save the constraints (${res.status})`)
+        return
+      }
+
+      // The values AS PERSISTED, so the summary below can show the confirmation immediately instead
+      // of reverting to "Not confirmed" until the refetch lands. A body we cannot parse is not an
+      // error — the write succeeded — so the card simply waits for `router.refresh()` as before.
+      const body = (await res.json().catch(() => ({}))) as {
+        constraints?: ConfirmedWriterConstraints
+      }
+      // Tagged with the version this write was FOR — `currentVersionId` as closed over at click
+      // time, not as it may be by the time the response lands.
+      if (body?.constraints && currentVersionId) {
+        setJustConfirmed({ versionId: currentVersionId, values: body.constraints })
+      }
+
+      toast.success('Writing constraints confirmed')
+      setEditing(false)
+      router.refresh()
+    } catch (err) {
+      toast.error((err as Error).message || 'Could not save the constraints')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const numberField = (
+    id: string,
+    label: string,
+    key: 'maxSentenceWords' | 'maxParagraphSentences',
+    band: { min: number; max: number },
+  ) => (
+    <div className="space-y-1">
+      <label htmlFor={id} className="font-sans text-xs text-muted-foreground">
+        {label}
+      </label>
+      <Input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        min={band.min}
+        max={band.max}
+        value={draft[key]}
+        // The raw string, unparsed. See the `Draft` docblock.
+        onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
+        disabled={isSubmitting}
+      />
+      <p className="font-sans text-xs text-muted-foreground">
+        {band.min}–{band.max}
+      </p>
+    </div>
+  )
+
+  const toggleField = (
+    id: string,
+    label: string,
+    key: 'forbidBodyQuestions' | 'forbidBodyExclamations',
+  ) => (
+    <label htmlFor={id} className="flex items-center gap-2 font-sans text-sm text-foreground">
+      <input
+        id={id}
+        type="checkbox"
+        checked={draft[key]}
+        onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.checked }))}
+        disabled={isSubmitting}
+        className="h-4 w-4 rounded border-border"
+      />
+      {label}
+    </label>
+  )
+
+  /**
+   * Is the confirmation the operator is looking at the one the writer actually applies?
+   *
+   * `true` only on positive evidence that the applied version IS this version. `false` on positive
+   * evidence that it is a different one. `null` when we could not find out — never collapsed into
+   * either, because "we don't know" and "yes" are exactly the two the provenance claim must not
+   * confuse.
+   *
+   * `justConfirmed` is deliberately not consulted: a write to the current version does not promote
+   * it, so a confirmation made moments ago is in force only if the current version was already the
+   * approved one — which is precisely what `applied.versionId` reports.
+   *
+   * `applied.confirmed` is the SECOND thing the not-in-force branch needs, and getting it wrong is
+   * its own false claim. The promoted version may carry a confirmation of its own — an earlier
+   * round of this same card — in which case the writer is on THOSE limits, not house limits. Saying
+   * "on house limits" there is the same shape of error as claiming provenance that does not exist,
+   * just pointing the other way.
+   */
+  /**
+   * WHAT THE WRITER IS ACTUALLY DOING — derived ONCE, for both branches below.
+   *
+   * This started as a boolean on the confirmed branch. Then `applied.confirmed` had to be handled,
+   * and was added to both branches. Then "nothing is promoted at all" had to be handled, and was
+   * added to ONE — leaving the unconfirmed branch telling an operator "this client runs on house
+   * limits … generation works either way" for a workspace where `prepareRun` actually refuses.
+   *
+   * Three rounds, the same shape each time: a new case taught to one of two twins. A single derived
+   * state is what stops the fourth — adding a case here forces both renderers to answer it, because
+   * the union is exhaustive and TypeScript will not let either quietly fall through.
+   */
+  const writerStatus: WriterStatus =
+    applied === null
+      ? 'unknown'
+      : applied.versionId === null
+        ? 'nothing_promoted'
+        : applied.versionId === currentVersionId
+          ? 'in_force'
+          : applied.confirmed
+            ? 'other_confirmed'
+            : 'other_house'
+
+  const summary = (values: WriterConstraintValues) =>
+    `${values.maxSentenceWords} words per sentence · ${values.maxParagraphSentences} sentences per paragraph · ` +
+    `rhetorical questions ${values.forbidBodyQuestions ? 'forbidden' : 'allowed'} in body · ` +
+    `exclamation points ${values.forbidBodyExclamations ? 'forbidden' : 'allowed'} in body`
+
+  return (
+    <CardShell>
+      {confirmed ? (
+        <p className="font-sans text-sm text-muted-foreground">
+          Confirmed{confirmed.confirmedByName ? ` by ${confirmed.confirmedByName}` : ''} on{' '}
+          {formatDate(confirmed.confirmedAt)}, against{' '}
+          <strong className="text-foreground">v{confirmed.versionNumber}</strong> —{' '}
+          {summary(confirmed)}.{' '}
+          {/*
+            The provenance claim, made ONLY when the version the writer reads is the version these
+            values are on. Anything else would be the failure this whole feature removes: a
+            confident sentence about what the writer was told, backed by evidence about a different
+            row. `inForce` is false in the live-workspace re-generate window, and `applied === null`
+            when the page could not resolve the approved version at all.
+          */}
+          {CONFIRMED_STATUS_COPY[writerStatus]}
+        </p>
+      ) : (
+        <p className="font-sans text-sm text-muted-foreground">
+          {/*
+            The SAME five states as the confirmed branch, read off the SAME derivation. Both false
+            claims this branch used to make came from answering the question separately: it said
+            "house limits" when the promoted version had its own confirmation, and again when
+            nothing was promoted at all — where generation does not fall back, it refuses.
+          */}
+          Not confirmed — {UNCONFIRMED_STATUS_COPY[writerStatus]} ({summary(suggestion)} is only a
+          suggestion).
+          {/*
+            "Generation works either way" is true of every state EXCEPT the one where nothing is
+            promoted, in which case generation does not run at all — and this card is not the reason.
+          */}
+          {writerStatus === 'nothing_promoted'
+            ? ' Confirming is optional and the workspace does not wait on it.'
+            : ' Optional: the workspace does not wait on it, and generation works either way.'}
+          {suggestedFields.length > 0
+            ? ' The values below were read out of the lens automatically and are often wrong — check each one.'
+            : ' Nothing could be read out of the lens, so the values below are house defaults.'}
+        </p>
+      )}
+
+      {editing ? (
+        <div className="space-y-3 pt-1">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {numberField(
+              'writer-max-sentence-words',
+              'Max words per sentence',
+              'maxSentenceWords',
+              PLAUSIBLE_SENTENCE_WORDS,
+            )}
+            {numberField(
+              'writer-max-paragraph-sentences',
+              'Max sentences per paragraph',
+              'maxParagraphSentences',
+              PLAUSIBLE_PARAGRAPH_SENTENCES,
+            )}
+          </div>
+          <div className="space-y-1.5">
+            {toggleField(
+              'writer-forbid-questions',
+              'Forbid rhetorical questions in body text',
+              'forbidBodyQuestions',
+            )}
+            {toggleField(
+              'writer-forbid-exclamations',
+              'Forbid exclamation points in body text',
+              'forbidBodyExclamations',
+            )}
+          </div>
+
+          {!parsed.ok ? (
+            <p className="font-sans text-sm text-amber-700">{parsed.error}</p>
+          ) : null}
+
+          <p className="font-sans text-xs text-muted-foreground">
+            Confirming records these against v{currentVersionNumber}. Editing the lens later creates
+            a new version, which starts unconfirmed.
+          </p>
+
+          <div className="flex gap-2">
+            <Button onClick={handleSubmit} disabled={!parsed.ok || isSubmitting}>
+              {isSubmitting ? 'Saving…' : 'Confirm constraints'}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                // From what the card DISPLAYS, not from the raw prop. Straight after a confirm the
+                // prop is still pre-refresh, so resetting from it would rewind the form past the
+                // operator's own write and back to the regex's suggestion — and a second save from
+                // there overwrites a real confirmation with a guess.
+                setDraft(draftFrom(effectiveState))
+                setEditing(false)
+              }}
+              disabled={isSubmitting}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setEditing(true)}
+          className="pt-1 font-sans text-sm text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground"
+        >
+          {confirmed ? 'Change these constraints' : 'Review and confirm constraints'}
+        </button>
+      )}
+    </CardShell>
+  )
+}

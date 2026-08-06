@@ -17,12 +17,36 @@ import {
   renderConstraintsBlock,
   buildLensPromptBlock,
   lensPromptWithoutConstraints,
+  HOUSE_RESOLVED_CONSTRAINTS,
   NO_LENS_SENTINEL,
   CONSTRAINTS_HEADING,
+  CONFIRMED_HEADING,
+  type DerivedConstraints,
 } from '@/lib/lens/writer-constraints'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { buildContainedBlock } from '@/lib/lens/fidelity-sample'
 import { REQUIRED_H2_SECTIONS } from '@/lib/clients/master-lens-validator'
+import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints'
+
+/**
+ * Wrap a bare `DerivedConstraints` for the renderer, on the UNCONFIRMED branch.
+ *
+ * Extraction's output can only ever reach the renderer this way — it is a pre-fill and never a
+ * resolution (R5) — so handing it to the confirmed branch would be testing a state the system
+ * cannot produce. `confirmed()` exists for values a person actually accepted.
+ */
+const asHouse = (constraints: DerivedConstraints) => ({
+  constraints,
+  provenance: 'house' as const,
+  confirmedForVersionId: null,
+})
+
+/** The shape a version row carrying a confirmation resolves to. */
+const confirmed = (constraints: DerivedConstraints) => ({
+  constraints,
+  provenance: 'confirmed' as const,
+  confirmedForVersionId: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+})
 
 const XYZ2_PHRASING = `
 ## Tone & Style
@@ -110,16 +134,17 @@ describe('extraction against the phrasing the synthesiser actually produces', ()
   })
 })
 
-describe('the honesty condition — the block never claims a provenance it cannot back', () => {
+describe('the honesty condition — the block claims provenance only when a person supplied it', () => {
   it('makes NO derivation claim, even when extraction matched every field', () => {
-    // This is the assertion that changed, and it is the point of the change. The heading used to
+    // AE1, and THE scenario that must survive the claim's re-introduction. The heading used to
     // claim the client's own lens whenever extraction had matched anything — and extraction is
     // wrong on 24 of 45 realistic lens lines, five of them inventing a limit the client never
-    // stated. The claim is withdrawn until an operator confirms the values; then it keys on
+    // stated. A lens whose every field extracts cleanly is precisely the input that used to flip
+    // the claim on, so it is the input that proves the key has genuinely moved. It now keys on
     // CONFIRMATION rather than on whether a regex matched.
     const c = deriveConstraintsFromLens(XYZ2_PHRASING)
     expect(c.derivedFields).toHaveLength(4) // extraction did match — and it still must not claim
-    const block = renderConstraintsBlock(c)
+    const block = renderConstraintsBlock(asHouse(c))
     expect(block).not.toContain('derived from')
     expect(block).toContain('apply to every publication')
   })
@@ -127,7 +152,7 @@ describe('the honesty condition — the block never claims a provenance it canno
   it('makes no derivation claim for a lens that states no limits either', () => {
     const c = deriveConstraintsFromLens('## Tone & Style\n\nWrite with warmth and clarity.')
     expect(c.derivedFields).toEqual([])
-    const block = renderConstraintsBlock(c)
+    const block = renderConstraintsBlock(asHouse(c))
     expect(block).not.toContain('derived from')
     expect(block).toContain('apply to every publication')
   })
@@ -186,20 +211,108 @@ describe('the honesty condition — the block never claims a provenance it canno
     expect(buildLensPromptBlock(quotesSentinel)).toBe(BLOCK + quotesSentinel)
   })
 
-  it('the heading is the MEASURED wording, byte-for-byte', () => {
-    // The ONE place this file spells the heading out, and it is deliberate.
+  it('both headings are the MEASURED wording, byte-for-byte', () => {
+    // The ONE place this file spells either heading out, and it is deliberate.
     //
-    // Every other needle now imports CONSTRAINTS_HEADING, because a re-spelled needle goes stale on
-    // a rename: that is how the ordering guard's `indexOf` became `-1 < 232`, and how three
-    // `.not.toContain` guards came to hold no matter what was emitted. Deriving them fixes that.
+    // Every other needle imports CONSTRAINTS_HEADING or CONFIRMED_HEADING, because a re-spelled
+    // needle goes stale on a rename: that is how the ordering guard's `indexOf` became `-1 < 232`,
+    // and how three `.not.toContain` guards came to hold no matter what was emitted. Deriving them
+    // fixes that.
     //
-    // But deriving them ALL would mean a rename sails through the whole suite — and the wording is
-    // load-bearing, not cosmetic. It is arm C/D's, the only measured wording that is also TRUE of a
-    // house value. So the literal lives here, once. Changing the heading must come to this line and
-    // argue with this comment, instead of quietly passing 61 tests.
+    // But deriving them ALL would mean a rename sails through the whole suite — and both wordings
+    // are load-bearing, not cosmetic. They are arm D's and arm E's, and the D → E step is the only
+    // heading contrast the spike found significant. So the literals live here, once each. Changing
+    // either heading must come to this line and argue with this comment, instead of quietly passing
+    // the suite.
     expect(CONSTRAINTS_HEADING).toBe(
       '### HOUSE STYLE CONSTRAINTS (apply to every publication — these are hard limits)',
     )
+    expect(CONFIRMED_HEADING).toBe(
+      '### STRUCTURED CONSTRAINTS (derived from this lens — these are hard limits)',
+    )
+  })
+
+  it('the CONFIRMED block is pinned whole too — the claim rides one heading and nothing else', () => {
+    // The confirmed twin of the pin above, and it is not optional. One pin leaves the OTHER branch's
+    // body free to grow a provenance sentence, and a claim is a claim wherever it sits. Pinning both
+    // means the two blocks differ by exactly one line — the heading — which is the whole design.
+    const CONFIRMED_BLOCK = [
+      CONFIRMED_HEADING,
+      '',
+      '- max_sentence_words: 12',
+      '- max_paragraph_sentences: 2',
+      '- rhetorical_questions_in_body: forbidden in body',
+      '',
+      'Every sentence and paragraph you write must satisfy these before you consider the piece done.',
+      '',
+      '',
+    ].join('\n')
+
+    const values = {
+      maxSentenceWords: 12,
+      maxParagraphSentences: 2,
+      forbidBodyQuestions: true,
+      forbidBodyExclamations: false,
+      questionExemption: null,
+      exclamationExemption: null,
+      derivedFields: [],
+    }
+
+    const REALISTIC = XYZ2_PHRASING + '\n\n' + 'Write plainly and keep the reader with you. '.repeat(120)
+    for (const lens of [XYZ2_PHRASING, 'Write with warmth.', REALISTIC]) {
+      expect(buildLensPromptBlock(lens, confirmed(values))).toBe(CONFIRMED_BLOCK + lens)
+    }
+
+    // The two blocks differ by the heading LINE and nothing else — asserted by construction rather
+    // than by eye, so a body sentence added to either one fails here as well as in its own pin.
+    const houseLines = buildLensPromptBlock('x', asHouse(values)).split('\n')
+    const confirmedLines = buildLensPromptBlock('x', confirmed(values)).split('\n')
+    expect(houseLines.length).toBe(confirmedLines.length)
+    expect(houseLines.filter((l, i) => l !== confirmedLines[i])).toEqual([CONSTRAINTS_HEADING])
+  })
+
+  it('DOES claim this publication’s lens once a person confirmed the values (AE2)', () => {
+    // The other branch. Confirmation is what makes the sentence true, so it is what turns it on —
+    // and this is the spike's own open question taken up: a TRUTHFUL "derived from this lens".
+    const block = renderConstraintsBlock(
+      confirmed({ ...HOUSE_RESOLVED_CONSTRAINTS.constraints, maxSentenceWords: 18 }),
+    )
+    expect(block).toContain('derived from this lens')
+    expect(block).not.toContain('apply to every publication')
+    expect(block).toContain('max_sentence_words: 18')
+  })
+
+  it('each branch emits its OWN heading — the two are not interchangeable', () => {
+    // Which heading each branch reaches for. The wordings themselves are pinned once, above; this
+    // pins the ROUTING, so swapping the two consts in the ternary fails here even though both
+    // strings are still byte-correct.
+    const headingOf = (block: string) => block.split('\n')[0]
+    expect(headingOf(renderConstraintsBlock(asHouse(HOUSE_RESOLVED_CONSTRAINTS.constraints)))).toBe(
+      CONSTRAINTS_HEADING,
+    )
+    expect(
+      headingOf(renderConstraintsBlock(confirmed(HOUSE_RESOLVED_CONSTRAINTS.constraints))),
+    ).toBe(CONFIRMED_HEADING)
+  })
+
+  it('defaults to the house branch when a caller passes no resolution', () => {
+    // The safe arm. A new call site that forgets the second argument must make NO claim, not the
+    // strongest one available.
+    expect(buildLensPromptBlock('Write with warmth.')).toContain('apply to every publication')
+    expect(buildLensPromptBlock('Write with warmth.')).not.toContain('derived from this lens')
+  })
+
+  it('a confirmed client’s values beat what the prose appears to say', () => {
+    const lens = 'Sentences are 6-8 words.'
+    const out = buildLensPromptBlock(
+      lens,
+      confirmed({ ...HOUSE_RESOLVED_CONSTRAINTS.constraints, maxSentenceWords: 12 }),
+    )
+    expect(out).toContain('max_sentence_words: 12')
+    // NOT 8. What a person confirmed wins over what a regex reads, which is the point of confirming.
+    expect(out).not.toContain('max_sentence_words: 8')
+    expect(out.indexOf(CONFIRMED_HEADING)).toBeGreaterThanOrEqual(0)
+    expect(out.indexOf(CONFIRMED_HEADING)).toBeLessThan(out.indexOf(lens))
   })
 
   it('lensPromptWithoutConstraints returns its argument and nothing else', () => {
@@ -407,7 +520,7 @@ describe('defects found by re-reviewing the first round of fixes', () => {
       'Rhetorical questions appear only in the closing engagement prompt at the very end of the piece and nowhere else in the body copy whatsoever.',
     )
     expect(c.forbidBodyQuestions).toBe(true)
-    expect(renderConstraintsBlock(c)).toContain('rhetorical_questions_in_body: forbidden in body')
+    expect(renderConstraintsBlock(asHouse(c))).toContain('rhetorical_questions_in_body: forbidden in body')
   })
 
   it('an empty reconstruction is as lens-less as the sentinel', () => {
@@ -602,7 +715,7 @@ describe('the rendered carve-out is the lens’s own', () => {
     const c = deriveConstraintsFromLens(
       'Exclamation points appear only in pull-quotes.\nRhetorical questions appear only in the closing engagement prompt, never in body text.',
     )
-    const block = renderConstraintsBlock(c)
+    const block = renderConstraintsBlock(asHouse(c))
     expect(block).toContain('exclamation_points_in_body: forbidden (allowed only in pull-quotes)')
     expect(block).toContain('rhetorical_questions_in_body: forbidden (allowed only in the closing engagement prompt)')
     expect(block).not.toContain('allowed only in headlines')
@@ -610,7 +723,7 @@ describe('the rendered carve-out is the lens’s own', () => {
 
   it('states a bare prohibition when the lens names no carve-out', () => {
     const c = deriveConstraintsFromLens('Rhetorical questions never appear in body text.')
-    expect(renderConstraintsBlock(c)).toContain('rhetorical_questions_in_body: forbidden in body')
+    expect(renderConstraintsBlock(asHouse(c))).toContain('rhetorical_questions_in_body: forbidden in body')
   })
 })
 
@@ -649,7 +762,13 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     for (const [i, site] of sites.entries()) {
       const firstLine = site.split('\n')[1] ?? ''
       expect(
-        /\$\{(?:buildLensPromptBlock|lensPromptWithoutConstraints)\(lensMarkdown\)\}/.test(firstLine),
+        // The constrained form takes the RESOLVED constraints as a second argument, and the
+        // argument NAME is pinned with the helper name. A site passing something else — a freshly
+        // derived value, say — is a site that stopped sharing the one resolution KTD4 requires, and
+        // must not read as compliant here.
+        /\$\{(?:buildLensPromptBlock\(lensMarkdown, writerConstraints\)|lensPromptWithoutConstraints\(lensMarkdown\))\}/.test(
+          firstLine,
+        ),
         `CREATOR LENS site ${i + 1} interpolates the lens without choosing a helper: ${firstLine}`,
       ).toBe(true)
     }
@@ -692,10 +811,84 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     // all eight generalised past the evidence, so the count is pinned here — raising it is a
     // deliberate act that must come with a measurement.
     const src = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
-    const constrained = src.match(/\$\{buildLensPromptBlock\(lensMarkdown\)\}/g) ?? []
+    const constrained = src.match(/\$\{buildLensPromptBlock\(lensMarkdown, writerConstraints\)\}/g) ?? []
     const plain = src.match(/\$\{lensPromptWithoutConstraints\(lensMarkdown\)\}/g) ?? []
     expect(constrained).toHaveLength(2)
     expect(plain).toHaveLength(6)
+  })
+})
+
+describe('the confirmed columns travel with the row the caller already loads (U5, structural)', () => {
+  /**
+   * Every `lens_versions` select that feeds a consumer must name all seven columns.
+   *
+   * `resolveWriterConstraints` throws at runtime on a row missing them — a narrowed select would
+   * otherwise make every client silently resolve to house defaults, replacing a confirmed
+   * publication's limits with ours and saying nothing. This is that guarantee one step earlier,
+   * where it costs a red test rather than a failed generation.
+   *
+   * It also stands in for the composition the type system refused: `supabase-js` parses select
+   * strings at the type level, so an interpolated column list degrades every row to
+   * `GenericStringError`. The lists are hand-written by necessity, and bound here by choice.
+   */
+  const readSrc = (file: string) => readFileSync(join(process.cwd(), file), 'utf8')
+
+  /** A PostgREST column list as whole names, so no assertion can be satisfied by a substring. */
+  const selectTokens = (list: string) =>
+    list
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean)
+
+  /**
+   * Every name `resolveWriterConstraints` requires to be present on the row.
+   *
+   * `id` and `version_number` are not in `WRITER_CONSTRAINT_COLUMNS` — they ride along in the select
+   * strings — but the resolver's presence loop THROWS on either, and the onboarding page calls it
+   * unguarded, so dropping one crashes a page render rather than degrading. Derived from the
+   * constant rather than restated, so a column added there is required here too.
+   */
+  const REQUIRED_VERSION_COLUMNS = ['id', 'version_number', ...WRITER_CONSTRAINT_COLUMNS]
+
+  it('pipeline.ts names every column in all three run selects', () => {
+    const src = readSrc('src/lib/automation/pipeline.ts')
+    const selects = src.split('lens_versions!runs_lens_version_id_fkey (').slice(1)
+    // Non-vacuity: three is the count U5 widened. Merging or adding one is a deliberate act that
+    // should land here, not slip past a loop that iterates nothing.
+    expect(selects.length, 'expected three run selects joining lens_versions').toBe(3)
+
+    for (const [i, blockSrc] of selects.entries()) {
+      // TOKENS, not a substring. `expect(columns).toContain('id')` is satisfied by the `id` inside
+      // `writer_forbid_body_questions` — so the `id` pin passed with `id` deleted from the select,
+      // which is the whole failure this test exists to catch. Everything up to the nested
+      // `lenses!…(` join is the top-level column list; split it on commas and compare whole names.
+      const columns = selectTokens(blockSrc.split(')')[0].split('lenses!')[0])
+      for (const column of REQUIRED_VERSION_COLUMNS) {
+        expect(columns, `run select ${i + 1} does not name ${column}`).toContain(column)
+      }
+    }
+  })
+
+  it('approved-lens.ts names every column in its shared list', () => {
+    const src = readSrc('src/lib/lens/approved-lens.ts')
+    const match = src.match(/const VERSION_COLUMNS =\s*\n?\s*'([^']*)'/)
+    expect(match, 'VERSION_COLUMNS is no longer a single string literal').not.toBeNull()
+    // Same whole-name comparison, and the same two riders: the onboarding page feeds THIS row to
+    // `resolveWriterConstraints`, which THROWS on a missing `id` or `version_number` rather than
+    // degrading — so dropping either would crash the page render.
+    const columns = selectTokens(match![1])
+    for (const column of REQUIRED_VERSION_COLUMNS) {
+      expect(columns, `VERSION_COLUMNS does not name ${column}`).toContain(column)
+    }
+  })
+
+  it('resolves ONCE per artifact, not once per prompt or once per field', () => {
+    // Two prompt branches read `writerConstraints` and only one runs per artifact, so a resolution
+    // moved down beside either call site would still look correct — and would become a second
+    // resolution the moment a third branch appeared. One call, at the top, from the row in hand.
+    const src = readSrc('src/lib/automation/pipeline.ts')
+    expect(src.match(/resolveWriterConstraints\(/g) ?? []).toHaveLength(1)
+    expect(src).toContain('const writerConstraints = resolveWriterConstraints(lensVersion)')
   })
 })
 
