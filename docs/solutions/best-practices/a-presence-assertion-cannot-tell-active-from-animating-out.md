@@ -331,10 +331,10 @@ are pinning, and prove the assertion has a reachable failing state.**
   — the corpus's main vacuity writeup. Same family: a check bound to something adjacent to what it
   claims to measure.
 - [`../ui-bugs/wizard-back-nav-keepalive-generation-state.md`](../ui-bugs/wizard-back-nav-keepalive-generation-state.md)
-  — what `keepAliveStepIds` is *for* (surviving back-navigation without aborting in-flight
-  generation), and the current account of it; the archived sibling below is where the prop was
-  actually introduced, and this doc extended it from two ids to four. The testing consequence
-  documented here is the cost of that design, and belongs in view of anyone re-enabling it.
+  — the same component from the runtime side: `WizardAccordion` unmounts inactive steps, which is
+  what `keepAliveStepIds` exists to prevent and why in-flight generation dies with a step change.
+  It also records that the prop has never been switched on. The testing consequence documented here
+  is one of the costs of switching it on, and belongs in view of anyone who does.
 - [`../ui-bugs/react-accordion-unmount-aborting-async-content-generation.md`](../ui-bugs/react-accordion-unmount-aborting-async-content-generation.md)
   — archived/superseded, and the same component from the opposite direction: there the unmount was
   too eager and destroyed in-flight work; here the deferred unmount defeats an assertion.
