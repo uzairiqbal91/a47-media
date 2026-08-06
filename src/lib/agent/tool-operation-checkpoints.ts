@@ -12,7 +12,21 @@ const checkpointIdList = z.array(checkpointId).max(100)
  * but `.strict()` rejects them and leaves the operation unsettled (`INVALID_HANDLER_RESULT`),
  * which is exactly how research→content died after ENG-193 unblocked the fence (ENG-193).
  * Zod's default object parse strips unrecognized keys; that is the intended contract here.
+ *
+ * Keep this set in lockstep with the real orchestrator returns asserted by
+ * `pipeline-checkpoint-contracts.test.ts`. The strip reporter treats these as expected
+ * silence — anything else is the provider-leak class ENG-218 wants visible.
  */
+export const INTENTIONAL_CHECKPOINT_STRIP_KEYS: ReadonlySet<string> = new Set([
+  'storyboardData',
+  'contentData',
+  'gatedForApproval',
+  'format',
+  'isCarousel',
+  'isAudio',
+  'isGraphicQueued',
+])
+
 const pipelineCheckpoint = <T extends z.ZodRawShape>(shape: T) => z.object(shape)
 
 const skippedArtifactCheckpoint = z.union([

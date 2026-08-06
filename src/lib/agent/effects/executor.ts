@@ -38,6 +38,7 @@ import {
   type AgentEffectCommand,
   type AgentEffectSuccessResponse,
 } from './command-contracts'
+import { reportStrippedCheckpointKeys } from './report-stripped-checkpoint-keys'
 
 export type AgentEffectExecutorErrorCode =
   | 'INVALID_COMMAND'
@@ -327,16 +328,27 @@ function projectRegisteredValue(
   value: unknown,
   schema: { safeParse(value: unknown): { success: true; data: unknown } | { success: false } },
   render: (value: unknown) => unknown,
-  renderedSchema: {
-    safeParse(value: unknown): { success: true; data: unknown } | { success: false }
-  } = schema,
+  options: {
+    renderedSchema?: {
+      safeParse(value: unknown): { success: true; data: unknown } | { success: false }
+    }
+    stripReport?: { toolName: string; operationKey: string }
+  } = {},
 ): Record<string, unknown> {
   const parsed = schema.safeParse(value)
   if (!parsed.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
+  if (options.stripReport) {
+    reportStrippedCheckpointKeys({
+      value,
+      parsed: parsed.data,
+      toolName: options.stripReport.toolName,
+      operationKey: options.stripReport.operationKey,
+    })
+  }
   const rendered = render(parsed.data)
-  const renderedOutput = renderedSchema.safeParse(rendered)
+  const renderedOutput = (options.renderedSchema ?? schema).safeParse(rendered)
   if (!renderedOutput.success) {
     throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
@@ -383,6 +395,17 @@ export function coerceHandlerSafeError(value: unknown): {
       code: 'EXECUTION_FAILED',
       ...(message.length > 0 ? { message } : {}),
     }
+  }
+  // A non-Error value carrying `code` was BUILT as a safe error and failed the strict schema, so the
+  // handler violated the contract — refuse loudly rather than rewriting it as a generic failure. The
+  // checks above run first on purpose: `AgentEffectExecutorError` also carries `code`, and coercing
+  // real runtime failures is the ENG-191 fix this guard must not undo.
+  if (
+    typeof value === 'object'
+    && value !== null
+    && Object.prototype.hasOwnProperty.call(value, 'code')
+  ) {
+    throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
   }
   return {
     code: 'EXECUTION_FAILED',
@@ -831,12 +854,18 @@ export async function executeAgentEffectCommand(
     value,
     checkpoint.schema,
     checkpoint.renderSafeCheckpoint,
+    {
+      stripReport: {
+        toolName: command.toolName,
+        operationKey: command.operationKey,
+      },
+    },
   )
   const projectFinal = (value: unknown) => projectRegisteredValue(
     value,
     registration.outputSchema,
     registration.renderSafeResult,
-    registration.safeOutputSchema,
+    { renderedSchema: registration.safeOutputSchema },
   )
   const effects = createHandlerEffects({
     ledger: effectLedger,
