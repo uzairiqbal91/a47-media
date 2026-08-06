@@ -99,12 +99,10 @@ export async function getDueAutomations(
     }
 
     if (automation.schedule_type === 'daily') {
-      // Check if already run in the last 23 hours
       if (lastRun && lastRun >= twentyThreeHoursAgo) {
         return false
       }
 
-      // Check if current time matches schedule_time in user's timezone
       if (!automation.schedule_time) {
         return false
       }
@@ -119,7 +117,6 @@ export async function getDueAutomations(
     }
 
     if (automation.schedule_type === 'weekly') {
-      // Check if already run in the last 23 hours
       if (lastRun && lastRun >= twentyThreeHoursAgo) {
         return false
       }
@@ -128,7 +125,6 @@ export async function getDueAutomations(
         return false
       }
 
-      // Check if today is a scheduled day
       const currentDayInTz = getCurrentDayInTimezone(automation.timezone || 'UTC')
       if (!automation.schedule_days.includes(currentDayInTz)) {
         return false

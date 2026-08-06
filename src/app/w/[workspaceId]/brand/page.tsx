@@ -39,7 +39,6 @@ interface BrandDoc {
   currentUserDisplayName: string
 }
 
-/** One labelled fact for the Visual Identity summary. */
 function IdentityFact({ label, value }: { label: string; value: string }) {
   if (!value?.trim()) return null
   return (

@@ -327,13 +327,9 @@ function RefinedPromptCard({
   const isActive = isLatest && swapState !== 'idle' && swapState !== 'approved'
   const rotatingMsg = useRotatingMessage(isLatest && isSwapLoading)
 
-  // The prompt to use for all actions (edited or original)
   const activePrompt = editedPrompt
-
-  // Truncate to "Refined prompt · first few words..."
   const promptPreview = activePrompt.split(/\s+/).slice(0, 4).join(' ') + '...'
 
-  // Determine step statuses
   const getStepStatuses = (): { refine: StepStatus; image: StepStatus; video: StepStatus } => {
     if (swapState === 'idle') return { refine: 'done', image: 'pending', video: 'pending' }
     if (swapState === 'generating') return { refine: 'done', image: 'active', video: 'pending' }
@@ -753,9 +749,6 @@ export function RefinementChatMessages({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latestRefinedPromptText])
 
-  // Frame generation is now manual — user clicks "Generate now" button.
-  // This avoids burning credits on every prompt refinement iteration.
-
   async function handleSwapFrame(refinedPrompt: string, editedImagePrompt?: string) {
     if (!swapFrameConfig?.videoId) return
 
@@ -767,14 +760,11 @@ export function RefinementChatMessages({
     setSwapPromptForGenerate(refinedPrompt)
 
     try {
-      // Capture first frame from original video → upload to Supabase → use as reference for Seedream img2img
-      // This preserves scene composition (background, lighting, objects) while applying prompt changes
-      // Timeout: if capture/upload takes >20s, proceed without reference image
+      // Capture first frame as img2img reference; proceed without it after 20s timeout.
       let referenceFrameUrl: string | undefined
       if (swapFrameConfig.videoUrl) {
         const captureTimeout = new Promise<null>(resolve => setTimeout(() => resolve(null), 20_000))
         referenceFrameUrl = (await Promise.race([captureAndUploadFrame(swapFrameConfig.videoUrl), captureTimeout])) ?? undefined
-        console.log(`[Swap Frame] Reference capture ${referenceFrameUrl ? 'OK' : 'FAILED'} for: ${swapFrameConfig.videoUrl.slice(0, 80)}`)
       }
 
       const res = await fetch('/api/ai-videos/swap-frame', {

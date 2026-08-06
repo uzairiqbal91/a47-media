@@ -301,7 +301,6 @@ const handleShareToYoutube = async (video: VideoRecord) => {
 
   return (
     <>
-      {/* Header */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
           <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-1">

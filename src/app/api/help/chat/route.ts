@@ -69,8 +69,6 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Build messages array: system + history + current message
-    // Sanitize history: only allow 'user' and 'assistant' roles, enforce max length
     const sanitizedHistory = history
       .slice(-10)
       .filter((msg): msg is ChatMessage =>

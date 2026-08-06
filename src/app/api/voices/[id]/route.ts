@@ -7,7 +7,7 @@ import { deleteDashScopeVoice } from '@/lib/ai/dashscope-tts'
  * The brand_kits.cloned_voice_id FK has ON DELETE SET NULL, so it auto-unlinks.
  */
 export async function DELETE(
-  request: Request,
+  _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params
@@ -18,7 +18,6 @@ export async function DELETE(
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  // Fetch the voice (verify ownership via RLS)
   const { data: voice, error: fetchError } = await supabase
     .from('cloned_voices')
     .select('*')
@@ -50,7 +49,6 @@ export async function DELETE(
     }
   }
 
-  // Delete DB row (cascades: brand_kits.cloned_voice_id → SET NULL)
   const { error: deleteError } = await supabase
     .from('cloned_voices')
     .delete()

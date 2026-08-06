@@ -1,7 +1,3 @@
-/** Shared utilities for AI video components */
-
-// ── Time formatting ─────────────────────────────────────────
-
 export function timeAgo(dateStr: string): string {
   const diff = Date.now() - new Date(dateStr).getTime()
   const mins = Math.floor(diff / 60_000)
@@ -21,13 +17,9 @@ export function formatElapsed(dateStr: string): string {
   return mins > 0 ? `${mins}m ${remainSecs}s` : `${secs}s`
 }
 
-// ── Chat types for refinement ───────────────────────────────
-
 export type UserMessage = { role: 'user'; content: string }
 export type AssistantMessage = { role: 'assistant'; content: string; refinedPrompt?: string }
 export type ChatMessage = UserMessage | AssistantMessage
-
-// ── Platform utilities ──────────────────────────────────────
 
 export function isIOS(): boolean {
   if (typeof navigator === 'undefined') return false

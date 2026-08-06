@@ -2,8 +2,6 @@
 
 import { Marquee } from './motion'
 
-// Real wires/sources A47 monitors, shown as a continuous ticker so "400+ sources,
-// continuously" is felt rather than asserted. Names only; no logos required.
 const SOURCES = [
   'Reuters',
   'Bloomberg',
@@ -41,7 +39,6 @@ export function SourceTicker() {
         Monitoring now
       </span>
       <div className="relative flex-1 overflow-hidden">
-        {/* edge fades so names dissolve into the cream rather than hard-clipping */}
         <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-16 bg-gradient-to-r from-editorial-bg to-transparent" aria-hidden="true" />
         <div className="pointer-events-none absolute inset-y-0 right-0 z-10 w-16 bg-gradient-to-l from-editorial-bg to-transparent" aria-hidden="true" />
         <Marquee durationSec={40}>

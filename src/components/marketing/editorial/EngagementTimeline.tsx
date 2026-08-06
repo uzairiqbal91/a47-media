@@ -11,7 +11,6 @@ type Props = {
   className?: string
 }
 
-// §6.9 Four-step engagement timeline. Horizontal on desktop, vertical on mobile.
 export function EngagementTimeline({ steps, className }: Props) {
   return (
     <ol

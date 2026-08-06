@@ -555,7 +555,6 @@ function RefinementPanel({
 
   return (
     <div className="w-[380px] shrink-0 flex flex-col bg-card border border-border rounded-xl overflow-hidden max-h-[85vh]">
-      {/* Header */}
       <div className="px-4 py-3 border-b border-border flex items-center gap-2">
         <button
           type="button"

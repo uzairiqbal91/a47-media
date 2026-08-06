@@ -365,7 +365,6 @@ export async function prepareRun(
     }
   }
 
-  // Load House Lens
   // The lens row still gates on `archived_at` — an archived lens cannot back a run.
   const { data: lensData, error: lensError } = await client
     .from('lenses')
@@ -446,7 +445,6 @@ export async function prepareRun(
     }
   }
 
-  // Create run record
   const runInsert: Record<string, unknown> = {
     publisher_id: publisherId,
     news_id: article.news_id,

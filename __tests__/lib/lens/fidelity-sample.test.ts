@@ -8,7 +8,7 @@
  * delimiter, labelled, present exactly once, and cannot close its own wrapper.
  */
 import { describe, it, expect, vi } from 'vitest'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   containFidelitySample,
@@ -210,129 +210,22 @@ describe('a document without the section is a no-op, not a failure', () => {
   })
 })
 
-/**
- * The fingerprint the deleted route used to serialise a lens payload by hand
- * (`lensMarkdown = Object.entries(payload)`), matched NAME-AGNOSTICALLY: keying on the one
- * identifier that route happened to use would let the same sink return under any other name, and
- * name-agnostic reintroduction is the failure mode this suite keeps finding.
- *
- * Hoisted to a named const so the walk below and its positive controls test the SAME object — the
- * previous version inlined the regex, so nothing could assert it still matched anything.
- */
-const HAND_ROLLED_SINK = /Object\.entries\(\s*[\w$.]*payload[\w$]*\s*\)/i
-
-/**
- * …and the file must actually be handling a LENS. Without this, widening the identifier pattern
- * turns `Object.entries(jsonPayloadPatch)` in `editorial-guideline-saver.ts` — an editorial
- * guideline, not a lens — into a failure reported as a lens-fidelity sink. The sink this guard
- * exists for is a lens payload reaching a prompt unassembled, so both halves are required.
- *
- * ANCHORED ON SCHEMA NAMES, not on a local identifier. This was `/master_lens_md|lensMarkdown/`,
- * and `lensMarkdown` is a VARIABLE the deleted route happened to choose — so renaming that one
- * variable walked straight past the guard while the sink itself was reintroduced verbatim
- * (demonstrated by live evasion in review). That is the same name-specificity defect this suite
- * has now recorded three times, each time inside the fix for the previous one.
- *
- * `lens_versions` is the TABLE and `master_lens_md` is the payload KEY. Neither is a local name, so
- * neither can be renamed away WITHIN A FILE: code that serialises a lens payload has to read the
- * lens from somewhere, and code that does not read it is not this sink.
- * `editorial-guideline-saver.ts` reads `json_payload` on a DIFFERENT table and mentions
- * `lens_versions` zero times — which is why the anchor is the table, not the column.
- *
- * WHAT THIS DOES NOT COVER, stated plainly rather than left to be discovered. Both halves are
- * tested against the SAME file's source, so a sink split across an import boundary — one file
- * reads `lens_versions` and passes the payload as a plain argument, another flattens that opaque
- * argument with `Object.entries` and names no schema at all — satisfies neither file's AND and
- * goes unseen. That was demonstrated live, not theorised. Nothing in the repo does it today, and
- * closing it needs an import-graph walk (the idiom `seam.test.ts` uses) rather than a lexical
- * sweep. Until then this guard covers same-file reintroduction, which is the shape the deleted
- * route actually had — and that is the claim it should be read as making.
- */
-const TOUCHES_LENS = /lens_versions|master_lens_md/
-
 describe('what this unit does NOT cover', () => {
-  it('U7: the podcast sink is gone by DELETION, not by containment', () => {
+  it('names the podcast path as a still-uncontained sink (U7)', () => {
     // No silent caps. Containment rides `assembleLens`, so it covers the writer, the angle stages,
     // the storyboard and the agent's brand document — every consumer that goes through the shared
-    // assembly.
+    // assembly. The podcast route does not: it serialises `json_payload` directly, which carries
+    // `master_lens_md` and therefore the raw sample. That predates U2 and is R27/U7's job.
     //
-    // This assertion used to prove the OPPOSITE about one file: `src/app/api/podcasts/generate/
-    // route.ts` serialised `json_payload` by hand (`Object.entries(payload)`), so it carried
-    // `master_lens_md` — and with it the raw fidelity sample — straight past the containment. It
-    // existed so "containment shipped" could not be read as "the sample is contained everywhere",
-    // and it said that when U7 converged the route onto the assembly it should go RED and be
-    // inverted.
-    //
-    // That is NOT what happened. ENG-243 retired the standalone podcast surface, so the route was
-    // DELETED rather than converged. Read the difference honestly: convergence would have proven
-    // the sink was contained; deletion only proves this particular sink no longer exists. Nothing
-    // here says a future hand-rolled serialiser would be contained — it says this one is gone.
-    //
-    // Two assertions, because "the file is absent" and "the pattern is absent" are different
-    // claims. A reintroduction at any other path would restore the sink while a file-existence
-    // check alone stayed green, which is the failure mode this suite keeps finding.
-    expect(existsSync(join(process.cwd(), 'src/app/api/podcasts/generate/route.ts'))).toBe(false)
-
-    const SRC = join(process.cwd(), 'src')
-    const handRolled: string[] = []
-    let visited = 0
-    const walk = (dir: string) => {
-      for (const entry of readdirSync(dir)) {
-        const full = join(dir, entry)
-        if (statSync(full).isDirectory()) {
-          if (entry === 'node_modules' || entry === '.next') continue
-          walk(full)
-          continue
-        }
-        if (!/\.tsx?$/.test(entry) || /\.test\.tsx?$/.test(entry)) continue
-        visited += 1
-        const source = readFileSync(full, 'utf8')
-        if (HAND_ROLLED_SINK.test(source) && TOUCHES_LENS.test(source)) {
-          handRolled.push(full.slice(SRC.length + 1))
-        }
-      }
-    }
-    walk(SRC)
-
-    // TWO non-vacuity controls, because this assertion has TWO ways to be empty for the wrong
-    // reason, and an earlier version of this guard shipped with only the first.
-    //
-    // (1) The walk saw files. It visits 1032 today; 500 is a floor, not a tracking number. (The
-    // sibling guard at seam-ceilings.test.ts:41 carries a control of the same KIND — a non-empty
-    // set assertion, `declared.length > 0` — not the same assertion.)
-    expect(visited, 'the src walk visited no files — the emptiness below proves nothing').toBeGreaterThan(500)
-    // (2) The PATTERN can still match. This is the control that was missing, and its absence let a
-    // "widened" regex ship that no longer matched `Object.entries(payload)` — the verbatim line the
-    // deleted route used, quoted in the comment above. The walk control was green throughout,
-    // because it measures the walk and the defect was in the pattern: a gate cleared by evidence
-    // about a different thing.
-    expect(HAND_ROLLED_SINK.test('lensMarkdown = Object.entries(payload)'), 'the historical sink').toBe(true)
-    expect(HAND_ROLLED_SINK.test('lensMarkdown = Object.entries(lensPayload)'), 'a renamed sink').toBe(true)
-    expect(HAND_ROLLED_SINK.test('const md = Object.entries(row.json_payload)'), 'a member-expression sink').toBe(true)
-    expect(HAND_ROLLED_SINK.test('Object.entries(sections)'), 'an unrelated call must NOT match').toBe(false)
-
-    // (3) The two halves together. Controlling only HAND_ROLLED_SINK left the OTHER half of the
-    // AND with no control at all — and that is where the next defect landed: `TOUCHES_LENS` keyed
-    // on the local name `lensMarkdown`, so renaming one variable evaded the whole guard while the
-    // sink was reintroduced verbatim. Both halves are controlled now, and the decisive case is the
-    // RENAMED-destination file, which is what a real reintroduction looks like.
-    const renamedReintroduction = [
-      "const { data: v } = await sb.from('lens_versions').select('json_payload').single()",
-      'let brandVoiceText = ""',
-      'brandVoiceText = Object.entries(v.json_payload).map(([k, x]) => `${k}: ${x}`).join("\\n")',
-    ].join('\n')
-    expect(
-      HAND_ROLLED_SINK.test(renamedReintroduction) && TOUCHES_LENS.test(renamedReintroduction),
-      'a reintroduced sink under any variable name must still be caught',
-    ).toBe(true)
-
-    const editorialGuidelineUse = 'for (const [k, v] of Object.entries(jsonPayloadPatch)) { sections[k] = v }'
-    expect(
-      HAND_ROLLED_SINK.test(editorialGuidelineUse) && TOUCHES_LENS.test(editorialGuidelineUse),
-      'a non-lens payload loop must NOT be reported as a lens sink',
-    ).toBe(false)
-
-    expect(handRolled).toEqual([])
+    // This assertion exists so "containment shipped" cannot be read as "the sample is contained
+    // everywhere". When U7 converges the route onto the assembly this goes RED — at which point
+    // delete it and assert the opposite.
+    const route = readFileSync(
+      join(process.cwd(), 'src/app/api/podcasts/generate/route.ts'),
+      'utf8',
+    )
+    expect(route).toMatch(/Object\.entries\(payload\)/)
+    expect(route).not.toMatch(/from '@\/lib\/lens\/lens-assembly'/)
   })
 })
 

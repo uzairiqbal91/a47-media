@@ -15,7 +15,6 @@ export const maxDuration = 120
 const BATCH_LIMIT = 20
 
 export async function GET(request: NextRequest) {
-  // Auth: verify Vercel Cron secret
   const cronSecret = process.env.CRON_SECRET
   const authHeader = request.headers.get('authorization')
   if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
@@ -24,7 +23,6 @@ export async function GET(request: NextRequest) {
 
   const serviceClient = await createServiceClient()
 
-  // Fetch unclassified editorial articles (newest first)
   const { data: articles, error: fetchError } = await serviceClient
     .from('news')
     .select('news_id, title, summary')

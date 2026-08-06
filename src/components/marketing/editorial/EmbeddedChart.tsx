@@ -11,7 +11,6 @@ type Props = {
   priority?: boolean
 }
 
-// §6.10 Embedded chart with citation underneath.
 export function EmbeddedChart({
   src,
   alt,

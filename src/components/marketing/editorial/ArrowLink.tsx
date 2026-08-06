@@ -9,7 +9,6 @@ type Props = {
   className?: string
 }
 
-// §6.2 Secondary inline arrow link. No fill; underline on hover.
 export function ArrowLink({ children, href, external, className }: Props) {
   const Arrow = external ? ArrowUpRight : ArrowRight
 

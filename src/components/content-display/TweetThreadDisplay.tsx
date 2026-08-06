@@ -40,7 +40,6 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
 
   return (
     <div className="space-y-1">
-      {/* Header */}
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center gap-3">
           <div className="w-8 h-8 rounded-full bg-foreground flex items-center justify-center">

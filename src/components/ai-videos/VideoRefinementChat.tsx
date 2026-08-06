@@ -24,7 +24,6 @@ export function VideoRefinementChat({ video, onComplete, onBack, availableSlots 
 
   return (
     <div className="flex flex-col h-full">
-      {/* Header */}
       <div className="px-4 py-3 border-b border-border flex items-center gap-2">
         <button
           type="button"

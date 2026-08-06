@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolvePersonalBrandKit, getOrCreatePersonalBrandKitId } from '@/lib/brand/personal-brand-kit'
-import type { BrandKit, BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
+import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 
-// GET - Fetch user's brand kit
 export async function GET() {
   try {
     const supabase = await createClient()
@@ -18,7 +17,6 @@ export async function GET() {
     const service = await createServiceClient()
     const { kit: brandKit } = await resolvePersonalBrandKit(service, user.id)
 
-    // Return existing brand kit or default values
     if (brandKit) {
       return NextResponse.json({
         success: true,
@@ -41,7 +39,6 @@ export async function GET() {
   }
 }
 
-// POST - Create or update user's brand kit
 export async function POST(request: NextRequest) {
   try {
     const supabase = await createClient()
@@ -53,7 +50,6 @@ export async function POST(request: NextRequest) {
 
     const body: BrandKitUpdateRequest = await request.json()
 
-    // Validate colors if provided
     if (body.colors) {
       const hexRegex = /^#[0-9A-Fa-f]{6}$/
       const colorKeys: (keyof BrandColors)[] = ['primary', 'secondary', 'accent', 'background', 'text']
@@ -64,7 +60,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Validate templates if provided
     if (body.templates) {
       if (body.templates.length > MAX_TEMPLATES) {
         return NextResponse.json({ error: `Maximum ${MAX_TEMPLATES} templates allowed` }, { status: 400 })
@@ -80,7 +75,6 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Validate guidelines if provided
     if (body.guidelines && body.guidelines.length > MAX_GUIDELINES_LENGTH) {
       return NextResponse.json({ error: `Guidelines must be under ${MAX_GUIDELINES_LENGTH} characters` }, { status: 400 })
     }

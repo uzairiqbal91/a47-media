@@ -71,7 +71,6 @@ export function WizardAccordion({
                 : 'border-border'
             }`}
           >
-            {/* Header */}
             <div
               className={`flex items-center gap-4 px-5 py-4 transition-colors rounded-t-2xl ${
                 isPending ? 'opacity-60' : ''
@@ -107,7 +106,6 @@ export function WizardAccordion({
                   )}
                 </div>
 
-                {/* Title & Description */}
                 <div className="flex-1 min-w-0">
                   <p
                     className={`text-sm font-bold font-display ${

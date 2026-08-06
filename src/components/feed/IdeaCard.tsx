@@ -1,16 +1,5 @@
 'use client'
 
-/**
- * IdeaCard (Phase C / U8) — one surfaced ideation idea.
- *
- * Renders the relevance reasoning, the trend signal, a source-credibility badge,
- * the compliance flag (clear / amber — hard-gated ideas never reach the client),
- * and a "Draft this" action that calls onDraft(card).
- *
- * On-brand (DESIGN.md): hairline neutral borders, the single rust accent
- * (#B8451E), Fraunces for the heading, no shadows.
- */
-
 export type FeedLane = 'trending' | 'local_angle' | 'calendar' | 'evergreen'
 
 export interface FeedIdeaCard {

@@ -40,9 +40,7 @@ export function HeroSignal() {
 
   return (
     <div className="relative mx-auto w-full max-w-[460px] px-3 py-6 lg:max-w-none" aria-hidden="true">
-      {/* The wire card */}
       <div className="relative overflow-hidden rounded-sm border border-editorial-rule bg-editorial-bg">
-        {/* phase progress hairline */}
         <div className="h-0.5 w-full bg-editorial-rule">
           <motion.div
             className="h-full bg-editorial-rust"
@@ -52,7 +50,6 @@ export function HeroSignal() {
         </div>
 
         <div className="flex flex-col gap-5 p-6">
-          {/* header */}
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-2 font-editorial-sans text-[11px] font-semibold uppercase tracking-[0.18em] text-editorial-muted">
               <span className="relative inline-flex h-1.5 w-1.5">
@@ -72,7 +69,6 @@ export function HeroSignal() {
             </motion.span>
           </div>
 
-          {/* headline */}
           <div className="flex flex-col gap-1.5">
             <p className="font-editorial-serif text-[22px] font-medium leading-[1.15] text-editorial-ink">
               Central bank holds rates as inflation cools
@@ -82,7 +78,6 @@ export function HeroSignal() {
             </p>
           </div>
 
-          {/* verification row */}
           <div className="flex items-center justify-between gap-3 border-t border-editorial-rule pt-4">
             <div className="flex items-center gap-2.5">
               <span className="font-editorial-sans text-[12px] text-editorial-muted">Sources</span>
@@ -110,7 +105,6 @@ export function HeroSignal() {
             </motion.span>
           </div>
 
-          {/* formats row */}
           <div className="flex flex-wrap gap-1.5">
             {OUTPUT_FORMATS.map((f, i) => (
               <motion.span
@@ -129,7 +123,6 @@ export function HeroSignal() {
         </div>
       </div>
 
-      {/* Floating proof chips, positioned to kiss the card corners, never over text */}
       <ProofChip className="-left-1 top-3 sm:-left-4" delay={0.1}>
         <span className="font-editorial-serif text-base font-medium text-editorial-ink">$0.20</span>
         <span className="text-editorial-muted">/ story</span>

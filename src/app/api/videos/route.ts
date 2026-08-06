@@ -126,7 +126,6 @@ export async function DELETE(request: Request) {
     const { id } = await request.json()
     if (!id) return NextResponse.json({ error: 'Missing video id' }, { status: 400 })
 
-    // Fetch the video record first to get storage path
     const { data: video } = await supabase
       .from('videos')
       .select('video_url')
@@ -134,7 +133,6 @@ export async function DELETE(request: Request) {
       .eq('user_id', user.id)
       .single()
 
-    // RLS ensures user can only delete their own videos
     const { error } = await supabase
       .from('videos')
       .delete()

@@ -248,7 +248,6 @@ export function VideoLibraryGrid({
                     )}
                   </button>
 
-                  {/* Body */}
                   <div className="flex-1 p-4 flex flex-col gap-2">
                     <h3 className="font-display font-bold text-foreground text-base leading-tight line-clamp-2">
                       {video.title}
@@ -267,7 +266,6 @@ export function VideoLibraryGrid({
                     </div>
                   </div>
 
-                  {/* Footer */}
                   <div className="px-4 py-3 bg-muted/50 border-t flex items-center justify-between">
                     <span className="text-[10px] text-muted-foreground flex items-center gap-1">
                       <Clock className="w-3 h-3" />

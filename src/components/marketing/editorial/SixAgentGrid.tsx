@@ -10,7 +10,6 @@ type Props = {
   highlight?: (typeof AGENTS)[number]['slug']
 }
 
-// §6.7 Six-agent grid. 3×2 desktop, 2×3 tablet, 1×6 mobile.
 export function SixAgentGrid({ className, highlight }: Props) {
   return (
     <ul

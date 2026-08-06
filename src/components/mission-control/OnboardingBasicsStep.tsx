@@ -81,7 +81,6 @@ export function OnboardingBasicsStep({
 
   return (
     <div className="space-y-6">
-      {/* Content language */}
       <div className="space-y-2">
         <Label className="font-sans text-sm text-foreground">Content language</Label>
         <p className="font-sans text-xs text-muted-foreground">

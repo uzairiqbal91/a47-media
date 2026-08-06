@@ -50,7 +50,6 @@ export async function POST(request: Request) {
     const preferredName = formData.get('preferred_name') as string | null
     const refText = formData.get('ref_text') as string | null
 
-    // Validate required fields
     if (!audioFile) {
       return NextResponse.json({ error: 'Audio file is required' }, { status: 400 })
     }
@@ -64,7 +63,6 @@ export async function POST(request: Request) {
       )
     }
 
-    // Validate audio file
     if (audioFile.size > MAX_AUDIO_SIZE) {
       return NextResponse.json({ error: `Audio file must be under ${MAX_AUDIO_SIZE / 1024 / 1024}MB` }, { status: 400 })
     }
@@ -76,10 +74,8 @@ export async function POST(request: Request) {
       )
     }
 
-    // Read audio buffer
     const audioBuffer = Buffer.from(await audioFile.arrayBuffer())
 
-    // Create DB row with 'registering' status
     const { data: voice, error: insertError } = await supabase
       .from('cloned_voices')
       .insert({
@@ -97,7 +93,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Failed to create voice record' }, { status: 500 })
     }
 
-    // Upload audio to Supabase storage
     const ext = audioFile.name.split('.').pop() || 'wav'
     const storagePath = `${user.id}/clones/${voice.id}/original.${ext}`
 
@@ -115,7 +110,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Failed to upload audio file' }, { status: 500 })
     }
 
-    // Register with DashScope
     try {
       const result = await registerVoiceClone({
         audioBuffer,
@@ -124,7 +118,6 @@ export async function POST(request: Request) {
         refText: refText?.trim() || undefined,
       })
 
-      // Update DB with success
       const { error: updateError } = await supabase
         .from('cloned_voices')
         .update({
@@ -147,27 +140,28 @@ export async function POST(request: Request) {
         dashscope_voice_id: result.voiceId,
         status: 'ready',
       })
-    } catch (regError: any) {
+    } catch (regError: unknown) {
       console.error('[voices] DashScope registration error:', regError)
 
-      // Update DB with failure
+      const regMessage = regError instanceof Error ? regError.message : 'Voice registration failed'
       await supabase
         .from('cloned_voices')
         .update({
           status: 'failed',
-          error_message: regError.message || 'Voice registration failed',
+          error_message: regMessage,
           ref_audio_path: storagePath,
           updated_at: new Date().toISOString(),
         })
         .eq('id', voice.id)
 
       return NextResponse.json(
-        { error: `Voice registration failed: ${regError.message}` },
+        { error: `Voice registration failed: ${regMessage}` },
         { status: 500 }
       )
     }
-  } catch (err: any) {
+  } catch (err: unknown) {
     console.error('[voices] POST error:', err)
-    return NextResponse.json({ error: err.message || 'Internal server error' }, { status: 500 })
+    const message = err instanceof Error ? err.message : 'Internal server error'
+    return NextResponse.json({ error: message }, { status: 500 })
   }
 }

@@ -165,7 +165,6 @@ export default function WorkspaceAutomationsPage() {
 
   return (
     <div className="max-w-5xl mx-auto">
-      {/* Header */}
       <div className="flex items-center justify-between mb-8">
         <div>
           <h1 className="text-3xl lg:text-4xl font-display font-bold text-foreground mb-1">Automations</h1>
@@ -183,7 +182,6 @@ export default function WorkspaceAutomationsPage() {
         </Button>
       </div>
 
-      {/* Success Message */}
       {successMessage && (
         <div className="mb-6 p-4 rounded-lg border border-primary/20 bg-primary/5 text-primary">
           <div className="flex items-start gap-3">
@@ -196,7 +194,6 @@ export default function WorkspaceAutomationsPage() {
         </div>
       )}
 
-      {/* Error Message */}
       {error && (
         <div className="mb-6 p-4 rounded-lg border border-destructive/20 bg-destructive/5 text-destructive">
           <div className="flex items-start gap-3">
@@ -209,7 +206,6 @@ export default function WorkspaceAutomationsPage() {
         </div>
       )}
 
-      {/* Stats */}
       <div className="grid grid-cols-3 gap-4 mb-8">
         <div className="rounded-lg border bg-card p-4">
           <p className="text-sm text-muted-foreground mb-1">Total Automations</p>
@@ -225,7 +221,6 @@ export default function WorkspaceAutomationsPage() {
         </div>
       </div>
 
-      {/* Automations Grid */}
       {automations.length === 0 ? (
         <div className="rounded-lg border bg-card p-12 text-center">
           <div className="w-16 h-16 bg-muted rounded-full flex items-center justify-center mx-auto mb-4">
@@ -254,7 +249,6 @@ export default function WorkspaceAutomationsPage() {
         </div>
       )}
 
-      {/* Info Banner */}
       {automations.length > 0 && automations.length < MAX_AUTOMATIONS && (
         <div className="mt-8 p-4 rounded-lg border border-primary/20 bg-primary/5">
           <div className="flex items-start gap-3">
@@ -271,7 +265,6 @@ export default function WorkspaceAutomationsPage() {
         </div>
       )}
 
-      {/* Create / edit automation dialog */}
       <WorkspaceAutomationCreateDialog
         workspaceId={workspace.id}
         open={dialogOpen}
@@ -280,7 +273,6 @@ export default function WorkspaceAutomationsPage() {
         automation={editTarget}
       />
 
-      {/* Delete confirmation dialog */}
       <Dialog open={!!deleteTargetId} onOpenChange={(open) => !open && !isDeleting && setDeleteTargetId(null)}>
         <DialogContent className="sm:max-w-md bg-card border-border">
           <DialogHeader>

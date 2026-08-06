@@ -73,17 +73,14 @@ export function BlogPostDisplay({ data }: BlogPostDisplayProps) {
 
       {/* Article content */}
       <article className="prose prose-neutral prose-sm max-w-none">
-        {/* Title */}
         <h1 className="text-2xl font-bold text-foreground mb-4 leading-tight">
           {content.title}
         </h1>
 
-        {/* Introduction */}
         <p className="text-foreground leading-relaxed text-base mb-6">
           {content.introduction}
         </p>
 
-        {/* Sections */}
         {content.sections.map((section, idx) => (
           <div key={idx} className="mb-6">
             <h2 className="text-lg font-bold text-foreground mb-2">

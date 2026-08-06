@@ -4,10 +4,7 @@
  * Consolidates the duplicated TTS logic from:
  * - /api/runs/[id]/audio/route.ts (wizard)
  * - /src/lib/automation/pipeline.ts (automation)
- *
- * A third caller, /api/podcasts/generate/route.ts (the standalone podcast surface), was deleted by
- * ENG-243. The pipeline's audio formats — Audio Short, Audio Essay, Podcast (2-person) — are
- * unaffected and still route through here; only the separate podcast page and its API are gone.
+ * - /api/podcasts/generate/route.ts (podcast)
  *
  * Accepts voice configs as parameters — callers resolve their own voices.
  */
@@ -68,7 +65,7 @@ export async function synthesizeAudio(
     || ''
   const finalInstructions = getTTSInstructions(formatName)
 
-  // Get provider and voice IDs
+
   const hostProvider = getProvider(hostVoice)
   const hostVoiceId = getVoiceIdFromConfig(hostVoice)
 

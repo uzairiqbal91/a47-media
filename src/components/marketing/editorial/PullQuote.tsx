@@ -7,7 +7,6 @@ type Props = {
   italic?: boolean
 }
 
-// §6.6 Pull quote / callout box.
 export function PullQuote({ children, attribution, className, italic = true }: Props) {
   return (
     <figure

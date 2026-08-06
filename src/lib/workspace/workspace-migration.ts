@@ -76,7 +76,6 @@ export async function migratePublisherToWorkspaces(
   let defaultWorkspaceId: string | null = null
 
   for (const lens of lenses) {
-    // Check if workspace already exists for this lens
     const { data: existing } = await client
       .from('client_workspaces')
       .select('id')
@@ -92,9 +91,7 @@ export async function migratePublisherToWorkspaces(
       continue
     }
 
-    // Create workspace
     const slug = generateSlug(lens.name)
-    // Ensure slug uniqueness by appending random suffix if needed
     const { data: slugCheck } = await client
       .from('client_workspaces')
       .select('id')

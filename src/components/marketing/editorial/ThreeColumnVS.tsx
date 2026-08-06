@@ -11,7 +11,6 @@ type Props = {
   className?: string
 }
 
-// §6.5 Three-column "vs." block.
 export function ThreeColumnVS({ columns, className }: Props) {
   return (
     <div className={cn('grid grid-cols-1 md:grid-cols-3', className)}>

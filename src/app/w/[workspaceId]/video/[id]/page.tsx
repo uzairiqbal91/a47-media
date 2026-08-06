@@ -44,7 +44,6 @@ export default async function VideoAssemblyPage({
   const storyboard = run?.storyboard as any
   const contentTitle = (contentOutput.content as any)?.title as string | undefined
 
-  // Extract scenes
   const sections = storyboard?.sections || storyboard?.graphic_structure?.sections || []
   if (!Number.isInteger(storyboard?.assembly_version) || Number(storyboard.assembly_version) < 1) {
     notFound()
@@ -52,12 +51,9 @@ export default async function VideoAssemblyPage({
   if (sections.length === 0) notFound()
   const sceneIds = sections.map((section: { scene_id?: unknown }) => section.scene_id)
   if (
-    sections.length > 0
-    && (
-      sceneIds.some((sceneId: unknown) =>
-        typeof sceneId !== 'string' || sceneId !== sceneId.trim() || !UUID_RE.test(sceneId))
-      || new Set(sceneIds).size !== sceneIds.length
-    )
+    sceneIds.some((sceneId: unknown) =>
+      typeof sceneId !== 'string' || sceneId !== sceneId.trim() || !UUID_RE.test(sceneId))
+    || new Set(sceneIds).size !== sceneIds.length
   ) {
     notFound()
   }

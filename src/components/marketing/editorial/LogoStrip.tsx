@@ -9,9 +9,7 @@ type Props = {
   className?: string
 }
 
-// §6.3 Customer logo strip. Partners with a shipped monochrome logo render as an
-// image; any partner without one falls back to a serif wordmark — which reads as
-// intentional, not broken. Items fade up in a stagger on scroll.
+// Partners without a shipped logo fall back to a serif wordmark.
 export function LogoStrip({ label = 'We have worked with', partners, className }: Props) {
   return (
     <div className={cn('flex flex-col items-center gap-6 text-center', className)}>
