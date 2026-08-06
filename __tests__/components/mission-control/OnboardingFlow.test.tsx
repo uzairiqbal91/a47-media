@@ -249,8 +249,27 @@ describe('ENG-122 latch — re-homed to OnboardingFlow (R36)', () => {
     render(<OnboardingFlow {...flowProps({ masterLensDefinitiveSet: false })} />)
     promoteFromMasterStep()
 
-    // Still on Master, still rendering its content — not a blank card.
-    expect(screen.getByTestId('master-step-stub')).toBeInTheDocument()
+    // Assert on the HEADER, not on the presence of the content stub.
+    //
+    // `WizardAccordion` wraps step content in `AnimatePresence`, so the panel of a step that just
+    // became inactive stays in the DOM for the length of its exit animation. `getByTestId(
+    // 'master-step-stub')` therefore still finds a stale clone after a wrongful advance, and a
+    // plain `toBeInTheDocument()` passes against the exact regression this test names — verified by
+    // mutation: re-adding `setCurrentStepIndex(stepIndexById('guideline'))` left that assertion
+    // green.
+    //
+    // The header is not animated. It renders a step's DESCRIPTION only while that step is INACTIVE
+    // (`wizard-accordion.tsx`: summary when inactive-and-completed, description when inactive,
+    // `null` when active). So the Master description being ABSENT is a synchronous, semantic proof
+    // that Master is the active step — and an out-of-range index makes every step inactive, which
+    // brings all three descriptions back.
+    expect(screen.queryByText(/Sample \+ interview .* Definitive lens/)).not.toBeInTheDocument()
+    // The other two are inactive, so theirs ARE shown — this pins the assertion above as a real
+    // discriminator rather than a string that happens never to render.
+    expect(screen.getByText(/Generate from 3\+ writing samples/)).toBeInTheDocument()
+
+    // Content still rendered, and exactly once (no lingering duplicate).
+    expect(screen.getAllByTestId('master-step-stub')).toHaveLength(1)
 
     // And still navigable: the step is reachable, so maxStepReached was untouched.
     const masterBtn = screen

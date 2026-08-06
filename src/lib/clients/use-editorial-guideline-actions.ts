@@ -118,6 +118,29 @@ function versionIdentity(v: EditorialGuidelineVersion | null): string | null {
   return v ? `${v.id}:${v.version}` : null
 }
 
+/**
+ * How far along a served version is.
+ *
+ * Server-side both counters only ever go UP: `version_number` on generation / extraction-merge /
+ * rollback (a rollback publishes a NEW, higher-numbered row rather than resurrecting an old one),
+ * and `version` on each in-place draft edit. So a prop arriving with a LOWER rank than the one
+ * already applied is a late payload from a superseded refresh, never a real transition — and
+ * applying it would roll the operator's panel backwards to content the server has moved past.
+ * `router.refresh()` is fired without awaiting anywhere this hook is used, so two can be in flight.
+ */
+function versionRank(v: EditorialGuidelineVersion | null): number {
+  return v ? v.version_number * 1_000_000 + v.version : -1
+}
+
+/**
+ * Identity of the served history list, tracked separately from the current version so the sibling
+ * list can follow the server on its own. Gating `history` behind a CURRENT-version change would
+ * leave the list stale whenever the set moves while the current row does not.
+ */
+function historyIdentity(vs: EditorialGuidelineVersion[]): string {
+  return vs.map(v => `${v.id}:${v.version}`).join(',')
+}
+
 export function useEditorialGuidelineActions({
   workspaceId,
   initialCurrentVersion,
@@ -151,13 +174,27 @@ export function useEditorialGuidelineActions({
    * differ" would clobber that fresher local value with a stale server one. Syncing on "the prop
    * moved" cannot: an unchanged prop is not evidence of anything.
    */
-  const seededVersionKeyRef = useRef(versionIdentity(initialCurrentVersion))
+  const seededVersionRef = useRef({
+    key: versionIdentity(initialCurrentVersion),
+    rank: versionRank(initialCurrentVersion),
+  })
+  const seededHistoryRef = useRef(historyIdentity(initialVersions))
   useEffect(() => {
-    const incoming = versionIdentity(initialCurrentVersion)
-    if (incoming === seededVersionKeyRef.current) return
-    seededVersionKeyRef.current = incoming
-    setVersion(initialCurrentVersion)
-    setHistory(initialVersions)
+    const key = versionIdentity(initialCurrentVersion)
+    const rank = versionRank(initialCurrentVersion)
+    // Move forward only. A different identity at a LOWER rank is a superseded refresh landing late,
+    // and taking it would roll the panel back past content the server already replaced.
+    if (key !== seededVersionRef.current.key && rank > seededVersionRef.current.rank) {
+      seededVersionRef.current = { key, rank }
+      setVersion(initialCurrentVersion)
+    }
+    // The list follows the server independently of the current row: a version can be added or
+    // archived while the current one stands still, and vice versa.
+    const historyKey = historyIdentity(initialVersions)
+    if (historyKey !== seededHistoryRef.current) {
+      seededHistoryRef.current = historyKey
+      setHistory(initialVersions)
+    }
   }, [initialCurrentVersion, initialVersions])
 
   const [isGenerating, setIsGenerating] = useState(false)

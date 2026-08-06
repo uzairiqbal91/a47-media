@@ -54,15 +54,23 @@ function makeVersion(
   }
 }
 
-function renderWithProp(initialCurrentVersion: EditorialGuidelineVersion | null) {
+type SyncProps = {
+  initialCurrentVersion: EditorialGuidelineVersion | null
+  initialVersions?: EditorialGuidelineVersion[]
+}
+
+function renderWithProp(
+  initialCurrentVersion: EditorialGuidelineVersion | null,
+  initialVersions: EditorialGuidelineVersion[] = [],
+) {
   return renderHook(
-    (props: { initialCurrentVersion: EditorialGuidelineVersion | null }) =>
+    (props: SyncProps) =>
       useEditorialGuidelineActions({
         workspaceId: 'ws-1',
         initialCurrentVersion: props.initialCurrentVersion,
-        initialVersions: [],
+        initialVersions: props.initialVersions ?? [],
       }),
-    { initialProps: { initialCurrentVersion } },
+    { initialProps: { initialCurrentVersion, initialVersions } },
   )
 }
 
@@ -108,6 +116,44 @@ describe('useEditorialGuidelineActions — follows the server without clobbering
 
     rerender({ initialCurrentVersion: makeVersion({ id: 'version-1', version: 1 }) })
 
+    expect(result.current.state.version?.id).toBe('version-1')
+  })
+
+  it('ignores a late payload naming an OLDER version than the one already applied', () => {
+    // `router.refresh()` is fired without awaiting, so two refreshes can be in flight and their
+    // payloads can land out of order. Server-side both counters only ever rise — a rollback
+    // publishes a NEW higher-numbered row rather than resurrecting an old one — so a lower-ranked
+    // prop is a superseded payload, never a real transition. Taking it would roll the operator's
+    // panel back past content the server has already replaced.
+    const { result, rerender } = renderWithProp(makeVersion({ id: 'version-1', version_number: 1 }))
+
+    rerender({
+      initialCurrentVersion: makeVersion({ id: 'version-4', version_number: 4 }),
+    })
+    expect(result.current.state.version?.id).toBe('version-4')
+
+    // The straggler from the earlier refresh finally lands.
+    rerender({
+      initialCurrentVersion: makeVersion({ id: 'version-2', version_number: 2 }),
+    })
+    expect(result.current.state.version?.id).toBe('version-4')
+  })
+
+  it('follows the history list even when the current version has not moved', () => {
+    // The list and the current row move independently: a sibling draft can be added or archived
+    // while the current version stands still. Gating `history` behind a CURRENT-version change
+    // would leave the version picker showing a set the server no longer serves.
+    const current = makeVersion({ id: 'version-1', version_number: 1 })
+    const { result, rerender } = renderWithProp(current, [current])
+    expect(result.current.state.history).toHaveLength(1)
+
+    rerender({
+      initialCurrentVersion: makeVersion({ id: 'version-1', version_number: 1 }),
+      initialVersions: [current, makeVersion({ id: 'version-0', version_number: 0 })],
+    })
+
+    expect(result.current.state.history).toHaveLength(2)
+    // ...and the current version is untouched by a history-only change.
     expect(result.current.state.version?.id).toBe('version-1')
   })
 })
