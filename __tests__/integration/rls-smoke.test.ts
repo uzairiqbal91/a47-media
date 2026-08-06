@@ -818,9 +818,18 @@ describe('the footgun — REVOKE FROM PUBLIC is not enough on this project', () 
   it('every SECURITY DEFINER function in production is un-executable as anon/authenticated', async () => {
     // The standing audit. Production was clean on 2026-07-14 (19 of 19); this keeps it that
     // way, and any new RPC the runtime adds must land here green or not land.
+    //
+    // Allow-list: read-only RLS predicate helpers (no writes, no caller-identity parameter)
+    // that policies must call as `authenticated`. Mirrors scripts/compliance/revoke-probe.sql.
+    const RLS_PREDICATE_HELPERS = new Set([
+      'is_staff',
+      'is_workspace_approver',
+      'workspace_is_active',
+    ])
+
     const leaky = await asAdmin(async (db) => {
-      const { rows } = await db.query<{ fn: string }>(`
-        SELECT (p.oid::regprocedure)::text AS fn
+      const { rows } = await db.query<{ fn: string; proname: string }>(`
+        SELECT (p.oid::regprocedure)::text AS fn, p.proname
         FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname = 'public'
@@ -829,7 +838,7 @@ describe('the footgun — REVOKE FROM PUBLIC is not enough on this project', () 
             OR has_function_privilege('authenticated', p.oid, 'EXECUTE'))
         ORDER BY 1
       `)
-      return rows.map((r) => r.fn)
+      return rows.filter((r) => !RLS_PREDICATE_HELPERS.has(r.proname)).map((r) => r.fn)
     })
 
     expect(leaky).toEqual([])

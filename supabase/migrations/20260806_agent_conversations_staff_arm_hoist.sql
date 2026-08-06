@@ -38,7 +38,8 @@ COMMENT ON FUNCTION public.workspace_is_active(uuid) IS
   'can check archival without being filtered by client_workspaces.owner_all '
   '(created_by = auth.uid()). Used by agent_* creator_or_staff_select policies (ENG-222).';
 
--- Policy-callable (mirrors is_staff). Not a p_user_id mutation RPC — REVOKE from anon only.
+-- Policy-callable read-only predicate (mirrors is_staff / is_workspace_approver allow-list
+-- in scripts/compliance/revoke-probe.sql). Not a p_user_id mutation RPC.
 REVOKE EXECUTE ON FUNCTION public.workspace_is_active(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.workspace_is_active(uuid) TO authenticated, service_role;
 
