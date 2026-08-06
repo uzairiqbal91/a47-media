@@ -211,7 +211,9 @@ describe('ChatPanel durable workflow integration', () => {
     fireEvent.click(screen.getByTitle('Send'))
 
     expect(await screen.findByText('Work has started')).toBeInTheDocument()
-    expect(screen.getByText('running')).toBeInTheDocument()
+    expect(screen.getByText('Working')).toBeInTheDocument()
+    expect(document.querySelector('[data-message-id="task-status-task-streaming"]')).toBeTruthy()
+    expect(screen.queryByText('running')).not.toBeInTheDocument()
     expect(screen.queryByText('dispatching')).not.toBeInTheDocument()
   })
 
@@ -497,6 +499,30 @@ describe('ChatPanel durable workflow integration', () => {
 
     try {
       expect(await screen.findByText('Researching the topic...')).toBeInTheDocument()
+      expect(screen.queryByText('Working...')).not.toBeInTheDocument()
+      expect(screen.queryByText('Thinking...')).not.toBeInTheDocument()
+    } finally {
+      runningStream.controller?.close()
+    }
+  })
+
+  it('shows Thinking… in the header before any tool starts (ENG-213)', async () => {
+    const runningStream: { controller?: ReadableStreamDefaultController<unknown> } = {}
+    mocks.sendMessages.mockImplementation(async () => new ReadableStream({
+      start(controller) {
+        runningStream.controller = controller
+        // Stream open, no tool chunks yet — pre-text thinking state.
+      },
+    }))
+
+    render(<ChatPanel />)
+    fireEvent.click(await screen.findByTitle('New Chat'))
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Hello' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    try {
+      expect(await screen.findByText('Thinking...')).toBeInTheDocument()
       expect(screen.queryByText('Working...')).not.toBeInTheDocument()
     } finally {
       runningStream.controller?.close()

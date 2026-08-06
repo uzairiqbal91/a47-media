@@ -31,6 +31,8 @@ import {
   MAX_CHAT_ATTACHMENT_BYTES,
   type ChatAttachmentRef,
 } from '@/lib/agent/chat-attachments'
+import { streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
+
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentTaskInputCard } from './AgentTaskInputCard'
@@ -468,21 +470,22 @@ export function ChatPanel() {
   )
 
   /**
-   * ENG-212 — what the header badge says while a turn is in flight.
-   *
-   * Read off the SAME grouped list the accordion renders, so the badge and the open group can never
-   * disagree about which step is running. Scans from the end and stops at the newest group: if that
-   * one has settled the agent is writing prose, not running a tool, and the generic label is honest.
+   * ENG-212 / ENG-213 — header badge tracks the newest tool_group's running step
+   * (Thinking… → TOOL_LABELS → Writing…). Mid-stream client retry stays deferred;
+   * see docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md § ENG-24.
    */
   const activityLabel = useMemo(() => {
-    if (!streaming) return null
+    let runningToolLabel: string | null = null
+    let sawToolGroup = false
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].messageType !== 'tool_group') continue
+      sawToolGroup = true
       const steps = (messages[i].metadata?.steps as ToolGroupStep[] | undefined) ?? []
       const running = steps.find((s) => s.status === 'running')
-      return running ? running.label : null
+      runningToolLabel = running ? running.label : null
+      break
     }
-    return null
+    return streamingHeaderActivityLabel({ streaming, runningToolLabel, sawToolGroup })
   }, [messages, streaming])
 
   // Auto-scroll only when new messages are added (not on content updates)
@@ -933,7 +936,7 @@ export function ChatPanel() {
             </span>
             <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
             <span className="bg-teal-600/10 text-teal-600 text-[10px] font-semibold px-1.5 py-0.5 rounded flex-shrink-0 max-w-[9rem] truncate">
-              {streaming ? `${activityLabel ?? 'Working'}...` : 'Online'}
+              {streaming && activityLabel ? `${activityLabel}...` : 'Online'}
             </span>
           </button>
 
@@ -1106,6 +1109,8 @@ export function ChatPanel() {
           ))
         )}
 
+        <AgentTaskStatus task={activeTask} label={activityLabel} />
+
         <div ref={messagesEndRef} />
       </div>
 
@@ -1113,7 +1118,6 @@ export function ChatPanel() {
       <div className={`border-t flex-shrink-0 transition-colors ${
         dragOver ? 'border-primary/60 bg-primary/5' : 'border-black/10'
       }`}>
-        <AgentTaskStatus task={activeTask} />
         {activeTask?.approvals.map((approval) => (
           <AgentApprovalCard
             key={approval.id}

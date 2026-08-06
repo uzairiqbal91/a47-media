@@ -1,22 +1,45 @@
 import { Loader2, AlertCircle } from 'lucide-react'
 
 import type { ActiveAgentTaskSnapshot } from '@/lib/agent/client/a47-workflow-chat-transport'
+import type { AgentTaskStatus as DurableTaskStatus } from '@/lib/agent/durable/contracts'
+import { formatAgentTaskProgress } from '@/lib/agent/progress-labels'
 
+/** Hide once wait cards / terminal outcomes own the UI. */
+const HIDDEN_STATUSES = new Set<DurableTaskStatus>([
+  'waiting',
+  'completed',
+  'failed',
+  'cancelled',
+])
+
+/** In-thread progress bubble (ENG-213). Prefer `label` while streaming. */
 export function AgentTaskStatus({
   task,
+  label,
 }: {
   task: ActiveAgentTaskSnapshot | null
+  label?: string | null
 }) {
   if (!task) return null
+  if (HIDDEN_STATUSES.has(task.status)) return null
+
   const needsAttention = task.status === 'needs_reconciliation'
   const Icon = needsAttention ? AlertCircle : Loader2
+  const { primary, secondary } = formatAgentTaskProgress({
+    status: task.status,
+    currentStage: task.currentStage,
+    statusReason: task.statusReason,
+  })
+  const text = (label && label.trim()) || primary
+
   return (
-    <div className="mx-5 mb-3 rounded-md border border-black/10 bg-card px-3 py-2 text-xs text-muted-foreground">
-      <div className="flex items-center gap-2">
-        <Icon className={`h-3.5 w-3.5 ${needsAttention ? 'text-destructive' : 'text-primary animate-spin'}`} />
-        <span className="font-medium text-foreground">{task.status}</span>
-        {task.currentStage && task.currentStage !== task.status && <span>{task.currentStage}</span>}
-        {task.statusReason && <span>({task.statusReason})</span>}
+    <div className="flex justify-start" data-message-id={`task-status-${task.taskId}`}>
+      <div className="max-w-[85%] px-3.5 py-2.5 bg-card border border-black/10 rounded-xl text-xs text-muted-foreground">
+        <div className="flex items-center gap-2">
+          <Icon className={`h-3.5 w-3.5 flex-shrink-0 ${needsAttention ? 'text-destructive' : 'text-primary animate-spin'}`} />
+          <span className="font-medium text-foreground">{text}</span>
+          {secondary && secondary !== text ? <span>{secondary}</span> : null}
+        </div>
       </div>
     </div>
   )
