@@ -224,6 +224,8 @@ describe('<PipelineStepper>', () => {
       <PipelineStepper
         workspaceId="workspace-1"
         workspaceName="Acme Newsroom"
+        optimisticDefinitive={null}
+        onOptimisticDefinitive={() => {}}
         amName="Jamie Lee"
         sampleLens={sampleLens}
         qaLens={qaLens}
@@ -517,6 +519,9 @@ describe('<PipelineStepper> — Definitive promotion advances to the guideline (
       sampleInputsUpdatedAt: null,
       currentUserId: 'user-1',
       currentUserDisplayName: 'Andre',
+  // R36: the latch moved to OnboardingFlow; the stepper now receives it.
+  optimisticDefinitive: null,
+  onOptimisticDefinitive: () => {},
     }
   }
 
@@ -686,6 +691,8 @@ describe('<PipelineStepper> — Definitive promotion advances to the guideline (
         <PipelineStepper
           workspaceId="workspace-1"
           workspaceName="Acme Newsroom"
+          optimisticDefinitive={null}
+          onOptimisticDefinitive={() => {}}
           amName="Jamie Lee"
           sampleLens={makeLens()}
           qaLens={makeLens()}
@@ -737,6 +744,8 @@ describe('<PipelineStepper> — Definitive promotion advances to the guideline (
       <PipelineStepper
         workspaceId="workspace-1"
         workspaceName="Acme Newsroom"
+        optimisticDefinitive={null}
+        onOptimisticDefinitive={() => {}}
         amName="Jamie Lee"
         sampleLens={makeLens()}
         qaLens={null}

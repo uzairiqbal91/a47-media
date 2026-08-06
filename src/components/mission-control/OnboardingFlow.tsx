@@ -1,10 +1,12 @@
 'use client'
 
 import Link from 'next/link'
+import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { OnboardingBasicsStep } from './OnboardingBasicsStep'
 import { PipelineStepper, type PipelineStepperProps } from '@/components/clients/PipelineStepper'
+import { EditorialGuidelineStep } from '@/components/clients/EditorialGuidelineStep'
 import { BrandSources } from '@/components/workspace/BrandSources'
 import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
 import {
@@ -43,7 +45,12 @@ export interface OnboardingFlowProps {
     initialJurisdiction: string | null
     initialRegulator: string | null
   }
-  pipeline: PipelineStepperProps
+  /**
+   * Everything `PipelineStepper` needs EXCEPT the lifted latch, which this component owns and
+   * supplies. Omitting it here is what stops the server page having to know about a piece of
+   * client-side optimistic state it cannot meaningfully produce.
+   */
+  pipeline: Omit<PipelineStepperProps, 'optimisticDefinitive' | 'onOptimisticDefinitive'>
   /**
    * U9a / R32 — derived on the server, never from a promotion response. See
    * `WorkspaceCompletionBanner` for why the response-threaded version does not work.
@@ -102,6 +109,38 @@ export function OnboardingFlow({
   clientConfirmation,
 }: OnboardingFlowProps) {
   const router = useRouter()
+
+  /**
+   * The ENG-122 optimistic-Definitive latch, lifted here by R36.
+   *
+   * It used to live inside `PipelineStepper`, which was fine while that component rendered BOTH
+   * consumers — the master step and the guideline step. R36 moves the guideline out, so the state
+   * had to rise to their nearest common parent. Keeping a second copy in either child would give
+   * them separate beliefs about the same promotion, which is the drift ENG-122 already paid for.
+   *
+   * It exists because the Definitive promotion commits server-side before the route answers, while
+   * `masterLensDefinitiveSet` is a server prop that does not update until the RSC refetch lands.
+   * Without the latch the operator promotes and the guideline below still reads "locked".
+   *
+   * It clears only on POSITIVE evidence that a DIFFERENT version is now current — never on absence.
+   * Both escape hatches are lag rather than staleness we may ignore:
+   *   - `masterLens == null`: the window after a chained generation, before the server reports the
+   *     version just promoted.
+   *   - `propVersionIdAtPromotion`: the master step's local state can LEAD the props (re-generate,
+   *     then promote before the refetch). Seeing that same old id return is the lag we already knew
+   *     about, not supersession.
+   */
+  const [optimisticDefinitive, setOptimisticDefinitive] = useState<{
+    promotedVersionId: string
+    propVersionIdAtPromotion: string | null
+  } | null>(null)
+
+  const definitiveSet =
+    pipeline.masterLensDefinitiveSet ||
+    (optimisticDefinitive !== null &&
+      (pipeline.masterLens == null ||
+        pipeline.masterLens.versionId === optimisticDefinitive.promotedVersionId ||
+        pipeline.masterLens.versionId === optimisticDefinitive.propVersionIdAtPromotion))
   return (
     <div className="mx-auto max-w-4xl space-y-8">
       <div className="space-y-2">
@@ -159,11 +198,45 @@ export function OnboardingFlow({
 
       <OnboardingSection
         index={3}
-        title="Build & approve the guideline"
-        description="Paste writing samples and generate the Master Lens. Promoting it to Definitive is what takes the workspace live. The 23-section editorial guideline below is optional configuration you can add at any time afterwards — approving it switches on the agent's brand document and the per-masthead anti-slop check."
+        title="Build the Master Lens"
+        description="Paste writing samples, run the interview, then generate the Master Lens. Promoting it to Definitive is what takes the workspace live — these three steps are all that onboarding requires."
       >
-        <PipelineStepper {...pipeline} />
+        <PipelineStepper
+          {...pipeline}
+          optimisticDefinitive={optimisticDefinitive}
+          onOptimisticDefinitive={setOptimisticDefinitive}
+        />
       </OnboardingSection>
+
+      {/*
+        R36 / KD13 — the Editorial Guideline sits OUTSIDE the numbered steps.
+        It is optional post-launch configuration, not a step of onboarding: the workspace is already
+        live by the time anyone gets here, and a client may never approve one. Numbering it made every
+        finished client read as permanently unfinished, which is the whole complaint KD13 records.
+        Rendered here rather than in `PipelineStepper` so the three required steps can all show
+        complete, and so the optimistic-Definitive latch has one owner across both consumers.
+      */}
+      <section className="space-y-4 border-t border-border pt-8">
+        <div>
+          <h3 className="font-display text-base font-semibold text-foreground">
+            Editorial Guideline
+          </h3>
+          <p className="font-sans text-sm text-muted-foreground">
+            Optional, and not part of onboarding. Approving it switches on the agent&apos;s brand
+            document and the per-masthead anti-slop check. You can add it at any time.
+          </p>
+        </div>
+        <EditorialGuidelineStep
+          workspaceId={pipeline.workspaceId}
+          currentGuidelineVersion={pipeline.currentGuidelineVersion}
+          guidelineVersions={pipeline.guidelineVersions}
+          masterLensDefinitiveSet={definitiveSet}
+          masterLensDefinitiveAt={pipeline.masterLensDefinitiveAt}
+          sampleInputsUpdatedAt={pipeline.sampleInputsUpdatedAt}
+          currentUserId={pipeline.currentUserId}
+          currentUserDisplayName={pipeline.currentUserDisplayName}
+        />
+      </section>
 
       <OnboardingSection
         index={4}

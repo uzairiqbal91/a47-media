@@ -56,12 +56,23 @@ export const PIPELINE_STEPS: WizardStep[] = [
     title: 'Master Lens',
     description: 'Sample + interview → Definitive lens',
   },
-  {
-    id: 'guideline',
-    title: 'Editorial Guideline',
-    description: 'The comprehensive brand document, seeded from the Definitive lens',
-  },
 ]
+
+/**
+ * R36 removed the fourth entry, `guideline`.
+ *
+ * Under KD13 the Editorial Guideline is optional post-launch configuration, not a step of
+ * onboarding: a workspace goes live when its Master Lens reaches Definitive (R15), and a client may
+ * never approve a guideline at all. Leaving it numbered meant every finished client's onboarding
+ * read as 3-of-4 done, permanently.
+ *
+ * It still RENDERS — `OnboardingFlow` mounts `EditorialGuidelineStep` in its own unnumbered section,
+ * which also owns the optimistic-Definitive latch both surfaces need.
+ *
+ * `computeMaxStepReached` deliberately still returns up to 3 (see its doc): it answers "how far has
+ * this client got", and 3 means all three steps are done. Anything deriving a step INDEX from it
+ * must clamp — see `currentStepIndex` below.
+ */
 
 export type HouseLensGenerationState =
   | 'idle'
@@ -82,6 +93,22 @@ export interface PipelineStepperProps {
   // this — the reactivation cost one array entry and one render branch.
   currentGuidelineVersion: EditorialGuidelineVersion | null
   guidelineVersions: EditorialGuidelineVersion[]
+  /**
+   * The ENG-122 optimistic-Definitive latch, LIFTED to `OnboardingFlow` by R36.
+   *
+   * Owned by the parent because the guideline surface — the latch's other consumer — moved out of
+   * this component. `null` means no promotion has been reported this session; the parent clears it
+   * on positive evidence, never on absence.
+   */
+  optimisticDefinitive: {
+    promotedVersionId: string
+    propVersionIdAtPromotion: string | null
+  } | null
+  /** Called when the master step reports a promotion. Sets the latch the parent owns. */
+  onOptimisticDefinitive: (next: {
+    promotedVersionId: string
+    propVersionIdAtPromotion: string | null
+  }) => void
   masterLensDefinitiveSet: boolean
   masterLensDefinitiveAt: string | null
   sampleInputsUpdatedAt: string | null
@@ -95,11 +122,12 @@ export interface PipelineStepperProps {
  *   - 1 (Interview)  — reachable iff a sample lens exists
  *   - 2 (Master)     — reachable iff a qa lens exists (the chained generation also bumps
  *     this to 2 optimistically, so the user lands on Master while the backend runs)
- *   - 3 (Guideline)  — reachable iff a master lens exists. The guideline is SEEDED from the
- *     Definitive master lens, so there is nothing to show before one exists. The step itself
- *     handles the "master lens not yet promoted to Definitive" state — that is what its
- *     `masterLensDefinitiveSet` prop is for — so reachability keys off existence, not
- *     promotion, or the AM could never open the step that tells them what to do next.
+ *   - 3 (all done)   — a master lens exists, so every numbered step has been completed.
+ *
+ * NOTE the range is 0..3 while `PIPELINE_STEPS` now holds THREE entries (R36). That is deliberate
+ * and the return values are unchanged, so the existing tests still pin them: this answers "how far
+ * has this client got", and 3 is the terminal "finished" answer rather than an index. Every caller
+ * deriving a step INDEX from it must clamp to `PIPELINE_STEPS.length - 1`.
  *
  * Exported for the test suite.
  */
@@ -161,12 +189,11 @@ export function PipelineStepper(props: PipelineStepperProps) {
    * not promotion — see its doc comment), so step 4 is navigable either way. Only
    * the CURRENT index and the LOCK state move here.
    */
-  const [optimisticDefinitive, setOptimisticDefinitive] = useState<{
-    /** The version the AM actually promoted, as reported by the master step. */
-    promotedVersionId: string
-    /** What `props.masterLens` said at that moment — which may already be stale. */
-    propVersionIdAtPromotion: string | null
-  } | null>(null)
+  // R36: the latch is now OWNED BY `OnboardingFlow` and passed in, because the guideline surface —
+  // its other consumer — no longer lives inside this component. The state had to move to their
+  // nearest common parent; leaving a copy here would give the two surfaces separate beliefs about
+  // the same promotion, which is precisely the drift ENG-122 already paid for once.
+  const { optimisticDefinitive, onOptimisticDefinitive } = props
 
   // The latch clears only on POSITIVE evidence that a different version is now
   // current. Both escape hatches below matter, and both are lag, not staleness we
@@ -186,7 +213,14 @@ export function PipelineStepper(props: PipelineStepperProps) {
         props.masterLens.versionId ===
           optimisticDefinitive.propVersionIdAtPromotion))
 
-  const [currentStepIndex, setCurrentStepIndex] = useState(maxStepReached)
+  // CLAMPED. `maxStepReached` returns 3 for a client who has finished all three steps, but the
+  // array now holds three entries, so index 3 selects nothing: `WizardAccordion` renders a step's
+  // content only while ACTIVE and its summary only while COMPLETED-and-inactive, so an out-of-range
+  // current index leaves every step neither — a blank card. Same failure U9a's defect #3 found from
+  // the other direction.
+  const [currentStepIndex, setCurrentStepIndex] = useState(() =>
+    Math.min(maxStepReached, PIPELINE_STEPS.length - 1),
+  )
   const [houseLensGenerationState, setHouseLensGenerationState] =
     useState<HouseLensGenerationState>('idle')
   const [houseLensError, setHouseLensError] = useState<string | null>(null)
@@ -346,35 +380,17 @@ export function PipelineStepper(props: PipelineStepperProps) {
           masterLensDefinitiveSet={definitiveSet}
           onMasterUpdated={refresh}
           onDefinitivePromoted={versionId => {
-            setOptimisticDefinitive({
+            onOptimisticDefinitive({
               promotedVersionId: versionId,
               propVersionIdAtPromotion: props.masterLens?.versionId ?? null,
             })
-            setCurrentStepIndex(stepIndexById('guideline'))
+            // R36: NO step advance. `stepIndexById('guideline')` now returns -1, which would select
+            // no step and blank the card. There is nowhere to advance to — promotion is the end of
+            // the numbered sequence, and the completion banner above the stepper is what says so.
           }}
           houseLensGenerationState={houseLensGenerationState}
           houseLensError={houseLensError}
           onRetryHouseLens={handleRetryHouseLens}
-        />
-      )
-    }
-    if (stepId === 'guideline') {
-      return (
-        <EditorialGuidelineStep
-          workspaceId={props.workspaceId}
-          currentGuidelineVersion={props.currentGuidelineVersion}
-          guidelineVersions={props.guidelineVersions}
-          masterLensDefinitiveSet={definitiveSet}
-          /**
-           * NOT optimistically supplied. It feeds only `EditorialGuidelineStaleInputBadge`,
-           * which renders inside the `version` branch — unreachable in the moment right
-           * after promotion, when no guideline version exists yet. The real value arrives
-           * with the refresh; leaving it null here is correct, not a gap.
-           */
-          masterLensDefinitiveAt={props.masterLensDefinitiveAt}
-          sampleInputsUpdatedAt={props.sampleInputsUpdatedAt}
-          currentUserId={props.currentUserId}
-          currentUserDisplayName={props.currentUserDisplayName}
         />
       )
     }
