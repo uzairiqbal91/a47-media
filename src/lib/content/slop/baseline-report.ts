@@ -12,12 +12,18 @@
  * false-positive arm can, which is why both numbers are reported side by side and why the report
  * refuses to print a residual without saying so.
  *
- * Both absolute counts are FLOORS, not rates: 27 patterns is what is documented, not what exists.
+ * Both absolute counts are FLOORS, not rates: what is documented, not what exists.
+ *
+ * SCOPED TO THE CLASSIFYING PATTERNS. ENG-245 added four lens-derived MEASUREMENTS to the
+ * catalogue; they are not AI tells, so they are excluded from this instrument by default. Letting
+ * them into the residual or the human-vs-generated comparison would move a pre-registered gate —
+ * long sentences are common in human copy, so a measurement rule would score as "fires harder on
+ * human than on generated" and say nothing about tells.
  */
 
 import { STRUCTURAL_SOURCES_MARKER } from '../sources'
 import { patternById, type PatternId } from './catalogue'
-import { PATTERN_IDS } from './catalogue'
+import { CLASSIFYING_PATTERN_IDS } from './catalogue'
 import { countWords, flagsPerThousandWords, scanText, type FlagDisposition, type SlopFlag } from './rules'
 
 // ── corpus extraction (moved out of scripts/slop-pilot.ts so both scripts share one definition) ──
@@ -119,7 +125,7 @@ export const READER_FACING_FORMATS: readonly string[] = ['text', 'graphic']
 /** The cohort the second pre-registered stop condition is evaluated against. */
 export const STOP_CONDITION_COHORT = 'text'
 
-export function scorePiece(piece: CorpusPiece, patternIds: readonly PatternId[] = PATTERN_IDS): ScoredPiece {
+export function scorePiece(piece: CorpusPiece, patternIds: readonly PatternId[] = CLASSIFYING_PATTERN_IDS): ScoredPiece {
   return { ...piece, words: countWords(piece.text), flags: scanText(piece.text, patternIds) }
 }
 
@@ -178,7 +184,7 @@ export interface RuleRate {
  */
 export function ruleRates(
   pieces: readonly ScoredPiece[],
-  patternIds: readonly PatternId[] = PATTERN_IDS,
+  patternIds: readonly PatternId[] = CLASSIFYING_PATTERN_IDS,
 ): RuleRate[] {
   const words = pieces.reduce((n, p) => n + p.words, 0)
   return patternIds
@@ -375,7 +381,7 @@ ${input.humanCorpusNote ?? ''}`
 
 Run ${input.runDate} · config \`${input.configName}\` · **no model calls** · read-only.
 
-**Both absolute counts below are FLOORS, not rates.** The catalogue is 27 documented patterns; that
+**Both absolute counts below are FLOORS, not rates.** The catalogue is ${CLASSIFYING_PATTERN_IDS.length} documented patterns; that
 is what is written down, not what exists. A residual of zero would mean "no documented tell
 survives", never "the writing is good" — the subjective half was measured by ENG-126 and does not
 reproduce.

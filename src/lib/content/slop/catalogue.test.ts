@@ -17,16 +17,23 @@ import {
   type RepairClass,
 } from './catalogue'
 import { RULES, unimplementedPatterns } from './rules'
+import { LENS_CONSTRAINT_PATTERN_IDS } from './lens-constraints-rules'
 
 const REPAIR_CLASSES: RepairClass[] = ['mechanical', 'structural']
 const AUDIENCE_CLASSES: AudienceClass[] = ['reader_only', 'audience_agnostic']
 
 describe('catalogue completeness (R1, R2)', () => {
-  it('carries exactly 27 patterns: the pilot 12 plus R2’s 15', () => {
-    expect(CATALOGUE).toHaveLength(27)
+  it('carries 31: the pilot 12, R2’s 15, and ENG-245’s 4 lens constraints', () => {
+    // Was 27. ENG-245 added four MEASURING rules — word and sentence counts against thresholds from
+    // the client's own lens — which is a different kind of thing from the 27 that classify prose.
+    // They are counted separately here so the split stays visible rather than becoming a bare 31.
+    expect(CATALOGUE).toHaveLength(31)
     expect(PILOT_PATTERN_IDS).toHaveLength(12)
     expect(R2_NEW_PATTERN_IDS).toHaveLength(15)
-    expect([...PATTERN_IDS].sort()).toEqual([...PILOT_PATTERN_IDS, ...R2_NEW_PATTERN_IDS].sort())
+    expect(LENS_CONSTRAINT_PATTERN_IDS).toHaveLength(4)
+    expect([...PATTERN_IDS].sort()).toEqual(
+      [...PILOT_PATTERN_IDS, ...R2_NEW_PATTERN_IDS, ...LENS_CONSTRAINT_PATTERN_IDS].sort(),
+    )
   })
 
   it('matches the checked-in expected id set, so adding a rule without updating the baseline is red', () => {

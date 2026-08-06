@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { countWords, flagsPerThousandWords, scanText } from './rules'
 import { PATTERN_IDS } from './catalogue'
 import { SHIPPED_SLOP_CONFIG } from './config'
+import { LENS_CONSTRAINT_PATTERN_IDS } from './lens-constraints-rules'
 import {
   CORPUS_MIN_PIECES,
   CORPUS_MIN_WORKSPACES,
@@ -163,13 +164,27 @@ describe('with no committed corpus, every rule ships detect-and-record only (R28
     expect(existsSync(FIXTURE_PATH)).toBe(false)
   })
 
-  it('therefore cannot meet the floor, so detectOnly must be EVERY pattern', () => {
+  it('therefore cannot meet the floor, so every CLASSIFYING pattern stays detect-only', () => {
     const noCorpus = evaluateCorpusFloor([])
     expect(noCorpus.meetsFloor).toBe(false)
     // Rates deliberately innocuous: below the floor the verdict must not depend on them at all.
     const innocuous = PATTERN_IDS.map((patternId) => ({ patternId, per1000: 0 }))
-    expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).toEqual([...detectOnlyPatterns(noCorpus, innocuous)].sort())
+    // `detectOnlyPatterns` returns EVERYTHING below the floor — the corpus logic is unchanged by
+    // ENG-245 and must stay that way.
+    expect([...detectOnlyPatterns(noCorpus, innocuous)].sort()).toEqual([...PATTERN_IDS].sort())
+
+    // ...and the shipped config subtracts nothing from it. ENG-245 added four MEASURING rules and
+    // proposed exempting them, on the argument that the contaminated-corpus reasoning is about
+    // learned classification and does not reach a rule that counts words. That argument stands; the
+    // exemption was still withdrawn, because only one of the four could have acted (see
+    // `lens-constraints-rules.ts`). Independent literals, so this cannot pass by mirroring the
+    // expression `config.ts` uses:
+    expect(SHIPPED_SLOP_CONFIG.detectOnly.length).toBe(31)
+    expect(LENS_CONSTRAINT_PATTERN_IDS.length).toBe(4)
     expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).toEqual([...PATTERN_IDS].sort())
+    for (const id of LENS_CONSTRAINT_PATTERN_IDS) {
+      expect(SHIPPED_SLOP_CONFIG.detectOnly.includes(id), id).toBe(true)
+    }
   })
 
   it('is NOT vacuous — a met floor with low rates would auto-fix, and this assertion would fail', () => {

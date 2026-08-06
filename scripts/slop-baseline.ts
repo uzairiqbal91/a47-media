@@ -40,6 +40,7 @@ import {
   type CorpusPiece,
   type ScoredPiece,
 } from '../src/lib/content/slop/baseline-report'
+import { CLASSIFYING_PATTERN_IDS } from '../src/lib/content/slop/catalogue'
 import { SHIPPED_SLOP_CONFIG } from '../src/lib/content/slop/config'
 import type { HumanCorpusFixture } from '../src/lib/content/slop/human-corpus'
 
@@ -166,7 +167,7 @@ async function main() {
   const pieces = await fetchFrozen(ids)
   console.log(`resolved ${pieces.length} rows`)
 
-  const scored = pieces.map((p) => scorePiece(p, SHIPPED_SLOP_CONFIG.patternIds))
+  const scored = pieces.map((p) => scorePiece(p, CLASSIFYING_PATTERN_IDS))
 
   let residual: ScoredPiece[] | undefined
   if (wantFiltered) {
@@ -184,7 +185,7 @@ async function main() {
     residual = []
     for (const piece of pieces) {
       const filtered = await filterForBaseline(piece.text)
-      residual.push(scorePiece({ ...piece, text: filtered }, SHIPPED_SLOP_CONFIG.patternIds))
+      residual.push(scorePiece({ ...piece, text: filtered }, CLASSIFYING_PATTERN_IDS))
     }
   }
 

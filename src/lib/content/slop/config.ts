@@ -64,6 +64,28 @@ export interface SlopFilterConfig {
 export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   name: 'shipped',
   patternIds: PATTERN_IDS,
+  /**
+   * EVERY pattern, including ENG-245's four lens-derived constraints.
+   *
+   * ENG-245 added the four measuring rules and proposed exempting them here, on the argument that
+   * the corpus contamination which switched the 27 classifying patterns off is an argument about
+   * LEARNED CLASSIFICATION, and that a rule which COUNTS — words in a sentence, sentences in a
+   * paragraph — has no corpus and so no false-positive rate to inherit. That argument stands, and
+   * it is why these four are the enforcement candidate.
+   *
+   * The exemption was still withdrawn, because review established that it could not deliver what it
+   * claimed. Of the four it would have enabled, exactly ONE could act:
+   *   - `lens-paragraph-too-long` emits a whole-paragraph span, which `sentenceFor` can never
+   *     contain in a single sentence, so `selectSentencesToRewrite` dropped it every time;
+   *   - `lens-body-question` and `lens-body-exclamation` are inert at `HOUSE_DEFAULT_CONSTRAINTS`
+   *     (both `forbid*` flags default false) and nothing passes `lensConstraints` yet.
+   * Shipping it would have been the failure the exemption was written to prevent — the unit looking
+   * done while doing nothing — with the additional cost of paid rewrites on the one rule that did
+   * route, whose enforcement path is itself unproven (no limit in the prompt, no re-score, and a
+   * budget spent from the end of the piece backwards).
+   *
+   * `lens-constraints-rules.ts` carries the KNOWN GAPS list that narrowing this must close.
+   */
   detectOnly: PATTERN_IDS,
 }
 

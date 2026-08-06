@@ -33,7 +33,7 @@ import {
   type GuardRefusal,
 } from './guards'
 import { computeProtectedRanges, maskProtected, type ProtectedRange } from './protected-ranges'
-import { scanText, type SlopFlag } from './rules'
+import { scanText, type SlopFlag, type SlopRule } from './rules'
 
 export interface AppliedEdit {
   readonly patternId: PatternId
@@ -73,6 +73,8 @@ export interface DeterministicInput {
   readonly outletNames: readonly string[]
   /** A hard field ceiling (carousel slides, captions). Undefined for a body. */
   readonly charCap?: number
+  /** ENG-245 — the client's lens-derived constraint rules, when resolved. See `scanText`. */
+  readonly ruleOverrides?: ReadonlyMap<PatternId, SlopRule>
 }
 
 export interface DeterministicResult {
@@ -99,7 +101,7 @@ export function runDeterministicStage(input: DeterministicInput): DeterministicR
     outletNames: input.outletNames,
   })
   const masked = maskProtected(text, protectedRanges)
-  const flags = scanText(masked, input.patternIds)
+  const flags = scanText(masked, input.patternIds, input.ruleOverrides)
 
   const applied: AppliedEdit[] = []
   const skipped: SkippedFlag[] = []

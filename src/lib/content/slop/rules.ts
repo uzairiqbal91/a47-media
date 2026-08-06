@@ -1,5 +1,8 @@
 /**
- * ENG-126 U1 — the 27 catalogue patterns as offset-carrying rules (R1, R2, KTD1).
+ * ENG-126 U1 — the catalogue patterns as offset-carrying rules (R1, R2, KTD1).
+ *
+ * 27 classifying rules are defined here; ENG-245's 4 lens-derived measurements are spread in from
+ * `lens-constraints-rules.ts` at the bottom, so `RULES` covers all 31 catalogue ids.
  *
  * SHAPE BORROWED, NOT INVENTED (KTD1)
  * -----------------------------------
@@ -39,6 +42,7 @@ import {
 } from './catalogue'
 import { classifyEmDashes } from './em-dash'
 import { splitSentences } from './sentences'
+import { LENS_CONSTRAINT_RULES } from './lens-constraints-rules'
 
 export type FlagDisposition = 'mechanical' | 'ambiguous' | 'structural'
 
@@ -761,6 +765,10 @@ export const RULES: readonly SlopRule[] = [
   chatbotArtifacts,
   knowledgeCutoffDisclaimer,
   challengesFutureProspects,
+  // ENG-245. Registered at HOUSE defaults so `ruleFor` resolves every catalogue id — the invariant
+  // this file enforces. A caller with a client's resolved lens constraints passes its own set to
+  // `scanText` as overrides; see `lens-constraints-rules.ts`.
+  ...LENS_CONSTRAINT_RULES,
 ]
 
 const RULE_BY_ID = new Map<PatternId, SlopRule>(RULES.map((r) => [r.patternId, r]))
@@ -776,9 +784,21 @@ export function ruleFor(id: PatternId): SlopRule {
  * by start offset. Overlap resolution belongs to the splice, not here — the change record wants to
  * see everything that fired.
  */
-export function scanText(text: string, patternIds: readonly PatternId[] = PATTERN_IDS): SlopFlag[] {
+export function scanText(
+  text: string,
+  patternIds: readonly PatternId[] = PATTERN_IDS,
+  /**
+   * Per-call rule replacements, keyed by pattern id (ENG-245).
+   *
+   * The four lens-constraint rules need thresholds read from the CLIENT'S lens, and `scan(text)`
+   * takes only text. Rather than widen that signature across all 31 rules, a caller holding resolved
+   * constraints passes its own built rules here. Absent, the statically registered house-default
+   * versions run — so the rules work with or without a lens, and the lens only moves the numbers.
+   */
+  overrides?: ReadonlyMap<PatternId, SlopRule>,
+): SlopFlag[] {
   const flags: SlopFlag[] = []
-  for (const id of patternIds) flags.push(...ruleFor(id).scan(text))
+  for (const id of patternIds) flags.push(...(overrides?.get(id) ?? ruleFor(id)).scan(text))
   return flags.sort((a, b) => a.start - b.start || a.end - b.end)
 }
 

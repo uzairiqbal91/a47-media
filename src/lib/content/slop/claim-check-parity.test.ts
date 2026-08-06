@@ -23,6 +23,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { PATTERN_IDS } from './catalogue'
+import { LENS_CONSTRAINT_PATTERN_IDS } from './lens-constraints-rules'
 import { readRecord } from './record'
 import { FULL_AGGRESSION_CONFIG, SHIPPED_SLOP_CONFIG } from './config'
 import { filterText } from './filter'
@@ -37,6 +38,12 @@ const CALIBRATION_SHAPES = [
   'Pakistan\'s May 2026 review unlocked an additional $1.32 billion — $1.1 billion from the EFF and $220 million from the RSF component. Analysts say the milestone was never in doubt.\n\n---\nSources:\n1. Reuters — https://reuters.com/a\n2. Bloomberg — https://bloomberg.com/b',
   '## Strategic Negotiations And Global Partnerships\n\nThe strategic negotiations continue. Experts say the outcome utilized a robust framework that could potentially possibly work.',
   'Spain conceded just one goal across all matches in the 2026 World Cup, the lowest by any World Cup-winning team in history. That’s it. That’s the whole story.',
+  // ENG-245 — a shape the four MEASURING rules actually flag: four paragraphs, a 34-word opening
+  // sentence, and a six-sentence paragraph. Without it every shape here is one or two paragraphs,
+  // the lens rules produce nothing, and the byte-identity assertions below pass because nothing was
+  // scanned rather than because detect-only held. A guard whose corpus cannot trigger it is a
+  // control that cannot fail; `the lens rules DO fire` below pins that this shape triggers them.
+  'The central bank said on Tuesday that the revised capital framework would require every licensed institution operating in the domestic market to hold substantially more capital against its riskiest exposures beginning in the first quarter of next year.\n\nOne. Two. Three. Four. Five. Six.\n\nWhat does this mean for your portfolio?\n\nSubscribe to the newsletter for more.',
 ]
 
 const shipped = (text: string) =>
@@ -240,12 +247,43 @@ describe('R22 — the shipped configuration cannot move the claim check’s inpu
   })
 })
 
-describe('the parity argument’s expiry condition', () => {
-  it('holds only while EVERY rule is detect-and-record only', () => {
-    // The moment this narrows, bodies change and R22 becomes a real re-measurement against the
-    // ENG-171 calibration corpus. Narrowing `detectOnly` without revisiting this file turns the
-    // test red rather than letting the parity claim quietly become false.
-    expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).toEqual([...PATTERN_IDS].sort())
+describe('the parity argument, and the two ways it can go quietly false', () => {
+  /**
+   * ENG-245 added four MEASURING rules and proposed exempting them from `detectOnly` so they could
+   * reach the rewriter. The exemption was withdrawn before merge — only one of the four could have
+   * acted at all (`lens-constraints-rules.ts` records why) — so the stronger claim in this file's
+   * header survives intact: nothing edits, so the judge's input cannot have moved.
+   *
+   * The pre-registered measurement that was run against the exempted config
+   * (`docs/analysis/2026-08-06-claim-check-parity-prereg.md`) is therefore NOT what licenses the
+   * shipped config. It is groundwork for the enforcement change, and it is recorded as such.
+   */
+  it('keeps EVERY pattern detect-only, including the four measuring rules', () => {
+    const editing = PATTERN_IDS.filter((id) => !SHIPPED_SLOP_CONFIG.detectOnly.includes(id))
+    expect(editing).toEqual([])
+  })
+
+  it('red-flags ANY rule being switched on without re-measuring', () => {
+    // The expiry tripwire. The moment a rule leaves `detectOnly`, bodies change and R22 becomes a
+    // real re-measurement against the ENG-171 corpus rather than the parity proof above. The
+    // failure mode is silent — the claim check keeps returning verdicts either way — so it has to
+    // be a test. Independent literals, not a mirror of the expression `config.ts` uses.
+    const editing = new Set(PATTERN_IDS.filter((id) => !SHIPPED_SLOP_CONFIG.detectOnly.includes(id)))
+    expect(editing.size).toBe(0)
+    expect(SHIPPED_SLOP_CONFIG.detectOnly.length).toBe(31)
+  })
+
+  it('the lens rules DO fire — so byte-identity above is detect-only holding, not an empty scan', () => {
+    // The other way this file goes false. Every original CALIBRATION_SHAPE is one or two
+    // paragraphs, which the lens rules skip, so before the ENG-245 shape was added they could not
+    // have fired on ANY fixture here — and `result.text === text` would have been true because
+    // nothing was scanned. This asserts the corpus can actually trigger the thing detect-only is
+    // suppressing, which is what makes the byte-identity assertions evidence.
+    const fired = new Set(
+      CALIBRATION_SHAPES.flatMap((text) => scanText(text).map((f) => f.patternId)),
+    )
+    expect(fired.has('lens-sentence-too-long')).toBe(true)
+    expect(fired.has('lens-paragraph-too-long')).toBe(true)
   })
 
   it('and the filter demonstrably DOES edit under a configuration that permits it', async () => {

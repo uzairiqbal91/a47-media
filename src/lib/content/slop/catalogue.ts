@@ -1,8 +1,9 @@
 /**
  * ENG-126 U1 — the anti-slop catalogue.
  *
- * 27 documented mechanical AI tells, each classified on TWO INDEPENDENT AXES (R3), plus the
- * lexicons that decide which individual *instances* carry a context-free repair (R25).
+ * 31 patterns — 27 documented mechanical AI tells plus ENG-245's 4 lens-derived measurements —
+ * each classified on TWO INDEPENDENT AXES (R3), plus the lexicons that decide which individual
+ * *instances* carry a context-free repair (R25).
  *
  * THE TWO AXES ARE ORTHOGONAL AND NEITHER IS DERIVED FROM THE OTHER (R3)
  * ---------------------------------------------------------------------
@@ -85,6 +86,13 @@ export type PatternId =
   | 'chatbot-artifacts'
   | 'knowledge-cutoff-disclaimer'
   | 'challenges-future-prospects'
+  // ── ENG-245: the four lens-derived constraints. Measurements, not learned classifications,
+  //    which is why they are the enforcement candidate — but they ship detect-only alongside the
+  //    other 27. See the KNOWN GAPS block in `lens-constraints-rules.ts`.
+  | 'lens-sentence-too-long'
+  | 'lens-paragraph-too-long'
+  | 'lens-body-question'
+  | 'lens-body-exclamation'
 
 export interface CataloguePattern {
   readonly id: PatternId
@@ -366,9 +374,75 @@ export const CATALOGUE: readonly CataloguePattern[] = [
     sources: ['wikipedia', 'humanizer'],
     repairNote: 'The section is a shape, not a span; replacing it means writing what actually happened.',
   },
+  // ── ENG-245: the lens-derived constraints ────────────────────────────────────────────────────
+  // All four are `structural`: there is no deterministic replacement for a 27-word sentence, and
+  // both `makeFlag` and this module's own `constraintFlag` refuse a structural pattern that
+  // produces one. `audience_agnostic` because a sentence-length limit is a stated writing rule, not
+  // a reader-vs-listener distinction — but see KNOWN GAP 9 in `lens-constraints-rules.ts`: that
+  // classification also puts the exclamation and paragraph rules into spoken rule sets.
+  //
+  // TITLES CLAIM NO PROVENANCE. `filter.ts` passes `title` verbatim into the rewriter prompt, and
+  // nothing in production resolves a client lens yet — these run at house defaults. Saying "the
+  // lens allows" would assert a derivation no operator confirmed, which is the exact line ENG-242
+  // drew and #526 shipped.
+  {
+    id: 'lens-sentence-too-long',
+    title: 'Sentence over the configured length limit',
+    repair: 'structural',
+    audience: 'audience_agnostic',
+    sources: ['no-ai-slop'],
+    repairNote: 'Shortening means splitting or restating — no span substitution can do it.',
+  },
+  {
+    id: 'lens-paragraph-too-long',
+    title: 'Paragraph over the configured sentence-count limit',
+    repair: 'structural',
+    audience: 'audience_agnostic',
+    sources: ['no-ai-slop'],
+    repairNote: 'The paragraph is the unit; fixing it means re-dividing the prose.',
+  },
+  {
+    id: 'lens-body-question',
+    title: 'Rhetorical question in body copy, where questions are disallowed',
+    repair: 'structural',
+    audience: 'audience_agnostic',
+    sources: ['no-ai-slop'],
+    repairNote: 'A question has to become a statement, which is a rewrite of the sentence.',
+  },
+  {
+    id: 'lens-body-exclamation',
+    title: 'Exclamation point in body copy, where exclamations are disallowed',
+    repair: 'structural',
+    audience: 'audience_agnostic',
+    sources: ['no-ai-slop'],
+    repairNote: 'Dropping the mark alone leaves a sentence written to carry it.',
+  },
 ]
 
 export const PATTERN_IDS: readonly PatternId[] = CATALOGUE.map((p) => p.id)
+
+/**
+ * ENG-245's four lens-derived MEASUREMENTS. Declared here, beside the ids themselves, so the one
+ * place that knows which patterns are measurements is the one place that defines them.
+ */
+export const LENS_CONSTRAINT_PATTERN_IDS = [
+  'lens-sentence-too-long',
+  'lens-paragraph-too-long',
+  'lens-body-question',
+  'lens-body-exclamation',
+] as const satisfies readonly PatternId[]
+
+/**
+ * The documented AI tells — everything ENG-126's baseline instrument is about.
+ *
+ * The four lens constraints are not tells: a 27-word sentence is a house-style violation, not
+ * evidence a machine wrote the piece. Folding them into a residual or a human-vs-generated
+ * comparison would move a pre-registered gate, so the baseline scorer defaults to THIS list and
+ * the count in its report is derived from it rather than written out.
+ */
+export const CLASSIFYING_PATTERN_IDS: readonly PatternId[] = PATTERN_IDS.filter(
+  (id) => !(LENS_CONSTRAINT_PATTERN_IDS as readonly PatternId[]).includes(id),
+)
 
 const BY_ID = new Map<PatternId, CataloguePattern>(CATALOGUE.map((p) => [p.id, p]))
 

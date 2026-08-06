@@ -33,6 +33,8 @@ import {
 import { emptyRecord, toRefusalRecords, type SlopChangeRecord, type SlopEditRecord, type SlopRefusalRecord, type SlopUnfilteredRecord } from './record'
 import { splitSentences, type SentenceSpan } from './sentences'
 import type { SlopFlag } from './rules'
+import { makeLensConstraintRules } from './lens-constraints-rules'
+import type { DerivedConstraints } from '../../lens/writer-constraints'
 
 export interface FilterInput {
   readonly text: string
@@ -65,6 +67,14 @@ export interface FilterInput {
   readonly budget?: SlopFilterBudget
   /** Injected for tests. Production passes nothing. */
   readonly rewrite?: typeof rewriteSentence
+  /**
+   * ENG-245 — the workspace's lens-derived constraints, resolved ONCE per artifact by the caller.
+   *
+   * Absent, the four lens rules run at house defaults. Present, they run at the client's own stated
+   * limits. Resolved by the caller rather than read here for the reason `declaration` records: a
+   * 10-slide carousel was making 42 serialised queries for one constant value.
+   */
+  readonly lensConstraints?: DerivedConstraints
   readonly now?: () => number
 }
 
@@ -160,6 +170,13 @@ export async function filterText(input: FilterInput): Promise<FilterResult> {
     disclaimerTexts: input.disclaimerTexts,
     outletNames: input.outletNames,
     ...(input.charCap === undefined ? {} : { charCap: input.charCap }),
+    ...(input.lensConstraints === undefined
+      ? {}
+      : {
+          ruleOverrides: new Map(
+            makeLensConstraintRules(input.lensConstraints).map((r) => [r.patternId, r]),
+          ),
+        }),
   })
 
   const edits: SlopEditRecord[] = deterministic.applied.map((e) => ({

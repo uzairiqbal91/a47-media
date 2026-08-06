@@ -1,10 +1,12 @@
 {
   "_comment": [
-    "ENG-126 U1 / R3 — the frozen two-axis classification of all 27 catalogue patterns.",
+    "ENG-126 U1 / R3 — the frozen two-axis classification of all 31 catalogue patterns:",
+    "27 classifying AI tells, plus ENG-245's 4 lens-derived measurements.",
     "Asserted WHOLE by catalogue.test.ts: adding, removing or re-labelling a pattern without",
     "editing this file is a red test. The second pre-registered stop condition is evaluated",
     "against instance counts derived from these labels, so a quiet re-label here would move a",
-    "gate the plan says must be decided in advance."
+    "gate the plan says must be decided in advance. The stop condition reads the 27 classifying",
+    "patterns only; a long sentence is a house-style violation, not evidence a machine wrote it."
   ],
   "patterns": [
     { "id": "banned-vocabulary", "repair": "mechanical", "audience": "audience_agnostic" },
@@ -33,6 +35,10 @@
     { "id": "sycophantic-tone", "repair": "mechanical", "audience": "audience_agnostic" },
     { "id": "chatbot-artifacts", "repair": "mechanical", "audience": "audience_agnostic" },
     { "id": "knowledge-cutoff-disclaimer", "repair": "structural", "audience": "audience_agnostic" },
-    { "id": "challenges-future-prospects", "repair": "structural", "audience": "audience_agnostic" }
+    { "id": "challenges-future-prospects", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "lens-sentence-too-long", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "lens-paragraph-too-long", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "lens-body-question", "repair": "structural", "audience": "audience_agnostic" },
+    { "id": "lens-body-exclamation", "repair": "structural", "audience": "audience_agnostic" }
   ]
 }
