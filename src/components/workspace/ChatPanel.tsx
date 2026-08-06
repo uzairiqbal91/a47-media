@@ -36,6 +36,7 @@ import { streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentTaskInputCard } from './AgentTaskInputCard'
+import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
 import {
   uiMessagesToChatMessages,
@@ -923,8 +924,8 @@ export function ChatPanel() {
         if (canReply && !streaming) void addFiles(event.dataTransfer.files)
       }}
     >
-      {/* Header with conversation dropdown */}
-      <div className="px-4 py-3 border-b border-black/10 flex items-center justify-between flex-shrink-0 gap-2">
+      {/* Header with conversation dropdown — height shared with Content Feed (panel-chrome) */}
+      <div className={`${WORKSPACE_SPLIT_HEADER_CLASS} justify-between gap-2`}>
         <div className="relative flex-1 min-w-0" ref={dropdownRef}>
           <button
             onClick={() => setDropdownOpen(!dropdownOpen)}

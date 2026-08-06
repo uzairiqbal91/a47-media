@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { ContentFeed } from '@/components/workspace/ContentFeed'
 import { ContentFeedFilters } from '@/components/workspace/ContentFeedFilters'
+import { WORKSPACE_SPLIT_HEADER_CLASS } from '@/components/workspace/panel-chrome'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 
 /**
@@ -17,7 +18,7 @@ export default function WorkspaceChatFeedPage() {
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <div className="px-5 py-4 border-b border-black/10 bg-card flex items-center gap-3 flex-shrink-0">
+      <div className={`${WORKSPACE_SPLIT_HEADER_CLASS} gap-3 bg-card`}>
         <h3 className="font-display text-sm font-semibold mr-auto">
           Content Feed
         </h3>
