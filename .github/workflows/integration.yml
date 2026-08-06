@@ -37,7 +37,9 @@ name: integration
 # spins up a pgvector service container to prove nothing. Omitting `src/**` is therefore a
 # real narrowing, not a guess — but it IS the dangerous direction to be wrong in, because a
 # filter that is too narrow turns a gate into a silent skip. If this suite ever grows an
-# import from `src/`, add `src/**` here in the same commit.
+# import from `src/`, add `src/**` here in the same commit — OR move the src-importing
+# test into the unit suite (ENG-222: agent-tool-parity + agent-workflow-e2e live under
+# `__tests__/agent/` so a tool-registry PR is gated without waking Postgres).
 on:
   pull_request:
     paths:

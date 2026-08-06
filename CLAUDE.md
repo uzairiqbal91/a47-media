@@ -128,6 +128,7 @@ npm run build    # `prebuild` fetches manifest from GitHub first
 
 ### Git / Merge Safety
 - After pulling upstream, `git diff HEAD~1 HEAD --stat`; never "accept mine" wholesale on conflicts (recovery: `git show HEAD~1:<file>`).
+- **A red `main` is a stop-the-line condition (ENG-222).** Do not merge past inherited red checks by proving "I didn't cause this" alone — that answers ownership of the diff, not safety of the reds. Compare failing test *names* (not counts) against `main`; if a red is untracked, file it or fix it before merging. Path filters that omit `src/**` on suites that import `src/` turn gates into silent skips — see [writeup](docs/solutions/workflow-issues/a-red-main-turns-inherited-into-a-rubber-stamp.md).
 
 ### Uploads / body size
 - `serverActions.bodySizeLimit: 100mb` covers Server Actions ONLY — API routes cap at 4.5MB on Vercel; large uploads must use a Server Action.

@@ -845,13 +845,9 @@ describe('production effect ledger RPCs', () => {
       [effect.id, effect.claim_token, operation.claim_token],
     ))).rejects.toMatchObject({ code: '22023' })
 
-    await expect(serviceConnection((db) => db.query(
-      `SELECT public.transition_agent_effect_operation(
-         $1, 'provider-submit', 'claimed', 'succeeded', NULL,
-         '{"resourceId":"provider-1"}'::jsonb, NULL, NULL, $2, $3
-       )`,
-      [effect.id, effect.claim_token, operation.claim_token],
-    ))).rejects.toMatchObject({ code: '23514' })
+    // claimed → succeeded is legal post-ENG-193 (an observed success is known). The
+    // empty-provider-id rule above is the property this test owns; post-contact success
+    // coverage lives in agent-effect-operations.test.ts.
   })
 
   it('rejects child external-id replacement and preserves the submitted provider identity', async () => {

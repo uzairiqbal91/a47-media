@@ -186,6 +186,13 @@ describe('agent runtime grants and RLS', () => {
   })
 
   it('makes every production mutation RPC executable only by service_role', async () => {
+    // create_agent_turn has three legitimate overloads (5-/6-/8-arg) so deployed callers
+    // stay valid. Privilege is the property under test — assert it on every overload, and
+    // pin the expected count so a fourth overload still has to be acknowledged here.
+    const EXPECTED_OVERLOADS: Partial<Record<(typeof SERVICE_ONLY_RPCS)[number], number>> = {
+      create_agent_turn: 3,
+    }
+
     await asAdmin(async (db) => {
       for (const rpc of SERVICE_ONLY_RPCS) {
         const { rows } = await db.query<{
@@ -201,16 +208,19 @@ describe('agent runtime grants and RLS', () => {
              pg_get_userbyid(p.proowner) AS owner
            FROM pg_proc p
            JOIN pg_namespace n ON n.oid = p.pronamespace
-          WHERE n.nspname = 'public' AND p.proname = $1`,
+          WHERE n.nspname = 'public' AND p.proname = $1
+          ORDER BY p.oid`,
           [rpc],
         )
-        expect(rows, `${rpc} exists once`).toHaveLength(1)
-        expect(rows[0], rpc).toEqual({
-          anon: false,
-          authenticated: false,
-          service_role: true,
-          owner: 'postgres',
-        })
+        expect(rows, `${rpc} overload count`).toHaveLength(EXPECTED_OVERLOADS[rpc] ?? 1)
+        for (const [index, row] of rows.entries()) {
+          expect(row, `${rpc} overload ${index}`).toEqual({
+            anon: false,
+            authenticated: false,
+            service_role: true,
+            owner: 'postgres',
+          })
+        }
       }
     })
   })
