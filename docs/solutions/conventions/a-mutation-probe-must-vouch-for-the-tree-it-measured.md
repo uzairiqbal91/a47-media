@@ -74,7 +74,7 @@ cp /tmp/backup.$$ "$FILE"        # restore — indifferent to commit state
 ```
 
 The recipe itself is not new — it sits in two prior writeups' code blocks
-([`structural-test-guards…:122-125`](../best-practices/structural-test-guards-that-match-the-import-not-the-call.md),
+([`structural-test-guards…:126-129`](../best-practices/structural-test-guards-that-match-the-import-not-the-call.md),
 [`a-gate-proven-non-vacuous…:379-380`](a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md)).
 What was never written down is the *reason*, and that `git checkout` is the alternative to rule out.
 A recipe copied without its rationale is a convention only until someone reaches for a command that

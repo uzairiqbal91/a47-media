@@ -11,6 +11,7 @@ applies_when:
   - "justifying a threshold, tie-break, or heuristic by naming what it costs in only one direction (e.g. 'this only costs a flaggable false positive')"
   - "declaring an ambiguity 'unresolvable from the input alone' — check whether an upstream parser or library has already computed a discriminator that resolves it"
   - "adding a second corroborating signal to a structural heuristic that previously relied on a single count or threshold"
+  - "closing a normalisation or extraction miss in one comparator, when other modules extract the same tokens from the same corpus"
   - "scoping review effort on a gate whose two directions are asymmetric — one blocking, one merely reported"
 tags:
   - "fact-diff"
@@ -90,6 +91,25 @@ Concretely, when you write or review a guard:
 6. **Before writing "unresolvable from the input," check what your parser already computed.** Sub-lesson 2.
 
 7. **The remedy for an undeclared limit is often a declaration plus a test, not a code change.** Of the five misses above, two were left in place on purpose. `Q3` → `3` is still uncaught, now declared as false-negative class A — the fold that causes it is what makes the check usable on reformatted copy, so closing it would cost more than it saves. Separately, an unrepresentable digit run is still skipped rather than reported (`src/lib/content/fact-diff.ts:434-438`); that limit and its test both pre-date this review, and surfacing it would mean refusing on degenerate input, so it was **declared** as class B rather than overturned. Declaring a limit is a real fix for the failure mode this doc is about.
+
+8. **A declared limit fixes one module and does not travel. Sweep every sibling that reads the same
+   corpus, in the same commit.** Two days after the sign flip above was found and closed here, a
+   *different* comparator over the *same* corpus was written with the identical blind spot:
+   `scripts/claim-check-parity-stage1.ts`'s `FIGURE_RE` began at the currency symbol, so `-RM3.1bn`
+   and `RM3.1bn` normalised to one token again. Review caught it and the regex now opens `/[-−]?…/`.
+   The knowledge was written down, in this file, and still did not reach the next person to extract a
+   figure — because a limits block is a note to its own module's next reader, not a property of the
+   repo. So when you close a normalisation miss, find the other extractors over the same data and
+   check each one before you land. Measured at this tree, four still fold `-5%` onto `5%`:
+   `src/lib/content/slop/claim-check-parity.test.ts`, whose stated job is to assert the filter
+   "preserves every figure, which is the property the claim check is calibrated against" — latent
+   only because nothing ships editing, which is exactly the state that ends at the enforcement flip;
+   `scripts/lib/corpus.ts` in both its mutation builder and its anchor finder, so no planted twin in
+   the labelled corpus is a sign flip and the measured detection rate was never asked this question;
+   and `scripts/slop-retest.ts`, which prints "all N numbers preserved" over one. Every caller that
+   delegates to `factDiff` instead of rolling its own regex — `src/lib/content/slop/guards.ts`,
+   `scripts/slop-humanize-test.ts`, `scripts/spike-enforcement-annotation.ts` — inherited the fix for
+   nothing, which is the case for one extractor rather than five.
 
 ### Sub-lesson 1: a stated cost is a claim about one direction only
 
@@ -229,6 +249,11 @@ Two causes, three rows of the table, all code fixes and all pinned. The sign is 
 
 - `src/lib/content/fact-diff.ts` — the module; `src/lib/content/fact-diff.test.ts:372-410` — the pinning block for declared limits.
 - `docs/solutions/best-practices/deriving-from-a-constant-proves-provenance-not-truth.md` — the adjacent failure in the same family: a guard whose assertion is its own inverse and cannot fail. This one is distinct: the assertions here can fail, but a whole class of them was never written.
+- `docs/solutions/conventions/a-non-vacuity-gate-cannot-find-a-blind-spot-it-was-drawn-from.md` — the
+  recurrence, and the reason item 8 exists: the sign-flip miss recorded here was rebuilt from scratch
+  in a different comparator over the same corpus two days later. Distinct thesis, shared exhibit —
+  that doc is about where a probe's planted changes come from; this one is about what a limits block
+  claims by omission.
 - `docs/solutions/conventions/gate-evidence-must-be-about-the-exact-thing-being-gated.md` — ENG-176's version of "a gate that looks complete is missing a class of failure," where the gap is in the evidence rather than the documentation.
 - `CONCEPTS.md` "Fact diff" — why this check is early warning and not grounding, and why that distinction is load-bearing.
 - CLAUDE.md, claim-check calibration (ENG-171) — the same register applied to a measured gate: the rule of three bounds the miss rate near 1.5%, not zero.
