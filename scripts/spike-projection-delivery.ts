@@ -26,6 +26,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { GENERATE_FREEFORM_TEXT } from '../src/lib/ai/text-prompts'
 import { callOpenRouter, parseAIResponse } from '../src/lib/ai/openrouter'
 import { assembleLensText } from '../src/lib/lens/lens-assembly'
+import { renderConstraintsBlock, deriveConstraintsFromLens, NO_LENS_SENTINEL } from '../src/lib/lens/writer-constraints'
 
 export const SCORER_VERSION = 2
 
@@ -308,8 +309,31 @@ const DERIVED_HEADING_GENERIC_BODY = `### STRUCTURED CONSTRAINTS (derived from t
 Every sentence and paragraph you write must satisfy these before you consider the piece done.
 `
 
+/**
+ * Arm F — FOLLOW-UP: the wording actually SHIPPED in `src/lib/lens/writer-constraints.ts`.
+ *
+ * Arm E won on "derived from this lens", which a hardcoded constant cannot honestly say. The shipped
+ * heading asserts what is true — these limits bind this publication — which is the lever the
+ * decomposition identified, but it is a DIFFERENT STRING and inheriting E's 4.25 on a resemblance
+ * argument would be exactly the sort of credit-by-association this spike exists to avoid. So it gets
+ * measured.
+ */
+const SHIPPED_BLOCK = `### STRUCTURED CONSTRAINTS (hard limits for this publication)
+
+- max_sentence_words: 20
+- max_paragraph_sentences: 4
+- rhetorical_questions_in_body: forbidden (allowed only in a closing prompt to the reader)
+- exclamation_points_in_body: forbidden (allowed only in headlines)
+
+Every sentence and paragraph you write must satisfy these before you consider the piece done. Where
+the brand voice below is more specific than a limit here, follow the brand voice.
+`
+
 type Arm =
   | 'A_control'
+  | 'F_shipped'
+  | 'G_real_derivation'
+  | 'H_escape_clause'
   | 'B_derived'
   | 'C_static'
   | 'D_static_correct_values'
@@ -319,6 +343,11 @@ type Arm =
  * `Record<Arm, string>` is load-bearing: TypeScript requires an entry for every member of `Arm`, so
  * a sixth arm added to the union fails the build here instead of silently inheriting the control's
  * empty block and reporting as a real arm.
+ *
+ * That guarantee does NOT extend to the two arms filled at run time — the type only demands a KEY,
+ * and `''` satisfies it. So `run()` re-checks non-emptiness AND pairwise distinctness after the
+ * fill. Review found this mattering in practice: arm H's fill was a no-op that left it identical to
+ * G, and the type had nothing to say about it.
  */
 const ARM_HEADS: Record<Arm, string> = {
   A_control: '',
@@ -326,6 +355,10 @@ const ARM_HEADS: Record<Arm, string> = {
   C_static: STATIC_HOUSE_RULES,
   D_static_correct_values: STATIC_WITH_CORRECT_VALUES,
   E_derived_heading_generic_body: DERIVED_HEADING_GENERIC_BODY,
+  F_shipped: SHIPPED_BLOCK,
+  // Filled at run time from the ACTUAL lens — see run().
+  G_real_derivation: '',
+  H_escape_clause: '',
 }
 
 const ALL_ARMS: Arm[] = [
@@ -334,6 +367,9 @@ const ALL_ARMS: Arm[] = [
   'C_static',
   'D_static_correct_values',
   'E_derived_heading_generic_body',
+  'F_shipped',
+  'G_real_derivation',
+  'H_escape_clause',
 ]
 
 function buildUserPrompt(arm: Arm, lensMarkdown: string, article: { title: string; body: string }): string {
@@ -667,8 +703,42 @@ async function run(n: number) {
   // Through the SHIPPED assembly, so the arms see exactly what production would send.
   const lensMarkdown = assembleLensText(
     { lens_type: 'master', json_payload: { master_lens_md: lensRow.doc } },
-    '(No creator lens defined)',
+    NO_LENS_SENTINEL,
   )
+
+  // Arm G's block is produced by the SHIPPED code path on the REAL lens — not a hand-written
+  // approximation of it. If the derivation changes, this arm changes with it, which is the only way
+  // the number below stays a measurement of what we ship rather than of a lookalike.
+  const derived = deriveConstraintsFromLens(lensMarkdown)
+  ARM_HEADS.G_real_derivation = renderConstraintsBlock(derived)
+  console.log('arm G derived from the live lens:', JSON.stringify(derived))
+
+  // Arm H tests the escape clause by ADDING it to G, not by removing it from G.
+  //
+  // It used to `.replace()` the clause OUT of G. `renderConstraintsBlock` never emitted that
+  // sentence — only arm F's hardcoded `SHIPPED_BLOCK` does — so the replace was a no-op and H was
+  // BYTE-IDENTICAL to G. The published "escape clause tested and REFUTED (t=0.25)" was therefore an
+  // arm compared against itself, which is what t≈0 looks like whether or not the hypothesis is true.
+  // Worse, the old verification line printed `true` precisely BECAUSE the sentence was never there:
+  // it asserted the absence it was supposed to have created. Building H by ADDITION cannot fail that
+  // way — if the append does not land, the distinctness gate below throws.
+  ARM_HEADS.H_escape_clause = ARM_HEADS.G_real_derivation.trimEnd() +
+    ' Where the brand voice below is more specific than a limit here, follow the brand voice.\n'
+
+  // Two arms with identical heads are one arm reported twice. Checked over ALL arms, after the
+  // run-time fill and BEFORE the SPIKE_ARMS selection below — a narrower check would let a
+  // duplicate through whenever the run happened not to select both.
+  const heads = new Map<string, Arm>()
+  for (const arm of ALL_ARMS) {
+    const head = ARM_HEADS[arm]
+    if (arm !== 'A_control' && !head) {
+      throw new Error(`arm ${arm} has an EMPTY head — it would silently measure the control`)
+    }
+    const twin = heads.get(head)
+    if (twin) throw new Error(`arms ${twin} and ${arm} have byte-identical heads — that is one arm, not two`)
+    heads.set(head, arm)
+  }
+  console.log(`arm heads are distinct and non-empty across all ${ALL_ARMS.length} arms`)
 
   const article = JSON.parse(readFileSync(`${SP}/spike-article.json`, 'utf8')) as {
     title: string

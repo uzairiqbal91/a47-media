@@ -4,6 +4,7 @@
  */
 
 import { callOpenRouter, parseAIResponse } from '@/lib/ai'
+import { lensPromptWithoutConstraints } from '@/lib/lens/writer-constraints'
 
 /**
  * Ask AI to select the best angle from a generated angle menu
@@ -33,7 +34,7 @@ The index is zero-based.`
 
   const userPrompt = `
 Creator Lens:
-${lensMarkdown}
+${lensPromptWithoutConstraints(lensMarkdown)}
 
 Available Angles:
 ${JSON.stringify(angleMenu, null, 2)}

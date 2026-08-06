@@ -7,6 +7,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { NO_LENS_SENTINEL } from '@/lib/lens/writer-constraints'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { selectArticle } from './article-selector'
 import {
@@ -401,7 +402,7 @@ export async function prepareRun(
   // U2 / R9: the whole approved document, not the six-field reconstruction of it. The resolver
   // selects `lens_type` because the document key is `<lens_type>_lens_md` — assembleLens throws on
   // a row that omits the column rather than falling back and looking fine.
-  const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
+  const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
   // Select or validate article
   let article: { news_id: string; title: string; summary?: string }

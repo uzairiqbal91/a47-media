@@ -38,6 +38,7 @@ import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/con
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { buildLensPromptBlock, lensPromptWithoutConstraints, NO_LENS_SENTINEL } from '@/lib/lens/writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
@@ -121,7 +122,7 @@ export async function generateAnglesForRun(
   const lensVersion = run.lens_versions
   const format = run.format_specs
 
-  const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
+  const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
   const brandContext = run.brand_context_cache || ''
 
@@ -137,7 +138,7 @@ ${article.deep_research_article}
 ---
 
 ## CREATOR LENS
-${lensMarkdown}
+${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -240,7 +241,7 @@ export async function generateStoryboardForRun(
   const lensVersion = run.lens_versions
   const format = run.format_specs
 
-  const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
+  const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
   const brandContext = run.brand_context_cache || ''
   const formatType = format.format.toLowerCase()
@@ -274,7 +275,7 @@ ${article.deep_research_article}
 ---
 
 ## CREATOR LENS
-${lensMarkdown}
+${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -508,7 +509,7 @@ export async function generateContentForRun(
   // Attached to the single insert funnel at the bottom, alongside client_workspace_id.
   let provenanceSources = normalizeSources(news?.sources)
 
-  const lensMarkdown = assembleLensText(lensVersion, '(No creator lens defined)')
+  const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
   const brandContext = run.brand_context_cache || ''
 
@@ -609,7 +610,7 @@ ${news?.deep_research_article || news?.summary || '(No article content available
 ${JSON.stringify(storyboard, null, 2)}
 
 ## CREATOR LENS
-${lensMarkdown}
+${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 {
@@ -748,7 +749,7 @@ ${articleContent}
 ${angleContext}
 ${storyboardOutline}
 ## CREATOR LENS
-${lensMarkdown}
+${buildLensPromptBlock(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -813,7 +814,7 @@ ${JSON.stringify(articleSummaries, null, 2)}
 ---
 
 ## CREATOR LENS
-${lensMarkdown}
+${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -843,7 +844,7 @@ ${JSON.stringify(storyboard, null, 2)}
 ---
 
 ## CREATOR LENS
-${lensMarkdown}
+${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -882,7 +883,7 @@ ${articleContent}
 ${angleContext}
 ${storyboardContext}
 ## CREATOR LENS
-${lensMarkdown}
+${buildLensPromptBlock(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 
@@ -907,7 +908,7 @@ ${JSON.stringify(storyboard, null, 2)}
 ---
 
 ## CREATOR LENS
-${lensMarkdown}
+${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ---
 

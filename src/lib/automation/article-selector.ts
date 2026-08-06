@@ -7,6 +7,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { SelectionCriteria, NewsArticle } from '@/types/database'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai'
+import { lensPromptWithoutConstraints, NO_LENS_SENTINEL } from '@/lib/lens/writer-constraints'
 
 const VELOCITY_RANK: Record<string, number> = {
   high: 3,
@@ -109,7 +110,7 @@ Respond with ONLY a JSON object:
 <topic>${topicDescription}</topic>
 
 ## Publisher Brand Voice
-${lensMarkdown || '(No lens defined)'}
+${lensPromptWithoutConstraints(lensMarkdown || NO_LENS_SENTINEL)}
 
 ## Candidate Articles
 ${JSON.stringify(articleSummaries, null, 2)}
