@@ -11,6 +11,7 @@ import { applyCaptionSources } from "@/lib/content/publish-sources"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
+import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import {
   getErrorMessage,
   tryClaimPostUpload,
@@ -158,6 +159,34 @@ export async function POST(req: NextRequest) {
     // the compliance chokepoint: assertPublishAllowed's `beginPublishing` moves a
     // regulated piece to 'publishing', and refusing after that would strand it
     // in flight with no channels to settle it.
+
+    // ─── Workspace authorization + O6 onboarding lock (ENG-247) ───
+    //
+    // Keyed on the SERVER-owned `owned.client_workspace_id`, never a request field. NULL means
+    // self-serve personal content, which has no workspace to authorize against and must not be
+    // gated — gating it unconditionally would brick the personal library.
+    //
+    // Why this route needed it despite being personal-account-only. Its credentials come from
+    // `downloadTokenData(serviceClient, userId, ...)`, keyed by user id, so it cannot reach a
+    // client's channel — that part of the six-surface audit (#525) holds. What it CAN do is take an
+    // APPROVED client piece and publish it to the operator's own account, and
+    // `verifyContentOutputOwnership` tests `runs.publisher_id = user.id`, which is a historical
+    // fact. `resolveWorkspaceActor` is the one place `created_by = actor OR is_staff(actor)` is
+    // re-read per side-effecting call, so without it a revoked staff member keeps that ability
+    // indefinitely, and an archived client stays publishable here when WordPress and content-feed
+    // already refuse it.
+    //
+    // Placed AFTER the source-provenance 422 (so it never shadows it) and BEFORE the compliance
+    // chokepoint, matching the /api/social/post and WordPress reference order: refusing after
+    // `beginPublishing` would strand a regulated piece in flight with no channel to settle it.
+    const gatedWorkspaceId = (owned as { client_workspace_id?: string | null }).client_workspace_id
+    if (gatedWorkspaceId) {
+      const actor = await resolveWorkspaceActor(gatedWorkspaceId, user.id, serviceClient, {
+        requireOnboarded: true,
+      })
+      if (!actor.ok) return workspaceActorErrorResponse(actor)
+    }
+
     const approval = await blockedByApprovalGate(owned, (wsId) =>
       isRegulatedWorkspace(serviceClient, wsId),
     )

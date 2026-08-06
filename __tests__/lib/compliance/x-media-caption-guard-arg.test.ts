@@ -33,6 +33,15 @@ vi.mock('@/lib/social/verify-ownership', () => ({
   }),
   blockedByApprovalGate: async () => ({ blocked: null }),
 }))
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  // ENG-247 added a workspace-actor gate to this route. These tests are about WHICH STRING reaches
+  // the compliance chokepoint, not about authorization, so the actor resolves ok and the subject of
+  // the test is unchanged. `legacy-publish-workspace-gate.test.ts` is what proves the gate is
+  // actually there and actually conditional.
+  resolveWorkspaceActor: async () => ({ ok: true, workspace: {}, client: {}, workspaceId: 'ws-1', actorUserId: 'u1', via: 'owner' }),
+  workspaceActorErrorResponse: () => new Response('forbidden', { status: 403 }),
+}))
+
 vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: async () => true }))
 vi.mock('@/lib/content/publish-sources', () => ({
   applyCaptionSources: (_o: unknown, caption: string) => ({ blocked: false, caption }),
