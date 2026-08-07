@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { GUIDELINE_OPTIONAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
+import { CONSTRAINTS_FOLLOW_UP, GUIDELINE_OPTIONAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
 import type { WorkspaceCompletionState } from '@/lib/clients/workspace-completion'
 
 /**
@@ -48,6 +48,49 @@ export interface WorkspaceCompletionBannerProps {
   liveSince: string | null
   /** Who took it live. Null for grandfathered and reconciled rows. */
   liveBy: string | null
+  /**
+   * U15 · R45 — which version the WRITER generates from and whether it carries a confirmation, the
+   * same server-resolved pair `WriterConstraintsCard` receives (`resolveApprovedLensVersion` on the
+   * onboarding page; `null` when that read failed). Drives the go-live follow-up ask below —
+   * derived through {@link shouldOfferConstraintsFollowUp}, never inline, so the conjunction is one
+   * testable rule rather than a branch per surface.
+   *
+   * REQUIRED, not defaulted: a caller that forgets it would silently suppress the ask forever,
+   * which is exactly the invisible-no-op shape this unit exists to remove. Pass `null`
+   * consciously, to mean "the read failed".
+   */
+  constraintsApplied: { versionId: string | null; confirmed: boolean } | null
+}
+
+/**
+ * Whether the live banner should ask for constraint confirmation (U15 · R45).
+ *
+ * All conjuncts on POSITIVE evidence, each with its own reason to fail closed toward silence:
+ *  - not `live` → the promotion moment has not happened; the ask belongs after it, and the amber
+ *    states carry their own instructions.
+ *  - `applied === null` → the approved-version read failed. "Runs on house limits" is a claim
+ *    about the writer, and a failed read licenses no claim (the KTD7/KTD8 discipline).
+ *  - `applied.versionId === null` → nothing is promoted, so nothing generates at all —
+ *    "runs on house limits" would be false, not merely unhelpful.
+ *  - `applied.versionId !== currentVersionId` → the promoted version is NOT the one the card
+ *    confirms. The card pins the CURRENT draft; post-regenerate (or in the saver's stranding
+ *    window, where `currentVersionId` is null) confirming it changes nothing the writer reads
+ *    until a promotion — so the CTA's "confirm … until then house limits" would be a promise the
+ *    mechanism does not deliver. The card's own status copy ("Not in force yet — …") explains
+ *    that state; this banner stays silent rather than contradicting it.
+ *  - `applied.confirmed` → the promoted version already carries a confirmation; there is nothing
+ *    to ask for.
+ */
+export function shouldOfferConstraintsFollowUp(
+  state: WorkspaceCompletionState,
+  applied: { versionId: string | null; confirmed: boolean } | null | undefined,
+  currentVersionId: string | null,
+): boolean {
+  if (state !== 'live') return false
+  if (!applied) return false
+  if (applied.versionId === null) return false
+  if (applied.versionId !== currentVersionId) return false
+  return !applied.confirmed
 }
 
 /** Date only. The operator wants "when did this client go live", not a clock reading. */
@@ -70,6 +113,7 @@ export function WorkspaceCompletionBanner({
   currentVersionId,
   liveSince,
   liveBy,
+  constraintsApplied,
 }: WorkspaceCompletionBannerProps) {
   const router = useRouter()
   const [retrying, setRetrying] = useState(false)
@@ -94,6 +138,19 @@ export function WorkspaceCompletionBanner({
                 : 'Generating, publishing and automations are open. '}
               {GUIDELINE_OPTIONAL}
             </p>
+            {/* U15 · R45 — the ask at the promotion moment. One line, the whole line is the link,
+                and it lands on the confirmation card below (`OnboardingFlow` anchors it). Canonical
+                copy only (R29): it names a state, not a gate — the workspace is already live.
+                Rendered only when the card's version IS the writer's (the predicate's fourth
+                conjunct) — anywhere else the sentence would over-promise. */}
+            {shouldOfferConstraintsFollowUp(state, constraintsApplied, currentVersionId) && (
+              <a
+                href="#writer-constraints"
+                className="inline-block font-sans text-sm text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground"
+              >
+                {CONSTRAINTS_FOLLOW_UP}
+              </a>
+            )}
           </div>
         </div>
       </div>

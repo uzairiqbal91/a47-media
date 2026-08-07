@@ -248,6 +248,7 @@ export function OnboardingFlow({
         currentVersionId={completion.currentVersionId}
         liveSince={completion.liveSince}
         liveBy={completion.liveBy}
+        constraintsApplied={writerConstraints.applied}
       />
 
       <ClientConfirmationCard
@@ -259,14 +260,30 @@ export function OnboardingFlow({
         isLive={completion.state === 'live'}
       />
 
-      <WriterConstraintsCard
-        workspaceId={basics.workspaceId}
-        lensId={writerConstraints.lensId}
-        currentVersionId={completion.currentVersionId}
-        currentVersionNumber={writerConstraints.currentVersionNumber}
-        state={writerConstraints.state}
-        applied={writerConstraints.applied}
-      />
+      {/* U15 · R45 — the banner's go-live follow-up and the roster's nudge both link here.
+          `scroll-mt` keeps the card clear of the viewport edge when the anchor lands. */}
+      <div id="writer-constraints" className="scroll-mt-8">
+        <WriterConstraintsCard
+          workspaceId={basics.workspaceId}
+          lensId={writerConstraints.lensId}
+          currentVersionId={completion.currentVersionId}
+          currentVersionNumber={writerConstraints.currentVersionNumber}
+          state={writerConstraints.state}
+          applied={writerConstraints.applied}
+        />
+        {/* The card renders nothing without a CURRENT version — but the roster's nudge can still
+            land here in the saver's stranding window (a promoted version exists, no current row).
+            An anchor that scrolls to blank space reads as a broken link, so that one state gets an
+            honest line instead. Narrow on purpose: a promoted version must EXIST (else this is a
+            lens-less workspace where the surrounding steps already explain everything). */}
+        {completion.currentVersionId === null && writerConstraints.applied?.versionId != null && (
+          <p className="font-sans text-sm text-muted-foreground">
+            Writing constraints cannot be reviewed right now: this lens has a promoted version but
+            no current draft. Re-generate the Master Lens below, then confirm the constraints
+            against it.
+          </p>
+        )}
+      </div>
 
       <OnboardingSection
         index={3}

@@ -28,3 +28,12 @@ export const UNLOCK_RULE =
 export const GUIDELINE_OPTIONAL =
   'The Editorial Guideline is optional configuration you can add at any time after go-live. ' +
   'Approving it switches on the agent’s brand document and the per-masthead anti-slop check.'
+
+/**
+ * The go-live follow-up ask (U15 · R45). Rendered in the completion banner the moment a workspace
+ * is live with no confirmed writer constraints on its promoted lens version. It DESCRIBES a state
+ * ("runs on house limits" — the confirmation card's own phrase), never a gate: the workspace is
+ * already live, and confirming remains optional (R3).
+ */
+export const CONSTRAINTS_FOLLOW_UP =
+  'Next: confirm the writer constraints — until then this client runs on house limits.'

@@ -343,8 +343,16 @@ export default async function OnboardClientPage({ params, searchParams }: Params
    * `approvedResolution` is the SAME resolution the Definitive badge above rendered from — one
    * read, so the badge and this card cannot hold different beliefs about one promotion.
    */
+  // NOT gated on `masterLens` (the CURRENT version row). It used to be, and the gate was a false
+  // dependency: `approvedResolution` comes from the lens ROW (`findWorkspaceMasterLensId` →
+  // `resolveApprovedLensVersion`, the post-#536 shape the Definitive badge above uses), which
+  // exists independently of any current row. In the master-lens saver's documented stranding
+  // window — a Definitive version with NO current row — the writer still serves the promoted
+  // version, and a `masterLens &&` gate nulled `applied` exactly there, telling every consumer
+  // "we could not find out" about the one workspace state where the answer was knowable and
+  // mattered most.
   let applied: { versionId: string | null; confirmed: boolean } | null = null
-  if (masterLens && approvedResolution) {
+  if (approvedResolution) {
     const approved = approvedResolution
     if (approved.outcome === 'error') {
       // `error` leaves `applied` null — "we could not find out" is not "they agree", and the card
@@ -356,15 +364,16 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       // persistently broken read invisible to staff while the card quietly stopped answering the
       // one question it exists to answer — the silent-failure shape the rest of this change is
       // written to remove.
+      const lensId = masterLensRef.ok ? masterLensRef.lensId : null
       console.error('[onboard] approved-version read failed', {
         workspaceId,
-        lensId: masterLens.lensId,
+        lensId,
       })
       await reportOpsAlert(service, {
         kind: 'approved_lens_version_read_failed',
         dedupeKey: workspaceId,
         message: `Approved-version read failed for workspace ${workspace.name}`,
-        context: { workspaceId, lensId: masterLens.lensId, versionId: masterLens.versionId },
+        context: { workspaceId, lensId, currentVersionId: masterLens?.versionId ?? null },
       })
     } else {
       applied = {

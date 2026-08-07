@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
+import type { RosterWriterConstraintState } from '@/lib/mission-control/roster-writer-constraints'
 import { Badge } from '@/components/ui/badge'
 import { AddClientDialog } from '@/components/clients/AddClientDialog'
 
@@ -53,6 +54,14 @@ export interface RosterClient {
   onboardingStatus: OnboardingStatus
   amName: string | null
   lastActivity: string | null
+  /**
+   * U15 · R45 — the writer-constraints state for a LIVE row; `null` for onboarding rows (not
+   * applicable — the ask happens at the promotion moment on the onboarding page). This line IS the
+   * adoption measurement (KD18): counting `house defaults` on this roster is how anyone knows the
+   * confirmation card is still a 0-of-N feature. `unknown` (the read failed) renders nothing —
+   * "house defaults" is a claim about the writer, and a failed read licenses no claim.
+   */
+  writerConstraints: RosterWriterConstraintState | null
 }
 
 function formatLastActivity(iso: string | null): string {
@@ -66,6 +75,24 @@ function formatLastActivity(iso: string | null): string {
   } catch {
     return '—'
   }
+}
+
+/**
+ * DETERMINISTIC, unlike `formatLastActivity` above: fixed locale AND fixed zone. This component is
+ * SSR'd, so a formatter that consults the environment renders one string on the server and another
+ * in a viewer's browser (locale, or a date that falls on a different calendar day in their zone) —
+ * a hydration mismatch, not a preference. The confirmation date is a record ("confirmed Aug 1"),
+ * and a record reads the same everywhere.
+ */
+function formatConfirmedDate(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return iso
+  return date.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
 }
 
 function RosterCard({ client }: { client: RosterClient }) {
@@ -140,6 +167,34 @@ function RosterCard({ client }: { client: RosterClient }) {
           {client.amName ? `AM: ${client.amName}` : 'No AM assigned'} · Updated{' '}
           {formatLastActivity(client.lastActivity)}
         </p>
+        {/* U15 · R45 — which writing limits this live client's writer runs on. `unknown` renders
+            nothing (a failed read is not "house defaults"). `house_defaults` is the ONLY state
+            with the confirm nudge — it is the only one where confirming is the fix; a
+            `no_promoted_lens` row needs lens onboarding, not this card, so it gets the honest dash
+            and no link. The nudge link needs `relative z-10` to sit above the stretched-link
+            overlay, per the card docblock — and it goes to the confirmation card itself, anchored,
+            on the onboarding page. */}
+        {client.writerConstraints?.status === 'confirmed' && (
+          <p className="font-sans text-xs text-muted-foreground">
+            Constraints confirmed {formatConfirmedDate(client.writerConstraints.confirmedAt)}
+          </p>
+        )}
+        {client.writerConstraints?.status === 'house_defaults' && (
+          <p className="font-sans text-xs text-muted-foreground">
+            Constraints: house defaults ·{' '}
+            <Link
+              href={`/mission-control/onboard/${client.id}#writer-constraints`}
+              className="relative z-10 underline underline-offset-2 transition-colors hover:text-foreground"
+            >
+              confirm
+            </Link>
+          </p>
+        )}
+        {client.writerConstraints?.status === 'no_promoted_lens' && (
+          <p className="font-sans text-xs text-muted-foreground">
+            Constraints: — (no promoted lens)
+          </p>
+        )}
       </div>
       {/* z-10 lifts the action cluster above the stretched-link overlay. */}
       <div className="relative z-10 flex shrink-0 items-center gap-1">

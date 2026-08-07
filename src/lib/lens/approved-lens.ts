@@ -43,6 +43,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { queryInChunks } from '@/lib/db/query-in-chunks'
 import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 
 /**
@@ -172,6 +173,74 @@ export async function resolveApprovedLensVersion(
     rows[0],
   )
   return { outcome: 'newest_current', version: newest }
+}
+
+/**
+ * The BATCHED definitive arm of the rule above (U15 · ENG-251) — same rule, many lenses.
+ *
+ * This is `resolveApprovedLensVersion`'s step 1 and nothing else: the promoted version, filtered
+ * on `is_definitive` with NO currency filter, at most one per lens by U1's partial unique index.
+ * It exists because the Mission Control roster needs the answer for every live client at once and
+ * a per-lens `resolveApprovedLensVersion` loop is an N+1 on the most-visited staff page. It is
+ * DOCUMENTED as an arm, not a fork: if the definitive rule ever changes, it changes in both places
+ * or the roster and the writer disagree about which version is approved — the exact divergence the
+ * single resolver exists to prevent. The fallback arms (newest_current / awaiting_promotion) are
+ * deliberately absent: the roster's consumers only ask about promoted versions.
+ *
+ * One unbroken literal, same reason as `VERSION_COLUMNS` above (supabase-js parses select strings
+ * at the type level; composition degrades every row type). `lens_id` rides along to key rows back
+ * to their lens; `json_payload` is deliberately ABSENT — this arm answers confirmation questions,
+ * not prose questions, and hauling every client's full lens document into a roster render is the
+ * cost that would make someone "optimize" this read into a wrong one later.
+ */
+export const DEFINITIVE_BATCH_COLUMNS =
+  'lens_id, id, version_number, writer_max_sentence_words, writer_max_paragraph_sentences, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
+
+export interface DefinitiveVersionsByLens {
+  /** The definitive `lens_versions` row per lens id, writer columns riding along. */
+  byLensId: Map<string, Record<string, unknown>>
+  /**
+   * Lens ids whose chunk read FAILED. Failure is tracked per chunk membership, not globally: the
+   * callback knows exactly which ids it was asking about, so a healthy chunk's answers stay
+   * provable while only the failed chunk's lenses degrade. Callers must render these as
+   * unknown, never as "no promoted version" — absence of an answer is not an answer of absence.
+   */
+  failedLensIds: Set<string>
+}
+
+/** Never throws; a failed chunk lands its ids in `failedLensIds` rather than poisoning the load. */
+export async function loadDefinitiveVersionsForLenses(
+  client: SupabaseClient,
+  lensIds: string[],
+): Promise<DefinitiveVersionsByLens> {
+  const byLensId = new Map<string, Record<string, unknown>>()
+  const failedLensIds = new Set<string>()
+  if (lensIds.length === 0) return { byLensId, failedLensIds }
+
+  await queryInChunks(lensIds, async (chunk) => {
+    const { data, error } = await client
+      .from('lens_versions')
+      .select(DEFINITIVE_BATCH_COLUMNS)
+      .in('lens_id', chunk)
+      .eq('is_definitive', true)
+    if (error) {
+      console.error('[approved-lens] batched definitive read failed for a chunk', {
+        chunkSize: chunk.length,
+        error: error.message,
+      })
+      for (const id of chunk) failedLensIds.add(id)
+      return []
+    }
+    for (const row of (data ?? []) as Array<Record<string, unknown>>) {
+      const lensId = row.lens_id
+      // First wins — "at most one" is a database fact (the partial unique index), so a second row
+      // per lens is unreachable in correct data; tolerating it beats throwing over it.
+      if (typeof lensId === 'string' && !byLensId.has(lensId)) byLensId.set(lensId, row)
+    }
+    return []
+  })
+
+  return { byLensId, failedLensIds }
 }
 
 /**

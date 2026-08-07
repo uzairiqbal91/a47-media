@@ -509,3 +509,42 @@ describe('ENG-122 latch — re-homed to OnboardingFlow (R36)', () => {
     expect(src).toMatch(/masterLensDefinitiveSet=\{props\.masterLensDefinitiveSet\}/)
   })
 })
+
+describe('U15 — the #writer-constraints anchor is never blank space (round-2 F6)', () => {
+  // The saver's stranding window: a promoted version exists, but no current master row — the card
+  // needs a currentVersionId and renders nothing, while the roster's house-defaults nudge still
+  // links here. That one state gets an honest line instead of an anchor to nowhere.
+  const STRANDED_LINE = /promoted version but no current draft/i
+
+  function strandedProps(): React.ComponentProps<typeof OnboardingFlow> {
+    const props = flowProps({ masterLens: null })
+    return {
+      ...props,
+      completion: { ...props.completion, currentVersionId: null },
+      writerConstraints: {
+        ...props.writerConstraints,
+        currentVersionNumber: null,
+        applied: { versionId: 'version-definitive', confirmed: false },
+      },
+    }
+  }
+
+  it('renders the honest line in the stranding window (promoted version, no current row)', () => {
+    render(<OnboardingFlow {...strandedProps()} />)
+    expect(screen.getByText(STRANDED_LINE)).toBeInTheDocument()
+  })
+
+  it('renders nothing extra for a lens-less workspace (no promoted version either)', () => {
+    // Same missing current row, but no promoted version — the surrounding onboarding steps
+    // already explain everything, and "re-generate" would be advice about a lens that never was.
+    const props = strandedProps()
+    props.writerConstraints = { ...props.writerConstraints, applied: null }
+    render(<OnboardingFlow {...props} />)
+    expect(screen.queryByText(STRANDED_LINE)).not.toBeInTheDocument()
+  })
+
+  it('renders nothing extra when a current version exists — the card itself answers', () => {
+    render(<OnboardingFlow {...flowProps()} />)
+    expect(screen.queryByText(STRANDED_LINE)).not.toBeInTheDocument()
+  })
+})

@@ -4,6 +4,7 @@ import { MissionControlDashboard } from '@/components/mission-control/MissionCon
 import { getDefinitiveLensIds } from '@/lib/clients/staff-client-list'
 import { listExceptions } from '@/lib/mission-control/exceptions'
 import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
+import { loadRosterWriterConstraintStates } from '@/lib/mission-control/roster-writer-constraints'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 /**
@@ -86,10 +87,11 @@ export default async function MissionControlPage() {
     }
   }
 
-  const roster = workspaces.map((w) => {
+  const rosterBase = workspaces.map((w) => {
     const ws = w as {
       id: string
       name: string
+      lens_id?: string | null
       onboarding_status?: string | null
       am_user_id?: string | null
       updated_at?: string | null
@@ -106,14 +108,45 @@ export default async function MissionControlPage() {
         | 'onboarded',
       amName: ws.am_user_id ? amNameById.get(ws.am_user_id) ?? null : null,
       lastActivity: ws.updated_at ?? null,
+      // Carried for the constraints loader's divergence check only — stripped before render below.
+      lensPointer: (ws.lens_id as string | null) ?? null,
     }
   })
+
+  // U15 · R45 — the writer-constraints state for LIVE rows only. Onboarding rows get the ask at the
+  // promotion moment (the onboarding page's completion banner); the roster answers "is this live
+  // client on confirmed limits or house defaults", which is only a meaningful question once the
+  // workspace generates. TWO batched queries inside, never per-row — the roster is every client.
+  // The denormalised `lens_id` pointer rides along so the loader can DETECT (never resolve
+  // through) a pointer that disagrees with the lens-row rule the roster uses.
+  const liveWorkspaceRefs = rosterBase
+    .filter((r) => r.onboardingStatus === 'onboarded')
+    .map((r) => ({ id: r.id, lensId: r.lensPointer }))
 
   // The exception stream is NOT gated on the Definitive-lens filter above. That filter
   // answers "which clients are live enough to show a scoreboard for"; this answers "who
   // needs a human right now". A client mid-onboarding whose run just failed still needs one.
-  // The exception stream and the U14 ops-alerts panel are independent reads — load them together.
-  const [queue, opsAlerts] = await Promise.all([listExceptions(user.id), listOpsAlerts(user.id)])
+  // The exception stream, the U14 ops-alerts panel and the constraints read are independent —
+  // load them together.
+  const [queue, opsAlerts, constraintStates] = await Promise.all([
+    listExceptions(user.id),
+    listOpsAlerts(user.id),
+    loadRosterWriterConstraintStates(service, liveWorkspaceRefs),
+  ])
+
+  const roster = rosterBase.map((r) => ({
+    id: r.id,
+    name: r.name,
+    onboardingStatus: r.onboardingStatus,
+    amName: r.amName,
+    lastActivity: r.lastActivity,
+    // `null` for onboarding rows — not applicable, distinct from `unknown` (asked, no answer).
+    // A live id the loader somehow returned no entry for degrades to `unknown`, never to a claim.
+    writerConstraints:
+      r.onboardingStatus === 'onboarded'
+        ? constraintStates.get(r.id) ?? { status: 'unknown' as const }
+        : null,
+  }))
 
   return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} opsAlerts={opsAlerts} />
 }

@@ -32,6 +32,7 @@ function makeClient(overrides: Partial<RosterClient> = {}): RosterClient {
     onboardingStatus: 'onboarded',
     amName: 'Jamie Lee',
     lastActivity: '2026-08-01T00:00:00Z',
+    writerConstraints: null,
     ...overrides,
   }
 }
@@ -86,5 +87,78 @@ describe('the brand-setup affordance (U17 · v1 R33 roster half)', () => {
       'href',
       '/w/ws-live-1',
     )
+  })
+})
+
+describe('the writer-constraints state line (U15 · R45, KD18)', () => {
+  // Both display strings, spelled once so the negative assertions cannot drift from the positives.
+  const CONFIRMED_RE = /constraints confirmed/i
+  const HOUSE_RE = /constraints: house defaults/i
+
+  it('a confirmed live row shows the confirmation and its date — and NOT house defaults', () => {
+    render(
+      <ClientRoster
+        roster={[
+          makeClient({
+            // 20:00Z on purpose: in any zone at or east of UTC+4 this instant is already Aug 2,
+            // so a zone-sensitive formatter renders a different DAY — the fixture straddles the
+            // boundary precisely so the timeZone: 'UTC' pin is load-bearing, not decorative.
+            writerConstraints: { status: 'confirmed', confirmedAt: '2026-08-01T20:00:00Z' },
+          }),
+        ]}
+      />,
+    )
+    // EXACT date, deliberately: the formatter is pinned to en-US + UTC so the SSR'd string cannot
+    // differ between the server and a viewer's browser (a hydration mismatch, not a preference).
+    expect(screen.getByText(CONFIRMED_RE)).toHaveTextContent('Constraints confirmed Aug 1, 2026')
+    // The other half of the predicate — flip the status branch in the source and this goes red.
+    expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
+  })
+
+  it('an unconfirmed live row shows house defaults with a nudge into the confirmation card — and NOT confirmed', () => {
+    render(
+      <ClientRoster
+        roster={[makeClient({ writerConstraints: { status: 'house_defaults' } })]}
+      />,
+    )
+    expect(screen.getByText(HOUSE_RE)).toBeInTheDocument()
+    expect(screen.queryByText(CONFIRMED_RE)).not.toBeInTheDocument()
+    // The nudge lands on the card itself (anchored), not merely the page.
+    expect(screen.getByRole('link', { name: 'confirm' })).toHaveAttribute(
+      'href',
+      '/mission-control/onboard/ws-live-1#writer-constraints',
+    )
+  })
+
+  it('a NO_PROMOTED_LENS row gets the honest dash and NO confirm nudge', () => {
+    // Nothing generates from an unpromoted lens, so "house defaults" would be false — and the fix
+    // is lens onboarding, not the confirmation card, so a confirm link would point at the wrong
+    // remedy (and, for a lens-less workspace, at a card that renders nothing).
+    render(
+      <ClientRoster roster={[makeClient({ writerConstraints: { status: 'no_promoted_lens' } })]} />,
+    )
+    expect(screen.getByText(/constraints: — \(no promoted lens\)/i)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'confirm' })).not.toBeInTheDocument()
+    expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
+    expect(screen.queryByText(CONFIRMED_RE)).not.toBeInTheDocument()
+  })
+
+  it('an UNKNOWN state renders neither claim — a failed read licenses no state line', () => {
+    render(<ClientRoster roster={[makeClient({ writerConstraints: { status: 'unknown' } })]} />)
+    expect(screen.queryByText(CONFIRMED_RE)).not.toBeInTheDocument()
+    expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
+    expect(screen.queryByText(/no promoted lens/i)).not.toBeInTheDocument()
+  })
+
+  it('an onboarding row (writerConstraints null) renders no state line', () => {
+    render(
+      <ClientRoster
+        roster={[
+          makeClient({ id: 'ws-onb-1', name: 'New Client', onboardingStatus: 'onboarding' }),
+        ]}
+      />,
+    )
+    expect(screen.queryByText(CONFIRMED_RE)).not.toBeInTheDocument()
+    expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
   })
 })
