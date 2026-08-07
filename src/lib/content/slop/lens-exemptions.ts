@@ -8,9 +8,11 @@
  * an APPROVED act rather than a config edit. A draft's declaration counts for nothing — the same
  * rule the writer agent lives under.
  *
- * The trade is that no generation seam reads the guideline today, and the one existing loader
- * selects `rendered_markdown` only, which cannot carry a structured declaration. So this loader is
- * net-new and each seam gains a query.
+ * The trade is that no generation seam reads the guideline's structured payload today — the one
+ * existing loader (`loadApprovedEditorialGuideline`) selects only the rendered snapshots
+ * (`rendered_generation_markdown`, falling back to `rendered_markdown` for pre-U16 approvals),
+ * which cannot carry a structured declaration. So this loader is net-new and each seam gains a
+ * query.
  *
  * OQ3, RESOLVED: THE KEY NAMES THE PATTERN, NEVER A RATE
  * -----------------------------------------------------

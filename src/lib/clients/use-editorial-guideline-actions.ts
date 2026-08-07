@@ -494,9 +494,19 @@ export function useEditorialGuidelineActions({
           )
           return
         }
-        toast.success(
-          `Applied ${accepted.length} extractor change${accepted.length === 1 ? '' : 's'}`,
-        )
+        // U16 (R47): this path used to discard droppedKeys and toast unconditional success — the
+        // exact silent-discard the loud saver retires, one seam over from the editor. Surface the
+        // alarming classes here too; a read_only echo is not data loss and stays quiet.
+        const dropped = (result.droppedKeys ?? []).filter(d => d.reason !== 'read_only')
+        if (dropped.length > 0) {
+          toast.warning(
+            `Applied ${accepted.length - dropped.length} of ${accepted.length} extractor change${accepted.length === 1 ? '' : 's'} — could not save: ${dropped.map(d => d.key).join(', ')}`,
+          )
+        } else {
+          toast.success(
+            `Applied ${accepted.length} extractor change${accepted.length === 1 ? '' : 's'}`,
+          )
+        }
         await refetchEverything()
       } catch (err) {
         toast.error((err as Error).message || 'Failed to apply changes')
@@ -600,11 +610,17 @@ export function useEditorialGuidelineActions({
           }
         }
         const body = (await res.json()) as {
-          status: 'ok' | 'already_approved'
+          status: 'ok' | 'already_approved' | 'generation_view_backfilled'
         }
         if (body.status === 'already_approved') {
           await refetchEverything()
           return { status: 'already_approved' }
+        }
+        if (body.status === 'generation_view_backfilled') {
+          // U16 repair arm: a pre-U16 approval just gained its 12-rule generation view. The
+          // dialog toasts this honestly rather than closing silently as a plain no-op.
+          await refetchEverything()
+          return { status: 'generation_view_backfilled' }
         }
         await refetchEverything()
         return { status: 'ok' }

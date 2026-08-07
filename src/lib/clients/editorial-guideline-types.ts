@@ -184,3 +184,26 @@ export type EditorialGuidelineSectionsPatch = Record<
  * reconstruct who/what touched a field later.
  */
 export type EditorialGuidelineEditSource = 'am_inline' | 'extractor_apply'
+
+/**
+ * U16 (ENG-258 · R47): why the saver discarded a patch key. Lives here — next to the patch shape —
+ * so the saver (server), the save route, and the editor (client) all speak one vocabulary without
+ * the client graph importing the saver module.
+ *
+ *   - `unknown`    the key exists nowhere in the spec (forged, stale, or a schema-evolution key
+ *                  that needs a code change to land) — the alarming class.
+ *   - `misplaced`  a spec-known field key submitted under the WRONG section id. Persisting it
+ *                  would create a junk section that renders nowhere; dropped + reported instead.
+ *   - `malformed`  a section entry whose shape could not be parsed at all (non-object section,
+ *                  missing/non-object `fields`). Reported as `<sectionId>.*` because the
+ *                  individual keys inside are unrecoverable.
+ *   - `read_only`  a recognized key that is deliberately not writable via patch
+ *                  (`schema_version`). Echoed for completeness, but it is not data loss and the
+ *                  editor must not present it as such.
+ */
+export type DroppedKeyReason = 'unknown' | 'misplaced' | 'malformed' | 'read_only'
+
+export interface DroppedPatchKey {
+  key: string
+  reason: DroppedKeyReason
+}

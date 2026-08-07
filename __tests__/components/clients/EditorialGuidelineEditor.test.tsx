@@ -325,6 +325,164 @@ describe('<EditorialGuidelineEditor>', () => {
     )
   })
 
+  // ────────────────────────────────────────────────────────────
+  // U16 (ENG-258 · R47): dropped keys surface as a visible warning
+  // ────────────────────────────────────────────────────────────
+
+  it('U16 (R47): a save reporting droppedKeys renders a visible warning naming exactly those keys', async () => {
+    const onPatch = vi.fn().mockResolvedValue({
+      version: 2,
+      payload: emptyPayload(),
+      droppedKeys: [{ key: 'section_3.fields.section_3.bogus_key', reason: 'unknown' }],
+    })
+    render(
+      <EditorialGuidelineEditor
+        workspaceId="w1"
+        guidelineId="g1"
+        payload={emptyPayload()}
+        version={1}
+        onPatch={onPatch}
+        onError={vi.fn()}
+        debounceMs={500}
+      />
+    )
+    // No warning before any save.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    expandSection(/6\. Voice operational constraints/i)
+    const input = document.getElementById(
+      'field-section_6-headline_word_count_target'
+    ) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '8-12' } })
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+
+    const alert = screen.getByRole('alert')
+    // Names the dropped key literally — the operator must see WHICH edit never persisted.
+    expect(alert.textContent).toContain('section_3.fields.section_3.bogus_key')
+    expect(alert.textContent).toMatch(/could not be saved/i)
+  })
+
+  it('U16 (R47): a later fully-recognized save clears the warning; a clean save never shows one', async () => {
+    const onPatch = vi
+      .fn()
+      // First save: one key dropped.
+      .mockResolvedValueOnce({
+        version: 2,
+        payload: emptyPayload(),
+        droppedKeys: [{ key: 'evil_pollution', reason: 'unknown' }],
+      })
+      // Second save: everything recognized.
+      .mockResolvedValueOnce({
+        version: 3,
+        payload: emptyPayload(),
+        droppedKeys: [],
+      })
+    render(
+      <EditorialGuidelineEditor
+        workspaceId="w1"
+        guidelineId="g1"
+        payload={emptyPayload()}
+        version={1}
+        onPatch={onPatch}
+        onError={vi.fn()}
+        debounceMs={500}
+      />
+    )
+    expandSection(/6\. Voice operational constraints/i)
+    const input = document.getElementById(
+      'field-section_6-headline_word_count_target'
+    ) as HTMLInputElement
+
+    fireEvent.change(input, { target: { value: 'first' } })
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(screen.getByRole('alert').textContent).toContain('evil_pollution')
+
+    fireEvent.change(input, { target: { value: 'second' } })
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(onPatch).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('U16 (R47) finding 10: a read_only-only drop never alarms — a recognized echo is not data loss', async () => {
+    const onPatch = vi.fn().mockResolvedValue({
+      version: 2,
+      payload: emptyPayload(),
+      droppedKeys: [{ key: 'schema_version', reason: 'read_only' }],
+    })
+    render(
+      <EditorialGuidelineEditor
+        workspaceId="w1"
+        guidelineId="g1"
+        payload={emptyPayload()}
+        version={1}
+        onPatch={onPatch}
+        onError={vi.fn()}
+        debounceMs={500}
+      />
+    )
+    expandSection(/6\. Voice operational constraints/i)
+    const input = document.getElementById(
+      'field-section_6-headline_word_count_target'
+    ) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '8-12' } })
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(onPatch).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('U16 (R47) finding 9: a server re-fetch (version prop bump) clears the banner with the rest of the save-cycle state', async () => {
+    const onPatch = vi.fn().mockResolvedValue({
+      version: 2,
+      payload: emptyPayload(),
+      droppedKeys: [{ key: 'section_3.fields.section_3.bogus_key', reason: 'unknown' }],
+    })
+    const { rerender } = render(
+      <EditorialGuidelineEditor
+        workspaceId="w1"
+        guidelineId="g1"
+        payload={emptyPayload()}
+        version={1}
+        onPatch={onPatch}
+        onError={vi.fn()}
+        debounceMs={500}
+      />
+    )
+    expandSection(/6\. Voice operational constraints/i)
+    const input = document.getElementById(
+      'field-section_6-headline_word_count_target'
+    ) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '8-12' } })
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+
+    // Parent re-fetch replaces the payload wholesale (version 2 → 5) — the banner would now be
+    // describing drops from a payload that no longer exists.
+    await act(async () => {
+      rerender(
+        <EditorialGuidelineEditor
+          workspaceId="w1"
+          guidelineId="g1"
+          payload={emptyPayload()}
+          version={5}
+          onPatch={onPatch}
+          onError={vi.fn()}
+          debounceMs={500}
+        />
+      )
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it("adv-02: stale response re-arms pending patch so user's typing isn't lost", async () => {
     // Regression test for adv-02. The original flushSave drained
     // pendingPatchRef before the await; on stale the snapshot was lost

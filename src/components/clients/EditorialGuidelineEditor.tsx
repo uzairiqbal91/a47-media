@@ -12,6 +12,7 @@ import { EditorialGuidelineFieldControl } from './EditorialGuidelineFieldControl
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
 import { resolveFieldMarker } from '@/lib/clients/editorial-guideline-markers'
 import type {
+  DroppedPatchKey,
   EditorialGuidelineEditSource,
   EditorialGuidelineFieldValueWithMarker,
   EditorialGuidelinePayload,
@@ -88,7 +89,18 @@ import { cn } from '@/lib/utils'
 // working.
 
 export type EditorialGuidelineSaveResult =
-  | { stale?: false; version: number; payload: EditorialGuidelinePayload }
+  | {
+      stale?: false
+      version: number
+      payload: EditorialGuidelinePayload
+      /**
+       * U16 (ENG-258 · R47): patch entries the server discarded, tagged with WHY (`unknown`,
+       * `misplaced`, `malformed`, `read_only`). The save still succeeded for everything it
+       * recognized; the editor alarms on the non-`read_only` classes so a dropped edit is never
+       * silent — while a recognized read-only echo never reads as data loss.
+       */
+      droppedKeys?: DroppedPatchKey[]
+    }
   | { stale: true; currentVersion: number }
 
 export type EditorialGuidelineEditorError =
@@ -164,6 +176,10 @@ export function EditorialGuidelineEditor({
   const [localPayload, setLocalPayload] =
     useState<EditorialGuidelinePayload>(payload)
   const [localVersion, setLocalVersion] = useState<number>(version)
+  // U16 (R47): entries the LAST successful save reported as dropped. The banner alarms only on
+  // the non-read_only classes ("could not be saved"); a later save with none of those clears it.
+  // Failed saves (stale/network) leave it untouched — they dropped nothing, they saved nothing.
+  const [droppedKeys, setDroppedKeys] = useState<DroppedPatchKey[]>([])
 
   // Patch accumulator + debounce machinery. Refs (not state) so we never
   // close over a stale callback during the debounced fire.
@@ -193,6 +209,10 @@ export function EditorialGuidelineEditor({
       setLocalPayload(payload)
       setLocalVersion(version)
       pendingPatchRef.current = {}
+      // U16 review finding 9: a server re-fetch replaces the payload wholesale, so a banner left
+      // standing would describe drops from a save cycle that no longer exists. Reset it with the
+      // rest of the save-cycle state.
+      setDroppedKeys([])
       if (timerRef.current) {
         clearTimeout(timerRef.current)
         timerRef.current = null
@@ -265,6 +285,9 @@ export function EditorialGuidelineEditor({
       // marker-transitioned) payload + new version. Adopt it wholesale.
       setLocalPayload(res.payload)
       setLocalVersion(res.version)
+      // U16 (R47): surface any keys the server discarded; clear the warning
+      // once a save comes back fully recognized.
+      setDroppedKeys(res.droppedKeys ?? [])
     } catch (err) {
       // adv-02: network failures also lose the snapshot if we don't re-arm.
       // Same merge semantics — newer keystrokes win on collision.
@@ -342,8 +365,30 @@ export function EditorialGuidelineEditor({
     return counts
   }, [localPayload])
 
+  // U16 (R47) review finding 10: a recognized read-only echo (`schema_version`) is not data
+  // loss — presenting it as "not recognized" would be a false alarm. Only the classes where an
+  // edit genuinely failed to persist reach the banner.
+  const alarmingDrops = droppedKeys.filter(d => d.reason !== 'read_only')
+
   return (
-    <Accordion type="multiple" className="border rounded-lg bg-card">
+    <div className="space-y-3">
+      {alarmingDrops.length > 0 && (
+        // U16 (R47): the save succeeded for everything the server recognized, but these keys were
+        // discarded — the old behavior was a silent 200. Named explicitly so the operator can see
+        // WHICH edits never persisted rather than discovering it at the next reload.
+        <div
+          role="alert"
+          className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-700"
+        >
+          <span className="font-semibold">
+            {alarmingDrops.length === 1 ? 'One edit' : 'Some edits'} could not be saved.
+          </span>{' '}
+          The server discarded{' '}
+          {alarmingDrops.length === 1 ? 'this field' : 'these fields'}:{' '}
+          <span className="font-mono">{alarmingDrops.map(d => d.key).join(', ')}</span>
+        </div>
+      )}
+      <Accordion type="multiple" className="border rounded-lg bg-card">
       {EDITORIAL_GUIDELINE_SECTION_SPEC.map(section => {
         const sectionValue = localPayload.sections[section.id]
         const needsInterviewCount = needsInterviewCounts[section.id] ?? 0
@@ -403,7 +448,8 @@ export function EditorialGuidelineEditor({
           </AccordionItem>
         )
       })}
-    </Accordion>
+      </Accordion>
+    </div>
   )
 }
 
@@ -458,6 +504,14 @@ export async function postEditorialGuidelineSave(
   const body = (await res.json()) as {
     version: number
     json_payload: EditorialGuidelinePayload
+    /** U16 (R47): entries the server discarded ({key, reason}) — surfaced by the editor's banner. */
+    dropped_keys?: DroppedPatchKey[]
   }
-  return { version: body.version, payload: body.json_payload }
+  return {
+    version: body.version,
+    payload: body.json_payload,
+    droppedKeys: Array.isArray(body.dropped_keys)
+      ? body.dropped_keys.filter((d): d is DroppedPatchKey => typeof d?.key === 'string')
+      : [],
+  }
 }

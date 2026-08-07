@@ -27,8 +27,10 @@ import { GUIDELINE_OPTIONAL } from '@/lib/clients/onboarding-copy'
  *
  * Editing a field flips its StatusMarker (INFERRED → confirmed) via the save route's
  * `transitionMarkerOnEdit`; Approve is a single-row CAS on `version` — a stale version loses the
- * race and the dialog surfaces it, never clobbering a concurrent edit. Approval writes
- * `rendered_markdown` (O2), which is what the agent's brand document reads.
+ * race and the dialog surfaces it, never clobbering a concurrent edit. Approval writes BOTH
+ * snapshots (U16 · KTD19): `rendered_markdown` (the full document — this view, the export) and
+ * `rendered_generation_markdown` (the twelve asserted business rules — what the agent's brand
+ * document reads; pre-U16 approvals fall back to the full render).
  *
  * Approval does NOT unlock the workspace (U9a · R3). Promoting the Master Lens to Definitive does
  * (R15). Under KD13 a client may never approve a guideline at all, and that is a defined steady

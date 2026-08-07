@@ -257,12 +257,20 @@ export interface EditorialGuidelineVersion {
   // extraction-merge / rollback.
   version_number: number
   json_payload: EditorialGuidelinePayload
-  // The text the agent reads (loadBrandIdentity serves this, filtered on is_approved).
-  // On an APPROVED row it is the approval-time SNAPSHOT and only re-approval may change it —
-  // never an edit, or approval would stop gating what the agent sees. On a DRAFT it mirrors
-  // json_payload (refreshed on save) so the Brand tab and pre-approval consumers read real
-  // markdown instead of the NULL a fresh insert ships with. Null only before the first render.
+  // The FULL document render — the human-facing record (export endpoint, Brand tab) and the
+  // agent's FALLBACK for approvals that predate U16. On an APPROVED row it is the approval-time
+  // SNAPSHOT and only re-approval may change it — never an edit, or approval would stop gating
+  // what the agent sees. On a DRAFT it mirrors json_payload (refreshed on save) so the Brand tab
+  // and pre-approval consumers read real markdown instead of the NULL a fresh insert ships with.
+  // Null only before the first render.
   rendered_markdown: string | null
+  // U16 (ENG-258 · R46/KTD19): the text the agent reads. Approval-time snapshot of the twelve
+  // asserted business rules (GENERATION_VIEW_FIELD_KEYS), written by approveCurrentVersion in the
+  // same CAS UPDATE as rendered_markdown; loadApprovedEditorialGuideline prefers it. NULL = a
+  // pre-U16 approval (loader falls back to rendered_markdown; the repair arm or the next
+  // re-approval fills it). Column ships in
+  // supabase/migrations/20260807_guideline_rendered_generation_markdown.sql.
+  rendered_generation_markdown: string | null
   is_current: boolean
   is_approved: boolean
   approved_by: string | null
@@ -3281,6 +3289,7 @@ export type Database = {
           is_approved: boolean
           is_current: boolean
           json_payload: Json
+          rendered_generation_markdown: string | null
           rendered_markdown: string | null
           updated_at: string
           version: number
@@ -3299,6 +3308,7 @@ export type Database = {
           is_approved?: boolean
           is_current?: boolean
           json_payload: Json
+          rendered_generation_markdown?: string | null
           rendered_markdown?: string | null
           updated_at?: string
           version?: number
@@ -3317,6 +3327,7 @@ export type Database = {
           is_approved?: boolean
           is_current?: boolean
           json_payload?: Json
+          rendered_generation_markdown?: string | null
           rendered_markdown?: string | null
           updated_at?: string
           version?: number
@@ -5981,6 +5992,7 @@ export type Database = {
           is_approved: boolean
           is_current: boolean
           json_payload: Json
+          rendered_generation_markdown: string | null
           rendered_markdown: string | null
           updated_at: string
           version: number

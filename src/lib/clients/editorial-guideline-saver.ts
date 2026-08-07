@@ -7,6 +7,7 @@ import {
 import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
 import { SLOP_FILTER_PAYLOAD_KEY, parseDeclaration } from '@/lib/content/slop/lens-exemptions'
 import type {
+  DroppedPatchKey,
   EditorialGuidelineFieldValueWithMarker,
   EditorialGuidelinePayload,
   EditorialGuidelineSectionValue,
@@ -70,6 +71,17 @@ export type SaveGuidelineResult =
       status: 'ok'
       newVersion: number
       jsonPayload: EditorialGuidelinePayload
+      /**
+       * U16 (ENG-258 · R47): every patch entry whose value was NOT persisted, each tagged with WHY
+       * (`unknown` field/top-level keys per C-010/sec-08, `misplaced` known-key-wrong-section,
+       * `malformed` unparseable section shapes reported as `<sectionId>.*`, `read_only`
+       * `schema_version`). The save-what-you-recognize behavior is unchanged; this retires the
+       * silent-200-and-discard by carrying the drops to the route's response body, where the
+       * editor names them to the operator (alarming only on the non-`read_only` classes). Empty
+       * means everything in the patch persisted — the envelope is exhaustive, including malformed
+       * shapes that could not even be walked.
+       */
+      droppedKeys: DroppedPatchKey[]
     }
   | { status: 'stale'; currentVersion: number }
   /**
@@ -115,6 +127,24 @@ const FIELD_INDEX = (() => {
   for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
     for (const field of section.fields) {
       map.set(field.key, field)
+    }
+  }
+  return map
+})()
+
+/**
+ * U16 review finding 4: field_key → the section id that DECLARES it. The global FIELD_INDEX alone
+ * let a spec-known key ride in under the WRONG sectionId — it passed `isKnownFieldKey`, merged
+ * into a junk section the renderer never visits (the renderer walks the spec's section ids, not
+ * the payload's), and was absent from droppedKeys: persisted-but-invisible, the worst of both.
+ * Membership is now enforced: a known key outside its declared section is dropped and reported
+ * as `misplaced`, and no spec-unknown section can be created in `json_payload`.
+ */
+const FIELD_SECTION = (() => {
+  const map = new Map<string, string>()
+  for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+    for (const field of section.fields) {
+      map.set(field.key, section.id)
     }
   }
   return map
@@ -174,36 +204,58 @@ interface PatchedField {
 }
 
 /**
- * Walk `patch.sections` and produce a flat list of touched fields. Empty
- * sections (no fields key) are ignored.
+ * Walk `patch.sections` and produce a flat list of touched fields plus an EXHAUSTIVE dropped-keys
+ * envelope (U16 · R47): a 200 whose `droppedKeys` is empty must mean everything in the patch
+ * persisted. Four drop classes:
  *
- * C-010: drops any `fieldKey` that is not declared in the spec
- * (`FIELD_INDEX`). The dropped keys are surfaced via `console.warn` so
- * forged or buggy clients can be diagnosed in logs, but their values do
- * NOT propagate into the merged payload. Returning a dropped-keys list
- * keeps the door open for the route layer to surface a 207-style "partial
- * acceptance" response in the future; for now, the v1 silent-drop behavior
- * is safer than rejecting the whole patch (and forcing the AM to manually
- * find the bad key).
+ *   - C-010 `unknown`: a `fieldKey` not declared anywhere in the spec (`FIELD_INDEX`). Forged
+ *     write or schema-evolution key that needs a code change to land.
+ *   - Finding-4 `misplaced`: a spec-known key submitted under the WRONG sectionId. Merging it
+ *     would create a junk section the renderer never visits — persisted-but-invisible, and worse
+ *     than the honest drop. No spec-unknown section may be created in `json_payload`.
+ *   - Finding-6 `malformed`: a section entry whose shape cannot be walked (non-object section,
+ *     missing/non-object `fields`, arrays). Reported as `<sectionId>.*` since the keys inside are
+ *     unrecoverable; a `sections` value that is not an object at all reports as `sections`.
+ *   - (`read_only` is tagged by the top-level loop in `saveGuidelineInPlace`, not here.)
+ *
+ * The values of dropped entries do NOT propagate into the merged payload. Save-what-you-recognize
+ * stands: dropping-and-reporting beats rejecting the whole patch (which would force the AM to
+ * manually find the bad key).
  */
 function extractPatchedFields(
   patch: Partial<EditorialGuidelinePayload>,
-): { patched: PatchedField[]; droppedKeys: string[] } {
+): { patched: PatchedField[]; droppedKeys: DroppedPatchKey[] } {
   const out: PatchedField[] = []
-  const dropped: string[] = []
+  const dropped: DroppedPatchKey[] = []
   const sections = patch.sections
   if (!sections) return { patched: out, droppedKeys: dropped }
+  if (typeof sections !== 'object' || Array.isArray(sections)) {
+    // `sections` itself is unwalkable — report the whole subtree rather than pretending the
+    // patch was empty. (Object.entries over a string would "walk" its characters.)
+    dropped.push({ key: 'sections', reason: 'malformed' })
+    return { patched: out, droppedKeys: dropped }
+  }
 
   for (const [sectionId, sectionValue] of Object.entries(sections)) {
-    const fields = (sectionValue as EditorialGuidelineSectionValue | undefined)?.fields
-    if (!fields || typeof fields !== 'object') continue
+    const sv = sectionValue as EditorialGuidelineSectionValue | null | undefined
+    const fields = sv?.fields
+    if (sv === null || typeof sv !== 'object' || Array.isArray(sv) || !fields || typeof fields !== 'object' || Array.isArray(fields)) {
+      // Malformed shape — previously skipped in silence, which made the envelope claim an
+      // exhaustiveness it didn't have. The synthetic `.*` says "everything under this id".
+      dropped.push({ key: `${sectionId}.*`, reason: 'malformed' })
+      continue
+    }
 
     for (const [fieldKey, fv] of Object.entries(fields)) {
       if (!isKnownFieldKey(fieldKey)) {
-        // Unknown field key — drop without merging. The spec is authoritative;
-        // a key that isn't in FIELD_INDEX is either a forged write or a
-        // schema-evolution path that needs a code change to land.
-        dropped.push(`${sectionId}.fields.${fieldKey}`)
+        dropped.push({ key: `${sectionId}.fields.${fieldKey}`, reason: 'unknown' })
+        continue
+      }
+      if (FIELD_SECTION.get(fieldKey) !== sectionId) {
+        // Known key, wrong enclosing section (finding 4). NOTE: a §13 key smuggled under a wrong
+        // section lands here (dropped + reported) rather than in the needs_tech_immutable 400 —
+        // either way the value never persists; correctly-placed §13 keys still 400 below.
+        dropped.push({ key: `${sectionId}.fields.${fieldKey}`, reason: 'misplaced' })
         continue
       }
       const patched = fv as EditorialGuidelineFieldValueWithMarker
@@ -320,6 +372,13 @@ export async function saveGuidelineInPlace(
   // sec-08: top-level keys — allowlist only. Anything outside
   // ALLOWED_TOP_LEVEL_KEYS is dropped with a warning. `schema_version` is
   // recognized but never overwritten via patch.
+  //
+  // U16 (R47): dropped top-level keys are collected alongside the field-level drops from
+  // `extractPatchedFields` and returned on the ok result — the drop itself stays a warn-and-skip
+  // (save-what-you-recognize), but it is no longer invisible to the caller. Each entry carries a
+  // reason: `read_only` (recognized, deliberately unwritable — not data loss) vs `unknown`
+  // (the alarming class the editor warns about).
+  const droppedTopLevelKeys: DroppedPatchKey[] = []
   for (const [key, value] of Object.entries(jsonPayloadPatch)) {
     if (key === 'sections') continue
     if (READ_ONLY_TOP_LEVEL_KEYS.has(key)) {
@@ -327,6 +386,7 @@ export async function saveGuidelineInPlace(
         '[editorial-guideline-saver] dropping read-only top-level key from patch',
         { versionId, editSource, key },
       )
+      droppedTopLevelKeys.push({ key, reason: 'read_only' })
       continue
     }
     if (!ALLOWED_TOP_LEVEL_KEYS.has(key)) {
@@ -334,6 +394,7 @@ export async function saveGuidelineInPlace(
         '[editorial-guideline-saver] dropping unknown top-level key from patch',
         { versionId, editSource, key },
       )
+      droppedTopLevelKeys.push({ key, reason: 'unknown' })
       continue
     }
     // ENG-126: validate the declaration AT WRITE, where the operator is at the keyboard.
@@ -422,11 +483,15 @@ export async function saveGuidelineInPlace(
   //
   // ─── But NEVER on an approved row (sec/correctness review, #354) ───
   //
-  // `rendered_markdown` on an APPROVED row is the approval-time SNAPSHOT: it is the exact text
-  // `loadBrandIdentity` serves to the agent (brand-identity.ts filters `is_approved = true` and
-  // reads this column, nothing else). Writing it here would mean a 1Hz autosave silently
-  // republishes half-typed text to a live client's agent while `is_approved` still reads true —
-  // approval would stop being the gate on what the agent reads.
+  // An APPROVED row carries TWO approval-time snapshots (U16 · KTD19): `rendered_markdown` (the
+  // full document — export endpoint, human surfaces, and the loader's fallback for pre-U16
+  // approvals) and `rendered_generation_markdown` (the twelve asserted business rules —
+  // `loadBrandIdentity` prefers this for the agent's brand document). The saver may touch NEITHER
+  // on an approved row. Writing here would mean a 1Hz autosave silently republishes half-typed
+  // text to a live client's agent while `is_approved` still reads true — approval would stop
+  // being the gate on what the agent reads. (The draft render below writes `rendered_markdown`
+  // only; a draft needs no generation view because the loader reads approved rows exclusively,
+  // and approval writes both snapshots.)
   //
   // Skipping it is only safe because re-approval publishes: `approveCurrentVersion` re-renders an
   // approved row that has been edited since (`version > version_at_approval`) rather than
@@ -531,5 +596,8 @@ export async function saveGuidelineInPlace(
     status: 'ok',
     newVersion: (updated as { version: number }).version,
     jsonPayload: (updated as { json_payload: EditorialGuidelinePayload }).json_payload,
+    // U16 (R47): field-level drops (C-010/misplaced/malformed) + top-level drops (sec-08 +
+    // read-only), in patch order.
+    droppedKeys: [...initialExtraction.droppedKeys, ...droppedTopLevelKeys],
   }
 }

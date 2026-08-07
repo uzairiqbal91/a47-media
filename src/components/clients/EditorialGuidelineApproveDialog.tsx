@@ -18,11 +18,16 @@ import type { GuidelineMarkerSummary } from '@/lib/clients/editorial-guideline-m
  * Approval confirmation dialog for the editorial guideline (U7, R18).
  *
  * This is the last screen between an AI-written document and a human's name on it. Approving
- * renders `rendered_markdown` and switches the agent onto this guideline as the client's rulebook.
+ * writes BOTH approval-time snapshots (U16 · KTD19): `rendered_markdown` — the full document,
+ * which stays the human-facing record and the export — and `rendered_generation_markdown` — the
+ * twelve asserted business rules, which is what the agent's brand document actually reads (voice
+ * reaches the agent through the lens, never the guideline's §6 style entries).
  * It does NOT take the workspace live (U9a · R3) — promoting the Master Lens to Definitive does
  * that, and approval no longer touches `onboarding_status` at all. The dialog mirrors the
  * `DefinitiveConfirmDialog` shape: disabled-during-flight Approve button, 409 stale handled with a
- * reload-toast, idempotent on `already_approved`.
+ * reload-toast, idempotent on `already_approved`; the U16 repair status
+ * `generation_view_backfilled` (re-approving a pre-U16 row materialized its missing generation
+ * view) toasts what happened instead of closing silently.
  *
  * ─── Why the body shows a marker tally ───
  *
@@ -50,7 +55,7 @@ import type { GuidelineMarkerSummary } from '@/lib/clients/editorial-guideline-m
  * surface the approved state without this dialog needing to know the API.
  */
 export interface EditorialGuidelineApproveResult {
-  status: 'ok' | 'stale' | 'already_approved' | 'not_current'
+  status: 'ok' | 'stale' | 'already_approved' | 'generation_view_backfilled' | 'not_current'
   currentVersion?: number
   errorMessage?: string
 }
@@ -104,6 +109,16 @@ export function EditorialGuidelineApproveDialog({
         return
       }
 
+      if (result.status === 'generation_view_backfilled') {
+        // U16 repair arm: this row was approved before the generation view existed; re-approving
+        // materialized it. Toast honestly — closing silently would hide that anything changed.
+        toast.success(
+          `Version ${currentVersionNumber} was already approved — refreshed what the agent reads (the 12 asserted business rules)`,
+        )
+        onClose()
+        return
+      }
+
       if (result.status === 'stale' || result.status === 'not_current') {
         // Canonical 409 reload toast (verbatim mirror of MasterLensEditor).
         toast.error('Another staff member has edited. Reload to see latest.', {
@@ -138,8 +153,10 @@ export function EditorialGuidelineApproveDialog({
           </DialogTitle>
           <DialogDescription className="pt-2 space-y-3 text-left">
             <span className="block text-sm text-foreground">
-              This hands the guideline to the agent — from now on it writes by these rules. Your
-              name goes on it as the approver:{' '}
+              This publishes the twelve asserted business rules — banned beats, sourcing and
+              correction policies, commercial guardrails, review triggers, red lines, competitors —
+              to the agent. The full document stays the human-facing record and the export. Your
+              name goes on it:{' '}
               <strong className="text-foreground">{approverName}</strong>.
             </span>
 
@@ -152,7 +169,7 @@ export function EditorialGuidelineApproveDialog({
                 />
                 <span className="text-foreground">
                   <strong className="text-foreground">{markerSummary.confirmed}</strong> confirmed
-                  by a human
+                  by a human — counted across the full document, not just the twelve
                 </span>
               </span>
               <span className="flex items-center gap-2 text-sm">

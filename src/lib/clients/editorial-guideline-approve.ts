@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { writeAuditLog } from './audit-log'
 import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
+import { renderGuidelineGenerationMarkdown } from './editorial-guideline-generation-view'
 import type { SectionDescriptor } from './editorial-guideline-schema'
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
 import type { EditorialGuidelineVersion } from '@/types/database'
@@ -12,6 +13,14 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  * approver display name, persists the markdown render (consumed by the export
  * endpoint), and bumps `version` so a parallel draft edit cannot land on top
  * of the approval silently.
+ *
+ * U16 (ENG-258 · R46/KTD19): approval writes TWO snapshots in the same CAS UPDATE —
+ * `rendered_markdown` (the full document; export endpoint + human surfaces) and
+ * `rendered_generation_markdown` (the twelve asserted business rules; what
+ * `loadApprovedEditorialGuideline` serves to the agent's brand document). Both derive from the
+ * same `json_payload` at the same instant, so they cannot describe different versions. Re-approval
+ * of an edited row re-renders BOTH — the `already_approved` short-circuit still requires
+ * `version === version_at_approval`, so an edited row always takes the render path.
  *
  * Status discriminator:
  *   - `'ok'`               approval landed
@@ -26,6 +35,15 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  *                          nothing to publish. An approved row that HAS been
  *                          edited is NOT this case: it re-renders and re-stamps,
  *                          which is the only way edits reach the agent.
+ *   - `'generation_view_backfilled'` (U16 repair arm) — the row is approved AND
+ *                          unedited, but it predates U16 and carries no
+ *                          generation view. Re-approving such a row is how an
+ *                          operator upgrades a pre-U16 approval, so instead of
+ *                          a silent no-op the helper renders and writes ONLY
+ *                          `rendered_generation_markdown` (no version bump, no
+ *                          approval-state change — the payload is byte-identical
+ *                          to what the original approval rendered, because
+ *                          unedited is this branch's precondition).
  *   - `'not_current'`      the target row isn't the current draft (rolled-back
  *                          or otherwise stale; protects against approving via
  *                          a hand-crafted versionId)
@@ -47,6 +65,7 @@ export type ApproveResult =
       currentVersionId: string | null
     }
   | { status: 'already_approved' }
+  | { status: 'generation_view_backfilled' }
   | { status: 'not_current' }
   | { status: 'not_found' }
 
@@ -66,10 +85,13 @@ export async function approveCurrentVersion(
     params
 
   // ─── Step 1: read the target row ───
+  // ONE unbroken select literal (supabase-js parses select strings at the TYPE level).
+  // `rendered_generation_markdown` is read so the already_approved branch can detect a pre-U16
+  // approval and take the backfill arm below.
   const { data: row, error: readErr } = await client
     .from('editorial_guideline_versions')
     .select(
-      'id, editorial_guideline_id, version, json_payload, is_current, is_approved, version_at_approval',
+      'id, editorial_guideline_id, version, json_payload, is_current, is_approved, version_at_approval, rendered_generation_markdown',
     )
     .eq('id', versionId)
     .maybeSingle()
@@ -91,6 +113,7 @@ export async function approveCurrentVersion(
     is_current: boolean
     is_approved: boolean
     version_at_approval: number | null
+    rendered_generation_markdown: string | null
   }
 
   // ─── Re-approval must actually re-approve (R18) ───
@@ -115,6 +138,41 @@ export async function approveCurrentVersion(
   const approvedAtVersion = current.version_at_approval
   const editedSinceApproval = approvedAtVersion == null || current.version > approvedAtVersion
   if (current.is_approved && !editedSinceApproval) {
+    // ─── U16 repair arm: backfill the generation view on a pre-U16 approval ───
+    //
+    // Every approval that pre-dates U16 is approved-and-unedited (prod: all of them), so without
+    // this arm the documented backfill path — "the next re-approval writes the view" — was
+    // UNREACHABLE: pressing Approve again short-circuited right here and the row stayed on the
+    // full-render fallback forever.
+    //
+    // Safe precisely BECAUSE this branch means unedited: `json_payload` is byte-identical to what
+    // the original approval rendered, so the view rendered from it now is the view that approval
+    // WOULD have written had U16 existed. Only the one column moves — no version bump, no
+    // approval-state change, no `rendered_markdown` touch, no audit row (the approval being
+    // recorded already happened; this materializes a derived column of it). The CAS predicate
+    // pins `version`, so a racing edit makes this a 0-row no-op and we fall back to the honest
+    // idempotent answer.
+    const generationView = current.rendered_generation_markdown
+    if (generationView == null || generationView.trim().length === 0) {
+      const backfillRender = renderGuidelineGenerationMarkdown(current.json_payload, sections)
+      const { data: backfilledRows, error: backfillErr } = await client
+        .from('editorial_guideline_versions')
+        .update({ rendered_generation_markdown: backfillRender })
+        .eq('id', versionId)
+        .eq('version', current.version)
+        .select('id')
+      if (backfillErr) {
+        throw new Error(
+          `Failed to backfill rendered_generation_markdown on ${versionId}: ${backfillErr.message}`,
+        )
+      }
+      const backfilled = Array.isArray(backfilledRows) ? backfilledRows[0] : backfilledRows
+      if (backfilled) {
+        return { status: 'generation_view_backfilled' }
+      }
+      // CAS miss — someone edited concurrently; the fresh-edit path will render both snapshots
+      // on the NEXT approve, so the plain idempotent answer stays truthful here.
+    }
     return { status: 'already_approved' }
   }
   if (!current.is_current) {
@@ -123,6 +181,10 @@ export async function approveCurrentVersion(
 
   // ─── Step 2: render markdown from json_payload ───
   const rendered = renderGuidelineMarkdown(current.json_payload, sections)
+  // U16: the generation view — same payload, same renderer, spec filtered to the twelve asserted
+  // business rules (`GENERATION_VIEW_FIELD_KEYS`). Derived from the SAME `sections` the full render
+  // uses so the two snapshots cannot be built from different spec revisions.
+  const renderedGeneration = renderGuidelineGenerationMarkdown(current.json_payload, sections)
 
   // ─── Step 3: CAS UPDATE — bump version + flip is_approved ───
   const nextVersion = expectedVersion + 1
@@ -136,6 +198,11 @@ export async function approveCurrentVersion(
       approved_at: nowIso,
       approved_by_name: approverDisplayName,
       rendered_markdown: rendered,
+      // U16: the agent-facing snapshot. Written in the SAME UPDATE as `rendered_markdown` — the
+      // two may never move independently. NOTE: this column ships in
+      // `supabase/migrations/20260807_guideline_rendered_generation_markdown.sql`, which must be
+      // hand-run on prod BEFORE this code deploys or every approval 400s on the unknown column.
+      rendered_generation_markdown: renderedGeneration,
       // Snapshot the POST-bump version so the "Edits since approval"
       // indicator (R18) only fires once the AM makes a fresh edit after
       // approval — otherwise version > version_at_approval would be true

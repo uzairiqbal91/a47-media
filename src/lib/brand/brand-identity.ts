@@ -243,6 +243,18 @@ async function loadCurrentLensVersion(
  * The CURRENT + APPROVED editorial guideline markdown, replicating the exact query
  * `buildAgentSystemPrompt` used inline (NOT `getCurrentApprovedVersion`, which relaxes the version's
  * `archived_at` filter and adds a most-recent-approved fallback — that would change the prompt).
+ *
+ * U16 (ENG-258 · R46/KTD19): prefers the approval-time GENERATION VIEW
+ * (`rendered_generation_markdown` — the twelve asserted business rules) over the full
+ * `rendered_markdown`, whose §6 voice/style entries contradicted the lens constraints block inside
+ * one system prompt. Three cases, deliberately distinct:
+ *   - column NON-NULL and non-blank → serve the view (every approval after the U16 deploy);
+ *   - column NULL → fall back to `rendered_markdown` (a PRE-EXISTING approval — the compatibility
+ *     path, not a quality judgement; the next re-approval writes the view);
+ *   - column NON-NULL but blank → NULL, never the full document. A post-U16 approval whose twelve
+ *     fields are all empty asserts no business rules; falling back would put the ~117-field render
+ *     (§6 included) straight back into the prompt on exactly those workspaces — the fail-open this
+ *     unit exists to close.
  */
 async function loadApprovedEditorialGuideline(
   workspaceId: string,
@@ -254,18 +266,57 @@ async function loadApprovedEditorialGuideline(
     .eq('client_workspace_id', workspaceId)
     .is('archived_at', null)
     .maybeSingle()
+  // A read FAILURE is not "no guideline" (U16 review finding 2). Both queries here previously
+  // swallowed their error objects, so an outage on an approved workspace served a guideline-less
+  // brand document with nothing anywhere to say so — the same quiet fail-open the lens loader
+  // already alerts on. Mirror it: log + ONE deduplicated ops_alerts row (distinct dedupe key so a
+  // guideline outage cannot suppress a later whole-identity alert for the same workspace), then
+  // return null — the contract stays never-throwing, but the outage now leaves a loud trace.
+  if (eg.error) {
+    console.error('[brand-identity] editorial_guidelines read failed', { workspaceId, error: eg.error })
+    await reportBrandVoiceFailure(client, {
+      dedupeKey: `${workspaceId}:editorial-guideline`,
+      message: 'Editorial guideline lookup failed; the agent brand document has NO guideline',
+      context: { workspaceId, surface: 'loadApprovedEditorialGuideline', step: 'guideline', error: eg.error.message },
+    }).catch(() => {})
+    return null
+  }
   const id = (eg.data as { id?: string } | null)?.id
   if (!id) return null
 
+  // ONE unbroken select literal — supabase-js parses select strings at the TYPE level.
+  // NOTE: `rendered_generation_markdown` ships in
+  // `supabase/migrations/20260807_guideline_rendered_generation_markdown.sql` — hand-run on prod
+  // BEFORE this deploys, or this select 400s and every brand document loses its guideline.
   const v = await client
     .from('editorial_guideline_versions')
-    .select('rendered_markdown')
+    .select('rendered_markdown, rendered_generation_markdown')
     .eq('editorial_guideline_id', id)
     .eq('is_current', true)
     .eq('is_approved', true)
     .is('archived_at', null)
     .maybeSingle()
-  const md = (v.data as { rendered_markdown?: string | null } | null)?.rendered_markdown?.trim()
+  if (v.error) {
+    // The failure mode the migration header warns about lands EXACTLY here (a select naming a
+    // column prod doesn't have yet 400s) — this alert is what makes that misdeploy visible.
+    console.error('[brand-identity] editorial_guideline_versions read failed', { workspaceId, error: v.error })
+    await reportBrandVoiceFailure(client, {
+      dedupeKey: `${workspaceId}:editorial-guideline`,
+      message: 'Editorial guideline version read failed; the agent brand document has NO guideline',
+      context: { workspaceId, surface: 'loadApprovedEditorialGuideline', step: 'version', error: v.error.message },
+    }).catch(() => {})
+    return null
+  }
+  const row = v.data as
+    | { rendered_markdown?: string | null; rendered_generation_markdown?: string | null }
+    | null
+  if (!row) return null
+  const generation = row.rendered_generation_markdown
+  if (generation != null) {
+    // A post-U16 approval. Blank means "no asserted rules" — serve nothing, never the full render.
+    return generation.trim() || null
+  }
+  const md = row.rendered_markdown?.trim()
   return md || null
 }
 

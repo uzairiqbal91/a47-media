@@ -24,7 +24,10 @@ import {
  * Body:
  *   `{ json_payload_patch: object, expected_version: number, edit_source: 'am_inline' | 'extractor_apply' }`
  *
- * 200 → `{ version: number, json_payload }`
+ * 200 → `{ version: number, json_payload, dropped_keys: Array<{key, reason}> }`
+ *        — `dropped_keys` (U16 / R47) names every patch entry the saver
+ *        discarded, tagged `unknown` | `misplaced` | `malformed` |
+ *        `read_only`; `[]` means the entire patch persisted.
  * 400 envelope — three concrete shapes (B3 / api-006):
  *   1. `{ error: 'invalid_body', details: { missing, wrong_type, message? } }`
  *      — generic body-validation failure (B3 / api-007 — uniform across the
@@ -212,5 +215,9 @@ export async function POST(request: NextRequest, { params }: Params) {
   return NextResponse.json({
     version: result.newVersion,
     json_payload: result.jsonPayload,
+    // U16 (ENG-258 · R47): entries the saver discarded, each tagged with a reason (unknown /
+    // misplaced / malformed / read_only). Always present — `[]` means the entire patch persisted
+    // — so the editor can surface a visible warning instead of the old silent-200-and-discard.
+    dropped_keys: result.droppedKeys,
   })
 }

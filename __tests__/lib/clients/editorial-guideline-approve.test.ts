@@ -35,6 +35,46 @@ const TINY_SECTIONS: ReadonlyArray<SectionDescriptor> = [
   },
 ]
 
+/**
+ * U16 fixture: one section carrying BOTH a generation-view key (`section_15.red_lines` — one of
+ * the twelve) and a non-view sibling. The generation snapshot must keep the first and drop the
+ * second while the full snapshot keeps both — one positive and one negative conjunct on the same
+ * payload, so neither assertion can pass vacuously.
+ */
+const GEN_VIEW_SECTIONS: ReadonlyArray<SectionDescriptor> = [
+  {
+    id: 'section_15',
+    number: '15',
+    title: 'Operational rules & red lines',
+    kind: 'editable',
+    fields: [
+      { key: 'section_15.red_lines', label: 'Red lines', control: 'free_text' },
+      {
+        key: 'section_15.things_we_never_do',
+        label: 'Things we never do',
+        control: 'free_text',
+      },
+    ],
+  },
+]
+
+function genViewPayload(redLines: string, neverDo: string) {
+  return {
+    schema_version: 1,
+    sections: {
+      section_15: {
+        fields: {
+          'section_15.red_lines': { value: redLines, marker: 'confirmed by AM' },
+          'section_15.things_we_never_do': { value: neverDo, marker: 'confirmed by AM' },
+        },
+      },
+    },
+    question_set: null,
+    transcript_draft: null,
+    last_extraction_at: null,
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
 })
@@ -65,6 +105,9 @@ function buildClient(opts: {
     /** Snapshot of `version` at the last approval. `version > version_at_approval` means the
      *  guideline was edited since — a re-approve must then re-render, not short-circuit. */
     version_at_approval?: number | null
+    /** U16: an approved+unedited row with a NULL/blank view takes the backfill repair arm.
+     *  Fixtures for the plain already_approved no-op must carry a non-blank value here. */
+    rendered_generation_markdown?: string | null
   } | null
   casReturnRows: Array<Record<string, unknown>> | null
   /** Re-read result after a CAS miss. The parent guideline's now-current
@@ -191,6 +234,10 @@ describe('approveCurrentVersion', () => {
     expect(updateArg.version).toBe(6)
     expect(typeof updateArg.rendered_markdown).toBe('string')
     expect(updateArg.rendered_markdown).toContain('hello')
+    // U16: the generation view is written in the SAME UPDATE — even here, where the fixture
+    // carries none of the twelve asserted fields, the column is written (as a blank render),
+    // never omitted. Omitting it would leave a pre-U16-shaped row behind a post-U16 approval.
+    expect(typeof updateArg.rendered_generation_markdown).toBe('string')
 
     // CAS predicate.
     expect(spies.updateEq1).toHaveBeenCalledWith('id', VERSION_ID)
@@ -231,6 +278,9 @@ describe('approveCurrentVersion', () => {
         version: 5,
         // Untouched since it was approved at this exact version — nothing to publish.
         version_at_approval: 5,
+        // U16: a post-U16 approval carries its generation view, so the repair arm has nothing
+        // to do and this stays a true no-op (the NULL-view case is its own test below).
+        rendered_generation_markdown: '## §15 Operational rules & red lines\n',
         json_payload: { schema_version: 1, sections: {}, question_set: null, transcript_draft: null, last_extraction_at: null },
         is_current: true,
         is_approved: true,
@@ -498,5 +548,184 @@ describe('approveCurrentVersion', () => {
       'editorial_guideline_id',
       GUIDELINE_ID,
     )
+  })
+
+  // ────────────────────────────────────────────────────────────
+  // U16 (ENG-258 · R46/KTD19): approval writes BOTH snapshots
+  // ────────────────────────────────────────────────────────────
+
+  it('U16: approve writes BOTH snapshots in one UPDATE — the generation view keeps the asserted rule and drops the non-view sibling', async () => {
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        json_payload: genViewPayload(
+          'Never identify minors',
+          'NEVER_DO_SENTINEL_clickbait_headlines',
+        ),
+        is_current: true,
+        is_approved: false,
+      },
+      casReturnRows: [{ id: VERSION_ID, version: 6, version_number: 2 }],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: GEN_VIEW_SECTIONS,
+    })
+
+    expect(result.status).toBe('ok')
+    const updateArg = spies.update.mock.calls[0][0] as Record<string, unknown>
+
+    // Full snapshot: both fields.
+    expect(updateArg.rendered_markdown).toContain('Never identify minors')
+    expect(updateArg.rendered_markdown).toContain('NEVER_DO_SENTINEL_clickbait_headlines')
+
+    // Generation snapshot: ONLY the asserted rule. The sibling's presence in the full render
+    // above is this conjunct's negative fixture — the payload demonstrably renders it, so its
+    // absence here is the filter working, not an empty fixture.
+    expect(typeof updateArg.rendered_generation_markdown).toBe('string')
+    expect(updateArg.rendered_generation_markdown).toContain('Never identify minors')
+    expect(updateArg.rendered_generation_markdown).not.toContain(
+      'NEVER_DO_SENTINEL_clickbait_headlines',
+    )
+  })
+
+  it('U16: re-approving an EDITED approved row re-renders BOTH snapshots from the edited payload', async () => {
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 7, // edited since the approval at v5...
+        version_at_approval: 5,
+        json_payload: genViewPayload(
+          'EDITED_RED_LINE_no_unnamed_single_sourcing',
+          'EDITED_NEVER_DO_sentinel',
+        ),
+        is_current: true,
+        is_approved: true, // ...on a row that is already approved
+      },
+      casReturnRows: [{ id: VERSION_ID, version: 8, version_number: 3 }],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 7,
+      sections: GEN_VIEW_SECTIONS,
+    })
+
+    expect(result.status).toBe('ok')
+    const updateArg = spies.update.mock.calls[0][0] as Record<string, unknown>
+    // The EDITED text reaches both snapshots — a re-approve that refreshed only the full render
+    // would pin the agent to the pre-edit generation view forever.
+    expect(updateArg.rendered_markdown).toContain('EDITED_RED_LINE_no_unnamed_single_sourcing')
+    expect(updateArg.rendered_generation_markdown).toContain(
+      'EDITED_RED_LINE_no_unnamed_single_sourcing',
+    )
+    expect(updateArg.rendered_generation_markdown).not.toContain('EDITED_NEVER_DO_sentinel')
+    expect(updateArg.version_at_approval).toBe(8)
+  })
+
+  // ────────────────────────────────────────────────────────────
+  // U16 repair arm: re-approving a pre-U16 approval backfills the view
+  // ────────────────────────────────────────────────────────────
+
+  it('U16 repair arm: re-approving an approved+unedited row with a NULL view writes ONLY the generation view (no bump, no re-stamp)', async () => {
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        version_at_approval: 5, // unedited — the byte-identity precondition
+        rendered_generation_markdown: null, // pre-U16 approval
+        json_payload: genViewPayload('Never identify minors', 'NEVER_DO_SENTINEL'),
+        is_current: true,
+        is_approved: true,
+      },
+      casReturnRows: [{ id: VERSION_ID }],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: GEN_VIEW_SECTIONS,
+    })
+
+    expect(result).toEqual({ status: 'generation_view_backfilled' })
+    expect(spies.update).toHaveBeenCalledTimes(1)
+    const updateArg = spies.update.mock.calls[0][0] as Record<string, unknown>
+    // ONLY the one column moves. A version bump, an approval re-stamp, or a rendered_markdown
+    // touch here would turn a derived-column repair into a fresh publish.
+    expect(Object.keys(updateArg)).toEqual(['rendered_generation_markdown'])
+    expect(updateArg.rendered_generation_markdown).toContain('Never identify minors')
+    expect(updateArg.rendered_generation_markdown).not.toContain('NEVER_DO_SENTINEL')
+    // CAS pinned to the row's CURRENT version (no bump).
+    expect(spies.updateEq1).toHaveBeenCalledWith('id', VERSION_ID)
+    expect(spies.updateEq2).toHaveBeenCalledWith('version', 5)
+    // No audit row — the approval it derives from was already recorded.
+    expect(spies.auditInsert).not.toHaveBeenCalled()
+  })
+
+  it('U16 repair arm: a BLANK (non-null) view also backfills — blank was never a rendered twelve', async () => {
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        version_at_approval: 5,
+        rendered_generation_markdown: '\n',
+        json_payload: genViewPayload('Never identify minors', 'NEVER_DO_SENTINEL'),
+        is_current: true,
+        is_approved: true,
+      },
+      casReturnRows: [{ id: VERSION_ID }],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: GEN_VIEW_SECTIONS,
+    })
+
+    expect(result).toEqual({ status: 'generation_view_backfilled' })
+    expect(spies.update).toHaveBeenCalledTimes(1)
+  })
+
+  it('U16 repair arm: a CAS miss on the backfill falls back to the honest already_approved answer', async () => {
+    const { client } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        version_at_approval: 5,
+        rendered_generation_markdown: null,
+        json_payload: genViewPayload('Never identify minors', 'NEVER_DO_SENTINEL'),
+        is_current: true,
+        is_approved: true,
+      },
+      casReturnRows: [], // a concurrent edit moved `version` between the read and the write
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: GEN_VIEW_SECTIONS,
+    })
+
+    // The fresh-edit path renders both snapshots on the NEXT approve, so plain idempotence is
+    // the truthful answer here — never a claimed backfill that did not land.
+    expect(result).toEqual({ status: 'already_approved' })
   })
 })

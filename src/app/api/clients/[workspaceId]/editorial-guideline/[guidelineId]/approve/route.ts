@@ -36,10 +36,11 @@ import {
  *
  * Body: `{ expected_version: number, version_id: string }`
  *
- * 200 → updated version row (also returned on `already_approved` — body
- *       includes `status: 'ok' | 'already_approved'` token so the AM UI can
- *       distinguish without parsing the payload. HTTP status remains the
- *       primary discriminator per B3 / api-008.)
+ * 200 → updated version row (also returned on `already_approved` and on the
+ *       U16 repair arm `generation_view_backfilled` — body includes
+ *       `status: 'ok' | 'already_approved' | 'generation_view_backfilled'`
+ *       so the AM UI can distinguish without parsing the payload. HTTP
+ *       status remains the primary discriminator per B3 / api-008.)
  * 400 → bad body, or `{ error: 'not_current' }` (version exists in this
  *       guideline but is not the current draft — NOT a probe leak)
  * 401 → unauthenticated
@@ -184,9 +185,12 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 409 },
     )
   }
-  if (result.status === 'already_approved') {
+  if (result.status === 'already_approved' || result.status === 'generation_view_backfilled') {
     // Idempotent — re-read the row so the client can render the same shape
-    // as the ok path.
+    // as the ok path. `generation_view_backfilled` (U16 repair arm) is the
+    // already-approved case where re-approving a pre-U16 row materialized its
+    // missing 12-rule generation view: same row shape, distinct status token
+    // so the dialog can toast honestly instead of closing silently.
     const { data: row } = await session.client
       .from('editorial_guideline_versions')
       .select('*')
@@ -212,7 +216,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
     // U9a: no workspace flip here. Approval no longer unlocks (R3, R15).
     return NextResponse.json({
-      status: 'already_approved',
+      status: result.status,
       version_id: v.id,
       version: v.version,
       version_number: v.version_number,

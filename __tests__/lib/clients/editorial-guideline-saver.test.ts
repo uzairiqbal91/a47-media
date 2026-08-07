@@ -775,7 +775,7 @@ describe('saveGuidelineInPlace', () => {
       casReturnRows: [{ version: 2, json_payload: initialPayload }],
     })
 
-    await saveGuidelineInPlace(client, {
+    const result = await saveGuidelineInPlace(client, {
       versionId: VERSION_ID,
       jsonPayloadPatch: {
         sections: {
@@ -799,13 +799,23 @@ describe('saveGuidelineInPlace', () => {
       editSource: 'am_inline',
     })
 
+    // U16 (R47): the ok result names EXACTLY the dropped keys — the recognized key is saved and
+    // is NOT in the list. `toEqual` (not arrayContaining) so a phantom extra entry fails too.
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.droppedKeys).toEqual([
+        { key: 'section_3.fields.section_3.totally_made_up_key', reason: 'unknown' },
+        { key: 'section_99.fields.section_99.bogus', reason: 'unknown' },
+      ])
+    }
+
     // Warning fired for the dropped keys.
     expect(consoleSpy).toHaveBeenCalledWith(
       '[editorial-guideline-saver] dropping unknown field keys from patch',
       expect.objectContaining({
         droppedKeys: expect.arrayContaining([
-          'section_3.fields.section_3.totally_made_up_key',
-          'section_99.fields.section_99.bogus',
+          { key: 'section_3.fields.section_3.totally_made_up_key', reason: 'unknown' },
+          { key: 'section_99.fields.section_99.bogus', reason: 'unknown' },
         ]),
       }),
     )
@@ -828,6 +838,202 @@ describe('saveGuidelineInPlace', () => {
     expect(updateArg.json_payload.sections['section_99']).toBeUndefined()
 
     consoleSpy.mockRestore()
+  })
+
+  it('U16 (R47): a fully-recognized patch reports droppedKeys: [] — no phantom warnings', async () => {
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {
+        section_3: {
+          fields: {
+            'section_3.primary_beats': fv(['old'], 'INFERRED'),
+          },
+        },
+      },
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 1,
+        is_current: true,
+        is_approved: false,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [{ version: 2, json_payload: initialPayload }],
+    })
+
+    const result = await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: {
+        transcript_draft: 'a recognized top-level key',
+        sections: {
+          section_3: {
+            fields: {
+              'section_3.primary_beats': fv(['a recognized field key'], 'INFERRED'),
+            },
+          },
+        },
+      },
+      expectedVersion: 1,
+      editSource: 'am_inline',
+    })
+
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.droppedKeys).toEqual([])
+    }
+  })
+
+  it('U16 finding 4: a spec-known key under the WRONG section is dropped as misplaced — no junk section, no silent merge', async () => {
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {},
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client, spies } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 1,
+        is_current: true,
+        is_approved: false,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [{ version: 2, json_payload: initialPayload }],
+    })
+
+    const result = await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: {
+        sections: {
+          // Known key smuggled under a DIFFERENT spec-known section: previously passed the
+          // global-index check, merged into section_4's fields, rendered nowhere (the renderer
+          // walks the spec, which declares primary_beats under section_3), and was absent from
+          // droppedKeys — persisted-but-invisible.
+          section_4: {
+            fields: {
+              'section_3.primary_beats': fv(['smuggled'], 'INFERRED'),
+            },
+          },
+          // Known key under a spec-UNKNOWN section: previously CREATED sections.section_77.
+          section_77: {
+            fields: {
+              'section_9.correction_policy': fv('smuggled too', 'INFERRED'),
+            },
+          },
+        },
+      },
+      expectedVersion: 1,
+      editSource: 'am_inline',
+    })
+
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.droppedKeys).toEqual([
+        { key: 'section_4.fields.section_3.primary_beats', reason: 'misplaced' },
+        { key: 'section_77.fields.section_9.correction_policy', reason: 'misplaced' },
+      ])
+    }
+    // Neither value merged; no spec-unknown section created.
+    const updateArg = spies.update.mock.calls[0][0] as {
+      json_payload: EditorialGuidelinePayload
+    }
+    expect(updateArg.json_payload.sections['section_4']).toBeUndefined()
+    expect(updateArg.json_payload.sections['section_77']).toBeUndefined()
+  })
+
+  it('U16 finding 6: malformed section shapes are REPORTED, not silently skipped — empty droppedKeys means everything persisted', async () => {
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {},
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 1,
+        is_current: true,
+        is_approved: false,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [{ version: 2, json_payload: initialPayload }],
+    })
+
+    const result = await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      jsonPayloadPatch: {
+        sections: {
+          // Section value is not an object at all.
+          section_3: 'garbage',
+          // Section object with a non-object fields value.
+          section_4: { fields: 'also garbage' },
+          // Section object with no fields key.
+          section_9: {},
+          // Well-formed sibling — must still persist.
+          section_15: {
+            fields: { 'section_15.red_lines': fv('still saved', 'INFERRED') },
+          },
+        },
+      } as unknown as Partial<EditorialGuidelinePayload>,
+      expectedVersion: 1,
+      editSource: 'am_inline',
+    })
+
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.droppedKeys).toEqual([
+        { key: 'section_3.*', reason: 'malformed' },
+        { key: 'section_4.*', reason: 'malformed' },
+        { key: 'section_9.*', reason: 'malformed' },
+      ])
+    }
+  })
+
+  it('U16 finding 6: a sections value that is not an object reports as one malformed `sections` entry', async () => {
+    const initialPayload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {},
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+
+    const { client } = buildClient({
+      currentRow: {
+        id: VERSION_ID,
+        version: 1,
+        is_current: true,
+        is_approved: false,
+        editorial_guideline_id: GUIDELINE_ID,
+        json_payload: initialPayload,
+      },
+      casReturnRows: [{ version: 2, json_payload: initialPayload }],
+    })
+
+    const result = await saveGuidelineInPlace(client, {
+      versionId: VERSION_ID,
+      // Object.entries over a string would "walk" its characters — reported wholesale instead.
+      jsonPayloadPatch: { sections: 'garbage' } as unknown as Partial<EditorialGuidelinePayload>,
+      expectedVersion: 1,
+      editSource: 'am_inline',
+    })
+
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.droppedKeys).toEqual([{ key: 'sections', reason: 'malformed' }])
+    }
   })
 
   // ────────────────────────────────────────────────────────────
@@ -858,7 +1064,7 @@ describe('saveGuidelineInPlace', () => {
       casReturnRows: [{ version: 2, json_payload: initialPayload }],
     })
 
-    await saveGuidelineInPlace(client, {
+    const result = await saveGuidelineInPlace(client, {
       versionId: VERSION_ID,
       // The valid key passes through; the bogus keys must be dropped.
       // Cast through `unknown` to construct a deliberately forged patch —
@@ -872,6 +1078,15 @@ describe('saveGuidelineInPlace', () => {
       expectedVersion: 1,
       editSource: 'am_inline',
     })
+
+    // U16 (R47): both forged top-level keys are reported; the allowlisted one is not.
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.droppedKeys).toEqual([
+        { key: 'evil_pollution', reason: 'unknown' },
+        { key: 'admin_note', reason: 'unknown' },
+      ])
+    }
 
     // The two forged top-level keys each warn.
     expect(consoleSpy).toHaveBeenCalledWith(
@@ -1169,7 +1384,7 @@ describe('saveGuidelineInPlace', () => {
       casReturnRows: [{ version: 2, json_payload: initialPayload }],
     })
 
-    await saveGuidelineInPlace(client, {
+    const result = await saveGuidelineInPlace(client, {
       versionId: VERSION_ID,
       jsonPayloadPatch: {
         // Forge a read-only key; the saver must recognize and drop it.
@@ -1179,6 +1394,13 @@ describe('saveGuidelineInPlace', () => {
       expectedVersion: 1,
       editSource: 'am_inline',
     })
+
+    // U16 (R47): read-only drops are reported too — the caller's value was discarded either way —
+    // but tagged `read_only` so the UI can decline to present a recognized echo as data loss.
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.droppedKeys).toEqual([{ key: 'schema_version', reason: 'read_only' }])
+    }
 
     expect(consoleSpy).toHaveBeenCalledWith(
       '[editorial-guideline-saver] dropping read-only top-level key from patch',

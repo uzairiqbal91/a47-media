@@ -116,6 +116,7 @@ function makeVersion(
     version_number: 1,
     json_payload: emptyPayload(),
     rendered_markdown: null,
+    rendered_generation_markdown: null,
     is_current: true,
     is_approved: false,
     approved_by: null,
