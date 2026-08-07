@@ -134,6 +134,7 @@ export function createA47WorkflowChatTransport(
 ): WorkflowChatTransport<UIMessage> {
   const keys = a47AgentTaskStorageKeys(options.workspaceId)
   const fetchImpl = options.fetch ?? fetch.bind(globalThis)
+  const storage = typeof window === 'undefined' ? null : window.sessionStorage
 
   const captureHeaders: typeof fetch = async (input, init) => {
     // The send path already carries the SDK's own signal; only an unsignalled (reconnect) fetch
@@ -146,21 +147,21 @@ export function createA47WorkflowChatTransport(
     const streamTailIndex = numericHeader(response, 'x-workflow-stream-tail-index')
 
     if (taskId) {
-      sessionStorage.setItem(keys.taskId, taskId)
+      storage?.setItem(keys.taskId, taskId)
       options.onTaskId?.(taskId)
     }
     if (conversationId) {
-      sessionStorage.setItem(keys.conversationId, conversationId)
+      storage?.setItem(keys.conversationId, conversationId)
       options.onConversationId?.(conversationId)
     }
     if (streamTailIndex !== null) {
-      sessionStorage.setItem(keys.streamTailIndex, String(streamTailIndex))
+      storage?.setItem(keys.streamTailIndex, String(streamTailIndex))
       options.onStreamTailIndex?.(streamTailIndex)
     }
     return closeResponseBodyOnAbort(response, signal)
   }
 
-  const storedTail = Number(sessionStorage.getItem(keys.streamTailIndex))
+  const storedTail = Number(storage?.getItem(keys.streamTailIndex))
   const initialStartIndex = options.initialStartIndex === undefined
     ? storedTail
     : options.initialStartIndex
@@ -183,7 +184,7 @@ export function createA47WorkflowChatTransport(
           messages,
           message: latestText(messages),
           conversation_id: conversation === undefined
-            ? sessionStorage.getItem(keys.conversationId) ?? undefined
+            ? storage?.getItem(keys.conversationId) ?? undefined
             : conversation ?? undefined,
           clientRequestId: options.clientRequestId?.() ?? crypto.randomUUID(),
           ...(attachments?.length ? { attachments } : {}),
@@ -193,7 +194,7 @@ export function createA47WorkflowChatTransport(
       }
     },
     prepareReconnectToStreamRequest: ({ id, headers, credentials }) => {
-      const taskId = options.taskId?.() || id || sessionStorage.getItem(keys.taskId)
+      const taskId = options.taskId?.() || id || storage?.getItem(keys.taskId)
       if (!taskId) throw new Error('No active A47 agent task id')
       return {
         api: `/api/agent/${options.workspaceId}/tasks/${encodeURIComponent(taskId)}/stream`,

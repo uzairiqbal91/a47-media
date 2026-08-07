@@ -118,12 +118,16 @@ describe('carousel render variants', () => {
       expectedWorkspaceId: 'workspace-1',
       actorUserId: 'user-1',
       imageModel: 'nano-banana-pro',
+      typographyMode: 'match_reference',
     })
 
     expect(result.ok).toBe(true)
     expect(renderHtmlMock).toHaveBeenCalledTimes(1)
     expect(renderAiMock).toHaveBeenCalledTimes(1)
-    expect(renderAiMock).toHaveBeenCalledWith(expect.objectContaining({ imageModel: 'nano-banana-pro' }))
+    expect(renderAiMock).toHaveBeenCalledWith(expect.objectContaining({
+      imageModel: 'nano-banana-pro',
+      typographyMode: 'match_reference',
+    }))
     expect(selectVariantMock).toHaveBeenCalledTimes(1)
     expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'html-1' }))
     expect(result.variants).toEqual([htmlVariant, aiVariant])

@@ -8,7 +8,9 @@ import {
 } from '@/lib/content/carousel-ai-reference-prompt'
 import {
   buildCarouselReferenceManifests,
+  carouselBrandIsolationReasonCodes,
   sanitizeCarouselReferenceManifest,
+  type CarouselReferenceManifest,
 } from '@/lib/content/carousel-reference-manifest'
 import {
   completeCarouselRenderVariant,
@@ -23,6 +25,13 @@ import {
   carouselAiPerSlideBudgetMs,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
+import {
+  resolveCarouselHeadingTypography,
+} from '@/lib/content/carousel-typography-resolution'
+import {
+  DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
+  type CarouselTypographyMode,
+} from '@/lib/content/carousel-typography-mode'
 
 const WIDTH = 1080
 const HEIGHT = 1350
@@ -78,6 +87,7 @@ export async function renderAiReferenceCarouselForRun(params: {
   serviceClient: SupabaseClient
   expectedWorkspaceId?: string | null
   imageModel?: CarouselAiImageModel
+  typographyMode?: CarouselTypographyMode
 }): Promise<RenderAiReferenceCarouselResult> {
   const context = await loadHtmlCarouselContext(
     params.runId,
@@ -111,7 +121,9 @@ export async function renderAiReferenceCarouselForRun(params: {
   const urls = new Array<string>(context.input.slides.length).fill('')
   const slideMetadata = new Array<Record<string, unknown>>(context.input.slides.length)
   const models = new Set<string>()
+  let manifests: CarouselReferenceManifest[] = []
   const requestedModel = params.imageModel ?? DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+  const typographyMode = params.typographyMode ?? DEFAULT_CAROUSEL_TYPOGRAPHY_MODE
   const perSlideBudgetMs = carouselAiPerSlideBudgetMs(
     context.input.slides.length,
     requestedModel,
@@ -123,7 +135,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       slides: context.input.slides,
       client: params.serviceClient,
     })
-    const manifests = await buildCarouselReferenceManifests({
+    manifests = await buildCarouselReferenceManifests({
       client: params.serviceClient,
       input: context.input,
       styleReferenceAssetIds: context.styleReferenceAssetIds,
@@ -135,7 +147,16 @@ export async function renderAiReferenceCarouselForRun(params: {
         const index = nextIndex++
         const slide = context.input.slides[index]
         const manifest = manifests[index]
-        const guidance = buildCarouselAiGuidanceContract({ input: context.input, slide })
+        const typographyResolution = resolveCarouselHeadingTypography({
+          input: context.input,
+          slide,
+          mode: typographyMode,
+        })
+        const guidance = buildCarouselAiGuidanceContract({
+          input: context.input,
+          slide,
+          typographyResolution,
+        })
         try {
           // Reuse the production graphic tool. The carousel default is explicit Seedream Pro;
           // operators may still select the shared automatic provider ladder in the UI.
@@ -174,13 +195,18 @@ export async function renderAiReferenceCarouselForRun(params: {
           slideMetadata[index] = {
             position: slide.position,
             status: 'needs_review',
-            reason_codes: ['ai_generated_whole_slide', 'exact_copy_ocr_pending'],
+            reason_codes: [
+              'ai_generated_whole_slide',
+              'exact_copy_ocr_pending',
+              ...carouselBrandIsolationReasonCodes(manifest),
+            ],
             model: result.model,
             requested_model: requestedModel,
             fell_back_from: result.fellBackFrom,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
             reference_trace: result.referenceTrace,
             guidance_contract: guidance,
+            typography_resolution: typographyResolution,
           }
         } catch (error) {
           slideMetadata[index] = {
@@ -191,6 +217,7 @@ export async function renderAiReferenceCarouselForRun(params: {
             requested_model: requestedModel,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
             guidance_contract: guidance,
+            typography_resolution: typographyResolution,
           }
         }
       }
@@ -248,7 +275,11 @@ export async function renderAiReferenceCarouselForRun(params: {
       renderedCount: rendered,
       expectedCount: context.input.slides.length,
       reasonCodes: complete
-        ? ['ai_generated_whole_slide', 'exact_copy_ocr_pending']
+        ? [
+            'ai_generated_whole_slide',
+            'exact_copy_ocr_pending',
+            ...Array.from(new Set(manifests.flatMap(carouselBrandIsolationReasonCodes))),
+          ]
         : ['missing_rendered_slide', 'ai_reference_render_failed'],
       safeSummary: complete
         ? 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.'
@@ -259,11 +290,13 @@ export async function renderAiReferenceCarouselForRun(params: {
       renderer: 'ai_reference',
       version: 1,
       prompt_version: CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+      typography_mode: typographyMode,
       width: WIDTH,
       height: HEIGHT,
       expected_count: context.input.slides.length,
       style_reference_asset_ids: context.styleReferenceAssetIds,
-      reference_policy: 'layout_style_content_logo_max_4',
+      reference_policy: 'layout_style_content_workspace_logo_max_4_brand_isolated',
+      brand_isolation_policy: 'template_logo_slot_only_workspace_logo_artwork_v1',
       content_reference_policy: 'reuse_resolved_real_or_ai_asset',
       generation_tool: 'generateGraphicImage',
       requested_model: requestedModel,

@@ -12,6 +12,7 @@ import {
 import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
 import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
+import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
 
 export interface RenderCarouselVariantsResult {
   ok: boolean
@@ -79,6 +80,7 @@ export async function renderCarouselVariantsForRun(params: {
   expectedWorkspaceId?: string | null
   actorUserId?: string | null
   imageModel?: CarouselAiImageModel
+  typographyMode?: CarouselTypographyMode
 }): Promise<RenderCarouselVariantsResult> {
   const method = params.method ?? 'html_css'
   const output = await loadOutput(params.client, params.runId)
@@ -112,6 +114,7 @@ export async function renderCarouselVariantsForRun(params: {
       serviceClient: params.client,
       expectedWorkspaceId: output.workspaceId,
       imageModel: params.imageModel,
+      typographyMode: params.typographyMode,
     })
     if (method === 'ai_reference' && ai.ok && ai.variant) {
       await selectCarouselRenderVariant({

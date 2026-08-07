@@ -205,9 +205,16 @@ const carouselSourceFooterSchema = z.object({
   confidence: z.number().min(0).max(1),
 })
 
+const carouselLogoSlotSchema = z.object({
+  box: carouselNormalizedBoxSchema,
+  confidence: z.number().min(0).max(1),
+})
+
 export const carouselReferenceLayoutSchema = z.object({
   mediaBox: carouselNormalizedBoxSchema.optional(),
   headlineSlot: textSlotContractSchema.optional(),
+  /** Element-local evidence only. A badge or logo accent must not imply coloured headline text. */
+  headlineHighlightMode: z.enum(['accent_text', 'accent_block', 'none']).optional(),
   bodySlot: textSlotContractSchema.optional(),
   backgroundTreatment: referenceBackgroundTreatmentSchema.optional(),
   // Optional for backwards compatibility with cached v0/v1 layouts and fixtures.
@@ -215,6 +222,7 @@ export const carouselReferenceLayoutSchema = z.object({
   overlayTreatments: z.array(referenceBackgroundTreatmentSchema).max(4).optional(),
   dateBadge: carouselDateBadgeSchema.optional(),
   sourceFooter: carouselSourceFooterSchema.optional(),
+  logoSlot: carouselLogoSlotSchema.optional(),
   source: z.literal('reconciled_component_analysis'),
   confidence: z.number().min(0).max(1),
   warnings: z.array(z.string().max(120)).max(12).default([]),
@@ -438,7 +446,7 @@ const defaultSlideArchetypes: CarouselSlideArchetype[] = [
 
 export const carouselStyleProfileSchema = z.object({
   version: z.literal(16).default(16),
-  layoutAnalysisVersion: z.number().int().min(0).max(3).default(0),
+  layoutAnalysisVersion: z.number().int().min(0).max(4).default(0),
   paletteAnalysisVersion: z.literal(2).default(2),
   paletteEvidence: carouselSemanticPaletteSchema.optional(),
   colors: z.object({
@@ -1158,7 +1166,7 @@ export async function resolveCarouselStyleProfile(
     cached.success &&
     rawCached?.paletteAnalysisVersion === 2 &&
     rawCached?.paletteEvidence &&
-    rawCached?.layoutAnalysisVersion === 3
+    rawCached?.layoutAnalysisVersion === 4
   ) {
     return cached.data
   }

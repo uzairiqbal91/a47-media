@@ -8,6 +8,10 @@ import {
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
   isCarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
+import {
+  DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
+  isCarouselTypographyMode,
+} from '@/lib/content/carousel-typography-mode'
 
 export const maxDuration = 300
 
@@ -34,7 +38,7 @@ export async function POST(
   const actor = await resolveWorkspaceActor(contentOutput.client_workspace_id as string, user.id)
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
-  const body = await request.json().catch(() => ({})) as { method?: unknown; imageModel?: unknown }
+  const body = await request.json().catch(() => ({})) as { method?: unknown; imageModel?: unknown; typographyMode?: unknown }
   const method = isCarouselRenderMethod(body.method) ? body.method : 'html_css'
   if (body.imageModel !== undefined && !isCarouselAiImageModel(body.imageModel)) {
     return NextResponse.json({ error: 'Invalid carousel image model' }, { status: 400 })
@@ -42,6 +46,12 @@ export async function POST(
   const imageModel = isCarouselAiImageModel(body.imageModel)
     ? body.imageModel
     : DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+  if (body.typographyMode !== undefined && !isCarouselTypographyMode(body.typographyMode)) {
+    return NextResponse.json({ error: 'Invalid carousel typography mode' }, { status: 400 })
+  }
+  const typographyMode = isCarouselTypographyMode(body.typographyMode)
+    ? body.typographyMode
+    : DEFAULT_CAROUSEL_TYPOGRAPHY_MODE
 
   try {
     const result = await renderCarouselVariantsForRun({
@@ -51,6 +61,7 @@ export async function POST(
       expectedWorkspaceId: contentOutput.client_workspace_id as string,
       actorUserId: user.id,
       imageModel,
+      typographyMode,
     })
     if (result.qa && result.qaSnapshot) {
       const generatedAt = typeof result.qaSnapshot.generatedAt === 'string'

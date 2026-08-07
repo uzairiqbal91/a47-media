@@ -63,6 +63,31 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('BrandSources management (U6)', () => {
+  it('uploads the primary logo unchanged and labels it as a logo asset', async () => {
+    let uploadedForm: FormData | null = null
+    global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const requestUrl = String(url)
+      if ((init?.method ?? 'GET') === 'POST' && requestUrl.includes('/brand-kit/assets')) {
+        uploadedForm = init?.body as FormData
+        return new Response(JSON.stringify({ success: true, kind: 'logo' }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: null }), { status: 200 })
+    }) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+    const input = document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]') as HTMLInputElement
+    const logo = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'brand-logo.png', { type: 'image/png' })
+    fireEvent.change(input, { target: { files: [logo] } })
+
+    await waitFor(() => expect(uploadedForm).not.toBeNull())
+    expect(uploadedForm!.get('kind')).toBe('logo')
+    const uploadedLogo = uploadedForm!.get('file') as File
+    expect(uploadedLogo.name).toBe(logo.name)
+    expect(uploadedLogo.type).toBe(logo.type)
+    expect(uploadedLogo.size).toBe(logo.size)
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Primary logo updated')
+  })
+
   it('immediately reconciles a newly started scrape so localhost does not depend on a webhook', async () => {
     const calls: Array<{ url: string; method: string }> = []
     global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {

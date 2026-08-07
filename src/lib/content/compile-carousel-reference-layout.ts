@@ -87,6 +87,13 @@ function compileLayout(
   const media = strongest(slide.components, 'media', MEDIA_CONFIDENCE)
   const headline = strongest(slide.components, 'headline', TEXT_CONFIDENCE)
   const body = strongest(slide.components, 'body', TEXT_CONFIDENCE)
+  const logoComponent = slide.components
+    .filter((component) =>
+      component.role === 'logo' &&
+      component.semantic === 'brand_mark' &&
+      component.evidence.confidence >= DECORATION_CONFIDENCE,
+    )
+    .sort((left, right) => right.evidence.confidence - left.evidence.confidence)[0]
   const dateBadgeComponent = slide.components
     .filter((component) =>
       component.role === 'pill' &&
@@ -120,6 +127,7 @@ function compileLayout(
     !media &&
     !headlineSlot &&
     !bodySlot &&
+    !logoComponent &&
     !dateBadgeComponent &&
     !sourceFooterComponent &&
     !slide.overlayTreatments?.length
@@ -162,6 +170,7 @@ function compileLayout(
     media?.evidence.confidence,
     headline?.evidence.confidence,
     body?.evidence.confidence,
+    logoComponent?.evidence.confidence,
     dateBadgeComponent?.evidence.confidence,
     sourceFooterComponent?.evidence.confidence,
     ...(slide.overlayTreatments ?? []).map((treatment) => treatment.confidence),
@@ -184,6 +193,9 @@ function compileLayout(
     ...(mediaBox ? { mediaBox } : {}),
     ...(headlineSlot ? { headlineSlot } : {}),
     ...(bodySlot ? { bodySlot } : {}),
+    ...(logoComponent
+      ? { logoSlot: { box: logoComponent.box, confidence: logoComponent.evidence.confidence } }
+      : {}),
     ...(backgroundTreatment ? { backgroundTreatment } : {}),
     overlayTreatments: slide.overlayTreatments ?? [],
     ...(dateBadgeComponent
@@ -239,7 +251,7 @@ export function compileCarouselReferenceLayouts(
 
   return carouselStyleProfileSchema.parse({
     ...profile,
-    layoutAnalysisVersion: 3,
+    layoutAnalysisVersion: 4,
     referenceSequence,
   })
 }

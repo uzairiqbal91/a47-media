@@ -53,10 +53,16 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('Eyebrow: News briefing')
     expect(prompt).not.toContain('Body:')
     expect(prompt).not.toContain('Date badge:')
-    expect(prompt).toContain('do not add captions, labels, footers, dates, swipe prompts, logos')
+    expect(prompt).toContain('do not add captions, labels, footers, dates, swipe prompts, or decorative words')
     expect(prompt).toContain('REFERENCE-LED AUTHORITY POLICY')
     expect(prompt).toContain('The selected LAYOUT reference image is the primary visual source of truth.')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v2')
+    expect(prompt).toContain('BRAND ISOLATION — HARD CONSTRAINT')
+    expect(prompt).toContain('A logo visible inside a LAYOUT or STYLE reference defines placement only')
+    expect(prompt).toContain('If no LOGO reference exists, leave the logo slot empty')
+    expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
+    expect(prompt).toContain('Do not mirror the person, change which hand is raised')
+    expect(prompt).toContain('CONTENT always wins')
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v5')
   })
 
   it('makes user locks hard while keeping high-confidence reference geometry strong', () => {
@@ -111,6 +117,10 @@ describe('AI-reference carousel prompt', () => {
             confidence: 0.91,
             warnings: [],
             overlayTreatments: [],
+            logoSlot: {
+              box: { x: 0.84, y: 0.035, width: 0.11, height: 0.1 },
+              confidence: 0.93,
+            },
           },
         }],
       },
@@ -134,6 +144,11 @@ describe('AI-reference carousel prompt', () => {
     })
     expect(guidance.layout.headline.value.align).toBe('center')
     expect(guidance.layout.body.value.presence).toBe('forbidden')
+    expect(guidance.layout.logo).toMatchObject({
+      value: { box: { x: 0.84, y: 0.035, width: 0.11, height: 0.1 } },
+      source: 'reference_layout.logo_slot',
+      enforcement: 'strong',
+    })
     expect(guidance.fonts.heading.enforcement).toBe('hard')
     expect(guidance.fonts.heading.value).toMatchObject({
       family: 'Client Display', weight: 800, exact: true,
@@ -246,5 +261,35 @@ describe('AI-reference carousel prompt', () => {
     expect(guidance.layout.headline.source).toBe('archetype_fallback.headline')
     expect(guidance.layout.headline.enforcement).toBe('visual_only')
     expect(guidance.layout.body.enforcement).toBe('visual_only')
+  })
+
+  it('uses one resolved upright font authority and suppresses unsupported highlight copy', () => {
+    const cover = DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.find((candidate) => candidate.role === 'cover')!
+    const input = {
+      runId: 'run-5', contentOutputId: 'output-5', width: 1080, height: 1350,
+      slides: [{ position: 1 }],
+      theme: { brandName: 'A47', background: '#000000', foreground: '#ffffff', accent: '#cc3333', headingFont: 'Bitcount Prop Single Cursive', bodyFont: 'Montserrat' },
+      styleProfile: {
+        ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+        referenceSequence: [{ position: 1, archetypeId: cover.id, layout: {
+          headlineSlot: { ...cover.slots.headline, typography: { family: 'condensed_sans', sizePx: 60, weight: 700, lineHeight: 1.2, letterSpacingEm: 0 } },
+          headlineHighlightMode: 'none', source: 'reconciled_component_analysis', confidence: 1, warnings: [], overlayTreatments: [],
+        } }],
+      },
+    } as never
+    const slide = { position: 1, kind: 'cover', headline: 'He lost by 688 votes', highlightPhrase: '688 votes', asset: { assetType: 'real_photo', reasonCode: 'matched' } } as never
+    const typographyResolution = {
+      mode: 'adapt_brand_to_reference', role: 'heading',
+      detected: { familyCategory: 'condensed_sans', sizePx: 60, weight: 700, style: 'normal', lineHeight: 1.2, letterSpacingEm: 0 },
+      selected: { family: 'Saira SemiCondensed', source: 'system_catalog', weight: 700, style: 'normal' },
+      compatibility: 'exact', score: 100, enforcement: 'strong',
+    } as const
+    const guidance = buildCarouselAiGuidanceContract({ input, slide, typographyResolution })
+    const prompt = buildCarouselAiReferencePrompt({ input, slide, manifest: { version: 1, slidePosition: 1, entries: [] }, guidance })
+
+    expect(guidance.fonts.heading.value).toMatchObject({ family: 'Saira SemiCondensed', style: 'normal', sizePx: 60, weight: 700 })
+    expect(guidance.copy.fields).not.toHaveProperty('highlightedPhrase')
+    expect(prompt).toContain('fonts.heading is the only font-family authority')
+    expect(prompt).toContain('do not invent italic styling')
   })
 })

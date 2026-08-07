@@ -5,6 +5,38 @@ import type { ReferenceCarouselAnalysis } from '@/lib/content/eval/carousel-refe
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 describe('compileCarouselReferenceLayouts', () => {
+  it('preserves detected brand-mark geometry for generation and export', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceCount: 1,
+      referenceSequence: [{ position: 1, archetypeId: 'cover' }],
+    }
+    const analysis: ReferenceCarouselAnalysis = {
+      version: 1,
+      accountId: 'logo-layout',
+      analysedAt: '2026-08-06T08:00:00.000Z',
+      slides: [{
+        version: 1,
+        position: 1,
+        status: 'analysed',
+        slideType: 'cover',
+        components: [{
+          role: 'logo',
+          semantic: 'brand_mark',
+          box: { x: 0.84, y: 0.035, width: 0.11, height: 0.1 },
+          evidence: { source: 'vision_classification', confidence: 0.93 },
+        }],
+        warnings: [],
+      }],
+    }
+
+    const compiled = compileCarouselReferenceLayouts(profile, analysis)
+    expect(compiled.referenceSequence[0].layout?.logoSlot).toEqual({
+      box: { x: 0.84, y: 0.035, width: 0.11, height: 0.1 },
+      confidence: 0.93,
+    })
+  })
+
   it('keeps reconciled geometry on its exact reference position', () => {
     const profile = {
       ...DEFAULT_CAROUSEL_STYLE_PROFILE,
@@ -54,7 +86,7 @@ describe('compileCarouselReferenceLayouts', () => {
 
     const compiled = compileCarouselReferenceLayouts(profile, analysis)
 
-    expect(compiled.layoutAnalysisVersion).toBe(3)
+    expect(compiled.layoutAnalysisVersion).toBe(4)
     expect(compiled.referenceSequence[0].layout).toBeUndefined()
     expect(compiled.referenceSequence[1].layout?.mediaBox).toEqual(
       { x: 0.1685, y: 0.1422, width: 0.663, height: 0.7874 },

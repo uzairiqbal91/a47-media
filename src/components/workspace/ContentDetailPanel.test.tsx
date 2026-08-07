@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ContentDetailPanel } from './ContentDetailPanel'
 import type { CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
 /**
  * U1 (ENG-32): the detail panel's text branch renders the article body as rich text via
@@ -250,16 +250,17 @@ describe('ContentDetailPanel carousel review', () => {
       model: 'gpt-image-2', promptVersion: 'carousel-ai-reference-v1',
     }
     detail.renderVariants = [htmlVariant, aiVariant]
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({
-        success: true,
-        method: 'compare',
-        imageUrls: detail.generatedImageUrls,
-        variants: [htmlVariant, aiVariant],
-      }), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ success: true, selectedVariantId: 'variant-ai' }), { status: 200 }))
+    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
+      if (url.endsWith('/render-carousel')) return new Response(JSON.stringify({
+        success: true, method: 'compare', imageUrls: detail.generatedImageUrls, variants: [htmlVariant, aiVariant],
+      }), { status: 200 })
+      if (url.endsWith('/select') && options?.method === 'POST') {
+        return new Response(JSON.stringify({ success: true, selectedVariantId: 'variant-ai' }), { status: 200 })
+      }
+      return new Response(null, { status: 404 })
+    })
     global.fetch = fetchMock as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
@@ -268,19 +269,81 @@ describe('ContentDetailPanel carousel review', () => {
     fireEvent.change(screen.getByLabelText('Carousel render method'), { target: { value: 'compare' } })
     fireEvent.change(screen.getByLabelText('Carousel image model'), { target: { value: 'gpt-image-2' } })
     fireEvent.click(screen.getByRole('button', { name: 'Render both' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    expect(fetchMock).toHaveBeenNthCalledWith(2, '/api/content-feed/co-1/render-carousel', expect.objectContaining({
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/content-feed/co-1/render-carousel', expect.objectContaining({
       method: 'POST',
-      body: JSON.stringify({ method: 'compare', imageModel: 'gpt-image-2' }),
-    }))
+      body: JSON.stringify({
+        method: 'compare',
+        imageModel: 'gpt-image-2',
+        typographyMode: 'adapt_brand_to_reference',
+      }),
+    })))
 
     fireEvent.click(screen.getByRole('button', { name: 'Use this output' }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      3,
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       '/api/content-feed/co-1/render-variants/variant-ai/select',
       { method: 'POST' },
-    )
+    ))
     await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
+  })
+
+  it('downloads a Canva-ready PPTX from the selected variant', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/ai-1.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
+      model: 'seedream-pro', promptVersion: 'v3', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }]
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('pptx', {
+        status: 200,
+        headers: {
+          'content-type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          'content-disposition': 'attachment; filename="loke-canva-editable.pptx"',
+        },
+      }))
+    global.fetch = fetchMock as unknown as typeof fetch
+    const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:pptx')
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+
+    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const download = await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })
+    await waitFor(() => expect(download).toBeEnabled())
+    fireEvent.click(download)
+
+    await waitFor(() => expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      '/api/content-feed/co-1/render-variants/variant-ai/export-canva',
+      { method: 'POST' },
+    ))
+    await waitFor(() => expect(click).toHaveBeenCalled())
+    expect(objectUrl).toHaveBeenCalled()
+  })
+
+  it('disables export when a layered preflight later fails during generation', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: ['https://example.com/ai-1.png'], qaSnapshot: detail.carouselQa, renderMetadata: {},
+      model: 'seedream-pro', promptVersion: 'v3', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }]
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(detail), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ classification: 'layered' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        error: 'Asset expired', classification: 'unavailable', reasonCodes: ['asset_unresolvable'],
+      }), { status: 422 })) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    const download = await screen.findByRole('button', { name: 'Download Canva-ready PPTX' })
+    await waitFor(() => expect(download).toBeEnabled())
+    fireEvent.click(download)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'PPTX export unavailable' })).toBeDisabled())
+    expect(screen.getByText('PPTX unavailable')).toBeInTheDocument()
   })
 })

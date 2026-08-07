@@ -7,7 +7,10 @@ vi.mock('@/lib/content/carousel-style-profile', () => ({
   loadSelectedStyleReferenceUrls: (...args: unknown[]) => loadStyleUrlsMock(...args),
 }))
 
-import { buildCarouselReferenceManifests } from '@/lib/content/carousel-reference-manifest'
+import {
+  buildCarouselReferenceManifests,
+  carouselBrandIsolationReasonCodes,
+} from '@/lib/content/carousel-reference-manifest'
 
 const input: CarouselRenderInput = {
   runId: 'run-1',
@@ -44,6 +47,23 @@ beforeEach(() => {
 })
 
 describe('carousel reference manifests', () => {
+  it('requires template-brand review and never treats a template logo as an approved fallback', () => {
+    expect(carouselBrandIsolationReasonCodes({
+      version: 1,
+      slidePosition: 1,
+      entries: [{ role: 'layout', url: 'https://storage.example/layout.png' }],
+    })).toEqual(['template_branding_review_required', 'workspace_logo_missing'])
+
+    expect(carouselBrandIsolationReasonCodes({
+      version: 1,
+      slidePosition: 1,
+      entries: [
+        { role: 'layout', url: 'https://storage.example/layout.png' },
+        { role: 'logo', url: 'https://storage.example/workspace-logo.png' },
+      ],
+    })).toEqual(['template_branding_review_required', 'workspace_logo_fidelity_review_required'])
+  })
+
   it('uses the materialized existing real/AI asset instead of the article page URL', async () => {
     const [manifest] = await buildCarouselReferenceManifests({
       client: {} as never,

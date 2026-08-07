@@ -18,6 +18,24 @@ export interface CarouselReferenceManifest {
   entries: CarouselReferenceManifestEntry[]
 }
 
+/** Review gates for brand separation. These deliberately do not claim computer-vision detection:
+ * whole-slide AI output remains flattened, so template-brand absence and exact logo fidelity must
+ * be checked until the post-render detector/overlay lane is implemented. */
+export function carouselBrandIsolationReasonCodes(
+  manifest: CarouselReferenceManifest,
+): string[] {
+  const hasTemplateReference = manifest.entries.some(
+    (entry) => entry.role === 'layout' || entry.role === 'style',
+  )
+  const hasWorkspaceLogo = manifest.entries.some((entry) => entry.role === 'logo')
+  return [
+    ...(hasTemplateReference ? ['template_branding_review_required'] : []),
+    ...(hasWorkspaceLogo
+      ? ['workspace_logo_fidelity_review_required']
+      : ['workspace_logo_missing']),
+  ]
+}
+
 function safeReferenceUrl(value: string | undefined): string | undefined {
   if (!value || value.startsWith('data:')) return undefined
   try {

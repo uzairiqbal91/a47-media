@@ -264,6 +264,7 @@ async function loadBrandMarkUrl(
       .select('storage_path')
       .eq('client_workspace_id', workspaceId)
       .eq('kind', 'logo')
+      .or('is_usable.is.null,is_usable.eq.true')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle()
@@ -399,6 +400,7 @@ export async function loadHtmlCarouselContext(
   runId: string,
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
+  options: { assetResolution?: 'full' | 'stored_only' } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
     serviceClient
@@ -542,6 +544,59 @@ export async function loadHtmlCarouselContext(
         (!primaryImageUrl || candidate.sourceUrl !== verifiedSources[0]?.url),
     ),
   ].slice(0, storedSlides.length)
+  if (options.assetResolution === 'stored_only') {
+    const slides = slideDrafts.map((slide, index) => {
+      const candidate = verifiedRealImageRows[index]
+      const resolved = candidate
+        ? {
+            ...slide,
+            resolvedImageUrl: candidate.imageUrl,
+            asset: {
+              assetType: 'real_photo' as const,
+              reasonCode: 'verified_source_relevant_image' as const,
+              sourceUrl: candidate.sourceUrl,
+              credit: candidate.sourceName,
+            },
+          }
+        : slide
+      const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
+      return {
+        ...resolved,
+        styleArchetypeId: archetype.id,
+        styleArchetypeRole: archetype.role,
+        styleArchetypeReason: archetype.reason,
+      }
+    })
+    return {
+      carouselCopy,
+      articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+      articleSummary: text(news.summary),
+      researchSourceCount: verifiedSources.length,
+      resolvedRealImageCount: verifiedRealImageRows.length,
+      requestedImageCount: storedSlides.length,
+      imageMatch: {
+        model: 'stored-source-order', status: 'matched', analyses: [], scores: [], assignments: [],
+      },
+      visualSearch: {
+        provider: 'openrouter', model: 'disabled-for-export', status: 'skipped',
+        requestedImages: 0, candidatePages: [],
+      },
+      styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
+        ? brand.visualIdentity.style_reference_asset_ids.filter(
+            (id): id is string => typeof id === 'string',
+          )
+        : [],
+      input: {
+        runId,
+        contentOutputId: contentOutput.id,
+        width: CAROUSEL_RENDER_WIDTH,
+        height: CAROUSEL_RENDER_HEIGHT,
+        theme,
+        styleProfile,
+        slides,
+      },
+    }
+  }
   const matchSlides: CarouselImageMatchSlide[] = slideDrafts.map((slide) => ({
     position: slide.position,
     headline: slide.headline,

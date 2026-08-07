@@ -12,8 +12,9 @@ import {
   type CarouselReferenceLayout,
   type CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
+import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 
-export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v2'
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v5'
 export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 1
 
 export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
@@ -40,6 +41,10 @@ interface CarouselAiTextSlotGuidance {
 interface CarouselAiFontGuidance {
   family: string
   weight?: number
+  style?: 'normal' | 'italic'
+  sizePx?: number
+  lineHeight?: number
+  letterSpacingEm?: number
   exact: boolean | null
   fallbackReason?: string
 }
@@ -73,7 +78,8 @@ export interface CarouselAiGuidanceContract {
     overlays: Array<CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['overlayTreatments']>[number]>>
     dateBadge?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['dateBadge']>>
     sourceFooter?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['sourceFooter']>>
-    logo: { source: 'layout_reference'; enforcement: 'visual_only' }
+    logo: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['logoSlot']>>
+      | { source: 'layout_reference'; enforcement: 'visual_only' }
   }
   colors: {
     background: CarouselAiGuidanceValue<string>
@@ -182,6 +188,7 @@ function guidanceValue<T>(params: {
 export function buildCarouselAiGuidanceContract(params: {
   input: CarouselRenderInput
   slide: CarouselRenderSlide
+  typographyResolution?: CarouselTypographyResolution
 }): CarouselAiGuidanceContract {
   const { input, slide } = params
   const profile = input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE
@@ -195,7 +202,9 @@ export function buildCarouselAiGuidanceContract(params: {
     ['dateBadge', slide.dateLabel],
     ['eyebrow', slide.eyebrow],
     ['headline', slide.headline],
-    ['highlightedPhrase', slide.highlightPhrase],
+    ['highlightedPhrase', referenceLayout?.headlineHighlightMode && referenceLayout.headlineHighlightMode !== 'none'
+      ? slide.highlightPhrase
+      : undefined],
     ['body', slide.body],
     ['attribution', slide.attribution],
     ['sourceFooter', slide.sourceLine],
@@ -305,7 +314,13 @@ export function buildCarouselAiGuidanceContract(params: {
             }),
           }
         : {}),
-      logo: { source: 'layout_reference', enforcement: 'visual_only' },
+      logo: referenceLayout?.logoSlot
+        ? guidanceValue({
+            value: referenceLayout.logoSlot,
+            source: 'reference_layout.logo_slot',
+            confidence: referenceLayout.logoSlot.confidence,
+          })
+        : { source: 'layout_reference', enforcement: 'visual_only' },
     },
     colors: {
       background: color(input.theme.background, 'background'),
@@ -313,11 +328,29 @@ export function buildCarouselAiGuidanceContract(params: {
       accent: color(input.theme.accent, 'accent'),
     },
     fonts: {
-      heading: fontGuidance({
-        family: input.theme.headingFontResolvedName ?? input.theme.headingFont,
-        weight: input.theme.headingFontWeight,
-        provenance: input.theme.fontProvenance?.heading,
-      }),
+      heading: params.typographyResolution
+        ? {
+            value: {
+              family: params.typographyResolution.selected.family,
+              weight: params.typographyResolution.selected.weight,
+              style: params.typographyResolution.selected.style,
+              sizePx: params.typographyResolution.detected.sizePx,
+              lineHeight: params.typographyResolution.detected.lineHeight,
+              letterSpacingEm: params.typographyResolution.detected.letterSpacingEm,
+              exact: params.typographyResolution.compatibility === 'exact',
+              ...(params.typographyResolution.fallbackReason
+                ? { fallbackReason: params.typographyResolution.fallbackReason }
+                : {}),
+            },
+            source: `typography_resolution:${params.typographyResolution.mode}`,
+            confidence: params.typographyResolution.score / 100,
+            enforcement: params.typographyResolution.enforcement,
+          }
+        : fontGuidance({
+            family: input.theme.headingFontResolvedName ?? input.theme.headingFont,
+            weight: input.theme.headingFontWeight,
+            provenance: input.theme.fontProvenance?.heading,
+          }),
       body: fontGuidance({
         family: input.theme.bodyFont,
         weight: input.theme.bodyFontWeight,
@@ -368,7 +401,22 @@ REFERENCE-LED AUTHORITY POLICY:
 
 Detected measurements never replace the attached layout reference. When a detected value visibly conflicts with the layout reference, follow the reference unless that value is marked hard. Values marked strong should be followed closely, soft values are approximate anchors, and visual_only values must be inferred from the reference rather than enforced numerically.
 
-The references are role-labelled below. Reproduce the LAYOUT reference's composition, spacing, typography hierarchy, color treatment, overlays, gradients, dividers, logo treatment, and copy density for this exact slide position. STYLE references may clarify recurring brand language. The CONTENT reference supplies story subject matter only; do not copy its publication branding. The LOGO reference may be placed only where the layout reference includes a brand mark.
+The references are role-labelled below. Reproduce the LAYOUT reference's composition, spacing, typography hierarchy, color treatment, overlays, gradients, dividers, logo SLOT placement, and copy density for this exact slide position. STYLE references may clarify recurring visual language. The CONTENT reference is the hard source of truth for the photograph and every depicted person.
+
+CONTENT IMAGE FIDELITY — HARD CONSTRAINT:
+- Preserve the CONTENT reference's actual photographic subject and scene. Do not reinterpret, regenerate, beautify, replace, or invent the person or environment.
+- Preserve facial identity and facial geometry, expression, apparent age, skin tone, hairstyle, body shape, pose, hand choice and position, finger geometry, gaze, clothing, accessories, and visible objects.
+- Do not mirror the person, change which hand is raised, change the gesture, make the subject smile, or synthesize a different camera moment.
+- Cropping, proportional scaling, masking, and non-destructive color treatment are allowed only when needed to fit the LAYOUT composition. They must not change the subject's features or scene contents.
+- When CONTENT conflicts with LAYOUT or STYLE about a person, pose, clothing, room, or photographic detail, CONTENT always wins. LAYOUT controls placement, not identity or reality.
+
+BRAND ISOLATION — HARD CONSTRAINT:
+- LAYOUT, STYLE, and CONTENT references are forbidden sources of brand identity. Ignore and remove their logos, publisher names, watermarks, mastheads, initials, slogans, and brand marks.
+- A logo visible inside a LAYOUT or STYLE reference defines placement only. It is a placeholder, not artwork to reproduce.
+- Only the image explicitly labelled LOGO is the workspace's approved brand mark. If a LOGO reference exists, use only that exact mark without retyping, redrawing, translating, restyling, or combining it with a reference publisher's mark.
+- When STRUCTURED GUIDANCE includes layout.logo.value.box, place the approved LOGO inside that exact normalized box. Do not move it toward the subject, panel, or page centre.
+- If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
+- The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
 
 ${roleGuide}
 
@@ -376,7 +424,7 @@ Slide position: ${slide.position} of ${input.slides.length}
 Slide role: ${slide.styleArchetypeRole ?? slide.kind}
 Brand: ${clean(input.theme.brandName)}
 
-VISIBLE COPY. This block is exact and hard. Render only fields that contain text. Spell every supplied character exactly and do not add captions, labels, footers, dates, swipe prompts, logos, or decorative words that are absent here:
+VISIBLE COPY. This block is exact and hard. Render only fields that contain text. Spell every supplied character exactly and do not add captions, labels, footers, dates, swipe prompts, or decorative words that are absent here. Brand marks are governed only by the BRAND ISOLATION rules above:
 ${visibleCopy || '(No visible copy supplied.)'}
 
 STRUCTURED GUIDANCE. Coordinates are normalized from 0 to 1. Apply each value according to its enforcement label and the authority policy above:
@@ -388,5 +436,11 @@ Hard constraints:
 - Do not add any words beyond the visible copy block.
 - Keep all required text inside safe margins and legible at mobile size.
 - If a reference conflicts with the exact supplied copy, preserve its geometry and replace its words with the supplied copy.
+- Never reproduce branding from LAYOUT, STYLE, or CONTENT references; only the explicit LOGO reference is approved brand artwork.
+- Treat the CONTENT photograph as preserved source material, not a prompt to create a similar photograph.
+- STRUCTURED GUIDANCE fonts.heading is the only font-family authority for the headline. Do not combine it with another reference or theme font.
+- Follow fonts.heading.style exactly. When it is normal, keep the headline upright and do not invent italic styling. Do not introduce cursive, script, brush, or handwritten styling unless fonts.heading.family explicitly names such a family.
+- Preserve the detected font size, weight, line height, letter spacing, target line count, and text box. Reduce size only as much as required to fit the exact copy safely.
+- Colour a headline phrase with the accent only when copy.fields.highlightedPhrase is present. Otherwise keep the headline in its specified base colour.
 - Return only the image.`
 }

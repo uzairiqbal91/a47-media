@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
-import { Loader2, Images, Instagram, Youtube, Upload, Trash2, Eye, EyeOff } from 'lucide-react'
+import { Loader2, Images, Instagram, Youtube, Upload, Trash2, Eye, EyeOff, ImageIcon } from 'lucide-react'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import { BrandFonts } from './BrandFonts'
 import { BrandColors } from './BrandColors'
@@ -144,6 +144,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [sourceRef, setSourceRef] = useState('')
   const [triggering, setTriggering] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [uploadingLogo, setUploadingLogo] = useState(false)
   const [assets, setAssets] = useState<Asset[]>([])
   const [carousels, setCarousels] = useState<CarouselGroup[]>([])
   const [runs, setRuns] = useState<IngestRun[]>([])
@@ -154,6 +155,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const logoInputRef = useRef<HTMLInputElement>(null)
   // Bumped on every optimistic toggle/delete. A `refresh()` that overlaps a mutation must NOT
   // overwrite `assets` with its (possibly pre-mutation) snapshot — that revert/resurrect race is
   // this counter's whole job. runs/identity aren't optimistically mutated, so they always apply.
@@ -326,6 +328,35 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     } finally {
       setUploading(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  async function uploadPrimaryLogo(file: File | null) {
+    if (!file) return
+    setUploadingLogo(true)
+    try {
+      if (await isHeicFile(file)) {
+        toast.error("HEIC isn't supported — use a transparent PNG, WebP, or a JPEG.")
+        return
+      }
+      const form = new FormData()
+      // Unlike reference uploads, the logo is never converted to JPEG. Transparency and exact
+      // artwork are part of the brand identity and must survive unchanged.
+      form.append('file', file, file.name)
+      form.append('kind', 'logo')
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, { method: 'POST', body: form })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data.error || 'Could not upload the primary logo')
+        return
+      }
+      toast.success('Primary logo updated')
+      await refresh()
+    } catch {
+      toast.error('Could not upload the primary logo')
+    } finally {
+      setUploadingLogo(false)
+      if (logoInputRef.current) logoInputRef.current.value = ''
     }
   }
 
@@ -503,7 +534,11 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   }
 
   const carouselAssetIds = new Set(carousels.flatMap((group) => group.slides.map((slide) => slide.id)))
-  const ungroupedAssets = assets.filter((asset) => !carouselAssetIds.has(asset.id))
+  // Logos have their own explicit role and must never become a style/layout reference.
+  const ungroupedAssets = assets.filter(
+    (asset) => asset.kind !== 'logo' && !carouselAssetIds.has(asset.id),
+  )
+  const primaryLogo = assets.find((asset) => asset.kind === 'logo' && asset.usable) ?? null
 
   function isSelectedStyle(ids: string[]) {
     const selected = identity?.style_reference_asset_ids ?? []
@@ -619,6 +654,50 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
 
       <BrandFonts workspaceId={workspaceId} />
       <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
+
+      <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <ImageIcon className="h-4 w-4 text-muted-foreground" />
+          <div>
+            <Label className="font-sans text-sm text-foreground">Primary logo</Label>
+            <p className="font-sans text-xs text-muted-foreground mt-0.5">
+              Used as the exact logo layer in carousels and editable exports. Template logos are never reused.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="grid h-20 w-28 place-items-center overflow-hidden rounded-md border border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-2">
+            {primaryLogo ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={primaryLogo.url} alt="Primary logo" className="max-h-full max-w-full object-contain" />
+            ) : (
+              <span className="font-sans text-[11px] text-muted-foreground">No logo</span>
+            )}
+          </div>
+          <input
+            ref={logoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            hidden
+            onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
+          />
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={uploadingLogo}
+              onClick={() => logoInputRef.current?.click()}
+              className="text-[13px]"
+            >
+              {uploadingLogo ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
+              {primaryLogo ? 'Replace logo' : 'Upload logo'}
+            </Button>
+            <p className="font-sans text-[11px] text-muted-foreground mt-1">
+              Transparent PNG or WebP recommended. Original file is preserved.
+            </p>
+          </div>
+        </div>
+      </div>
 
       {/* Source type + input */}
       <div className="space-y-2">

@@ -284,6 +284,8 @@ export async function POST(
 
     const formData = await request.formData()
     const file = formData.get('file') as File | null
+    const requestedKind = formData.get('kind')
+    const kind = requestedKind === 'logo' ? 'logo' : 'image'
     if (!file) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
 
     if (file.size > MAX_AVATAR_SIZE) {
@@ -352,18 +354,36 @@ export async function POST(
     // One write path into brand_kit_assets — reuse the scrape's persister (sha1-dup `23505` swallow +
     // the CDN-signature guard). `ingestRunId: null` + empty sourceUrl mark it as an upload.
     try {
-      await persistAsset(
+      // A workspace has one active primary logo. Archive previous logos instead of turning them
+      // into generic image references; an old publisher mark must never leak into Seedream style
+      // conditioning after a replacement.
+      if (kind === 'logo') {
+        await client
+          .from('brand_kit_assets')
+          .update({ is_usable: false })
+          .eq('client_workspace_id', workspaceId)
+          .eq('kind', 'logo')
+      }
+      const persisted = await persistAsset(
         client,
         {
           brandKitId,
           clientWorkspaceId: workspaceId,
           ingestRunId: null,
           sourceUrl: '',
-          kind: 'image',
+          kind,
           caption: null,
         },
         { storagePath, sha1, sourceUrl: '' },
       )
+      // Content-addressed dedupe may resolve an asset previously uploaded as a generic image.
+      // Explicitly promote that row so the carousel renderer's `kind = logo` lookup can find it.
+      if (kind === 'logo') {
+        await client
+          .from('brand_kit_assets')
+          .update({ kind: 'logo', is_usable: true })
+          .eq('id', persisted.id)
+      }
     } catch (persistError) {
       console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)
       const { error: cleanupError } = await client.storage
@@ -381,9 +401,9 @@ export async function POST(
     // #345: score this reference for text density (best-effort) so a text-heavy upload is kept out
     // of Seedream conditioning. Resolved by content address (brand kit + sha1) since persist has no
     // return. Never blocks the upload — an unscored asset fails open (still usable).
-    await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
+    if (kind === 'image') await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true, kind })
   } catch (error) {
     console.error('Error in POST /api/w/[workspaceId]/brand-kit/assets:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

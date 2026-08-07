@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { ArrowLeft, Loader2, Pencil, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Download, Loader2, Pencil, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { RichText } from '@/components/content-display/RichText'
@@ -25,6 +25,12 @@ import {
   carouselAiImageModelLabel,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
+import {
+  DEFAULT_CAROUSEL_TYPOGRAPHY_MODE,
+  carouselTypographyModeLabel,
+  type CarouselTypographyMode,
+} from '@/lib/content/carousel-typography-mode'
+import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -327,7 +333,86 @@ function CarouselDetail({
   const [qa, setQa] = useState(qaSnapshot)
   const [method, setMethod] = useState<CarouselRenderMethod>('html_css')
   const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_CAROUSEL_AI_IMAGE_MODEL)
+  const [typographyMode, setTypographyMode] = useState<CarouselTypographyMode>(DEFAULT_CAROUSEL_TYPOGRAPHY_MODE)
   const [variants, setVariants] = useState(renderVariants)
+  const [exportingVariant, setExportingVariant] = useState<string | null>(null)
+  const [partialExportVariants, setPartialExportVariants] = useState<Set<string>>(() => new Set())
+  const [exportClassifications, setExportClassifications] = useState<Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>>({})
+  const [exportFontReports, setExportFontReports] = useState<Record<string, Array<{
+    slide: number; role: string; detected: string; selected: string; match: boolean;
+    requestedSizePx: number; exportSizePx: number; requestedSizePt: number; exportSizePt: number
+  }>>>({})
+  const selectedExportVariantId = variants.find((variant) => variant.isSelected)?.id
+
+  useEffect(() => {
+    if (!selectedExportVariantId || exportClassifications[selectedExportVariantId]) return
+    setExportClassifications((current) => ({ ...current, [selectedExportVariantId]: 'checking' }))
+    let cancelled = false
+    fetch(`/api/content-feed/${contentId}/render-variants/${selectedExportVariantId}/export-canva`)
+      .then(async (response) => {
+        const data = await response.json().catch(() => ({}))
+        if (cancelled) return
+        const classification = response.ok && ['layered', 'partial', 'unavailable'].includes(data.classification)
+          ? data.classification as 'layered' | 'partial' | 'unavailable'
+          : 'unavailable'
+        setExportClassifications((current) => ({ ...current, [selectedExportVariantId]: classification }))
+        if (Array.isArray(data.fonts)) {
+          setExportFontReports((current) => ({ ...current, [selectedExportVariantId]: data.fonts }))
+        }
+        if (classification === 'partial') {
+          setPartialExportVariants((current) => new Set(current).add(selectedExportVariantId))
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setExportClassifications((current) => ({ ...current, [selectedExportVariantId]: 'unavailable' }))
+      })
+    return () => { cancelled = true }
+    // Classification updates must not cancel their own in-flight preflight request.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contentId, selectedExportVariantId])
+
+  async function downloadCanvaPptx(variant: CarouselRenderVariant, allowPartial = false) {
+    setExportingVariant(variant.id)
+    try {
+      const suffix = allowPartial ? '?allowPartial=1' : ''
+      const response = await fetch(
+        `/api/content-feed/${contentId}/render-variants/${variant.id}/export-canva${suffix}`,
+        { method: 'POST' },
+      )
+      if (response.status === 409) {
+        const data = await response.json().catch(() => ({}))
+        setPartialExportVariants((current) => new Set(current).add(variant.id))
+        toast.warning(data.error || 'Only a partially editable export is available')
+        return
+      }
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        if (data.classification === 'unavailable') {
+          setExportClassifications((current) => ({ ...current, [variant.id]: 'unavailable' }))
+          setPartialExportVariants((current) => {
+            const next = new Set(current)
+            next.delete(variant.id)
+            return next
+          })
+        }
+        throw new Error(data.error || 'Canva export failed')
+      }
+      const blob = await response.blob()
+      const disposition = response.headers.get('content-disposition') ?? ''
+      const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'carousel-canva-editable.pptx'
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = filename
+      anchor.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+      toast.success('Canva-ready PPTX downloaded')
+    } catch (exportError) {
+      toast.error(exportError instanceof Error ? exportError.message : 'Canva export failed')
+    } finally {
+      setExportingVariant(null)
+    }
+  }
   const [selectingVariant, setSelectingVariant] = useState<string | null>(null)
 
   useEffect(() => {
@@ -344,7 +429,7 @@ function CarouselDetail({
       const res = await fetch(`/api/content-feed/${contentId}/render-carousel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method, imageModel }),
+        body: JSON.stringify({ method, imageModel, typographyMode }),
       })
       const data = await res.json().catch(() => ({}))
       if (Array.isArray(data.variants)) {
@@ -452,17 +537,30 @@ function CarouselDetail({
             <option value="compare">Compare both</option>
           </select>
           {method !== 'html_css' && (
-            <select
-              aria-label="Carousel image model"
-              value={imageModel}
-              onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
-              disabled={renderingAll}
-              className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
-            >
-              {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
+            <>
+              <select
+                aria-label="Carousel typography source"
+                value={typographyMode}
+                onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
+                disabled={renderingAll}
+                className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+              >
+                <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
+                <option value="force_brand">Use brand fonts</option>
+                <option value="match_reference">Match reference typography</option>
+              </select>
+              <select
+                aria-label="Carousel image model"
+                value={imageModel}
+                onChange={(event) => setImageModel(event.target.value as CarouselAiImageModel)}
+                disabled={renderingAll}
+                className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+              >
+                {CAROUSEL_AI_IMAGE_MODEL_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </>
           )}
           <Button size="sm" variant="outline" disabled={renderingAll} onClick={renderAll}>
             {renderingAll ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <RefreshCw className="mr-1 h-3 w-3" />}
@@ -471,17 +569,23 @@ function CarouselDetail({
         </div>
       </div>
       {method !== 'html_css' && (
-        <p className="-mt-4 text-right text-[10px] text-muted-foreground">
-          {imageModel === 'auto'
-            ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
-            : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}
-        </p>
+        <div className="-mt-4 space-y-0.5 text-right text-[10px] text-muted-foreground">
+          <p>{carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.</p>
+          <p>{imageModel === 'auto'
+              ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
+              : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}</p>
+        </div>
       )}
       {latestVariants.length > 0 && (
         <CarouselVariantComparison
           variants={latestVariants}
           selectingVariant={selectingVariant}
           onSelect={selectVariant}
+          exportingVariant={exportingVariant}
+          partialExportVariants={partialExportVariants}
+          exportClassifications={exportClassifications}
+          exportFontReports={exportFontReports}
+          onExport={downloadCanvaPptx}
         />
       )}
       {styleContract && (
@@ -568,16 +672,40 @@ function CarouselVariantComparison({
   variants,
   selectingVariant,
   onSelect,
+  exportingVariant,
+  partialExportVariants,
+  exportClassifications,
+  exportFontReports,
+  onExport,
 }: {
   variants: CarouselRenderVariant[]
   selectingVariant: string | null
   onSelect: (variant: CarouselRenderVariant) => Promise<void>
+  exportingVariant: string | null
+  partialExportVariants: Set<string>
+  exportClassifications: Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>
+  exportFontReports: Record<string, Array<{
+    slide: number; role: string; detected: string; selected: string; match: boolean;
+    requestedSizePx: number; exportSizePx: number; requestedSizePt: number; exportSizePt: number
+  }>>
+  onExport: (variant: CarouselRenderVariant, allowPartial?: boolean) => Promise<void>
 }) {
   return (
     <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : 'mx-auto max-w-[520px]'}`}>
       {variants.map((variant) => {
         const selectable = (variant.status === 'pass' || variant.status === 'needs_review')
           && variant.imageUrls.length > 0
+        const exportClassification = exportClassifications[variant.id] ?? 'checking'
+        const exportUnavailable = exportClassification === 'unavailable'
+        const exportChecking = exportClassification === 'checking'
+        const fontMismatch = exportFontReports[variant.id]?.find((font) => !font.match)
+        const typographyMode = typeof variant.renderMetadata.typography_mode === 'string'
+          ? variant.renderMetadata.typography_mode as CarouselTypographyMode
+          : null
+        const firstSlide = Array.isArray(variant.renderMetadata.slides)
+          ? variant.renderMetadata.slides[0] as Record<string, unknown> | undefined
+          : undefined
+        const typographyResolution = firstSlide?.typography_resolution as CarouselTypographyResolution | undefined
         return (
           <section key={variant.id} className="space-y-3 rounded-xl border border-black/10 bg-background p-3">
             <div className="flex items-start justify-between gap-3">
@@ -601,6 +729,22 @@ function CarouselVariantComparison({
                 {variant.status.replace('_', ' ')}
               </span>
             </div>
+            {variant.method === 'ai_reference' && typographyResolution && (
+              <div className={`rounded-md border px-2.5 py-2 text-[10px] leading-relaxed ${
+                typographyResolution.compatibility === 'forced' || typographyResolution.compatibility === 'poor'
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              }`}>
+                <div className="font-medium">
+                  Typography: {typographyMode ? carouselTypographyModeLabel(typographyMode) : typographyResolution.mode}
+                </div>
+                <div>
+                  Detected {typographyResolution.detected.familyCategory.replace('_', ' ')} · {typographyResolution.detected.sizePx}px · {typographyResolution.detected.weight}
+                  {' → '}{typographyResolution.selected.family} {typographyResolution.selected.weight}
+                </div>
+                {typographyResolution.fallbackReason && <div>{typographyResolution.fallbackReason.replaceAll('_', ' ')}</div>}
+              </div>
+            )}
             <div className="space-y-2">
               {variant.imageUrls.map((url, index) => (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -612,7 +756,50 @@ function CarouselVariantComparison({
                 Attempt {variant.attemptNumber}{variant.model ? ` · ${variant.model}` : ''}
               </span>
               {variant.isSelected ? (
-                <span className="text-[11px] font-medium text-emerald-700">Selected output</span>
+                <div className="flex flex-col items-end gap-1.5">
+                  <span className="text-[11px] font-medium text-emerald-700">Selected output</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-[11px]"
+                    disabled={exportingVariant !== null || exportUnavailable || exportChecking}
+                    aria-label={exportUnavailable
+                      ? 'PPTX export unavailable'
+                      : partialExportVariants.has(variant.id)
+                        ? 'Download partially editable PPTX'
+                        : 'Download Canva-ready PPTX'}
+                    onClick={() => onExport(variant, partialExportVariants.has(variant.id))}
+                  >
+                    {exportingVariant === variant.id
+                      ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                      : <Download className="mr-1 h-3 w-3" />}
+                    {exportChecking
+                      ? 'Checking editability…'
+                      : exportUnavailable
+                        ? 'PPTX unavailable'
+                        : partialExportVariants.has(variant.id)
+                          ? 'Download partial PPTX'
+                          : 'Canva-ready PPTX'}
+                  </Button>
+                  {partialExportVariants.has(variant.id) && (
+                    <span className="max-w-[210px] text-right text-[10px] leading-tight text-amber-700">
+                      Flattened artwork remains; editable overlays are separate.
+                    </span>
+                  )}
+                  {fontMismatch && (
+                    <span className="max-w-[260px] text-right text-[10px] leading-tight text-amber-700">
+                      Font changed: detected {fontMismatch.detected} → exporting {fontMismatch.selected}
+                      {fontMismatch.exportSizePx !== fontMismatch.requestedSizePx
+                        ? ` · resized ${fontMismatch.requestedSizePx}px → ${fontMismatch.exportSizePx}px to fit`
+                        : ` · ${fontMismatch.exportSizePx}px = ${fontMismatch.exportSizePt}pt in Canva`}
+                    </span>
+                  )}
+                  {exportUnavailable && (
+                    <span className="max-w-[210px] text-right text-[10px] leading-tight text-red-700">
+                      Required editable assets could not be reconstructed safely.
+                    </span>
+                  )}
+                </div>
               ) : (
                 <Button
                   size="sm"
