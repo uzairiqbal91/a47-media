@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import {
   UserPlus,
   ArrowRight,
+  BookOpen,
   CircleDashed,
   CheckCircle2,
   Archive,
@@ -142,6 +143,26 @@ function RosterCard({ client }: { client: RosterClient }) {
       </div>
       {/* z-10 lifts the action cluster above the stretched-link overlay. */}
       <div className="relative z-10 flex shrink-0 items-center gap-1">
+        {/* R33's roster half (v1; completed U17): a LIVE client's card links to the workspace, so
+            its route to the guideline / deep research / writer constraints — the onboard page —
+            needed knowing to open the workspace Brand tab. This is the direct route. Live rows
+            only: an onboarding row's whole card already goes there. Staff-appropriate — the roster
+            is Mission Control, and the destination is staff-gated (no liveness lockout). Sits in
+            the action cluster per the card docblock: never inside the stretched link. */}
+        {!onboarding && (
+          <Button
+            asChild
+            variant="ghost"
+            size="icon"
+            aria-label={`Brand setup for ${client.name}`}
+            title="Brand setup"
+            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+          >
+            <Link href={`/mission-control/onboard/${client.id}`}>
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
+            </Link>
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"

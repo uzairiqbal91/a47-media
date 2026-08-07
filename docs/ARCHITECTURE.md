@@ -134,7 +134,7 @@ The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md
 | AI Images | `/dashboard/ai-images` | Seedream 5.0 / 5.0 Pro / GPT Image 2 | `ai_image_generations` | this doc (canonical) |
 | Story Studio | `/dashboard/story-studio` | GPT Image 2 stills + HappyHorse R2V / Seedance I2V, auto-routed | `story_projects`, `story_episodes`, `story_scenes`, `story_shots`, `story_shot_references`, `story_reference_assets` | STORY-STUDIO.md |
 | UGC Reels + Paper-explainer | `/dashboard/reels` | HeyGen/VO + b-roll; local ffmpeg handover | `ugc_reels` | UGC-REELS.md |
-| ~~Podcasts~~ (retired, ENG-243) | ~~`/dashboard/podcasts`~~ — route and API deleted, now a 404 | was: article selection → episode audio | `podcast_episodes`, `podcast_episode_articles` (rows kept; 3 episodes, last 2026-03-09 — no code reads them) | this doc |
+| Podcasts (ENG-243 retirement REVERTED) | `/dashboard/podcasts` + `/api/podcasts/*` — live (#524 was reverted by team direction) | article selection → episode audio; the generate route reads the lens through the shared lens assembly (R27 · #533) | `podcast_episodes`, `podcast_episode_articles` | this doc |
 | Classic video pipeline | `/dashboard/video` | VPS worker (Express + FFmpeg + Remotion) | `videos`, `video_types`, `video_overlay_templates`, `presenters`, `video_voices` | VIDEO-PIPELINE.md |
 | Feed (articles → clusters → idea cards) | `/dashboard/articles`, workspace feed | crons: `feed-ingest`, `feed-embed`, `feed-cluster`, `feed-build`, `classify-articles` | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
 | Graphics (Seedream-native) | workspace + studio | `render-native-graphic`, `infographic-image`, server-side text overlays | `content_outputs` | CAROUSEL.md (surviving path) |
@@ -300,7 +300,7 @@ Live schema = `supabase/baseline/0001_public_schema.sql` + `supabase/migrations/
 | Avatars & voices | `presenters`, `presenter_backgrounds`, `presenter_composites`, `cloned_voices`, `tts_voices`, `voice_samples`, `ai_avatar_generations` | AI-VIDEOS.md |
 | Images | `ai_image_generations` | this doc |
 | Feed | `feed_articles`, `feed_cluster_centroids`, `feed_idea_cards` | this doc |
-| ~~Podcasts~~ (retired, ENG-243) | `podcast_episodes`, `podcast_episode_articles` — rows kept, no code reads them | this doc |
+| Podcasts (ENG-243 retirement reverted) | `podcast_episodes`, `podcast_episode_articles` — read and written by the live `/api/podcasts/*` routes | this doc |
 | Compliance | `compliance_rulesets`, `compliance_rules`, `compliance_ruleset_snapshots`, `compliance_pieces`, `compliance_approvals`, `compliance_audit_log`, `compliance_audit_chain_head`, `compliance_workspace_config`, `compliance_workspace_approvers` | this doc |
 | Billing | `credits`, `credit_transactions` | this doc |
 | Social | `social_connections`, `content_output_posts` | SOCIAL-POSTING.md |

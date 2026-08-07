@@ -56,7 +56,12 @@ export interface WorkspaceBrandGuidelineProps {
   /** Whether this actor may edit + approve (is_staff today; client_reviewer later). */
   canApprove: boolean
   currentUserDisplayName: string
-  /** From the workspace row — drives the "not yet feeding the agent" hint copy. */
+  /**
+   * From the workspace row, NORMALISED server-side through `isWorkspaceUnlocked` (the brand-doc
+   * route) before it crosses the wire — so the literal comparison below is against a two-value
+   * union that fails closed, not a raw column (U9a; the `ClientRoster` pattern). Drives the "not
+   * yet feeding the agent" hint copy only.
+   */
   onboardingStatus: OnboardingStatus
 }
 

@@ -103,7 +103,9 @@ export function transitionMarkerOnEdit(
 }
 
 // ────────────────────────────────────────────────────────────
-// Section spec — 15 sections + 4 appendices = 19 entries
+// Section spec — 19 sections + 4 appendices = 23 entries. If you add or remove an entry,
+// `__tests__/lib/clients/editorial-guideline-schema.test.ts` pins the spec's length (23), so that
+// test is the other edit — and this comment is the third.
 // ────────────────────────────────────────────────────────────
 
 /**
@@ -1309,7 +1311,8 @@ const SECTION_19: SectionDescriptor = {
 }
 
 /**
- * Full spec — 19 sections + 4 appendices, in render order. Consumed by the
+ * Full spec — 19 sections + 4 appendices (23 entries, length pinned by
+ * `editorial-guideline-schema.test.ts`), in render order. Consumed by the
  * structured editor (U6), the validator (U3), and the markdown renderer (U3).
  *
  * §16–§19 are the brand-research sections (U17). Adding them cost NO migration: the spec is a

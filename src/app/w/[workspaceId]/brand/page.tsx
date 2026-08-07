@@ -18,8 +18,9 @@ import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 /**
  * Workspace Brand tab — the canonical "everything the agent knows" surface.
  *
- * Voice (House Lens) + the 23-section Editorial Guideline (the agent's rulebook) + the Visual
- * Identity learned from the client's own channels + the source scraper.
+ * Voice (House Lens) + the Editorial Guideline (the agent's rulebook — its section roster lives in
+ * `editorial-guideline-schema.ts`, no count here to rot) + the Visual Identity learned from the
+ * client's own channels + the source scraper.
  *
  * The old manual Brand-Kit editors (colors, freeform guidelines, avatar) were retired: brand
  * colours are derived from the scraped visual identity (which drives image generation), the
@@ -122,7 +123,7 @@ export default function WorkspaceBrandPage() {
 
       <Separator />
 
-      {/* ─── Editorial Guideline — the 23-section doc the agent reads ─── */}
+      {/* ─── Editorial Guideline — the sectioned doc the agent reads ─── */}
       <section className="space-y-4">
         <div className="flex items-center gap-2">
           <BookOpen className="h-4 w-4 text-muted-foreground" />

@@ -205,9 +205,10 @@ export async function filterFieldsAtSeam(
     skipped: null,
   })
 
-  // `ceilingFor` THROWS for a seam with no table row, and this is the entry point for four of the
-  // seven seams. It was guarded inside `filterAtSeam` and left bare here — so a missing row degraded
-  // the single-field seams and killed a run on the multi-field ones, after generation was paid for.
+  // `ceilingFor` THROWS for a seam with no table row, and this is the entry point for every
+  // multi-field seam (the full roster lives in `SeamId` / `ALL_SEAMS` — no count here to rot). It
+  // was guarded inside `filterAtSeam` and left bare here — so a missing row degraded the
+  // single-field seams and killed a run on the multi-field ones, after generation was paid for.
   let ceiling
   try {
     ceiling = ceilingFor(context.seam)

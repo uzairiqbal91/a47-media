@@ -2,7 +2,7 @@
  * Tests for `<EditorialGuidelineEditor>` (U6).
  *
  * Coverage:
- *   - Renders one accordion trigger per spec entry (19 — 15 sections + 4 appendices).
+ *   - Renders one accordion trigger per spec entry (derived from the spec's own length).
  *   - §13 fields render the "Handled offline" dashed placeholder.
  *   - readOnly disables every interactive control.
  *   - NEEDS_INTERVIEW counts surface as section badges when > 0.

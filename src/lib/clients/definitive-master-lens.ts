@@ -64,7 +64,12 @@ const SCOPED_MASTER_SELECT = 'id, lenses!inner(id, lens_type, client_workspace_i
  * R17's unlock predicate: does a Definitive version of a MASTER lens belonging to THIS workspace
  * exist? No currency filter — see the module header.
  *
- * This is the only question the unlock write may ask.
+ * The unlock GATE reads R17 through this function (the onboard page, the completion banner). The
+ * unlock WRITE (`unlockWorkspaceForPromotedLens` in `master-lens-definitive.ts`) deliberately does
+ * NOT call it: the write starts from a lens id and must DERIVE the workspace it flips (AE6 — the
+ * caller's workspaceId is never trusted), which a workspace-keyed boolean cannot answer. So the
+ * write re-derives R17's scoping inline — master lens, workspace-scoped, not archived. R17's
+ * definition therefore lives in BOTH places; a change to either must sweep the other.
  */
 export async function workspaceHasDefinitiveMasterLens(
   client: SupabaseClient,

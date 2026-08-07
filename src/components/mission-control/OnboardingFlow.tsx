@@ -21,6 +21,8 @@ import {
   WorkspaceCompletionBanner,
   type WorkspaceCompletionState,
 } from '@/components/clients/WorkspaceCompletionBanner'
+import { Lock } from 'lucide-react'
+import { WORKSPACE_LOCKED_REFUSAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
 
 /**
  * O4 — the client onboarding flow, hosted at `/mission-control/onboard/[workspaceId]`.
@@ -45,6 +47,14 @@ import {
  */
 
 export interface OnboardingFlowProps {
+  /**
+   * True when the operator was BOUNCED here off a locked workspace (`?locked=master_lens`, appended
+   * by the `/w/[workspaceId]` layout and the `/dashboard/clients/[workspaceId]` redirect). Renders
+   * the one-line explanation notice below the header. The copy is the CANONICAL pair from
+   * `onboarding-copy.ts` — never a hand-written causal claim here (R29; the scan in
+   * `unlock-gate-moves-to-lens.test.ts` polices exactly that).
+   */
+  showLockedNotice?: boolean
   workspaceName: string
   basics: {
     workspaceId: string
@@ -133,6 +143,7 @@ function OnboardingSection({
 }
 
 export function OnboardingFlow({
+  showLockedNotice = false,
   workspaceName,
   basics,
   pipeline,
@@ -198,6 +209,20 @@ export function OnboardingFlow({
             reaches Definitive — no approval step in between.
           </p>
         </div>
+        {/* Why the operator landed here, when they were bounced off the locked workspace. Static
+            by design — it explains a redirect that just happened, and it disappears with the param
+            on the next ordinary visit. Canonical copy only (R29). */}
+        {showLockedNotice && (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-lg border border-border bg-muted/30 px-4 py-3"
+          >
+            <Lock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <p className="font-sans text-sm text-muted-foreground">
+              {WORKSPACE_LOCKED_REFUSAL} {UNLOCK_RULE}
+            </p>
+          </div>
+        )}
       </div>
 
       <OnboardingSection

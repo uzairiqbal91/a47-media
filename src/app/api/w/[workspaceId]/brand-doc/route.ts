@@ -4,6 +4,7 @@ import {
   resolveWorkspaceActor,
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { getCurrentGuidelineVersion } from '@/lib/clients/editorial-guideline-persistence'
 
@@ -97,7 +98,13 @@ export async function GET(_request: NextRequest, { params }: Params) {
       referenceImageUrls: identity.referenceImageUrls,
     },
     // onboarding_status so the tab can show the pre-approval "not yet feeding the agent" hint.
-    onboardingStatus: workspace.onboarding_status,
+    // Normalised through the ONE shared predicate before it crosses the wire (U9a) — mirrors
+    // `mission-control/page.tsx`: the raw column left `WorkspaceBrandGuideline` comparing a
+    // literal, which fails OPEN (any unexpected value reads as not-onboarding). Exactly two values
+    // ever leave this route, so the client's literal comparison is safe.
+    onboardingStatus: isWorkspaceUnlocked(workspace.onboarding_status)
+      ? ('onboarded' as const)
+      : ('onboarding' as const),
     currentGuidelineVersion,
     canApprove,
     currentUserId: actorUserId,

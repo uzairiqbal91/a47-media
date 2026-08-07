@@ -37,10 +37,17 @@ import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
  * and hands them to `OnboardingFlow`, which re-mounts `PipelineStepper` as the guideline spine.
  */
 
-type Params = { params: Promise<{ workspaceId: string }> }
+type Params = {
+  params: Promise<{ workspaceId: string }>
+  searchParams: Promise<{ locked?: string | string[] }>
+}
 
-export default async function OnboardClientPage({ params }: Params) {
+export default async function OnboardClientPage({ params, searchParams }: Params) {
   const { workspaceId } = await params
+  // `?locked=master_lens` — appended by both locked-workspace redirects (`/w/[workspaceId]` layout,
+  // `/dashboard/clients/[workspaceId]`) so this page can explain the bounce. Strict equality fails
+  // closed on an array or any other value: no notice rather than a wrong one.
+  const { locked } = await searchParams
   const supabase = await createClient()
   const {
     data: { user },
@@ -371,6 +378,7 @@ export default async function OnboardClientPage({ params }: Params) {
 
   return (
     <OnboardingFlow
+      showLockedNotice={locked === 'master_lens'}
       workspaceName={workspace.name}
       basics={{
         workspaceId,

@@ -129,6 +129,27 @@ describe('GET /api/w/[workspaceId]/brand-doc', () => {
     expect(body.identity.editorialGuideline).toBeNull()
   })
 
+  it('normalises onboarding_status through the shared predicate — an unexpected value fails CLOSED', async () => {
+    // U17 (v2 audit §3.4): the raw column used to cross the wire, leaving WorkspaceBrandGuideline
+    // comparing `=== 'onboarding'` against whatever the row held — which fails OPEN (any value
+    // that is not that literal reads as not-onboarding). The route now normalises through
+    // `isWorkspaceUnlocked` (the mission-control/page.tsx pattern), so only the exact 'onboarded'
+    // leaves as 'onboarded' and everything else leaves as 'onboarding'.
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true,
+      client: actorClient({ isStaff: true, publisher: { display_name: 'Andre' } }),
+      actorUserId: ACTOR,
+      workspaceId: WS,
+      workspace: { onboarding_status: 'live' }, // not a real status — must NOT read as unlocked
+      via: 'staff',
+    } as never)
+
+    const res = await GET(req(), { params })
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.onboardingStatus).toBe('onboarding')
+  })
+
   it('owner-but-not-staff → read succeeds but canApprove is false', async () => {
     vi.mocked(resolveWorkspaceActor).mockResolvedValue({
       ok: true,

@@ -113,6 +113,7 @@ vi.mock('next/navigation', () => ({
 }))
 
 import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
+import { WORKSPACE_LOCKED_REFUSAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
 
 type Lens = { lensId: string; versionId: string; versionNumber: number; jsonPayload: Record<string, unknown> }
 
@@ -205,6 +206,32 @@ beforeEach(() => {
 })
 afterEach(() => {
   useRealGuideline.current = false
+})
+
+describe('U17 — the ?locked=master_lens bounce notice', () => {
+  it('renders the canonical locked copy when the page was reached via the bounce', () => {
+    // The copy must be the CANONICAL pair from onboarding-copy.ts, asserted against the constants
+    // rather than a re-typed sentence — a hand-written causal claim here is exactly what the R29
+    // scan in unlock-gate-moves-to-lens.test.ts polices.
+    render(<OnboardingFlow {...flowProps()} showLockedNotice />)
+
+    const notice = screen.getByRole('status')
+    expect(notice).toHaveTextContent(WORKSPACE_LOCKED_REFUSAL)
+    expect(notice).toHaveTextContent(UNLOCK_RULE)
+  })
+
+  it('renders no notice on an ordinary visit (prop absent)', () => {
+    // The param explains a redirect that just happened; without it the page must not claim one did.
+    render(<OnboardingFlow {...flowProps()} />)
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByText(/still onboarding/i)).not.toBeInTheDocument()
+  })
+
+  it('renders no notice when explicitly false', () => {
+    render(<OnboardingFlow {...flowProps()} showLockedNotice={false} />)
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
 })
 
 describe('R36 — the guideline is no longer a numbered step', () => {

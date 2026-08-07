@@ -141,7 +141,7 @@ export function EditorialGuidelineStep({
             Generate the editorial guideline
           </h3>
           <p className="text-xs text-muted-foreground font-sans mt-1">
-            Seeds 19 sections from the Definitive Master Lens, writing
+            Seeds every section from the Definitive Master Lens, writing
             samples, and onboarding interview. Expect 30-60 seconds.
           </p>
         </div>

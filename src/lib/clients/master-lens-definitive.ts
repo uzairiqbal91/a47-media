@@ -95,6 +95,12 @@ interface PromoteRow {
  * `lenses.client_workspace_id`, which U1's `lenses_block_client_gate_writes_trg` makes
  * service-role-only, together with `lenses.lens_type` — so both inputs to R17 are server-owned.
  *
+ * This is also why the write does NOT call `workspaceHasDefinitiveMasterLens`: that predicate takes
+ * a workspaceId and answers a boolean, and the write's problem is the inverse — derive the
+ * workspace FROM the lens. R17's scoping clauses (master lens, workspace-scoped, not archived) are
+ * therefore re-derived inline below, and a change to the shared predicate's scoping must sweep this
+ * read too.
+ *
  * ─── Why it fires on `already_definitive` too ───
  *
  * `promote_master_to_definitive` returns early on `already_definitive` before touching the
