@@ -13,10 +13,16 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-import { factDiff } from '../src/lib/content/fact-diff'
 import { filterText } from '../src/lib/content/slop/filter'
 import { CLASSIFYING_PATTERN_IDS } from '../src/lib/content/slop/catalogue'
 import { SHIPPED_SLOP_CONFIG, type SlopFilterConfig } from '../src/lib/content/slop/config'
+import {
+  entitySignal,
+  judgedAttributions as attributions,
+  judgedContent,
+  judgedContentMoved,
+  type JudgedContent,
+} from '../src/lib/content/slop/judged-content'
 
 /**
  * The ENFORCEMENT CANDIDATE config: the four measuring rules edit, the 27 classifying rules do not.
@@ -37,134 +43,16 @@ const ENG245_CANDIDATE_CONFIG: SlopFilterConfig = {
 }
 
 // ── what the judge reads ────────────────────────────────────────────────────────────────────────
+//
+// The extractors LIVE in `src/lib/content/slop/judged-content.ts` now (ENG-250/KTD16): the
+// enforcement fidelity gate consumes the same figures/quotations/attributions sets, and two copies
+// of "what the judge reads" is the twin-extractor drift this file's own amendment history keeps
+// re-finding. The sign handling was corrected on the move — the leading `[-−]?` folds ranges no
+// longer (`2024-2026` is `2024` + `2026`, never `-2026`; defect 1 of the prereg's list), while a
+// genuine leading minus, either spelling, is still part of the figure. `judged-content.test.ts`
+// pins both directions with fixtures that fail against each prior form of the regex.
 
-/**
- * Figures: percentages, currency amounts, scaled numbers, bare years and plain numerals.
- *
- * Deliberately BROAD. A missed figure makes a real change invisible, which is the failure mode this
- * whole stage exists to rule out; a spurious one only costs a false alarm the operator can dismiss.
- */
-/**
- * The MINUS SIGN IS PART OF THE FIGURE. Without it `a loss of -RM3.1bn` and `a gain of RM3.1bn`
- * normalise to the same token and the comparator reports nothing — and a loss becoming a gain is
- * about the largest single-character fact change financial copy can carry. Both ASCII hyphen and
- * U+2212 minus, because the writer emits either.
- */
-const FIGURE_RE =
-  /[-−]?(?:[$£€]|RM|US\$)?\s?\d[\d,.]*\s?(?:%|percent|bn|billion|m\b|million|k\b|thousand)?/gi
-
-function figures(text: string): string[] {
-  return (text.match(FIGURE_RE) ?? [])
-    .map((s) => s.replace(/\s+/g, '').toLowerCase())
-    // Strip TRAILING punctuation. `2024.` at the end of a sentence and `2024,` mid-sentence are the
-    // same year, and splitting a long sentence necessarily moves that punctuation. Without this the
-    // comparator reports a figure change for every sentence split that happens to end on a number —
-    // which is what the first run of this stage did on 5 of 44 bodies, all of them spurious.
-    // Trailing marks only: a LEADING currency symbol is part of the figure and stays.
-    .map((s) => s.replace(/[.,;:!?)\]]+$/, ''))
-    .filter((s) => /\d/.test(s))
-    .sort()
-}
-
-/** Quoted spans — straight and curly, the shapes the corpus actually uses. */
-function quotations(text: string): string[] {
-  const out: string[] = []
-  for (const re of [/"([^"]{4,})"/g, /“([^”]{4,})”/g]) {
-    let m: RegExpExecArray | null
-    while ((m = re.exec(text)) !== null) out.push(m[1].trim().toLowerCase())
-  }
-  return out.sort()
-}
-
-/**
- * Attributions: the phrases that assign a claim to a source, AND the bracketed source labels.
- *
- * `[KITCO]` / `[CNBC]` are how this corpus actually attributes — 107 of them across 14 of the 44
- * bodies — and the shipped claim check judges with `considerSourceLabels: true`, so they are
- * precisely what it reads. The prose arm alone left 24 of 44 bodies with an EMPTY attribution set,
- * where `[] === []` compares equal for any rewrite whatsoever. The hardcoded six-outlet allowlist
- * is gone for the same reason: a name it did not list was invisible.
- */
-/**
- * A NAME, not the five words that follow the verb.
- *
- * Each captured token must contain an uppercase letter — leading (`Reuters`, `Monetary`) or
- * internal (`theEdge`), which is why this is not simply `[A-Z]`. That boundary is load-bearing in
- * BOTH directions. A permissive `[A-Za-z]\w*` arm swallowed the words after the name, so
- * `according to the International Monetary Fund cited by …` captured `the international monetary
- * fund cited`; splitting that sentence changed the trailing word and the comparator reported a
- * moved attribution while the outlet was untouched. That is a FALSE ALARM, and on a gate whose job
- * is to block enforcement a false alarm is not the harmless direction — it is a number nobody can
- * act on. The old `[A-Z][\w' ]{2,40}` had the opposite fault: a lowercase-initial outlet was
- * invisible, and it carried a six-name allowlist that made every unlisted outlet invisible too.
- */
-// A period may appear INSIDE a token (`U.S.`, `J.P.`) only when a letter follows it. Allowing a
-// trailing one let `Fund.` swallow its own full stop and then continue across the sentence
-// boundary into `The`, so the capture changed on any split — the same false alarm one level down.
-const ATTRIBUTION_TOKEN = String.raw`(?:[A-Z][\w'&-]*(?:\.[A-Za-z][\w'&-]*)*|[a-z]+[A-Z][\w'&-]*)`
-const ATTRIBUTION_RE = new RegExp(
-  String.raw`(?:according to|said|says|told|reported by|per)\s+(?:the\s+)?(${ATTRIBUTION_TOKEN}(?:\s+${ATTRIBUTION_TOKEN}){0,4})` +
-    // `(?!\()` so a markdown link's ANCHOR TEXT is not read as a source label —
-    // `[the quarterly report](https://…)` is a link, not an attribution, and rewording the anchor
-    // would otherwise report a moved attribution. `protected-ranges.ts` uses the same lookahead for
-    // the same construct.
-    String.raw`|\[([A-Za-z][\w &.'-]{1,40})\](?!\()`,
-  'g',
-)
-
-function attributions(text: string): string[] {
-  const out: string[] = []
-  const re = new RegExp(ATTRIBUTION_RE.source, 'gm')
-  let m: RegExpExecArray | null
-  while ((m = re.exec(text)) !== null) {
-    const name = (m[1] ?? m[2] ?? '').trim().toLowerCase()
-    if (name) out.push(name)
-  }
-  return out.sort()
-}
-
-export interface JudgedContent {
-  figures: string[]
-  quotations: string[]
-  attributions: string[]
-}
-
-export function judgedContent(text: string): JudgedContent {
-  return { figures: figures(text), quotations: quotations(text), attributions: attributions(text) }
-}
-
-function sameSet(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((v, i) => v === b[i])
-}
-
-export function judgedContentMoved(before: string, after: string): string[] {
-  const a = judgedContent(before)
-  const b = judgedContent(after)
-  const moved: string[] = []
-  if (!sameSet(a.figures, b.figures)) moved.push('figures')
-  if (!sameSet(a.quotations, b.quotations)) moved.push('quotations')
-  if (!sameSet(a.attributions, b.attributions)) moved.push('attributions')
-  // The pre-registration named this leg and the first version of the harness never imported it.
-  // Numbers only: `factDiff` keys them by magnitude+unit, which no rewrite can fake.
-  //
-  // The ENTITY arm is deliberately NOT a decision dimension. `entitiesIn` is a capitalised-token
-  // heuristic, so SPLITTING A SENTENCE creates a new sentence-initial capital and reports it as an
-  // added entity — and splitting sentences is the signature operation of the very rule under test.
-  // Gating on it made the transform trigger its own alarm: it was the sole dimension on most
-  // reported rows. Measured, on a split with no fact change at all:
-  //   '…for now, and analysts expect…' -> '…for now. Analysts expect…'  =>  addedEntities ['Analysts']
-  // It is still computed and persisted per row as a non-gating signal, which is what
-  // `fact-diff.ts`'s own header says the entity half is for ("reported, never enforced").
-  const fd = factDiff(before, after)
-  if (fd.inventedNumbers.length || fd.droppedNumbers.length) moved.push('factDiff:numbers')
-  return moved
-}
-
-/** Non-gating, recorded for triage. See the entity-arm note in `judgedContentMoved`. */
-export function entitySignal(before: string, after: string): string[] {
-  const fd = factDiff(before, after)
-  return [...fd.addedEntities.map((e) => `+${e}`), ...fd.droppedEntities.map((e) => `-${e}`)]
-}
+export { judgedContent, judgedContentMoved, entitySignal, type JudgedContent }
 
 // ── non-vacuity gate 1: the comparator must catch a planted change ──────────────────────────────
 
@@ -221,6 +109,19 @@ function selftest(): void {
       judgedContentMoved('Output fell -5% last quarter.', 'Output rose 5% last quarter.').includes(
         'figures',
       ),
+    ],
+    [
+      // Defect 1 of the prereg's known-comparator-defects list, closed on the move to
+      // `judged-content.ts`: the bare `[-−]?` read a hyphenated RANGE as a negative, so 22 of 44
+      // bodies carried tokens like `-2026` and any re-rendering of the range fired `figures`.
+      // This check FAILS against that comparator, which is what makes it a control.
+      'does NOT read a hyphenated range as a negative (re-rendering it moves nothing)',
+      judgedContentMoved('The 2024-2026 plan holds spending flat.', 'The 2024 to 2026 plan holds spending flat.')
+        .length === 0,
+    ],
+    [
+      'but a CHANGED range end still fires, so the range fix did not blind the arm',
+      judgedContentMoved('The 2024-2026 plan holds.', 'The 2024-2027 plan holds.').includes('figures'),
     ],
     [
       'catches a RE-ATTRIBUTED bracketed source label',

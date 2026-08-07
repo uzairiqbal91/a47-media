@@ -1,26 +1,30 @@
 /**
- * The four lens-derived constraints, as filter rules (ENG-245).
+ * The four lens-derived constraints, as filter rules (ENG-245) — and, since ENG-250 (U14), the
+ * scan behind the enforcement annotation loop.
  *
- * ─── What this ships as: DETECT-ONLY ───
+ * ─── What this ships as: detect-only IN THE FILTER; ACTING at the writer text seam ───
  *
- * These four are registered, catalogued and scanned — and, like the other 27 patterns, they are in
- * `SHIPPED_SLOP_CONFIG.detectOnly`, so they record instances and edit nothing. An earlier revision
- * of this unit exempted them so they could reach the structural rewriter. Review found that the
- * exemption could not have delivered what it claimed, so it was withdrawn rather than shipped:
+ * These four are registered, catalogued and scanned — and, like the other 27 patterns, they stay
+ * in `SHIPPED_SLOP_CONFIG.detectOnly`, so `filterText` records instances and edits nothing,
+ * anywhere. That is deliberate and load-bearing: ENG-245's withdrawn exemption would have routed
+ * them to the structural span-rewriter, and every reason it was withdrawn still stands —
  *
- *   - `lens-paragraph-too-long` is NOT ROUTABLE. Its flag spans a whole paragraph, and the only
- *     path from a structural flag to an edit is `selectSentencesToRewrite` → `sentenceFor`, which
- *     requires the flag to be CONTAINED IN ONE `splitSentences` span. A paragraph that exceeds the
- *     sentence-count limit spans several by definition, so the flag was always dropped. Exempting
- *     it changed only the label written to the change record.
- *   - `lens-body-question` and `lens-body-exclamation` are inert at `HOUSE_DEFAULT_CONSTRAINTS`,
- *     which sets `forbidBodyQuestions` and `forbidBodyExclamations` to FALSE. Nothing in production
- *     passes `lensConstraints` yet, so both rules return `[]` on every call. For these two the lens
- *     is the on-switch, not merely the numbers.
+ *   - `lens-paragraph-too-long` is NOT ROUTABLE through the filter. Its flag spans a whole
+ *     paragraph, and the only path from a structural flag to a filter edit is
+ *     `selectSentencesToRewrite` → `sentenceFor`, which requires containment in ONE
+ *     `splitSentences` span. A paragraph over the sentence-count limit spans several by
+ *     definition, so the flag was always dropped.
+ *   - `lens-body-question` and `lens-body-exclamation` are inert at `HOUSE_DEFAULT_CONSTRAINTS`
+ *     (both `forbid*` flags FALSE). For these two the lens is the on-switch, not merely the
+ *     numbers — and 0/126 lens versions carry confirmed constraints today (U15 is the adoption
+ *     unit), so at ship time they act nowhere until confirmations land.
  *
- * So of four rules the exemption nominally enabled, exactly one could act. Turning on enforcement
- * is a separate change that has to carry its own evidence; see the KNOWN GAPS block below for the
- * list it must close first.
+ * ENFORCEMENT runs beside the filter instead (KD15): `enforce-constraints.ts` consumes
+ * {@link measureLensViolations}, annotates the whole piece — rule, measured value, numeric limit,
+ * verbatim span — and drives the measured F3 rewrite loop at the ONE seam
+ * `SEAM_EDITABLE_PATTERN_IDS` names (`pipeline-text`, R44), behind a furniture-fidelity gate and
+ * the `CONSTRAINT_ENFORCEMENT_ENABLED` kill switch. Whole-piece annotation is what dissolves the
+ * routability problem above.
  *
  * ─── Why they are built per call instead of living in RULES ───
  *
@@ -57,7 +61,7 @@
  * Reusing the canonical splitter fixes all three and makes flag/target containment true by
  * construction rather than by coincidence.
  *
- * ─── Position-awareness is required, not a refinement ───
+ * ─── Position-awareness is required, not a refinement — and it is PER RULE (KTD17) ───
  *
  * The lens exempts the closing engagement prompt from the no-questions rule, and headlines from the
  * no-exclamations rule. A rule that ignores those flags the newsletter CTA on every single piece —
@@ -65,60 +69,67 @@
  *
  * `DerivedConstraints` carries the exemption the lens actually STATED (`questionExemption`, e.g.
  * "the closing engagement prompt"), but as prose for the writer's prompt — it is not a machine
- * -checkable position. So these rules approximate it structurally: the last two paragraphs, which is
- * the prompt plus the CTA that follows it in every live lens.
+ * -checkable position. So the question/exclamation rules approximate it structurally: the last two
+ * paragraphs, which is the prompt plus the CTA that follows it in every live lens.
  *
- * ─── KNOWN GAPS (enforcement must close these before `detectOnly` is narrowed) ───
+ * The carve-out covers the QUESTION and EXCLAMATION rules ONLY. The lens does not exempt the
+ * closing paragraphs from the sentence- or paragraph-length rules, so those two scan EVERY
+ * paragraph — the same per-rule scoping the spike scorer (`scoreViolations` v2) applies, and the
+ * closure of old KNOWN GAP 1 (a 27-word sentence in the last two paragraphs was never flagged).
  *
- * FALSE NEGATIVES — this scanner does not see:
- *   1. The trailing carve-out applies to ALL FOUR rules, though the lens exempts only questions
- *      (and headlines, which `paragraphsOf` already drops). A 27-word sentence in the last two
- *      paragraphs is never flagged, on any surface. Scoping it per rule is a behaviour change and
- *      is deferred with the rest of enforcement.
+ * The exemption window floors at ZERO for the two carve-out rules: a one- or two-paragraph field
+ * sits entirely inside the closing window and is exempt from questions/exclamations. That is the
+ * closure of old KNOWN GAP 5 — a single-paragraph field that IS the CTA ("Ready to start?
+ * Subscribe today!") used to be scanned, and pointing the rewriter at the CTA is exactly what the
+ * spike's blind arm did, 30 pieces out of 30. This deliberately diverges from the spike SCORER,
+ * which floors at one so its measurement cannot report a blind zero on short pieces: an instrument
+ * errs toward counting, an enforcement scanner errs toward never touching the CTA. The cost is an
+ * under-RECORD on one- and two-paragraph fields (a genuine body question there goes unlogged),
+ * which is the safe direction; the length rules still scan those fields in full.
+ *
+ * ─── KNOWN GAPS (bounds the enforcement unit ships WITH — each suppresses enforcement, none can
+ *      cause a wrong edit; U14 closed 1 and 5, dissolved 6–8, and R44 answers 9) ───
+ *
+ *   1. CLOSED (KTD17): the carve-out is per rule now — see above.
  *   2. The carve-out is positional, so a trailing structure — the `Sources:` footnote that
  *      `appendFootnoteToTextContent` appends, a disclaimer, a byline — shifts the window and puts
- *      the closing engagement prompt back into the scanned set.
+ *      the closing engagement prompt back into the scanned set. At the ONE seam that enforces
+ *      (`pipeline-text`), the loop runs BEFORE the footnote is appended, so the window there is
+ *      genuinely the prompt + CTA; elsewhere this remains a record-side bound.
  *   3. Word counts are taken on the MASKED copy (`maskProtected` fills protected spans with NUL),
  *      where a whole quotation, link target or outlet name counts as ONE token. A 30-word sentence
  *      carrying a quoted clause can measure 16 and not flag. Re-expanding the run at an assumed
  *      chars-per-word rate was tried and reverted: a link target is genuinely one token but 60–90
  *      characters of mask, so an 8-word sentence with a URL expanded past the limit and flagged.
- *      Under-counting is the safe direction, and such a sentence would be refused by
- *      `protectedRangeGuard` before any edit anyway — this bounds the RECORD, not the transform.
+ *      Under-counting SUPPRESSES enforcement (a violation goes unannotated and the sentence is
+ *      left alone) and never causes a wrong edit — the safe direction, kept deliberately.
  *   4. An unterminated or stray fence line (```` ``` ````, `~~~`) suppresses every paragraph after
- *      it, for all four rules. Safe for edits, silent for the record.
- *
- * FALSE POSITIVE — the one direction that costs something:
- *   5. `bodyBlocks` floors at one paragraph, so a ONE-paragraph field that IS the closing
- *      engagement prompt ("Ready to start? Subscribe today!") is scanned rather than exempted.
- *      The QUESTION and EXCLAMATION halves are inert today, because the house defaults forbid
- *      neither — but they go live the moment a client lens sets either, and pointing the rewriter
- *      at the CTA is exactly what the spike's blind arm did, 30 pieces out of 30. The
- *      SENTENCE-LENGTH half is live at house defaults right now: a single-paragraph over-limit CTA
- *      does flag. Scoping the carve-out per rule, as the spike scorer does, is the fix; it is
- *      deferred with the rest of enforcement.
- *
- * NOT ROUTABLE — detected, but no repair path exists:
- *   6. `lens-paragraph-too-long`, per the top of this comment. Enforcement needs either a
- *      paragraph-scoped rewrite request or a flag anchored to one sentence of the paragraph.
- *
- * UNPROVEN — the enforcement path itself:
- *   7. The rewriter is never told the numeric limit and the result is never re-scored, so a
- *      "fix" that comes back longer passes every guard and logs as an enforcement edit.
- *   8. `filterText` spends its rewrite budget while splicing right-to-left, so a saturated cap
- *      systematically spends on the END of a piece and drops the lead.
- *   9. ALL FOUR are `audience_agnostic`, so all four sit in the spoken rule set — not just the
- *      exclamation and paragraph rules. `generate-narration.ts` states that no reader-only rule is
- *      present to fire, so nothing there can change a line a listener could not hear; that property
- *      now rests on detect-only as well as on the surface filter it cites.
+ *      it, for all four rules. Same direction as gap 3: enforcement goes quiet, nothing is edited
+ *      that should not be.
+ *   5. CLOSED (KTD17): the floor-at-one false positive is gone — see the carve-out note above.
+ *   6. DISSOLVED (KD15/U14): `lens-paragraph-too-long` needed a repair path; the enforcement loop
+ *      annotates the WHOLE piece (`enforce-constraints.ts`), so `selectSentencesToRewrite`
+ *      containment never applies and a whole-paragraph flag is as actionable as any other.
+ *   7. DISSOLVED (KD15/U14): the loop's annotation carries the numeric limit and the measured
+ *      value, and the result is re-scanned; a "fix" that comes back still violating ships the
+ *      ORIGINAL with the attempt recorded.
+ *   8. DISSOLVED (KD15/U14): the loop makes ONE whole-piece call per pass — there is no
+ *      right-to-left splice budget to spend, so the lead is annotated with the same priority as
+ *      the tail.
+ *   9. ALL FOUR are `audience_agnostic`, so all four sit in the spoken rule set. R44 answers this:
+ *      enforcement acts at the writer TEXT seam only (`SEAM_EDITABLE_PATTERN_IDS` names
+ *      `pipeline-text` alone); spoken, graphic and carousel seams stay detect-only, so nothing can
+ *      change a line a listener could not hear.
  *
  * COVERAGE GAP — described, not demonstrated:
  *  10. Production scans the MASKED copy, and `maskProtected` fills a protected range with NUL
  *      INCLUDING its newlines. A multi-paragraph protected range — a blockquote, a fenced block,
  *      the `Sources:` footnote, a multi-paragraph disclaimer — therefore erases the paragraph
- *      separators inside it, so `paragraphsOf`/`fencedRanges`/`bodyBlocks` segment the masked copy
- *      differently from the raw text nearly every test here asserts on. No input has been found
- *      where this changes a flag, so this is a gap in what the tests cover rather than a known bug.
+ *      separators inside it, so `paragraphsOf`/`fencedRanges` segment the masked copy differently
+ *      from the raw text nearly every test here asserts on. No input has been found where this
+ *      changes a flag, so this is a gap in what the tests cover rather than a known bug — and like
+ *      gaps 3 and 4 it can only SUPPRESS a flag (merge scannable paragraphs into a masked run),
+ *      never point an edit at the wrong prose.
  */
 
 import { LENS_CONSTRAINT_PATTERN_IDS, patternById, type PatternId } from './catalogue'
@@ -227,17 +238,17 @@ function wordCount(s: string): number {
 }
 
 /**
- * The lens's carve-out: the CLOSING engagement prompt may ask a question.
+ * The lens's carve-out: the CLOSING engagement prompt may ask a question (KTD17).
  *
  * Taken as the last two paragraphs — the prompt itself plus the newsletter CTA that follows it.
- * The floor is ONE, matching the spike scorer this rule set is measured against: an earlier
- * revision floored at zero, so any text of two or fewer paragraphs was scanned not at all. That is
- * the shape of every field-level seam (a carousel slide, a storyboard headline, a podcast dialogue
- * turn, a scene narration), so the rules were inert on six of the eight live seams.
+ * Applied to the QUESTION and EXCLAMATION rules ONLY; the length rules scan every paragraph (see
+ * the header's per-rule section). The floor is ZERO: a one- or two-paragraph field sits entirely
+ * inside the closing window, which is what keeps the rewriter off a single-paragraph CTA field —
+ * the closure of old KNOWN GAP 5. An earlier revision floored at one so field-level seams would be
+ * scanned at all; that job now belongs to the length rules, which scan those fields in full.
  */
-function bodyBlocks(paras: Block[]): Block[] {
-  if (paras.length === 0) return paras
-  return paras.slice(0, Math.max(1, paras.length - 2))
+function outsideClosingCarveOut(paras: Block[]): Block[] {
+  return paras.slice(0, Math.max(0, paras.length - 2))
 }
 
 /**
@@ -272,82 +283,150 @@ export function constraintFlag(
   return { patternId, match: text.slice(start, end), start, end, disposition: repair }
 }
 
+/** The four rules' violation kinds, in the vocabulary the enforcement spike's annotation used. */
+export type LensViolationKind =
+  | 'sentence_length'
+  | 'paragraph_length'
+  | 'body_question'
+  | 'body_exclamation'
+
+/**
+ * One measured violation — a flag PLUS the number the annotation loop needs (ENG-250/KD15).
+ *
+ * The F3 annotation names each violation's rule, its MEASURED value and the numeric limit; a bare
+ * `SlopFlag` carries none of that. Produced by {@link measureLensViolations}, which is the same
+ * walk the rules run — one instrument, so the loop's re-scan and the filter's record cannot
+ * disagree about what violates.
+ */
+export interface LensViolation {
+  readonly patternId: (typeof LENS_CONSTRAINT_PATTERN_IDS)[number]
+  readonly kind: LensViolationKind
+  readonly start: number
+  readonly end: number
+  /** The offending span, sliced from the SCANNED string. A caller that scanned a masked copy
+   *  should re-slice `[start, end)` from the original before quoting it to a model. */
+  readonly text: string
+  /** Words / sentences for the counting rules; null for the forbid rules. */
+  readonly measured: number | null
+  /** The limit for the counting rules; null for the forbid rules (the forbid IS the limit). */
+  readonly limit: number | null
+}
+
+/**
+ * The one walk behind both consumers: the filter rules below and the enforcement loop's
+ * annotate/re-scan. Applies the per-rule carve-out (KTD17): length rules over every paragraph,
+ * question/exclamation rules outside the closing window only, both forbid rules gated on the
+ * client's own flags.
+ */
+export function measureLensViolations(
+  text: string,
+  constraints: DerivedConstraints,
+): LensViolation[] {
+  const out: LensViolation[] = []
+  const paras = paragraphsOf(text)
+
+  for (const para of paras) {
+    const sentences = sentencesOf(para)
+    if (sentences.length > constraints.maxParagraphSentences) {
+      out.push({
+        patternId: 'lens-paragraph-too-long',
+        kind: 'paragraph_length',
+        start: para.start,
+        end: para.start + para.text.length,
+        text: para.text,
+        measured: sentences.length,
+        limit: constraints.maxParagraphSentences,
+      })
+    }
+    for (const s of sentences) {
+      const words = wordCount(s.text)
+      if (words > constraints.maxSentenceWords) {
+        out.push({
+          patternId: 'lens-sentence-too-long',
+          kind: 'sentence_length',
+          start: s.start,
+          end: s.start + s.text.length,
+          text: s.text,
+          measured: words,
+          limit: constraints.maxSentenceWords,
+        })
+      }
+    }
+  }
+
+  if (constraints.forbidBodyQuestions || constraints.forbidBodyExclamations) {
+    for (const para of outsideClosingCarveOut(paras)) {
+      for (const s of sentencesOf(para)) {
+        if (constraints.forbidBodyQuestions && s.text.includes('?')) {
+          out.push({
+            patternId: 'lens-body-question',
+            kind: 'body_question',
+            start: s.start,
+            end: s.start + s.text.length,
+            text: s.text,
+            measured: null,
+            limit: null,
+          })
+        }
+        if (constraints.forbidBodyExclamations && s.text.includes('!')) {
+          out.push({
+            patternId: 'lens-body-exclamation',
+            kind: 'body_exclamation',
+            start: s.start,
+            end: s.start + s.text.length,
+            text: s.text,
+            measured: null,
+            limit: null,
+          })
+        }
+      }
+    }
+  }
+
+  return out.sort((a, b) => a.start - b.start || a.end - b.end)
+}
+
+/**
+ * Where the closing carve-out window begins in `text`, or null when nothing is scannable.
+ *
+ * Exported for the enforcement loop's repair partition (#542 review F15): closing-block LENGTH
+ * violations are RECORDED but never handed to the rewriter — the parity re-check's residue
+ * analysis showed the preservation instruction correctly refusing to strip lens-mandated CTA
+ * furniture, so asking for that repair only burns passes. Same window as the question/exclamation
+ * carve-out ({@link outsideClosingCarveOutStart}'s slice), same segmentation as the rules — pass
+ * the SAME string the scan measured (the masked copy) or the windows drift.
+ */
+export function closingCarveOutStart(text: string): number | null {
+  const paras = paragraphsOf(text)
+  if (paras.length === 0) return null
+  return paras[Math.max(0, paras.length - 2)]!.start
+}
+
 /**
  * Build the four rules for one client's constraints.
  *
  * `constraints` must come from `resolveWriterConstraints(row).constraints` — the operator-confirmed
  * value — never from `deriveConstraintsFromLens`. Absent, the caller passes house defaults; note
  * that the house defaults leave both `forbid*` flags false, so two of the four are then inert.
+ *
+ * Each rule's `scan` delegates to {@link measureLensViolations} and keeps its own id's rows, so a
+ * rule and the enforcement loop's annotation can never disagree about a span — they are literally
+ * the same walk. `constraintFlag` still builds every flag, so the catalogue-disposition guard
+ * stays on the path.
  */
 export function makeLensConstraintRules(constraints: DerivedConstraints): SlopRule[] {
-  const sentenceRule: SlopRule = {
-    patternId: 'lens-sentence-too-long',
-    scan(text) {
-      const flags: SlopFlag[] = []
-      for (const para of bodyBlocks(paragraphsOf(text))) {
-        for (const s of sentencesOf(para)) {
-          if (wordCount(s.text) > constraints.maxSentenceWords) {
-            flags.push(
-              constraintFlag('lens-sentence-too-long', text, s.start, s.start + s.text.length),
-            )
-          }
-        }
-      }
-      return flags
-    },
-  }
+  const scanFor = (
+    id: (typeof LENS_CONSTRAINT_PATTERN_IDS)[number],
+    text: string,
+  ): SlopFlag[] =>
+    measureLensViolations(text, constraints)
+      .filter((v) => v.patternId === id)
+      .map((v) => constraintFlag(id, text, v.start, v.end))
 
-  const paragraphRule: SlopRule = {
-    patternId: 'lens-paragraph-too-long',
-    scan(text) {
-      const flags: SlopFlag[] = []
-      for (const para of bodyBlocks(paragraphsOf(text))) {
-        if (sentencesOf(para).length > constraints.maxParagraphSentences) {
-          flags.push(
-            constraintFlag('lens-paragraph-too-long', text, para.start, para.start + para.text.length),
-          )
-        }
-      }
-      return flags
-    },
-  }
-
-  const questionRule: SlopRule = {
-    patternId: 'lens-body-question',
-    scan(text) {
-      if (!constraints.forbidBodyQuestions) return []
-      const flags: SlopFlag[] = []
-      for (const para of bodyBlocks(paragraphsOf(text))) {
-        for (const s of sentencesOf(para)) {
-          if (s.text.includes('?')) {
-            flags.push(constraintFlag('lens-body-question', text, s.start, s.start + s.text.length))
-          }
-        }
-      }
-      return flags
-    },
-  }
-
-  const exclamationRule: SlopRule = {
-    patternId: 'lens-body-exclamation',
-    scan(text) {
-      if (!constraints.forbidBodyExclamations) return []
-      const flags: SlopFlag[] = []
-      // Headings are already excluded by `paragraphsOf`, which is the lens's headline carve-out.
-      for (const para of bodyBlocks(paragraphsOf(text))) {
-        for (const s of sentencesOf(para)) {
-          if (s.text.includes('!')) {
-            flags.push(
-              constraintFlag('lens-body-exclamation', text, s.start, s.start + s.text.length),
-            )
-          }
-        }
-      }
-      return flags
-    },
-  }
-
-  return [sentenceRule, paragraphRule, questionRule, exclamationRule]
+  return LENS_CONSTRAINT_PATTERN_IDS.map((id) => ({
+    patternId: id,
+    scan: (text: string) => scanFor(id, text),
+  }))
 }
 
 /**

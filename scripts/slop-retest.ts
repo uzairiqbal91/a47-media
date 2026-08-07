@@ -105,8 +105,11 @@ async function main() {
   }
   // Facts must survive, or the anchor is a different piece and its mark means nothing.
   // Strip trailing punctuation: "2025." and "2025" are the same fact.
-  const nums = (t: string) => new Set((t.match(/\b\d[\d,.]*\s?(?:%|billion|million|bn|m)?\b/gi) ?? [])
-    .map((x) => x.trim().toLowerCase().replace(/[.,]+$/, '')))
+  // SIGN-AWARE (ENG-250/KTD16): the old `\b\d…` folded `-5%` onto `5%`, so an anchor that flipped
+  // a loss into a gain read as "all numbers preserved". The lookbehind keeps a range (`2024-2026`)
+  // from reading as a negative, and both minus spellings fold to one.
+  const nums = (t: string) => new Set((t.match(/(?<![A-Za-z0-9])[-−]?\d[\d,.]*\s?(?:%|billion|million|bn|m)?\b/gi) ?? [])
+    .map((x) => x.trim().toLowerCase().replace(/−/g, '-').replace(/[.,]+$/, '')))
   const lost = Array.from(nums(src)).filter((x) => !nums(anchor).has(x))
   if (lost.length) throw new Error(`anchor dropped facts (${lost.join(' | ')}) — it is a different piece now`)
   console.log(`anchor facts  : all ${nums(src).size} numbers preserved`)

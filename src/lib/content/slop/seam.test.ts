@@ -103,6 +103,43 @@ describe('R17 — re-entry is impossible, proved on the MARKER (AE12)', () => {
   })
 })
 
+describe('KTD18 — lensConstraints thread through the seam to the filter (ENG-250)', () => {
+  // Driven through the REAL filter, not a spy: the defect this pins is the seam DROPPING the field
+  // on the way into its one FilterInput literal, which a spy asserting "was called with" would
+  // also catch — but the record assertion below additionally proves the constraints changed what
+  // the scan measured, which is the property production needs.
+  const ELEVEN_WORDS = 'One two three four five six seven eight nine ten eleven.'
+  const constraints = {
+    maxSentenceWords: 5,
+    maxParagraphSentences: 4,
+    forbidBodyQuestions: false,
+    forbidBodyExclamations: false,
+    questionExemption: null,
+    exclamationExemption: null,
+    derivedFields: [],
+  }
+
+  it('a supplied lens moves the thresholds the seam scans with', async () => {
+    // Mutation that kills this: delete the `lensConstraints` forward in seam.ts's FilterInput
+    // literal — the scan then runs at house defaults (20 words) and fires nothing.
+    const withLens = await filterAtSeam(ELEVEN_WORDS, context({ lensConstraints: constraints }))
+    expect(withLens.record?.fired.some((f) => f.patternId === 'lens-sentence-too-long')).toBe(true)
+  })
+
+  it('absent, the seam scans at house defaults — other seams pass nothing and stay there', async () => {
+    const houseDefaults = await filterAtSeam(ELEVEN_WORDS, context())
+    expect(houseDefaults.record?.fired.some((f) => f.patternId === 'lens-sentence-too-long')).toBe(false)
+  })
+
+  it('threads through the multi-field entry point too', async () => {
+    const result = await filterFieldsAtSeam(
+      [{ value: ELEVEN_WORDS }],
+      context({ seam: 'carousel', lensConstraints: constraints }),
+    )
+    expect(result.records.some((r) => r.fired.some((f) => f.patternId === 'lens-sentence-too-long'))).toBe(true)
+  })
+})
+
 describe('a filter failure does not fail generation', () => {
   it('persists the unfiltered body and records the failure', async () => {
     const result = await filterAtSeam(

@@ -367,6 +367,53 @@ describe('the sign is part of the figure', () => {
     expect(figures('Since mid-2025.', 'Since mid-2025.')).toEqual({ invented: [], dropped: [] })
     expect(magnitudeOf('mid-2025')).toBe(2025)
   })
+
+  it('a U+2212 minus is a sign too — a flip through it is caught (ENG-250/KTD16)', () => {
+    // The sign group was `[-+]` only, so `−5%` parsed at magnitude +5: the flip below compared
+    // EQUAL (a missed loss→gain), and the pure re-rendering after it reported a phantom pair.
+    // Mutation that kills this test: revert `[-+−]` to `[-+]`.
+    expect(figures('The change was −5%.', 'The change was 5%.')).toEqual({
+      invented: ['5%'],
+      dropped: ['−5%'],
+    })
+    expect(magnitudeOf('−5')).toBe(-5)
+  })
+
+  it('the two minus spellings fold to ONE magnitude, so a re-rendering is not a change', () => {
+    expect(figures('The change was −5%.', 'The change was -5%.')).toEqual({ invented: [], dropped: [] })
+  })
+
+  it('a U+2212 that is a range separator stays not a sign', () => {
+    // Same rule as the hyphen: alphanumeric before the minus means range, and the lookbehind
+    // refuses it, so both ends parse unsigned.
+    expect(figures('Covering 2024−2026.', 'Covering 2024−2026.')).toEqual({ invented: [], dropped: [] })
+    expect(magnitudeOf('2024−2026')).toBe(2024)
+  })
+
+  it('a LETTER-GLUED figure is a figure — FY2026 → FY2031 is a changed year (#542 review F1)', () => {
+    // The whole-match lookbehind read every glued digit run as "part of a name" and this compared
+    // EQUAL. The boundary now sits on the sign (ranges) and the currency code (word tails) only.
+    // Mutation that kills this: restore `(?<![A-Za-z0-9])` in front of the whole DIGIT_NUMBER_RE.
+    const report = factDiff('Guidance covers FY2026 spending.', 'Guidance covers FY2031 spending.')
+    expect(report.inventedNumbers).toEqual(['2031'])
+    expect(report.droppedNumbers).toEqual(['2026'])
+    expect(magnitudeOf('FY2026')).toBe(2026)
+  })
+
+  it('…which reverses the old PRU15 reading, deliberately: the glued digits ARE extracted now', () => {
+    // The cost of F1, pinned as a decision: a product-name digit run re-enters the figure space.
+    // It errs toward a REPORTED false positive (dropped/invented), and the entity arm still tracks
+    // the name itself — the silent FY-blindness was the dangerous direction.
+    expect(magnitudeOf('PRU15')).toBe(15)
+  })
+
+  it('a currency code cannot be a word tail — "covers 3" is not "Rs 3" (#542 F1 follow-through)', () => {
+    // With the whole-match boundary gone, case-insensitive `Rs` matched the tail of "covers" and
+    // an ordinary verb next to a numeral parsed as an INR amount. The currency group carries its
+    // own letter boundary. Mutation that kills this: delete `(?<![A-Za-z])` before the currency.
+    expect(figures('The report covers 3.', 'The report covers 3.')).toEqual({ invented: [], dropped: [] })
+    expect(unitOf('covers 3')).toBe('')
+  })
 })
 
 /**

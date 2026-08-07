@@ -14,18 +14,25 @@
  * "the input cannot have moved". That is what this file asserts, over a corpus of the shapes the
  * claim check actually sees — figures, quotations, attributions, a Sources footnote.
  *
- * THIS ARGUMENT EXPIRES THE MOMENT `detectOnly` IS EMPTIED.
- * --------------------------------------------------------
- * Then bodies change, and R22 becomes a real re-measurement against the ENG-171 corpus rather than
- * a parity proof. The last test below fails loudly if `detectOnly` is narrowed without this file
- * being revisited, so the expiry cannot pass unnoticed.
+ * THIS ARGUMENT EXPIRES THE MOMENT `detectOnly` IS EMPTIED — AND AT THE TEXT SEAM, IT HAS (U14).
+ * ----------------------------------------------------------------------------------------------
+ * ENG-250 turned the four lens constraints ON at `pipeline-text` — NOT through `filterText`
+ * (whose `detectOnly` still holds all 31; every assertion below still proves the FILTER cannot
+ * move a body) but through the enforcement annotation loop (`enforce-constraints.ts`), which runs
+ * beside it at that one seam. So the structural claim narrows: the filter's input-invariance holds
+ * everywhere, and at the text seam the claim check's input CAN now move — bounded by the loop's
+ * own furniture gate (sign-correct figure/quotation/attribution comparator, links, citation
+ * markers, headings) and re-measured over the loop's output in
+ * `docs/analysis/2026-08-07-enforcement-parity-recheck.md`. The tripwire below now watches BOTH
+ * switches: `SHIPPED_SLOP_CONFIG.detectOnly` and `SEAM_EDITABLE_PATTERN_IDS`.
  */
 import { describe, expect, it } from 'vitest'
 
 import { PATTERN_IDS } from './catalogue'
+import { judgedFigures } from './judged-content'
 import { LENS_CONSTRAINT_PATTERN_IDS } from './lens-constraints-rules'
 import { readRecord } from './record'
-import { FULL_AGGRESSION_CONFIG, SHIPPED_SLOP_CONFIG } from './config'
+import { FULL_AGGRESSION_CONFIG, SEAM_EDITABLE_PATTERN_IDS, SHIPPED_SLOP_CONFIG } from './config'
 import { filterText } from './filter'
 import { scanText } from './rules'
 import { filterAtSeam, filterFieldsAtSeam } from './seam'
@@ -44,6 +51,10 @@ const CALIBRATION_SHAPES = [
   // scanned rather than because detect-only held. A guard whose corpus cannot trigger it is a
   // control that cannot fail; `the lens rules DO fire` below pins that this shape triggers them.
   'The central bank said on Tuesday that the revised capital framework would require every licensed institution operating in the domestic market to hold substantially more capital against its riskiest exposures beginning in the first quarter of next year.\n\nOne. Two. Three. Four. Five. Six.\n\nWhat does this mean for your portfolio?\n\nSubscribe to the newsletter for more.',
+  // ENG-250/KTD16 — a NEGATIVE-figure shape. Without it no fixture here carries a signed figure,
+  // so a sign-blind extractor and a sign-correct one agree on the whole corpus and the
+  // figure-preservation test cannot distinguish them.
+  'The fund booked -RM3.1bn for the year, a swing from the prior period. Output fell -5% over the same window, according to Reuters.',
 ]
 
 const shipped = (text: string) =>
@@ -238,39 +249,66 @@ describe('R22 — the shipped configuration cannot move the claim check’s inpu
   })
 
   it('preserves every figure, which is the property the claim check is calibrated against', async () => {
-    const figures = /\d[\d,.]*%?|\$[\d.]+|RM\d+[a-z]*/gi
+    // SIGN-AWARE since ENG-250/KTD16. The old local regex here — `/\d[\d,.]*%?|\$[\d.]+|RM\d+…/`
+    // — was one of the four sign-blind extractor sites the #532 merge record names: it folded
+    // `-5%` onto `5%`, so THIS test, the guard that certifies preservation, would have certified a
+    // filter that flips a loss into a gain. It now reads through the shared sign-correct extractor
+    // (`judged-content.ts`), the same instrument the enforcement fidelity gate uses.
     for (const text of CALIBRATION_SHAPES) {
-      const before = text.match(figures) ?? []
-      const after = (await shipped(text)).text.match(figures) ?? []
+      const before = judgedFigures(text)
+      const after = judgedFigures((await shipped(text)).text)
       expect(after).toEqual(before)
     }
+  })
+
+  it('the figure extractor can SEE a sign flip — the preservation check above is not sign-blind', () => {
+    // The negative-figure fixture KTD16 requires: this FAILS against the old local regex, under
+    // which both sides extracted ['5%'] and compared equal. The negative calibration shape below
+    // (CALIBRATION_SHAPES[6]) is what threads a signed figure through the byte-identity tests.
+    expect(judgedFigures('Output fell -5% on the quarter.')).toContain('-5%')
+    expect(judgedFigures('Output fell -5% on the quarter.')).not.toContain('5%')
+    expect(judgedFigures('The unit booked −RM3.1bn.')).toContain('-rm3.1bn')
   })
 })
 
 describe('the parity argument, and the two ways it can go quietly false', () => {
   /**
    * ENG-245 added four MEASURING rules and proposed exempting them from `detectOnly` so they could
-   * reach the rewriter. The exemption was withdrawn before merge — only one of the four could have
-   * acted at all (`lens-constraints-rules.ts` records why) — so the stronger claim in this file's
-   * header survives intact: nothing edits, so the judge's input cannot have moved.
-   *
-   * The pre-registered measurement that was run against the exempted config
-   * (`docs/analysis/2026-08-06-claim-check-parity-prereg.md`) is therefore NOT what licenses the
-   * shipped config. It is groundwork for the enforcement change, and it is recorded as such.
+   * reach the rewriter; the exemption was withdrawn before merge. ENG-250 (U14) then built the
+   * mechanism the withdrawal asked for: the four act at `pipeline-text` through the annotation
+   * loop — NOT through `filterText`, whose `detectOnly` still holds all 31 everywhere. So this
+   * file's filter-half claim survives intact (the FILTER cannot move a body), and the loop's
+   * exposure is bounded separately: its furniture gate rejects any pass that moves judged content,
+   * and `docs/analysis/2026-08-07-enforcement-parity-recheck.md` re-measures the shipped loop's
+   * output with the corrected comparator.
    */
-  it('keeps EVERY pattern detect-only, including the four measuring rules', () => {
+  it('keeps EVERY pattern detect-only in the FILTER, including the four measuring rules', () => {
     const editing = PATTERN_IDS.filter((id) => !SHIPPED_SLOP_CONFIG.detectOnly.includes(id))
     expect(editing).toEqual([])
   })
 
-  it('red-flags ANY rule being switched on without re-measuring', () => {
-    // The expiry tripwire. The moment a rule leaves `detectOnly`, bodies change and R22 becomes a
-    // real re-measurement against the ENG-171 corpus rather than the parity proof above. The
+  it('red-flags ANY rule being switched on in the FILTER without re-measuring', () => {
+    // The expiry tripwire, filter half. The moment a rule leaves `detectOnly`, filter output
+    // changes at EVERY seam and R22 becomes a real re-measurement against the ENG-171 corpus. The
     // failure mode is silent — the claim check keeps returning verdicts either way — so it has to
     // be a test. Independent literals, not a mirror of the expression `config.ts` uses.
     const editing = new Set(PATTERN_IDS.filter((id) => !SHIPPED_SLOP_CONFIG.detectOnly.includes(id)))
     expect(editing.size).toBe(0)
     expect(SHIPPED_SLOP_CONFIG.detectOnly.length).toBe(31)
+  })
+
+  it('red-flags the enforcement loop widening past the text seam or the four measuring ids (U14/R44)', () => {
+    // The tripwire's second half. The loop's edits are licensed by the furniture gate plus the
+    // parity recheck doc — both scoped to the four MEASURING rules at the WRITER TEXT seam. A new
+    // seam or a new id here is a new claim-check exposure that must bring its own re-measurement,
+    // exactly as narrowing `detectOnly` must. Independent literals again.
+    expect(Object.keys(SEAM_EDITABLE_PATTERN_IDS)).toEqual(['pipeline-text'])
+    expect([...(SEAM_EDITABLE_PATTERN_IDS['pipeline-text'] ?? [])].sort()).toEqual([
+      'lens-body-exclamation',
+      'lens-body-question',
+      'lens-paragraph-too-long',
+      'lens-sentence-too-long',
+    ])
   })
 
   it('the lens rules DO fire — so byte-identity above is detect-only holding, not an empty scan', () => {

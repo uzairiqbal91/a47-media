@@ -56,6 +56,9 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
+import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
+import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from '@/lib/content/slop/lens-exemptions'
+import { emptyRecord, mergeRecords, withFilterMetadata, withFilterRecordOnly, type SlopChangeRecord } from '@/lib/content/slop/record'
 import { filterAtSeam, filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import {
   CAROUSEL_BODY_CAP,
@@ -995,15 +998,76 @@ Transform this storyboard into publish-ready content that matches the creator's 
         metadata: run.metadata,
         disclaimerTexts: [] as string[],
         outletNames: provenanceSources.map((s) => s.source_name || '').filter(Boolean),
+        // ENG-250 (KTD18): the client's constraints reach the filter's four lens rules from the
+        // ONE per-artifact resolution above (`resolveWriterConstraints` on the lens row — never
+        // `deriveConstraintsFromLens`). Text seam only: the audio arm scans at house defaults,
+        // which is R44's boundary. Spread-guarded so the audio branch carries no key at all.
+        ...(isTextFormat ? { lensConstraints: writerConstraints.constraints } : {}),
       }
+
+      // #542 F9 — ONE declaration read for the whole insertion point, shared by the enforcement
+      // loop and both filter calls: the operator's R27/R11 declaration is one action with two
+      // halves, and one query instead of three. On a load FAILURE the loop is SKIPPED (fail safe
+      // for the client — do not edit prose under a declaration we could not read) and the filter
+      // calls re-attempt their own load so their existing 'declaration-load-failed' refusal path
+      // records the fault.
+      let sharedDeclaration: SlopFilterDeclaration | undefined
+      if (run.client_workspace_id) {
+        try {
+          sharedDeclaration = await loadWorkspaceDeclaration(client, run.client_workspace_id)
+        } catch {
+          sharedDeclaration = undefined
+        }
+      } else {
+        sharedDeclaration = {}
+      }
+      const seamContextWithDeclaration = {
+        ...seamContext,
+        ...(sharedDeclaration === undefined ? {} : { declaration: sharedDeclaration }),
+      }
+
+      // #542 F14 — records accumulate across the ARTICLE and SPOKEN branches instead of the last
+      // branch clobbering the first: a dual-shape payload (article body + script segments) used to
+      // persist only the spoken branch's bag, losing the body's marker, record AND the
+      // constraint_enforcement record riding beside them.
+      const artifactRecords: SlopChangeRecord[] = []
+      let metadataForSeam: unknown = run.metadata
 
       // An ARTICLE body — `content` / `body` / `full_text` / `conclusion`.
       const resolvedBody = resolveArticleBody(parsed)
+      let bodyRan = false
       if (resolvedBody?.body) {
-        const seamResult = await filterAtSeam(resolvedBody.body, seamContext)
-        if (seamResult.changed) {
+        // ENG-250 (U14 · KD15/R42-R44) — the enforcement annotation loop, ARTICLE text only
+        // (#542 F8: `isArticleTextFormat`, not `isTextFormat` — the free-form text modality also
+        // carries video scripts, shot lists and captions, whose bracketed cues and stage
+        // directions are exactly what a prose-shape rewriter damages; the file's own comment on
+        // the placeholder strip draws this line). It runs BEFORE the detect-and-record filter, so
+        // the filter's record describes the body that ships, and BEFORE the Sources footnote
+        // below, so the closing carve-out window is genuinely the prompt + CTA. Thresholds:
+        // `writerConstraints.constraints` — the SAME per-artifact `resolveWriterConstraints`
+        // resolution the seam context threads to the scan (R43); never
+        // `deriveConstraintsFromLens`. Kill switch: `CONSTRAINT_ENFORCEMENT_ENABLED` (default
+        // OFF, #542 F13). On any outcome but 'enforced' the body is byte-identical to the
+        // writer's — converge-or-ship-original is the loop's own contract.
+        let bodyForFilter = resolvedBody.body
+        if (isArticleTextFormat && sharedDeclaration !== undefined) {
+          const enforcement = await enforceConstraints({
+            text: bodyForFilter,
+            constraints: writerConstraints.constraints,
+            seam: 'pipeline-text',
+            disclaimerTexts: seamContext.disclaimerTexts,
+            outletNames: seamContext.outletNames,
+            declaration: sharedDeclaration,
+          })
+          bodyForFilter = enforcement.text
+          metadataForSeam = withConstraintEnforcementRecord(run.metadata, 'pipeline-text', enforcement.record)
+        }
+        const seamResult = await filterAtSeam(bodyForFilter, { ...seamContextWithDeclaration, metadata: metadataForSeam })
+        if (seamResult.changed || bodyForFilter !== resolvedBody.body) {
           parsed = replaceArticleBody(parsed, resolvedBody, seamResult.text) as typeof parsed
         }
+        if (seamResult.record) artifactRecords.push(seamResult.record)
+        bodyRan = seamResult.skipped === null
         slopFilterMetadata = seamResult.metadata
       }
 
@@ -1012,11 +1076,15 @@ Transform this storyboard into publish-ready content that matches the creator's 
       // smoke test: an Audio Short completed with no filter log at all. Both shapes are handled now,
       // and `pipeline-slop-filter.test.ts` asserts the audio branch is ENTERED rather than asserting
       // that the spoken rule set behaves once you are inside it.
+      //
+      // The call's metadata is `metadataForSeam` (the enforcement-augmented bag WITHOUT the body
+      // branch's marker — enforcement writes no marker) so the body's same-seam marker cannot
+      // skip the spoken fields as 're-entry'; the two branches' records are merged below (F14).
       const spokenFields = readSpokenScriptFields(parsed)
       if (spokenFields.length > 0) {
         const filtered = await filterFieldsAtSeam(
           spokenFields.map((f) => ({ value: f.value })),
-          seamContext,
+          { ...seamContextWithDeclaration, metadata: metadataForSeam },
         )
         let next: unknown = parsed
         spokenFields.forEach((field, index) => {
@@ -1026,7 +1094,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
           }
         })
         parsed = next as typeof parsed
-        slopFilterMetadata = filtered.metadata
+        if (bodyRan && artifactRecords.length > 0 && filtered.records.length > 0) {
+          // BOTH shapes filtered on one artifact: fold every record into one per-seam entry —
+          // written once, on top of the enforcement-augmented bag. (A body-branch REFUSAL record
+          // with no SlopChangeRecord is the one telemetry this fold cannot carry; that loss is
+          // strictly smaller than the whole-bag clobber it replaces.)
+          const merged = mergeRecords(
+            [...artifactRecords, ...filtered.records],
+            emptyRecord({ filteredAt: new Date().toISOString(), configName: 'shipped', surface: seamContext.surface }),
+          )
+          slopFilterMetadata = merged.disabled
+            ? withFilterRecordOnly(metadataForSeam, merged, seamContext.seam)
+            : withFilterMetadata(metadataForSeam, merged, seamContext.seam)
+        } else {
+          slopFilterMetadata = filtered.metadata
+        }
       }
     }
 

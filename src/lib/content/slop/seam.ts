@@ -34,6 +34,7 @@ import { createFilterBudget, filterText, type FilterInput, type SlopFilterBudget
  */
 export { createFilterBudget, type SlopFilterBudget }
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from './lens-exemptions'
+import type { DerivedConstraints } from '../../lens/writer-constraints'
 import {
   emptyRecord,
   hasFilteredMarker,
@@ -66,6 +67,15 @@ export interface SeamContext {
   readonly declaration?: SlopFilterDeclaration
   /** One allowance for the whole artifact (R26). Absent, a single call gets its own. */
   readonly budget?: SlopFilterBudget
+  /**
+   * ENG-250 (KTD18) — the client's resolved writer constraints, threaded to the filter's four
+   * lens rules. ONLY the pipeline text seam supplies this, from the one value already computed per
+   * artifact (`resolveWriterConstraints(lensVersion).constraints` at `pipeline.ts`'s content
+   * funnel); every other seam passes nothing and scans at house defaults, which is R44's boundary
+   * expressed as data. Thresholds must come from `resolveWriterConstraints` — never from
+   * `deriveConstraintsFromLens`, which the plan forbids for consumers in as many words.
+   */
+  readonly lensConstraints?: DerivedConstraints
   /** Injected for tests. Production passes nothing. */
   readonly filter?: typeof filterText
   readonly loadDeclaration?: typeof loadWorkspaceDeclaration
@@ -140,6 +150,7 @@ export async function filterAtSeam(text: string, context: SeamContext): Promise<
       outletNames: context.outletNames,
       ...(context.charCap === undefined ? {} : { charCap: context.charCap }),
       ...(context.budget === undefined ? {} : { budget: context.budget }),
+      ...(context.lensConstraints === undefined ? {} : { lensConstraints: context.lensConstraints }),
       // Only the seams with no declared route ceiling take an in-filter deadline; the rest are
       // bounded by their route and adding a second clock would just be a tighter, undocumented one.
       // When the artifact supplies a budget its deadline already governs, so this is skipped.

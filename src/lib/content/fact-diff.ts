@@ -364,22 +364,40 @@ const WORD_NUMBER_ALT = Object.keys({ ...ONES, ...TENS, ...ORDINAL_WORDS })
 /**
  * A digit-led figure with everything attached to it: currency either side, scale, percent, ordinal.
  *
- * The leading lookbehind is what keeps `PRU15` out — a digit welded to letters is part of a name,
- * not a figure (AE6). Trailing sentence punctuation is never consumed, so `… in 2025.` and a
- * mid-sentence `2025` produce the same token (AE5, R4).
+ * THE BOUNDARY SITS ON THE SIGN, NOT THE FIGURE (ENG-250 review F1). This regex used to open with
+ * a whole-match `(?<![A-Za-z0-9])`, documented as keeping `PRU15` out ("a digit welded to letters
+ * is part of a name", the old AE6 reading). That reading was reversed on review evidence: the same
+ * boundary blinded the diff to every LETTER-GLUED figure — `FY2026`, `AUD5m`, `MYR500m` — so
+ * `FY2026` → `FY2031` compared EQUAL, a changed year reported as nothing. A glued digit run now
+ * parses as a figure (its `(?<!\d)` only refuses a start mid-number); the cost is the PRU15 shape
+ * re-entering the figure space (`15` extracted from a product name), which errs toward a REPORTED
+ * false positive — and the entity arm still tracks the name itself. The sign keeps the strict
+ * alphanumeric boundary, which is what a range needs — see below.
+ *
+ * Trailing sentence punctuation is never consumed, so `… in 2025.` and a mid-sentence `2025`
+ * produce the same token (AE5, R4).
  *
  * THE SIGN IS PART OF THE FIGURE. Without it `-5%` and `5%` folded to the same key, so a rewrite
  * turning a loss into a gain — about the largest single-word fact change a financial passage can
  * carry — compared EQUAL and reported nothing at all: not invented, not even dropped.
  *
+ * BOTH minus spellings, ASCII `-` and U+2212 `−` (ENG-250/KTD16). The sign group used to be
+ * `[-+]` only, which was sign-blind one spelling over: a model that renders the minus as U+2212 —
+ * models do — produced `−5%`, whose magnitude parsed as +5, so `−5%` → `5%` compared EQUAL (the
+ * missed flip) and `−5%` → `-5%` reported a phantom invented/dropped pair (the false alarm). Both
+ * spellings now fold to one negative magnitude.
+ *
  * It is captured tightly on purpose. No space is allowed between the sign and the figure, so a dash
- * used as punctuation (`revenue — 5% up`) is not read as a minus, and the lookbehind already means a
- * hyphen with a digit or letter before it (`2024-2025`, `mid-2025`, a `5-10` range) never reaches
- * this group — those keep parsing as separate unsigned figures, which is correct.
+ * used as punctuation (`revenue — 5% up`) is not read as a minus, and the sign's own lookbehind
+ * means a hyphen with a digit or letter before it (`2024-2025`, `mid-2025`, a `5-10` range) never
+ * reads as a sign — those keep parsing as separate unsigned figures, which is correct.
  */
 const DIGIT_NUMBER_RE = new RegExp(
-  `(?<![A-Za-z0-9])([-+])?(?:(${CURRENCY_PREFIX})\\s?)?` +
-    '(\\d[\\d,]*(?:\\.\\d+)?)' +
+  // The currency code keeps its own letter boundary: with the whole-match lookbehind gone, `Rs`
+  // (case-insensitive) matched the TAIL of "covers" and `covers 3` parsed as `Rs 3` — an invented
+  // INR figure out of an ordinary verb. A code glued after letters is a word tail, not a currency.
+  `(?:(?<![A-Za-z0-9])([-+−]))?(?:(?<![A-Za-z])(${CURRENCY_PREFIX})\\s?)?` +
+    '(?<!\\d)(\\d[\\d,]*(?:\\.\\d+)?)' +
     '(?:(?:st|nd|rd|th)(?![A-Za-z]))?' +
     `(?:\\s(${SCALE_WORD_ALT})(?![A-Za-z])|(${SCALE_ABBR_ALT})(?![A-Za-z]))?` +
     `(?:\\s?(?:${PERCENT_ALT})(?![A-Za-z]))?` +
@@ -442,7 +460,8 @@ function mentionsIn(prose: string): NumberMention[] {
       1
     mentions.push({
       surface: surface.trim(),
-      magnitude: (sign === '-' ? -1 : 1) * base * scale,
+      // Both minus spellings are negative — see DIGIT_NUMBER_RE's sign note (ENG-250/KTD16).
+      magnitude: (sign === '-' || sign === '−' ? -1 : 1) * base * scale,
       unit: currencyCode(prefix) || currencyCode(currencyWord),
     })
   }

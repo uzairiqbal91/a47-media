@@ -14,7 +14,7 @@ import {
   LENS_CONSTRAINT_PATTERN_IDS,
   LENS_CONSTRAINT_RULES,
 } from './lens-constraints-rules'
-import { SHIPPED_SLOP_CONFIG, isDetectOnly } from './config'
+import { SHIPPED_SLOP_CONFIG, enforceableIdsAt, isDetectOnly } from './config'
 import { PATTERN_IDS, patternById, type PatternId } from './catalogue'
 import { runDeterministicStage } from './deterministic'
 import { computeProtectedRanges, maskProtected } from './protected-ranges'
@@ -40,7 +40,7 @@ const rules = (c: DerivedConstraints = C) => {
 /** Body paragraph, then the two the lens exempts: closing prompt + CTA. */
 const withCta = (body: string) => `${body}\n\nWhat do you think?\n\nSubscribe for more.`
 
-describe('the exemption that protects the CTA', () => {
+describe('the exemption that protects the CTA — per rule since KTD17', () => {
   it('does not flag a question in the closing prompt', () => {
     // The lens says rhetorical questions appear ONLY in the closing engagement prompt. A rule
     // ignoring that flags the CTA on every piece, and the spike's blind arm deleted it 30/30.
@@ -51,6 +51,32 @@ describe('the exemption that protects the CTA', () => {
     const flags = rules()('lens-body-question', withCta('Is this in the body?'))
     expect(flags).toHaveLength(1)
     expect(flags[0].match).toContain('Is this in the body?')
+  })
+
+  it('a LONG SENTENCE in the closing block still flags — the carve-out is the question rule\'s, not the block\'s', () => {
+    // Old KNOWN GAP 1: the carve-out used to cover all four rules, so a 27-word sentence in the
+    // last two paragraphs was never flagged on any surface. The lens exempts questions in the
+    // closing prompt; it does not exempt the closing paragraphs from the length rules.
+    const longClose =
+      'What do you think about this deliberately overlong closing question which keeps going and going well past the twenty word limit the lens sets here?'
+    const text = `A short body line.\n\nAnother short line.\n\n${longClose}\n\nSubscribe for more.`
+    const flags = rules()('lens-sentence-too-long', text)
+    expect(flags).toHaveLength(1)
+    expect(text.slice(flags[0]!.start, flags[0]!.end)).toBe(longClose)
+    // …while the QUESTION rule stays quiet on that same closing sentence.
+    expect(rules()('lens-body-question', text)).toEqual([])
+  })
+
+  it('a LONG PARAGRAPH in the closing block still flags too', () => {
+    const busyClose = 'One. Two. Three. Four. Five. Six.'
+    const text = `A short body line.\n\nAnother short line.\n\n${busyClose}\n\nSubscribe for more.`
+    expect(rules()('lens-paragraph-too-long', text)).toHaveLength(1)
+  })
+
+  it('the exclamation rule shares the closing carve-out', () => {
+    expect(rules()('lens-body-exclamation', withCta('A short line.') + ' Go!')).toEqual([])
+    const flags = rules()('lens-body-exclamation', withCta('This is in the body!'))
+    expect(flags).toHaveLength(1)
   })
 })
 
@@ -207,15 +233,19 @@ describe('end to end, through the path production actually takes', () => {
   })
 })
 
-describe('all 31 ship detect-only, the four measuring rules included', () => {
-  it('keeps the four in detect-only', () => {
-    // ENG-245 proposed exempting these four. Review withdrew the exemption: `lens-paragraph-too-long`
-    // is not routable (a whole-paragraph span is never contained in one sentence span, so
-    // `selectSentencesToRewrite` always dropped it), and the question/exclamation rules are inert at
-    // house defaults. One of four could act. See `lens-constraints-rules.ts`.
+describe('all 31 stay detect-only IN THE FILTER; the four edit at the text seam via the loop (U14)', () => {
+  it('keeps the four in the filter\'s detect-only — the loop, not the span-rewriter, is their editor', () => {
+    // ENG-245's withdrawn exemption would have routed them to `rewriteSentence` (Haiku, no limit
+    // in the prompt, no re-score, right-to-left budget) — every reason it was withdrawn still
+    // stands. ENG-250 enables them through `enforce-constraints.ts` instead (KD15: the measured
+    // whole-piece annotation loop), so `detectOnly` here is load-bearing: it is what keeps the
+    // four OUT of the structural stage while the loop edits beside it.
     for (const id of LENS_CONSTRAINT_PATTERN_IDS) {
       expect(isDetectOnly(SHIPPED_SLOP_CONFIG, id), id).toBe(true)
     }
+    // And the loop's licence is scoped: the text seam, these four ids, nothing else (R44).
+    expect(enforceableIdsAt('pipeline-text')).toEqual(LENS_CONSTRAINT_PATTERN_IDS)
+    expect(enforceableIdsAt('pipeline-audio')).toEqual([])
   })
 
   it('leaves every other pattern detect-only too', () => {
@@ -317,15 +347,18 @@ describe('what the scanner does and does not look at', () => {
     'This sentence is deliberately far longer than twenty words because it keeps going and going well past the limit the lens sets.'
 
   it('scans a single-paragraph field — the shape every field-level seam passes', () => {
-    // The carve-out floored at ZERO, so a 1- or 2-paragraph text was scanned not at all. That is a
-    // carousel slide, a storyboard headline, a podcast dialogue turn, a scene narration — six of
-    // the eight live seams. The floor is now one, matching the spike scorer this is measured against.
+    // An early revision's carve-out covered all four rules and floored at zero, so a 1- or
+    // 2-paragraph text was scanned not at all — a carousel slide, a storyboard headline, a podcast
+    // dialogue turn, a scene narration: six of the eight live seams. Since KTD17 the LENGTH rules
+    // scan every paragraph, so field-level seams are covered by construction; the zero-floor
+    // window now belongs to the question/exclamation rules alone (GAP 5's closure).
     expect(rules()('lens-sentence-too-long', LONG)).toHaveLength(1)
     expect(rules()('lens-sentence-too-long', `${LONG}\n\nShort close.`)).toHaveLength(1)
   })
 
-  it('still exempts the closing prompt once there is a body to exempt it from', () => {
+  it('exempts the closing prompt from the question rule, with or without a body above it', () => {
     expect(rules()('lens-body-question', withCta('A short line.'))).toEqual([])
+    expect(rules()('lens-body-question', 'What do you think?\n\nSubscribe for more.')).toEqual([])
   })
 
   it('counts a masked span as ONE token — KNOWN GAP 3, pinned in the safe direction', () => {
@@ -349,15 +382,19 @@ describe('what the scanner does and does not look at', () => {
     expect(rules()('lens-sentence-too-long', withCta(LONG))).toHaveLength(1)
   })
 
-  it('a one-paragraph CTA field IS scanned — KNOWN GAP 5, the one false positive', () => {
-    // Recorded rather than left to be discovered. Inert in production (house defaults forbid
-    // neither), but live the moment a client lens sets either flag — and the spike's blind arm
-    // deleted the CTA 30 pieces out of 30.
+  it('a one-paragraph CTA field is EXEMPT from the question rule — GAP 5 closed (KTD17)', () => {
+    // The old floor-at-one behaviour scanned a single-paragraph field that IS the closing
+    // engagement prompt, and pointing the rewriter at the CTA is exactly what the spike's blind
+    // arm did, 30 pieces out of 30. The carve-out now floors at zero for the question and
+    // exclamation rules: a one- or two-paragraph field sits entirely inside the closing window.
     const cta = 'Ready to start?'
-    expect(rules({ ...C, forbidBodyQuestions: true })('lens-body-question', cta)).toHaveLength(1)
-    // ...and at HOUSE defaults, which is what production runs, it is silent.
-    const house = new Map(LENS_CONSTRAINT_RULES.map((r) => [r.patternId, r]))
-    expect(house.get('lens-body-question')!.scan(cta)).toEqual([])
+    expect(rules({ ...C, forbidBodyQuestions: true })('lens-body-question', cta)).toEqual([])
+    expect(rules({ ...C, forbidBodyExclamations: true })('lens-body-exclamation', 'Subscribe today!')).toEqual([])
+    // The LENGTH rules still scan that same field in full — the carve-out is per rule, so the
+    // exemption above is the question rule's, not the field's.
+    const LONG_CTA =
+      'Ready to start your journey with our newsletter which is deliberately far longer than twenty words so the sentence rule must flag it here?'
+    expect(rules()('lens-sentence-too-long', LONG_CTA)).toHaveLength(1)
   })
 
   it('never scans a blockquote or fenced code, including a fence containing a blank line', () => {

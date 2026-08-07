@@ -8,8 +8,15 @@
  * to apply is indistinguishable from one that applied and did not help.
  */
 
-import { PATTERN_IDS, patternIdsForSurface, type PatternId, type Surface } from './catalogue'
+import {
+  LENS_CONSTRAINT_PATTERN_IDS,
+  PATTERN_IDS,
+  patternIdsForSurface,
+  type PatternId,
+  type Surface,
+} from './catalogue'
 import { FALSE_POSITIVE_THRESHOLD_PER_1000 } from './human-corpus'
+import type { SeamId } from './seam-ceilings'
 
 export { FALSE_POSITIVE_THRESHOLD_PER_1000 }
 
@@ -65,26 +72,24 @@ export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   name: 'shipped',
   patternIds: PATTERN_IDS,
   /**
-   * EVERY pattern, including ENG-245's four lens-derived constraints.
+   * EVERY pattern, including ENG-245's four lens-derived constraints — STILL, after ENG-250
+   * turned enforcement on. That is not an oversight; it is the design.
    *
    * ENG-245 added the four measuring rules and proposed exempting them here, on the argument that
    * the corpus contamination which switched the 27 classifying patterns off is an argument about
    * LEARNED CLASSIFICATION, and that a rule which COUNTS — words in a sentence, sentences in a
-   * paragraph — has no corpus and so no false-positive rate to inherit. That argument stands, and
-   * it is why these four are the enforcement candidate.
+   * paragraph — has no corpus and so no false-positive rate to inherit. That argument stood, and
+   * these four became the enforcement candidate.
    *
-   * The exemption was still withdrawn, because review established that it could not deliver what it
-   * claimed. Of the four it would have enabled, exactly ONE could act:
-   *   - `lens-paragraph-too-long` emits a whole-paragraph span, which `sentenceFor` can never
-   *     contain in a single sentence, so `selectSentencesToRewrite` dropped it every time;
-   *   - `lens-body-question` and `lens-body-exclamation` are inert at `HOUSE_DEFAULT_CONSTRAINTS`
-   *     (both `forbid*` flags default false) and nothing passes `lensConstraints` yet.
-   * Shipping it would have been the failure the exemption was written to prevent — the unit looking
-   * done while doing nothing — with the additional cost of paid rewrites on the one rule that did
-   * route, whose enforcement path is itself unproven (no limit in the prompt, no re-score, and a
-   * budget spent from the end of the piece backwards).
-   *
-   * `lens-constraints-rules.ts` carries the KNOWN GAPS list that narrowing this must close.
+   * The exemption was withdrawn because THIS list controls routing into the span-rewriter, and
+   * that path could not deliver: `lens-paragraph-too-long` is not containable in one sentence
+   * span, the forbid rules are inert at house defaults, and the rewriter had no limit in its
+   * prompt, no re-score, and a budget spent from the end of the piece backwards. ENG-250 (U14)
+   * built the mechanism that CAN deliver — the whole-piece annotation loop
+   * (`enforce-constraints.ts`, per the measured spike) — and it runs BESIDE the filter, licensed
+   * by `SEAM_EDITABLE_PATTERN_IDS` below, not by this list. Emptying `detectOnly` for the four
+   * would ADD the broken span-rewriter path on top of the loop; keeping them here is what keeps
+   * that path closed (KD15: "`detectOnly` semantics are not overloaded").
    */
   detectOnly: PATTERN_IDS,
 }
@@ -94,6 +99,32 @@ export const FULL_AGGRESSION_CONFIG: SlopFilterConfig = {
   name: 'full-aggression',
   patternIds: PATTERN_IDS,
   detectOnly: [],
+}
+
+/**
+ * ENG-250 (U14 · R44) — the per-seam narrowing of "detect-only", WITHOUT overloading `detectOnly`.
+ *
+ * The four lens constraints now ACT on the writer text seam — but not through `filterText`'s
+ * structural stage (KD15 forbids routing them to the span-rewriter: the measured mechanism is the
+ * whole-piece annotation loop in `enforce-constraints.ts`, and the paragraph rule is not even
+ * routable through `sentenceFor` containment). So `SHIPPED_SLOP_CONFIG.detectOnly` deliberately
+ * keeps ALL 31 patterns — `filterText` edits nothing anywhere, exactly as before — and THIS map is
+ * the one place that says which ids the enforcement loop may edit, per seam.
+ *
+ * `pipeline-text` and the four measuring ids are the whole map, and R44 is why: spoken, graphic
+ * and carousel seams stay detect-only until an explicit later decision (the audience-class
+ * question of the rules' GAP 9 is decided then, not silently). `enforceConstraints` refuses any
+ * seam absent here, so widening enforcement is a reviewed edit to this literal, never a side
+ * effect. Pinned by `claim-check-parity.test.ts` (the expiry tripwire now watches this map too)
+ * and `enforce-constraints.test.ts` (a planted violation on a narration seam is not edited).
+ */
+export const SEAM_EDITABLE_PATTERN_IDS: Partial<Record<SeamId, readonly PatternId[]>> = {
+  'pipeline-text': LENS_CONSTRAINT_PATTERN_IDS,
+}
+
+/** The ids the enforcement loop may edit at this seam. Empty for every seam but the text one. */
+export function enforceableIdsAt(seam: SeamId): readonly PatternId[] {
+  return SEAM_EDITABLE_PATTERN_IDS[seam] ?? []
 }
 
 /**

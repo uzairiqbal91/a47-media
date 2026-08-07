@@ -124,7 +124,10 @@ function anchorsIn(sentence: string, sources: CorpusSource[]): { strong: string[
   // test: a figure or a verbatim quotation is either in an excerpt or it is not, with no room to
   // argue that the excerpt "sort of covers it".
   for (const m of sentence.matchAll(/"([^"]{15,200})"/g)) strong.push(m[1].trim())
-  for (const m of sentence.matchAll(/\b\d[\d,]*(?:\.\d+)?\s*(?:%|per cent|percent|billion|million|trillion)\b/g)) {
+  // Sign-aware (ENG-250/KTD16): the old `\b\d…` folded `-5%` onto `5%`, so a twin that flipped a
+  // figure's sign shared its anchor with the original — the anchor is exactly what the twin test
+  // relies on being distinctive. The lookbehind keeps `2024-2026`'s second half unsigned.
+  for (const m of sentence.matchAll(/(?<![A-Za-z0-9])[-−]?\d[\d,]*(?:\.\d+)?\s*(?:%|per cent|percent|billion|million|trillion)\b/g)) {
     strong.push(m[0].trim())
   }
   // Multi-word proper nouns are corroborating only — never sufficient on their own. On the first

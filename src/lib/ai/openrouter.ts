@@ -90,6 +90,13 @@ function isNonRetryable(status: number): boolean {
   return status >= 400 && status < 500
 }
 
+/** A completion with its termination signal. `finishReason` is OpenRouter's normalized value
+ *  ('stop', 'length', …) or null when the provider omitted it. */
+export interface OpenRouterCompletion {
+  content: string
+  finishReason: string | null
+}
+
 /**
  * Shared retry + fetch logic for all non-streaming OpenRouter calls.
  * Returns the message content string from the first successful response.
@@ -100,6 +107,23 @@ async function callOpenRouterBase(
   label: string,
   maxRetries: number = MAX_RETRIES
 ): Promise<string> {
+  return (await callOpenRouterBaseDetailed(payload, timeout, label, maxRetries)).content
+}
+
+/**
+ * The same call, returning the completion WITH its finish_reason (ENG-250 review F6).
+ *
+ * The enforcement loop must refuse a truncated rewrite BEFORE parsing: a `length`-terminated JSON
+ * body run through a tolerant repair parser becomes a plausible, silently amputated piece — the
+ * repair layer exists for unescaped quotes, not for missing tails, and finish_reason is the one
+ * definitive signal the two cases cannot fake. Content-only callers keep `callOpenRouterBase`.
+ */
+async function callOpenRouterBaseDetailed(
+  payload: object,
+  timeout: number,
+  label: string,
+  maxRetries: number = MAX_RETRIES
+): Promise<OpenRouterCompletion> {
   let lastError: Error | null = null
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
@@ -154,7 +178,7 @@ async function callOpenRouterBase(
         throw new Error(`Invalid response format from OpenRouter ${label}`)
       }
 
-      return data.choices[0].message.content
+      return { content: data.choices[0].message.content, finishReason: data.choices[0].finish_reason ?? null }
     } catch (error) {
       lastError = error as Error
       console.error(`OpenRouter ${label} attempt ${attempt + 1} failed:`, error)
@@ -240,6 +264,42 @@ export async function callOpenRouter(
   }
 
   return callOpenRouterBase(payload, timeout, 'API', maxRetries)
+}
+
+/**
+ * `callOpenRouter`, returning the completion WITH its finish_reason (ENG-250 review F6).
+ *
+ * For callers that must distinguish a complete response from a truncated one before trusting the
+ * content — the enforcement loop rejects any rewrite whose finish_reason is not 'stop'. Same
+ * payload shape, retries and error handling as `callOpenRouter`.
+ */
+export async function callOpenRouterWithFinishReason(
+  systemPrompt: string,
+  userPrompt: string,
+  options: {
+    temperature?: number
+    maxTokens?: number
+    model?: string
+    timeout?: number
+    responseFormat?: { type: 'json_object' }
+    maxRetries?: number
+    provider?: OpenRouterProviderRouting
+  } = {}
+): Promise<OpenRouterCompletion> {
+  const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider } = options
+  const payload: OpenRouterRequest & { response_format?: { type: string }; provider?: OpenRouterProviderRouting } = {
+    model: model || MODEL,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ],
+    temperature,
+    max_tokens: maxTokens,
+    stream: false,
+    ...(responseFormat && { response_format: responseFormat }),
+    ...(provider && { provider }),
+  }
+  return callOpenRouterBaseDetailed(payload, timeout, 'API', maxRetries)
 }
 
 /**

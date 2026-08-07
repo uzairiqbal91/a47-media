@@ -74,8 +74,10 @@ describe('U5 — the text/audio seam sits between the placeholder strip and the 
   })
 
   it('resolves the body through the existing resolver and writes back through its counterpart', () => {
+    // Window widened for the ENG-250 enforcement + shared-declaration blocks between resolve and
+    // write-back.
     const seamAt = firstIndex('const seamContext = {')
-    const region = PIPELINE.slice(seamAt, seamAt + 1400)
+    const region = PIPELINE.slice(seamAt, seamAt + 6500)
     expect(region).toContain('resolveArticleBody(parsed)')
     expect(region).toContain('replaceArticleBody(parsed, resolvedBody, seamResult.text)')
   })
@@ -83,6 +85,88 @@ describe('U5 — the text/audio seam sits between the placeholder strip and the 
   it('takes the workspace id from the SERVER-owned run row, never from a request field', () => {
     expect(PIPELINE).toContain('workspaceId: run.client_workspace_id ?? null')
     expect(PIPELINE).not.toMatch(/workspaceId:\s*(body|request|req|params|searchParams)\./)
+  })
+})
+
+describe('U14 (ENG-250) — the enforcement loop sits at the text seam, thresholds from the resolver', () => {
+  it('enforces BEFORE the detect-and-record filter, so the record describes the shipping body', () => {
+    expect(firstIndex('await enforceConstraints({')).toBeLessThan(
+      firstIndex('await filterAtSeam(bodyForFilter'),
+    )
+  })
+
+  it('enforces BEFORE the Sources footnote, so the carve-out window is the prompt + CTA', () => {
+    expect(firstIndex('await enforceConstraints({')).toBeLessThan(
+      firstIndex('appendFootnoteToTextContent(parsed'),
+    )
+  })
+
+  it('R43 — thresholds are the per-artifact resolveWriterConstraints value, verbatim', () => {
+    // The one blessed source. The seam context and the loop must read the SAME resolution — the
+    // writer, the scan and the loop disagreeing about a client's limits is the two-stores failure
+    // KTD4 exists to prevent.
+    const at = firstIndex('await enforceConstraints({')
+    const region = PIPELINE.slice(at, at + 400)
+    expect(region).toContain('constraints: writerConstraints.constraints')
+    expect(firstIndex('const writerConstraints = resolveWriterConstraints(lensVersion)')).toBeLessThan(at)
+  })
+
+  it('R43 — deriveConstraintsFromLens is neither imported nor called from this module', () => {
+    // The regex derivation is a card pre-fill for a human, never a consumer input; the plan
+    // forbids it here in as many words. Comments may NAME it (they document the prohibition);
+    // an import or a call is the mutation this kills. The import-closure walk lives in
+    // enforce-constraints.test.ts; this pins the wiring module itself.
+    expect(PIPELINE).not.toMatch(/deriveConstraintsFromLens\s*\(/)
+    expect(PIPELINE).not.toMatch(/import[^;]*deriveConstraintsFromLens/)
+  })
+
+  it('R44/F8 — the loop is gated on the ARTICLE text arm; audio and non-article text never enforce', () => {
+    // #542 F8: `isTextFormat` was too wide — the free-form text modality also carries video
+    // scripts, shot lists and captions, whose bracketed cues are exactly what a prose-shape
+    // rewriter damages. The gate is the same predicate the placeholder strip uses.
+    const at = firstIndex('await enforceConstraints({')
+    const before = PIPELINE.slice(at - 700, at)
+    expect(before).toContain('if (isArticleTextFormat && sharedDeclaration !== undefined) {')
+    expect(PIPELINE.slice(at, at + 500)).toContain("seam: 'pipeline-text'")
+  })
+
+  it('F9 — one declaration read feeds the loop AND both filter calls', () => {
+    const loadAt = firstIndex('sharedDeclaration = await loadWorkspaceDeclaration(client, run.client_workspace_id)')
+    expect(loadAt).toBeLessThan(firstIndex('await enforceConstraints({'))
+    expect(PIPELINE.slice(firstIndex('await enforceConstraints({'), firstIndex('await enforceConstraints({') + 500)).toContain(
+      'declaration: sharedDeclaration',
+    )
+    // Both filter entry points receive the same shared context.
+    expect(PIPELINE).toContain('await filterAtSeam(bodyForFilter, { ...seamContextWithDeclaration, metadata: metadataForSeam })')
+    expect(PIPELINE).toContain('{ ...seamContextWithDeclaration, metadata: metadataForSeam },')
+  })
+
+  it('the enforcement record rides the same metadata funnel as the filter record', () => {
+    expect(firstIndex("withConstraintEnforcementRecord(run.metadata, 'pipeline-text', enforcement.record)")).toBeLessThan(
+      firstIndex('await filterAtSeam(bodyForFilter'),
+    )
+    // And the funnel persists it: the seam call receives the merged bag.
+    expect(PIPELINE).toContain('await filterAtSeam(bodyForFilter, { ...seamContextWithDeclaration, metadata: metadataForSeam })')
+  })
+
+  it('F14 — the spoken branch builds on the enforcement-augmented bag and MERGES records', () => {
+    // A dual-shape payload (article body + script segments) used to persist only the spoken
+    // branch's bag — the body's marker, record and the constraint_enforcement record all lost.
+    const spokenCall = firstIndex('spokenFields.map((f) => ({ value: f.value }))')
+    const region = PIPELINE.slice(spokenCall, spokenCall + 1600)
+    expect(region).toContain('{ ...seamContextWithDeclaration, metadata: metadataForSeam },')
+    expect(region).toContain('mergeRecords(')
+    expect(region).toContain('withFilterMetadata(metadataForSeam, merged, seamContext.seam)')
+  })
+
+  it('an enforced body still reaches replaceArticleBody even when the filter itself edits nothing', () => {
+    expect(PIPELINE).toContain('if (seamResult.changed || bodyForFilter !== resolvedBody.body) {')
+  })
+
+  it('KTD18 — the seam context supplies lensConstraints on the text arm only, from the resolver', () => {
+    const at = firstIndex('const seamContext = {')
+    const region = PIPELINE.slice(at, at + 1600)
+    expect(region).toContain('...(isTextFormat ? { lensConstraints: writerConstraints.constraints } : {})')
   })
 })
 
@@ -193,6 +277,7 @@ describe('U9 — every marker write happens AFTER the artifact it certifies', ()
   })
 
   it('the content funnel still assigns from exactly one place per branch', () => {
-    expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(3) // article body, spoken body, carousel
+    // article body, spoken merged (dual-shape), spoken alone, carousel
+    expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(4)
   })
 })

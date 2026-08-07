@@ -58,7 +58,10 @@ function specificity(t: string) {
   const words = t.split(/\s+/).filter(Boolean)
   // A capitalised word that is not sentence-initial and not a common function word.
   const proper = (t.match(/(?<=[a-z,;:]\s)[A-Z][a-zA-Z]{2,}/g) ?? []).filter((w) => !STOP.has(w))
-  const numbers = t.match(/\b\d[\d,.]*%?\b/g) ?? []
+  // Sign-aware (ENG-250/KTD16): `\b\d…` folded `-5%` onto `5%`; the lookbehind keeps a range's
+  // second half unsigned. This metric only counts figures, but a probe that cannot see the sign
+  // undercounts nothing and MIScounts a signed figure as its own opposite.
+  const numbers = t.match(/(?<![A-Za-z0-9])[-−]?\d[\d,.]*%?\b/g) ?? []
   const quotes = t.match(/"[^"]{15,}"|"[^"]{15,}"/g) ?? []
   const per100 = (n: number) => words.length ? +(n / words.length * 100).toFixed(1) : 0
   return {
