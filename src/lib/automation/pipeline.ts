@@ -1051,10 +1051,17 @@ Transform this storyboard into publish-ready content that matches the creator's 
         // writer's — converge-or-ship-original is the loop's own contract.
         let bodyForFilter = resolvedBody.body
         if (isArticleTextFormat && sharedDeclaration !== undefined) {
+          // `workspaceId` below is server-owned, from the run row — the same id the seam context
+          // and the record use. The allowlist decides on THIS value, so it may never come from a
+          // request field. Kept ABOVE the call and phrased without quoting the call expression:
+          // the structural guards slice a fixed window starting at that expression, so a comment
+          // inside the argument list pushes the arguments out of the window — and a comment that
+          // SPELLS the expression moves the window's own starting point onto itself.
           const enforcement = await enforceConstraints({
             text: bodyForFilter,
             constraints: writerConstraints.constraints,
             seam: 'pipeline-text',
+            workspaceId: run.client_workspace_id ?? null,
             disclaimerTexts: seamContext.disclaimerTexts,
             outletNames: seamContext.outletNames,
             declaration: sharedDeclaration,

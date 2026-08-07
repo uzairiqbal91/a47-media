@@ -83,7 +83,12 @@ describe('U5 — the text/audio seam sits between the placeholder strip and the 
   })
 
   it('takes the workspace id from the SERVER-owned run row, never from a request field', () => {
-    expect(PIPELINE).toContain('workspaceId: run.client_workspace_id ?? null')
+    // WINDOWED, not whole-file: `workspaceId: run.client_workspace_id ?? null` appears elsewhere in
+    // this file, so a whole-file `toContain` stayed green with the enforcement argument DELETED —
+    // measured, 91/91 passing. The allowlist is the only thing scoping enforcement to the workspaces
+    // it was measured on, so its one production forwarding has to be pinned where it lives.
+    const at = firstIndex('await enforceConstraints({')
+    expect(PIPELINE.slice(at, at + 500)).toContain('workspaceId: run.client_workspace_id ?? null')
     expect(PIPELINE).not.toMatch(/workspaceId:\s*(body|request|req|params|searchParams)\./)
   })
 })

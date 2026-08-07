@@ -861,3 +861,61 @@ says nothing about the two forbid rules; round 3's P1/P3 comparison is between p
 than exact strings; and the transposition argument for the targeted form rests on a quarter of the
 slice, not half. The enablement recommendation stands as written in ROUND 4 — *bounded*, and the
 flip remains the user's decision.
+
+## ROUND 6 — first enablement is scoped to one workspace (2026-08-07)
+
+**The switch became a conjunction.** `CONSTRAINT_ENFORCEMENT_ENABLED=true` no longer enforces
+anything on its own; `CONSTRAINT_ENFORCEMENT_WORKSPACES` must also name the workspace. Unset, empty,
+or unlisted ⇒ no enforcement, and a call that cannot say which workspace it holds ⇒ no enforcement.
+An explicit `*` token permits everything, so fleet enablement stays one env change rather than a
+code change — but it may never happen by omission.
+
+**Why, stated against this document's own numbers rather than in general.** Two limits recorded in
+ROUND 4 bound what a first enablement may claim:
+
+1. Every piece in every run came from **one client lineage's prose** (the archived `xyz` lens,
+   whose live successor is `xyz-2`). Seven other publications have never had a single piece of their
+   output through this loop.
+2. **Only the two LENGTH rules ever fired.** `body_question` and `body_exclamation` produced zero
+   violations in six runs — the sensitivity table shows why: this corpus's client forbids both, and
+   its prose contains neither. Three live publications now carry those `forbid*` rules confirmed.
+   Enabling fleet-wide would put two never-exercised rules into production on client copy.
+
+A single boolean made "turn it on where it was measured" and "turn it on everywhere" the same
+keystroke. They are not the same risk, so they are no longer the same action.
+
+**First enablement:**
+
+`CONSTRAINT_ENFORCEMENT_ENABLED` = `true`
+`CONSTRAINT_ENFORCEMENT_WORKSPACES` = `2526fc16-6d08-487a-80ec-805b88d9845f`
+
+(that id is `xyz-2`. The comment is deliberately OUTSIDE the value: pasted into a dashboard env
+field, a trailing `# xyz-2` becomes part of the string, no entry matches, and the enablement is
+inert with nothing to see. `*` alone means every workspace; `*` mixed with ids is refused.)
+
+`xyz-2` is chosen because its operator-confirmed constraints (20 words / 4 sentences / forbid
+questions / forbid exclamations) are **byte-identical to what every run measured under**, so it is
+the one workspace where production and the measurement agree exactly.
+
+**Scoping does NOT mitigate the second limit, and it would be dishonest to imply it does.** `xyz-2`
+is one of the three publications carrying both `forbid*` rules confirmed ON, so the first
+enablement puts the two never-exercised rules into production immediately — on one masthead rather
+than three, which is a smaller blast radius and not a different kind of exposure. What scoping buys
+is the FIRST limit only: one client's prose, edited under the thresholds that client's prose was
+measured under. The `forbid*` rules remain unmeasured on day one, and the first pieces through the
+loop are their first evidence. Read the `constraint_enforcement` records with that in mind.
+
+**A further gap between what is granted and what is licensed.** Permission is per WORKSPACE; the
+constraints are confirmed per LENS VERSION. An allowlisted workspace whose run pins an unconfirmed
+version (a re-generate that has not been confirmed yet) is edited at HOUSE defaults — 20 words / 4
+sentences with both `forbid*` FALSE — which is not the confirmed set this round measured. Today
+`xyz-2`'s definitive version is confirmed, so the two agree; a re-generate breaks that agreement
+silently. Tightening enforcement to require `provenance === 'confirmed'` is the obvious next
+hardening and is deliberately NOT in this change.
+
+**What to watch before widening**, from the `constraint_enforcement` records on `runs.metadata`:
+the enforced-vs-`original-kept` split, `model-failed` counts (2 of 20 in ROUND 4 — call failures,
+not gate refusals), and added latency (~20.8 s per enforced piece). Widening to a publication with a
+different sentence limit is a new measurement, not a bigger sample of this one: the sensitivity table
+shows the repairable share moving from 41.9% (`xyz-2`) to 62.9% (South Era Network) purely with the
+threshold.

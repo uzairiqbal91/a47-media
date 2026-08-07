@@ -155,6 +155,66 @@ export function isConstraintEnforcementEnabled(): boolean {
   return process.env.CONSTRAINT_ENFORCEMENT_ENABLED?.trim() === 'true'
 }
 
+/**
+ * Opt-in token that permits EVERY workspace. Deliberately a spelling an operator must type, never
+ * a default and never the empty string: fleet enablement should be one env change rather than a
+ * code change, but it may not happen by omission.
+ */
+export const CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES = '*'
+
+/**
+ * WHICH workspaces the loop may edit — the second half of the switch, and it fails CLOSED.
+ *
+ * `CONSTRAINT_ENFORCEMENT_ENABLED=true` alone now enforces NOTHING. `CONSTRAINT_ENFORCEMENT_WORKSPACES`
+ * must additionally name the workspace (comma-separated ids, or `*` for all). Unset, empty, or a
+ * list that does not contain this workspace ⇒ no enforcement.
+ *
+ * WHY a second switch rather than the single boolean it replaces: the evidence licensing this loop
+ * (`docs/analysis/2026-08-07-enforcement-parity-recheck.md`, ROUND 4) is narrower than the fleet in
+ * two ways the numbers state plainly — every piece came from ONE client lineage's prose, and only
+ * the two LENGTH rules ever fired, so the two `forbid*` rules are enabled but unmeasured. A single
+ * boolean would have made "turn it on where it was measured" and "turn it on everywhere" the same
+ * action. They are not the same risk, so they are not the same action.
+ *
+ * WHY fail-closed, when {@link isConstraintEnforcementEnabled}'s sibling `CLAIM_CHECK_ENABLED`
+ * defaults ON: that switch guards a REFUSAL — its absence removes a protection, so silence must
+ * mean protected. This one guards an EDIT to a client's prose — its absence removes only a change,
+ * so silence must mean untouched. The two conventions differ because the two failure directions do.
+ *
+ * A missing workspace id is not a workspace: a path that cannot say whose prose it is holding may
+ * not edit it.
+ */
+export function isConstraintEnforcementEnabledForWorkspace(workspaceId: string | null | undefined): boolean {
+  if (!isConstraintEnforcementEnabled()) return false
+  if (typeof workspaceId !== 'string' || workspaceId.trim() === '') return false
+  const permitted = (process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== '')
+  // `*` is honoured ONLY as the sole entry. Tested against the whole list it would let one stray
+  // token — a shell glob that expanded, a copy-paste artifact, a half-finished edit — promote a
+  // scoped enablement to the entire fleet, which is the one mistake this switch exists to make
+  // impossible. A list that mixes `*` with ids is a value nobody meant to write: refuse it loudly.
+  if (permitted.includes(CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES)) {
+    if (permitted.length === 1) return true
+    console.error(
+      '[constraint-enforcement] CONSTRAINT_ENFORCEMENT_WORKSPACES mixes the * wildcard with explicit ids; refusing to enforce. Use * alone, or list ids alone.',
+    )
+    return false
+  }
+  const wanted = workspaceId.trim()
+  if (permitted.includes(wanted)) return true
+  // A near-miss is worth a line in the log. A typo'd id and a deliberate scope decision produce
+  // the SAME `not-allowlisted` record, so without this an operator who mistyped one character sees
+  // a silent no-op that looks exactly like the enablement working as intended.
+  if (permitted.length > 0) {
+    console.warn(
+      `[constraint-enforcement] enabled, but workspace ${wanted} is not in CONSTRAINT_ENFORCEMENT_WORKSPACES (${permitted.length} listed); not enforcing.`,
+    )
+  }
+  return false
+}
+
 export interface EnforcementPassRecord {
   readonly pass: number
   /** What this pass annotated: the original, or the previous accepted candidate. */
@@ -186,6 +246,13 @@ export type EnforcementOutcome =
   | 'original-kept'
   /** Kill switch off — nothing scanned, nothing changed. */
   | 'disabled'
+  /**
+   * The switch is on, but `CONSTRAINT_ENFORCEMENT_WORKSPACES` does not name this workspace (or the
+   * caller could not say which workspace this is). Distinct from `disabled` on purpose: during a
+   * scoped first enablement, "off everywhere" and "on, but not here" are different operational
+   * facts and the telemetry has to be able to tell them apart.
+   */
+  | 'not-allowlisted'
   /** R27 — this workspace's guideline declares the filter disabled; the loop honors the same
    *  declaration (#542 review F9). Nothing scanned, nothing changed. */
   | 'workspace-disabled'
@@ -224,6 +291,18 @@ export interface EnforceConstraintsInput {
   /** R43 — `resolveWriterConstraints(row).constraints`, resolved once per artifact by the caller. */
   readonly constraints: DerivedConstraints
   readonly seam: SeamId
+  /**
+   * The SERVER-owned workspace this body belongs to (`runs.client_workspace_id`), never a request
+   * field. Checked against `CONSTRAINT_ENFORCEMENT_WORKSPACES` — see
+   * {@link isConstraintEnforcementEnabledForWorkspace}. Null/absent means the path cannot say whose
+   * prose it is holding, and a path that cannot say that does not edit: it fails closed.
+   *
+   * REQUIRED, deliberately: as an optional field it degraded silently — the parity harness omitted
+   * it, compiled clean, and returned `not-allowlisted` for every piece while still printing
+   * "GATE A HOLDS" from a run that made no model call. `null` is a legitimate answer (a personal
+   * run has no workspace); not answering is not.
+   */
+  readonly workspaceId: string | null
   /** For the masking pass — same protections the deterministic scan applies (R10/R7). */
   readonly disclaimerTexts: readonly string[]
   readonly outletNames: readonly string[]
@@ -663,14 +742,27 @@ export async function enforceConstraints(
   }
 
   // R27's sibling: switched off, nothing runs and the record says so rather than claiming a scan.
+  // Both halves of the switch are asked here — the global boolean AND this workspace's permission
+  // — because ROUND 4's evidence is one client lineage wide and two rules deep. A workspace the
+  // allowlist does not name is recorded as `not-allowlisted`, distinct from `disabled`, so the
+  // telemetry can tell "switched off everywhere" from "on, but not for this client".
   if (!isConstraintEnforcementEnabled()) {
     return unchanged('disabled', null)
   }
 
   // #542 F9 — the workspace's own declaration, same one-action promise as the filter: `disabled`
   // turns the loop off for this workspace too, before any scan.
+  //
+  // ORDER MATTERS, and it is the operator's opt-out that goes first: an explicit
+  // `slop_filter.disabled` must be RECORDED as such even for a workspace the allowlist does not
+  // name yet. Checking the allowlist first would have made every opt-out outside the scoped
+  // enablement read as `not-allowlisted`, so the records consulted before widening would have
+  // understated how many mastheads had actually asked to be left alone.
   if (input.declaration?.disabled) {
     return unchanged('workspace-disabled', null)
+  }
+  if (!isConstraintEnforcementEnabledForWorkspace(input.workspaceId)) {
+    return unchanged('not-allowlisted', null)
   }
   const declared: ReadonlySet<string> = new Set(input.declaration?.declared_patterns ?? [])
 

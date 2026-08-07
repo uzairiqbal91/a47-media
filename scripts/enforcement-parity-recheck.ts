@@ -126,6 +126,14 @@ const DEFAULT_CLIENT = 'xyz-2'
 function requestedClient(): string {
   return argValue('--client') ?? DEFAULT_CLIENT
 }
+/**
+ * The workspace this harness runs AS. Not a production id: the corpus's own client (`xyz`) is
+ * archived, and the allowlist must be satisfied by something that cannot be confused with a live
+ * workspace in a log. Enforcement is a conjunction — the boolean AND this id — so the harness
+ * declares both or it measures nothing.
+ */
+const RECHECK_WORKSPACE_ID = 'enforcement-parity-recheck'
+
 const RECHECK_CONSTRAINTS: DerivedConstraints = constraintsFor(requestedClient())
 
 // ── ROUND 3: the DEV/EVAL split, the run tag, and the prompt fingerprint ────────────────────────
@@ -876,6 +884,11 @@ async function run(): Promise<void> {
   // The switch defaults OFF since #542 F13 — the harness measures the loop AS IF ENABLED, which
   // is the explicit operator action production would take. Set here, visibly, not inherited.
   process.env.CONSTRAINT_ENFORCEMENT_ENABLED = 'true'
+  // BOTH halves of the switch. Setting only the boolean made every piece short-circuit to
+  // 'not-allowlisted' with no model call, while `report` still printed "GATE A (parity): HOLDS —
+  // 0/N moved" — a safety gate reading clean off a run that measured nothing. The harness declares
+  // its own workspace and allowlists exactly it.
+  process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = RECHECK_WORKSPACE_ID
   const slice = requestedSlice()
   const tag = requestedTag()
   const client = requestedClient()
@@ -931,6 +944,7 @@ async function run(): Promise<void> {
       text: piece.body,
       constraints: RECHECK_CONSTRAINTS,
       seam: 'pipeline-text',
+      workspaceId: RECHECK_WORKSPACE_ID,
       disclaimerTexts: [],
       outletNames: [],
       onCandidate: (_pass, _candidate, rescan) => {

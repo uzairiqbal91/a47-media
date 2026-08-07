@@ -30,7 +30,9 @@ import {
   buildTargetedPrompt,
   CONSTRAINT_ENFORCEMENT_KEY,
   enforceConstraints,
+  CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES,
   isConstraintEnforcementEnabled,
+  isConstraintEnforcementEnabledForWorkspace,
   scanEnforceableViolations,
   TARGETED_PASS_NUMBER,
   withConstraintEnforcementRecord,
@@ -89,6 +91,9 @@ const model = (responses: Array<string | { content: string; finishReason: string
 
 const asBody = (body: string) => JSON.stringify({ body })
 
+/** The workspace the suite runs as; the allowlist names it in `beforeEach`. */
+const TEST_WORKSPACE = '2526fc16-0000-4000-8000-000000000001'
+
 const enforce = (
   over: Partial<Parameters<typeof enforceConstraints>[0]> = {},
   callModel?: (s: string, u: string) => Promise<{ content: string; finishReason: string | null }>,
@@ -97,6 +102,7 @@ const enforce = (
     text: PIECE,
     constraints: C,
     seam: 'pipeline-text',
+    workspaceId: TEST_WORKSPACE,
     disclaimerTexts: [],
     outletNames: [],
     ...(callModel === undefined ? {} : { callModel }),
@@ -107,10 +113,14 @@ beforeEach(() => {
   // The switch defaults OFF since #542 F13; the suite tests the ENABLED behaviour except where a
   // test exercises the switch itself.
   process.env.CONSTRAINT_ENFORCEMENT_ENABLED = 'true'
+  // BOTH halves: the switch is on AND this suite's workspace is allowlisted. Without the second
+  // the loop fails closed and every behavioural test below would pass vacuously on 'not-allowlisted'.
+  process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = TEST_WORKSPACE
 })
 
 afterEach(() => {
   delete process.env.CONSTRAINT_ENFORCEMENT_ENABLED
+  delete process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES
 })
 
 describe('the scan behind the annotation', () => {
@@ -726,6 +736,123 @@ describe('the nonce wrap isolates the piece as data (#542 review F10)', () => {
     const tagOf = (s: string) => s.match(/<piece_([0-9a-f]+)>/)?.[1]
     expect(tagOf(a)).toBeTruthy()
     expect(tagOf(a)).not.toBe(tagOf(b))
+  })
+})
+
+describe('the workspace allowlist (CONSTRAINT_ENFORCEMENT_WORKSPACES) — the switch is a conjunction', () => {
+  // ROUND 4's evidence is one client lineage wide and two rules deep, so "on where it was
+  // measured" and "on everywhere" must be different actions. Each test below targets one conjunct;
+  // the mutation that kills it is named on the test.
+  const other = '9d046f48-0000-4000-8000-000000000002'
+
+  it('enabled AND listed ⇒ enforces', async () => {
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = `${other},${TEST_WORKSPACE}`
+    const result = await enforce({}, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('enforced')
+  })
+
+  it('enabled but NOT listed ⇒ does not enforce, and says so distinctly from disabled', async () => {
+    // Mutation: drop the isConstraintEnforcementEnabledForWorkspace call from enforceConstraints.
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = other
+    const m = model([asBody(FIXED)])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('not-allowlisted')
+    expect(result.text).toBe(PIECE)
+    expect(result.changed).toBe(false)
+    expect(m.calls.length).toBe(0)
+  })
+
+  it('enabled but the list is UNSET ⇒ fails closed', async () => {
+    // Mutation: treat an empty list as "everything". This is the fail-open the design refuses.
+    delete process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES
+    const result = await enforce({}, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('not-allowlisted')
+  })
+
+  it('enabled but the list is EMPTY or whitespace ⇒ fails closed', async () => {
+    for (const empty of ['', '   ', ',', ' , , ']) {
+      process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = empty
+      expect(isConstraintEnforcementEnabledForWorkspace(TEST_WORKSPACE), empty).toBe(false)
+    }
+  })
+
+  it('the explicit * token permits every workspace', () => {
+    // Mutation: make '*' the default when unset — then the test above goes red, which is the point.
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES
+    expect(isConstraintEnforcementEnabledForWorkspace(TEST_WORKSPACE)).toBe(true)
+    expect(isConstraintEnforcementEnabledForWorkspace(other)).toBe(true)
+  })
+
+  it('the global switch OFF beats an allowlisted workspace', () => {
+    // Mutation: check only the allowlist. Both conjuncts are required, in both directions.
+    delete process.env.CONSTRAINT_ENFORCEMENT_ENABLED
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = `${TEST_WORKSPACE},*`
+    expect(isConstraintEnforcementEnabledForWorkspace(TEST_WORKSPACE)).toBe(false)
+  })
+
+  it('a missing or blank workspace id never enforces, even under *', () => {
+    // A path that cannot say whose prose it holds may not edit it.
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES
+    for (const missing of [null, undefined, '', '   ']) {
+      expect(isConstraintEnforcementEnabledForWorkspace(missing), String(missing)).toBe(false)
+    }
+  })
+
+  it('the LOOP itself refuses a null workspace id, even under * — not just the predicate', async () => {
+    // The tests above call the predicate directly, and `enforce()` injects a workspace id into
+    // every other test in this file, so a loop that skipped the allowlist whenever the id was
+    // absent would have passed the entire suite. This drives the loop with the id the personal-run
+    // path actually supplies.
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES
+    const m = model([asBody(FIXED)])
+    const result = await enforce({ workspaceId: null }, m.fn)
+    expect(result.record.outcome).toBe('not-allowlisted')
+    expect(result.text).toBe(PIECE)
+    expect(m.calls.length).toBe(0)
+  })
+
+  it('a stray * mixed with ids refuses rather than promoting the scope to the fleet', () => {
+    // The fail-open this ordering exists to prevent: one leftover token turning a one-workspace
+    // enablement into all eight. Mutation: test `*` against the whole list regardless of length.
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = `${TEST_WORKSPACE},${CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES}`
+    expect(isConstraintEnforcementEnabledForWorkspace(TEST_WORKSPACE)).toBe(false)
+    expect(isConstraintEnforcementEnabledForWorkspace(other)).toBe(false)
+    // …while * alone still means everything.
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = ` ${CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES} `
+    expect(isConstraintEnforcementEnabledForWorkspace(other)).toBe(true)
+  })
+
+  it('list entries tolerate surrounding whitespace but are matched whole', () => {
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = `  ${TEST_WORKSPACE}  ,  ${other}`
+    expect(isConstraintEnforcementEnabledForWorkspace(TEST_WORKSPACE)).toBe(true)
+    // Both directions, because only one of them is the fail-OPEN. A query SHORTER than a listed
+    // entry is refused by a prefix-match implementation too, so asserting it alone proves nothing;
+    // a query LONGER than a listed entry is what a prefix match would wrongly admit.
+    expect(isConstraintEnforcementEnabledForWorkspace(TEST_WORKSPACE.slice(0, -1))).toBe(false)
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = TEST_WORKSPACE.slice(0, -1)
+    expect(isConstraintEnforcementEnabledForWorkspace(TEST_WORKSPACE)).toBe(false)
+    expect(isConstraintEnforcementEnabledForWorkspace(`${TEST_WORKSPACE}-suffixed`)).toBe(false)
+  })
+
+  it('the R27 workspace declaration still wins over an allowlisted workspace', async () => {
+    // The allowlist is an additional AND, never a replacement for the operator's own opt-out.
+    const m = model([asBody(FIXED)])
+    const result = await enforce({ declaration: { disabled: true } as never }, m.fn)
+    expect(result.record.outcome).toBe('workspace-disabled')
+    expect(m.calls.length).toBe(0)
+  })
+
+  it('an opt-out on a NOT-allowlisted workspace is still recorded as workspace-disabled', async () => {
+    // Ordering, pinned: the operator's explicit opt-out is asked BEFORE the allowlist, so it stays
+    // visible in telemetry for workspaces outside the scoped enablement. With the checks reversed
+    // every opt-out in the fleet would read as 'not-allowlisted', and the records consulted before
+    // widening would understate how many mastheads had asked to be left alone.
+    // Mutation: swap the two blocks in enforceConstraints.
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = other
+    const m = model([asBody(FIXED)])
+    const result = await enforce({ declaration: { disabled: true } as never }, m.fn)
+    expect(result.record.outcome).toBe('workspace-disabled')
+    expect(m.calls.length).toBe(0)
   })
 })
 
