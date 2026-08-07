@@ -13,18 +13,30 @@ const loadBrandIdentityMock = vi.fn(async (..._a: unknown[]) => ({
   palette: ['#B8451E'],
   name: 'Masthead',
   referenceImageUrls: ['signed:brand'],
+  guidelines: null as string | null,
 }))
 vi.mock('@/lib/brand/brand-identity', () => ({
   loadBrandIdentity: (...a: unknown[]) => loadBrandIdentityMock(...a),
 }))
 
+const reportBrandVoiceFailureMock = vi.fn(async (..._a: unknown[]) => undefined)
+vi.mock('@/lib/ops/report-brand-voice-failure', () => ({
+  reportBrandVoiceFailure: (...a: unknown[]) => reportBrandVoiceFailureMock(...a),
+}))
+
 import { loadNativeGraphicContext } from '../render-native-graphic'
+import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 
 const SUPABASE = 'https://projectref.supabase.co'
 const WS = '11111111-1111-1111-1111-111111111111'
 const SIBLING = '22222222-2222-2222-2222-222222222222'
 
-function makeClient(metadata: unknown) {
+function makeClient(
+  metadata: unknown,
+  // The run's pinned lens join. Default mirrors the widened production SELECT (U13): the shared
+  // assembly under `buildLensVoiceBrief` THROWS on a row that omits `lens_type`.
+  lensVersions: unknown = { lens_type: 'master', json_payload: { tone_style: 'crisp' } },
+) {
   const b: Record<string, unknown> = {}
   let table = ''
   b.from = (t: string) => { table = t; return b }
@@ -42,7 +54,7 @@ function makeClient(metadata: unknown) {
       data: {
         client_workspace_id: WS,
         metadata,
-        lens_versions: { json_payload: { tone_style: 'crisp' } },
+        lens_versions: lensVersions,
       },
       error: null,
     }
@@ -122,5 +134,85 @@ describe('loadNativeGraphicContext — ad-hoc reference read-back', () => {
     )
     expect(ctx).toBeNull()
     expect(loadBrandIdentityMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('loadNativeGraphicContext — brand voice reads the lens through the shared assembly (U13)', () => {
+  it('a lens with only R10 six-field data still yields a NON-EMPTY voice in brandContext', async () => {
+    // The pre-U13 hand-rolled builder read four payload keys and nothing else; `tone_style` is
+    // one of the six, and the assembled reconstruction now carries it into the brief.
+    const ctx = await loadNativeGraphicContext('run-1', makeClient({}))
+    expect(ctx).not.toBeNull()
+    expect(ctx!.brandContext).toContain('crisp')
+    // The palette directive still rides after the voice.
+    expect(ctx!.brandContext).toContain('BRAND LOOK')
+  })
+
+  it('prefers the synthesiser card_summary when the pinned version carries one', async () => {
+    const ctx = await loadNativeGraphicContext(
+      'run-1',
+      makeClient({}, {
+        lens_type: 'master',
+        json_payload: {
+          card_summary: { tone: 'Urgent and factual', audience: 'CFOs' },
+          tone_style: 'crisp',
+        },
+      }),
+    )
+    expect(ctx!.brandContext).toContain('Urgent and factual')
+    expect(ctx!.brandContext).toContain('CFOs')
+  })
+
+  it('a run with NO pinned lens version (and no legacy guidelines) degrades to the palette directive alone', async () => {
+    const ctx = await loadNativeGraphicContext('run-1', makeClient({}, null))
+    expect(ctx).not.toBeNull()
+    expect(ctx!.brandContext).toBe('BRAND LOOK')
+  })
+
+  it('threads the workspace legacy guidelines into the brief ladder — the graphic walks the SAME ladder as the storyboard (round 2)', async () => {
+    // Round 1 passed nothing for the last rung, so a workspace with no lens but a filled-in
+    // `brand_kits.guidelines` column got voice on the storyboard path and silence here.
+    loadBrandIdentityMock.mockResolvedValueOnce({
+      paletteDirective: 'BRAND LOOK',
+      palette: ['#B8451E'],
+      name: 'Masthead',
+      referenceImageUrls: [],
+      guidelines: 'Legacy house rules: cite the regulator.',
+    })
+    const ctx = await loadNativeGraphicContext('run-1', makeClient({}, null))
+    expect(ctx!.brandContext).toContain('Legacy house rules: cite the regulator.')
+    expect(ctx!.brandContext).toContain('BRAND LOOK')
+  })
+
+  it('an OVER-BUDGET pinned lens degrades to palette-only + ONE ops alert — never a thrown 500 (round 2)', async () => {
+    // Pre-U13 this run rendered (the four-field builder ignored the document); post-U13 the
+    // assembly's budget throw would have 500'd regenerate-slide with no catch anywhere. The
+    // catch mirrors `loadBrandIdentity`'s arm for the same class: degrade + deduped alert.
+    const ctx = await loadNativeGraphicContext(
+      'run-1',
+      makeClient({}, {
+        lens_type: 'master',
+        json_payload: { master_lens_md: 'x'.repeat(LENS_DOCUMENT_MAX_CHARS + 1) },
+      }),
+    )
+    expect(ctx).not.toBeNull()
+    expect(ctx!.brandContext).toBe('BRAND LOOK')
+    expect(reportBrandVoiceFailureMock).toHaveBeenCalledTimes(1)
+    const [, report] = reportBrandVoiceFailureMock.mock.calls[0] as unknown as [
+      unknown,
+      { dedupeKey: string; message: string; context: Record<string, unknown> },
+    ]
+    expect(report.dedupeKey).toBe(WS)
+    expect(report.message).toMatch(/over budget/i)
+    expect(report.context).toMatchObject({ surface: 'loadNativeGraphicContext', overBudget: true })
+  })
+
+  it('FAILS LOUD when the lens join omits lens_type — a narrowed SELECT must not silently degrade', async () => {
+    // `assembleLens` throws on a row without the `lens_type` key: the full-document key is
+    // `<lens_type>_lens_md`, so a read that omits the column would silently fall back to the
+    // payload reconstruction — the exact defect U13 removes from this path.
+    await expect(
+      loadNativeGraphicContext('run-1', makeClient({}, { json_payload: { tone_style: 'crisp' } })),
+    ).rejects.toThrow(/lens_type/)
   })
 })

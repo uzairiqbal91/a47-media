@@ -82,7 +82,12 @@ export { YOUTUBE_FRAME_ANALYSIS_PROMPT, YOUTUBE_SYNTHESIS_PROMPT, WATCH_VIDEO_SY
 export { DOCUMENT_IMAGE_ANALYSIS_PROMPT, DOCUMENT_SYNTHESIS_PROMPT, WEB_PAGE_SYNTHESIS_PROMPT, SOCIAL_MEDIA_SYNTHESIS_PROMPT, SOCIAL_POST_VISION_PROMPT, SOCIAL_POST_SYNTHESIS_PROMPT } from './document-prompts'
 
 // Prompt safety (injection defense)
-export { sanitizeForPrompt, wrapUserContent } from './prompt-safety'
+export {
+  sanitizeForPrompt,
+  wrapUserContent,
+  wrapDocumentContent,
+  PromptDocumentBudgetError,
+} from './prompt-safety'
 
 // OpenRouter client
 export { callOpenRouter, callOpenRouterImageGen, callOpenRouterVision, callOpenRouterVideo, parseAIResponse, VISION_MODEL, GEMINI_FLASH_MODEL, GEMINI_VIDEO_MODEL, OPENROUTER_PROVIDER_GOOGLE_AI_STUDIO, OPENROUTER_PROVIDER_GOOGLE_VERTEX, HAIKU_MODEL, PERPLEXITY_SONAR_MODEL, GROK_SEARCH_MODEL } from './openrouter'

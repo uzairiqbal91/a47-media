@@ -11,6 +11,9 @@ vi.mock('@/lib/ai', async () => {
   return {
     ...actual,
     callOpenRouter: vi.fn(),
+    // Real implementation, but overridable per-test: the typed-catch negative control needs to
+    // force a NON-budget throw through the wrap.
+    wrapDocumentContent: vi.fn(actual.wrapDocumentContent),
   }
 })
 
@@ -23,13 +26,18 @@ vi.mock('@/lib/clients/interview-persistence', () => ({
   updateInterview: vi.fn(),
 }))
 
-import { callOpenRouter } from '@/lib/ai'
+import { callOpenRouter, wrapDocumentContent } from '@/lib/ai'
+import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import {
   getOrCreateCurrentInterview,
   updateInterview,
 } from '@/lib/clients/interview-persistence'
 import { generateInterviewQuestions } from '@/lib/clients/interview-question-generator'
+import {
+  buildLongestLiveLensDocument,
+  FINAL_SECTION_SENTINEL,
+} from './lens-document-fixture'
 
 const WORKSPACE_ID = '11111111-1111-1111-1111-111111111111'
 const STAFF_USER_ID = '22222222-2222-2222-2222-222222222222'
@@ -183,7 +191,7 @@ describe('generateInterviewQuestions', () => {
     })
   })
 
-  it('includes the Sample Lens markdown in the user prompt', async () => {
+  it('includes the Sample Lens markdown in the user prompt, wrapped as data', async () => {
     vi.mocked(callOpenRouter).mockResolvedValue(VALID_QUESTION_SET_JSON)
 
     await generateInterviewQuestions(FAKE_CLIENT, {
@@ -196,5 +204,80 @@ describe('generateInterviewQuestions', () => {
     const [, userPrompt] = vi.mocked(callOpenRouter).mock.calls[0]
     expect(userPrompt).toContain('Sample Lens body')
     expect(userPrompt).toContain('Acme')
+    // U13: the document is delimited — it used to enter the prompt raw, with no wrap at all.
+    expect(userPrompt).toContain('<sample_lens>')
+    expect(userPrompt).toContain('</sample_lens>')
+  })
+
+  // U13 (ENG-257 / D8) — `sample_lens_md` had NO sanitisation and NO budget at all. It now gets
+  // the assembly-budget treatment: byte-intact structure, loud throw over the derived budget.
+  it('a document longer than every live lens arrives byte-intact, final section included', async () => {
+    const doc = buildLongestLiveLensDocument()
+    vi.mocked(getCurrentLensVersion).mockResolvedValue({
+      lensId: 'lens-id',
+      versionId: 'version-id',
+      versionNumber: 1,
+      jsonPayload: { sample_lens_md: doc },
+    })
+    vi.mocked(callOpenRouter).mockResolvedValue(VALID_QUESTION_SET_JSON)
+
+    await generateInterviewQuestions(FAKE_CLIENT, {
+      workspaceId: WORKSPACE_ID,
+      workspaceName: 'Acme',
+      amUserId: STAFF_USER_ID,
+      clientMetadata: CLIENT_META,
+    })
+
+    const [, userPrompt] = vi.mocked(callOpenRouter).mock.calls[0]
+    expect(userPrompt).toContain(doc.trim())
+    expect(userPrompt).toContain(FINAL_SECTION_SENTINEL)
+  })
+
+  it('returns the TYPED document_too_long status over LENS_DOCUMENT_MAX_CHARS — before any model call, never a throw (round 2)', async () => {
+    // Round 1 let PromptDocumentBudgetError ESCAPE this typed contract, 500ing the route.
+    vi.mocked(getCurrentLensVersion).mockResolvedValue({
+      lensId: 'lens-id',
+      versionId: 'version-id',
+      versionNumber: 1,
+      jsonPayload: { sample_lens_md: 'x'.repeat(LENS_DOCUMENT_MAX_CHARS + 1) },
+    })
+    vi.mocked(callOpenRouter).mockResolvedValue(VALID_QUESTION_SET_JSON)
+
+    const result = await generateInterviewQuestions(FAKE_CLIENT, {
+      workspaceId: WORKSPACE_ID,
+      workspaceName: 'Acme',
+      amUserId: STAFF_USER_ID,
+      clientMetadata: CLIENT_META,
+    })
+
+    expect(result).toEqual({
+      status: 'document_too_long',
+      tag: 'sample_lens',
+      actualChars: LENS_DOCUMENT_MAX_CHARS + 1,
+      maxChars: LENS_DOCUMENT_MAX_CHARS,
+    })
+    expect(callOpenRouter).not.toHaveBeenCalled()
+  })
+
+  it('a NON-budget throw from the wrap still PROPAGATES — the catch narrows on the class', async () => {
+    vi.mocked(getCurrentLensVersion).mockResolvedValue({
+      lensId: 'lens-id',
+      versionId: 'version-id',
+      versionNumber: 1,
+      jsonPayload: { sample_lens_md: 'fine document' },
+    })
+    vi.mocked(callOpenRouter).mockResolvedValue(VALID_QUESTION_SET_JSON)
+    vi.mocked(wrapDocumentContent).mockImplementationOnce(() => {
+      throw new Error('unregistered tag — programming error')
+    })
+
+    await expect(
+      generateInterviewQuestions(FAKE_CLIENT, {
+        workspaceId: WORKSPACE_ID,
+        workspaceName: 'Acme',
+        amUserId: STAFF_USER_ID,
+        clientMetadata: CLIENT_META,
+      }),
+    ).rejects.toThrow('unregistered tag — programming error')
   })
 })

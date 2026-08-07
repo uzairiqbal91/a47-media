@@ -18,12 +18,20 @@ vi.mock('@/lib/ai', async () => {
   return {
     ...actual,
     callOpenRouter: vi.fn(),
+    // Real implementation, but overridable per-test: the typed-catch negative control needs to
+    // force a NON-budget throw through the wrap.
+    wrapDocumentContent: vi.fn(actual.wrapDocumentContent),
   }
 })
 
-import { callOpenRouter } from '@/lib/ai'
+import { callOpenRouter, wrapUserContent, wrapDocumentContent, PromptDocumentBudgetError } from '@/lib/ai'
+import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 import { generateEditorialGuidelineDraft } from '@/lib/clients/editorial-guideline-seeder'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
+import {
+  buildLongestLiveLensDocument,
+  FINAL_SECTION_SENTINEL,
+} from './lens-document-fixture'
 
 const WORKSPACE_ID = '11111111-1111-1111-1111-111111111111'
 const USER_ID = '22222222-2222-2222-2222-222222222222'
@@ -181,5 +189,69 @@ describe('generateEditorialGuidelineDraft', () => {
     expect(userPrompt).toContain('<section_spec>')
     // Retry posture per the retry-amplification learning.
     expect(options).toMatchObject({ maxRetries: 1 })
+  })
+})
+
+/**
+ * U13 (ENG-257 / D8) — the master lens is a DOCUMENT: it must reach the Config Seeder
+ * byte-intact (the old `wrapUserContent` path collapsed whitespace runs, flattening markdown
+ * structure on EVERY run) and un-sliced (the old flat 20,000 sat 3% over the longest live
+ * document, so the next lens to grow would have lost its tail silently). Over the assembly's
+ * derived budget is a loud throw, never a trim.
+ */
+describe('generateEditorialGuidelineDraft — the master lens document survives intact', () => {
+  it('a document longer than every live lens (and past the old 20k cap) arrives byte-intact, final section included', async () => {
+    const doc = buildLongestLiveLensDocument()
+    vi.mocked(callOpenRouter).mockResolvedValue(JSON.stringify(buildValidPayloadFixture()))
+
+    await generateEditorialGuidelineDraft(FAKE_CLIENT, {
+      ...BASE_PARAMS,
+      masterLensMarkdown: doc,
+    })
+
+    const [, userPrompt] = vi.mocked(callOpenRouter).mock.calls[0]
+    // The WHOLE document, structure and all — one substring assertion covers no-collapse,
+    // no-truncation, and final-section presence at once.
+    expect(userPrompt).toContain(doc.trim())
+    expect(userPrompt).toContain(FINAL_SECTION_SENTINEL)
+
+    // Negative control — the wrap this replaced destroys the same fixture BOTH ways:
+    const oldBlock = wrapUserContent('master_lens', doc, 20_000)
+    expect(oldBlock).not.toContain(FINAL_SECTION_SENTINEL) // sliced off past the flat cap
+    expect(oldBlock).not.toContain('    - urgent    but never breathless') // collapsed
+  })
+
+  it('returns the TYPED document_too_long status over LENS_DOCUMENT_MAX_CHARS — before any model call, never a throw (round 2)', async () => {
+    // Round 1 let PromptDocumentBudgetError ESCAPE this typed contract, 500ing the route. Every
+    // other failure here is a status; the budget refusal now is too, carrying limit + actual so
+    // the route can map it to an actionable 4xx.
+    vi.mocked(callOpenRouter).mockResolvedValue(JSON.stringify(buildValidPayloadFixture()))
+
+    const result = await generateEditorialGuidelineDraft(FAKE_CLIENT, {
+      ...BASE_PARAMS,
+      masterLensMarkdown: 'x'.repeat(LENS_DOCUMENT_MAX_CHARS + 1),
+    })
+
+    expect(result).toEqual({
+      status: 'document_too_long',
+      tag: 'master_lens',
+      actualChars: LENS_DOCUMENT_MAX_CHARS + 1,
+      maxChars: LENS_DOCUMENT_MAX_CHARS,
+    })
+    expect(callOpenRouter).not.toHaveBeenCalled()
+  })
+
+  it('a NON-budget throw from the wrap still PROPAGATES — the catch narrows on the class, not on "any throw"', async () => {
+    // The negative control for the catch's one conjunct: an unregistered-tag programming error
+    // (a plain Error) must stay loud, never be laundered into a document_too_long status.
+    vi.mocked(wrapDocumentContent).mockImplementationOnce(() => {
+      throw new Error('unregistered tag — programming error')
+    })
+    await expect(
+      generateEditorialGuidelineDraft(FAKE_CLIENT, {
+        ...BASE_PARAMS,
+        masterLensMarkdown: 'fine document',
+      }),
+    ).rejects.toThrow('unregistered tag — programming error')
   })
 })

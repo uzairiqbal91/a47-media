@@ -54,6 +54,7 @@ vi.mock('@/lib/api/advisory-lock', () => ({
 import { createClient } from '@/lib/supabase/server'
 import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-client'
 import { generateOperationalQuestions } from '@/lib/clients/editorial-guideline-question-generator'
+import { saveGuidelineInPlace } from '@/lib/clients/editorial-guideline-saver'
 import { POST } from '@/app/api/clients/[workspaceId]/editorial-guideline/[guidelineId]/generate-questions/route'
 
 const STAFF_USER_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -231,6 +232,35 @@ describe('POST /api/clients/[workspaceId]/editorial-guideline/[guidelineId]/gene
       expect.anything(),
       expect.objectContaining({ masterLensMarkdown: '' }),
     )
+  })
+
+  it('422 with { error: document_too_long, limit, actual } on the typed budget refusal (U13 round 2)', async () => {
+    // The generator's PromptDocumentBudgetError used to ESCAPE as a route 500. No
+    // `last_question_set_attempt` trace either — nothing was attempted, the precondition failed.
+    setupThroughGate({
+      outcome: 'definitive',
+      version: {
+        id: 'lv-promoted',
+        version_number: 4,
+        is_definitive: true,
+        lens_type: 'master',
+        json_payload: { master_lens_md: '# Promoted Lens' },
+      },
+    })
+    vi.mocked(generateOperationalQuestions).mockResolvedValue({
+      status: 'document_too_long',
+      tag: 'master_lens',
+      actualChars: 30_000,
+      maxChars: 29_088,
+    } as never)
+    const res = await POST(buildRequest({ expected_version: 1 }), PARAMS)
+    expect(res.status).toBe(422)
+    const body = await res.json()
+    expect(body.error).toBe('document_too_long')
+    expect(body.limit).toBe(29_088)
+    expect(body.actual).toBe(30_000)
+    expect(body.detail).toMatch(/Master Lens document/)
+    expect(saveGuidelineInPlace).not.toHaveBeenCalled()
   })
 
   it.todo('401 when not authenticated')

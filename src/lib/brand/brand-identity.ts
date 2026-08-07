@@ -25,6 +25,7 @@ import {
   assembleLensText,
   LensBudgetExceededError,
 } from '@/lib/lens/lens-assembly'
+import { buildLensVoiceBrief } from '@/lib/lens/lens-brief'
 import { resolveApprovedLensVersion, type ApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
@@ -61,6 +62,11 @@ export interface BrandIdentity {
   /** The same lens as the client authored it — no containment wrapper, no model-directed
    *  instruction. This is what the workspace Brand tab renders. */
   lensMarkdownForDisplay: string | null
+  /** A BOUNDED brand-voice brief for small prompt slots (the video storyboard's `<BRAND_VOICE>`
+   *  block) — assembly-derived via `buildLensVoiceBrief`, bounded by the derived
+   *  `LENS_BRIEF_MAX_CHARS`, never a flat slice (U13 · ENG-257). Null when the workspace has no
+   *  voice source at all; callers omit their block on null. */
+  lensVoiceBrief: string | null
   /** True when a brand_kit ROW is linked (even if its fields are empty) — the agent prompt renders a
    *  "Brand Kit" section on row presence, not on field content. */
   hasBrandKit: boolean
@@ -95,6 +101,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     lensPayload: null,
     lensMarkdown: null,
     lensMarkdownForDisplay: null,
+    lensVoiceBrief: null,
     hasBrandKit: false,
     visualIdentity: null,
     colors: null,
@@ -337,6 +344,16 @@ export async function loadBrandIdentity(
     // complete.
     const tts = kit?.cloned_voice_id ? await resolveClonedVoiceConfig(kit.cloned_voice_id, serviceClient) : null
 
+    // U13 (ENG-257): the small-slot voice brief, built from the SAME resolved version as
+    // `lensMarkdown` above — so the storyboard's `<BRAND_VOICE>` and the writer's lens prose
+    // cannot come from two different versions of the same lens. `buildLensVoiceBrief` runs the
+    // shared assembly internally (budget throw included; caught by this function's catch like
+    // every other assembly throw), prefers the synthesiser's compact `card_summary`, and keeps
+    // the legacy `guidelines` free-text as the last resort. This is the THIRD assembly run in
+    // this function — deliberate, not overlooked; the perf note in `lens-brief.ts` owns the
+    // reasoning (pure bounded string work vs. weakening the builder's unconditional checks).
+    const lensVoiceBrief = buildLensVoiceBrief(version, { legacyGuidelines: kit?.guidelines })
+
     return {
       workspaceId,
       name: ws?.name ?? '',
@@ -344,6 +361,7 @@ export async function loadBrandIdentity(
       lensPayload,
       lensMarkdown,
       lensMarkdownForDisplay,
+      lensVoiceBrief,
       hasBrandKit: Boolean(kit),
       visualIdentity,
       colors: kit?.colors ?? null,

@@ -15,6 +15,7 @@ import {
   assembleLensText,
   readLensDocument,
   looksLikeLensData,
+  hasSubstantiveLensData,
   LensBudgetExceededError,
   LENS_DOCUMENT_MAX_CHARS,
   LENS_DOCUMENT_HEADROOM,
@@ -369,5 +370,21 @@ describe('readLensDocument / looksLikeLensData', () => {
     expect(looksLikeLensData({ brand_voice: 'only one' })).toBe(true)
     expect(looksLikeLensData({ master_lens_md: 'doc only' })).toBe(false)
     expect(looksLikeLensData(null)).toBe(false)
+  })
+
+  it('looksLikeLensData is PRESENCE-typed — an empty string still counts (documented, load-bearing)', () => {
+    // This is the semantics its round-2 JSDoc states; a caller wanting "carries any guidance"
+    // must use hasSubstantiveLensData instead.
+    expect(looksLikeLensData({ brand_voice: '' })).toBe(true)
+  })
+
+  it('hasSubstantiveLensData is CONTENT-typed — one fixture per conjunct (string · non-empty · post-trim)', () => {
+    expect(hasSubstantiveLensData({ brand_voice: 'real guidance' })).toBe(true)
+    expect(hasSubstantiveLensData({ brand_voice: '' })).toBe(false) // non-empty conjunct
+    expect(hasSubstantiveLensData({ brand_voice: '   \n ' })).toBe(false) // post-trim conjunct
+    expect(hasSubstantiveLensData({ topics_covered: 42 })).toBe(false) // string-typed conjunct
+    expect(hasSubstantiveLensData({ master_lens_md: 'doc only' })).toBe(false) // six-field scope
+    expect(hasSubstantiveLensData(null)).toBe(false)
+    expect(hasSubstantiveLensData({ brand_voice: '', tone_style: 'x' })).toBe(true) // SOME, not EVERY
   })
 })

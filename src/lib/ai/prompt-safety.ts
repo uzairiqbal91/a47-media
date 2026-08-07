@@ -22,12 +22,17 @@
  *
  * Existing wrapper-tag call sites (audit before adding a new one):
  *   - editorial-guideline-seeder.ts:
- *       master_lens, sample_inputs, lens_interview, client_metadata,
- *       section_spec
+ *       master_lens (via `wrapDocumentContent` — lens documents never meet
+ *       `sanitizeForPrompt`, see KTD12 note below), sample_inputs,
+ *       lens_interview, client_metadata, section_spec
  *   - editorial-guideline-transcript-extractor.ts:
  *       transcript, current_payload, question_set
  *   - editorial-guideline-question-generator.ts:
- *       current_payload, master_lens
+ *       current_payload, master_lens (via `wrapDocumentContent`)
+ *   - interview-question-generator.ts:
+ *       sample_lens (via `wrapDocumentContent` — the Sample Lens document,
+ *       U13/ENG-257; it previously entered the prompt raw, with no wrap, no
+ *       strip and no budget at all)
  *   - transcript-extractor.ts (lens Q&A):
  *       transcript
  *   - ingest/visual-identity.ts:
@@ -101,6 +106,17 @@ export const STRIPPED_TAG_NAMES = [
   'client_metadata',
   'section_spec',
   'question_set',
+  // Sample Lens document wrap (U13 / interview-question-generator.ts, via `wrapDocumentContent`).
+  // The Sample Lens is synthesised from the CLIENT's own writing samples — external input at the
+  // root, same trust class as `voice_fidelity_sample` — and it used to reach the interview
+  // question prompt with no wrap at all. Registration is the half that stops the document closing
+  // its own wrapper; the strip in `wrapDocumentContent` is the other half.
+  //
+  // Registering it WIDENS THE GLOBAL STRIP, deliberately: any literal `<sample_lens>`-shaped
+  // text in ANY content passed through `sanitizeForPrompt`/`stripPromptTags` is now deleted.
+  // That is the R14 containment doctrine's accepted trade — identical to the one made when
+  // `voice_fidelity_sample` was registered (#512) — pinned by a test in `prompt-safety.test.ts`.
+  'sample_lens',
   // Brand-kit ingestion (U16). Scraped captions, bios and page copy are the most hostile text
   // in this system — an attacker chooses them, and they end up in an Editorial Guideline that
   // is loaded into the agent's system prompt as ground truth. A wrapper whose tag is NOT
@@ -251,4 +267,60 @@ export function sanitizeForPrompt(text: string, maxLength = MAX_PROMPT_INPUT_LEN
 export function wrapUserContent(tag: string, content: string, maxLength?: number): string {
   const sanitized = sanitizeForPrompt(content, maxLength)
   return `<${tag}>\n${sanitized}\n</${tag}>`
+}
+
+/** Raised when a document handed to {@link wrapDocumentContent} exceeds its caller's budget. */
+export class PromptDocumentBudgetError extends Error {
+  constructor(
+    readonly tag: string,
+    readonly actualChars: number,
+    readonly maxChars: number,
+  ) {
+    super(
+      `<${tag}> document is ${actualChars} chars, over its ${maxChars}-char budget. ` +
+        `This wrap never truncates a document: shorten the document or raise the caller's ` +
+        `DERIVED budget (e.g. LENS_DOCUMENT_MAX_CHARS in src/lib/lens/lens-assembly.ts).`,
+    )
+    this.name = 'PromptDocumentBudgetError'
+  }
+}
+
+/**
+ * Wrap a DOCUMENT — text whose whitespace is structure — for prompt embedding (U13 · ENG-257).
+ *
+ * `wrapUserContent` is the wrong wrap for a markdown document, for the two reasons KTD12 keeps
+ * lens text away from `sanitizeForPrompt` entirely: its `.slice(0, maxLength)` drops everything
+ * past the cap SILENTLY (the seeder's flat 20,000 sat 3% above the longest live lens document,
+ * so the next lens to grow would have lost its tail with no error anywhere), and its
+ * `\s{3,} → '  '` collapse flattens the indented lists, paragraph breaks and table padding that
+ * carry a markdown document's structure. This wrap does neither:
+ *
+ *   - Over `maxChars` is a THROWN {@link PromptDocumentBudgetError}, never a truncation. The
+ *     budget is the CALLER's derived constant (import `LENS_DOCUMENT_MAX_CHARS` for lens
+ *     documents — never re-derive it, and never pass a bare literal). It is checked against the
+ *     RAW document, before stripping, mirroring `assembleLens` checking the STORED document:
+ *     stripping only shortens, so the check bounds what the caller actually holds.
+ *   - The injection defence is {@link stripPromptTags} alone — the same compile-once regex run
+ *     to a fixed point, so the split-tag escape documented there is closed here too. The tag
+ *     MUST be registered in {@link STRIPPED_TAG_NAMES} exactly as for `wrapUserContent` (the
+ *     audit in the module JSDoc lists both kinds of call site), and that is ENFORCED here, not
+ *     documented and hoped for: an unregistered tag throws at call time, because a wrap whose
+ *     closing tag the strip does not know is a boundary the wrapped content can simply close
+ *     and escape from — the containment would be decorative from the first call.
+ *   - Only the ENDS are trimmed. A leading/trailing blank line is framing, not structure;
+ *     interior whitespace is untouched.
+ */
+export function wrapDocumentContent(tag: string, content: string, maxChars: number): string {
+  if (!STRIPPED_TAG_NAMES.includes(tag)) {
+    throw new Error(
+      `wrapDocumentContent tag "${tag}" is not registered in STRIPPED_TAG_NAMES ` +
+        `(src/lib/ai/prompt-safety.ts). The strip cannot remove a closing tag it does not ` +
+        `know, so the wrapped content could close its own wrapper and escape. Register the ` +
+        `tag (and update the call-site audit in the module JSDoc) before wrapping with it.`,
+    )
+  }
+  if (content.length > maxChars) {
+    throw new PromptDocumentBudgetError(tag, content.length, maxChars)
+  }
+  return `<${tag}>\n${stripPromptTags(content).trim()}\n</${tag}>`
 }

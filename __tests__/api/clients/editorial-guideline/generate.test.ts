@@ -239,6 +239,37 @@ describe('POST /api/clients/[workspaceId]/editorial-guideline/generate', () => {
     expect(resolveApprovedLensVersionMock).toHaveBeenCalledWith(expect.anything(), LENS_ID)
   })
 
+  it('422 with { error: document_too_long, limit, actual } on the typed budget refusal (U13 round 2)', async () => {
+    // The generator's PromptDocumentBudgetError used to ESCAPE as a route 500; it is now a typed
+    // status this route maps to an actionable 4xx (same permanence argument as the validator 422).
+    setup({
+      resolution: {
+        outcome: 'definitive',
+        version: {
+          id: 'lv-promoted',
+          version_number: 4,
+          is_definitive: true,
+          lens_type: 'master',
+          json_payload: { master_lens_md: '# Promoted Lens' },
+        },
+      },
+    })
+    vi.mocked(generateEditorialGuidelineDraft).mockResolvedValue({
+      status: 'document_too_long',
+      tag: 'master_lens',
+      actualChars: 30_000,
+      maxChars: 29_088,
+    } as never)
+
+    const res = await POST(request(), PARAMS)
+    expect(res.status).toBe(422)
+    const body = await res.json()
+    expect(body.error).toBe('document_too_long')
+    expect(body.limit).toBe(29_088)
+    expect(body.actual).toBe(30_000)
+    expect(body.detail).toMatch(/Master Lens document/)
+  })
+
   it.todo(
     '422 with { error: validation_error, details: { missing, extra, type_mismatches } } on validator failure (B3 / api-010)',
   )

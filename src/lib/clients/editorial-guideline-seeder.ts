@@ -2,8 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
   parseAIResponse,
+  wrapDocumentContent,
   wrapUserContent,
+  PromptDocumentBudgetError,
 } from '@/lib/ai'
+import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 import {
   applyResearchSections,
   researchPromptBlock,
@@ -48,8 +51,14 @@ const SEEDER_MAX_RETRIES = 1
 
 /** Per-input character caps for the wrapped context blocks. Tuned to keep
  *  the full user prompt comfortably under Claude's context window even when
- *  every input is at its cap. */
-const MASTER_LENS_MAX_CHARS = 20_000
+ *  every input is at its cap.
+ *
+ *  The master lens is NOT in this list (U13 · ENG-257). It is a lens DOCUMENT,
+ *  so it rides `wrapDocumentContent` under the assembly's derived
+ *  `LENS_DOCUMENT_MAX_CHARS` — a flat 20,000 here sat 3% above the longest
+ *  live document and `sanitizeForPrompt` would have sliced the crossing off
+ *  silently, while its whitespace collapse flattened the markdown structure
+ *  on every run (D8). */
 const SAMPLE_INPUTS_MAX_CHARS = 50_000
 const LENS_INTERVIEW_MAX_CHARS = 100_000
 const CLIENT_METADATA_MAX_CHARS = 5_000
@@ -59,6 +68,9 @@ export type SeederResult =
       status: 'ok'
       payload: EditorialGuidelinePayload
     }
+  /** The Master Lens document is over its derived budget (U13 round 2): a typed refusal the
+   *  route maps to an actionable 4xx — never an escaped `PromptDocumentBudgetError` 500. */
+  | { status: 'document_too_long'; tag: string; actualChars: number; maxChars: number }
   | { status: 'ai_error'; message: string }
   | {
       status: 'validation_error'
@@ -99,11 +111,30 @@ export async function generateEditorialGuidelineDraft(
   void params.createdByUserId
 
   // ─── 1. Build wrapped user-content blocks ───
-  const masterLensBlock = wrapUserContent(
-    'master_lens',
-    params.masterLensMarkdown ?? '',
-    MASTER_LENS_MAX_CHARS,
-  )
+  // The master lens is a DOCUMENT: same corpus rule as ENG-170 — the drafter reads the string
+  // the system stores. `wrapDocumentContent` keeps every byte (no whitespace collapse, no
+  // slice), strips wrapper tags to a fixed point, and THROWS over the assembly's derived
+  // budget rather than trimming the tail off in silence. On THIS contract that throw is a typed
+  // refusal (every other failure here is a status; an over-long document must not be the one
+  // that escapes as a route 500 — U13 round 2).
+  let masterLensBlock: string
+  try {
+    masterLensBlock = wrapDocumentContent(
+      'master_lens',
+      params.masterLensMarkdown ?? '',
+      LENS_DOCUMENT_MAX_CHARS,
+    )
+  } catch (err) {
+    if (err instanceof PromptDocumentBudgetError) {
+      return {
+        status: 'document_too_long',
+        tag: err.tag,
+        actualChars: err.actualChars,
+        maxChars: err.maxChars,
+      }
+    }
+    throw err
+  }
   const sampleInputsBlock = wrapUserContent(
     'sample_inputs',
     safeJsonStringify(params.sampleInputs),

@@ -157,4 +157,24 @@ describe('loadBrandIdentity — lens-version pick', () => {
     expect(id.lensPayload).toBeNull()
     expect(id.lensMarkdown).toBeNull()
   })
+
+  it('U13: lensVoiceBrief is populated from the SAME resolved version as the rest of the identity', async () => {
+    // The storyboard's `<BRAND_VOICE>` and the writer's lens prose must not come from two
+    // different versions of one lens. Same fixture as the re-generate case above: the brief
+    // must carry the PROMOTED version's voice, never the unapproved draft's.
+    const versions: VersionRow[] = [
+      { id: 'v2', version_number: 2, is_definitive: true, is_current: false, lens_type: 'master', json_payload: payload('APPROVED') },
+      { id: 'v3', version_number: 3, is_definitive: false, is_current: true, lens_type: 'master', json_payload: payload('UNAPPROVED_DRAFT') },
+    ]
+    const id = await loadBrandIdentity('ws-1', makeClient(WORKSPACE, versions))
+
+    expect(id.lensVoiceBrief).not.toBeNull()
+    expect(id.lensVoiceBrief).toContain('APPROVED')
+    expect(id.lensVoiceBrief).not.toContain('UNAPPROVED_DRAFT')
+  })
+
+  it('U13: no resolvable version and no legacy guidelines → lensVoiceBrief is null, never ""', async () => {
+    const id = await loadBrandIdentity('ws-1', makeClient(WORKSPACE, []))
+    expect(id.lensVoiceBrief).toBeNull()
+  })
 })

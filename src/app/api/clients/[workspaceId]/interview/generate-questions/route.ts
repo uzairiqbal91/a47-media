@@ -22,6 +22,10 @@ import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
  * 403 → not staff, or workspace missing / archived
  * 409 → `{ error: 'generate_in_progress' }` — another interview-question
  *        generate is already running for this workspace (B4 / rel-003).
+ * 422 → `{ error: 'document_too_long', limit, actual }` — the Sample Lens
+ *        document is over its derived budget (permanent for this document;
+ *        shorten it or raise the budget — retrying changes nothing, so no
+ *        5xx retry semantics)
  * 500 → AI failed, or AI output failed shape validation
  */
 
@@ -73,6 +77,22 @@ export async function POST(_req: NextRequest, { params }: Params) {
             'No Sample Lens exists for this workspace yet. Generate it first before seeding interview questions.',
         },
         { status: 400 }
+      )
+    }
+    if (result.status === 'document_too_long') {
+      // U13 round 2: the typed budget refusal — permanent for this document, so 4xx (a 5xx
+      // would imply retry-after semantics, and a retry changes nothing).
+      return NextResponse.json(
+        {
+          error: 'document_too_long',
+          detail:
+            `The Sample Lens document is ${result.actualChars} characters — over its ` +
+            `${result.maxChars}-character budget. Shorten the lens document (or raise the ` +
+            `derived budget in src/lib/lens/lens-assembly.ts), then retry.`,
+          limit: result.maxChars,
+          actual: result.actualChars,
+        },
+        { status: 422 }
       )
     }
     if (result.status === 'ai_error') {

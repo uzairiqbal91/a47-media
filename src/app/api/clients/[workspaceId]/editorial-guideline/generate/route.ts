@@ -45,6 +45,9 @@ import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
  *       type_mismatches } }` — Config Seeder output failed schema validation
  *       (permanent — do NOT retry; per B3 / api-010, 5xx implies retry-after
  *       semantics, which is wrong for permanent validation failures)
+ *       OR `{ error: 'document_too_long', limit, actual }` — the Master Lens
+ *       document is over its derived budget (same permanence argument:
+ *       shorten the document or raise the budget; retrying changes nothing)
  * 500 → `{ error: 'ai_error', detail }` — transient AI/network failure, OR
  *       persistence failure, OR `{ error: 'lens_read_failed' }` — the
  *       approved-lens read itself failed (retryable; NOT the same fact as
@@ -189,6 +192,22 @@ export async function POST(_req: NextRequest, { params }: Params) {
       sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
     })
 
+    if (result.status === 'document_too_long') {
+      // U13 round 2: the typed budget refusal — permanent for this document (B3 / api-010's
+      // argument for the validation 422 applies verbatim: a retry changes nothing).
+      return NextResponse.json(
+        {
+          error: 'document_too_long',
+          detail:
+            `The Master Lens document is ${result.actualChars} characters — over its ` +
+            `${result.maxChars}-character budget. Shorten the lens document (or raise the ` +
+            `derived budget in src/lib/lens/lens-assembly.ts), then retry.`,
+          limit: result.maxChars,
+          actual: result.actualChars,
+        },
+        { status: 422 },
+      )
+    }
     if (result.status === 'ai_error') {
       return NextResponse.json(
         { error: 'ai_error', detail: result.message },

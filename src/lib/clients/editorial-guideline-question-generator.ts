@@ -3,8 +3,11 @@ import {
   callOpenRouter,
   parseAIResponse,
   OPERATIONAL_QUESTION_GENERATOR_PROMPT,
+  wrapDocumentContent,
   wrapUserContent,
+  PromptDocumentBudgetError,
 } from '@/lib/ai'
+import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 import type {
   EditorialGuidelinePayload,
   OperationalQuestionSet,
@@ -34,7 +37,6 @@ const QUESTION_GEN_TIMEOUT_MS = 150_000
 const QUESTION_GEN_MAX_RETRIES = 1
 
 const PAYLOAD_MAX_CHARS = 30_000
-const MASTER_LENS_MAX_CHARS = 20_000
 
 const VALID_BLOCK_IDS = new Set<OperationalQuestionBlock['block_id']>([
   '1',
@@ -47,6 +49,9 @@ const VALID_BLOCK_IDS = new Set<OperationalQuestionBlock['block_id']>([
 
 export type QuestionGenResult =
   | { status: 'ok'; questionSet: OperationalQuestionSet }
+  /** The Master Lens document is over its derived budget (U13 round 2): a typed refusal the
+   *  route maps to an actionable 4xx — never an escaped `PromptDocumentBudgetError` 500. */
+  | { status: 'document_too_long'; tag: string; actualChars: number; maxChars: number }
   | { status: 'ai_error'; message: string }
   | { status: 'parse_error'; message: string }
 
@@ -67,11 +72,30 @@ export async function generateOperationalQuestions(
     safeJsonStringify(params.currentPayload),
     PAYLOAD_MAX_CHARS,
   )
-  const masterLensBlock = wrapUserContent(
-    'master_lens',
-    params.masterLensMarkdown ?? '',
-    MASTER_LENS_MAX_CHARS,
-  )
+  // U13 (ENG-257 / D8): the master lens is a DOCUMENT — no whitespace collapse, no slice, tag
+  // strip to a fixed point, and a loud throw over the assembly's derived budget. The flat
+  // 20,000 this replaces sat 3% above the longest live document, and the crossing would have
+  // been a silent truncation. On THIS contract the throw is a typed refusal (every other
+  // failure here is a status; an over-long document must not be the one that escapes as a
+  // route 500 — U13 round 2).
+  let masterLensBlock: string
+  try {
+    masterLensBlock = wrapDocumentContent(
+      'master_lens',
+      params.masterLensMarkdown ?? '',
+      LENS_DOCUMENT_MAX_CHARS,
+    )
+  } catch (err) {
+    if (err instanceof PromptDocumentBudgetError) {
+      return {
+        status: 'document_too_long',
+        tag: err.tag,
+        actualChars: err.actualChars,
+        maxChars: err.maxChars,
+      }
+    }
+    throw err
+  }
 
   const userPrompt = `CURRENT_PAYLOAD and MASTER_LENS follow.
 

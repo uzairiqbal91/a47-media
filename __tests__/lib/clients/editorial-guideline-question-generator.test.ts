@@ -16,12 +16,20 @@ vi.mock('@/lib/ai', async () => {
   return {
     ...actual,
     callOpenRouter: vi.fn(),
+    // Real implementation, but overridable per-test: the typed-catch negative control needs to
+    // force a NON-budget throw through the wrap.
+    wrapDocumentContent: vi.fn(actual.wrapDocumentContent),
   }
 })
 
-import { callOpenRouter } from '@/lib/ai'
+import { callOpenRouter, wrapDocumentContent } from '@/lib/ai'
+import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 import { generateOperationalQuestions } from '@/lib/clients/editorial-guideline-question-generator'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
+import {
+  buildLongestLiveLensDocument,
+  FINAL_SECTION_SENTINEL,
+} from './lens-document-fixture'
 
 const FAKE_CLIENT = {} as never
 
@@ -246,5 +254,56 @@ describe('generateOperationalQuestions', () => {
     expect(callOpenRouter).toHaveBeenCalledTimes(1)
     const [, , options] = vi.mocked(callOpenRouter).mock.calls[0]
     expect(options).toMatchObject({ maxRetries: 1 })
+  })
+
+  // U13 (ENG-257 / D8) — the master lens is a DOCUMENT: byte-intact through the wrap (no
+  // whitespace collapse, no slice at the old flat 20,000) and a loud throw over the assembly's
+  // derived budget.
+  it('a document longer than every live lens (past the old 20k cap) arrives byte-intact', async () => {
+    const doc = buildLongestLiveLensDocument()
+    vi.mocked(callOpenRouter).mockResolvedValue(
+      JSON.stringify({ generated_at: '', blocks: [] }),
+    )
+
+    await generateOperationalQuestions(FAKE_CLIENT, {
+      currentPayload: CURRENT_PAYLOAD,
+      masterLensMarkdown: doc,
+    })
+
+    const [, userPrompt] = vi.mocked(callOpenRouter).mock.calls[0]
+    expect(userPrompt).toContain(doc.trim())
+    expect(userPrompt).toContain(FINAL_SECTION_SENTINEL)
+  })
+
+  it('returns the TYPED document_too_long status over LENS_DOCUMENT_MAX_CHARS — before any model call, never a throw (round 2)', async () => {
+    // Round 1 let PromptDocumentBudgetError ESCAPE this typed contract, 500ing the route.
+    vi.mocked(callOpenRouter).mockResolvedValue(
+      JSON.stringify({ generated_at: '', blocks: [] }),
+    )
+
+    const result = await generateOperationalQuestions(FAKE_CLIENT, {
+      currentPayload: CURRENT_PAYLOAD,
+      masterLensMarkdown: 'x'.repeat(LENS_DOCUMENT_MAX_CHARS + 1),
+    })
+
+    expect(result).toEqual({
+      status: 'document_too_long',
+      tag: 'master_lens',
+      actualChars: LENS_DOCUMENT_MAX_CHARS + 1,
+      maxChars: LENS_DOCUMENT_MAX_CHARS,
+    })
+    expect(callOpenRouter).not.toHaveBeenCalled()
+  })
+
+  it('a NON-budget throw from the wrap still PROPAGATES — the catch narrows on the class', async () => {
+    vi.mocked(wrapDocumentContent).mockImplementationOnce(() => {
+      throw new Error('unregistered tag — programming error')
+    })
+    await expect(
+      generateOperationalQuestions(FAKE_CLIENT, {
+        currentPayload: CURRENT_PAYLOAD,
+        masterLensMarkdown: 'fine document',
+      }),
+    ).rejects.toThrow('unregistered tag — programming error')
   })
 })

@@ -30,6 +30,11 @@ import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
  * 409 → `{ error: 'stale', current_version }` — CAS lost on the save path
  *       OR `{ error: 'generate_in_progress' }` — another generate-questions
  *       call is already running for this workspace (B4 / rel-003).
+ * 422 → `{ error: 'document_too_long', limit, actual }` — the Master Lens
+ *       document is over its derived budget (permanent for this document:
+ *       shorten it or raise the budget; retrying changes nothing, so no 5xx
+ *       retry semantics and no `last_question_set_attempt` trace — this is
+ *       a precondition refusal, not an AI attempt)
  * 500 → AI failure or parse failure, or `{ error: 'lens_read_failed' }` when
  *       the approved-lens read itself failed (retryable — distinct from the
  *       ordinary "no approved master lens", which runs with an empty lens
@@ -148,6 +153,22 @@ export async function POST(request: NextRequest, { params }: Params) {
       masterLensMarkdown,
     })
 
+    if (result.status === 'document_too_long') {
+      // U13 round 2: the typed budget refusal — permanent for this document, so 4xx. No
+      // `last_question_set_attempt` trace: nothing was attempted, the precondition failed.
+      return NextResponse.json(
+        {
+          error: 'document_too_long',
+          detail:
+            `The Master Lens document is ${result.actualChars} characters — over its ` +
+            `${result.maxChars}-character budget. Shorten the lens document (or raise the ` +
+            `derived budget in src/lib/lens/lens-assembly.ts), then retry.`,
+          limit: result.maxChars,
+          actual: result.actualChars,
+        },
+        { status: 422 },
+      )
+    }
     if (result.status === 'ai_error' || result.status === 'parse_error') {
       // B4 / rel-007: persist the failure metadata so the AM has a trace
       // when they reload. Best-effort — if the metadata-only save also

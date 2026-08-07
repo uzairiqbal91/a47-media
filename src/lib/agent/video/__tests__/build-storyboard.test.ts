@@ -11,6 +11,8 @@ vi.mock('@/lib/ai/openrouter', async () => {
 
 import { buildAgentStoryboard, StoryboardError, MAX_SCENES } from '@/lib/agent/video/build-storyboard'
 import { hasFilteredMarker } from '@/lib/content/slop/record'
+import { LENS_BRIEF_MAX_CHARS } from '@/lib/lens/lens-brief'
+import { FIDELITY_SAMPLE_HEADING, FIDELITY_SAMPLE_TAG } from '@/lib/lens/fidelity-sample'
 
 const baseInput = {
   prompt: 'A 30-second brand film about a new coffee blend',
@@ -88,6 +90,85 @@ describe('buildAgentStoryboard', () => {
     const [system] = callOpenRouterMock.mock.calls[0] as [string, string, unknown]
     expect(system).toMatch(/Malay/)
     expect(system).toMatch(/ENGLISH/)
+  })
+})
+
+/**
+ * U13 (ENG-257 / D7) — the `<BRAND_VOICE>` slot's bound is the DERIVED brief budget, cut at a
+ * structure boundary. The flat `.slice(0, 800)` this replaces was the fixed-length lens
+ * truncation KTD12 forbids: it cut mid-token, and the number moved with nothing.
+ */
+describe('the <BRAND_VOICE> slot carries a bounded, boundary-cut brief — never a flat slice', () => {
+  const ONE_SCENE = JSON.stringify({ scenes: [{ title: 'S', imagePrompt: 'P', narration: 'N', durationSec: 5 }] })
+
+  function brandSlot(): string {
+    const [, user] = callOpenRouterMock.mock.calls[0] as [string, string, unknown]
+    const m = /<BRAND_VOICE>\n([\s\S]*?)\n<\/BRAND_VOICE>/.exec(user)
+    expect(m).not.toBeNull()
+    return m![1]
+  }
+
+  it('passes a within-budget brief through unchanged', async () => {
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({ ...baseInput, brandContext: 'Tone: urgent and factual.' })
+    expect(brandSlot()).toBe('Tone: urgent and factual.')
+  })
+
+  it('cuts an over-long brandContext at a boundary, inside the derived budget, never mid-token', async () => {
+    // ONE 13-char token, so no flat cut at any multiple-of-anything offset can masquerade as a
+    // boundary cut (a first draft used a 39-char word cycle, and the planted `.slice(0, 800)`
+    // landed on a word boundary by pure alignment — a vacuous conjunct, caught by mutation).
+    const WORD = 'incorruptible'
+    const long = `${WORD} `.repeat(150).trim() // ~2,100 chars, over every bound in play
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({ ...baseInput, brandContext: long })
+    const slot = brandSlot()
+    expect(slot.length).toBeLessThanOrEqual(LENS_BRIEF_MAX_CHARS)
+    // The bound in force must be the DERIVED one: a boundary cut wastes at most one token+space,
+    // so with input this long the slot fills to within 20 chars of the budget. The planted flat
+    // 800 fails this regardless of where its cut lands.
+    expect(slot.length).toBeGreaterThan(LENS_BRIEF_MAX_CHARS - 20)
+    // Every emitted token is the whole word — a mid-token cut ships a fragment.
+    for (const token of slot.split(/\s+/).filter(Boolean)) {
+      expect(token).toBe(WORD)
+    }
+  })
+
+  it('omits the block entirely when there is no brand context', async () => {
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({ ...baseInput, brandContext: null })
+    const [, user] = callOpenRouterMock.mock.calls[0] as [string, string, unknown]
+    expect(user).not.toContain('<BRAND_VOICE>')
+  })
+
+  // ─── Round 2: the defensive clamp is TAG-AWARE, not plain clampToBoundary ───
+  // This clamp exists precisely for callers that are NOT buildLensVoiceBrief, and those are the
+  // callers that might hand ASSEMBLED lens text — so a cut landing inside the fidelity-sample
+  // wrapper must drop the fragment here too, never ship an opened wrapper with no close.
+
+  it('a cut inside a fidelity-sample block drops the fragment — no torn wrapper in the slot', async () => {
+    const assembledLike =
+      `${'Tone guidance for the masthead. '.repeat(10)}\n\n` +
+      `${FIDELITY_SAMPLE_HEADING}\n\n` +
+      `STYLE DEMONSTRATION ONLY — match the rhythm, never the facts.\n\n` +
+      `<${FIDELITY_SAMPLE_TAG}>\n${'Sample sentence. '.repeat(120)}\n</${FIDELITY_SAMPLE_TAG}>\n`
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({ ...baseInput, brandContext: assembledLike })
+    const slot = brandSlot()
+    expect(slot).not.toContain(`<${FIDELITY_SAMPLE_TAG}`)
+    expect(slot).not.toContain('STYLE DEMONSTRATION')
+    expect(slot.startsWith('Tone guidance for the masthead.')).toBe(true)
+  })
+
+  it('a brand context that is ONLY a torn block omits the <BRAND_VOICE> slot entirely', async () => {
+    const tornOnly =
+      `${FIDELITY_SAMPLE_HEADING}\n\n` +
+      `STYLE DEMONSTRATION ONLY — match the rhythm, never the facts.\n\n` +
+      `<${FIDELITY_SAMPLE_TAG}>\n${'Sample sentence. '.repeat(120)}`
+    callOpenRouterMock.mockResolvedValue(ONE_SCENE)
+    await buildAgentStoryboard({ ...baseInput, brandContext: tornOnly })
+    const [, user] = callOpenRouterMock.mock.calls[0] as [string, string, unknown]
+    expect(user).not.toContain('<BRAND_VOICE>')
   })
 })
 

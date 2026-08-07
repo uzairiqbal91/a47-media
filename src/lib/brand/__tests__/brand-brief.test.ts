@@ -1,106 +1,17 @@
 import { describe, it, expect } from 'vitest'
-import { buildBrandVoiceBrief, buildVisualBrief, clampToBoundary } from '../brand-brief'
+import { buildVisualBrief, clampToBoundary } from '../brand-brief'
 import { buildHeroImagePrompt } from '@/lib/ai/hero-image-prompts'
 
 /**
- * The regression these guard is not "the helper returns a string" — it is the two shapes that
- * shipped: a brand slot fed a column that is empty in every production workspace, and an image
- * prompt fed the first 160 characters of a markdown document.
+ * The regression these guard is not "the helper returns a string" — it is the shape that
+ * shipped: an image prompt fed the first 160 characters of a markdown document. The failure was
+ * SILENT — it neither threw nor logged, and produced output that looked like a successful
+ * generation. So each test below asserts on the property that was actually violated, not on the
+ * call succeeding.
  *
- * Both failures were SILENT. Neither threw, neither logged, and both produced output that looked
- * like a successful generation. So each test below asserts on the property that was actually
- * violated, not on the call succeeding.
+ * The brand-VOICE brief tests (card_summary shapes, the legacy-guidelines ladder, mid-word
+ * truncation) moved with the builder to `__tests__/lib/lens/lens-brief.test.ts` (U13 · ENG-257).
  */
-
-// The real shape from a production lens payload (xyz-2): card_summary is a JSON *string*.
-const CARD_SUMMARY = JSON.stringify({
-  tone: 'Rapid-fire, factual, emoji-marked',
-  topics: ['AI industry strategy', 'Cultural impact', 'Technical developments'],
-  summary: 'Curated AI industry intelligence for professionals tracking the field.',
-  audience: 'AI-curious professionals without deep technical expertise',
-})
-
-describe('buildBrandVoiceBrief', () => {
-  it('returns a brief when the lens has a card_summary and the legacy column is empty', () => {
-    // THE BUG: `brand_kits.guidelines` is '' in 14/14 production workspaces, and it was the only
-    // source the video storyboard read — so `<BRAND_VOICE>` was omitted on every single run.
-    const brief = buildBrandVoiceBrief({
-      lens: { card_summary: CARD_SUMMARY },
-      legacyGuidelines: '',
-    })
-    expect(brief).not.toBeNull()
-    expect(brief).toContain('Rapid-fire')
-    expect(brief).toContain('AI-curious professionals')
-  })
-
-  it('renders card_summary as readable lines, not raw JSON', () => {
-    // Spending an 800-char budget on braces and escaped quotes is the same waste as truncation.
-    const brief = buildBrandVoiceBrief({ lens: { card_summary: CARD_SUMMARY } })!
-    expect(brief).not.toContain('{')
-    expect(brief).not.toContain('\\"')
-    expect(brief).toMatch(/^Tone: /m)
-  })
-
-  it('reads card_summary stored as a jsonb OBJECT, not just as a JSON string', () => {
-    // Production carries both shapes. A string-only reader returned '' for every object row and
-    // fell through to the prose fallback — silently, with a worse prompt as the only symptom.
-    // The live smoke run caught this; the string-shaped unit tests above did not.
-    const asObject = {
-      tone: 'Urgent · Observational · Fast-paced',
-      topics: ['AI Industry', 'Policy & Regulation'],
-      summary: 'Curated AI industry intelligence in rapid-fire updates.',
-      audience: 'AI-curious professionals',
-    }
-    const brief = buildBrandVoiceBrief({ lens: { card_summary: asObject } })
-    expect(brief).not.toBeNull()
-    expect(brief).toContain('Urgent · Observational')
-    expect(brief).toContain('AI Industry, Policy & Regulation')
-    // And it must beat the prose fallback, not tie with it.
-    expect(brief).not.toContain('Tone & style:')
-  })
-
-  it('does not emit a bare object placeholder when card_summary has no known keys', () => {
-    // `String({})` is "[object Object]". Returning that would put literal garbage in the prompt —
-    // worse than falling through, because it is truthy and short-circuits the whole chain.
-    const brief = buildBrandVoiceBrief({
-      lens: { card_summary: { unexpected: 'shape' }, tone_style: 'Short sentences.' },
-    })!
-    expect(brief).not.toContain('[object Object]')
-    expect(brief).toContain('Short sentences')
-  })
-
-  it('falls back to lens prose when no card_summary exists', () => {
-    const brief = buildBrandVoiceBrief({
-      lens: { tone_style: 'Short sentences. No hedging.', brand_voice: 'Institutional.' },
-    })!
-    expect(brief).toContain('Short sentences')
-    expect(brief).toContain('Institutional')
-  })
-
-  it('still honours a workspace that actually filled in the legacy column', () => {
-    // The old source is last in the chain, not removed — a workspace that used it is not regressed.
-    const brief = buildBrandVoiceBrief({ lens: {}, legacyGuidelines: 'Always cite the regulator.' })
-    expect(brief).toBe('Always cite the regulator.')
-  })
-
-  it('returns null — never an empty string — when nothing is configured', () => {
-    // Callers branch on truthiness to omit the wrapper. An empty string would emit an empty
-    // `<BRAND_VOICE></BRAND_VOICE>` block, which is worse than no block at all.
-    expect(buildBrandVoiceBrief({ lens: {}, legacyGuidelines: '   ' })).toBeNull()
-    expect(buildBrandVoiceBrief({ lens: null })).toBeNull()
-  })
-
-  it('never truncates mid-word', () => {
-    const long = 'Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi'
-    const brief = buildBrandVoiceBrief({ lens: { tone_style: long } }, 40)!
-    expect(brief.length).toBeLessThanOrEqual(40)
-    // Every emitted token must be a whole word from the input.
-    const words = new Set(long.split(/\s+/))
-    for (const w of brief.replace('Tone & style: ', '').split(/\s+/).filter(Boolean)) {
-      expect(words.has(w)).toBe(true)
-    }
-  })
-})
 
 describe('buildVisualBrief', () => {
   const VI = {

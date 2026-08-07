@@ -18,6 +18,9 @@ import { onContentEdited } from '@/lib/compliance/gate'
 import { callOpenRouter } from '@/lib/ai/openrouter'
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { buildLensVoiceBrief } from '@/lib/lens/lens-brief'
+import { LensBudgetExceededError, type LensVersionForAssembly } from '@/lib/lens/lens-assembly'
+import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 import { sanitizeAdHocReferencePaths } from '@/lib/workspace/workspace-references'
 import sharp from 'sharp'
 import { classifyImageRenderError, reportSlideRenderFailure } from '@/lib/content/image-render-telemetry'
@@ -102,17 +105,6 @@ function cleanPrompt(p: string): string {
     .trim()
 }
 
-function buildBrandVoice(lensPayload: Record<string, unknown> | null | undefined): string {
-  if (!lensPayload) return ''
-  const parts: string[] = []
-  const p = lensPayload as Record<string, string>
-  if (p.tone_style) parts.push(`Tone style: ${p.tone_style}`)
-  if (p.brand_voice) parts.push(`Brand voice: ${p.brand_voice}`)
-  if (p.target_audience) parts.push(`Target audience: ${p.target_audience}`)
-  if (p.editorial_perspective) parts.push(`Editorial perspective: ${p.editorial_perspective}`)
-  return parts.join('\n')
-}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -146,9 +138,13 @@ export async function loadNativeGraphicContext(
   // a different/draft version; the run's pinned version is the correct one for this piece.) Everything
   // else — palette directive + the client's reference photos, palette hexes, masthead credit — comes
   // from the shared Brand Identity, with image branding turned ON.
+  //
+  // `lens_type` is in this SELECT because the shared assembly under `buildLensVoiceBrief` THROWS
+  // on a row that omits it (the full-document key is `<lens_type>_lens_md`) — a narrowed select
+  // must fail loud here, never silently degrade to a payload reconstruction (U13 · ENG-257).
   const { data: runData } = await serviceClient
     .from('runs')
-    .select('client_workspace_id, metadata, lens_versions!runs_lens_version_id_fkey ( json_payload )')
+    .select('client_workspace_id, metadata, lens_versions!runs_lens_version_id_fkey ( lens_type, json_payload )')
     .eq('id', runId)
     .single()
   const clientWorkspaceId =
@@ -164,8 +160,8 @@ export async function loadNativeGraphicContext(
     return null
   }
 
-  const runLensPayload = (runData as { lens_versions?: { json_payload?: Record<string, unknown> } } | null)
-    ?.lens_versions?.json_payload
+  const runLensVersion =
+    (runData as { lens_versions?: LensVersionForAssembly | null } | null)?.lens_versions ?? null
 
   // Plan 2026-07-22-004 (R10/KTD2): the ad-hoc reference arrives ON THE RUN (an in-memory tool
   // param would not survive this rebuild). Re-validate against the run's own workspace before it
@@ -183,7 +179,41 @@ export async function loadNativeGraphicContext(
     withImageBranding: true,
     adHocReferences,
   })
-  let brandContext = buildBrandVoice(runLensPayload)
+  // U13 (ENG-257 / D6): the voice half of the slide prompt is the shared assembly-derived brief,
+  // not a hand-rolled four-field payload reconstruction. A lens whose payload lacks the old four
+  // keys but carries an approved DOCUMENT (or any of the six R10 fields) now still ships a voice;
+  // the brief is bounded by the derived LENS_BRIEF_MAX_CHARS and cut at a structure boundary.
+  // The workspace kit's legacy `guidelines` free-text rides in as the LAST rung, so this surface
+  // walks the same three-rung ladder as the storyboard path (round 2 — it was silently dropped).
+  //
+  // The budget throw is the ONE assembly failure this path catches, mirroring the sibling catch
+  // in `loadBrandIdentity` for the same class: a run pinned to an over-budget lens version must
+  // degrade to a palette-only prompt + ONE deduped ops alert, not 500 the regenerate route that
+  // rendered fine pre-U13. The missing-`lens_type` throw stays LOUD — that is a programming
+  // error in this file's SELECT, not a data state (see the fail-loud test).
+  let voiceBrief: string | null = null
+  try {
+    voiceBrief = buildLensVoiceBrief(runLensVersion, { legacyGuidelines: brand.guidelines })
+  } catch (err) {
+    if (!(err instanceof LensBudgetExceededError)) throw err
+    console.error(
+      `[native-graphic] run ${runId}: pinned lens document is over budget — rendering palette-only`,
+      err.message,
+    )
+    await reportBrandVoiceFailure(serviceClient, {
+      dedupeKey: clientWorkspaceId ?? runId,
+      message:
+        'Pinned lens document is over budget; the graphic rendered with NO brand voice (palette only)',
+      context: {
+        runId,
+        workspaceId: clientWorkspaceId,
+        surface: 'loadNativeGraphicContext',
+        overBudget: true,
+        error: err.message,
+      },
+    }).catch(() => {})
+  }
+  let brandContext = voiceBrief ?? ''
   if (brand.paletteDirective) {
     brandContext = brandContext ? `${brandContext}\n${brand.paletteDirective}` : brand.paletteDirective
   }

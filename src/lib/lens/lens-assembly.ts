@@ -63,12 +63,14 @@ export const LONGEST_LIVE_LENS_DOCUMENT_CHARS = 19_392
 /**
  * Growth headroom over the longest live document.
  *
- * The two existing explicit caps on this material (`MASTER_LENS_MAX_CHARS` in
- * `editorial-guideline-seeder.ts` and `editorial-guideline-question-generator.ts`) are both a flat
- * 20,000 — three percent above the longest live document. That is close enough that the next lens
- * to grow crosses it, and because those two callers hand the number to `sanitizeForPrompt`, the
- * crossing is a silent slice off the end rather than an error. This is the same number of
- * measurements with a different failure mode: 50% headroom, and a throw at the edge.
+ * The two explicit caps this material used to carry (`MASTER_LENS_MAX_CHARS` in
+ * `editorial-guideline-seeder.ts` and `editorial-guideline-question-generator.ts` — both deleted
+ * by U13, which moved those callers onto `wrapDocumentContent` under THIS budget) were a flat
+ * 20,000 — three percent above the longest live document. That was close enough that the next lens
+ * to grow would have crossed it, and because those two callers handed the number to
+ * `sanitizeForPrompt`, the crossing would have been a silent slice off the end rather than an
+ * error. This is the same number of measurements with a different failure mode: 50% headroom, and
+ * a throw at the edge.
  */
 export const LENS_DOCUMENT_HEADROOM = 1.5
 
@@ -325,8 +327,30 @@ export function assembleLensForDisplay<T extends string | null>(
   return assembled.source === 'absent' ? absentSentinel : assembled.text
 }
 
-/** True when the payload looks like the six `LensData` fields (used by tests and diagnostics). */
+/**
+ * True when the payload is SHAPED like the six `LensData` fields — PRESENCE-typed: any string
+ * value counts, INCLUDING an empty one. This answers "is this payload lens-shaped", never "does
+ * it carry any guidance": a payload of six empty strings passes, and its reconstruction renders
+ * six "(Not yet defined)" scaffold headings. A caller gating OUTPUT on it ships that scaffold as
+ * a brand voice — `buildLensVoiceBrief` did exactly that until it moved to
+ * {@link hasSubstantiveLensData}, the content-typed sibling below.
+ */
 export function looksLikeLensData(payload: Record<string, unknown> | null | undefined): boolean {
   if (!payload) return false
   return LENS_DATA_FIELDS.some((f) => typeof payload[f] === 'string')
+}
+
+/**
+ * True when the payload carries at least one of the six `LensData` fields with a NON-EMPTY
+ * (post-trim) string value — i.e. the six-field reconstruction would render actual guidance,
+ * not just scaffold headings. The content-typed sibling of {@link looksLikeLensData}; use THIS
+ * one to decide whether reconstruction output is worth shipping.
+ */
+export function hasSubstantiveLensData(
+  payload: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!payload) return false
+  return LENS_DATA_FIELDS.some(
+    (f) => typeof payload[f] === 'string' && (payload[f] as string).trim().length > 0,
+  )
 }

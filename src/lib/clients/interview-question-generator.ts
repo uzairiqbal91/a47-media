@@ -2,8 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
   parseAIResponse,
+  wrapDocumentContent,
+  PromptDocumentBudgetError,
   CLIENT_INTERVIEW_QUESTIONS_PROMPT,
 } from '@/lib/ai'
+import { LENS_DOCUMENT_MAX_CHARS } from '@/lib/lens/lens-assembly'
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import {
   getOrCreateCurrentInterview,
@@ -46,6 +49,9 @@ export type GenerateQuestionsResult =
       interviewId: string
     }
   | { status: 'no_sample_lens' }
+  /** The Sample Lens document is over its derived budget (U13 round 2): a typed refusal the
+   *  route maps to an actionable 4xx — never an escaped `PromptDocumentBudgetError` 500. */
+  | { status: 'document_too_long'; tag: string; actualChars: number; maxChars: number }
   | { status: 'ai_error'; message: string }
   | { status: 'parse_error'; message: string }
 
@@ -74,11 +80,25 @@ export async function generateInterviewQuestions(
     (sample.jsonPayload as { sample_lens_md?: string } | undefined)
       ?.sample_lens_md ?? ''
 
-  // 2. Call AI
-  const userPrompt = buildQuestionUserPrompt(
-    params.clientMetadata,
-    sampleMarkdown
-  )
+  // 2. Build the prompt. The `wrapDocumentContent` inside throws over the derived budget; that
+  //    is a typed refusal on THIS contract, not a 500 — every other failure this function can
+  //    produce is a status, and an over-long document must not be the one that escapes.
+  let userPrompt: string
+  try {
+    userPrompt = buildQuestionUserPrompt(params.clientMetadata, sampleMarkdown)
+  } catch (err) {
+    if (err instanceof PromptDocumentBudgetError) {
+      return {
+        status: 'document_too_long',
+        tag: err.tag,
+        actualChars: err.actualChars,
+        maxChars: err.maxChars,
+      }
+    }
+    throw err
+  }
+
+  // 3. Call AI
   let aiOutput: string
   try {
     aiOutput = await callOpenRouter(
@@ -93,7 +113,7 @@ export async function generateInterviewQuestions(
     return { status: 'ai_error', message: (err as Error).message }
   }
 
-  // 3. Parse + validate shape
+  // 4. Parse + validate shape
   const parsed = parseAIResponse<{
     sections: { section: string; questions: string[] }[]
   }>(aiOutput)
@@ -124,7 +144,7 @@ export async function generateInterviewQuestions(
     }
   }
 
-  // 4. Persist on the current in-progress interview row, creating one if
+  // 5. Persist on the current in-progress interview row, creating one if
   //    needed. We persist the AI output verbatim — AM edits flow through
   //    PATCH and overwrite this field (AE2: the stored question set
   //    reflects the AM's edits, not the original AI output).
@@ -148,6 +168,11 @@ function buildQuestionUserPrompt(
   },
   sampleMd: string
 ): string {
+  // U13 (ENG-257 / D8): the Sample Lens is a DOCUMENT and previously entered this prompt raw —
+  // no wrap, no tag strip, no budget of any kind. `wrapDocumentContent` gives it the assembly's
+  // budget treatment (loud throw over `LENS_DOCUMENT_MAX_CHARS`, never a slice), a fixed-point
+  // tag strip, and byte-intact markdown structure. The `sample_lens` tag is registered in
+  // `STRIPPED_TAG_NAMES` (prompt-safety.ts) — both halves of the containment.
   return `CLIENT METADATA:
 - Publication name: ${meta.publication_name}
 - Editorial owner: ${meta.editorial_owner_name ?? 'unknown'}
@@ -156,7 +181,7 @@ function buildQuestionUserPrompt(
   }
 
 SAMPLE_EXTRACTED_LENS (markdown):
-${sampleMd}
+${wrapDocumentContent('sample_lens', sampleMd, LENS_DOCUMENT_MAX_CHARS)}
 
 CANONICAL_BASELINE_QUESTIONS (placeholder — empty in v1; do not synthesize from this):
 []
