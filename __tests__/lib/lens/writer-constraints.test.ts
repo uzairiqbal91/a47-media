@@ -25,6 +25,7 @@ import {
 } from '@/lib/lens/writer-constraints'
 import { lensDataToMarkdown } from '@/lib/lens/lens-parser'
 import { buildContainedBlock } from '@/lib/lens/fidelity-sample'
+import { readApprovedLensVersionColumns } from './version-columns-helper'
 import { REQUIRED_H2_SECTIONS } from '@/lib/clients/master-lens-validator'
 import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints'
 
@@ -774,34 +775,134 @@ describe('every CREATOR LENS site makes a deliberate choice (structural)', () =>
     }
   })
 
-  it('NO file under src/lib/automation interpolates the lens bare', () => {
+  /**
+   * A slot is compliant ONLY when the ENTIRE interpolation expression is one helper call.
+   *
+   * The first version prefix-anchored the check (`^helper\(`), which classified
+   * `${lensPromptWithoutConstraints(x) + lensMarkdown}` as compliant — the helper call was real,
+   * and the bare lens rode out of the slot BESIDE it. So beyond the prefix, the opening paren's
+   * balance may only return to zero at the expression's very last character: any trailing
+   * operator, operand, or method chain fails here.
+   */
+  const isSingleCompliantCall = (expr: string): boolean => {
+    const prefix = expr.match(/^(?:buildLensPromptBlock|lensPromptWithoutConstraints)\(/)
+    if (!prefix) return false
+    let depth = 0
+    for (let i = prefix[0].length - 1; i < expr.length; i++) {
+      if (expr[i] === '(') depth += 1
+      else if (expr[i] === ')') {
+        depth -= 1
+        if (depth === 0) return i === expr.length - 1
+      }
+    }
+    return false
+  }
+
+  /**
+   * EVERY template interpolation mentioning the lens, wrapped or not — matching only the bare
+   * form counts the wrapped sites as zero and the non-vacuity checks then fire on a scan that
+   * was working perfectly.
+   */
+  const scanForBareLensInterpolations = (src: string) => {
+    const offenders: string[] = []
+    let interpolations = 0
+    for (const m of src.matchAll(/\$\{([^{}]*lensMarkdown[^{}]*)\}/g)) {
+      interpolations += 1
+      if (!isSingleCompliantCall(m[1].trim())) {
+        offenders.push(`\${${m[1].trim()}}`)
+      }
+    }
+    return { interpolations, offenders }
+  }
+
+  /** All non-test .ts/.tsx files under `dir`, recursively (route files nest under segment dirs). */
+  const walkTsFiles = (dir: string): string[] => {
+    const out: string[] = []
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        out.push(...walkTsFiles(full))
+        continue
+      }
+      if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) out.push(full)
+    }
+    return out
+  }
+
+  it('NO file under the scanned prompt roots interpolates the lens bare', () => {
     // The guard used to read one file and split on one heading, so it could not see
     // `angle-selector.ts` (`Creator Lens:`) or `article-selector.ts` (`## Publisher Brand Voice`),
     // both of which interpolated `${lensMarkdown}` bare — and both fed from the very
     // `orchestrator.ts` call site a previous round had just wired. Its docblock claimed "a ninth
     // site added with a raw ${lensMarkdown} fails the suite", which was true only inside
     // pipeline.ts. Scanning by SYMBOL rather than by heading is what makes that claim true.
-    const dir = join(process.cwd(), 'src/lib/automation')
-    const files = readdirSync(dir).filter((f) => f.endsWith('.ts') && !f.includes('.test.'))
-    expect(files.length, 'no automation files scanned — this guard would assert nothing').toBeGreaterThan(3)
-
+    //
+    // And the scan is ROOTED, not single-directory (U12 · ENG-256, audit D9 / KTD20): the podcast
+    // route interpolated `${lensMarkdown}` bare in `src/app/api/podcasts/generate/route.ts` — one
+    // directory tree over — for as long as this guard scanned only `src/lib/automation`.
+    const roots = ['src/lib/automation', 'src/app/api/podcasts']
     const offenders: string[] = []
-    let interpolations = 0
-    for (const file of files) {
-      const src = readFileSync(join(dir, file), 'utf8')
-      // EVERY template interpolation mentioning the lens, wrapped or not — matching only the bare
-      // form counts the wrapped sites as zero and the non-vacuity check then fires on a scan that
-      // was working perfectly.
-      for (const m of src.matchAll(/\$\{([^{}]*lensMarkdown[^{}]*)\}/g)) {
-        interpolations += 1
-        if (!/^(?:buildLensPromptBlock|lensPromptWithoutConstraints)\(/.test(m[1].trim())) {
-          offenders.push(`${file}: \${${m[1].trim()}}`)
-        }
+    const interpolationsPerRoot = new Map<string, number>()
+    for (const root of roots) {
+      let interpolations = 0
+      const files = walkTsFiles(join(process.cwd(), root))
+      expect(files.length, `no files scanned under ${root} — this guard would assert nothing`).toBeGreaterThan(0)
+      for (const file of files) {
+        const scanned = scanForBareLensInterpolations(readFileSync(file, 'utf8'))
+        interpolations += scanned.interpolations
+        offenders.push(...scanned.offenders.map((o) => `${file.slice(process.cwd().length + 1)}: ${o}`))
       }
+      interpolationsPerRoot.set(root, interpolations)
     }
-    // Non-vacuity: the scan must actually have found interpolations to judge.
-    expect(interpolations, 'found no lensMarkdown interpolations at all').toBeGreaterThan(8)
+    // Non-vacuity PER ROOT, not in aggregate — a moved route or renamed variable would otherwise
+    // turn one root's coverage into a silent no-op while the other root kept the total green.
+    expect(
+      interpolationsPerRoot.get('src/lib/automation'),
+      'found no lensMarkdown interpolations under src/lib/automation at all',
+    ).toBeGreaterThan(8)
+    expect(
+      interpolationsPerRoot.get('src/app/api/podcasts'),
+      'the podcast root contributed no lensMarkdown interpolations — the guard no longer covers the route',
+    ).toBeGreaterThan(0)
     expect(offenders).toEqual([])
+  })
+
+  it('the detector reds on a bare interpolation (positive control, one fixture per form)', () => {
+    // The scan above can only prove the ABSENCE of offenders; nothing in it proves the detector
+    // still detects. Three fixtures, one per conjunct of the compliant-form alternation: a bare
+    // interpolation must flag, and EACH named helper must clear it — a compound fixture would let
+    // a mutation that broke one alternation arm survive behind the other.
+    const bare = scanForBareLensInterpolations('const p = `x ${lensMarkdown} y`')
+    expect(bare.interpolations).toBe(1)
+    expect(bare.offenders).toHaveLength(1)
+
+    const plain = scanForBareLensInterpolations(
+      'const p = `x ${lensPromptWithoutConstraints(lensMarkdown)} y`',
+    )
+    expect(plain.interpolations).toBe(1)
+    expect(plain.offenders).toEqual([])
+
+    const constrained = scanForBareLensInterpolations(
+      'const p = `x ${buildLensPromptBlock(lensMarkdown, writerConstraints)} y`',
+    )
+    expect(constrained.interpolations).toBe(1)
+    expect(constrained.offenders).toEqual([])
+  })
+
+  it('a compliant PREFIX does not clear the slot — the whole expression must be the call', () => {
+    // The prefix-anchored first version passed both of these: the helper call is genuinely there,
+    // and the bare lens rides out of the slot beside it. One fixture per escape shape.
+    const trailingOperand = scanForBareLensInterpolations(
+      'const p = `x ${lensPromptWithoutConstraints(header) + lensMarkdown} y`',
+    )
+    expect(trailingOperand.interpolations).toBe(1)
+    expect(trailingOperand.offenders).toHaveLength(1)
+
+    const trailingChain = scanForBareLensInterpolations(
+      'const p = `x ${lensPromptWithoutConstraints(lensMarkdown).slice(0, 800)} y`',
+    )
+    expect(trailingChain.interpolations).toBe(1)
+    expect(trailingChain.offenders).toHaveLength(1)
   })
 
   it('only the two PROSE branches carry the constraints block', () => {
@@ -870,13 +971,11 @@ describe('the confirmed columns travel with the row the caller already loads (U5
   })
 
   it('approved-lens.ts names every column in its shared list', () => {
-    const src = readSrc('src/lib/lens/approved-lens.ts')
-    const match = src.match(/const VERSION_COLUMNS =\s*\n?\s*'([^']*)'/)
-    expect(match, 'VERSION_COLUMNS is no longer a single string literal').not.toBeNull()
     // Same whole-name comparison, and the same two riders: the onboarding page feeds THIS row to
     // `resolveWriterConstraints`, which THROWS on a missing `id` or `version_number` rather than
-    // degrading — so dropping either would crash the page render.
-    const columns = selectTokens(match![1])
+    // degrading — so dropping either would crash the page render. The extraction is the SHARED
+    // helper (also used by fidelity-sample.test.ts) so the two suites cannot drift apart.
+    const columns = readApprovedLensVersionColumns()
     for (const column of REQUIRED_VERSION_COLUMNS) {
       expect(columns, `VERSION_COLUMNS does not name ${column}`).toContain(column)
     }

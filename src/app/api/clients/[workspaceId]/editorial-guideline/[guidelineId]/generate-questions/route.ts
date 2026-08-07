@@ -7,6 +7,7 @@ import {
 import { generateOperationalQuestions } from '@/lib/clients/editorial-guideline-question-generator'
 import { saveGuidelineInPlace } from '@/lib/clients/editorial-guideline-saver'
 import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
+import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
 import { requireNumber, invalidBodyResponse } from '@/lib/api/validate-body'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
@@ -29,7 +30,10 @@ import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
  * 409 → `{ error: 'stale', current_version }` — CAS lost on the save path
  *       OR `{ error: 'generate_in_progress' }` — another generate-questions
  *       call is already running for this workspace (B4 / rel-003).
- * 500 → AI failure or parse failure. On AI/parse error, the route makes a
+ * 500 → AI failure or parse failure, or `{ error: 'lens_read_failed' }` when
+ *       the approved-lens read itself failed (retryable — distinct from the
+ *       ordinary "no approved master lens", which runs with an empty lens
+ *       input as before). On AI/parse error, the route makes a
  *       best-effort patch to write `last_question_set_attempt` on the
  *       current draft so the AM has a trace (B4 / rel-007). The failure
  *       still returns 500 — the question_set itself is unchanged.
@@ -102,28 +106,33 @@ export async function POST(request: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'no_current_version' }, { status: 400 })
   }
 
-  const workspace = session.workspace as { lens_id: string | null }
-  if (!workspace.lens_id) {
+  // The master lens by its ROW — `lenses` by (client_workspace_id, lens_type='master'), non-
+  // archived — NOT via `workspace.lens_id`, the denormalised pointer the onboarding page's own
+  // writer-constraints card refuses to trust. One lookup rule across all three workspace surfaces.
+  const masterLensRef = await findWorkspaceMasterLensId(session.client, workspaceId)
+  if (!masterLensRef.ok) {
+    return NextResponse.json({ error: 'lens_read_failed' }, { status: 500 })
+  }
+  if (!masterLensRef.lensId) {
     return NextResponse.json(
       { error: 'no_definitive_master_lens' },
       { status: 400 },
     )
   }
 
-  const { data: masterVersion } = await session.client
-    .from('lens_versions')
-    .select('json_payload, lens_type')
-    .eq('lens_id', workspace.lens_id)
-    .eq('lens_type', 'master')
-    .eq('is_current', true)
-    .eq('is_definitive', true)
-    .maybeSingle()
-
+  // The approved master version, independent of currency (R38 · ENG-256) — see the generate
+  // route for why `is_current AND is_definitive` is a dead conjunction after a re-generate: it
+  // silently fed the Question Generator an EMPTY lens for every live workspace in that window.
+  // This route tolerates a workspace with no approved master lens (the generator runs with an
+  // empty lens input, exactly as before); what it must not do is treat a FAILED read the same way.
+  const resolution = await resolveApprovedLensVersion(session.client, masterLensRef.lensId)
+  if (resolution.outcome === 'error') {
+    return NextResponse.json({ error: 'lens_read_failed' }, { status: 500 })
+  }
   const masterLensMarkdown =
-    getMasterLensMarkdown(
-      (masterVersion as { lens_type?: string | null; json_payload?: unknown } | null) ??
-        {},
-    ) ?? ''
+    resolution.outcome === 'definitive'
+      ? getMasterLensMarkdown(resolution.version) ?? ''
+      : ''
 
   // ─── In-flight lock (B4 / rel-003) wraps both the LLM call AND the
   //      failure-metadata persist so a double-click can't have one branch

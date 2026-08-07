@@ -13,6 +13,7 @@ import {
 import { writeAuditLog } from '@/lib/clients/audit-log'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
 import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
+import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
 
 /**
@@ -23,8 +24,11 @@ import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
  * the seeder output as a new draft `editorial_guideline_versions` row.
  *
  * Server-side defense-in-depth (R1): the workspace must have a Master Lens
- * with `is_current=true AND is_definitive=true`. The UI hides the button when
- * this isn't true, but a direct caller would otherwise bypass the gate.
+ * with a Definitive version, resolved through `resolveApprovedLensVersion`
+ * (R38 · ENG-256 — NOT `is_current AND is_definitive`, a conjunction that
+ * matches zero rows between a re-generate and the next promotion). The UI
+ * hides the button when this isn't true, but a direct caller would otherwise
+ * bypass the gate.
  *
  * `maxDuration = 300` because the Config Seeder can sit at 60-90s on a
  * full-input run; 300 is the Vercel ceiling and gives headroom.
@@ -42,7 +46,9 @@ import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
  *       (permanent — do NOT retry; per B3 / api-010, 5xx implies retry-after
  *       semantics, which is wrong for permanent validation failures)
  * 500 → `{ error: 'ai_error', detail }` — transient AI/network failure, OR
- *       persistence failure
+ *       persistence failure, OR `{ error: 'lens_read_failed' }` — the
+ *       approved-lens read itself failed (retryable; NOT the same fact as
+ *       'no_definitive_master_lens')
  */
 
 export const maxDuration = 300
@@ -73,36 +79,49 @@ export async function POST(_req: NextRequest, { params }: Params) {
     editorial_owner_name: string | null
     interview_date: string | null
     primary_beats: string[] | null
-    lens_id: string | null
   }
 
   // ─── R1 defense-in-depth: Definitive Master Lens required ───
-  if (!workspace.lens_id) {
+  //
+  // The master lens is found by its ROW — `lenses` by (client_workspace_id, lens_type='master'),
+  // non-archived, via `findWorkspaceMasterLensId` — NOT via `workspace.lens_id`, the denormalised
+  // pointer the onboarding page's writer-constraints card already refuses to trust ("a pair that
+  // can disagree"). One lookup rule across all three workspace surfaces (this route,
+  // generate-questions, the onboarding badge). A failed LOOKUP is a retryable 500, not "promote
+  // your lens".
+  const masterLensRef = await findWorkspaceMasterLensId(session.client, workspaceId)
+  if (!masterLensRef.ok) {
+    return NextResponse.json({ error: 'lens_read_failed' }, { status: 500 })
+  }
+  if (!masterLensRef.lensId) {
     return NextResponse.json(
       { error: 'no_definitive_master_lens' },
       { status: 400 },
     )
   }
 
-  const { data: masterVersion } = await session.client
-    .from('lens_versions')
-    .select('id, json_payload, lens_type, is_current, is_definitive')
-    .eq('lens_id', workspace.lens_id)
-    .eq('lens_type', 'master')
-    .eq('is_current', true)
-    .eq('is_definitive', true)
-    .maybeSingle()
-
-  if (!masterVersion) {
+  // The approved master version, independent of currency (R38 · ENG-256). The old read demanded
+  // `is_current AND is_definitive` — a conjunction `approved-lens.ts` documents as matching ZERO
+  // rows between a re-generate and the next promotion, so a live workspace that re-generated its
+  // lens could not seed a guideline at all ('no_definitive_master_lens', with the promoted lens
+  // sitting right there). The resolver serves the promoted row whether or not it is still current;
+  // only a Definitive version passes this gate (`newest_current` is the personal-workspace arm and
+  // is not an approved MASTER lens, so it refuses like `awaiting_promotion`/`none` do).
+  const resolution = await resolveApprovedLensVersion(session.client, masterLensRef.lensId)
+  if (resolution.outcome === 'error') {
+    // A failed read is not "no definitive lens" — telling the AM to promote a lens they already
+    // promoted, over a transient read failure, is the collapse the resolver's five-way outcome
+    // exists to prevent. 500 carries retry semantics; the 400 above does not.
+    return NextResponse.json({ error: 'lens_read_failed' }, { status: 500 })
+  }
+  if (resolution.outcome !== 'definitive') {
     return NextResponse.json(
       { error: 'no_definitive_master_lens' },
       { status: 400 },
     )
   }
 
-  const masterLensMd = getMasterLensMarkdown(
-    masterVersion as { lens_type?: string | null; json_payload?: unknown },
-  )
+  const masterLensMd = getMasterLensMarkdown(resolution.version)
   if (!masterLensMd) {
     return NextResponse.json(
       { error: 'no_definitive_master_lens' },

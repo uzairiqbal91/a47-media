@@ -6,7 +6,9 @@ import { GENERATE_NEWS_ROUNDUP_PODCAST } from '@/lib/ai/audio-prompts'
 import { isPodcastScriptOutput } from '@/types/audio-content'
 import type { PodcastScriptOutput } from '@/types/audio-content'
 import type { NewsArticle } from '@/types/database'
-import { assembleLensText, type LensVersionForAssembly } from '@/lib/lens/lens-assembly'
+import { assembleLensText } from '@/lib/lens/lens-assembly'
+import { resolveApprovedLensVersion, type ApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { lensPromptWithoutConstraints } from '@/lib/lens/writer-constraints'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { synthesizeAudio } from '@/lib/audio/synthesize-audio'
 import { filterFieldsAtSeam } from '@/lib/content/slop/seam'
@@ -22,13 +24,41 @@ const MAX_TOPIC_LENGTH = 500
  */
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-    const { topic: rawTopic, lensVersionId } = body as {
-      topic: string
-      lensVersionId?: string
+    // The body must be a non-null plain OBJECT before anything probes it: `request.json()` happily
+    // returns a string/number/null/array for valid primitive JSON, and the `'lensVersionId' in
+    // body` check below THROWS on a primitive — which used to surface as a pre-auth 500 carrying
+    // the engine's raw TypeError message.
+    const raw: unknown = await request.json().catch(() => undefined)
+    if (raw === undefined) {
+      return NextResponse.json({ error: 'Request body must be valid JSON.' }, { status: 400 })
+    }
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+      return NextResponse.json({ error: 'Request body must be a JSON object.' }, { status: 400 })
+    }
+    const body = raw as Record<string, unknown>
+    const { topic: rawTopic, lensId } = body as {
+      topic?: unknown
+      lensId?: unknown
     }
 
-    const topic = (rawTopic || '').trim()
+    // ─── The request can never choose the voice (R39 / KTD20 · ENG-256) ───
+    //
+    // `lensVersionId` used to ride the body straight into a service-client fetch — no ownership
+    // check, no workspace check, no resolver — so any authenticated caller could point an episode
+    // at a superseded draft, or another tenant's lens version, and have its full document rendered
+    // into the script. The field is REFUSED rather than ignored: silently dropping it would let an
+    // old caller believe its chosen voice applied while the server used another.
+    if ('lensVersionId' in body) {
+      return NextResponse.json(
+        {
+          error:
+            'lensVersionId is not accepted. Send lensId — the server resolves the approved version of a lens you own.',
+        },
+        { status: 400 }
+      )
+    }
+
+    const topic = (typeof rawTopic === 'string' ? rawTopic : '').trim()
     if (!topic) {
       return NextResponse.json({ error: 'Topic is required.' }, { status: 400 })
     }
@@ -45,15 +75,88 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Clean up stuck episodes (> 15 min in non-terminal status)
-    const stuckCutoff = new Date(Date.now() - STUCK_EPISODE_THRESHOLD_MS).toISOString()
     const serviceClient = await createServiceClient()
+
+    // Clean up stuck episodes (> 15 min in non-terminal status). This needs nothing but auth, so
+    // it runs BEFORE the lens validation below — a request refused over its lens must still fail
+    // out the operator's stuck episode, exactly as it did before the lens gate existed.
+    const stuckCutoff = new Date(Date.now() - STUCK_EPISODE_THRESHOLD_MS).toISOString()
     await serviceClient
       .from('podcast_episodes')
       .update({ status: 'failed', error_message: 'Generation timed out.' })
       .eq('publisher_id', user.id)
       .in('status', ['pending', 'generating_script', 'synthesizing_audio'])
       .lt('created_at', stuckCutoff)
+
+    // ─── The lens, resolved SERVER-SIDE from the caller's own scope ───
+    //
+    // The request may choose WHICH of the caller's own lenses speaks (`lensId` — this surface is
+    // publisher-personal, so ownership is `lenses.publisher_id`); it may never choose the VERSION.
+    // The version comes from `resolveApprovedLensVersion`, the one spine every reader of "the
+    // approved lens" resolves through, and its five outcomes are each handled by name — an
+    // unapproved master draft is refused, never quietly served as the voice, and a read failure is
+    // a retryable 500, not "no lens". `lensId: null` is the old neutral-tone contract and means
+    // exactly what an absent field means.
+    let lensVersion: ApprovedLensVersion | null = null
+    if (lensId !== undefined && lensId !== null) {
+      if (typeof lensId !== 'string' || lensId.trim() === '') {
+        return NextResponse.json({ error: 'lensId must be a non-empty string.' }, { status: 400 })
+      }
+      const { data: ownedLens, error: ownedLensError } = await supabase
+        .from('lenses')
+        .select('id')
+        .eq('id', lensId)
+        .eq('publisher_id', user.id)
+        .is('archived_at', null)
+        .maybeSingle()
+      if (ownedLensError) {
+        // A failed ownership READ is not "you don't own this lens" — a 404 here sends the
+        // operator hunting for a lens that exists while hiding that retrying would fix it.
+        // Same discipline as the resolver's `error` arm below; no raw error message is echoed.
+        console.error('[Podcast] lens ownership read failed:', ownedLensError.message)
+        return NextResponse.json(
+          { error: 'Failed to verify lens ownership. Please retry.' },
+          { status: 500 }
+        )
+      }
+      if (!ownedLens) {
+        return NextResponse.json({ error: 'Lens not found.' }, { status: 404 })
+      }
+
+      const resolution = await resolveApprovedLensVersion(serviceClient, lensId)
+      switch (resolution.outcome) {
+        case 'definitive':
+        case 'newest_current':
+          lensVersion = resolution.version
+          break
+        case 'awaiting_promotion':
+          // A master lens nobody has promoted has no approved voice yet. Refusing beats both
+          // silent alternatives: serving the unapproved draft (the defect this unit closes) or
+          // generating in neutral tone while the operator believes their voice applied.
+          return NextResponse.json(
+            {
+              error:
+                'This lens is awaiting promotion and has no approved version yet. Promote it to Definitive, or generate without a voice.',
+            },
+            { status: 422 }
+          )
+        case 'none':
+          return NextResponse.json({ error: 'This lens has no versions yet.' }, { status: 422 })
+        case 'error':
+          // A failed read is not "no lens" — 500 carries the retry semantics a transient failure
+          // deserves; 422 would send the operator hunting for a lens problem that does not exist.
+          return NextResponse.json(
+            { error: 'Failed to resolve the lens version. Please retry.' },
+            { status: 500 }
+          )
+        default: {
+          // Exhaustiveness: a sixth resolver outcome must fail compilation here, not fall
+          // through to an undefined lensVersion at runtime.
+          const exhausted: never = resolution
+          return exhausted
+        }
+      }
+    }
 
     // Check for in-progress episode (global per user — one at a time)
     const { data: inProgress } = await supabase
@@ -88,13 +191,14 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Insert episode row (store topic in `category` column)
+    // Insert episode row (store topic in `category` column). `lens_version_id` is the RESOLVED
+    // version — provenance of the voice actually used, never a request-supplied id.
     const { data: episode, error: insertError } = await supabase
       .from('podcast_episodes')
       .insert({
         publisher_id: user.id,
         category: topic,
-        lens_version_id: lensVersionId || null,
+        lens_version_id: lensVersion?.id ?? null,
         status: 'pending',
         host_voice: 'Aiden',
         guest_voice: 'Jennifer',
@@ -124,7 +228,7 @@ export async function POST(request: NextRequest) {
       user.id,
       articles,
       topic,
-      lensVersionId || null,
+      lensVersion,
       serviceClient
     ).catch(err => {
       console.error('[Podcast] Background generation failed:', err)
@@ -132,9 +236,11 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ episodeId })
   } catch (error) {
+    // Log the real error; return a GENERIC message. Raw engine/library messages are untrusted
+    // surface area (they leak internals and occasionally request fragments) and never help the
+    // operator more than "retry" does.
     console.error('[Podcast] Generate error:', error)
-    const message = error instanceof Error ? error.message : 'Failed to start podcast generation'
-    return NextResponse.json({ error: message }, { status: 500 })
+    return NextResponse.json({ error: 'Failed to start podcast generation.' }, { status: 500 })
   }
 }
 
@@ -148,7 +254,7 @@ async function generatePodcastBackground(
   publisherId: string,
   articles: NewsArticle[],
   topic: string,
-  lensVersionId: string | null,
+  lensVersion: ApprovedLensVersion | null,
   serviceClient: Awaited<ReturnType<typeof createServiceClient>>
 ) {
   try {
@@ -172,22 +278,12 @@ async function generatePodcastBackground(
     //    match its rhythm and never its content — but only for consumers of `assembleLens`, and
     //    this route was not one.
     //
-    // `lens_type` is REQUIRED in the SELECT: the full-document key is `<lens_type>_lens_md`, and
-    // `assembleLens` THROWS on a row that omits the column rather than quietly falling back to the
-    // six-field reconstruction — the silent 59%-of-the-lens degradation U2 exists to end. Narrowing
-    // this SELECT turns the podcast into a loud 500 instead of a quiet regression.
-    let lensMarkdown = ''
-    if (lensVersionId) {
-      const { data: lensVersion } = await serviceClient
-        .from('lens_versions')
-        .select('json_payload, lens_type')
-        .eq('id', lensVersionId)
-        .single()
-
-      if (lensVersion) {
-        lensMarkdown = assembleLensText(lensVersion as LensVersionForAssembly, '')
-      }
-    }
+    // The row arrives from `resolveApprovedLensVersion` (U12 · ENG-256) — the route no longer
+    // reads `lens_versions` itself — and the resolver's shared column list carries `lens_type`,
+    // which `assembleLens` REQUIRES: the full-document key is `<lens_type>_lens_md`, and a row
+    // without the column throws rather than quietly falling back to the six-field reconstruction —
+    // the silent 59%-of-the-lens degradation U2 exists to end.
+    const lensMarkdown = lensVersion ? assembleLensText(lensVersion, '') : ''
 
     // Build multi-article prompt input
     const articleSummaries = articles.map((a, i) => ({
@@ -198,12 +294,21 @@ async function generatePodcastBackground(
       date: a.date,
     }))
 
+    // `lensPromptWithoutConstraints` is a DELIBERATE choice, not a decoration: this is a spoken
+    // broadcast script, where the writer's audio arms also carry no constraints block (a paragraph-
+    // sentence cap is a category error over dialogue). The named helper is what the structural
+    // bare-interpolation guard in `writer-constraints.test.ts` scans for — a bare interpolation of
+    // the lens here is indistinguishable from a site that forgot to decide.
+    const lensBlock = lensMarkdown
+      ? `## Creator Lens (Brand Voice)\n${lensPromptWithoutConstraints(lensMarkdown)}`
+      : '(No creator lens — use neutral professional news tone)'
+
     const userPrompt = `## Topic: ${topic}
 
 ## Articles to Cover (${articles.length} stories)
 ${JSON.stringify(articleSummaries, null, 2)}
 
-${lensMarkdown ? `## Creator Lens (Brand Voice)\n${lensMarkdown}` : '(No creator lens — use neutral professional news tone)'}
+${lensBlock}
 
 Generate a 3–5 minute news roundup podcast script covering all ${articles.length} stories above. Each story should get roughly equal coverage (30–60 seconds each).`
 

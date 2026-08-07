@@ -14,7 +14,11 @@ import {
   resolveWriterConstraints,
 } from '@/lib/clients/lens-writer-constraints'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
-import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
+import {
+  findWorkspaceMasterLensId,
+  resolveApprovedLensVersion,
+  type ApprovedLensResolution,
+} from '@/lib/lens/approved-lens'
 import {
   deriveConstraintsFromLens,
   NO_LENS_SENTINEL,
@@ -78,20 +82,42 @@ export default async function OnboardClientPage({ params }: Params) {
     ])
 
   // Master Lens Definitive lookup — Step 5 gate (R1) + stale-badge timestamp.
+  //
+  // Resolved through `resolveApprovedLensVersion` (R38 · ENG-256), NOT `is_current AND
+  // is_definitive`: the promoted row stops being current the moment the lens is re-generated
+  // (`approved-lens.ts` documents the window), so the conjunction matched zero rows for exactly
+  // the workspaces it mattered to — and the Definitive badge silently blanked as though the lens
+  // had never been promoted. The resolver keeps the states apart: `definitive` lights the badge
+  // whether or not the promoted row is still current; `awaiting_promotion` (a master lens nobody
+  // has promoted yet) is genuinely not-definitive; `error` leaves the badge dark, which is the
+  // fail-closed direction for a gate, and is REPORTED (here for the lookup, below for the
+  // resolution, where the same resolution feeds the `applied` provenance card — one read, one
+  // belief, for both consumers).
+  //
+  // The lens id comes from `findWorkspaceMasterLensId` — the lens ROW, which exists independently
+  // of any VERSION row. Keying on the current master version (`masterLens`) would send the badge
+  // dark in the master-lens saver's own documented stranding window (three PostgREST calls, no
+  // transaction: a process death after the `is_current` clear leaves a Definitive version with NO
+  // current row) — exactly while generation still serves the approved voice. And it is not
+  // `workspace.lens_id` either: that denormalised pointer is the pair-can-disagree read the
+  // writer-constraints card below already refuses to trust.
   let masterLensDefinitiveSet = false
   let masterLensDefinitiveAt: string | null = null
-  if (workspace.lens_id) {
-    const { data: definitiveRow } = await service
-      .from('lens_versions')
-      .select('created_at')
-      .eq('lens_id', workspace.lens_id)
-      .eq('lens_type', 'master')
-      .eq('is_current', true)
-      .eq('is_definitive', true)
-      .maybeSingle()
-    if (definitiveRow) {
+  let approvedResolution: ApprovedLensResolution | null = null
+  const masterLensRef = await findWorkspaceMasterLensId(service, workspaceId)
+  if (!masterLensRef.ok) {
+    console.error('[onboard] master lens lookup failed', { workspaceId })
+    await reportOpsAlert(service, {
+      kind: 'master_lens_lookup_failed',
+      dedupeKey: workspaceId,
+      message: `Master-lens lookup failed for workspace ${workspace.name}`,
+      context: { workspaceId },
+    })
+  } else if (masterLensRef.lensId) {
+    approvedResolution = await resolveApprovedLensVersion(service, masterLensRef.lensId)
+    if (approvedResolution.outcome === 'definitive') {
       masterLensDefinitiveSet = true
-      masterLensDefinitiveAt = (definitiveRow as { created_at?: string }).created_at ?? null
+      masterLensDefinitiveAt = approvedResolution.version.created_at ?? null
     }
   }
 
@@ -306,10 +332,13 @@ export default async function OnboardClientPage({ params }: Params) {
    * Resolving it here also gives `resolveApprovedLensVersion`'s widened select its consumer: the
    * `writer_*` columns it carries are read by `resolveWriterConstraints` on the very row the writer
    * would use, rather than re-queried and possibly disagreeing.
+   *
+   * `approvedResolution` is the SAME resolution the Definitive badge above rendered from — one
+   * read, so the badge and this card cannot hold different beliefs about one promotion.
    */
   let applied: { versionId: string | null; confirmed: boolean } | null = null
-  if (masterLens) {
-    const approved = await resolveApprovedLensVersion(service, masterLens.lensId)
+  if (masterLens && approvedResolution) {
+    const approved = approvedResolution
     if (approved.outcome === 'error') {
       // `error` leaves `applied` null — "we could not find out" is not "they agree", and the card
       // suppresses the provenance claim rather than asserting one on a failed read.

@@ -9,7 +9,9 @@
  *   2. it creates a workspace-scoped `content_outputs` feed row (the feed's source of truth) —
  *      which, per the schema, is FK-bound to a `runs` row (`content_outputs.run_id`/`content` are both
  *      NOT NULL), so the bridge first creates a lightweight `runs` row anchored to the workspace's
- *      current lens + a video format spec.
+ *      APPROVED lens version (via `resolveApprovedLensVersion`, R40) + a video format spec. When
+ *      no approved version exists to pin, a POST-SPEND link still lands — with a NULL voice pin
+ *      and the reason recorded — because a paid generation must never vanish from the feed.
  *
  * The generation table stays `publisher_id`-owned; the workspace column + the `content_outputs` row
  * are the workspace boundary. Reads that the agent can reach MUST filter on `client_workspace_id`
@@ -24,6 +26,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { categoryForModality, type ContentModality } from '@/lib/content/format-intent'
 import type { Source } from '@/lib/content/sources'
 import type { ContentClass } from '@/lib/content/content-class'
@@ -92,46 +95,98 @@ async function findExistingFeedRow(
 }
 
 /**
- * Resolve the NOT-NULL FK anchors a `runs` row needs (`lens_version_id`, `format_spec_id`) for this
- * workspace + modality. Returns nulls (never throws) when the workspace has no lens or no active
- * spec of the modality's category — the caller degrades to "not linked" rather than 500ing.
+ * The lens half of a run's anchors, as a discriminated pair: either a pinned APPROVED version or
+ * a null pin WITH the reason it is null. The reason lives here — the one derivation — so no call
+ * site re-maps outcomes to strings (and no call site can drift).
+ */
+type LensPin =
+  | { lensVersionId: string; lensReason?: undefined }
+  | { lensVersionId: null; lensReason: string }
+
+/**
+ * Resolve the workspace's voice pin through `resolveApprovedLensVersion` (R40 · ENG-256): the run
+ * is pinned to the APPROVED version. The old newest-`is_current` read meant that after a
+ * re-generate, every agent media run — and every downstream reader of the pinned version — ran on
+ * an unapproved draft, the exact defect U3 closed for the other two readers. Outcome by outcome:
+ *
+ *   - `definitive`         → pin it (the approved voice, whether or not it is still current). On
+ *                            personal workspaces this INCLUDES the legacy definitive qa/sample
+ *                            rows promoted before the master-only rule: personal behavior aligns
+ *                            with the shared resolver (R26 — orchestrator and brand-identity have
+ *                            served definitive-first since #511), it is not frozen at the old
+ *                            newest-current read.
+ *   - `newest_current`     → pin it (sample/qa lenses with no definitive version — the ordinary
+ *                            personal-workspace arm).
+ *   - `awaiting_promotion` → NO pin. A master lens nobody has promoted has no approved voice;
+ *                            silently degrading to its draft is the bug this replaces.
+ *   - `none` / `error`     → no pin, with the true cause named — a read failure is not "no lens",
+ *                            and a discarded `client_workspaces` read error is not "workspace has
+ *                            no lens" either (each gets its own reason).
+ */
+async function resolveLensPin(
+  serviceClient: SupabaseClient,
+  workspaceId: string,
+): Promise<LensPin> {
+  const { data: ws, error: wsError } = await serviceClient
+    .from('client_workspaces')
+    .select('lens_id')
+    .eq('id', workspaceId)
+    .maybeSingle()
+  if (wsError) {
+    console.error('[media-bridge] workspace lens lookup failed', {
+      workspaceId,
+      error: wsError.message,
+    })
+    return { lensVersionId: null, lensReason: 'workspace lens lookup failed (transient read error — retryable)' }
+  }
+  const lensId = (ws as { lens_id?: string | null } | null)?.lens_id ?? null
+  if (!lensId) return { lensVersionId: null, lensReason: 'workspace has no lens' }
+
+  const resolution = await resolveApprovedLensVersion(serviceClient, lensId)
+  switch (resolution.outcome) {
+    case 'definitive':
+    case 'newest_current':
+      return { lensVersionId: resolution.version.id }
+    case 'awaiting_promotion':
+      return {
+        lensVersionId: null,
+        lensReason: 'workspace master lens is awaiting promotion — refusing to pin an unapproved draft',
+      }
+    case 'none':
+      return { lensVersionId: null, lensReason: 'workspace lens has no versions' }
+    case 'error':
+      return { lensVersionId: null, lensReason: 'approved-lens resolution failed (retryable)' }
+  }
+}
+
+/**
+ * Resolve the anchors a `runs` row needs (`lens_version_id`, `format_spec_id`) for this workspace
+ * + modality. Never throws. The two reads are independent, so they run in parallel.
+ *
+ * `format_spec_id` stays a hard requirement (NOT NULL, no meaningful absence). The lens pin is a
+ * {@link LensPin}: `runs.lens_version_id` is nullable (migration
+ * `20260807_runs_lens_version_id_nullable.sql`) precisely so a POST-SPEND caller can link a paid
+ * generation with no voice pin rather than lose it from the feed — see the policy note at the
+ * `linkGenerationToWorkspace` call site.
  */
 async function resolveRunAnchors(
   serviceClient: SupabaseClient,
   workspaceId: string,
   modality: ContentModality,
-): Promise<{ lensVersionId: string | null; formatSpecId: string | null }> {
-  const { data: ws } = await serviceClient
-    .from('client_workspaces')
-    .select('lens_id')
-    .eq('id', workspaceId)
-    .maybeSingle()
-  const lensId = (ws as { lens_id?: string | null } | null)?.lens_id ?? null
-
-  let lensVersionId: string | null = null
-  if (lensId) {
-    const { data: lv } = await serviceClient
-      .from('lens_versions')
+): Promise<LensPin & { formatSpecId: string | null }> {
+  const [lensPin, spec] = await Promise.all([
+    resolveLensPin(serviceClient, workspaceId),
+    serviceClient
+      .from('format_specs')
       .select('id')
-      .eq('lens_id', lensId)
-      .eq('is_current', true)
-      .order('version_number', { ascending: false })
+      .eq('is_active', true)
+      .eq('format', categoryForModality(modality))
+      .order('spec_name')
       .limit(1)
-      .maybeSingle()
-    lensVersionId = (lv as { id?: string } | null)?.id ?? null
-  }
-
-  const { data: spec } = await serviceClient
-    .from('format_specs')
-    .select('id')
-    .eq('is_active', true)
-    .eq('format', categoryForModality(modality))
-    .order('spec_name')
-    .limit(1)
-    .maybeSingle()
-  const formatSpecId = (spec as { id?: string } | null)?.id ?? null
-
-  return { lensVersionId, formatSpecId }
+      .maybeSingle(),
+  ])
+  const formatSpecId = ((spec.data ?? null) as { id?: string } | null)?.id ?? null
+  return { ...lensPin, formatSpecId }
 }
 
 /**
@@ -191,13 +246,20 @@ export async function linkGenerationToWorkspace(params: {
     return { linked: true, created: false, contentOutputId: existing.id, runId: existing.run_id }
   }
 
-  // 4. Resolve the run anchors; degrade gracefully if the workspace isn't set up for a run.
-  const { lensVersionId, formatSpecId } = await resolveRunAnchors(serviceClient, workspaceId, modality)
-  if (!lensVersionId || !formatSpecId) {
-    return {
-      linked: false,
-      reason: !lensVersionId ? 'workspace has no current lens version' : 'no active video format spec',
-    }
+  // 4. Resolve the run anchors. This is a POST-SPEND path — the generation is already paid — so
+  //    the policy is: NEVER lose a paid generation from the feed. A missing voice pin does not
+  //    refuse the link; the run is created with `lens_version_id: null` and the reason recorded in
+  //    its metadata (R40 still holds — no draft is ever pinned; there is simply no voice). Only a
+  //    missing format spec still refuses, because `runs.format_spec_id` has no meaningful absence.
+  //    Contrast `createStoryboardFeedItem` below: PRE-SPEND, so it refuses instead.
+  const anchors = await resolveRunAnchors(serviceClient, workspaceId, modality)
+  if (!anchors.formatSpecId) {
+    return { linked: false, reason: 'no active video format spec' }
+  }
+  if (anchors.lensVersionId === null) {
+    console.warn(
+      `[media-bridge] linking ${generationRef.table}/${genId} with NO voice pin: ${anchors.lensReason}`,
+    )
   }
 
   // 5. Create the lightweight run (anchored to the workspace + human actor) + the feed row.
@@ -205,15 +267,24 @@ export async function linkGenerationToWorkspace(params: {
     .from('runs')
     .insert({
       publisher_id: actorUserId,
-      lens_version_id: lensVersionId,
-      format_spec_id: formatSpecId,
+      lens_version_id: anchors.lensVersionId,
+      format_spec_id: anchors.formatSpecId,
       // Track the real generation state, not a blanket 'completed': the in-flight run watcher keys
       // its pending-indicator + completion-toast off runs.status ('processing' is in-flight;
       // 'completed'/'failed' are terminal). Later transitions are kept in lockstep via the sync path.
       status: videoStatus,
       client_workspace_id: workspaceId,
       ...(conversationId ? { conversation_id: conversationId } : {}),
-      metadata: { agent_media: { table: generationRef.table, id: genId, modality } },
+      metadata: {
+        agent_media: {
+          table: generationRef.table,
+          id: genId,
+          modality,
+          // The recorded half of the no-pin policy: WHY this run carries no voice. Absent on a
+          // pinned run, so its presence is itself the marker.
+          ...(anchors.lensVersionId === null ? { lens_unpinned_reason: anchors.lensReason } : {}),
+        },
+      },
     })
     .select('id')
     .single()
@@ -268,7 +339,7 @@ export interface CreateStoryboardResult {
  * fires; the render only runs after the operator approves.
  *
  * Reuses {@link resolveRunAnchors} so the run's NOT-NULL `lens_version_id`/`format_spec_id` come from
- * the workspace's current lens + the active video format spec. Returns `{ ok: false, reason }` (never
+ * the workspace's approved lens version + the active video format spec. Returns `{ ok: false, reason }` (never
  * throws) when the workspace isn't set up for a run, so the caller surfaces a clear message.
  */
 export async function createStoryboardFeedItem(params: {
@@ -302,20 +373,25 @@ export async function createStoryboardFeedItem(params: {
     scene_id: section.scene_id || randomUUID(),
   }))
 
-  const { lensVersionId, formatSpecId } = await resolveRunAnchors(serviceClient, workspaceId, 'video')
-  if (!lensVersionId || !formatSpecId) {
-    return {
-      ok: false,
-      reason: !lensVersionId ? 'workspace has no current lens version' : 'no active video format spec',
-    }
+  // PRE-SPEND: no credits have been charged yet (the render fires only after operator approval),
+  // so refusing here loses nothing — and the reason is SURFACED, not swallowed: the one caller
+  // (`executeGenerateVideo`, multi-scene arm) returns it to the operator as
+  // "Storyboard could not be saved: <reason>". Contrast the POST-SPEND link above, which links
+  // with a null pin instead.
+  const anchors = await resolveRunAnchors(serviceClient, workspaceId, 'video')
+  if (anchors.lensVersionId === null) {
+    return { ok: false, reason: anchors.lensReason }
+  }
+  if (!anchors.formatSpecId) {
+    return { ok: false, reason: 'no active video format spec' }
   }
 
   const { data: run, error: runErr } = await serviceClient
     .from('runs')
     .insert({
       publisher_id: actorUserId,
-      lens_version_id: lensVersionId,
-      format_spec_id: formatSpecId,
+      lens_version_id: anchors.lensVersionId,
+      format_spec_id: anchors.formatSpecId,
       status: 'draft',
       client_workspace_id: workspaceId,
       ...(conversationId ? { conversation_id: conversationId } : {}),

@@ -1,0 +1,16 @@
+-- U12 review round 2 (ENG-256): a paid agent-media generation must never vanish from the feed.
+--
+-- `linkGenerationToWorkspace` (media-bridge) anchors every workspace feed row to a lightweight
+-- `runs` row. When the workspace has no APPROVED lens version to pin — master lens awaiting
+-- promotion, a lens with no versions, or a transient resolution failure — R40 forbids pinning a
+-- draft, and with this column NOT NULL the bridge could only refuse the whole link, leaving a
+-- PAID generation invisible in the workspace feed (a silent no-show the operator never learns
+-- about). Policy decision (PR #536 review): POST-SPEND paths link with NO voice pin and record
+-- the reason in run metadata (`agent_media.lens_unpinned_reason`); PRE-SPEND paths (the
+-- storyboard, before any credits are charged) still refuse with the named reason.
+--
+-- The automation pipeline's own runs are unaffected: `prepareRun` resolves the approved lens
+-- FIRST and throws a typed, loud refusal before any insert, so it never relied on this constraint
+-- to catch a missing voice. Readers already tolerate an absent pin — the FK join simply returns
+-- no row, and `loadRunLensText` renders that as the empty brand block.
+ALTER TABLE public.runs ALTER COLUMN lens_version_id DROP NOT NULL;

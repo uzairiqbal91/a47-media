@@ -8,10 +8,15 @@ import type { PodcastEpisode } from '@/types/podcast'
 import { Loader2, ChevronDown, ChevronUp, Trash2, AlertCircle, Radio } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
+/**
+ * The voice picker offers LENSES, not lens versions (U12 · ENG-256): the generate route resolves
+ * the approved version server-side via `resolveApprovedLensVersion` and refuses a request-supplied
+ * `lensVersionId` outright — the request may choose which of the operator's own lenses speaks,
+ * never which version of it.
+ */
 interface LensOption {
   id: string
   name: string
-  versionId: string
 }
 
 interface PodcastPageClientProps {
@@ -93,7 +98,7 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           topic: trimmedTopic,
-          lensVersionId: selectedLens || undefined,
+          lensId: selectedLens || undefined,
         }),
       })
 
@@ -204,7 +209,7 @@ export function PodcastPageClient({ lensOptions }: PodcastPageClientProps) {
             >
               <option value="">Neutral tone</option>
               {lensOptions.map((lens) => (
-                <option key={lens.versionId} value={lens.versionId}>
+                <option key={lens.id} value={lens.id}>
                   {lens.name}
                 </option>
               ))}

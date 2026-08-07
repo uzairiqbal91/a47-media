@@ -10,6 +10,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readApprovedLensVersionColumns } from './version-columns-helper'
 import {
   containFidelitySample,
   buildContainedBlock,
@@ -242,9 +243,21 @@ describe('the podcast path is contained too (R27)', () => {
     expect(code).not.toMatch(/JSON\.stringify\(content\)/)
   })
 
-  it('selects lens_type, without which the assembly would refuse the row', () => {
+  it('takes the version from the approved-lens spine, whose column list carries lens_type', () => {
+    // U12 (ENG-256): the route no longer reads `lens_versions` itself — the request cannot choose
+    // the voice, so the row arrives from `resolveApprovedLensVersion`. The assembly's `lens_type`
+    // precondition therefore lives in the resolver's shared VERSION_COLUMNS, read through the ONE
+    // shared parser (`version-columns-helper.ts`, also used by writer-constraints.test.ts) and
+    // pinned as WHOLE tokens — a substring match would be satisfied from inside another column
+    // name.
     const route = readFileSync(ROUTE, 'utf8')
-    expect(route).toMatch(/\.select\(\s*'json_payload,\s*lens_type'\s*\)/)
+    expect(route).toMatch(/from '@\/lib\/lens\/approved-lens'/)
+    expect(route).toMatch(/resolveApprovedLensVersion\(/)
+    expect(route).not.toMatch(/from\('lens_versions'\)/)
+
+    const columns = readApprovedLensVersionColumns()
+    expect(columns).toContain('lens_type')
+    expect(columns).toContain('json_payload')
   })
 
   it('the assembly really does refuse a row without lens_type', () => {

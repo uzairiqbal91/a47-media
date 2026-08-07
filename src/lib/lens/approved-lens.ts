@@ -59,6 +59,8 @@ export interface ApprovedLensVersion {
   is_definitive: boolean | null
   lens_type: string | null
   json_payload: Record<string, unknown> | null
+  /** Row creation time — the onboarding Definitive badge renders the promoted version's date. */
+  created_at?: string | null
   writer_max_sentence_words?: number | null
   writer_max_paragraph_sentences?: number | null
   writer_forbid_body_questions?: boolean | null
@@ -102,7 +104,7 @@ export type ApprovedLensResolution =
  * the property composition would have given for free.
  */
 const VERSION_COLUMNS =
-  'id, version_number, is_definitive, lens_type, json_payload, writer_max_sentence_words, writer_max_paragraph_sentences, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
+  'id, version_number, is_definitive, lens_type, json_payload, created_at, writer_max_sentence_words, writer_max_paragraph_sentences, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
 
 /**
  * Resolve the approved version of `lensId`.
@@ -170,6 +172,58 @@ export async function resolveApprovedLensVersion(
     rows[0],
   )
   return { outcome: 'newest_current', version: newest }
+}
+
+/**
+ * The workspace's master lens ID — the one lookup every workspace-scoped reader of the approved
+ * MASTER lens starts from (U12 review · ENG-256).
+ *
+ * ─── Why the lens ROW, not `client_workspaces.lens_id` and not the current version ───
+ *
+ * Two wrong keys were in circulation:
+ *
+ *   1. `workspace.lens_id` is a denormalised pointer resolved separately from everything else —
+ *      the onboarding page's writer-constraints card already refuses to trust it ("a pair that can
+ *      disagree"), yet the guideline routes were resolving the voice through it.
+ *   2. "The current master version's lens id" requires a CURRENT master row to exist. The
+ *      master-lens saver documents its own stranding window (three PostgREST calls, no
+ *      transaction: a process death after the `is_current` clear leaves a lens with a Definitive
+ *      version and NO current row). In that window generation still serves the approved voice —
+ *      but any reader keyed on the current row goes dark.
+ *
+ * The lens ROW — `lenses` by `(client_workspace_id, lens_type='master')`, non-archived — exists
+ * independently of both, so this is the key all three workspace surfaces (guideline generate,
+ * question generator, onboarding badge) now share.
+ *
+ * Three-way result, same discipline as everything else in this module: `lensId: null` means the
+ * workspace genuinely has no master lens; `ok: false` means we could not find out — and callers
+ * must keep those apart (a failed read rendered as "no lens" sends an operator hunting for a lens
+ * that is sitting right there).
+ */
+export type WorkspaceMasterLensRef =
+  | { ok: true; lensId: string | null }
+  | { ok: false }
+
+export async function findWorkspaceMasterLensId(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<WorkspaceMasterLensRef> {
+  const { data, error } = await client
+    .from('lenses')
+    .select('id')
+    .eq('client_workspace_id', workspaceId)
+    .eq('lens_type', 'master')
+    .is('archived_at', null)
+    .maybeSingle()
+
+  if (error) {
+    console.error('[approved-lens] workspace master lens lookup failed', {
+      workspaceId,
+      error: error.message,
+    })
+    return { ok: false }
+  }
+  return { ok: true, lensId: (data as { id?: string } | null)?.id ?? null }
 }
 
 /**
