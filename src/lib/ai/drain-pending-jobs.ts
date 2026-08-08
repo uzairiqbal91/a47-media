@@ -181,10 +181,13 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
         ? row.options as Record<string, unknown>
         : {}
 
-      // Ensure a webhook callback. AI Videos stores callbackUrl in options;
-      // Story Studio's routeShot doesn't — without it BytePlus is never told to
-      // call /api/webhook/byteplus-video and the job can never complete on its
-      // own (the poll-byteplus cron is the secondary safety net).
+      // Ensure a webhook callback. NOTHING stores callbackUrl in options any more — the AI
+      // Videos route stopped, because `options` is returned to the browser by its list endpoint
+      // and the URL carries the shared webhook secret — so this is now the only place a queued
+      // BytePlus row gets one. Without it BytePlus is never told to call
+      // /api/webhook/byteplus-video and the job can never complete on its own (the
+      // poll-byteplus cron is the secondary safety net). Only the in-memory `opts` is amended;
+      // the row's stored options are never written back, which is what keeps the secret out.
       if (!opts.callbackUrl) {
         const webhookSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
         const siteUrl = process.env.NEXT_PUBLIC_SITE_URL

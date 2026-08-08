@@ -8,7 +8,7 @@ import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-vide
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelResolutionChoices, getModelResolutionDefault, getModelAudioDefault, klingMotionCapSeconds } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, klingMotionCapSeconds, normalizeModelResolution, resolveModelImageUrl, validateVideoModelMediaShape } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -46,7 +46,7 @@ function isValidFrameUrl(url: string | undefined, userId: string): boolean {
   if (!url) return true
   // Allow user's own Supabase uploads (normal path) OR BytePlus CDN URLs only (swap-frame CDN immediate serve)
   // Note: isBytePlusCdnHost excludes Supabase hostname to prevent cross-user access via other users' upload paths
-  return url.startsWith(`${FRAME_URL_PREFIX}${userId}/uploads/`) || isBytePlusCdnHost(url)
+  return isOwnSupabaseUpload(url, userId) || isBytePlusCdnHost(url)
 }
 // isOwnSupabaseUpload (strict, parse-based ownership guard for Gemini inputs) now lives in
 // '@/lib/ai/upload-url-guard' so its bypass-defense is independently unit-testable.
@@ -211,39 +211,32 @@ export async function POST(req: NextRequest) {
 
   const negativePromptStr = (typeof negativePrompt === 'string' ? negativePrompt : undefined)
 
-  // I2V requires an image URL
-  if (modelConfig.requiresImage) {
-    const imgUrl = safeOptions.imgUrl || safeOptions.img_url
-    if (!imgUrl || typeof imgUrl !== 'string') {
-      return NextResponse.json({ error: 'An image is required for Image-to-Video' }, { status: 400 })
-    }
-  }
-
-  // R2V requires references
-  if (modelConfig.requiresReferences) {
-    const media = safeOptions.media
-    if (!Array.isArray(media) || media.length === 0) {
-      return NextResponse.json({ error: 'At least one reference is required for Reference-to-Video' }, { status: 400 })
-    }
-    if (media.length > 5) {
-      return NextResponse.json({ error: 'Maximum 5 references allowed' }, { status: 400 })
-    }
+  const mediaShapeError = validateVideoModelMediaShape(model, safeOptions)
+  if (mediaShapeError) {
+    return NextResponse.json({ error: mediaShapeError }, { status: 400 })
   }
 
   // Validate Wan I2V/R2V image URLs — must be user's own Supabase uploads
   if (provider === 'dashscope') {
     if (modelConfig.requiresImage) {
-      const imgUrl = String(safeOptions.imgUrl || safeOptions.img_url || '')
-      if (!imgUrl.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+      // One alias precedence, shared with the persist step below — see resolveModelImageUrl.
+      const imgUrl = resolveModelImageUrl(safeOptions) ?? ''
+      if (!isOwnSupabaseUpload(imgUrl, user.id)) {
         return NextResponse.json({ error: 'Image URLs must be uploaded through the upload endpoint' }, { status: 400 })
       }
     }
     if (modelConfig.requiresReferences && Array.isArray(safeOptions.media)) {
       const media = safeOptions.media as Array<{ url?: string }>
       for (const m of media) {
-        if (typeof m.url !== 'string' || !m.url.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
+        if (typeof m.url !== 'string' || !isOwnSupabaseUpload(m.url, user.id)) {
           return NextResponse.json({ error: 'Reference image URLs must be uploaded through the upload endpoint' }, { status: 400 })
         }
+      }
+    }
+    const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
+    if (safeOptions.audioUrl && supportsAudio) {
+      if (typeof safeOptions.audioUrl !== 'string' || !isOwnSupabaseUpload(safeOptions.audioUrl, user.id)) {
+        return NextResponse.json({ error: 'Invalid audio URL' }, { status: 400 })
       }
     }
   }
@@ -289,6 +282,76 @@ export async function POST(req: NextRequest) {
       const msg = `${parts.join(' and ')}. Please regenerate using Swap Frame.`
       return NextResponse.json({ error: msg }, { status: 410 })
     }
+  }
+
+  // Validate Seedance 2.0 multimodal references. This runs HERE — above `createServiceClient()`
+  // and the charge — because every other media guard does, and because URL ownership is the
+  // half that must not be reachable after service access. It is deliberately ONE copy: an
+  // earlier draft added a second ownership loop up in the byteplus block, which both shadowed
+  // this block's specific messages ("Each reference must have a URL" became a re-upload
+  // instruction for a field the caller never sent) and let `url: ''` through, since
+  // isValidFrameUrl treats an absent URL as nothing to check.
+  const isSeedance2Model = isSeedance2(model)
+  let validatedReferences: Seedance2Reference[] = []
+
+  if (isSeedance2Model && Array.isArray(safeOptions.references)) {
+    const refs = safeOptions.references as unknown[]
+    const VALID_ROLES: Seedance2ReferenceRole[] = ['first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio']
+
+    // Count by type
+    let imageCount = 0, videoCount = 0, audioCount = 0
+    let hasFirstLastFrame = false
+    let hasReferenceRoles = false
+
+    for (const entry of refs) {
+      // The array comes off the request body, so `as Array<Record<string, unknown>>` is a
+      // compile-time assertion only: a `references: [null]` post would TypeError on `.url`
+      // and surface as a 500 echoing the internal message instead of this 400.
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        return NextResponse.json({ error: 'Each reference must be an object with a URL' }, { status: 400 })
+      }
+      const ref = entry as Record<string, unknown>
+      if (!ref.url || typeof ref.url !== 'string') {
+        return NextResponse.json({ error: 'Each reference must have a URL' }, { status: 400 })
+      }
+      if (!ref.role || !VALID_ROLES.includes(ref.role as Seedance2ReferenceRole)) {
+        return NextResponse.json({ error: `Invalid reference role: ${ref.role}` }, { status: 400 })
+      }
+      // SSRF: validate URL is user's own upload or BytePlus CDN
+      if (!isValidFrameUrl(ref.url as string, user.id)) {
+        return NextResponse.json({ error: 'Reference URLs must be uploaded through the upload endpoint' }, { status: 400 })
+      }
+
+      const role = ref.role as Seedance2ReferenceRole
+      if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
+      if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
+
+      if (ref.type === 'image' || role === 'first_frame' || role === 'last_frame' || role === 'reference_image') imageCount++
+      if (ref.type === 'video' || role === 'reference_video') videoCount++
+      if (ref.type === 'audio' || role === 'reference_audio') audioCount++
+    }
+
+    // Mutual exclusivity: first/last frame cannot mix with reference_* roles
+    if (hasFirstLastFrame && hasReferenceRoles) {
+      return NextResponse.json({ error: 'First/last frame mode and multimodal reference mode cannot be combined' }, { status: 400 })
+    }
+
+    // Count limits
+    if (imageCount > 9) return NextResponse.json({ error: 'Maximum 9 reference images allowed' }, { status: 400 })
+    if (videoCount > 3) return NextResponse.json({ error: 'Maximum 3 reference videos allowed' }, { status: 400 })
+    if (audioCount > 3) return NextResponse.json({ error: 'Maximum 3 reference audio files allowed' }, { status: 400 })
+    if (refs.length > 12) return NextResponse.json({ error: 'Maximum 12 total references allowed' }, { status: 400 })
+
+    // Audio requires at least one image or video
+    if (audioCount > 0 && imageCount === 0 && videoCount === 0) {
+      return NextResponse.json({ error: 'Audio references require at least one image or video' }, { status: 400 })
+    }
+
+    validatedReferences = (refs as Array<Record<string, unknown>>).map(r => ({
+      type: r.type as 'image' | 'video' | 'audio',
+      url: r.url as string,
+      role: r.role as Seedance2ReferenceRole,
+    }))
   }
 
   // Validate Gemini attach images — must be the user's own Supabase uploads (before any charge)
@@ -465,63 +528,6 @@ export async function POST(req: NextRequest) {
     && providerCap !== null
     && (providerActiveCount === null || providerActiveCount >= providerCap)
 
-  // Validate Seedance 2.0 multimodal references
-  const isSeedance2Model = isSeedance2(model)
-  let validatedReferences: Seedance2Reference[] = []
-
-  if (isSeedance2Model && Array.isArray(safeOptions.references)) {
-    const refs = safeOptions.references as Array<Record<string, unknown>>
-    const VALID_ROLES: Seedance2ReferenceRole[] = ['first_frame', 'last_frame', 'reference_image', 'reference_video', 'reference_audio']
-
-    // Count by type
-    let imageCount = 0, videoCount = 0, audioCount = 0
-    let hasFirstLastFrame = false
-    let hasReferenceRoles = false
-
-    for (const ref of refs) {
-      if (!ref.url || typeof ref.url !== 'string') {
-        return NextResponse.json({ error: 'Each reference must have a URL' }, { status: 400 })
-      }
-      if (!ref.role || !VALID_ROLES.includes(ref.role as Seedance2ReferenceRole)) {
-        return NextResponse.json({ error: `Invalid reference role: ${ref.role}` }, { status: 400 })
-      }
-      // SSRF: validate URL is user's own upload or BytePlus CDN
-      if (!isValidFrameUrl(ref.url as string, user.id)) {
-        return NextResponse.json({ error: 'Reference URLs must be uploaded through the upload endpoint' }, { status: 400 })
-      }
-
-      const role = ref.role as Seedance2ReferenceRole
-      if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
-      if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
-
-      if (ref.type === 'image' || role === 'first_frame' || role === 'last_frame' || role === 'reference_image') imageCount++
-      if (ref.type === 'video' || role === 'reference_video') videoCount++
-      if (ref.type === 'audio' || role === 'reference_audio') audioCount++
-    }
-
-    // Mutual exclusivity: first/last frame cannot mix with reference_* roles
-    if (hasFirstLastFrame && hasReferenceRoles) {
-      return NextResponse.json({ error: 'First/last frame mode and multimodal reference mode cannot be combined' }, { status: 400 })
-    }
-
-    // Count limits
-    if (imageCount > 9) return NextResponse.json({ error: 'Maximum 9 reference images allowed' }, { status: 400 })
-    if (videoCount > 3) return NextResponse.json({ error: 'Maximum 3 reference videos allowed' }, { status: 400 })
-    if (audioCount > 3) return NextResponse.json({ error: 'Maximum 3 reference audio files allowed' }, { status: 400 })
-    if (refs.length > 12) return NextResponse.json({ error: 'Maximum 12 total references allowed' }, { status: 400 })
-
-    // Audio requires at least one image or video
-    if (audioCount > 0 && imageCount === 0 && videoCount === 0) {
-      return NextResponse.json({ error: 'Audio references require at least one image or video' }, { status: 400 })
-    }
-
-    validatedReferences = refs.map(r => ({
-      type: r.type as 'image' | 'video' | 'audio',
-      url: r.url as string,
-      role: r.role as Seedance2ReferenceRole,
-    }))
-  }
-
   // Validate and clamp duration/resolution for cost calculation. Bounds come from the model's
   // OWN registry entry (R12/ENG-205 U3), not provider conditionals — the old ternary chains
   // made every new provider silently inherit the last branch's defaults (Kling would have
@@ -553,10 +559,7 @@ export async function POST(req: NextRequest) {
   // client strings through for non-google providers, so resolution:'1080p' on seedance-2-0
   // billed 2 credits/s for output the model cannot produce. Only non-form callers could
   // reach that — the form only offers registry choices.
-  const requestedResolution = typeof safeOptions.resolution === 'string' ? safeOptions.resolution : undefined
-  const resolution = requestedResolution && getModelResolutionChoices(model).includes(requestedResolution)
-    ? requestedResolution
-    : getModelResolutionDefault(model)
+  const resolution = normalizeModelResolution(model, safeOptions.resolution)
 
   // Calculate total credit cost (model-aware)
   // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
@@ -589,7 +592,12 @@ export async function POST(req: NextRequest) {
   // Build provider-specific options for DB storage
   let providerOpts: Record<string, unknown>
 
-  // Build webhook callback URL (shared by both Seedance 1.5 and 2.0)
+  // Build webhook callback URL (shared by both Seedance 1.5 and 2.0). Like Kling's below, it is
+  // deliberately NOT part of `providerOpts`: that object is persisted to the row and the list
+  // endpoint returns `options` verbatim to the owner, so storing this would hand every signed-in
+  // user the global BYTEPLUS_WEBHOOK_SECRET — and /api/webhook/byteplus-video authenticates on
+  // that token alone, resolving the row from the request body with no ownership check. It is
+  // spread in at submit time instead (the drain ensure-defaults it for queued rows).
   let callbackUrl: string | undefined
   const webhookSecret = process.env.BYTEPLUS_WEBHOOK_SECRET
   if (webhookSecret) {
@@ -618,7 +626,6 @@ export async function POST(req: NextRequest) {
       resolution,
       generate_audio: generateAudio,
       watermark: false,
-      callbackUrl,
       references: validatedReferences,
       safetyIdentifier: user.id.replace(/-/g, '').slice(0, 64),
     }
@@ -636,7 +643,6 @@ export async function POST(req: NextRequest) {
       firstFrameUrl: (typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl) || undefined,
       lastFrameUrl: (typeof safeOptions.lastFrameUrl === 'string' && safeOptions.lastFrameUrl) || undefined,
       referenceImageUrl: (typeof safeOptions.referenceImageUrl === 'string' && safeOptions.referenceImageUrl) || undefined,
-      callbackUrl,
     }
 
     providerOpts = seedanceOpts as unknown as Record<string, unknown>
@@ -680,9 +686,18 @@ export async function POST(req: NextRequest) {
           }),
     }
   } else if (provider === 'google') {
-    // Gemini Omni Flash — text-to-video only; just the (validated) aspect ratio
+    const referenceUrls = Array.isArray(safeOptions.referenceUrls)
+      ? (safeOptions.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string')
+      : []
+    // All three media inputs the google dispatch reads are persisted, not just two: the row is
+    // what the lightbox renders, what Try Again replays, and what DELETE walks to reclaim
+    // storage, so a field that reaches the provider but not the row is an orphaned upload and a
+    // retry that silently degrades to pure text-to-video.
     providerOpts = {
       ratio: (['16:9', '9:16'].includes(safeOptions.ratio as string) ? safeOptions.ratio as string : '16:9'),
+      ...(typeof safeOptions.firstFrameUrl === 'string' && safeOptions.firstFrameUrl && { firstFrameUrl: safeOptions.firstFrameUrl }),
+      ...(referenceUrls.length > 0 && { referenceUrls }),
+      ...(typeof safeOptions.editVideoUrl === 'string' && safeOptions.editVideoUrl && { editVideoUrl: safeOptions.editVideoUrl }),
     }
   } else {
     // DashScope (Wan 2.7)
@@ -700,19 +715,19 @@ export async function POST(req: NextRequest) {
         : '16:9')
     }
 
-    // Store I2V image URL and R2V media in options for retry/display
+    // Store I2V image URL and R2V media in options for retry/display. The alias is resolved by
+    // the SAME helper the ownership guard above uses — persisting it last-write-wins while
+    // validating it first-truthy-wins let a request carrying both keys get one URL checked and
+    // the other one submitted to DashScope.
     const opts: Record<string, unknown> = { ...wanOpts }
-    if (safeOptions.imgUrl) opts.imgUrl = safeOptions.imgUrl
-    if (safeOptions.img_url) opts.imgUrl = safeOptions.img_url
+    const persistedImgUrl = resolveModelImageUrl(safeOptions)
+    if (persistedImgUrl) opts.imgUrl = persistedImgUrl
     if (Array.isArray(safeOptions.media)) opts.media = safeOptions.media
 
     // Audio URL — only for models with supportsAudio flag (e.g. Wan 2.7 T2V/I2V)
     const supportsAudio = 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
     if (safeOptions.audioUrl && supportsAudio) {
       const audioUrl = String(safeOptions.audioUrl)
-      if (!audioUrl.startsWith(`${FRAME_URL_PREFIX}${user.id}/uploads/`)) {
-        return NextResponse.json({ error: 'Invalid audio URL' }, { status: 400 })
-      }
       opts.audioUrl = audioUrl
     }
 
@@ -797,11 +812,14 @@ export async function POST(req: NextRequest) {
             return
           }
           const apiKey = getKeyForAccount(accountIndex)
+          // Secret-bearing callback is added HERE, not in the stored `providerOpts` — see the
+          // note where callbackUrl is built.
+          const submitOpts = { ...providerOpts, ...(callbackUrl && { callbackUrl }) }
           let taskId: string
           if (isSeedance2Model) {
-            taskId = await submitSeedance2Job(modelConfig.modelId, withConstraintTail(prompt.trim()), providerOpts as unknown as Seedance2Options, apiKey)
+            taskId = await submitSeedance2Job(modelConfig.modelId, withConstraintTail(prompt.trim()), submitOpts as unknown as Seedance2Options, apiKey)
           } else {
-            taskId = await submitSeedanceJob(prompt.trim(), providerOpts as unknown as SeedanceOptions, negativePromptStr, apiKey)
+            taskId = await submitSeedanceJob(prompt.trim(), submitOpts as unknown as SeedanceOptions, negativePromptStr, apiKey)
           }
           await serviceClient
             .from('ai_video_generations')

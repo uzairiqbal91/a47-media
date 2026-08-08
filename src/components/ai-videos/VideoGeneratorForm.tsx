@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useRef, forwardRef, useImperativeHandle } from 'react'
+import { useState, useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from 'react'
 import { toast } from 'sonner'
 import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, isSeedance2, klingMotionCapSeconds, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -23,7 +23,8 @@ import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 
 interface VideoGeneratorFormProps {
-  onSubmit: (data: SubmitFormData) => Promise<void>
+  /** Resolves true when the job was accepted; false on any rejection (the form keeps its inputs). */
+  onSubmit: (data: SubmitFormData) => Promise<boolean>
   isSubmitting: boolean
   prefillData?: Partial<SubmitFormData> | null
   availableSlots: number
@@ -31,6 +32,37 @@ interface VideoGeneratorFormProps {
 
 export interface VideoGeneratorFormHandle {
   focusPrompt: () => void
+}
+
+/**
+ * Carry the operator's configured options onto a sibling model, keeping only what the new model
+ * actually declares and still accepts. Anything unknown, out-of-range, or off-enum falls back to
+ * the new model's registry default — the fallback direction is always "the new model's own
+ * value", so this can never smuggle an illegal option into a submit.
+ */
+function carryOverOptions(
+  previous: Record<string, unknown>,
+  defaults: Record<string, unknown>,
+  modelId: ModelId,
+): Record<string, unknown> {
+  const spec = AI_VIDEO_MODELS[modelId].options as Record<string, {
+    type: string; choices?: readonly string[]; default: unknown; min?: number; max?: number
+  }>
+  const carried: Record<string, unknown> = { ...defaults }
+  for (const [key, value] of Object.entries(previous)) {
+    const field = spec[key]
+    if (!field) continue
+    if (field.choices) {
+      if (typeof value === 'string' && field.choices.includes(value)) carried[key] = value
+    } else if (typeof value === 'number') {
+      const min = typeof field.min === 'number' ? field.min : -Infinity
+      const max = typeof field.max === 'number' ? field.max : Infinity
+      if (Number.isFinite(value) && value >= min && value <= max) carried[key] = value
+    } else if (typeof value === 'boolean' && typeof field.default === 'boolean') {
+      carried[key] = value
+    }
+  }
+  return carried
 }
 
 // ── Main Component ───────────────────────────────────────────
@@ -54,6 +86,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const [lastFrameUrl, setLastFrameUrl] = useState<string | null>(null)
   const [isUploadingFirst, setIsUploadingFirst] = useState(false)
   const [isUploadingLast, setIsUploadingLast] = useState(false)
+  // Seedance 1.5 style/subject reference. The model is hidden, so this only ever arrives from a
+  // retry and has no upload control — but it must still round-trip explicitly: handleSubmit now
+  // strips every media key out of `options` before rebuilding, so without a home in state the
+  // reference would be silently dropped and the "same again" retry would render a different
+  // subject at full price, with nothing in the UI to show what changed.
+  const [legacyReferenceImageUrl, setLegacyReferenceImageUrl] = useState<string | null>(null)
 
   // I2V image upload
   const [i2vImageUrl, setI2vImageUrl] = useState<string | null>(null)
@@ -124,11 +162,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     ? modelConfig.maxReferenceImages : 0
   const klingMotion = isKlingProvider && 'motionControl' in modelConfig && modelConfig.motionControl === true
 
-  // Reset options when model changes
-  function handleModelChange(newModelId: ModelId) {
-    setSelectedModelId(newModelId)
-    setOptions(getDefaultOptions(newModelId))
-    // Clear model-specific uploads
+  const clearModelSpecificInputs = useCallback(() => {
     setFirstFrameUrl(null)
     setLastFrameUrl(null)
     setI2vImageUrl(null)
@@ -145,11 +179,31 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     setMotionVideoDurationSec(null)
     setAudioUrl(null)
     setAudioFileName(null)
+    setLegacyReferenceImageUrl(null)
+  }, [])
+
+  // Reset options when model changes.
+  //
+  // Within one family the Version and Mode pills are presented as sub-toggles of a single
+  // product ("Wan · 2.7 · Image to video"), so a blanket reset to registry defaults reads as a
+  // bug: the operator sets 10s/1080P/×2, clicks "Image to video" to attach a source image, and
+  // silently gets a 5s 720P single clip. Carry each previously-set option across only when the
+  // NEW model declares that option and the value is still legal for it — everything else falls
+  // back to the new model's default, so an unsupported or out-of-range value can never survive.
+  // Switching family stays a full reset: those really are different products.
+  function handleModelChange(newModelId: ModelId) {
+    if (newModelId === selectedModelId) return
+    const defaults = getDefaultOptions(newModelId)
+    const sameFamily = getVideoModelSelection(newModelId).family === getVideoModelSelection(selectedModelId).family
+    setSelectedModelId(newModelId)
+    setOptions(sameFamily ? carryOverOptions(options, defaults, newModelId) : defaults)
+    clearModelSpecificInputs()
   }
 
   // Apply prefill data when "Try Again" is clicked
   useEffect(() => {
     if (prefillData) {
+      clearModelSpecificInputs()
       if (prefillData.prompt !== undefined) {
         setPrompt(prefillData.prompt)
         setOriginalPrompt(null) // fresh base from Try Again → drop any enhance-undo state
@@ -163,6 +217,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       // Seedance/Kling frames
       if (prefillData.options?.firstFrameUrl) setFirstFrameUrl(prefillData.options.firstFrameUrl as string)
       if (prefillData.options?.lastFrameUrl) setLastFrameUrl(prefillData.options.lastFrameUrl as string)
+      // Seedance 1.5 style/subject reference — no control renders it, so state is its only home
+      if (typeof prefillData.options?.referenceImageUrl === 'string' && prefillData.options.referenceImageUrl) {
+        setLegacyReferenceImageUrl(prefillData.options.referenceImageUrl)
+      }
       // Kling Omni reference images
       if (Array.isArray(prefillData.options?.referenceImageUrls)) {
         setKlingRefUrls((prefillData.options.referenceImageUrls as unknown[]).filter((u): u is string => typeof u === 'string'))
@@ -170,6 +228,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       // Kling Motion Control inputs
       if (typeof prefillData.options?.motionVideoUrl === 'string') setMotionVideoUrl(prefillData.options.motionVideoUrl)
       if (typeof prefillData.options?.motionImageUrl === 'string') setMotionImageUrl(prefillData.options.motionImageUrl)
+      if (typeof prefillData.options?.motionVideoDurationSec === 'number') setMotionVideoDurationSec(prefillData.options.motionVideoDurationSec)
       // I2V
       if (prefillData.options?.imgUrl) setI2vImageUrl(prefillData.options.imgUrl as string)
       // R2V
@@ -178,6 +237,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       if (prefillData.options?.audioUrl) {
         setAudioUrl(prefillData.options.audioUrl as string)
         setAudioFileName('audio (retry)')
+      }
+      // Gemini references/edit media must be restored into visible state. Submit rebuilding
+      // below intentionally ignores hidden media fields left in the generic options object.
+      if (Array.isArray(prefillData.options?.referenceUrls)) {
+        setGeminiImageUrls((prefillData.options.referenceUrls as unknown[]).filter((u): u is string => typeof u === 'string'))
+      }
+      if (typeof prefillData.options?.editVideoUrl === 'string' && prefillData.options.editVideoUrl) {
+        setGeminiMode('edit')
+        setGeminiEditVideoUrl(prefillData.options.editVideoUrl)
       }
       // Seedance 2.0 references
       if (Array.isArray(prefillData.options?.references)) {
@@ -197,7 +265,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         }
       }
     }
-  }, [prefillData])
+  }, [prefillData, clearModelSpecificInputs])
 
   function handleOptionChange(key: string, value: unknown) {
     setOptions(prev => ({ ...prev, [key]: value }))
@@ -402,10 +470,26 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
     const submitOptions: Record<string, unknown> = { ...options }
 
+    // Media fields are rebuilt only from the currently visible controls below. This prevents
+    // a retry or previous mode from submitting hidden uploads that the user cannot inspect.
+    for (const key of [
+      'firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl', 'referenceImageUrls',
+      'motionVideoUrl', 'motionImageUrl', 'motionVideoDurationSec', 'references',
+      'imgUrl', 'img_url', 'media', 'referenceUrls', 'editVideoUrl', 'audioUrl',
+    ]) {
+      delete submitOptions[key]
+    }
+
     // Seedance 1.5 / Kling frame URLs (Kling gated on its registry capability flag)
     if (selectedModelId === 'seedance-1-5' || klingSupportsFrames) {
       if (firstFrameUrl) submitOptions.firstFrameUrl = firstFrameUrl
       if (lastFrameUrl) submitOptions.lastFrameUrl = lastFrameUrl
+    }
+
+    // Seedance 1.5 style/subject reference, carried through a retry (every key stripped above
+    // needs a rebuild here or it is dropped — see legacyReferenceImageUrl).
+    if (selectedModelId === 'seedance-1-5' && legacyReferenceImageUrl) {
+      submitOptions.referenceImageUrl = legacyReferenceImageUrl
     }
 
     // Kling Omni scene/style reference images
@@ -456,34 +540,26 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       submitOptions.audioUrl = audioUrl
     }
 
-    await onSubmit({
+    const accepted = await onSubmit({
       prompt,
       negativePrompt: isSeedance2Model ? undefined : (negativePrompt.trim() || undefined),
       model: selectedModelId,
       options: submitOptions,
     })
 
+    // Only clear on an accepted submit. A rejection (402 insufficient credits, 429 rate limit,
+    // a 400 from a guard) used to run this reset anyway, throwing away the prompt and every
+    // upload — including multi-MB motion reference videos — for a job that never started.
+    if (!accepted) return
+
     setPrompt('')
     setOriginalPrompt(null)
     setLastEnhanced(null)
     setNegativePrompt('')
     setOptions(getDefaultOptions(selectedModelId))
-    setFirstFrameUrl(null)
-    setLastFrameUrl(null)
-    setI2vImageUrl(null)
-    setR2vImageUrls([])
-    setGeminiImageUrls([])
-    setGeminiMode('generate')
-    setGeminiEditVideoUrl(null)
-    setGeminiEditDurationSec(null)
-    setS2Mode('none')
-    setS2References([])
-    setKlingRefUrls([])
-    setMotionVideoUrl(null)
-    setMotionImageUrl(null)
-    setMotionVideoDurationSec(null)
-    setAudioUrl(null)
-    setAudioFileName(null)
+    // One clearing list, not a hand-copy of it: a media state added to the helper but missed
+    // here would survive into the NEXT generation as an input the operator never chose.
+    clearModelSpecificInputs()
   }
 
   async function handleAudioUpload(file: File) {

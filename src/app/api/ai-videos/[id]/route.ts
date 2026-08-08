@@ -285,12 +285,22 @@ export async function DELETE(
     // Kling adds motionImageUrl/motionVideoUrl (Motion Control) and referenceImageUrls[]
     // (Omni, up to 7). Left out of this list they survive the row that owned them — and a
     // motion reference is a VIDEO, so each orphan is orders of magnitude larger than a frame.
+    // Gemini adds editVideoUrl (the source clip for an edit — a VIDEO, same size argument as
+    // motionVideoUrl) and referenceUrls[]. Both are persisted on the row by the POST handler,
+    // so leaving them out here orphans a file whose exact path we recorded.
+    //
+    // Known, pre-existing shape (NOT introduced by these two keys): "Try Again" re-submits the
+    // SAME upload URL on a new row, so deleting the older row removes a file the newer one still
+    // points at. That already holds for firstFrameUrl / motionVideoUrl / referenceImageUrls; the
+    // fix is a reference check across rows, which belongs to all six keys at once rather than to
+    // whichever pair was added last.
     const singleUrlKeys = [
       'firstFrameUrl', 'lastFrameUrl', 'referenceImageUrl',
-      'motionImageUrl', 'motionVideoUrl',
+      'motionImageUrl', 'motionVideoUrl', 'editVideoUrl',
     ] as const
     const candidateUrls: unknown[] = singleUrlKeys.map(k => opts[k])
     if (Array.isArray(opts.referenceImageUrls)) candidateUrls.push(...opts.referenceImageUrls)
+    if (Array.isArray(opts.referenceUrls)) candidateUrls.push(...opts.referenceUrls)
     for (const url of candidateUrls) {
       if (typeof url === 'string' && url.includes('/ai_videos/')) {
         const storagePath = url.split('/ai_videos/')[1]

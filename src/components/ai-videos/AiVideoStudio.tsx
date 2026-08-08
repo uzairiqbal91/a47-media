@@ -132,8 +132,11 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function handleSubmit(formData: SubmitFormData, meta?: SubmitMetadata) {
-    if (isSubmitting) return
+  // Returns whether the job was ACCEPTED. The form clears its prompt and every upload only
+  // on a true here — a rejection (402/429/413/any !ok) must leave the operator's inputs,
+  // including multi-MB motion references, exactly where they were.
+  async function handleSubmit(formData: SubmitFormData, meta?: SubmitMetadata): Promise<boolean> {
+    if (isSubmitting) return false
     setIsSubmitting(true)
     setRetryData(null)
 
@@ -152,7 +155,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
         toast.error(error ?? 'Insufficient credits', {
           description: required ? `This generation requires ${required} credits.` : undefined,
         })
-        return
+        return false
       }
 
       if (res.status === 429) {
@@ -160,20 +163,20 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
         toast.error(error ?? 'Too many requests', {
           description: 'Check your active videos in the gallery above.',
         })
-        return
+        return false
       }
 
       if (res.status === 413) {
         toast.error('Upload too large', {
           description: 'One of your files exceeds the size limit. Compress or resize it and try again.',
         })
-        return
+        return false
       }
 
       if (!res.ok) {
         const { error } = await res.json().catch(() => ({ error: 'Unknown error' }))
         toast.error(error ?? 'Failed to start generation')
-        return
+        return false
       }
 
       const body = await res.json()
@@ -199,6 +202,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       setVideos(prev => [...optimisticVideos, ...prev])
       ids.forEach(id => pollJob(id))
       // Credit balance updates flow from the Realtime subscription on the credits row.
+      return true
     } finally {
       setIsSubmitting(false)
     }

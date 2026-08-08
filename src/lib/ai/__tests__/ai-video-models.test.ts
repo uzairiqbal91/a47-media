@@ -18,9 +18,105 @@ import {
   getModelProvider,
   getModelResolutionChoices,
   getModelResolutionDefault,
+  getVideoModelSelection,
+  getVisibleModelGroups,
   isValidModelId,
+  normalizeModelResolution,
+  resolveModelImageUrl,
+  resolveVideoModelId,
+  validateVideoModelMediaShape,
   type ModelId,
 } from '@/lib/ai/ai-video-models'
+
+describe('model family presentation', () => {
+  it('groups visible model variants under product families', () => {
+    const groups = getVisibleModelGroups()
+    expect(groups.map(group => group.label)).toEqual(['Seedance', 'Gemini', 'HappyHorse', 'Wan', 'Kling'])
+    expect(groups.find(group => group.family === 'wan')?.models).toEqual([
+      'wan2.7-t2v',
+      'wan2.7-i2v',
+      'wan2.7-r2v',
+    ])
+    expect(groups.find(group => group.family === 'happyhorse')?.models).toEqual([
+      'happyhorse-1.1-t2v',
+      'happyhorse-1.1-i2v',
+      'happyhorse-1.1-r2v',
+    ])
+    expect(groups.find(group => group.family === 'happyhorse')?.variants).toEqual([
+      {
+        version: '1.1',
+        modes: [
+          { mode: 't2v', label: 'Text to video', modelId: 'happyhorse-1.1-t2v' },
+          { mode: 'i2v', label: 'Image to video', modelId: 'happyhorse-1.1-i2v' },
+          { mode: 'r2v', label: 'Reference to video', modelId: 'happyhorse-1.1-r2v' },
+        ],
+      },
+    ])
+  })
+
+  it('does not expose hidden variants while retaining them in the registry', () => {
+    const visible = getVisibleModelGroups().flatMap(group => group.models)
+    expect(visible).not.toContain('seedance-2-0-fast')
+    expect(visible).not.toContain('happyhorse-1.0-t2v')
+    expect(isValidModelId('seedance-2-0-fast')).toBe(true)
+  })
+
+  it('resolves supported tuples and reverse-maps stored slugs', () => {
+    expect(resolveVideoModelId('wan', '2.7', 'i2v')).toBe('wan2.7-i2v')
+    expect(resolveVideoModelId('kling', '3.0', 'motion')).toBe('kling-3-0-motion')
+    expect(resolveVideoModelId('wan', '2.7', 'motion')).toBeNull()
+    expect(getVideoModelSelection('happyhorse-1.1-r2v')).toMatchObject({
+      family: 'happyhorse',
+      version: '1.1',
+      mode: 'r2v',
+    })
+  })
+
+  it('validates mode-specific generic media without changing concrete model IDs', () => {
+    expect(validateVideoModelMediaShape('wan2.7-i2v', {})).toBe('An image is required for Image-to-Video')
+    expect(validateVideoModelMediaShape('wan2.7-i2v', { imgUrl: 'https://example.test/image.png' })).toBeNull()
+    expect(validateVideoModelMediaShape('wan2.7-r2v', { media: [] })).toBe('At least one reference is required for Reference-to-Video')
+    expect(validateVideoModelMediaShape('wan2.7-r2v', { media: [{ url: 'https://example.test/ref.png' }] })).toBeNull()
+    expect(validateVideoModelMediaShape('wan2.7-t2v', { imgUrl: 'https://example.test/stale.png' })).toBe('A source image is not supported for this model mode')
+  })
+
+  it('never resolves a picker tuple to a hidden model', () => {
+    // Hidden entries are declared FIRST in the registry, so a first-match-wins scan hands the
+    // picker a retired model the moment a live one reuses its version string.
+    const hidden = (Object.keys(AI_VIDEO_MODELS) as ModelId[])
+      .filter(id => 'hidden' in AI_VIDEO_MODELS[id] && AI_VIDEO_MODELS[id].hidden)
+    expect(hidden.length).toBeGreaterThan(0)
+
+    for (const id of hidden) {
+      const { family, version, mode } = getVideoModelSelection(id)
+      expect(resolveVideoModelId(family, version, mode)).not.toBe(id)
+    }
+  })
+
+  it('answers the imgUrl/img_url alias with ONE precedence for validation and persistence', () => {
+    // The bypass this closes: the guard read the pair first-truthy-wins while the persist step
+    // read it last-write-wins, so a payload carrying both had `imgUrl` ownership-checked and
+    // `img_url` handed to the provider. Both callers now resolve through here, so the alias the
+    // guard judges is by construction the alias that ships.
+    expect(resolveModelImageUrl({ imgUrl: 'https://a.test/own.png', img_url: 'https://b.test/evil.png' }))
+      .toBe('https://a.test/own.png')
+    expect(resolveModelImageUrl({ img_url: 'https://b.test/only.png' })).toBe('https://b.test/only.png')
+    expect(resolveModelImageUrl({ imgUrl: '', img_url: 'https://b.test/fallback.png' })).toBe('https://b.test/fallback.png')
+    expect(resolveModelImageUrl({ imgUrl: 42 })).toBeUndefined()
+    expect(resolveModelImageUrl({})).toBeUndefined()
+
+    // The shape validator agrees with the resolver, rather than re-spelling the `||` itself.
+    expect(validateVideoModelMediaShape('wan2.7-t2v', { img_url: 'https://b.test/stale.png' }))
+      .toBe('A source image is not supported for this model mode')
+    expect(validateVideoModelMediaShape('wan2.7-i2v', { img_url: 'https://b.test/src.png' })).toBeNull()
+  })
+
+  it('preserves model-aware resolution normalization', () => {
+    expect(normalizeModelResolution('seedance-2-0', '1080p')).toBe('720p')
+    expect(normalizeModelResolution('kling-3-0', '1080p')).toBe('1080p')
+    expect(normalizeModelResolution('wan2.7-t2v', undefined)).toBe('720P')
+  })
+})
 
 const KLING_IDS = ['kling-3-0', 'kling-3-0-turbo', 'kling-3-0-omni', 'kling-3-0-motion'] as const
 

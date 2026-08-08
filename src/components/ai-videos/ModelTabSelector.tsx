@@ -2,17 +2,22 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, providerLabel, type ModelId } from '@/lib/ai/ai-video-models'
+import {
+  AI_VIDEO_MODELS,
+  getVideoModelSelection,
+  getVisibleModelGroups,
+  providerLabel,
+  resolveVideoModelId,
+  type ModelId,
+  type VideoModelGroup,
+} from '@/lib/ai/ai-video-models'
 
 interface ModelTabSelectorProps {
   selectedModel: ModelId
   onSelect: (model: ModelId) => void
 }
 
-// Derived from AI_VIDEO_MODELS declaration order, filtering out hidden models.
-// To change display order, reorder entries in AI_VIDEO_MODELS.
-const MODEL_ORDER: ModelId[] = (Object.keys(AI_VIDEO_MODELS) as ModelId[])
-  .filter(id => !('hidden' in AI_VIDEO_MODELS[id] && AI_VIDEO_MODELS[id].hidden))
+const MODEL_GROUPS = getVisibleModelGroups()
 
 /** Provider badge color */
 function providerColor(provider: string) {
@@ -25,11 +30,42 @@ function providerColor(provider: string) {
   }
 }
 
+
 export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
   const selected = AI_VIDEO_MODELS[selectedModel]
+  const selectedPresentation = getVideoModelSelection(selectedModel)
+  const selectedGroup = MODEL_GROUPS.find(group => group.family === selectedPresentation.family)
+  const selectedVariant = selectedGroup?.variants.find(variant => variant.version === selectedPresentation.version)
+  const selectedIsVisible = selectedGroup?.models.includes(selectedModel) ?? false
+
+  function selectFamily(group: VideoModelGroup) {
+    // `|| !selectedIsVisible` is the escape hatch, not a redundancy. A retry pins a hidden
+    // historical model (Seedance 1.5, HappyHorse 1.0); its Version and Mode controls are
+    // suppressed because the version is not offered, so re-picking the family is the ONLY way
+    // back to that family's current model. Without this the operator is stranded on — and
+    // charged for — the deprecated model, since this dropdown is the form's one model surface.
+    if (group.family !== selectedPresentation.family || !selectedIsVisible) {
+      onSelect(group.models[0])
+    }
+    setOpen(false)
+  }
+
+  function selectVersion(version: string) {
+    const variant = selectedGroup?.variants.find(item => item.version === version)
+    if (!variant) return
+    const matchingMode = variant.modes.find(item => item.mode === selectedPresentation.mode)
+    const mode = (matchingMode ?? variant.modes[0]).mode
+    const resolved = resolveVideoModelId(selectedPresentation.family, version, mode)
+    if (resolved && resolved !== selectedModel) onSelect(resolved)
+  }
+
+  function selectMode(mode: typeof selectedPresentation.mode) {
+    const resolved = resolveVideoModelId(selectedPresentation.family, selectedPresentation.version, mode)
+    if (resolved && resolved !== selectedModel) onSelect(resolved)
+  }
 
   // Close on outside click
   useEffect(() => {
@@ -59,6 +95,15 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
       <button
         type="button"
         onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown') {
+            event.preventDefault()
+            setOpen(true)
+          }
+        }}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Choose video model family"
         className={cn(
           'w-full flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors',
           'bg-background hover:border-primary/50',
@@ -66,7 +111,9 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
         )}
       >
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-sm font-medium text-foreground truncate">{selected.label}</span>
+          <span className="text-sm font-medium text-foreground truncate">
+            {selectedPresentation.familyLabel} · {selectedPresentation.version} · {selectedPresentation.modeLabel}
+          </span>
           <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', providerColor(selected.provider))}>
             {providerLabel(selected.provider)}
           </span>
@@ -81,46 +128,107 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
 
       {/* Dropdown */}
       {open && (
-        <div className="absolute z-50 mt-1 w-full rounded-lg border border-border bg-background shadow-lg overflow-hidden">
-          {MODEL_ORDER.map(id => {
-            const model = AI_VIDEO_MODELS[id]
-            const isActive = selectedModel === id
+        <div
+          role="listbox"
+          aria-label="Video model families"
+          className="absolute z-50 mt-1 max-h-[min(24rem,60vh)] w-full overflow-y-auto rounded-lg border border-border bg-card"
+        >
+          {/* Rows are distinguished by the primary (rust) active marker, not by a per-family
+              hue: DESIGN.md keeps rust as the only saturated accent, so a blue/violet/green
+              family palette would be the first SaaS colour in the UI — and the neutral family
+              would have collided with the row hover tint anyway. */}
+          {MODEL_GROUPS.map(group => {
+            const isActive = selectedPresentation.family === group.family
             return (
               <button
-                key={id}
+                key={group.family}
                 type="button"
-                onClick={() => { onSelect(id); setOpen(false) }}
+                role="option"
+                aria-selected={isActive}
+                onClick={() => selectFamily(group)}
                 className={cn(
-                  'w-full flex items-start gap-3 px-3 py-2.5 text-left transition-colors',
-                  isActive
-                    ? 'bg-primary/5'
-                    : 'hover:bg-muted/50'
+                  'flex w-full items-center justify-between gap-3 border-b border-border px-3 py-2.5 text-left transition-colors last:border-b-0',
+                  isActive ? 'bg-primary/5 text-foreground' : 'text-foreground/80 hover:bg-muted/50',
                 )}
               >
-                {/* Active indicator */}
-                <div className="pt-1 shrink-0">
-                  <div className={cn(
-                    'h-2 w-2 rounded-full',
-                    isActive ? 'bg-primary' : 'bg-transparent'
-                  )} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className={cn('text-sm font-medium', isActive ? 'text-foreground' : 'text-foreground/80')}>
-                      {model.label}
-                    </span>
-                    <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', providerColor(model.provider))}>
-                      {providerLabel(model.provider)}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
-                    {model.description}
-                  </p>
-                </div>
+                <span className="flex items-center gap-2 text-sm font-medium">
+                  <span
+                    aria-hidden="true"
+                    className={cn('h-2 w-2 shrink-0 rounded-full', isActive ? 'bg-primary' : 'bg-transparent')}
+                  />
+                  {group.label}
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  {group.models.length} {group.models.length === 1 ? 'option' : 'options'}
+                </span>
               </button>
             )
           })}
         </div>
+      )}
+
+      {!selectedIsVisible && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          Historical model — available for this retry, but not for new generations.
+        </p>
+      )}
+
+      {selectedIsVisible && selectedGroup && selectedGroup.variants.length > 1 && (
+        <div className="mt-3" aria-label="Video model version">
+          <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">Version</p>
+          <div className="flex flex-wrap gap-1">
+            {selectedGroup.variants.map(variant => (
+              <button
+                key={variant.version}
+                type="button"
+                aria-pressed={variant.version === selectedPresentation.version}
+                onClick={() => selectVersion(variant.version)}
+                className={cn(
+                  'rounded-md border px-2.5 py-1 text-xs transition-colors',
+                  variant.version === selectedPresentation.version
+                    ? 'border-primary bg-primary/5 text-primary'
+                    : 'border-border text-muted-foreground hover:border-primary/50 hover:text-foreground',
+                )}
+              >
+                {variant.version}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {selectedIsVisible && selectedVariant && selectedVariant.modes.length > 1 && (
+        <div className="mt-3" aria-label="Video generation mode">
+          <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">Mode</p>
+          <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+            {selectedVariant.modes.map(option => (
+              <button
+                key={option.mode}
+                type="button"
+                aria-pressed={option.modelId === selectedModel}
+                onClick={() => selectMode(option.mode)}
+                className={cn(
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                  option.modelId === selectedModel
+                    ? 'bg-card text-foreground ring-1 ring-border'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* The registry `description` carries the caveats that decide the choice — Turbo has no
+          first/last frame, Gemini caps at ~10s/720p, Motion Control bills by output. The flat
+          dropdown this picker replaced was the only surface that rendered it; grouping by
+          family removed the row it lived on, so it moves here, pinned to the resolved model. */}
+      {selected.description && (
+        <p className="mt-2 text-[11px] leading-snug text-muted-foreground">
+          {selected.label} — {selected.description}
+        </p>
       )}
     </div>
   )

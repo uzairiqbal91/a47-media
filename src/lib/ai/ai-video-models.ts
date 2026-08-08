@@ -801,6 +801,150 @@ export const AI_VIDEO_MODELS = {
 
 export type ModelId = keyof typeof AI_VIDEO_MODELS
 export type Provider = (typeof AI_VIDEO_MODELS)[ModelId]['provider']
+export type VideoModelFamily = 'seedance' | 'wan' | 'happyhorse' | 'kling' | 'gemini'
+export type VideoGenerationMode = 't2v' | 'i2v' | 'r2v' | 'multimodal' | 'motion'
+
+export interface VideoModelPresentation {
+  family: VideoModelFamily
+  familyLabel: string
+  version: string
+  mode: VideoGenerationMode
+  modeLabel: string
+}
+
+/**
+ * Presentation metadata stays separate from provider request configuration. A family is the
+ * product users choose (Wan, Seedance, etc.); provider is only the transport used underneath.
+ * Keeping this exhaustive makes a newly registered model fail type-check until its picker
+ * placement and mode are intentional.
+ */
+export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> = {
+  'seedance-1-5': { family: 'seedance', familyLabel: 'Seedance', version: '1.5', mode: 'multimodal', modeLabel: 'Create' },
+  'seedance-2-0': { family: 'seedance', familyLabel: 'Seedance', version: '2.0', mode: 'multimodal', modeLabel: 'Create' },
+  'seedance-2-0-fast': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Fast', mode: 'multimodal', modeLabel: 'Create' },
+  'gemini-omni-flash': { family: 'gemini', familyLabel: 'Gemini', version: 'Omni Flash', mode: 'multimodal', modeLabel: 'Generate / Edit' },
+  'happyhorse-1.0-t2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 't2v', modeLabel: 'Text to video' },
+  'happyhorse-1.0-i2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 'i2v', modeLabel: 'Image to video' },
+  'happyhorse-1.0-r2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 'r2v', modeLabel: 'Reference to video' },
+  'happyhorse-1.1-t2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.1', mode: 't2v', modeLabel: 'Text to video' },
+  'happyhorse-1.1-i2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.1', mode: 'i2v', modeLabel: 'Image to video' },
+  'happyhorse-1.1-r2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.1', mode: 'r2v', modeLabel: 'Reference to video' },
+  'wan2.7-t2v': { family: 'wan', familyLabel: 'Wan', version: '2.7', mode: 't2v', modeLabel: 'Text to video' },
+  'wan2.7-i2v': { family: 'wan', familyLabel: 'Wan', version: '2.7', mode: 'i2v', modeLabel: 'Image to video' },
+  'wan2.7-r2v': { family: 'wan', familyLabel: 'Wan', version: '2.7', mode: 'r2v', modeLabel: 'Reference to video' },
+  'kling-3-0': { family: 'kling', familyLabel: 'Kling', version: '3.0', mode: 'multimodal', modeLabel: 'Text / Image' },
+  'kling-3-0-turbo': { family: 'kling', familyLabel: 'Kling', version: '3.0 Turbo', mode: 'multimodal', modeLabel: 'Text / Image' },
+  'kling-3-0-omni': { family: 'kling', familyLabel: 'Kling', version: '3.0 Omni', mode: 'r2v', modeLabel: 'Omni reference' },
+  'kling-3-0-motion': { family: 'kling', familyLabel: 'Kling', version: '3.0', mode: 'motion', modeLabel: 'Motion control' },
+}
+
+export interface VideoModelGroup {
+  family: VideoModelFamily
+  label: string
+  models: ModelId[]
+  variants: VideoModelVariant[]
+}
+
+export interface VideoModelModeOption {
+  mode: VideoGenerationMode
+  label: string
+  modelId: ModelId
+}
+
+export interface VideoModelVariant {
+  version: string
+  modes: VideoModelModeOption[]
+}
+
+/** Visible picker groups in registry declaration order, preserving historical hidden entries. */
+export function getVisibleModelGroups(): VideoModelGroup[] {
+  const groups: VideoModelGroup[] = []
+  for (const id of Object.keys(AI_VIDEO_MODELS) as ModelId[]) {
+    const model = AI_VIDEO_MODELS[id]
+    if ('hidden' in model && model.hidden) continue
+    const presentation = VIDEO_MODEL_PRESENTATION[id]
+    let group = groups.find(item => item.family === presentation.family)
+    if (!group) {
+      group = { family: presentation.family, label: presentation.familyLabel, models: [], variants: [] }
+      groups.push(group)
+    }
+    group.models.push(id)
+    let variant = group.variants.find(item => item.version === presentation.version)
+    if (!variant) {
+      variant = { version: presentation.version, modes: [] }
+      group.variants.push(variant)
+    }
+    variant.modes.push({ mode: presentation.mode, label: presentation.modeLabel, modelId: id })
+  }
+  return groups
+}
+
+/**
+ * Resolve a picker selection back to a model id. HIDDEN entries are skipped: they are declared
+ * FIRST in the registry, so a first-match-wins scan would hand the picker a retired model the
+ * moment a live one reused its version string (Seedance '2.0' vs the hidden '2.0 Fast' is one
+ * rename away from colliding). The picker only ever offers visible versions/modes, so the
+ * resolver must only ever answer with a visible model.
+ */
+export function resolveVideoModelId(
+  family: VideoModelFamily,
+  version: string,
+  mode: VideoGenerationMode,
+): ModelId | null {
+  for (const id of Object.keys(AI_VIDEO_MODELS) as ModelId[]) {
+    const model = AI_VIDEO_MODELS[id]
+    if ('hidden' in model && model.hidden) continue
+    const presentation = VIDEO_MODEL_PRESENTATION[id]
+    if (presentation.family === family && presentation.version === version && presentation.mode === mode) {
+      return id
+    }
+  }
+  return null
+}
+
+export function getVideoModelSelection(modelId: ModelId): VideoModelPresentation {
+  return VIDEO_MODEL_PRESENTATION[modelId]
+}
+
+/**
+ * ONE precedence for the `imgUrl` / `img_url` alias pair. Validation resolved the alias
+ * first-truthy-wins while persistence resolved it last-write-wins, so a request carrying BOTH
+ * keys had one URL ownership-checked and the OTHER one submitted to the provider — the exact
+ * bypass the "must be uploaded through the upload endpoint" guard exists to stop. Every reader
+ * of the pair goes through here; never re-spell the `||` inline.
+ */
+export function resolveModelImageUrl(options: Record<string, unknown>): string | undefined {
+  const candidate = options.imgUrl || options.img_url
+  return typeof candidate === 'string' && candidate.length > 0 ? candidate : undefined
+}
+
+export function validateVideoModelMediaShape(
+  modelId: ModelId,
+  options: Record<string, unknown>,
+): string | null {
+  const model = AI_VIDEO_MODELS[modelId]
+  const imageUrl = resolveModelImageUrl(options)
+  const references = options.media
+
+  if (model.requiresImage) {
+    if (!imageUrl) return 'An image is required for Image-to-Video'
+    if (Array.isArray(references) && references.length > 0) return 'Reference media is not supported for Image-to-Video'
+    return null
+  }
+
+  if (model.requiresReferences) {
+    if (!Array.isArray(references) || references.length === 0) {
+      return 'At least one reference is required for Reference-to-Video'
+    }
+    if (references.length > 5) return 'Maximum 5 references allowed'
+    if (imageUrl) return 'A source image is not supported for Reference-to-Video'
+    return null
+  }
+
+  if (imageUrl) return 'A source image is not supported for this model mode'
+  if (Array.isArray(references) && references.length > 0) return 'Reference media is not supported for this model mode'
+  return null
+}
 
 /**
  * Kling Motion Control charges the ORIENTATION CAP upfront and reconciles down to the observed
@@ -888,6 +1032,12 @@ export function getModelResolutionChoices(modelId: ModelId): readonly string[] {
 /** Resolution default from the model's own registry entry. */
 export function getModelResolutionDefault(modelId: ModelId): string {
   return AI_VIDEO_MODELS[modelId].options.resolution.default
+}
+
+export function normalizeModelResolution(modelId: ModelId, requested: unknown): string {
+  return typeof requested === 'string' && getModelResolutionChoices(modelId).includes(requested)
+    ? requested
+    : getModelResolutionDefault(modelId)
 }
 
 /**
