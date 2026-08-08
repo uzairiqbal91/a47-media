@@ -280,6 +280,12 @@ async function main() {
         constraints,
         seam: 'pipeline-text',
         workspaceId: WORKSPACE,
+        // ENG-269 — every replayed body is a real pipeline ARTICLE: each was generated through the
+        // article path and shipped `original-kept`, which is why its persisted body IS the
+        // writer's original. So the veto is a stated `true` rather than a default, per the field's
+        // own docblock. Without it this file stops compiling the moment ENG-269 lands, and because
+        // `tsconfig.json` includes `scripts/**`, that failure is repo-wide rather than local.
+        articleText: true,
         disclaimerTexts: [],
         outletNames,
         declaration,

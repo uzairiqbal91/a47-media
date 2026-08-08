@@ -125,22 +125,60 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
     expect(PIPELINE).not.toMatch(/import[^;]*deriveConstraintsFromLens/)
   })
 
-  it('R44/F8 — the loop is gated on the ARTICLE text arm; audio and non-article text never enforce', () => {
+  it('R44/F8 — the ARTICLE veto still decides, as an INPUT rather than a call-site gate (ENG-269)', () => {
     // #542 F8: `isTextFormat` was too wide — the free-form text modality also carries video
     // scripts, shot lists and captions, whose bracketed cues are exactly what a prose-shape
-    // rewriter damages. The gate is the same predicate the placeholder strip uses.
+    // rewriter damages. The veto is the same predicate the placeholder strip uses, and it still
+    // stops the edit.
+    //
+    // ENG-269 moved WHERE it is applied, not WHETHER: the call is now unconditional for a text
+    // body and `articleText` carries the answer, because a call site that skipped wrote no record
+    // and an absent record cannot say whether the skip was correct. `enforceConstraints` refuses a
+    // non-article before any scan or model call — asserted executably in
+    // `enforce-constraints.test.ts`, which is where behaviour belongs.
     const at = firstIndex('await enforceConstraints({')
-    const before = PIPELINE.slice(at - 700, at)
-    expect(before).toContain('if (isArticleTextFormat && sharedDeclaration !== undefined) {')
-    expect(PIPELINE.slice(at, at + 500)).toContain("seam: 'pipeline-text'")
+    // ENCLOSURE, not ordering (review F7). Two weaker spellings were tried and both were wrong:
+    // a fixed window looking BACKWARDS from the call broke the moment a comment was written
+    // between the gate and the call (`pipeline.ts` warns about exactly that), and an index
+    // comparison only says the gate appears EARLIER in the file — measured: moving the call out
+    // of the block left all 31 tests green. It also pinned the global uniqueness of a string five
+    // other conditionals share, so an unrelated refactor could red it for nothing.
+    //
+    // Brace depth answers the real question: is the call inside the block the gate opens?
+    const gateAt = firstIndex('if (isTextFormat) {')
+    expect(gateAt).toBeLessThan(at)
+    const between = PIPELINE.slice(gateAt + 'if (isTextFormat) {'.length, at)
+    let depth = 1
+    for (const ch of between) {
+      if (ch === '{') depth++
+      else if (ch === '}') depth--
+    }
+    expect(depth, 'the enforcement call is not inside the `if (isTextFormat)` block').toBeGreaterThan(0)
+    const call = PIPELINE.slice(at, at + 700)
+    expect(call).toContain("seam: 'pipeline-text'")
+    expect(call).toContain('articleText: isArticleTextFormat')
+    // The old gate is GONE, not merely bypassed — a leftover would mean two places decide.
+    expect(PIPELINE).not.toContain('if (isArticleTextFormat && sharedDeclaration !== undefined) {')
+  })
+
+  it('ENG-269 — a failed declaration read reaches the loop as its own flag, not as an absent one', () => {
+    // `declaration === undefined` also means "no workspace context" (personal runs, tests), so the
+    // fault has to be stated rather than inferred, or every one of those reads as a fault.
+    const at = firstIndex('await enforceConstraints({')
+    const call = PIPELINE.slice(at, at + 700)
+    expect(call).toContain('declarationLoadFailed: Boolean(run.client_workspace_id) && sharedDeclaration === undefined')
+    // And the declaration key is still spread-guarded, so an absent one carries no key at all.
+    expect(call).toContain('...declarationArg')
+    // …and the ONE definition of that guard still spread-guards the key.
+    expect(PIPELINE).toContain('const declarationArg = sharedDeclaration === undefined ? {} : { declaration: sharedDeclaration }')
   })
 
   it('F9 — one declaration read feeds the loop AND both filter calls', () => {
     const loadAt = firstIndex('sharedDeclaration = await loadWorkspaceDeclaration(client, run.client_workspace_id)')
     expect(loadAt).toBeLessThan(firstIndex('await enforceConstraints({'))
-    expect(PIPELINE.slice(firstIndex('await enforceConstraints({'), firstIndex('await enforceConstraints({') + 500)).toContain(
-      'declaration: sharedDeclaration',
-    )
+    // ENG-269 — the same one read, now spread-guarded so an ABSENT declaration carries no key at
+    // all (the loop distinguishes "no workspace context" from "the read failed").
+    expect(PIPELINE).toContain('const declarationArg = sharedDeclaration === undefined ? {} : { declaration: sharedDeclaration }')
     // Both filter entry points receive the same shared context.
     expect(PIPELINE).toContain('await filterAtSeam(bodyForFilter, { ...seamContextWithDeclaration, metadata: metadataForSeam })')
     expect(PIPELINE).toContain('{ ...seamContextWithDeclaration, metadata: metadataForSeam },')

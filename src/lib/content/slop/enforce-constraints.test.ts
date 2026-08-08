@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { isArticleTextRequest } from '../../automation/article-text-format'
 import { resolveWriterConstraints } from '../../clients/lens-writer-constraints'
 import {
   deriveConstraintsFromLens,
@@ -134,6 +135,8 @@ const enforce = (
     constraints: C,
     seam: 'pipeline-text',
     workspaceId: TEST_WORKSPACE,
+    // The suite's subject is an ARTICLE unless a test says otherwise; ENG-269's own cases override.
+    articleText: true,
     disclaimerTexts: [],
     outletNames: [],
     ...(callModel === undefined ? {} : { callModel }),
@@ -1427,5 +1430,182 @@ describe('the onRejected observer, corrected (ENG-270 review)', () => {
     )
     expect(result.record.passes[0]!.rejectedReasons).toContain('figures')
     expect(result.record.passes[0]!.rejectedReasons).not.toContain('tampered')
+  })
+})
+
+/**
+ * ENG-269 — every way the loop declines now writes a record naming the reason.
+ *
+ * The gap this closes: `enforceConstraints` was called only when the caller had already decided
+ * the piece was an article AND had loaded a declaration, so those two skips wrote NOTHING. An
+ * absent `runs.metadata.constraint_enforcement` was then ambiguous between a correct stand-down, a
+ * deploy that had not landed, and a broken call site — a distinction that cost real debugging time
+ * twice on 2026-08-08, both times while trying to confirm the widening had taken effect.
+ */
+describe('a decline always writes a record (ENG-269)', () => {
+  it('a NON-ARTICLE text piece records not-article-text — and is never sent to the model', async () => {
+    // Mutation that kills this: make `isArticleTextRequest` always return true (or drop the
+    // `articleText` check), and the outcome becomes `enforced` with a model call behind it.
+    const m = model([asBody(FIXED)])
+    const result = await enforce({ articleText: false }, m.fn)
+    expect(result.record.outcome).toBe('not-article-text')
+    expect(m.fn).not.toHaveBeenCalled()
+    // Byte-identical: moving the decision INSIDE the loop may not turn into an edit the call-site
+    // guard used to prevent.
+    expect(result.text).toBe(PIECE)
+    expect(result.changed).toBe(false)
+    expect(result.record.passes).toEqual([])
+    // Nothing was scanned, so the counts are null rather than a claim about the piece.
+    expect(result.record.violationsBefore).toBeNull()
+    expect(result.record.enforceableBefore).toBeNull()
+    expect(result.record.bestAchieved).toBeNull()
+  })
+
+  it('an ARTICLE still runs — the veto is the only thing the new input changes', async () => {
+    const result = await enforce({ articleText: true }, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('enforced')
+    expect(result.text).toBe(FIXED)
+  })
+
+  it('a failed declaration read records declaration-load-failed, distinctly from every other skip', async () => {
+    const m = model([asBody(FIXED)])
+    const result = await enforce({ declarationLoadFailed: true }, m.fn)
+    expect(result.record.outcome).toBe('declaration-load-failed')
+    expect(m.fn).not.toHaveBeenCalled()
+    expect(result.text).toBe(PIECE)
+  })
+
+  it('a failed read is NOT recorded as workspace-disabled — "asked to be left alone" is the client\'s decision', async () => {
+    const disabled = await enforce({ declaration: { disabled: true } }, model([asBody(FIXED)]).fn)
+    const failed = await enforce({ declarationLoadFailed: true }, model([asBody(FIXED)]).fn)
+    expect(disabled.record.outcome).toBe('workspace-disabled')
+    expect(failed.record.outcome).toBe('declaration-load-failed')
+    // (A third assertion comparing these two to each other was dropped on review: it is entailed
+    // by the two above and can never fail on its own.)
+  })
+
+  it('when BOTH hold, the load failure wins — the precedence itself, exercised', async () => {
+    // Two calls that each set ONE condition cannot see an ordering: swapping the early returns
+    // leaves both green. This sets both at once, which is the only shape that pins the order.
+    // Mutation that kills this: move the declarationLoadFailed check below the R27 opt-out.
+    const both = await enforce(
+      { declarationLoadFailed: true, declaration: { disabled: true } },
+      model([asBody(FIXED)]).fn,
+    )
+    expect(both.record.outcome).toBe('declaration-load-failed')
+  })
+
+  it('a non-article on an UN-ALLOWLISTED workspace records the article veto, not the enrolment', async () => {
+    // The permanent fact outranks the transient one. Mutation that kills this: put the allowlist
+    // check back above the articleText check.
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = 'some-other-workspace'
+    const result = await enforce({ articleText: false }, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('not-article-text')
+  })
+
+  it('a non-article on a PERSONAL run (no workspace) records the article veto too', async () => {
+    const result = await enforce({ articleText: false, workspaceId: null }, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('not-article-text')
+  })
+
+  it('an ABSENT declaration is not a failed one — personal runs and tests are not faults', async () => {
+    // The reason `declarationLoadFailed` is an explicit flag rather than `declaration === undefined`.
+    // Mutation that kills this: infer the failure from the absent declaration.
+    const result = await enforce({ declaration: undefined }, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('enforced')
+  })
+
+  it('the load failure outranks the allowlist — a workspace that may have opted out is not "not-allowlisted"', async () => {
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = 'some-other-workspace'
+    const result = await enforce({ declarationLoadFailed: true }, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('declaration-load-failed')
+  })
+
+  it('the kill switch still outranks everything — a non-article under a dead switch reads disabled', async () => {
+    process.env.CONSTRAINT_ENFORCEMENT_ENABLED = 'false'
+    const result = await enforce({ articleText: false }, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('disabled')
+  })
+
+  it('the seam refusal still outranks everything — the R44 boundary is not reachable through a new outcome', async () => {
+    const result = await enforce({ seam: 'pipeline-audio', articleText: false }, model([asBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('seam-not-enforceable')
+  })
+
+  it('every no-op outcome is distinguishable — driven through the LOOP, not asserted over literals', async () => {
+    // The first version of this test asserted `new Set(labels).size === labels.length` over its own
+    // hardcoded array — a tautology about six string literals that no source change could break.
+    // These outcomes are produced by actually reaching each decline.
+    const outcomes: string[] = []
+    outcomes.push((await enforce({ seam: 'pipeline-audio' }, model([asBody(FIXED)]).fn)).record.outcome)
+    process.env.CONSTRAINT_ENFORCEMENT_ENABLED = 'false'
+    outcomes.push((await enforce({}, model([asBody(FIXED)]).fn)).record.outcome)
+    process.env.CONSTRAINT_ENFORCEMENT_ENABLED = 'true'
+    outcomes.push((await enforce({ declarationLoadFailed: true }, model([asBody(FIXED)]).fn)).record.outcome)
+    outcomes.push((await enforce({ declaration: { disabled: true } }, model([asBody(FIXED)]).fn)).record.outcome)
+    outcomes.push((await enforce({ articleText: false }, model([asBody(FIXED)]).fn)).record.outcome)
+    process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = 'some-other-workspace'
+    outcomes.push((await enforce({}, model([asBody(FIXED)]).fn)).record.outcome)
+
+    expect(outcomes).toEqual([
+      'seam-not-enforceable',
+      'disabled',
+      'declaration-load-failed',
+      'workspace-disabled',
+      'not-article-text',
+      'not-allowlisted',
+    ])
+    expect(new Set(outcomes).size).toBe(outcomes.length)
+  })
+})
+
+/**
+ * ENG-269 — the veto predicate wired to the loop, executably.
+ *
+ * The suite above passes `articleText` directly, which proves the LOOP honours the answer but not
+ * that the answer comes from the right question. The issue's own verification is a mutation on
+ * `isArticleTextRequest`, so at least one test has to run the real predicate over a real
+ * `format_intent.description` — the same expression `pipeline.ts` passes.
+ */
+describe('the article veto reaches the loop from format_intent (ENG-269)', () => {
+  const enforceFor = (description: string | null | undefined, m = model([asBody(FIXED)])) =>
+    enforce({ articleText: isArticleTextRequest(description) }, m.fn)
+
+  it('the production example: "Viral tweet thread… series of connected tweets" records not-article-text', async () => {
+    // The description that cost the debugging time, verbatim in shape from the `takaful emarat` run.
+    // Mutation that kills this: make `isArticleTextRequest` always return true.
+    const m = model([asBody(FIXED)])
+    const result = await enforceFor(
+      'Viral tweet thread about the new takaful product — a series of connected tweets',
+      m,
+    )
+    expect(result.record.outcome).toBe('not-article-text')
+    expect(m.fn).not.toHaveBeenCalled()
+    expect(result.text).toBe(PIECE)
+  })
+
+  it('a video script records it too — bracketed cues are the deliverable, not prose', async () => {
+    const result = await enforceFor('A 60-second video script with a shot list for the launch')
+    expect(result.record.outcome).toBe('not-article-text')
+  })
+
+  it('an ordinary news topic still enforces — the veto is not eating articles', async () => {
+    const result = await enforceFor('Bank Negara holds the overnight policy rate at 3.00%')
+    expect(result.record.outcome).toBe('enforced')
+  })
+
+  it('a run with NO description resolves to article — and that is a KNOWN BOUND, not a guarantee', async () => {
+    // `isArticleTextRequest(undefined)` returns true, so a run without `format_intent` is treated
+    // as an article. The first version of this test called that "an article by construction",
+    // which is false and worth correcting rather than restating: the fixed-spec text catalogue
+    // still contains `LinkedIn Post` and `Tweet Thread N`, and a fixed-spec run carries no
+    // `format_intent` at all — so the veto never sees them. A Tweet Thread escapes for an
+    // unrelated reason (no resolvable article body); a LinkedIn Post does not.
+    //
+    // In scope for THIS issue is only that the decision is recorded. Narrowing the veto itself is
+    // `article-text-format.ts`'s business and ENG-269 puts it out of scope in as many words; the
+    // structural fix it names — a `format_intent.text_kind` from the agent — is the real answer.
+    const result = await enforceFor(undefined)
+    expect(result.record.outcome).toBe('enforced')
   })
 })

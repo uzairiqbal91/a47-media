@@ -307,6 +307,29 @@ export type EnforcementOutcome =
   | 'workspace-disabled'
   /** R44 — this seam is not in `SEAM_EDITABLE_PATTERN_IDS`; nothing scanned, nothing changed. */
   | 'seam-not-enforceable'
+  /**
+   * ENG-269 — the piece is text-modality but NOT an article: a tweet thread, a video script, a
+   * shot list, a caption. `isArticleTextRequest` vetoes, and the veto is CORRECT — a thread's short
+   * lines and breaks are the deliverable, and prose limits would wreck them.
+   *
+   * It exists because the correct stand-down used to write NOTHING AT ALL, and an absent record is
+   * ambiguous between three unrelated states: a correct skip, code that is not deployed, and a
+   * broken call site. That ambiguity cost real debugging time twice on 2026-08-08, both times while
+   * trying to confirm the widening had taken effect. Every other way this loop declines names its
+   * reason; this one now does too.
+   */
+  | 'not-article-text'
+  /**
+   * ENG-269 — the workspace's R27/R11 declaration could not be READ (the load threw), so the loop
+   * cannot know whether this masthead opted out. It declines and says which.
+   *
+   * DELIBERATELY NOT FOLDED INTO `not-article-text` OR `workspace-disabled`. It is a second,
+   * independent reason the same branch used to be skipped, and a label that covered both would
+   * inherit exactly the ambiguity these two outcomes were added to remove. It is also not
+   * `workspace-disabled`: "the client asked to be left alone" and "we could not find out" are
+   * different facts, and only one of them is the client's decision.
+   */
+  | 'declaration-load-failed'
 
 export interface ConstraintEnforcementRecord {
   readonly version: typeof CONSTRAINT_ENFORCEMENT_VERSION
@@ -366,6 +389,26 @@ export interface EnforceConstraintsInput {
    * run has no workspace); not answering is not.
    */
   readonly workspaceId: string | null
+  /**
+   * ENG-269 — is this text-modality body an ARTICLE (illustratable prose), or one of the other
+   * written forms the same modality carries? `isArticleTextRequest(format_intent.description)`.
+   *
+   * REQUIRED, for `workspaceId`'s reason and not a weaker one. The call site used to make this
+   * decision itself and simply not call the loop when the answer was false, which is why a correct
+   * stand-down left no record at all. Moving the decision INSIDE means one function owns declining
+   * and recording — but only if the caller must actually answer. As an optional field defaulting to
+   * `true`, a caller that forgot it would resume prose-editing a video script, and the record would
+   * say the piece was an article. There is no safe default, so there is no default.
+   */
+  readonly articleText: boolean
+  /**
+   * ENG-269 — the workspace's declaration could not be loaded (the read threw).
+   *
+   * EXPLICIT, never inferred from `declaration === undefined`. Absent `declaration` legitimately
+   * means "no workspace context" — a personal run, a test — and inferring a failure from it would
+   * label every one of those a fault. The caller knows the difference; the loop cannot.
+   */
+  readonly declarationLoadFailed?: boolean
   /** For the masking pass — same protections the deterministic scan applies (R10/R7). */
   readonly disclaimerTexts: readonly string[]
   readonly outletNames: readonly string[]
@@ -956,8 +999,30 @@ export async function enforceConstraints(
   // name yet. Checking the allowlist first would have made every opt-out outside the scoped
   // enablement read as `not-allowlisted`, so the records consulted before widening would have
   // understated how many mastheads had actually asked to be left alone.
+  // ENG-269 — the declaration could not be READ, so the R27 opt-out below cannot be evaluated at
+  // all. It sits ABOVE that check for exactly that reason: a workspace that MAY have opted out
+  // must not be recorded as having done so. It also sits above the allowlist, which is a weaker
+  // claim — the allowlist reads only environment variables, so it could be answered here — but
+  // "we could not read this client's declaration" is the more actionable fact of the two. The behaviour is unchanged (the caller already skipped the
+  // loop on a failed load, fail-safe for the client); what is new is that the skip says so.
+  if (input.declarationLoadFailed) {
+    return unchanged('declaration-load-failed', null)
+  }
   if (input.declaration?.disabled) {
     return unchanged('workspace-disabled', null)
+  }
+  // ENG-269 — a non-article written form (tweet thread, script, shot list, caption). BEFORE any
+  // scan and before any model call, so moving this decision inside the loop cannot turn into an
+  // edit that the call-site guard used to prevent.
+  //
+  // ABOVE the allowlist, on review (F4). The first cut put it last, under "config facts first",
+  // and that buried the permanent reason under a transient one: a thread on a personal run has no
+  // workspace id, so the allowlist always refuses it and the record read `not-allowlisted` — an
+  // operator chasing that would change `CONSTRAINT_ENFORCEMENT_WORKSPACES`, which could never have
+  // mattered, because the piece is a thread and would be vetoed at any enrolment. When two reasons
+  // both hold, record the one that would STILL hold after the other was fixed.
+  if (!input.articleText) {
+    return unchanged('not-article-text', null)
   }
   if (!isConstraintEnforcementEnabledForWorkspace(input.workspaceId)) {
     return unchanged('not-allowlisted', null)

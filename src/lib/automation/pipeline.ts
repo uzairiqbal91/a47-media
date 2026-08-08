@@ -1021,10 +1021,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
       } else {
         sharedDeclaration = {}
       }
-      const seamContextWithDeclaration = {
-        ...seamContext,
-        ...(sharedDeclaration === undefined ? {} : { declaration: sharedDeclaration }),
-      }
+      // ONE spelling of the spread-guard, used by the seam context and the enforcement call alike
+      // (review F13): an absent declaration must carry no key at all, and two copies of that rule
+      // are two places for it to drift.
+      const declarationArg = sharedDeclaration === undefined ? {} : { declaration: sharedDeclaration }
+      const seamContextWithDeclaration = { ...seamContext, ...declarationArg }
 
       // #542 F14 — records accumulate across the ARTICLE and SPOKEN branches instead of the last
       // branch clobbering the first: a dual-shape payload (article body + script segments) used to
@@ -1051,7 +1052,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
         // 'improved' (gate-clean and strictly fewer violations, ENG-268 — R42 retired). Every other
         // outcome is byte-identical to the writer's. Do not reason from "not enforced ⇒ untouched".
         let bodyForFilter = resolvedBody.body
-        if (isArticleTextFormat && sharedDeclaration !== undefined) {
+        if (isTextFormat) {
+          // ENG-269 — the call is UNCONDITIONAL for a text body now, and the two conditions that
+          // used to sit here are inputs instead. They still decline, before any scan or model call;
+          // what changed is that they decline WITH A RECORD. Guarding the call site meant a correct
+          // stand-down on a tweet thread wrote nothing at all, and an absent record cannot say
+          // which of three states it means: a correct skip, code that is not deployed, or a broken
+          // call site. That cost real time twice while confirming the widening had taken effect.
+          //
           // `workspaceId` below is server-owned, from the run row — the same id the seam context
           // and the record use. The allowlist decides on THIS value, so it may never come from a
           // request field. Kept ABOVE the call and phrased without quoting the call expression:
@@ -1063,9 +1071,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
             constraints: writerConstraints.constraints,
             seam: 'pipeline-text',
             workspaceId: run.client_workspace_id ?? null,
+            articleText: isArticleTextFormat,
+            declarationLoadFailed: Boolean(run.client_workspace_id) && sharedDeclaration === undefined,
             disclaimerTexts: seamContext.disclaimerTexts,
             outletNames: seamContext.outletNames,
-            declaration: sharedDeclaration,
+            ...declarationArg,
           })
           bodyForFilter = enforcement.text
           metadataForSeam = withConstraintEnforcementRecord(run.metadata, 'pipeline-text', enforcement.record)

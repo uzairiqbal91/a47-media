@@ -1069,6 +1069,11 @@ async function run(): Promise<void> {
       constraints: RECHECK_CONSTRAINTS,
       seam: 'pipeline-text',
       workspaceId: RECHECK_WORKSPACE_ID,
+      // ENG-269 — this harness's corpus is generated ARTICLES by construction, so the veto is a
+      // stated `true` rather than a default. It is required for `workspaceId`'s reason: when the
+      // parity harness omitted THAT field it compiled clean, returned `not-allowlisted` for every
+      // piece, and still printed "GATE A HOLDS" from a run that made no model call.
+      articleText: true,
       disclaimerTexts: [],
       outletNames: [],
       onCandidate: (_pass, _candidate, rescan) => {
