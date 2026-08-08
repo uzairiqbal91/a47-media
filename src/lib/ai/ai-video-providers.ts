@@ -77,12 +77,14 @@ export interface Seedance2Reference {
   type: 'image' | 'video' | 'audio'
   url: string
   role: Seedance2ReferenceRole
+  /** Estimate metadata only; omitted from the provider request content. */
+  durationSec?: number
 }
 
 export interface Seedance2Options {
   ratio: string
   duration: number        // 4–15, or -1 for smart
-  resolution: string      // '720p' only
+  resolution: string      // registry-validated ('480p' or '720p' for 2.0 variants)
   generate_audio: boolean
   watermark: boolean
   callbackUrl?: string

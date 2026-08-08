@@ -12,9 +12,9 @@
  * backstop for the rare case HappyHorse also fails; it has no drainer leg (it is synchronous), so
  * `submit-google-fallback` renders those rows.
  *
- * Credit: `calculateVideoCreditCost` is resolution-only (model-agnostic), so a re-route at the same
- * duration/resolution costs the SAME. The row keeps its existing charge — no refund, no recharge, no
- * double-charge. That is what makes this safe to do automatically.
+ * Credit: the original row's stored `credit_cost` is the user's fallback cap. A re-route keeps that
+ * charge — no silent recompute, top-up, partial refund, or double-charge — even when model pricing
+ * differs. This explicit invariant keeps an automatic moderation fallback from changing the receipt.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { routeShot, isFaceBlockError, type StoryRenderModel } from '@/lib/story-studio/model-routing'

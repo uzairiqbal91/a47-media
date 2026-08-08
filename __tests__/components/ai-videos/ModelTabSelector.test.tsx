@@ -42,13 +42,13 @@ describe('ModelTabSelector', () => {
 
   it('keeps a hidden historical model displayable without exposing it as a new choice', () => {
     const onSelect = vi.fn()
-    render(<ModelTabSelector selectedModel="seedance-2-0-fast" onSelect={onSelect} />)
+    render(<ModelTabSelector selectedModel="seedance-1-5" onSelect={onSelect} />)
 
     expect(screen.getByText(/Historical model/)).toBeInTheDocument()
-    expect(screen.getByText(/Seedance · 2.0 Fast/)).toBeInTheDocument()
+    expect(screen.getByText(/Seedance · 1.5/)).toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose video model family' }))
-    expect(screen.queryByRole('option', { name: /2.0 Fast/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: /1.5/ })).not.toBeInTheDocument()
   })
 
   it('opens from the keyboard and exposes a viewport-bounded scroll container', () => {
@@ -98,7 +98,7 @@ describe('ModelTabSelector', () => {
 
   it('lets a historical selection escape to the family current model by re-picking the family', () => {
     const onSelect = vi.fn()
-    render(<ModelTabSelector selectedModel="seedance-2-0-fast" onSelect={onSelect} />)
+    render(<ModelTabSelector selectedModel="seedance-1-5" onSelect={onSelect} />)
 
     // A hidden model suppresses the Version and Mode controls (its version is not offered), so
     // re-picking the family is the operator's ONLY route back to a current model. Treating it as
@@ -108,6 +108,17 @@ describe('ModelTabSelector', () => {
     fireEvent.click(within(screen.getByRole('listbox', { name: 'Video model families' })).getByRole('option', { name: /Seedance/ }))
 
     expect(onSelect).toHaveBeenCalledWith('seedance-2-0')
+  })
+
+  it('switches between visible Seedance 2.0 variants', () => {
+    const onSelect = vi.fn()
+    render(<ModelTabSelector selectedModel="seedance-2-0" onSelect={onSelect} />)
+
+    const versions = screen.getByLabelText('Video model version')
+    expect(within(versions).getAllByRole('button')).toHaveLength(3)
+    fireEvent.click(within(versions).getByRole('button', { name: '2.0 Mini' }))
+
+    expect(onSelect).toHaveBeenCalledWith('seedance-2-0-mini')
   })
 
   it('still shows the selected model label and its registry caveats', () => {

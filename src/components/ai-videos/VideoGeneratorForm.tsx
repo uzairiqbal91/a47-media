@@ -249,12 +249,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       }
       // Seedance 2.0 references
       if (Array.isArray(prefillData.options?.references)) {
-        const refs = prefillData.options.references as Array<{ type: string; url: string; role: string; fileName?: string }>
+        const refs = prefillData.options.references as Array<{ type: string; url: string; role: string; fileName?: string; durationSec?: number }>
         const restored = refs.map(r => ({
           type: r.type as 'image' | 'video' | 'audio',
           url: r.url,
           role: r.role as UploadedReference['role'],
           fileName: r.fileName ?? `${r.type} (reuse)`,
+          ...(typeof r.durationSec === 'number' && { durationSec: r.durationSec }),
         }))
         setS2References(restored)
         // Auto-detect mode from restored references
@@ -405,7 +406,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           lastFrameUrl: lastFrameUrl || undefined,
           referenceImageUrl: undefined,
           ...(isSeedance2Model && s2References.length > 0 && {
-            references: s2References.map(r => ({ type: r.type, url: r.url, role: r.role })),
+            references: s2References.map(r => ({
+              type: r.type,
+              url: r.url,
+              role: r.role,
+              ...(r.durationSec !== undefined && { durationSec: r.durationSec }),
+            })),
           }),
           // Kling: MC's appearance image (the contract is "restate the outfit", so enhance
           // must SEE the character); Omni's style refs inform the scene/style description.
@@ -513,6 +519,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         url: r.url,
         role: r.role,
         fileName: r.fileName,
+        ...(r.durationSec !== undefined && { durationSec: r.durationSec }),
       }))
     }
 

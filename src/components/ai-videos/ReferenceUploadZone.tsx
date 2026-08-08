@@ -15,6 +15,8 @@ export interface UploadedReference {
   url: string
   role: Seedance2ReferenceRole
   fileName: string
+  /** Browser-observed estimate metadata; never authoritative for server billing. */
+  durationSec?: number
 }
 
 interface ReferenceUploadZoneProps {
@@ -296,6 +298,7 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
         continue
       }
       // Validate video resolution + duration before uploading
+      let videoDurationSec: number | undefined
       if (category === 'video') {
         const validation = await validateVideo(file)
         if (!validation.valid) {
@@ -303,6 +306,7 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
           setUploadingCount(prev => prev - 1)
           continue
         }
+        videoDurationSec = validation.duration
       }
       if (category === 'audio') {
         const hasImageOrVideo = references.some(r => r.type === 'image' || r.type === 'video') ||
@@ -322,7 +326,13 @@ export function ReferenceUploadZone({ references, onChange, mode, onModeChange, 
       if (url) {
         const role: Seedance2ReferenceRole = category === 'image' ? 'reference_image'
           : category === 'video' ? 'reference_video' : 'reference_audio'
-        newRefs.push({ type: category, url, role, fileName: file.name })
+        newRefs.push({
+          type: category,
+          url,
+          role,
+          fileName: file.name,
+          ...(videoDurationSec !== undefined && { durationSec: videoDurationSec }),
+        })
       }
       setUploadingCount(prev => prev - 1)
     }

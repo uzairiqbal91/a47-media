@@ -85,7 +85,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['720p'] as const,
+        choices: ['480p', '720p'] as const,
         default: '720p',
       },
       quantity: {
@@ -108,7 +108,6 @@ export const AI_VIDEO_MODELS = {
   'seedance-2-0-fast': {
     label: 'Seedance 2.0 Fast',
     provider: 'byteplus' as const,
-    hidden: true as const,
     modelId: 'dreamina-seedance-2-0-fast-260128',
     description: 'BytePlus — faster generation, ~20% cheaper',
     maxPromptChars: 5000,
@@ -137,7 +136,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['720p'] as const,
+        choices: ['480p', '720p'] as const,
         default: '720p',
       },
       quantity: {
@@ -149,6 +148,36 @@ export const AI_VIDEO_MODELS = {
         default: 1,
         suffix: '',
       },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects, voice, and background music',
+      },
+    },
+  },
+  'seedance-2-0-mini': {
+    label: 'Seedance 2.0 Mini',
+    provider: 'byteplus' as const,
+    modelId: 'dreamina-seedance-2-0-mini-260615',
+    description: 'BytePlus — cost-efficient multimodal generation with native audio',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsMultimodalRefs: true,
+    supportsFirstLastFrame: true,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
+        default: 'adaptive',
+      },
+      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 15, step: 1, default: 5, suffix: 's' },
+      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['480p', '720p'] as const, default: '720p' },
+      quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
       generateAudio: {
         label: 'Output sound',
         type: 'boolean' as const,
@@ -822,6 +851,7 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'seedance-1-5': { family: 'seedance', familyLabel: 'Seedance', version: '1.5', mode: 'multimodal', modeLabel: 'Create' },
   'seedance-2-0': { family: 'seedance', familyLabel: 'Seedance', version: '2.0', mode: 'multimodal', modeLabel: 'Create' },
   'seedance-2-0-fast': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Fast', mode: 'multimodal', modeLabel: 'Create' },
+  'seedance-2-0-mini': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Mini', mode: 'multimodal', modeLabel: 'Create' },
   'gemini-omni-flash': { family: 'gemini', familyLabel: 'Gemini', version: 'Omni Flash', mode: 'multimodal', modeLabel: 'Generate / Edit' },
   'happyhorse-1.0-t2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 't2v', modeLabel: 'Text to video' },
   'happyhorse-1.0-i2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 'i2v', modeLabel: 'Image to video' },
@@ -1035,9 +1065,17 @@ export function getModelResolutionDefault(modelId: ModelId): string {
 }
 
 export function normalizeModelResolution(modelId: ModelId, requested: unknown): string {
-  return typeof requested === 'string' && getModelResolutionChoices(modelId).includes(requested)
-    ? requested
-    : getModelResolutionDefault(modelId)
+  return resolveModelResolution(modelId, requested) ?? getModelResolutionDefault(modelId)
+}
+
+/** Resolve harmless casing differences without substituting an unsupported requested value. */
+export function resolveModelResolution(modelId: ModelId, requested: unknown): string | null {
+  if (requested === undefined || requested === null || requested === '') {
+    return getModelResolutionDefault(modelId)
+  }
+  if (typeof requested !== 'string') return null
+  const normalized = requested.toLowerCase()
+  return getModelResolutionChoices(modelId).find(choice => choice.toLowerCase() === normalized) ?? null
 }
 
 /**
@@ -1075,9 +1113,11 @@ export function isValidModelId(id: string): id is ModelId {
   return id in AI_VIDEO_MODELS
 }
 
-/** Check if a model is Seedance 2.0 (standard or fast) */
+/** Check if a model is a Seedance 2.0 variant. */
 export function isSeedance2(modelId: string): boolean {
-  return modelId === 'seedance-2-0' || modelId === 'seedance-2-0-fast'
+  return modelId === 'seedance-2-0'
+    || modelId === 'seedance-2-0-fast'
+    || modelId === 'seedance-2-0-mini'
 }
 
 export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {

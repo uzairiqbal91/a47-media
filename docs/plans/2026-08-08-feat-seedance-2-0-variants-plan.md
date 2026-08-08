@@ -1,7 +1,7 @@
 ---
 title: "feat: Add Seedance 2.0 Standard, Fast, and Mini variants"
 date: 2026-08-08
-status: reviewed
+status: implementation-in-progress
 linear: ENG-260
 branch: feat/seedance-2-0-variants
 prerequisite: "ENG-224 / PR #543 (merged)"
@@ -104,3 +104,20 @@ Initial commercial guardrails:
 ## Stop condition
 
 The branch is ready for review when all acceptance criteria pass, the supported resolution matrix has live evidence, the credit matrix has a documented margin at the cheapest package, and the branch is current with `main`. Do not merge from this worktree.
+
+## Local implementation checkpoint — 2026-08-09
+
+Completed locally:
+
+- Registered and exposed Standard, Fast, and Mini under the existing Seedance family selector.
+- Added 480p/720p registry capabilities and strict pre-charge resolution rejection.
+- Preserved validated reference-video duration as estimate-only retry metadata.
+- Locked the stored-`credit_cost` moderation-fallback invariant with existing regression coverage.
+- Drafted the manual forward constraint migration with live preflight and verification queries.
+
+Still gated:
+
+- Live `pg_constraint` and model-row probes must be run before the migration is executed.
+- The migration must be applied manually before Mini is exposed in a deployed application.
+- Paid provider smoke tests must prove the model/resolution matrix and usage response shape.
+- Final input-sensitive commercial rates, help copy, and estimate changes remain blocked on that evidence.

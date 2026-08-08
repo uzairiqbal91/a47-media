@@ -154,4 +154,42 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(response.status).toBe(400)
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
+
+  it.each(['1080p', '4k', 720])('rejects unsupported Mini resolution %j before credits', async (resolution) => {
+    const response = await POST(request({
+      model: 'seedance-2-0-mini',
+      options: { resolution },
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Resolution must be one of: 480p, 720p' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('accepts harmless resolution casing for Mini', async () => {
+    mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
+
+    const response = await POST(request({
+      model: 'seedance-2-0-mini',
+      options: { resolution: '480P' },
+    }))
+
+    expect(mockCreateServiceClient).toHaveBeenCalled()
+    expect(response.status).not.toBe(400)
+  })
+
+  it.each([Number.NaN, -1, 1.9, 15.1, Number.POSITIVE_INFINITY, '8', null])(
+    'rejects unsafe reference-video duration metadata %j before credits',
+    async (durationSec) => {
+      const response = await POST(request({
+        model: 'seedance-2-0-mini',
+        options: {
+          references: [{ type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec }],
+        },
+      }))
+
+      expect(response.status).toBe(400)
+      expect(mockCreateServiceClient).not.toHaveBeenCalled()
+    },
+  )
 })

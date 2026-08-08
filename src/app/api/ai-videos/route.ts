@@ -8,7 +8,7 @@ import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-vide
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, klingMotionCapSeconds, normalizeModelResolution, resolveModelImageUrl, validateVideoModelMediaShape } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -329,6 +329,18 @@ export async function POST(req: NextRequest) {
       if (ref.type === 'image' || role === 'first_frame' || role === 'last_frame' || role === 'reference_image') imageCount++
       if (ref.type === 'video' || role === 'reference_video') videoCount++
       if (ref.type === 'audio' || role === 'reference_audio') audioCount++
+
+      if (role === 'reference_video' && ref.durationSec !== undefined) {
+        if (typeof ref.durationSec !== 'number'
+          || !Number.isFinite(ref.durationSec)
+          || ref.durationSec < 2
+          || ref.durationSec > 15) {
+          return NextResponse.json(
+            { error: 'Reference video duration must be between 2 and 15 seconds' },
+            { status: 400 },
+          )
+        }
+      }
     }
 
     // Mutual exclusivity: first/last frame cannot mix with reference_* roles
@@ -351,6 +363,7 @@ export async function POST(req: NextRequest) {
       type: r.type as 'image' | 'video' | 'audio',
       url: r.url as string,
       role: r.role as Seedance2ReferenceRole,
+      ...(typeof r.durationSec === 'number' && { durationSec: r.durationSec }),
     }))
   }
 
@@ -434,6 +447,17 @@ export async function POST(req: NextRequest) {
     if (klingRefs.length > maxRefImages) {
       return NextResponse.json({ error: `Maximum ${maxRefImages} reference images allowed` }, { status: 400 })
     }
+  }
+
+  // Reject unsupported requested resolutions before service-role access or credit deduction.
+  // Casing differences are harmless (for example 720P vs 720p), but silently replacing 1080p
+  // with 720p makes the receipt disagree with the operator's request and hides capability drift.
+  const resolution = resolveModelResolution(model, safeOptions.resolution)
+  if (!resolution) {
+    return NextResponse.json(
+      { error: `Resolution must be one of: ${getModelResolutionChoices(model).join(', ')}` },
+      { status: 400 },
+    )
   }
 
   // Validate optional parentVideoId — must be owned by this user
@@ -552,15 +576,8 @@ export async function POST(req: NextRequest) {
     : (isSeedance2Model && rawDuration === -1)
       ? -1
       : Math.min(Math.max(Math.round(rawDuration), minDurationForModel), maxDurationForModel)
-  // Resolution must be one of the model's registry choices, else the model's own default.
-  // This generalizes the old Gemini-only server-side pin (Omni only ever outputs 720p, so a
-  // crafted resolution:'1080p' must not over-charge — its choices list contains only '720p')
-  // and closes the same over-charge on every 720p-only model: the old code passed arbitrary
-  // client strings through for non-google providers, so resolution:'1080p' on seedance-2-0
-  // billed 2 credits/s for output the model cannot produce. Only non-form callers could
-  // reach that — the form only offers registry choices.
-  const resolution = normalizeModelResolution(model, safeOptions.resolution)
-
+  // `resolution` was resolved against this model's registry before service-role access. An
+  // omitted value uses the registry default; an explicit unsupported value has already 400ed.
   // Calculate total credit cost (model-aware)
   // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
   const billableDuration = duration === -1 ? 15 : duration
