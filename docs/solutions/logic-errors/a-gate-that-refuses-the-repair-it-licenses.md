@@ -1,7 +1,7 @@
 ---
 title: "A gate that refuses the very repair it licenses — over-reporting is not the harmless direction when the repair IS the trigger"
 date: "2026-08-08"
-last_updated: "2026-08-08"
+last_updated: "2026-08-09"
 category: "logic-errors"
 module: "src/lib/content/slop/judged-content.ts, src/lib/content/slop/furniture-parity.ts, src/lib/content/slop/enforce-constraints.ts"
 problem_type: "logic_error"
@@ -48,9 +48,20 @@ those sentences.
 - **`attributions` (11)** — splitting produced `He said <Name> will …`, and the cue-first arm
   (`said\s+(Name)`) cannot tell an inverted attribution (`said Reuters`) from the **subject of the
   reported clause**. The speaker was unchanged in every case.
+  **Do not resolve this by teaching the arm to tell them apart from context.** That is the obvious
+  next step and it is a trap: the first fix keyed membership on the word *following* the capture,
+  which deleted detection outright and manufactured a fresh false alarm. What the arm cannot classify
+  it must not place — see the sequel below for the rule that replaced it.
 - **`factDiff:numbers` (2)** — `900+ pounds` re-rendered as `more than 900 pounds`.
 
 The gate was refusing the exact operation it exists to license.
+
+> **Sequel — read it before acting on this one.** The narrowing this diagnosis motivated went wrong,
+> and the failure is documented at
+> [`narrowing-a-comparator-to-quiet-a-false-alarm-deleted-the-detection.md`](./narrowing-a-comparator-to-quiet-a-false-alarm-deleted-the-detection.md):
+> the first fix dropped names from the comparable set, where **nothing else compared them**, so a
+> swapped head of state passed every gate. This document says why the arms were narrowed; that one
+> says how to narrow them without deleting detection.
 
 ## The two lessons
 
@@ -77,6 +88,12 @@ When one arm carries a documented normalization, check whether its argument appl
 The fix folds `.`, `,`, `;`, `:` at the quote boundary and **deliberately does not fold `?` or
 `!`**: a quoted question turned into a quoted statement is a fact change. A narrowing should cover
 the measured artifact, not everything the sibling arm licenses.
+
+It also folds **exactly one** mark, and that quantifier is load-bearing rather than incidental. The
+first cut used `[.,;:\s]+$`, which strips a *run* — so it ate an ASCII ellipsis whole, and deleting
+`...` from inside quote marks (turning a partial quotation into the speaker's complete sentence)
+compared EQUAL, while the same edit spelled `…` still fired. A split moves one mark across the
+boundary, so one is all that may fold.
 
 ## The corollary: a refusal you cannot read is a refusal you cannot diagnose
 
