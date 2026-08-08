@@ -628,6 +628,18 @@ export async function callOpenRouterImageGen(
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function parseAIResponse<T = any>(response: string): T | null {
+  // A NON-STRING is "truly invalid input", so it returns null like everything else this function
+  // refuses — it does not throw. The type says `string`, but the value reaching here comes from
+  // `data.choices[0].message.content`, which the API returns as **null** when a reasoning model
+  // emits only reasoning (or a refusal) and no message content. TypeScript cannot see that, and
+  // `null.trim()` threw a TypeError out of every caller that trusted the contract.
+  //
+  // MEASURED, in the ENG-270 claim-check re-measurement: 14 of 40 real judgements crashed here.
+  // In `grounded-judge.ts` the throw escapes the try/catch around the model call (the parse sits
+  // outside it), so `checkClaims` recorded `judgeFailed: true` and blocked the piece
+  // NON-OVERRIDABLY. The failure direction was safe; the crash meant a handled outage was reported
+  // as an exception, and an operator could not even acknowledge it.
+  if (typeof response !== 'string') return null
   const text = response.trim()
 
   // Layer 1: Direct JSON.parse (fastest path)

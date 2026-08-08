@@ -327,18 +327,26 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // ship rule does, so pinning it here makes the next such change announce itself. Bumping this
     // literal is not the fix — re-measuring the claim check against the ENG-171 corpus is, and
     // then bumping it.
-    // ENG-270 moved this to 3, and the tripwire fired exactly as designed — so the debt it names
-    // is recorded here rather than paid, because paying it is an operator's spend decision.
+    // ENG-270 moved this to 3, the tripwire fired exactly as designed, and the debt it named was
+    // then PAID rather than argued away:
+    // `docs/analysis/2026-08-09-eng270-claim-check-remeasurement.md` (pre-registered before the
+    // first judge call).
     //
     // WHAT CHANGED: the comparator stopped rejecting a rewrite for a sentence split (the quotation
     // boundary fold; the unambiguous-cue attribution arm plus its presence guard), and the response
     // contract moved off JSON. Measured over the same 30 real articles, `original-kept` went 4 → 1
-    // — about a tenth more pieces now reach the claim check having been rewritten. That is the
-    // SAME exposure ENG-268 created, incrementally larger; it is not a new KIND of exposure.
+    // — about a tenth more pieces now reach the claim check having been rewritten.
     //
-    // OWED: a claim-check re-measurement against the ENG-171 corpus. Not run here, and this comment
-    // is the disclosure rather than an argument that it is unnecessary. The guard's own rule stands
-    // — the literal below is not the fix.
+    // WHAT WAS MEASURED: the judge itself, paired, on the 9 real bodies the loop actually changed —
+    // NOT this file's structural argument and NOT the parity harness's GATE A, which asks the
+    // question through `judgedContentMoved`, the very comparator ENG-270 narrowed, and is circular
+    // for this purpose. Result: 0 of 9 pairs moved (no unanimous pass became a majority refusal),
+    // 9 of 9 within one trial, 6 of 9 agreeing exactly arm for arm.
+    //
+    // WHAT IT DOES NOT ESTABLISH, and the next person to move this literal should read it: 9 pairs
+    // × 3 trials detects a GROSS move only. It is not a re-run of ENG-171's 218-judgement
+    // calibration and does not update the 6% / 100% figures. The rule stands for the next change —
+    // bumping this literal is not the fix.
     expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(3)
     // The outcomes that REPLACE the writer's text. Adding a third is the same exposure as
     // narrowing `detectOnly`: more pieces reach the claim check having been rewritten.
