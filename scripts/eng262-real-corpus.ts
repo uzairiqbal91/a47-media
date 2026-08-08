@@ -176,9 +176,12 @@ async function main() {
   const spent = (await usage()) - baseline
   save()
   const finished = results.filter((r) => r.outcome)
-  const enforced = finished.filter((r) => r.outcome === 'enforced').length
+  // Both outcomes REPLACE the writer's text (ENG-268). Counting only 'enforced' understated the
+  // post-ENG-268 batch as 66% when 86% of pieces were actually repaired — the same undercount the
+  // parity harness's GATE C-prime had, in the one place it would be quoted from.
+  const enforced = finished.filter((r) => r.outcome === 'enforced' || r.outcome === 'improved').length
   console.log(`\n── done ──`)
-  console.log(`articles: ${finished.length} · enforced: ${enforced} (${((100 * enforced) / (finished.length || 1)).toFixed(0)}%)`)
+  console.log(`articles: ${finished.length} · repaired (enforced+improved): ${enforced} (${((100 * enforced) / (finished.length || 1)).toFixed(0)}%)`)
   console.log(`spend: $${spent.toFixed(2)} of $${CEILING_USD}`)
 }
 
