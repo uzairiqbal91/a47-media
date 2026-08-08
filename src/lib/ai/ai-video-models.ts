@@ -85,7 +85,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['480p', '720p'] as const,
+        choices: ['720p', '1080p'] as const,
         default: '720p',
       },
       quantity: {
@@ -136,7 +136,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['480p', '720p'] as const,
+        choices: ['720p'] as const,
         default: '720p',
       },
       quantity: {
@@ -176,7 +176,7 @@ export const AI_VIDEO_MODELS = {
         default: 'adaptive',
       },
       duration: { label: 'Duration', type: 'range' as const, min: 4, max: 15, step: 1, default: 5, suffix: 's' },
-      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['480p', '720p'] as const, default: '720p' },
+      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['720p'] as const, default: '720p' },
       quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
       generateAudio: {
         label: 'Output sound',

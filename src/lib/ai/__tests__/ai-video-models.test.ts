@@ -120,15 +120,16 @@ describe('model family presentation', () => {
   })
 
   it('preserves model-aware resolution normalization', () => {
-    expect(normalizeModelResolution('seedance-2-0', '1080p')).toBe('720p')
+    expect(normalizeModelResolution('seedance-2-0', '1080p')).toBe('1080p')
     expect(normalizeModelResolution('kling-3-0', '1080p')).toBe('1080p')
     expect(normalizeModelResolution('wan2.7-t2v', undefined)).toBe('720P')
   })
 
   it('resolves supported resolution casing and rejects unsupported explicit values', () => {
-    expect(resolveModelResolution('seedance-2-0-mini', '480P')).toBe('480p')
+    expect(resolveModelResolution('seedance-2-0-mini', '480P')).toBeNull()
     expect(resolveModelResolution('seedance-2-0-fast', '720P')).toBe('720p')
     expect(resolveModelResolution('seedance-2-0-mini', '1080p')).toBeNull()
+    expect(resolveModelResolution('seedance-2-0', '1080P')).toBe('1080p')
     expect(resolveModelResolution('seedance-2-0', undefined)).toBe('720p')
   })
 
@@ -138,7 +139,9 @@ describe('model family presentation', () => {
     expect(AI_VIDEO_MODELS['seedance-2-0-mini'].modelId).toBe('dreamina-seedance-2-0-mini-260615')
     for (const id of ['seedance-2-0', 'seedance-2-0-fast', 'seedance-2-0-mini']) {
       expect(isSeedance2(id)).toBe(true)
-      expect(getModelResolutionChoices(id as ModelId)).toEqual(['480p', '720p'])
+      expect(getModelResolutionChoices(id as ModelId)).toEqual(
+        id === 'seedance-2-0' ? ['720p', '1080p'] : ['720p'],
+      )
     }
   })
 })
@@ -182,13 +185,18 @@ describe('Kling registry entries (ENG-205)', () => {
     }
   })
 
-  it('offers 720p and 1080p on Kling while Seedance 2.0 variants stay capped below 1080p (AE3)', () => {
+  it('offers 720p and 1080p on Kling while Seedance 2.0 variants expose only verified HD output (AE3)', () => {
     for (const id of KLING_IDS) {
       expect(AI_VIDEO_MODELS[id].options.resolution.choices).toEqual(['720p', '1080p'])
     }
-    expect(AI_VIDEO_MODELS['seedance-2-0'].options.resolution.choices).toEqual(['480p', '720p'])
-    expect(AI_VIDEO_MODELS['seedance-2-0-fast'].options.resolution.choices).toEqual(['480p', '720p'])
-    expect(AI_VIDEO_MODELS['seedance-2-0-mini'].options.resolution.choices).toEqual(['480p', '720p'])
+    expect(AI_VIDEO_MODELS['seedance-2-0'].options.resolution.choices).toEqual(['720p', '1080p'])
+    expect(AI_VIDEO_MODELS['seedance-2-0-fast'].options.resolution.choices).toEqual(['720p'])
+    expect(AI_VIDEO_MODELS['seedance-2-0-mini'].options.resolution.choices).toEqual(['720p'])
+  })
+
+  it('charges Seedance 2.0 Standard 1080p at two credits per output second', () => {
+    expect(calculateVideoCreditCost('seedance-2-0', 4, '1080p')).toBe(8)
+    expect(calculateVideoCreditCost('seedance-2-0', 15, '1080p')).toBe(30)
   })
 
   it('exposes every Kling entry, appended after the pre-Kling picker (R5)', () => {

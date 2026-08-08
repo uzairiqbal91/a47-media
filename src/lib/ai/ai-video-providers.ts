@@ -84,7 +84,7 @@ export interface Seedance2Reference {
 export interface Seedance2Options {
   ratio: string
   duration: number        // 4–15, or -1 for smart
-  resolution: string      // registry-validated ('480p' or '720p' for 2.0 variants)
+  resolution: string      // registry-validated (Standard: 720p/1080p; Fast/Mini: 720p)
   generate_audio: boolean
   watermark: boolean
   callbackUrl?: string

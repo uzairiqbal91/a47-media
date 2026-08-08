@@ -20,7 +20,7 @@ Seedance 2.5 is explicitly out of scope and will use a separate branch and Linea
 - Keep the grouped provider/version/mode selector from ENG-224 as the UI foundation.
 - Add the BytePlus model ID `dreamina-seedance-2-0-mini-260615` and expose the existing Fast model.
 - Keep Standard, Fast, and Mini distinguishable in the selector and generation records.
-- Support only resolutions verified for each variant. Fast and Mini remain 480p/720p. Standard may expose 1080p only after a live API smoke test confirms the deployed endpoint accepts it.
+- Expose only 720p and above. Standard supports 720p/1080p; Fast and Mini launch at 720p only. Never expose 480p.
 - Replace the current resolution-only billing rule in `src/lib/ai/ai-video-models.ts:1045` with an authoritative model/resolution/input-mode pricing policy.
 - Preserve reference-video duration currently read and discarded in `src/components/ai-videos/ReferenceUploadZone.tsx:88` so estimates can explain input-sensitive costs.
 - Treat client media duration as display/estimate metadata, not a trusted billing fact. Validate the media shape server-side and reconcile against provider-returned usage when available.
@@ -33,10 +33,10 @@ Official BytePlus token rates captured during discovery:
 
 | Variant | Resolution | Without video input | With video input |
 | --- | --- | ---: | ---: |
-| Standard | 480p/720p | $7.00/M tokens | $4.30/M tokens |
+| Standard | 720p | $7.00/M tokens | $4.30/M tokens |
 | Standard | 1080p | $7.70/M tokens | $4.70/M tokens |
-| Fast | 480p/720p | $5.60/M tokens | $3.30/M tokens |
-| Mini | 480p/720p | $3.50/M tokens | $2.10/M tokens |
+| Fast | 720p | $5.60/M tokens | $3.30/M tokens |
+| Mini | 720p | $3.50/M tokens | $2.10/M tokens |
 
 Current product billing is model-agnostic: 1 credit/output-second at 720p and 2 credits/output-second at 1080p (`src/lib/ai/ai-video-models.ts:1045`). Credit packages imply $0.167-$0.25 revenue per credit. An observed Fast 720p generation with video input consumed 411,300 tokens over 11 output seconds, or $1.35729 total / $0.12339 per output second.
 
@@ -57,7 +57,7 @@ Initial commercial guardrails:
 
 2. **Extend the model registry.** Update `src/lib/ai/ai-video-models.ts` with explicit entries/capabilities for Standard, Fast, and Mini. Add `dreamina-seedance-2-0-mini-260615`, expose Fast and Mini, retain stable internal model IDs, and extend `isSeedance2` at `src/lib/ai/ai-video-models.ts:1059`. Give every entry explicit allowed resolutions instead of relying only on normalization.
 
-3. **Add authoritative option validation.** In `src/app/api/ai-videos/route.ts`, reject unsupported model/resolution combinations with a 4xx response before deduction or provider submission. Continue normalizing harmless casing differences, but do not silently downgrade a requested unsupported resolution. Cover 480p/720p for Fast/Mini and gate Standard 1080p on the live smoke-test result.
+3. **Add authoritative option validation.** In `src/app/api/ai-videos/route.ts`, reject unsupported model/resolution combinations with a 4xx response before deduction or provider submission. Continue normalizing harmless casing differences, but do not silently downgrade a requested unsupported resolution. Reject 480p for every Seedance 2.0 variant, allow Standard at 720p/1080p, and keep Fast/Mini at 720p only.
 
 4. **Carry reference-video estimate metadata end to end.** Extend `UploadedReference` in `src/components/ai-videos/ReferenceUploadZone.tsx:13` with duration metadata, retain the value read at line 88, pass it through `src/components/ai-videos/VideoGeneratorForm.tsx`, and validate finite positive bounds in the API. Keep URL ownership/media validation authoritative on the server. Client duration may explain a conservative estimate but may never reduce the server charge. Parse or persist provider usage only after smoke responses prove a stable field shape; otherwise log structured pricing inputs without sensitive URLs.
 
@@ -72,8 +72,8 @@ Initial commercial guardrails:
 ## Acceptance criteria
 
 - The UI lists Seedance 2.0 Standard, Fast, and Mini within one Seedance family and preserves the selected variant when switching compatible modes.
-- Fast and Mini submit their exact BytePlus model IDs and reject 1080p before credits are deducted.
-- Standard exposes 1080p only when the live endpoint smoke test succeeds; otherwise the option stays absent and a test locks that behavior.
+- Fast and Mini submit their exact BytePlus model IDs and reject both 480p and 1080p before credits are deducted.
+- Standard exposes 1080p at 2 credits per output second; Fast and Mini reject 1080p before credits are deducted.
 - Changing model, resolution, output duration, or presence/duration of reference video updates the displayed credit estimate using the same function used by the API.
 - Malformed, missing, negative, non-finite, or excessive client-supplied media duration cannot reduce the server charge.
 - Every accepted generation stores the exact credits charged; failure, timeout, moderation fallback, and retry paths never double-charge and refund that stored amount exactly once.
@@ -110,14 +110,13 @@ The branch is ready for review when all acceptance criteria pass, the supported 
 Completed locally:
 
 - Registered and exposed Standard, Fast, and Mini under the existing Seedance family selector.
-- Added 480p/720p registry capabilities and strict pre-charge resolution rejection.
+- Added 720p/1080p for Standard, 720p-only for Fast/Mini, and strict pre-charge rejection of unsupported resolutions.
 - Preserved validated reference-video duration as estimate-only retry metadata.
 - Locked the stored-`credit_cost` moderation-fallback invariant with existing regression coverage.
 - Drafted the manual forward constraint migration with live preflight and verification queries.
+- Applied and verified the widened constraint on staging and production (`convalidated = true`), preserving every existing model ID and adding Mini.
 
 Still gated:
 
-- Live `pg_constraint` and model-row probes must be run before the migration is executed.
-- The migration must be applied manually before Mini is exposed in a deployed application.
 - Paid provider smoke tests must prove the model/resolution matrix and usage response shape.
 - Final input-sensitive commercial rates, help copy, and estimate changes remain blocked on that evidence.

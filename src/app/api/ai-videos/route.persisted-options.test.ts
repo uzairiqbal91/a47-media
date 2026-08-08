@@ -148,7 +148,7 @@ describe('POST /api/ai-videos persisted options', () => {
     const options = await storedOptions({
       model: 'seedance-2-0-mini',
       options: {
-        resolution: '480p',
+        resolution: '720p',
         references: [{
           type: 'video',
           role: 'reference_video',

@@ -155,14 +155,14 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
-  it.each(['1080p', '4k', 720])('rejects unsupported Mini resolution %j before credits', async (resolution) => {
+  it.each(['480p', '1080p', '4k', 720])('rejects unsupported Mini resolution %j before credits', async (resolution) => {
     const response = await POST(request({
       model: 'seedance-2-0-mini',
       options: { resolution },
     }))
 
     expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'Resolution must be one of: 480p, 720p' })
+    expect(await response.json()).toEqual({ error: 'Resolution must be one of: 720p' })
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
@@ -171,7 +171,19 @@ describe('POST /api/ai-videos model media validation', () => {
 
     const response = await POST(request({
       model: 'seedance-2-0-mini',
-      options: { resolution: '480P' },
+      options: { resolution: '720P' },
+    }))
+
+    expect(mockCreateServiceClient).toHaveBeenCalled()
+    expect(response.status).not.toBe(400)
+  })
+
+  it('accepts 1080p for Seedance 2.0 Standard before credits', async () => {
+    mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
+
+    const response = await POST(request({
+      model: 'seedance-2-0',
+      options: { resolution: '1080P' },
     }))
 
     expect(mockCreateServiceClient).toHaveBeenCalled()
