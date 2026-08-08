@@ -406,8 +406,13 @@ describe('the targeted final attempt (round 4)', () => {
     const damaged = FIXED.replace('3.00%', '3.25%')
     const m = model([asBody(ONE_OVER), asBody(ONE_OVER), asBody(damaged)])
     const result = await enforce({}, m.fn)
-    expect(result.record.outcome).toBe('original-kept')
-    expect(result.text).toBe(PIECE)
+    // ENG-268 — the REFUSAL is what this test is about, and it still holds: the damaged targeted
+    // candidate never ships. What ships instead is pass 1/2's gate-clean ONE_OVER, because a
+    // candidate that strictly improves the piece no longer has to be perfect to be used.
+    expect(result.record.outcome).toBe('improved')
+    expect(result.record.bestAchieved).toBe(1)
+    expect(result.text).not.toBe(PIECE)
+    expect(result.text).not.toContain('3.25%')
     expect(result.record.passes[2]!.mode).toBe('targeted')
     expect(result.record.passes[2]!.accepted).toBe(false)
     expect(result.record.passes[2]!.rejectedReasons).toContain('figures')
@@ -418,7 +423,9 @@ describe('the targeted final attempt (round 4)', () => {
     const result = await enforce({}, m.fn)
     expect(m.fn).toHaveBeenCalledTimes(3)
     expect(result.record.passes.filter((p) => p.mode === 'targeted')).toHaveLength(1)
-    expect(result.record.outcome).toBe('original-kept')
+    // The call COUNT above is the assertion; the outcome is `improved` under ENG-268 because the
+    // still-dirty candidate is gate-clean and better than the original.
+    expect(result.record.outcome).toBe('improved')
   })
 
   /**
@@ -446,9 +453,11 @@ describe('the targeted final attempt (round 4)', () => {
     expect(fn).toHaveBeenCalledTimes(2)
     expect(result.record.passes.map((p) => p.mode)).toEqual(['full', 'full'])
     expect(result.record.passes[1]!.rejectedReasons).toEqual(['model-failed'])
-    // R42 still holds: the gate-clean-but-dirty candidate never ships.
-    expect(result.record.outcome).toBe('original-kept')
-    expect(result.text).toBe(PIECE)
+    // The two-call bound is this test's subject and is untouched. R42 is not: under ENG-268 pass
+    // 1's gate-clean-but-dirty candidate DOES ship, because it strictly improves the piece. An
+    // outage still may not buy a third call — that is what `calls` and the call count above pin.
+    expect(result.record.outcome).toBe('improved')
+    expect(result.text).not.toBe(PIECE)
   })
 
   it('the deadline governs it too — a budget that fits two passes does not start a third', async () => {
@@ -465,7 +474,8 @@ describe('the targeted final attempt (round 4)', () => {
     expect(fn).toHaveBeenCalledTimes(2)
     expect(result.record.passes[2]!.mode).toBe('targeted')
     expect(result.record.passes[2]!.rejectedReasons).toEqual(['deadline'])
-    expect(result.record.outcome).toBe('original-kept')
+    // The deadline refusal is the subject; the shipped outcome is `improved` under ENG-268.
+    expect(result.record.outcome).toBe('improved')
   })
 })
 
@@ -541,11 +551,187 @@ describe('the fidelity gate on every pass (KD16 — the U11 middle branch)', () 
     const noFigure = FIXED.replace('Rates held at 3.00% for the sixth meeting in a row.', 'Rates held for the sixth meeting in a row.')
     const m = model([asBody(partial), asBody(noFigure)])
     const result = await enforce({}, m.fn)
-    // Final accepted candidate (pass 1) is dirty -> original ships.
-    expect(result.record.outcome).toBe('original-kept')
-    expect(result.text).toBe(PIECE)
+    // The REJECTION of pass 2 is the subject and is unchanged — a candidate that drops a figure
+    // relative to the ORIGINAL is refused however much it improved on pass 1. Under ENG-268 pass
+    // 1's dirty-but-gate-clean text is what ships, and the figure it preserves is still there.
+    expect(result.record.outcome).toBe('improved')
+    expect(result.text).toContain('somewhat tidier than before')
+    expect(result.text).toContain('3.00%')
     expect(result.record.passes[1]!.accepted).toBe(false)
     expect(result.record.passes[1]!.rejectedReasons).toContain('figures')
+  })
+})
+
+/**
+ * ENG-268 — better-but-imperfect ships, and the record says which kind of failure a failure was.
+ *
+ * Measured cause: over 30 real articles the old R42 rule discarded 4 gate-clean rewrites (24
+ * repaired violations) because each left a single residual. The fidelity argument for keeping the
+ * original is already spent by this point — the candidate passed the furniture gate — so the
+ * discard bought nothing.
+ *
+ * The mutations these kill, one per test:
+ *   - `<` relaxed to `<=` in the ship condition (a no-gain rewrite would churn the piece);
+ *   - `bestAchieved` hardcoded to null (the two `original-kept` populations merge again);
+ *   - shipping `accepted` instead of `best` (a later, worse compliant candidate displaces a
+ *     better earlier one — the reason `best` is tracked separately at all).
+ */
+describe('ENG-268 — the best gate-clean candidate ships, perfect or not', () => {
+  /** Gate-clean against PIECE but ONE violation short of converging (same shape as the round-4 suite's). */
+  const ONE_OVER = FIXED.replace(
+    'The lead sentence of this piece is deliberately shorter now, still inside the twenty word limit.',
+    'The lead sentence of this piece is deliberately written to run just one single word beyond the twenty word limit here.',
+  )
+
+  /** Gate-clean against PIECE (figures and furniture intact) but THREE violations, not one. */
+  /**
+   * Every added sentence is NUMBER-FREE on purpose. The first draft of this fixture said "twelve
+   * months" and repeated "twenty word limit": both changed the piece's number census, so the
+   * fact-diff comparator REJECTED the candidate and `accepted` never advanced past pass 1. The
+   * test then passed while shipping `accepted` — vacuous, and only the M2 mutation exposed it.
+   */
+  const WORSE = FIXED.replace(
+    'It still opens the piece.',
+    'It still opens the piece and then keeps going well beyond the limit that this particular lens sets for this particular client on every story.',
+  )
+    .replace(
+      'The central bank framed the pause as patience, not a pivot toward easing.',
+      'The central bank framed the pause as patience rather than any pivot toward easing policy at any point during the coming months that lie ahead of us.',
+    )
+    .replace(
+      'The fourth body paragraph is tidier.',
+      'The fourth body paragraph is tidier than it was before yet this sentence still runs on well beyond the limit the lens sets for this client here.',
+    )
+
+  it('the fixtures are what this suite claims — 6 before, 1 for ONE_OVER, 3 for WORSE', () => {
+    // Without this the tests below pass for the wrong reason the moment a fixture drifts: a WORSE
+    // that is accidentally clean would make the best-not-last test assert nothing.
+    expect(scanEnforceableViolations(PIECE, C, [], []).length).toBe(6)
+    expect(scanEnforceableViolations(ONE_OVER, C, [], []).length).toBe(1)
+    expect(scanEnforceableViolations(WORSE, C, [], []).length).toBe(3)
+  })
+
+  /**
+   * Review F1 — the reproduction, kept as a regression test.
+   *
+   * `closingCarveOutStart` is positional (start of the second-to-last paragraph), so joining the
+   * final two paragraphs slides the paragraph before them INTO the carve-out and its violations
+   * stop being counted. Before the `closing-block` gate this returned `improved` 6 -> 4 on prose
+   * byte-identical to the writer's, while silently restructuring the client's CTA.
+   *
+   * A full-scan check would NOT have caught it: the carve-out hides those violations from `all`
+   * too (measured — `violationsShipped` also read 4). Pinning the closing block is what works.
+   */
+  it('REFUSES a candidate that merely joins the closing paragraphs — identical prose is not improvement', async () => {
+    const paras = PIECE.split('\n\n')
+    const merged = [...paras.slice(0, -2), `${paras.at(-2)}\n${paras.at(-1)}`].join('\n\n')
+    const m = model([asBody(merged)])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('original-kept')
+    expect(result.text).toBe(PIECE)
+    expect(result.changed).toBe(false)
+    expect(result.record.passes.every((p) => p.rejectedReasons.includes('closing-block'))).toBe(true)
+    expect(result.record.bestAchieved).toBeNull()
+  })
+
+  it('still ACCEPTS a repair that splits a body paragraph — it pins the closing block, not paragraph count', async () => {
+    // FIXED restructures the BODY — it splits 'One. Two. Three. Four. Five. Six.' in two and folds
+    // the body-question paragraph away — which is the shape the paragraph rule asks for. What it
+    // leaves alone is the closing block. A gate keyed on paragraph structure anywhere but the
+    // closing block would refuse the repair it exists to want.
+    const bodyOf = (t: string) => t.split('\n\n').slice(0, -2)
+    const closeOf = (t: string) => t.split('\n\n').slice(-2)
+    expect(bodyOf(FIXED)).not.toEqual(bodyOf(PIECE))
+    expect(closeOf(FIXED)).toEqual(closeOf(PIECE))
+    const m = model([asBody(FIXED)])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('enforced')
+  })
+
+  /**
+   * Review F5 — the `enforceable` vs `all` scoping of the ship comparison, which the header calls
+   * load-bearing, was pinned by nothing: mutating it to `before.all.length` left all 69 tests green
+   * while letting a candidate STRICTLY WORSE on the repairable set ship as `improved`.
+   *
+   * The fixture needs `all` > `enforceable`, i.e. a closing-block length flag: a long final
+   * paragraph is recorded in `all` and never repaired, so it inflates only the wrong side.
+   */
+  it('compares ENFORCEABLE counts, not `all` — a closing-block flag cannot buy headroom', async () => {
+    // A long FINAL paragraph is recorded in `all` and never repaired, so it inflates only the wrong
+    // side of the comparison. That gap is what makes the mutation observable at all.
+    const longClose =
+      'Subscribe for more of the coverage you have come to expect from this masthead, delivered every single weekday morning without fail.'
+    const withClose = [...PIECE.split('\n\n').slice(0, -1), longClose].join('\n\n')
+
+    // The candidate is the piece itself: gate-clean, closing block intact, and EXACTLY as dirty on
+    // the enforceable set as the original. Correct code: 6 < 6 is false -> original-kept.
+    // Mutated to `before.all.length`: 6 < 7 is true -> it ships an identical piece as 'improved'.
+    const m = model([asBody(withClose)])
+    const result = await enforce({ text: withClose }, m.fn)
+
+    expect(result.record.violationsBefore).toBeGreaterThan(result.record.enforceableBefore!)
+    expect(result.record.outcome).toBe('original-kept')
+    expect(result.changed).toBe(false)
+  })
+
+  /**
+   * Review F7 — the ONE targeted attempt must sharpen the candidate that will SHIP.
+   *
+   * Pass 1 accepts at 1 violation, pass 2 accepts at 3, so `accepted` holds the WORSE text while
+   * `best` holds pass 1's. Built from `accepted`, the last paid call corrects a candidate the ship
+   * rule is about to discard. The prompt's content is the only place that choice is visible.
+   */
+  it('builds the targeted attempt from BEST, not from the last acceptance', async () => {
+    const m = model([asBody(ONE_OVER), asBody(WORSE), asBody(FIXED)])
+    const result = await enforce({}, m.fn)
+    expect(m.calls).toHaveLength(3)
+    const targeted = m.calls[2]!.user
+    expect(targeted).toContain('just one single word beyond')
+    expect(targeted).not.toContain('keeps going well beyond the limit')
+    expect(result.record.passes[2]!.mode).toBe('targeted')
+  })
+
+  it('ships a candidate that strictly improves but does not converge — 6 violations down to 1', async () => {
+    const m = model([asBody(ONE_OVER)])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('improved')
+    expect(result.record.bestAchieved).toBe(1)
+    expect(result.changed).toBe(true)
+    expect(result.text).toContain('Its sentence now stops inside the limit')
+    // The figure survives — `improved` is not a licence to skip the fidelity gate.
+    expect(result.text).toContain('3.00%')
+  })
+
+  it('does NOT ship a gate-clean candidate that improves NOTHING — strict `<`, not `<=`', async () => {
+    // The model returns the piece unchanged: trivially gate-clean, and exactly as dirty as before.
+    // At `<=` this ships, and a client's piece has been through a paid rewrite for no gain.
+    const m = model([asBody(PIECE)])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('original-kept')
+    expect(result.text).toBe(PIECE)
+    expect(result.changed).toBe(false)
+    // Still records that a candidate DID survive the gate — this is the second population.
+    expect(result.record.bestAchieved).toBe(6)
+  })
+
+  it('bestAchieved is null when every pass was rejected — the first population', async () => {
+    // The sign flip fails the figure comparator on every pass, so nothing is ever accepted.
+    const m = model([asBody(FIXED.replace('3.00%', '-3.00%'))])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('original-kept')
+    expect(result.record.bestAchieved).toBeNull()
+    expect(result.record.passes.every((p) => !p.accepted)).toBe(true)
+  })
+
+  it('ships the BEST candidate, not the LAST — a worse later acceptance does not displace it', async () => {
+    // Pass 1 lands on 1 violation; pass 2 is also gate-clean but carries 3. Nothing in `attempt`
+    // requires a pass to beat its own basis, so `accepted` ends up holding the WORSE text.
+    const m = model([asBody(ONE_OVER), asBody(WORSE), asBody(WORSE)])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('improved')
+    expect(result.record.bestAchieved).toBe(1)
+    expect(result.text).toContain('Its sentence now stops inside the limit')
+    expect(result.text).not.toContain('keeps going well past the twenty word limit')
   })
 })
 

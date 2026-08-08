@@ -29,6 +29,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { PATTERN_IDS } from './catalogue'
+import {
+  CONSTRAINT_ENFORCEMENT_VERSION,
+  type EnforcementOutcome,
+} from './enforce-constraints'
 import { judgedFigures } from './judged-content'
 import { LENS_CONSTRAINT_PATTERN_IDS } from './lens-constraints-rules'
 import { readRecord } from './record'
@@ -309,6 +313,25 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
       'lens-paragraph-too-long',
       'lens-sentence-too-long',
     ])
+  })
+
+  it('red-flags a change to WHEN the loop ships an edit, not just which rules may edit (ENG-268 review F10)', () => {
+    // The tripwire's third half, and the gap ENG-268 walked through. Both halves above watch WHICH
+    // rules may edit and WHERE — `detectOnly` and `SEAM_EDITABLE_PATTERN_IDS`. Neither watches the
+    // SHIP RULE. ENG-268 retired R42 and enlarged the set of pieces the loop actually rewrites
+    // (measured: 4 in 30 that previously shipped untouched now ship edited) without touching either
+    // switch, so the guard whose stated job is "a new claim-check exposure must bring its own
+    // re-measurement" stayed green on exactly the change it exists to catch.
+    //
+    // `CONSTRAINT_ENFORCEMENT_VERSION` is the one value that moves whenever the record shape or the
+    // ship rule does, so pinning it here makes the next such change announce itself. Bumping this
+    // literal is not the fix — re-measuring the claim check against the ENG-171 corpus is, and
+    // then bumping it.
+    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(2)
+    // The outcomes that REPLACE the writer's text. Adding a third is the same exposure as
+    // narrowing `detectOnly`: more pieces reach the claim check having been rewritten.
+    const shippingOutcomes: EnforcementOutcome[] = ['enforced', 'improved']
+    expect(shippingOutcomes).toEqual(['enforced', 'improved'])
   })
 
   it('the lens rules DO fire — so byte-identity above is detect-only holding, not an empty scan', () => {

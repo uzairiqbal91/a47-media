@@ -1047,8 +1047,9 @@ Transform this storyboard into publish-ready content that matches the creator's 
         // `writerConstraints.constraints` — the SAME per-artifact `resolveWriterConstraints`
         // resolution the seam context threads to the scan (R43); never
         // `deriveConstraintsFromLens`. Kill switch: `CONSTRAINT_ENFORCEMENT_ENABLED` (default
-        // OFF, #542 F13). On any outcome but 'enforced' the body is byte-identical to the
-        // writer's — converge-or-ship-original is the loop's own contract.
+        // OFF, #542 F13). TWO outcomes now return an edited body: 'enforced' (converged clean) and
+        // 'improved' (gate-clean and strictly fewer violations, ENG-268 — R42 retired). Every other
+        // outcome is byte-identical to the writer's. Do not reason from "not enforced ⇒ untouched".
         let bodyForFilter = resolvedBody.body
         if (isArticleTextFormat && sharedDeclaration !== undefined) {
           // `workspaceId` below is server-owned, from the run row — the same id the seam context

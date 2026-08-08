@@ -34,12 +34,27 @@
  * kept it as the backstop even at 0/30 because it is free and it is the only thing standing
  * between a model-behaviour regression and a published piece with a fact moved.
  *
- * CONVERGE OR SHIP THE ORIGINAL (R42)
- * -----------------------------------
- * Only a candidate that (a) passed the furniture gate on every accepted pass AND (b) re-scans
- * CLEAN replaces the original. A repair that cannot converge ships the ORIGINAL with the violations
- * and the attempts recorded — never a damaged piece, and never a "best effort" that quietly failed
- * its own gate.
+ * SHIP THE BEST GATE-CLEAN CANDIDATE (ENG-268 — R42 RETIRED)
+ * ----------------------------------------------------------
+ * R42 was "converge or ship the original": only a candidate that re-scanned CLEAN could replace the
+ * piece. Measured over 30 real pipeline articles, that discarded 4 gate-clean rewrites — 24
+ * repaired violations — each over a single residual (`docs/analysis/2026-08-08-eng268-ship-improved
+ * -evidence.md`). The fidelity argument is already spent by then: the candidate passed the
+ * furniture gate, so discarding it protects nothing.
+ *
+ * Now, of the candidates that passed the furniture gate, the loop ships the BEST one:
+ *
+ *   zero enforceable left      → 'enforced'
+ *   strictly fewer than before → 'improved'
+ *   no better than before      → 'original-kept'
+ *
+ * Still never a damaged piece: every shipped candidate cleared the same gate R42 required. What
+ * changed is only the bar for USING one. Two properties hold this together and are load-bearing:
+ *
+ *   - the comparison counts ENFORCEABLE violations on both sides (never `all`, whose closing-block
+ *     flags are recorded-never-repaired and would make CTA furniture read as a failure to improve);
+ *   - the closing block must survive byte-identical, or the two sides would be measured over
+ *     different windows — see the `closing-block` gate for the reproduction.
  *
  * THE TARGETED FINAL ATTEMPT (ENG-250 round 4)
  * --------------------------------------------
@@ -49,7 +64,8 @@
  * re-annotates only the still-over spans, each with the exact deficit it must shed, and asks for
  * every other sentence back byte-identical. It runs only when a gate-clean candidate failed to
  * converge AND the full-pass loop did not STOP (a deadline or a provider failure — round-2 review
- * F1), it shares every gate above with the full passes, and R42 still decides what ships.
+ * F1), it shares every gate above with the full passes, and the ship rule above still decides
+ * what ships. It sharpens `best` — the candidate that will ship — not the last acceptance (F7).
  *
  * WHERE IT MAY ACT (R44)
  * ----------------------
@@ -136,7 +152,15 @@ export const ENFORCEMENT_TIMEOUT_MS = 20_000
 export const MAX_WORD_SHRINK_RATIO = 0.75
 
 export const CONSTRAINT_ENFORCEMENT_KEY = 'constraint_enforcement'
-export const CONSTRAINT_ENFORCEMENT_VERSION = 1
+/**
+ * 2 since ENG-268 (review F12). The record gained a REQUIRED `bestAchieved` and a new `improved`
+ * outcome, so a v1 row and a v2 row are not the same shape: v1 rows deserialize with
+ * `bestAchieved === undefined`, which is neither of the two values the field's own discriminator
+ * documents. Leaving this at 1 would have let a reader treat the two vintages as interchangeable —
+ * the one thing a version field exists to prevent. Read v1 rows as "this distinction was not
+ * recorded", never as "no candidate was accepted".
+ */
+export const CONSTRAINT_ENFORCEMENT_VERSION = 2
 
 /**
  * Kill switch — DEFAULT OFF: only the exact string 'true' enables (#542 review F13).
@@ -242,7 +266,23 @@ export type EnforcementOutcome =
   | 'clean'
   /** A candidate converged to zero enforceable violations with furniture intact — it shipped. */
   | 'enforced'
-  /** The loop could not converge clean inside the pass cap — the ORIGINAL shipped (R42). */
+  /**
+   * ENG-268 — a gate-clean candidate that did NOT reach zero but strictly reduced the enforceable
+   * count SHIPPED anyway. R42's all-or-nothing rule is retired: measured over 30 real articles it
+   * discarded 4 compliant rewrites (24 repaired violations) over a single residual each, and the
+   * fidelity argument for keeping the original is already spent by this point — the candidate has
+   * passed the furniture-parity gate, so shipping it risks nothing that keeping it would avoid.
+   *
+   * Distinct from `enforced` on purpose: "fully compliant" and "better than it was" are different
+   * facts, and a convergence rate that silently merges them cannot be quoted.
+   */
+  | 'improved'
+  /**
+   * The ORIGINAL shipped. Two populations reach this, and {@link ConstraintEnforcementRecord
+   * .bestAchieved} is what tells them apart: a number means a candidate WAS accepted but did not
+   * beat the original; `null` means none was ever accepted — rejected on fidelity, or never
+   * produced at all (outage, deadline). See that field for why the two must not be conflated.
+   */
   | 'original-kept'
   /** Kill switch off — nothing scanned, nothing changed. */
   | 'disabled'
@@ -282,6 +322,20 @@ export interface ConstraintEnforcementRecord {
   readonly enforceableBefore: number | null
   readonly passes: readonly EnforcementPassRecord[]
   readonly outcome: EnforcementOutcome
+  /**
+   * ENG-268 — the fewest ENFORCEABLE violations any gate-passing candidate reached, or null when no
+   * candidate was ever accepted. This is the field that separates the two `original-kept`
+   * populations without walking `passes[]` by hand.
+   *
+   * READ IT PRECISELY (review F13). A number means a candidate survived the gate and its residue is
+   * that count. Null means only that NO candidate was ever accepted — and that has more than one
+   * cause: every pass was rejected on fidelity, OR no pass ever produced a candidate at all
+   * (provider outage, unparseable response, deadline). Do not read null as "the rewriter was
+   * refused"; `passes[].rejectedReasons` is what says which happened, and an empty `passes` says
+   * the loop never ran. Null is also what every no-op outcome records (`disabled`,
+   * `not-allowlisted`, …), where nothing was scanned.
+   */
+  readonly bestAchieved: number | null
   /** FULL-scan violations in the text actually returned (closing-block flags included). */
   readonly violationsShipped: number | null
 }
@@ -317,7 +371,7 @@ export interface EnforceConstraintsInput {
    * Wall-clock deadline (epoch ms). Absent, the loop derives its own from the seam-ceilings row
    * for `input.seam` — the same 45s residual design the filter's in-filter deadline uses, because
    * no route owns a remainder at this seam (#542 review F12). A pass that cannot finish inside
-   * the remainder is not started; the loop stops and ships per R42.
+   * the remainder is not started; the loop stops and ships per the rule above.
    */
   readonly deadlineAt?: number
   /** Injected for tests. Production passes nothing and gets the F3 call on Sonnet 4.5. */
@@ -328,7 +382,8 @@ export interface EnforceConstraintsInput {
   readonly now?: () => number
   /**
    * OBSERVER ONLY — the measurement instrument's window into a candidate the loop then discards
-   * (ENG-250 round 3). Under R42 a non-converging candidate never ships, so the only artefact of a
+   * (ENG-250 round 3). Under ENG-268 a non-converging candidate MAY ship (see `improved`), so the
+   * residue this records is the last ACCEPTED candidate's, which is not always the shipped one —
    * failed repair is a COUNT in `violationsAfter`, and a count cannot say which rule the residue
    * belongs to — which is the one thing a next round needs. Called after a candidate is accepted by
    * the fidelity gate, with that candidate's own re-scan.
@@ -421,7 +476,7 @@ Before you answer, walk the piece from the top: count the words of every sentenc
  *
  * So this asks for the smallest edit that can exist: the listed spans only, each carrying the exact
  * deficit it must shed, everything else byte-identical. Nothing downstream is relaxed — the
- * candidate faces the same furniture/judged-content gate against the ORIGINAL and the same R42
+ * candidate faces the same furniture/judged-content gate against the ORIGINAL and the same ship
  * converge-or-ship-original rule.
  */
 const TARGETED_BLOCK = `## THIS IS THE FINAL PASS — CHANGE ONLY THE SPANS LISTED ABOVE
@@ -638,6 +693,26 @@ function scanPartitioned(
   return { all, enforceable }
 }
 
+/**
+ * ENG-268 review F1 — the closing block as the scan itself sees it, for the parity gate.
+ *
+ * Computed on the MASKED copy for the same reason the scan is (#542 F15): the paragraph
+ * segmentation must not drift between the boundary and the violations measured against it.
+ * `maskProtected` is offset-preserving, so the masked offset slices the real text.
+ *
+ * Null when the text has no paragraphs — treated as "no closing block", and two nulls compare
+ * equal, so an empty-ish body is not refused by this gate on top of everything else.
+ */
+function closingBlockOf(
+  text: string,
+  disclaimerTexts: readonly string[],
+  outletNames: readonly string[],
+): string | null {
+  const masked = maskProtected(text, computeProtectedRanges({ text, disclaimerTexts, outletNames }))
+  const start = closingCarveOutStart(masked)
+  return start === null ? null : text.slice(start)
+}
+
 function firedCounts(violations: readonly LensViolation[]) {
   const counts = new Map<PatternId, number>()
   for (const v of violations) counts.set(v.patternId, (counts.get(v.patternId) ?? 0) + 1)
@@ -716,6 +791,7 @@ export async function enforceConstraints(
     outcome: EnforcementOutcome,
     scanned: PartitionedScan | null,
     passes: EnforcementPassRecord[] = [],
+    bestAchieved: number | null = null,
   ): EnforceConstraintsResult => ({
     text: input.text,
     changed: false,
@@ -730,6 +806,7 @@ export async function enforceConstraints(
       enforceableBefore: scanned === null ? null : scanned.enforceable.length,
       passes,
       outcome,
+      bestAchieved,
       violationsShipped: scanned === null ? null : scanned.all.length,
     },
   })
@@ -793,9 +870,23 @@ export async function enforceConstraints(
 
   const passes: EnforcementPassRecord[] = []
   const originalWords = wordCountOf(input.text)
+  /** ENG-268 review F1 — computed ONCE from the original; every pass is gated against this. */
+  const originalClosingBlock = closingBlockOf(input.text, input.disclaimerTexts, input.outletNames)
   let basisText = input.text
   let basisEnforceable = before.enforceable
   let accepted: { text: string; enforceable: LensViolation[] } | null = null
+  /**
+   * ENG-268 — the BEST gate-passing candidate, which is not necessarily the last one. `accepted` is
+   * the loop's working basis and is overwritten by every acceptance; nothing in `attempt` requires a
+   * pass to beat its own basis, so a later accepted candidate may carry MORE violations than an
+   * earlier one. Shipping `accepted` would then ship the worse of two compliant rewrites.
+   *
+   * Updated inline at each acceptance rather than through a helper: an assignment inside a closure
+   * is invisible to TypeScript's control-flow narrowing, which collapsed `best` to `null` at the
+   * ship decision and every use of it to `never` — a compile error here, but the same shape reads
+   * as working code whenever the narrowed branch happens to be unreachable.
+   */
+  let best: { text: string; enforceable: LensViolation[] } | null = null
 
   /**
    * ONE attempt, full or targeted, through ONE set of gates.
@@ -876,6 +967,29 @@ export async function enforceConstraints(
     if (wordCountOf(candidate) < originalWords * MAX_WORD_SHRINK_RATIO) {
       regressions.push('word-shrink')
     }
+    // ENG-268 review F1 — the closing block must survive BYTE-IDENTICAL, and this gate is what
+    // makes the `improved` comparison meaningful at all.
+    //
+    // `closingCarveOutStart` is purely POSITIONAL: the start of the second-to-last paragraph. The
+    // scan drops sentence/paragraph/question/exclamation violations that fall inside it. So a
+    // candidate that merely JOINS the final two paragraphs slides the preceding paragraph into the
+    // carve-out and its violations stop being counted — the two sides of `best < before` are then
+    // measured over different windows. Reproduced end to end before this gate existed: a candidate
+    // whose prose was byte-identical to the writer's, differing only in that "What do you think?"
+    // and "Subscribe for more." were joined, passed every gate and returned `improved` with 6 -> 4,
+    // having repaired NOTHING and silently restructured the client's CTA.
+    //
+    // R42 masked it — against an absolute zero, a partial boundary shift bought nothing. A strict
+    // `<` rewards it directly, so the rule that replaced R42 has to bring this gate with it.
+    //
+    // Byte-identity is the right bar rather than "the boundary index matches": the closing block is
+    // lens-mandated furniture the rewriter has no licence to touch, and its length is exactly what
+    // moving the boundary changes. A candidate that legitimately SPLITS a body paragraph (the
+    // shape the paragraph-length rule asks for) leaves the trailing two paragraphs untouched and
+    // passes.
+    if (closingBlockOf(candidate, input.disclaimerTexts, input.outletNames) !== originalClosingBlock) {
+      regressions.push('closing-block')
+    }
     if (regressions.length > 0) {
       passes.push({
         pass,
@@ -924,6 +1038,7 @@ export async function enforceConstraints(
     }
     if (result.control === 'accepted') {
       accepted = result.candidate
+      if (best === null || accepted.enforceable.length < best.enforceable.length) best = accepted
       if (accepted.enforceable.length === 0) break
       // Not clean yet: the next pass re-annotates THIS candidate (the spike's pass-2 shape, which
       // took 1.03 → 0.13 and 14 → 26 clean of 30 exactly because it re-scored the fix).
@@ -945,16 +1060,38 @@ export async function enforceConstraints(
   // remaining budget intact, so without this the outage path issued a THIRD paid call (probed:
   // CALLS 3, passes `[full/accepted, full/model-failed, targeted/accepted]`). That is precisely the
   // doubled outage latency `stopped` exists to prevent, arriving through the one path that skips it.
-  if (!stopped && accepted !== null && accepted.enforceable.length > 0) {
-    const result = await attempt(TARGETED_PASS_NUMBER, 'targeted', accepted.text, accepted.enforceable)
-    if (result.control === 'accepted') accepted = result.candidate
+  //
+  // ENG-268 review F7 — it sharpens `best`, not `accepted`. `accepted` is the loop's working basis
+  // and holds whatever the LAST acceptance was; nothing requires a pass to beat its own basis, so
+  // when pass 2 regresses, the one paid targeted call was being spent correcting the candidate the
+  // ship rule was about to discard. The deficits it annotates come from the same candidate.
+  if (!stopped && best !== null && best.enforceable.length > 0) {
+    const result = await attempt(TARGETED_PASS_NUMBER, 'targeted', best.text, best.enforceable)
+    if (result.control === 'accepted') {
+      accepted = result.candidate
+      if (accepted.enforceable.length < best.enforceable.length) best = accepted
+    }
   }
 
-  // R42 — converge or ship the original. Only a clean, gate-passing candidate replaces the piece.
-  if (accepted !== null && accepted.enforceable.length === 0) {
+  // ENG-268 — ship the BEST gate-passing candidate that is at least as good as clean-or-better,
+  // replacing R42's "converge or ship the original". Three cases, and the middle one is the change:
+  //
+  //   zero enforceable left      → 'enforced'       (unchanged)
+  //   strictly fewer than before → 'improved'       (was: discarded, original shipped)
+  //   no better than before      → 'original-kept'  (shipping is churn for no gain)
+  //
+  // The comparison is against `before.enforceable`, NOT `before.all`: the closing-block flags in
+  // `all` are recorded-never-repaired by design, so counting them would make a piece whose only
+  // residue is lens-mandated CTA furniture look like a failure to improve, forever.
+  //
+  // STRICT `<` matters. At `<=`, a candidate that changed the prose without removing a single
+  // violation would ship — churning a client's piece through a paid rewrite for no measurable gain,
+  // which is the one thing neither the old rule nor this one should ever do.
+  const bestCandidate = best
+  if (bestCandidate !== null && bestCandidate.enforceable.length < before.enforceable.length) {
     return {
-      text: accepted.text,
-      changed: accepted.text !== input.text,
+      text: bestCandidate.text,
+      changed: bestCandidate.text !== input.text,
       record: {
         version: CONSTRAINT_ENFORCEMENT_VERSION,
         enforcedAt,
@@ -965,15 +1102,17 @@ export async function enforceConstraints(
         firedBefore: firedCounts(before.all),
         enforceableBefore: before.enforceable.length,
         passes,
-        outcome: 'enforced',
+        outcome: bestCandidate.enforceable.length === 0 ? 'enforced' : 'improved',
+        bestAchieved: bestCandidate.enforceable.length,
         // FULL scan of the shipped text: closing-block flags that were recorded-not-repaired
         // remain visible here rather than being zeroed by definition.
-        violationsShipped: scan(accepted.text).all.length,
+        violationsShipped: scan(bestCandidate.text).all.length,
       },
     }
   }
 
-  return unchanged('original-kept', before, passes)
+  // Either nothing survived the gate (bestAchieved null) or a candidate did but beat nothing.
+  return unchanged('original-kept', before, passes, bestCandidate?.enforceable.length ?? null)
 }
 
 // ── the record's ride on the seam metadata (telemetry ONLY — record.ts's two-keys doctrine) ─────

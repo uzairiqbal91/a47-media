@@ -38,6 +38,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 
 import {
+  CONSTRAINT_ENFORCEMENT_VERSION,
   ENFORCEMENT_MODEL,
   ENFORCEMENT_TEMPERATURE,
   ENFORCEMENT_TIMEOUT_MS,
@@ -299,6 +300,16 @@ export function loopFingerprintMaterial(): string {
     `timeoutMs=${ENFORCEMENT_TIMEOUT_MS}`,
     `rules=${[...LENS_CONSTRAINT_PATTERN_IDS].join(',')}`,
     `gate=${gate}`,
+    // ENG-268 review F3 — the SHIP RULE is part of what a results file was produced under, and it
+    // is not derivable from any constant above. R42 ("converge or ship the original") and the
+    // best-gate-clean-candidate rule produce different outcome distributions from identical
+    // prompts, so without this a pre-ENG-268 batch hash-matches and `run` RESUMES it: R42-era rows
+    // (all `original-kept`, zero `improved`) print as this loop's numbers. That is the
+    // cached-result-as-fresh failure this guard exists for, arriving through the one input nobody
+    // added. `CONSTRAINT_ENFORCEMENT_VERSION` moves whenever the record shape does, so it carries
+    // both facts.
+    `recordVersion=${CONSTRAINT_ENFORCEMENT_VERSION}`,
+    `shipRule=best-gate-clean-strictly-fewer-enforceable`,
   ].join('\n')
   return `${FIXER_SYSTEM}\n---\n${full}\n---\n${targeted}\n---\n${constants}`
 }
@@ -312,7 +323,13 @@ export function loopFingerprint(): string {
  * is visible at once — and so the value a results file must carry is written down somewhere a
  * reader can find it. Round 5's value; round 4's files carry the prompt-only `27baaa6106c1`.
  */
-const LOOP_FINGERPRINT_PIN = '59eb7e28a6aa'
+/**
+ * Moved 59eb7e28a6aa -> ab128560d45d by ENG-268 (review F3), DELIBERATELY. The ship rule changed
+ * from R42's converge-or-ship-original to best-gate-clean-strictly-fewer, so every results file
+ * written before it describes a loop that behaves differently. Moving the pin is what makes those
+ * files refuse to resume and print as STALE instead of being reported as this loop's numbers.
+ */
+const LOOP_FINGERPRINT_PIN = 'ab128560d45d'
 
 /**
  * The ROUND-3 fingerprint shape: the F3 prompt alone, empty violations, at the default client's
@@ -341,7 +358,7 @@ export function f3PromptFingerprint(): string {
  * `repairableBefore`). It does not depend on the model having left the closing block alone.
  */
 export function gateCPrimeOf(
-  rows: ReadonlyArray<{ outcome: string }>,
+  rows: ReadonlyArray<{ outcome: string; bestAchieved?: number | null }>,
   repairableBefore: readonly number[],
 ): {
   ratio: number
@@ -353,9 +370,21 @@ export function gateCPrimeOf(
   holds: boolean
 } {
   const before = repairableBefore.reduce((s, v) => s + v, 0)
-  const shipped = rows.reduce((s, r, i) => s + (r.outcome === 'enforced' ? 0 : (repairableBefore[i] ?? 0)), 0)
+  // ENG-268 review F2 — an `improved` row is neither of R42's two cases. Under R42 the shipped
+  // text was either a converged candidate (0 residue) or the untouched original (its own
+  // repairableBefore), which is why this sum was EXACT. An `improved` row ships a candidate with a
+  // KNOWN non-zero residue: charging it `repairableBefore` instead inflates `ratio` toward the
+  // <= 0.5 failure bound and excludes it from `enforced`, deflating `share` toward the >= 0.4 bound
+  // — so a strictly better loop reports a worse, possibly failing, pre-registered result.
+  const shippedResidueOf = (r: { outcome: string; bestAchieved?: number | null }, i: number): number => {
+    if (r.outcome === 'enforced') return 0
+    if (r.outcome === 'improved') return r.bestAchieved ?? (repairableBefore[i] ?? 0)
+    return repairableBefore[i] ?? 0
+  }
+  const shipped = rows.reduce((s, r, i) => s + shippedResidueOf(r, i), 0)
   const withWork = repairableBefore.filter((v) => v > 0).length
-  const enforced = rows.filter((r) => r.outcome === 'enforced').length
+  // Both outcomes that REPLACE the piece count as the loop having done its job.
+  const enforced = rows.filter((r) => r.outcome === 'enforced' || r.outcome === 'improved').length
   const ratio = before > 0 ? shipped / before : NaN
   const share = withWork > 0 ? enforced / withWork : NaN
   return { ratio, share, before, shipped, withWork, enforced, holds: ratio <= 0.5 && share >= 0.4 }
@@ -613,6 +642,27 @@ function selftest(): void {
           b.ratio === 0.4 && b.share === 0.5 && b.holds,
       ] as [string, boolean]
     })(),
+    // ENG-268 review F2 — an `improved` row is charged its SHIPPED residue, and counts as work
+    // done. Hand-computed: two pieces worth 10 repairable between them; one converged (0 shipped),
+    // one improved 6 -> 1 (1 shipped). Correct: shipped 1 of 10 = 0.100, and BOTH pieces count as
+    // enforced = 2 of 2 = 1.000, so it holds comfortably. The mutation that matters is the old
+    // arithmetic: charge the improved row its pre-repair 6 and exclude it from `enforced`, and the
+    // same batch reports 0.600 / 0.500 — a BREACH — on a loop that did strictly more repair.
+    (() => {
+      const rows = [
+        { outcome: 'enforced' },
+        { outcome: 'improved', bestAchieved: 1 },
+      ]
+      const g = gateCPrimeOf(rows, [4, 6])
+      // A defensive arm too: an `improved` row with no recorded bestAchieved (a pre-ENG-268 file)
+      // falls back to its pre-repair count rather than silently scoring as zero residue.
+      const legacy = gateCPrimeOf([{ outcome: 'improved' }], [6])
+      return [
+        'GATE C′ counts an improved row at its SHIPPED residue and as work done; a bestAchieved-less row falls back',
+        g.shipped === 1 && g.before === 10 && g.ratio === 0.1 && g.enforced === 2 && g.share === 1 && g.holds &&
+          legacy.shipped === 6 && legacy.ratio === 1 && !legacy.holds,
+      ] as [string, boolean]
+    })(),
     // The non-vacuity CROSS-CHECK itself (round-2 review F2), hand-computed. The mutation that
     // matters is not a crash: it is dropping the enforceable arm, after which a drifted partition —
     // the very thing that would move C′s denominator — passes the check unnoticed.
@@ -783,7 +833,16 @@ interface Row {
   /** Per accepted pass: violations remaining in its candidate (run-2 instrument addition). */
   passViolationsAfter: Array<number | null>
   rejectedReasons: string[]
-  /** Round 3: the residue's SHAPE, from the observer — `kind measured/limit` per surviving flag. */
+  /**
+   * Round 3: the residue's SHAPE, from the observer — `kind measured/limit` per surviving flag.
+   *
+   * ENG-268 review F8 — READ THIS AS THE LAST ACCEPTED CANDIDATE'S RESIDUE, NOT THE SHIPPED ONE.
+   * `onCandidate` fires once per acceptance, which under R42 was the same thing: a non-converging
+   * candidate never shipped, so the only row with a residue shipped the original. Now the loop
+   * ships `best`, which is not always the last acceptance — when a later pass regresses, this
+   * column describes text the client never received. `bestAchieved` is the trustworthy COUNT for a
+   * shipped candidate; this stays the shape of the last one the observer saw.
+   */
   residue: string[]
   /** Round 4: `full` / `targeted` per pass, so the targeted attempt is countable in the report. */
   passModes: string[]
@@ -793,6 +852,13 @@ interface Row {
    * cross-checked and not merely its numerator's cousin. Absent on every pre-round-5 file.
    */
   enforceableBefore?: number | null
+  /**
+   * ENG-268 review F11 — the residue of the candidate that SHIPPED (or the best one that survived
+   * the gate when none did). Without it the evidence files cannot separate the two `original-kept`
+   * populations — every pass rejected, versus a candidate that beat nothing — which is the exact
+   * distinction ENG-268 added the field for. Absent on every pre-ENG-268 file.
+   */
+  bestAchieved?: number | null
   violationsShipped: number | null
   spikeScorerBefore: number
   spikeScorerShipped: number
@@ -968,6 +1034,7 @@ async function run(): Promise<void> {
       // The loop's OWN repairable count — GATE C′'s denominator is re-derived from the corpus, and
       // this is the only thing it can be cross-checked against (round-2 review F2).
       enforceableBefore: result.record.enforceableBefore,
+      bestAchieved: result.record.bestAchieved,
       violationsShipped: result.record.violationsShipped,
       spikeScorerBefore: piece.spikeScorerTotal,
       spikeScorerShipped: P.scoreViolations(result.text).total,
@@ -1037,7 +1104,13 @@ function report(): void {
         `The numbers below are reprinted as recorded and are NOT a verdict on the current loop.`,
     )
   }
-  const enforced = rows.filter((r) => r.outcome === 'enforced')
+  // ENG-268 review F4 — GATE B measures FIDELITY, so it must sample every row whose text the loop
+  // actually replaced. While R42 held, `enforced` was exactly that set: any other outcome shipped
+  // byte-identical text and there was nothing to measure. `improved` rows also ship a model rewrite
+  // of the client's article, so scoring fidelity without them would print "GATE B: HOLDS" over a
+  // population that no longer means "the pieces we edited" — and the operator would widen the
+  // allowlist on it.
+  const enforced = rows.filter((r) => r.outcome === 'enforced' || r.outcome === 'improved')
   const movedRows = rows.filter((r) => r.moved.length > 0 || r.furniture.length > 0)
   const meanBefore = rows.reduce((s, r) => s + (r.violationsBefore ?? 0), 0) / n
   const meanShipped = rows.reduce((s, r) => s + (r.violationsShipped ?? 0), 0) / n
