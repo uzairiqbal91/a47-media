@@ -178,7 +178,33 @@ async function callOpenRouterBaseDetailed(
         throw new Error(`Invalid response format from OpenRouter ${label}`)
       }
 
-      return { content: data.choices[0].message.content, finishReason: data.choices[0].finish_reason ?? null }
+      // ── ENG-271 diagnostic ─────────────────────────────────────────────────
+      // A 200 whose `message.content` is null passes BOTH guards above: the wrapped-error check
+      // (there is no `data.error`) and the shape check (the `message` object exists — only its
+      // content is null). It then reaches every caller as a non-string, which is how it read as a
+      // judge outage in 14 of 40 real claim-check calls.
+      //
+      // This is the only place the raw response exists, so it is the only place the four candidate
+      // causes are distinguishable. `finish_reason: 'length'` with zero content is the ENG-171
+      // shape — a reasoning model spending its whole budget thinking; `usage` settles that
+      // outright. `native_finish_reason` separates an OpenRouter normalisation from a provider-side
+      // refusal, and is discarded by every typed path.
+      //
+      // Log only. Do NOT convert this to a throw: callers already handle a non-string (the judge
+      // fails CLOSED on it, correctly), and turning it into a transport error would change
+      // behaviour under the guise of adding observability.
+      const messageContent = data.choices[0].message.content
+      if (typeof messageContent !== 'string') {
+        console.warn(`[openrouter] ${label} returned non-string content — ENG-271`, {
+          model: (data as { model?: unknown }).model ?? null,
+          contentType: messageContent === null ? 'null' : typeof messageContent,
+          finishReason: data.choices[0].finish_reason ?? null,
+          nativeFinishReason: data.choices[0].native_finish_reason ?? null,
+          usage: (data as { usage?: unknown }).usage ?? null,
+        })
+      }
+
+      return { content: messageContent, finishReason: data.choices[0].finish_reason ?? null }
     } catch (error) {
       lastError = error as Error
       console.error(`OpenRouter ${label} attempt ${attempt + 1} failed:`, error)

@@ -36,7 +36,7 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouterWithFinishReason, parseAIResponse } from '@/lib/ai/openrouter'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 
 /**
@@ -76,12 +76,54 @@ export const JUDGE_TIMEOUT_MS = 15_000
  * the parse branch. A cap that turns "we didn't let it finish" into "it failed" is worse than no
  * cap, because the failure is indistinguishable from a genuine verdict of incompetence.
  *
- * Raising it costs NOTHING on a non-reasoning model: `max_tokens` is a ceiling, not a target, and
- * Sonnet 4.5 stops at ~22 tokens either way. The shipped U2 (Haiku) and U8 (Sonnet 4.5) paths are
- * byte-identical in behavior and price; only a model that WANTS more tokens can now use them, and
- * a runaway generation is still bounded.
+ * Raising it costs NOTHING on a non-reasoning model: `max_tokens` is a ceiling, not a target, and a
+ * non-reasoning judge stops at ~22 tokens either way; only a model that WANTS more tokens can use
+ * them, and a runaway generation is still bounded.
+ *
+ * (That paragraph used to read "the shipped U2 (Haiku) and U8 (Sonnet 4.5) paths". **U8 has not
+ * been Sonnet 4.5 since ENG-171** — `DEFAULT_CLAIM_CHECK_MODEL` is `anthropic/claude-opus-5`. The
+ * stale line was load-bearing for the wrong conclusion: "Sonnet stops at ~22 tokens either way" is
+ * exactly why 1500 looked like generous headroom, and it is not true of the model actually running.
+ * Corrected while fixing ENG-271, which that assumption caused.)
+ *
+ * WHY 1500 WAS THE SAME TRAP ONE SIZE UP (ENG-271). The claim check runs Opus 5 over the two-block
+ * U8 prompt — ~9,000 prompt tokens of article plus five excerpts. On a genuinely contested
+ * judgement it spent the WHOLE 1500 thinking and emitted no content at all:
+ *
+ *     finish_reason 'length' · native 'max_tokens' · completion_tokens 1500 · content null
+ *
+ * Measured twice in the instrumented re-measurement, and reproduced directly against the API: at
+ * cap 2000 a hard prompt returned `length` with ZERO characters in 30.7s. Same shape as the 200
+ * episode above, one order of magnitude up.
+ *
+ * WHY 3000 AND NOT MORE — THIS NUMBER IS BOUNDED BY THE TIMEOUT, NOT BY AMBITION. Measured Opus 5
+ * output throughput on 2026-08-09: 2000 tokens in 30.7s and 4000 in 60.3s, i.e. **≈65 tokens/sec**.
+ * `CLAIM_CHECK_TIMEOUT_MS` is 60s per call, so generation cannot exceed ~3,900 tokens before the
+ * timeout fires. 3000 leaves roughly 20% headroom for prompt ingestion and network on top of ~46s
+ * of generation.
+ *
+ * So the two constants are COUPLED: raising this one past ~3,500 without also raising
+ * `CLAIM_CHECK_TIMEOUT_MS` does not buy a bigger budget, it just trades a null-content outage for a
+ * timeout outage — the same fail-closed block with a slower, more expensive path to it. And raising
+ * the timeout is not free either: every surface calling `checkClaims` must declare a larger
+ * `maxDuration`, and the agent leg's ceiling is UNDECLARED (see the Durable Agent Runtime note in
+ * CLAUDE.md). Change them together, with a measurement, or not at all.
+ *
+ * Deliberately NOT guarded by a test asserting "the cap fits the budget". That assertion is derived
+ * from the same two constants it checks, so it cannot fail — the trap written up in
+ * `docs/solutions/best-practices/deriving-from-a-constant-proves-provenance-not-truth.md`. The
+ * evidence for this number is the measurement above and the harness run that followed it, not a
+ * tautology in the test suite.
+ *
+ * ⚠️ THIS CAP IS SHARED BY BOTH PATHS; THE TIMEOUTS ARE NOT. 3,000 is derived from U8's 60s
+ * `CLAIM_CHECK_TIMEOUT_MS`. The U2 source-verification path runs on `JUDGE_TIMEOUT_MS` = **15s**,
+ * where 3,000 tokens at the measured ~65 tok/s would take ~46s — three times its budget. U2 is safe
+ * today only because its model does not reason and stops around 22 tokens, so it never approaches
+ * the ceiling. That is a property of the model, not of the code. Point U2 at a reasoning model and
+ * this constant becomes a 15s timeout instead of a verdict — pass an explicit `maxTokens` for that
+ * path rather than lowering this one, which would silently re-narrow U8.
  */
-const JUDGE_MAX_TOKENS = 1_500
+const JUDGE_MAX_TOKENS = 3_000
 
 /** Cap the untrusted body fed to the judge. The caller (U2) also bounds fetch
  *  bytes, but a defensive cap here keeps a runaway body out of the prompt. */
@@ -169,6 +211,16 @@ export interface JudgeGroundedArgs {
    * the two-block path (when `checkedText` is set). Default false = U2 behavior unchanged.
    */
   considerSourceLabels?: boolean
+  /**
+   * Completion-token ceiling, defaulting to `JUDGE_MAX_TOKENS`. Injectable for the SAME reason the
+   * claim-check config is (KTD10 / `claim-check-config.ts`): production passes nothing and gets the
+   * shipped constant, while a harness can sweep the value against real bodies. ENG-271 needed this
+   * — the budget is the thing under measurement, and it cannot be measured from outside the module
+   * if it is a hard-coded const.
+   *
+   * It is a CEILING, not a target: raising it costs nothing on a call that does not use it.
+   */
+  maxTokens?: number
 }
 
 /** Build the fail-closed sentinel for a schema. */
@@ -235,7 +287,7 @@ function buildSystemPrompt(
  * fail-closed sentinel. Never throws for a call/parse/validation failure.
  */
 export async function judgeGrounded(args: JudgeGroundedArgs): Promise<GroundedVerdict> {
-  const { untrustedText, question, verdictSchema, model, timeoutMs = JUDGE_TIMEOUT_MS, checkedText, considerSourceLabels } = args
+  const { untrustedText, question, verdictSchema, model, timeoutMs = JUDGE_TIMEOUT_MS, checkedText, considerSourceLabels, maxTokens = JUDGE_MAX_TOKENS } = args
 
   // Per-call unguessable boundary suffix. Node crypto — production code, not a
   // workflow script. The base tag is strip-list-registered, so any `<source_body…>`
@@ -264,15 +316,26 @@ export async function judgeGrounded(args: JudgeGroundedArgs): Promise<GroundedVe
   const system = buildSystemPrompt(verdictSchema, tag, question, { checkedTag, considerSourceLabels })
 
   let raw: string
+  let finishReason: string | null = null
   try {
-    raw = await callOpenRouter(system, userMessage, {
+    // `…WithFinishReason` rather than `callOpenRouter` (ENG-271): the termination signal is the
+    // thing that separates a reasoning model exhausting its token budget from a provider refusal,
+    // and the plain call discards it. Same payload, retries and error handling — a drop-in.
+    //
+    // DIAGNOSTIC ONLY. The judge deliberately does NOT act on `finishReason` the way the
+    // enforcement loop does (which rejects any rewrite not terminated by 'stop'). Refusing a
+    // `length`-terminated but well-formed verdict would be a behaviour change, and every change to
+    // when this gate blocks owes a re-measurement against the ENG-171 corpus.
+    const completion = await callOpenRouterWithFinishReason(system, userMessage, {
       model,
       temperature: 0,
-      maxTokens: JUDGE_MAX_TOKENS,
+      maxTokens,
       responseFormat: { type: 'json_object' },
       timeout: timeoutMs,
       maxRetries: 1,
     })
+    raw = completion.content
+    finishReason = completion.finishReason
   } catch (err) {
     // ── FAIL CLOSED ────────────────────────────────────────────────────────────
     // This DELIBERATELY REVERSES the house fail-OPEN posture of
@@ -284,9 +347,49 @@ export async function judgeGrounded(args: JudgeGroundedArgs): Promise<GroundedVe
     return closedVerdict(verdictSchema)
   }
 
+  // ── ENG-271 diagnostic ───────────────────────────────────────────────────────
+  // The transport layer logs the response-side facts (finish_reason, native_finish_reason, usage).
+  // This adds the two it cannot know: how large the prompt was, and whether this was the two-block
+  // (U8) path — prompt size is one of the four candidate causes, and every crashed call in the
+  // re-measurement carried 4–5 excerpts at or near the 4000-char cap.
+  //
+  // The cast is deliberate. `content` is DECLARED `string` and is not one at runtime on a
+  // null-content 200 — the same lie `parseAIResponse` documents at its own guard. Without the cast
+  // TypeScript narrows the check to `never` and silently deletes the branch we need.
+  if (typeof (raw as unknown) !== 'string') {
+    console.warn('[grounded-judge] non-string content — failing CLOSED (ENG-271)', {
+      finishReason,
+      model,
+      systemChars: system.length,
+      userChars: userMessage.length,
+      sourceChars: wrappedSource.length,
+      twoBlockPath: typeof checkedText === 'string',
+    })
+  }
+
   const parsed = parseAIResponse<{ verdict?: unknown; score?: unknown }>(raw)
   if (!parsed) {
     // Unparseable response → CLOSED (see KTD7 note above).
+    //
+    // ENG-271: this branch and the shape branch below were SILENT, and that cost a diagnosis. The
+    // instrumented run recorded 3 judge failures but only 2 null-content events — the third came
+    // through here or below, and nothing said which. Three different faults (no content, prose
+    // instead of JSON, a verdict off the enum) all produced the same closed verdict and the same
+    // empty log, so "the judge failed" could not be attributed without re-running the corpus.
+    //
+    // Guarded on the content having BEEN a string: a null-content 200 already logged above, with
+    // strictly more detail, and it reaches here too (`parseAIResponse(null)` returns null). Without
+    // the guard every outage of the commonest kind logs twice and each line means less.
+    if (typeof (raw as unknown) === 'string') {
+      console.warn('[grounded-judge] unparseable response — failing CLOSED (ENG-271)', {
+        finishReason,
+        model,
+        rawChars: raw.length,
+        // Enough to separate "prose instead of JSON" from "truncated JSON", and no more. This is our
+        // own verdict attempt, but it can quote the material it was judging, so it is not logged whole.
+        rawHead: raw.slice(0, 80),
+      })
+    }
     return closedVerdict(verdictSchema)
   }
 
@@ -302,6 +405,16 @@ export async function judgeGrounded(args: JudgeGroundedArgs): Promise<GroundedVe
 
   if (!verdictValid || !scoreValid) {
     // Off-enum verdict or out-of-range/non-integer score → CLOSED (see KTD7 note).
+    // Logged for the same reason as the parse branch above (ENG-271): a silent fail-closed is
+    // indistinguishable from every other silent fail-closed.
+    console.warn('[grounded-judge] verdict failed re-validation — failing CLOSED (ENG-271)', {
+      finishReason,
+      model,
+      verdictValid,
+      scoreValid,
+      receivedVerdict: typeof verdict === 'string' ? verdict : typeof verdict,
+      receivedScore: typeof score === 'number' ? score : typeof score,
+    })
     return closedVerdict(verdictSchema)
   }
 
