@@ -62,8 +62,10 @@ tags:
 > *closed-class* one (irregular preterites) does not, and the shape test needs it. The code comment
 > is the canonical statement of this; prefer it over any prose here.
 >
-> None of this is load-bearing today: every rule ships detect-only and edits nothing. All of it is
-> load-bearing the moment `detectOnly` is narrowed.
+> None of this is load-bearing for the em dash rule today: it is one of the 27 classifying patterns,
+> which are still detect-only and still edit nothing. All of it becomes load-bearing the moment
+> `detectOnly` is narrowed — which has NOT happened. The four lens constraints escaped `detectOnly`
+> by a different route entirely; see the 2026-08-08 banner above.
 
 ## Context
 
@@ -135,11 +137,13 @@ consequence for an unmeasured catalogue is not a judgement call.
 
 So all ten units are built and wired at all six seams, and:
 
-`SHIPPED_SLOP_CONFIG.detectOnly` is **every pattern**. The filter runs at every seam, scans, writes
-its change record and its re-entry marker — and edits nothing. That is R28's stated behaviour below
-the floor, and it is a measured outcome rather than a placeholder.
+`SHIPPED_SLOP_CONFIG.detectOnly` is **every pattern** — still, at HEAD. The FILTER runs at every seam,
+scans, writes its change record and its re-entry marker — and edits nothing, anywhere. That is R28's
+stated behaviour below the floor, and it is a measured outcome rather than a placeholder. It is a
+statement about `filterText` only: since ENG-250 the enforcement loop runs beside the filter at
+`pipeline-text` and does edit (2026-08-08 banner above).
 
-**Turning it on is one line**, and it should not be taken lightly: `detectOnly: PATTERN_IDS` →
+**Turning the 27 CLASSIFYING rules on is one line**, and it should not be taken lightly: `detectOnly: PATTERN_IDS` →
 `detectOnly: []` in `src/lib/content/slop/config.ts` makes every rule auto-fix on every client's
 output with no evidence that the catalogue is fair to Malaysian or Gulf English. The measured
 consequence of the deterministic half alone is a 12.7% flag reduction on the text cohort; the
@@ -147,6 +151,13 @@ structural half rewrites sentences with a model. The proper unblock is a corpus:
 clients connect a site, re-run `scripts/corpus/build-human-reference.ts`, and if the floor is met the
 rules measured under 8 flags per 1,000 words on human copy begin auto-fixing while the rest stay
 detect-only, automatically.
+
+**That line is NOT how the four lens constraints were turned on, and it is not how to widen them.**
+`config.ts:87-92` says so in as many words: emptying `detectOnly` for those four would ADD the broken
+span-rewriter path on top of the annotation loop (KD15), which is why keeping them in `detectOnly` is
+what keeps that path closed. Enforcement widens through `SEAM_EDITABLE_PATTERN_IDS` (`config.ts:121`)
+plus the two-half env conjunction `CONSTRAINT_ENFORCEMENT_ENABLED` +
+`CONSTRAINT_ENFORCEMENT_WORKSPACES`, both fail-closed.
 
 ### What is NOT done
 

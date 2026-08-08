@@ -153,7 +153,7 @@ function loadHumanCorpus(): { scored: ScoredPiece[]; note: string; meetsFloor: b
   )
   const note = fixture.meetsFloor
     ? `Corpus built ${fixture.builtAt}: ${fixture.pieces.length} client-published pieces across ${fixture.workspaces} workspaces. Floor met.`
-    : `**No rate is reported: the corpus is below R28's floor.** ${fixture.floorNote} Printing per-rule rates from ${fixture.pieces.length} pieces across ${fixture.workspaces} workspace(s) would produce numbers that read as a measurement and would decide which rules edit a masthead's voice. Every rule therefore ships DETECT-AND-RECORD ONLY (R28), and the first stop condition is NOT EVALUABLE — it neither fires nor clears.`
+    : `**No rate is reported: the corpus is below R28's floor.** ${fixture.floorNote} Printing per-rule rates from ${fixture.pieces.length} pieces across ${fixture.workspaces} workspace(s) would produce numbers that read as a measurement and would decide which rules edit a masthead's voice. Every CLASSIFYING rule therefore ships DETECT-AND-RECORD ONLY (R28) — this report scores those 27 tells, and the filter's detect-only list still holds all 31 patterns, so filterText edits nothing at any seam. That is NOT a statement about the whole system: since ENG-250 the four lens-derived constraints act at the writer text seam through a separate enforcement annotation loop, licensed per seam rather than by the detect-only list. The first stop condition is NOT EVALUABLE — it neither fires nor clears.`
   return { scored, note, meetsFloor: fixture.meetsFloor }
 }
 

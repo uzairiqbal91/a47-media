@@ -10,14 +10,39 @@ loop-under-test: src/lib/content/slop/enforceConstraints (the shipped function, 
 
 # Does the shipped enforcement loop move anything the claim check reads?
 
+> **SUPERSEDED IN PART — 2026-08-08 (ENG-268, PR #546).** This document is a record of what was
+> measured on 2026-08-07 and its verdicts stand *for the loop as it was then*. Two things it
+> describes in the present tense are no longer true of the shipped system:
+>
+> 1. **R42 is retired.** The loop no longer "converges or ships the original". It now ships the
+>    **best** furniture-clean candidate that strictly reduces the repairable violation count, under
+>    a new `improved` outcome; only a candidate that beats nothing leaves the piece untouched. Every
+>    shipped candidate still clears the same furniture gate R42 required, so GATE A's parity finding
+>    is unaffected — but **every `original-kept` count below was produced under the old rule and is
+>    not comparable to a post-#546 run.**
+> 2. **`CONSTRAINT_ENFORCEMENT_ENABLED` is no longer default-off in production.** Enforcement was
+>    enabled for all workspaces on 2026-08-08 and is confirmed editing real client articles.
+>
+> The harness itself (`scripts/enforcement-parity-recheck.ts`) was modified by the same PR — GATE C′
+> now charges an `improved` row its shipped residue rather than its pre-repair count, GATE B samples
+> both shipping outcomes, and the loop fingerprint covers the ship rule, so results files written
+> before #546 refuse to resume and print as STALE. Re-running this measurement produces numbers on a
+> different loop; do not diff them against the tables below without saying so.
+>
+> The "future work" named at the end of the Method section — revisiting the converge-or-ship-original
+> coupling for furniture-clean improved candidates — **is** ENG-268, and is now done. Why the
+> relaxation needed a new gate to be meaningful:
+> [`a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold`](../solutions/conventions/a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md).
+
 The stage-1 measurement (`2026-08-06-claim-check-parity-prereg.md`) ended honestly: *the cheap
 stage cannot answer the question* — its comparator was blind to sign flips and bracketed labels,
 and after correction it returned a non-zero, run-unstable result it could not separate from its own
 artifacts. That measured the RAW ENG-245 candidate config through `filterText`'s span-rewriter
 path, which does not ship.
 
-What ships (U14) is a different machine: the whole-piece annotation loop with a deterministic
-furniture gate that rejects any pass moving judged content, and a converge-or-ship-original rule.
+What shipped at U14, and what this run measures, is a different machine: the whole-piece annotation
+loop with a deterministic furniture gate that rejects any pass moving judged content, and — **as of
+this measurement; see the banner above** — a converge-or-ship-original rule.
 By construction its output should never move a figure, a quotation, an attribution, a link, a
 citation marker or a heading. **This run measures whether the construction holds end-to-end**, on
 the corrected comparator, over a corpus of the spike's shape — because "by construction" is

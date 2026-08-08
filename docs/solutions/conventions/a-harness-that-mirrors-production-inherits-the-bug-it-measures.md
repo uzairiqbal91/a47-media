@@ -11,6 +11,7 @@ applies_when:
   - quoting a measured rate as an acceptance number, a ceiling, or a baseline for follow-up work
   - reviewing a PR whose central evidence is a rate produced by a bespoke script
   - refactoring production to single-source a decision that a harness also makes
+  - "a PRODUCTION code path that EMITS a number or verdict rather than asserting one — an acceptance rule, a scorer, a router's confidence — where the instrument is the shipped rule itself and the bad number lands in a durable record rather than a report"
 tags:
   - measurement
   - harness
@@ -178,5 +179,13 @@ the same evidence?"* Asking that of the instrument, not just of production, take
 - [deriving-from-a-constant-proves-provenance-not-truth](../best-practices/deriving-from-a-constant-proves-provenance-not-truth.md)
   — same family: a mechanism that appears to establish correctness while establishing something
   weaker.
+- [a-non-vacuity-gate-cannot-find-a-blind-spot-it-was-drawn-from](a-non-vacuity-gate-cannot-find-a-blind-spot-it-was-drawn-from.md)
+  — the sibling mechanism. That instrument was not defective by inheritance; it was independently
+  blind, and its own non-vacuity gate certified the blindness rather than detecting it.
+- [a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold](a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md)
+  — the same question ("can the instrument produce that number for a reason unrelated to the
+  variable?") asked of PRODUCTION rather than of a harness. There is no script to audit: the
+  instrument is the loop's own acceptance rule, and the bad number is a durable enforcement record
+  rather than a printed rate. Guidance #2–#4 above do not transfer; the thesis sentence does.
 - ENG-170 / PR #458 — where both the defect and the instrument artefact were found; ENG-171 inherits
   the harness and the corrected framing.

@@ -73,9 +73,12 @@ forbidBodyExclamations: false,
 Both rules return `[]` unconditionally at those defaults.
 
 **3. Nothing supplies the values that would switch them on.** The rules read per-client thresholds
-from a `lensConstraints` field threaded through `filterText`. Grepping the tree for that field returns
-`config.ts`, `filter.ts`, `lens-constraints-rules.ts` and its test — and no production caller.
-`pipeline.ts` does not pass it.
+from a `lensConstraints` field threaded through `filterText`. At ENG-245, grepping the tree for that
+field returned `config.ts`, `filter.ts`, `lens-constraints-rules.ts` and its test — and no production
+caller; `pipeline.ts` did not pass it. (CLOSED by ENG-250: `src/lib/automation/pipeline.ts:1005` now
+passes `lensConstraints: writerConstraints.constraints` on the text arm, from the one per-artifact
+`resolveWriterConstraints` resolution, and `pipeline-slop-filter.test.ts:171` pins the forward. The
+grep is still the check; it just returns a caller now.)
 
 ### The root cause of the missed check
 
@@ -131,12 +134,14 @@ detectOnly: PATTERN_IDS.filter(
 
 Four rules enabled; one functional.
 
-**What shipped** (`src/lib/content/slop/config.ts:89`):
+**What shipped** (`src/lib/content/slop/config.ts:94` — unchanged after ENG-250 turned enforcement on):
 
 ```ts
 detectOnly: PATTERN_IDS,
 ```
 
-Every pattern observing, with the reasoning and the known-gaps list recorded in the comment above it
-so the next attempt starts from what has to be closed rather than from the argument that was already
-won.
+Every pattern observing *in the filter*, with the reasoning and the known-gaps list recorded in the
+comment above it so the next attempt starts from what has to be closed rather than from the argument
+that was already won. The next attempt did exactly that, and the comment now records the further
+reason this literal never moved: emptying `detectOnly` for the four would ADD the broken span-rewriter
+path on top of the annotation loop, so keeping them here is what keeps that path closed (KD15).

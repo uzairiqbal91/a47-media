@@ -83,7 +83,7 @@ SEE, and a benign transform it must stay QUIET on. A gate made only of sensitivi
 widened until it fires on everything. A gate made only of specificity checks can be narrowed until
 it fires on nothing. Either half alone is satisfiable by a broken instrument.
 
-The corrected `selftest()` in `scripts/claim-check-parity-stage1.ts` is 20 checks and names the
+The corrected `selftest()` in `scripts/claim-check-parity-stage1.ts` is 22 checks and names the
 split in the file:
 
 ```ts
@@ -186,6 +186,13 @@ That is a false NEGATIVE, the direction that wrongly licenses enforcement. It is
 because 0 of 44 corpus bodies carry a bracketed markdown link — which is exactly what the coverage
 line exists to surface as *untested*.
 
+ENG-250 did not repair the comparator; it added an independent check one level up —
+`furniture-parity.ts` compares the LINK SET as anchor→target pairs, so an enforcement pass that
+swaps `[KITCO]` for `[CNBC]` is refused as a changed link even though the attribution arm cannot
+see it (`judged-content.ts:100-101`). Note precisely what that buys and what it does not: the
+enforcement gate is covered; **this measurement instrument is still blind** (re-verified
+2026-08-08), so any future run of the stage-1 comparator carries the same false negative.
+
 **The honest reading is weaker than "4".** The four flagged bodies are run-unstable, and the
 instrument cannot itself separate them from artifacts. The defensible statement is *"the cheap
 stage cannot answer the question"*, not *"four bodies move judged content"*. That is enough to ship
@@ -208,8 +215,11 @@ detect-only and not enough to ship enforcement.
 
 ## Examples
 
-All outputs below were produced against the current tree, except the OLD and LOOSE token rows,
-which reconstruct superseded arms that no longer exist in it.
+All outputs below were produced against the tree at 2026-08-07. Rows marked **SWEPT** were re-run
+at 2026-08-08, after ENG-250 moved the extractors into
+`src/lib/content/slop/judged-content.ts` and hardened two arms; both the old and the current output
+are kept, because the point of the section is what the instrument could not see, not its current
+state. The OLD and LOOSE token rows reconstruct superseded arms that no longer exist.
 
 ### The blind spot: no leading minus in the figure regex
 
@@ -283,7 +293,16 @@ judgedContent('Utilisation held at 85-95% all year.').figures        =>  ["-95%"
 judgedContentMoved('The plan runs 2024-2026.', 'The plan runs 2024–2026.')  =>  ['figures']
 ```
 
-A hyphenated **range** reads as a negative. The arm also compares surface forms that
+A hyphenated **range** read as a negative. **SWEPT** at 2026-08-08 — re-run against the tree, all
+three now read clean:
+
+```
+judgedContent('The plan runs 2024-2026 across the states.').figures  =>  ["2024","2026"]
+judgedContent('Utilisation held at 85-95% all year.').figures        =>  ["85","95%"]
+judgedContentMoved('The plan runs 2024-2026.', 'The plan runs 2024–2026.')  =>  []
+```
+
+The surface-form over-report is the one that survives. The arm also compares surface forms that
 `src/lib/content/fact-diff.ts` folds by design as "one fact, not four":
 
 ```
@@ -300,6 +319,11 @@ the outlet fully intact:
 judgedContent('Gold held near the highs, according to Reuters.').attributions  =>  ["reuters"]
 judgedContent('Reuters reported that gold held near the highs.').attributions  =>  []
 ```
+
+**SWEPT** at 2026-08-08: `PRE_VERB_ATTRIBUTION_RE` (`judged-content.ts:126`) reads the speaker
+before the verb, and the second line now returns `["reuters"]`. The residual bound is an active
+verb outside that finite list, and it errs toward over-reporting — the fail-safe direction for
+both consumers.
 
 Converting a trailing attributive clause into a leading subject is one of the two things a
 sentence-shortening rewriter does — so this defect is not hypothetical for this transform.
@@ -343,11 +367,17 @@ belongs in the census as its own mechanism.
   `upperBound95: 0.075`.
 - `scripts/claim-check-parity-stage1.ts` — the comparator, its 20-check `selftest()`, the coverage
   line, and gate 2, which fails the run if no body changed.
-- `src/lib/content/slop/lens-constraints-rules.ts` — the ten KNOWN GAPS, grouped by direction, that
-  enforcement must close before `detectOnly` is narrowed.
+- `src/lib/content/slop/lens-constraints-rules.ts` — the ten KNOWN GAPS, grouped by direction and
+  annotated in place as they close (`:90-130`). Enforcement ultimately shipped WITHOUT narrowing
+  `detectOnly`: `SEAM_EDITABLE_PATTERN_IDS` licenses the four rules at the `pipeline-text` seam
+  only, so the `detectOnly.length === 31` pin above still holds and the semantics were never
+  overloaded (KD15).
 - `docs/solutions/conventions/a-harness-that-mirrors-production-inherits-the-bug-it-measures.md` —
   the closest sibling, and the other way an instrument's number lies: that harness was defective by
   *inheritance* (it faithfully mirrored production's own bug); this one was independently blind.
+- `docs/solutions/conventions/a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md`
+  — the third mechanism in the family, and the one that escapes into production: not a blind
+  instrument but an acceptance rule whose comparison WINDOW the measured subject can move.
 - `docs/solutions/conventions/a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md`
   — four mechanisms found inside a measurement harness's self-test gate *after* it was declared
   proven. Its thesis is this doc's thesis one level up.

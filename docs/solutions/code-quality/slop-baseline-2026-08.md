@@ -59,6 +59,26 @@ tags:
 > hand-added banner would be deleted by the very re-derivation it asks for — which is what would have
 > happened to this one.
 
+> ## ⚠️ UPDATE 2026-08-08 — "EVERY RULE SHIPS DETECT-AND-RECORD ONLY" NO LONGER DESCRIBES THE SYSTEM
+>
+> The False-positive arm (R28) section below still reads *"Every rule therefore ships
+> DETECT-AND-RECORD ONLY (R28)"*. That was true on 2026-08-04 and is false for four rules today.
+> `SHIPPED_SLOP_CONFIG.detectOnly` still holds **all 31** catalogue patterns, so `filterText` edits
+> nothing at any seam — but ENG-250 (U14) wired a separate whole-piece annotation loop
+> (`src/lib/content/slop/enforce-constraints.ts`), licensed by `SEAM_EDITABLE_PATTERN_IDS` rather
+> than by `detectOnly`, and the four **lens constraint** rules now edit real client articles at the
+> writer text seam. ENG-268 (PR #546) then retired "converge or ship the original" for "ship the best
+> gate-clean candidate that strictly improves". Enforcement was widened to **all** workspaces on
+> 2026-08-08.
+>
+> **No table below changes.** This report scores the 27 documented *tells*, which exclude the four
+> lens constraints by construction. The measurement stands; only the sentence about deployment state
+> is superseded. For current state see
+> `docs/solutions/conventions/a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md`.
+>
+> Unlike the note above, this banner is now durable: the generating sentence itself was corrected at
+> `scripts/slop-baseline.ts`, so a re-run reprints the scoped version rather than the false one.
+
 Run 2026-08-04 · config `shipped` · **no model calls** · read-only.
 
 **Both absolute counts below are FLOORS, not rates.** The catalogue is 27 documented patterns; that
