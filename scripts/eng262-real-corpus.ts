@@ -13,6 +13,7 @@
  * Production's own variables are not touched.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { resolve as resolvePath } from 'node:path'
 
 import { createClient } from '@supabase/supabase-js'
 
@@ -30,7 +31,7 @@ const FORMAT_SPEC = '71fd3b78-5343-44ef-87b2-54f2660882b8'
 process.env.CONSTRAINT_ENFORCEMENT_ENABLED = 'true'
 process.env.CONSTRAINT_ENFORCEMENT_WORKSPACES = WORKSPACE
 
-const OUT_BASE = '/private/tmp/claude-501/-Users-andreteow-windsurf-projects-a47-projects-a47-newsroom-platform-andre/6ef3c8e4-aa09-4327-a32c-208499d59b1d/scratchpad/enforcement-corpus-results'
+const DEFAULT_OUT_BASE = '/private/tmp/claude-501/-Users-andreteow-windsurf-projects-a47-projects-a47-newsroom-platform-andre/6ef3c8e4-aa09-4327-a32c-208499d59b1d/scratchpad/enforcement-corpus-results'
 
 const arg = (k: string, d: number): number => {
   const i = process.argv.indexOf(k)
@@ -43,6 +44,17 @@ const argStr = (k: string, d: string | null): string | null => {
   const i = process.argv.indexOf(k)
   return i >= 0 && process.argv[i + 1] ? process.argv[i + 1]! : d
 }
+const OUT_BASE = argStr('--out-base', DEFAULT_OUT_BASE)!
+/**
+ * ENG-270 — PIN THE CORPUS to a prior run's articles (`--news-file <results.json>`).
+ *
+ * Without it this script takes the newest N `news` rows, so two runs a day apart can measure
+ * different articles and the comparison silently stops being paired: a rejection that disappears
+ * because the piece was never in the second batch reads exactly like a rejection that was fixed.
+ * The baseline results file already carries its `newsId`s, so pinning costs nothing and makes the
+ * before/after a comparison of the same population.
+ */
+const NEWS_FILE = argStr('--news-file', null)
 /**
  * Overrides the per-article `format_intent.description`. The default (the headline) produces
  * ordinary news prose, which across 32 articles never once contained a body question or a body
@@ -94,11 +106,47 @@ async function main() {
     .limit(N * 2)
   if (error || !news?.length) throw new Error(`no news: ${error?.message}`)
 
-  const picked = news.slice(0, N)
+  const OUT = `${OUT_BASE}-${TAG}.json`
+  let picked = news.slice(0, N)
+  if (NEWS_FILE) {
+    // REFUSE the self-referential case (review F4). `--news-file` naturally points at a results
+    // file, and the natural results file to point at is the one this very run writes: then every
+    // article is already in `done`, the queue is empty, no model call is made, and the summary
+    // prints the BASELINE's numbers as this run's result — a cached-as-fresh report that looks
+    // exactly like a successful measurement.
+    if (resolvePath(NEWS_FILE) === resolvePath(OUT)) {
+      throw new Error(
+        `--news-file and the output file are the same path (${OUT}). This run would resume the file it is pinned to and re-print its numbers as new. Pass a different --tag or --out-base.`,
+      )
+    }
+    const wanted = (JSON.parse(readFileSync(NEWS_FILE, 'utf8')) as Array<{ newsId?: string; title?: string }>)
+      .map((r) => r.newsId)
+      .filter((id): id is string => typeof id === 'string')
+    // A guard that compares two counts cannot fire when both are zero (review F8): a file of the
+    // wrong shape yields no ids, and the run would proceed over an empty corpus and report on it.
+    if (wanted.length === 0) {
+      throw new Error(`--news-file ${NEWS_FILE} contains no newsId values; refusing to run an empty corpus`)
+    }
+    const byId = new Map(news.map((n) => [n.news_id as string, n]))
+    // Rows the pinned file names but this query did not return are fetched by id: the default
+    // `limit(N * 2)` window slides as new articles arrive, so an older baseline's articles fall out
+    // of it. Dropping them silently would un-pair the very comparison the flag exists to keep.
+    const missing = wanted.filter((id) => !byId.has(id))
+    if (missing.length > 0) {
+      const { data: extra } = await sb.from('news').select('news_id, title').in('news_id', missing)
+      for (const row of extra ?? []) byId.set(row.news_id as string, row)
+    }
+    picked = wanted.map((id) => byId.get(id)).filter((n): n is (typeof news)[number] => Boolean(n))
+    if (picked.length !== wanted.length) {
+      throw new Error(
+        `--news-file names ${wanted.length} articles but only ${picked.length} could be loaded; refusing to run an unpaired comparison`,
+      )
+    }
+    console.log(`pinned to ${picked.length} articles from ${NEWS_FILE}`)
+  }
   const baseline = await usage()
   console.log(`baseline OpenRouter usage: $${baseline.toFixed(2)} · ceiling +$${CEILING_USD} · n=${picked.length}`)
 
-  const OUT = `${OUT_BASE}-${TAG}.json`
   const results: Row[] = existsSync(OUT) ? (JSON.parse(readFileSync(OUT, 'utf8')) as Row[]).filter((r) => r.outcome) : []
   const done = new Set(results.filter((r) => r.outcome).map((r) => r.newsId))
   let stopped = false

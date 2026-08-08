@@ -79,17 +79,48 @@ const FIXED = [
   'Subscribe for more.',
 ].join('\n\n')
 
+/**
+ * ENG-270 review F13 — the stub answers through the SHIPPED contract, not the fallback.
+ *
+ * `asBody` used to emit `{"body": …}`, which is now only the legacy fallback. That left ~50 of this
+ * suite's stubs — nearly every behavioural guarantee in the file — proving the loop against a
+ * transport production no longer asks for, while the marker contract had three happy-path tests.
+ *
+ * `asBody` now emits the marker form with a `__NONCE__` placeholder, and the stub substitutes the
+ * nonce it finds in the prompt IT was given. A response string with no placeholder passes through
+ * verbatim, so the deliberately-malformed fixtures ('not json at all', a truncated tail) still say
+ * exactly what they said before.
+ */
+const NONCE_PLACEHOLDER = '__NONCE__'
+
 const model = (responses: Array<string | { content: string; finishReason: string | null }>) => {
   const calls: Array<{ system: string; user: string }> = []
   const fn = vi.fn(async (system: string, user: string) => {
     calls.push({ system, user })
     const next = responses[Math.min(calls.length - 1, responses.length - 1)]!
-    return typeof next === 'string' ? { content: next, finishReason: 'stop' } : next
+    const nonce = /<revised_([0-9a-f]+)>/.exec(user)?.[1] ?? 'missingnonce'
+    const fill = (s: string) => s.split(NONCE_PLACEHOLDER).join(nonce)
+    return typeof next === 'string'
+      ? { content: fill(next), finishReason: 'stop' }
+      : { ...next, content: fill(next.content) }
   })
   return { fn, calls }
 }
 
-const asBody = (body: string) => JSON.stringify({ body })
+/** The SHIPPED contract: a nonce-delimited block, with the nonce filled in by the stub. */
+const asBody = (body: string) =>
+  `<revised_${NONCE_PLACEHOLDER}>\n${body}\n</revised_${NONCE_PLACEHOLDER}>`
+
+/**
+ * For hand-rolled stubs that build their own `vi.fn` instead of going through {@link model}: fill
+ * the placeholder from the prompt this call was handed, so they answer through the shipped
+ * contract too.
+ */
+const respondTo = (user: string, body: string) =>
+  asBody(body).split(NONCE_PLACEHOLDER).join(/<revised_([0-9a-f]+)>/.exec(user)?.[1] ?? 'missingnonce')
+
+/** The SUPERSEDED contract, kept for the tests that pin the fallback itself. */
+const asJsonBody = (body: string) => JSON.stringify({ body })
 
 /** The workspace the suite runs as; the allowlist names it in `beforeEach`. */
 const TEST_WORKSPACE = '2526fc16-0000-4000-8000-000000000001'
@@ -445,7 +476,7 @@ describe('the targeted final attempt (round 4)', () => {
     const fn = vi.fn(async (_system: string, user: string) => {
       calls.push(user.includes('THE ONLY SPANS TO CHANGE') ? 'targeted' : 'full')
       // Pass 1 is accepted but still dirty (so a candidate exists); pass 2 is a provider outage.
-      if (calls.length === 1) return { content: asBody(ONE_OVER), finishReason: 'stop' }
+      if (calls.length === 1) return { content: respondTo(user, ONE_OVER), finishReason: 'stop' }
       throw new Error('provider 502')
     })
     const result = await enforce({}, fn)
@@ -466,9 +497,9 @@ describe('the targeted final attempt (round 4)', () => {
     // Time passes inside the model call, as it does in production: 18s a pass against a 45s
     // remainder leaves 9s when the targeted attempt comes up, and 9s < the 20s per-call ceiling.
     let clock = 1_000_000
-    const fn = vi.fn(async () => {
+    const fn = vi.fn(async (_system: string, user: string) => {
       clock += 18_000
-      return { content: asBody(ONE_OVER), finishReason: 'stop' }
+      return { content: respondTo(user, ONE_OVER), finishReason: 'stop' }
     })
     const result = await enforce({ deadlineAt: 1_000_000 + 45_000, now: () => clock }, fn)
     expect(fn).toHaveBeenCalledTimes(2)
@@ -1210,5 +1241,191 @@ describe('the record ride (telemetry only — the two-keys doctrine)', () => {
     expect(bag.carousel).toEqual({ version: 1 })
     // Telemetry, not the R17 marker: the filter's re-entry key is untouched.
     expect(metadata).not.toHaveProperty('slop_filtered_at')
+  })
+})
+
+/**
+ * ENG-270 U0 — the response contract is a nonce-delimited block, not JSON.
+ *
+ * Measured cause (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`): the quote-densest of
+ * the four real articles failed to parse on EVERY trial, because the model reproduces a quotation's
+ * `"` marks unescaped inside the JSON string value; and one heading's emoji came back as a broken
+ * surrogate. Markdown carrying quotations and emoji is a poor fit for a JSON string.
+ */
+describe('the delimited response contract (ENG-270 U0)', () => {
+  /** Answer the way the prompt asks: read the markers out of the prompt this call was given. */
+  const marked = (body: string) => (_system: string, user: string) => {
+    const nonce = /<revised_([0-9a-f]+)>/.exec(user)?.[1] ?? 'missing'
+    return Promise.resolve({
+      content: `<revised_${nonce}>\n${body}\n</revised_${nonce}>`,
+      finishReason: 'stop' as const,
+    })
+  }
+
+  it('the prompt states the markers for THIS call and forbids escaping', () => {
+    const prompt = buildEnforcementPrompt(PIECE, C, [], 'abc123')
+    expect(prompt).toContain('<revised_abc123>')
+    expect(prompt).toContain('</revised_abc123>')
+    expect(prompt).toContain('Do not escape anything')
+    // The piece's own wrapper and the output markers share one nonce, so a call has ONE boundary
+    // value rather than two that could drift.
+    expect(prompt).toContain('<piece_abc123>')
+  })
+
+  it('the targeted final attempt carries the same contract', () => {
+    const prompt = buildTargetedPrompt(PIECE, C, [], 'abc123')
+    expect(prompt).toContain('<revised_abc123>')
+    expect(prompt).toContain('</revised_abc123>')
+  })
+
+  it('a marker-delimited body is accepted and ships', async () => {
+    const result = await enforce({}, marked(FIXED))
+    expect(result.record.outcome).toBe('enforced')
+    expect(result.text).toBe(FIXED)
+  })
+
+  it('QUOTATIONS and EMOJI ride back verbatim — the failure the contract change exists for', async () => {
+    // Under the JSON contract this is the body that broke: raw `"` inside the string value, plus
+    // an astral-plane emoji whose escape came back as a broken surrogate.
+    //
+    // The quotation and the emoji ride in the ORIGINAL as well as the repair — the fidelity gate
+    // compares against the original, so a candidate that INTRODUCES a quotation is refused on the
+    // quotations arm and this would test the gate rather than the transport.
+    const quotedPiece = PIECE.replace(
+      'a pause the central bank framed as patience rather than any pivot toward easing policy soon.',
+      '🚨 and the central bank called it "a deliberate and considered wait" while framing the pause for reporters at some length.',
+    )
+    const quotedFix = FIXED.replace(
+      'The central bank framed the pause as patience, not a pivot toward easing.',
+      '🚨 The bank called it "a deliberate and considered wait" for reporters.',
+    )
+    const result = await enforce({ text: quotedPiece }, marked(quotedFix))
+    expect(result.record.outcome).toBe('enforced')
+    expect(result.text).toContain('"a deliberate and considered wait"')
+    expect(result.text).toContain('🚨')
+    // No escaping happened anywhere in the round trip.
+    expect(result.text).not.toContain('\\"')
+    expect(result.text).not.toContain('�')
+  })
+
+  it('an OPEN marker with no CLOSE is unparseable, never a partial piece', async () => {
+    // The response stopped inside the piece. Returning the tail would ship an amputated body past
+    // a gate that cannot see the difference — the same fail-closed direction as the tail belt.
+    // Mutation that kills this: return `raw.slice(from)` when the closing marker is absent.
+    const halfOpen = (_s: string, user: string) => {
+      const nonce = /<revised_([0-9a-f]+)>/.exec(user)?.[1] ?? 'missing'
+      return Promise.resolve({
+        content: `<revised_${nonce}>\n${FIXED.slice(0, 120)}`,
+        finishReason: 'stop' as const,
+      })
+    }
+    const result = await enforce({}, halfOpen)
+    expect(result.record.passes[0]!.rejectedReasons).toEqual(['unparseable'])
+    expect(result.text).toBe(PIECE)
+  })
+
+  it('markers carrying a DIFFERENT nonce are not the contract — the piece cannot close its own block', async () => {
+    // The nonce is why an embedded closing marker in the prose cannot end the block early.
+    const wrongNonce = async () => ({
+      content: `<revised_deadbeef>\n${FIXED}\n</revised_deadbeef>`,
+      finishReason: 'stop' as const,
+    })
+    const result = await enforce({}, wrongNonce)
+    expect(result.record.passes[0]!.rejectedReasons).toEqual(['unparseable'])
+    expect(result.text).toBe(PIECE)
+  })
+
+  it('the legacy JSON shape is still accepted as a FALLBACK', async () => {
+    // A model that ignores the markers and emits its previous contract should not cost a pass.
+    // `asJsonBody`, deliberately: `asBody` is the shipped marker contract now, so writing this
+    // test with it would assert the fallback while exercising the primary path.
+    const result = await enforce({}, model([asJsonBody(FIXED)]).fn)
+    expect(result.record.outcome).toBe('enforced')
+    expect(result.text).toBe(FIXED)
+  })
+})
+
+/** ENG-270 review — the defects the xhigh review found in the first cut of this PR. */
+describe('the delimited contract, hardened (ENG-270 review)', () => {
+  it('a PREAMBLE that echoes the marker does not become part of the body (F3)', async () => {
+    // The prompt prints both markers verbatim, so the model has them to echo. Anchoring on the
+    // FIRST open marker put the preamble — and a literal marker line — inside the shipped piece.
+    // It failed closed only by luck: a hex nonce usually contains a digit that trips the figures
+    // arm. Mutation that kills this: `raw.indexOf(open)` instead of `lastIndexOf(open, end)`.
+    const echoed = (_s: string, user: string) => {
+      const nonce = /<revised_([0-9a-f]+)>/.exec(user)?.[1] ?? 'x'
+      return Promise.resolve({
+        content: `Sure — the revised piece starts at <revised_${nonce}>:\n\n<revised_${nonce}>\n${FIXED}\n</revised_${nonce}>`,
+        finishReason: 'stop' as const,
+      })
+    }
+    const result = await enforce({}, echoed)
+    expect(result.record.outcome).toBe('enforced')
+    expect(result.text).toBe(FIXED)
+    expect(result.text).not.toContain('<revised_')
+    expect(result.text).not.toContain('Sure —')
+  })
+
+  it('a body that still contains a marker is refused rather than shipped with scaffolding', async () => {
+    const nested = (_s: string, user: string) => {
+      const nonce = /<revised_([0-9a-f]+)>/.exec(user)?.[1] ?? 'x'
+      // Close, then open again, then close: the last pair brackets a body carrying an open marker.
+      return Promise.resolve({
+        content: `<revised_${nonce}>\n${FIXED}\n<revised_${nonce}>\nstray\n</revised_${nonce}>`,
+        finishReason: 'stop' as const,
+      })
+    }
+    const result = await enforce({}, nested)
+    expect(result.text).toBe(PIECE)
+  })
+
+  it('an OPEN marker with no CLOSE never falls through to the JSON fallback', async () => {
+    // Belt for the reordered parser: an unterminated block must fail closed, not be re-read as
+    // JSON that happens to parse. Mutation that kills this: drop the `raw.includes(open)` refusal.
+    const halfOpen = (_s: string, user: string) => {
+      const nonce = /<revised_([0-9a-f]+)>/.exec(user)?.[1] ?? 'x'
+      return Promise.resolve({
+        content: `<revised_${nonce}>\n${JSON.stringify({ body: FIXED })}`,
+        finishReason: 'stop' as const,
+      })
+    }
+    const result = await enforce({}, halfOpen)
+    expect(result.record.passes[0]!.rejectedReasons).toEqual(['unparseable'])
+    expect(result.text).toBe(PIECE)
+  })
+})
+
+describe('the onRejected observer, corrected (ENG-270 review)', () => {
+  it('a tail-truncated candidate reaches the observer — it is one of the classes it exists for (F7)', async () => {
+    // Mutation that kills this: pass `null` instead of the extracted candidate at the tail belt.
+    const seen: Array<{ reasons: readonly string[]; candidate: string | null }> = []
+    const cut = `${FIXED.slice(0, 200)} and then it stops mid-clause,`
+    await enforce(
+      { onRejected: (_p, candidate, reasons) => seen.push({ reasons, candidate }) },
+      model([asBody(cut)]).fn,
+    )
+    const tail = seen.find((s) => s.reasons.includes('truncated:tail'))
+    expect(tail).toBeDefined()
+    expect(tail!.candidate).toContain('mid-clause')
+  })
+
+  it('the observer cannot rewrite the record it is shown (F11)', async () => {
+    // It must be a FURNITURE rejection, not a parse failure: `fail()` already builds a fresh
+    // `[reason]` array, so only this path ever handed the observer the same instance the record
+    // holds. A test on the parse path passes with or without the copy — it was the first version
+    // of this test, and the mutation survived it.
+    // Mutation that kills this: pass `regressions` instead of `[...regressions]`.
+    const damaged = FIXED.replace('3.00%', '9.99%')
+    const result = await enforce(
+      {
+        onRejected: (_p, _candidate, reasons) => {
+          ;(reasons as string[]).length = 0
+          ;(reasons as string[]).push('tampered')
+        },
+      },
+      model([asBody(damaged)]).fn,
+    )
+    expect(result.record.passes[0]!.rejectedReasons).toContain('figures')
+    expect(result.record.passes[0]!.rejectedReasons).not.toContain('tampered')
   })
 })

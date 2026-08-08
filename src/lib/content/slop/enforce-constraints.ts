@@ -159,8 +159,17 @@ export const CONSTRAINT_ENFORCEMENT_KEY = 'constraint_enforcement'
  * documents. Leaving this at 1 would have let a reader treat the two vintages as interchangeable —
  * the one thing a version field exists to prevent. Read v1 rows as "this distinction was not
  * recorded", never as "no candidate was accepted".
+ *
+ * 3 since ENG-270, and this bump is about BEHAVIOUR rather than shape (review F6). A v2 and a v3
+ * row carry identical fields, so nothing here fails to deserialize — but they were produced by
+ * different instruments: v3's comparator no longer fires on a sentence split (the quotation
+ * boundary fold, the unambiguous-cue attribution arm and its presence guard), and the rewriter
+ * returns its body through a delimited block rather than a JSON string. Measured over the same 30
+ * articles, that moved `original-kept` 4 → 1. Pooling v2 and v3 rows into one convergence rate
+ * therefore averages two gates, which is exactly the comparison this field exists to prevent —
+ * and unlike a results file, a production record carries no loop fingerprint to separate them by.
  */
-export const CONSTRAINT_ENFORCEMENT_VERSION = 2
+export const CONSTRAINT_ENFORCEMENT_VERSION = 3
 
 /**
  * Kill switch — DEFAULT OFF: only the exact string 'true' enables (#542 review F13).
@@ -393,6 +402,31 @@ export interface EnforceConstraintsInput {
    * nothing.
    */
   readonly onCandidate?: (pass: number, candidate: string, rescan: readonly LensViolation[]) => void
+  /**
+   * OBSERVER ONLY — the REJECTED half of the same window (ENG-270 U0).
+   *
+   * `onCandidate` sees only what the gate accepted, and the record keeps `rejectedReasons` but
+   * never the text they were about. So when a piece ships unrepaired because every pass was
+   * refused on `attributions`, nothing on disk can say whether an attribution was genuinely moved
+   * or the comparator over-fired on a legitimate split — and `judgedAttributions`' own docblock
+   * says it errs toward over-reporting. That question is unanswerable without the candidate, and
+   * it is the question that decides whether a fix belongs in the rewriter or in the gate.
+   *
+   * `candidate` is the text the gate refused when there was one, and `null` when the pass failed
+   * before producing one (deadline, provider failure). `raw` is the provider's unparsed content
+   * where the failure was a parse or truncation — the one case where the candidate does not exist
+   * but the bytes that would have become it do.
+   *
+   * Same contract as {@link onCandidate}: it returns void, it is invoked after every decision the
+   * pass has already taken, and it is wrapped so a throwing observer cannot fail a pass.
+   * Production passes nothing.
+   */
+  readonly onRejected?: (
+    pass: number,
+    candidate: string | null,
+    reasons: readonly string[],
+    raw: string | null,
+  ) => void
 }
 
 export interface EnforceConstraintsResult {
@@ -403,9 +437,31 @@ export interface EnforceConstraintsResult {
 
 // ── the F3 prompt, verbatim from the spike ──────────────────────────────────────────────────────
 
+/**
+ * THE RESPONSE CONTRACT IS A DELIMITED BLOCK, NOT JSON (ENG-270 U0).
+ *
+ * It used to be `{"body": "<markdown>"}`, and that contract fails on precisely the copy this loop
+ * exists to edit. Measured over the four ENG-262 runs that shipped unrepaired
+ * (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`):
+ *
+ *   - the quote-densest piece failed to parse on EVERY trial — the model reproduces a quotation's
+ *     `"` marks unescaped inside the JSON string value, and the 3-layer repair could not recover
+ *     it. `parseFixedBody`'s tolerant layer was added for exactly this and is not sufficient;
+ *   - a heading's emoji came back as a broken surrogate (`�🚫`) and was correctly refused by the
+ *     furniture gate — the astral-plane escape did not survive the round trip.
+ *
+ * Markdown carrying quotations and emoji is a poor fit for a JSON string, and a repair layer that
+ * has to guess where a string ends is a worse place to fix it than the contract. A delimited block
+ * has no escaping at all: the bytes between the markers are the piece.
+ *
+ * The markers are NONCE-SUFFIXED, the same discipline the input wrap uses — the piece is generated
+ * prose that may contain any literal text, so a guessable delimiter could be closed early by the
+ * content itself. The system prompt names no nonce (it is static); the user prompt states the exact
+ * markers for that call.
+ */
 export const FIXER_SYSTEM = `You are a copy editor for a digital publication. You are given a piece that is already written, and you return a revised version of the same piece.
 
-Return ONLY a JSON object of the shape {"body": "<the full revised piece, in markdown>"}. No commentary, no explanation, no other keys.`
+Return ONLY the revised piece, in markdown, between the two output markers named in the user message. Write the opening marker on its own line, then the piece, then the closing marker on its own line. No commentary, no explanation, no JSON, nothing outside the markers.`
 
 /**
  * The constraints block carries the CLIENT'S numbers (R43). The forbid lines appear only when the
@@ -580,7 +636,29 @@ ${annotationBlock(violations)}
 
 ${PRESERVE_BLOCK}
 
-Revise the piece so that every sentence and every paragraph satisfies the constraints above. Return the JSON shape defined in your system prompt.`
+Revise the piece so that every sentence and every paragraph satisfies the constraints above. ${outputContract(nonce)}`
+}
+
+/**
+ * The output markers for THIS call (ENG-270 U0 — see {@link FIXER_SYSTEM} for why the contract is
+ * a delimited block rather than JSON).
+ *
+ * Shares the call's nonce with the input wrap so one random value governs both boundaries, and is
+ * stated in the user prompt because the system prompt is static and cannot name it.
+ */
+export function revisedMarkers(nonce: string): { open: string; close: string } {
+  return { open: `<revised_${nonce}>`, close: `</revised_${nonce}>` }
+}
+
+function outputContract(nonce: string): string {
+  const { open, close } = revisedMarkers(nonce)
+  return `Return the full revised piece between these two markers, each on its own line, with nothing before or after them:
+
+${open}
+…the full revised piece, in markdown…
+${close}
+
+Write the markdown exactly as it should appear — quotation marks, emoji and punctuation as literal characters. Do not escape anything, and do not wrap the piece in JSON or a code fence.`
 }
 
 /**
@@ -632,7 +710,7 @@ ${PRESERVE_BLOCK}
 
 ${TARGETED_BLOCK}
 
-Return the JSON shape defined in your system prompt.`
+${outputContract(nonce)}`
 }
 
 // ── scanning ────────────────────────────────────────────────────────────────────────────────────
@@ -740,15 +818,58 @@ function wordCountOf(text: string): number {
 const TERMINAL_TAIL_RE = /[.!?…"”'’)\]*_`>%]\s*$/
 
 /**
- * Parse the fixer's `{"body": …}` contract. Null on anything else — the pass then fails closed.
+ * Extract the revised piece from the delimited contract (ENG-270 U0), with the old JSON shape kept
+ * as a FALLBACK.
+ *
+ * The markers are the primary contract and carry no escaping, so a quotation-dense or emoji-bearing
+ * body survives verbatim — the failure this replaced (`FIXER_SYSTEM`'s header).
+ *
+ * A MISSING CLOSING MARKER IS NOT A BODY. It means the response stopped inside the piece, which is
+ * a truncation the provider may not have labelled; returning the tail as if it were complete would
+ * ship an amputated piece past a gate that has no way to see the difference. Null here, and the
+ * caller records `unparseable` — the same fail-closed direction the finish_reason and terminal-tail
+ * belts take.
+ *
+ * The JSON fallback stays because a model that ignores the markers and emits its previous contract
+ * should not cost a pass, and `parseAIResponse` is the codebase's 3-layer recovery. It is a
+ * fallback, not the contract: it is only consulted when no opening marker is present at all. A
+ * mis-recovered body cannot ship either way — it still faces the furniture gate.
+ */
+function extractRevisedBody(raw: string, nonce: string): string | null {
+  const { open, close } = revisedMarkers(nonce)
+  // ANCHOR FROM THE END (review F3). `indexOf(open)` matched a PREAMBLE that echoed the contract —
+  // the prompt prints both markers verbatim, so the model has them to echo — and the extracted body
+  // then carried that preamble plus a literal marker line. It failed closed only by luck: a hex
+  // nonce usually contains a digit, which `FIGURE_RE` reads as a new figure. Taking the LAST close
+  // and the last open before it makes the innermost, final block the body, which is the one the
+  // model actually wrote.
+  const end = raw.lastIndexOf(close)
+  if (end !== -1) {
+    const start = raw.lastIndexOf(open, end)
+    if (start !== -1) {
+      const body = raw.slice(start + open.length, end).trim()
+      // A surviving marker means the boundaries are not where they look; refuse rather than ship a
+      // body with the contract's own scaffolding inside it.
+      if (body.length > 0 && !body.includes(open) && !body.includes(close)) return body
+      return null
+    }
+  }
+  // An OPEN with no CLOSE is a response that stopped inside the piece. Returning the tail would
+  // ship an amputated body past a gate with no way to see the difference.
+  if (raw.includes(open)) return null
+  return parseFixedBody(raw)
+}
+
+/**
+ * The superseded `{"body": …}` contract, kept as {@link extractRevisedBody}'s fallback.
  *
  * The tolerant layer is NOT optional decoration: the parity re-check's first run measured 9 of 60
  * passes dying on strict parse, and every one was a body carrying a QUOTATION — the model
  * reproduces the quotation marks unescaped inside its JSON string value, so strict `JSON.parse`
  * fails deterministically on exactly the quote-bearing pieces (temp 0.3: both passes, same
  * piece, every time). `parseAIResponse` is the codebase's 3-layer fallback (fences → jsonrepair)
- * and recovers the body with the quotation intact. A mis-repair cannot ship: the recovered body
- * still faces the furniture gate, whose quotation arm compares against the original.
+ * and recovers the body with the quotation intact — though ENG-270 U0 then measured it failing
+ * outright on the quote-densest real article, which is why the contract itself moved.
  */
 function parseFixedBody(raw: string): string | null {
   const attempt = (s: string): string | null => {
@@ -864,7 +985,8 @@ export async function enforceConstraints(
         // The whole piece comes back: budget from the input's own size, with headroom for splits.
         maxTokens: Math.min(8192, Math.max(2048, Math.ceil(input.text.length / 2))),
         timeout: ENFORCEMENT_TIMEOUT_MS,
-        responseFormat: { type: 'json_object' },
+        // No `responseFormat` (ENG-270 U0): the contract is a delimited block, and asking for a
+        // JSON object would put the piece back inside the string escaping that broke it.
         maxRetries: 1,
       }))
 
@@ -915,7 +1037,24 @@ export async function enforceConstraints(
   ): Promise<Attempt> => {
     const basis: EnforcementPassRecord['basis'] = text === input.text ? 'original' : 'previous-pass'
     const startedAt = now()
-    const fail = (reason: string, control: 'rejected' | 'stopped'): Attempt => {
+    /** An observer's failure is not the piece's problem — the same wrapping `onCandidate` gets. */
+    const observeRejection = (candidate: string | null, reasons: readonly string[], raw: string | null): void => {
+      try {
+        // A COPY (review F11). The array handed to a rejection is the same instance that was just
+        // pushed into `passes[].rejectedReasons`, so an observer that sorts or edits what it
+        // receives would rewrite the record the caller is about to persist — and the parameter's
+        // own docblock promises it cannot change the loop.
+        input.onRejected?.(pass, candidate, [...reasons], raw)
+      } catch {
+        /* instrument only */
+      }
+    }
+    const fail = (
+      reason: string,
+      control: 'rejected' | 'stopped',
+      raw: string | null = null,
+      candidate: string | null = null,
+    ): Attempt => {
       passes.push({
         pass,
         basis,
@@ -926,6 +1065,7 @@ export async function enforceConstraints(
         violationsAfter: null,
         latencyMs: now() - startedAt,
       })
+      observeRejection(candidate, [reason], raw)
       return { control }
     }
 
@@ -934,13 +1074,16 @@ export async function enforceConstraints(
     // does not need a budget of its own: it is refused when the passes before it ran long.
     if (now() + ENFORCEMENT_TIMEOUT_MS > deadlineAt) return fail('deadline', 'stopped')
 
+    // ONE nonce per attempt, shared by the input wrap and the output markers — the prompt states
+    // the boundary the parse then looks for, so the two can never disagree about it.
+    const nonce = randomBytes(6).toString('hex')
     let completion: { content: string; finishReason: string | null }
     try {
       completion = await callModel(
         FIXER_SYSTEM,
         mode === 'targeted'
-          ? buildTargetedPrompt(text, input.constraints, violations)
-          : buildEnforcementPrompt(text, input.constraints, violations),
+          ? buildTargetedPrompt(text, input.constraints, violations, nonce)
+          : buildEnforcementPrompt(text, input.constraints, violations, nonce),
       )
     } catch {
       // A provider failure now is no more likely to succeed in a second immediate attempt inside
@@ -952,15 +1095,20 @@ export async function enforceConstraints(
     // `length`-terminated JSON run through the tolerant repair parser becomes a plausible,
     // silently amputated piece. The repair layer exists for unescaped quotes, never missing tails.
     if (completion.finishReason !== 'stop') {
-      return fail(`truncated:${completion.finishReason ?? 'unknown'}`, 'rejected')
+      return fail(`truncated:${completion.finishReason ?? 'unknown'}`, 'rejected', completion.content)
     }
 
-    const candidate = parseFixedBody(completion.content)
-    if (candidate === null) return fail('unparseable', 'rejected')
+    const candidate = extractRevisedBody(completion.content, nonce)
+    if (candidate === null) return fail('unparseable', 'rejected', completion.content)
     // Second truncation belt (F6): a complete piece ends on terminal punctuation or closing
     // structure — a tail cut mid-clause that the provider still labelled 'stop' (or that the
     // repair parser manufactured) is refused here.
-    if (!TERMINAL_TAIL_RE.test(candidate)) return fail('truncated:tail', 'rejected')
+    // The candidate is passed to the observer here (review F7): a tail-truncation is one of the
+    // classes `onRejected` exists to make readable, and reporting `null` for a body we successfully
+    // extracted blinds the instrument on exactly that class.
+    if (!TERMINAL_TAIL_RE.test(candidate)) {
+      return fail('truncated:tail', 'rejected', completion.content, candidate)
+    }
 
     // ── the fidelity gate, ALWAYS against the ORIGINAL (KD16) ────────────────────────────────
     const regressions = furnitureRegressions(input.text, candidate)
@@ -1001,6 +1149,7 @@ export async function enforceConstraints(
         violationsAfter: null,
         latencyMs: now() - startedAt,
       })
+      observeRejection(candidate, regressions, completion.content)
       // The basis stays — a rejected candidate never becomes the next pass's input, or damage
       // would compound out of sight of the gate's per-pass framing.
       return { control: 'rejected' }

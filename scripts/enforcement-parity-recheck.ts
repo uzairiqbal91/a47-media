@@ -269,6 +269,23 @@ A quoted line
 A link and plain text.`
 
 /**
+ * ENG-270 — a PURE SPLIT across the two shapes the comparator was narrowed for: a full stop moving
+ * inside the quote marks, and `He said <Name> will …` naming the subject of a reported clause.
+ * Both must report NOTHING. Restore either over-firing arm and this probe starts naming a
+ * dimension, which moves the fingerprint.
+ */
+const SPLIT_PROBE_BEFORE = `Trump said on Truth Social that "all sides should stand down" and told reporters that Netanyahu will decide on strategy.`
+const SPLIT_PROBE_AFTER = `Trump said on Truth Social that "all sides should stand down." He said Netanyahu will decide on strategy.`
+
+/**
+ * ENG-270 — the DAMAGE the narrowing must still catch, in the same position: a name swapped inside
+ * a reported clause, which no positional arm compares. It must report `attributions` via the
+ * presence guard. Delete that guard and this probe goes silent, moving the fingerprint.
+ */
+const SWAP_PROBE_BEFORE = `He said Netanyahu will decide on strategy.`
+const SWAP_PROBE_AFTER = `He said Erdogan will decide on strategy.`
+
+/**
  * The exact string the fingerprint hashes, exported so the selftest can assert what it COVERS
  * rather than assert that two hashes differ (round-2 review F8).
  *
@@ -290,7 +307,15 @@ export function loopFingerprintMaterial(): string {
   // merged set would hide one half going quiet while the other still answers.
   const gate =
     `furniture:${[...furnitureRegressions(GATE_PROBE_BEFORE, GATE_PROBE_AFTER)].sort().join(',')}` +
-    `|judged:${[...judgedContentMoved(GATE_PROBE_BEFORE, GATE_PROBE_AFTER)].sort().join(',')}`
+    `|judged:${[...judgedContentMoved(GATE_PROBE_BEFORE, GATE_PROBE_AFTER)].sort().join(',')}` +
+    // ENG-270 review F5 — the probe above plants DAMAGE, so it fires whatever the comparator's
+    // tolerances are, and both of that PR's narrowings were invisible to this fingerprint: the pin
+    // moved only because the prompts moved. These two probe the tolerances themselves, on the exact
+    // shapes that changed, and each reports the SILENCE that is now correct. Widen either arm by a
+    // character and one of these starts reporting a dimension, so the fingerprint moves and stale
+    // results files stop resuming.
+    `|split:${[...judgedContentMoved(SPLIT_PROBE_BEFORE, SPLIT_PROBE_AFTER)].sort().join(',')}` +
+    `|swap:${[...judgedContentMoved(SWAP_PROBE_BEFORE, SWAP_PROBE_AFTER)].sort().join(',')}`
   const constants = [
     `model=${ENFORCEMENT_MODEL}`,
     `passes=${MAX_ENFORCEMENT_PASSES}`,
@@ -329,7 +354,31 @@ export function loopFingerprint(): string {
  * written before it describes a loop that behaves differently. Moving the pin is what makes those
  * files refuse to resume and print as STALE instead of being reported as this loop's numbers.
  */
-const LOOP_FINGERPRINT_PIN = 'ab128560d45d'
+/**
+ * Moved ab128560d45d -> f2cc2734ef18 by ENG-270 (U0), DELIBERATELY, and for TWO reasons at once —
+ * both of which change the outcome distribution a results file records:
+ *
+ *   - the response contract is a nonce-delimited block instead of `{"body": …}`, so FIXER_SYSTEM
+ *     and the closing line of both prompts moved (the measured F3 instruction text did not);
+ *   - the comparator's quotations and attributions arms no longer fire on a sentence split — the
+ *     quotation boundary fold, the unambiguous-cue attribution arm, and the presence guard that
+ *     keeps a swapped name visible without comparing its position (`judged-content.ts`).
+ *
+ * All of it is visible here through the material (`FIXER_SYSTEM`, the two prompts, the three gate
+ * probes and `recordVersion`), which is the point: a pre-ENG-270 batch now refuses to resume and
+ * prints as STALE rather than being reported as this loop's numbers.
+ *
+ * Moved a second time (f2cc2734ef18 -> 7385980405c6) by ENG-270's own review round, which is the
+ * guard working: the two tolerance probes and the record version bump both changed the material,
+ * so a file written from the FIRST cut of this PR — whose comparator had a different tolerance —
+ * also refuses to resume.
+ *
+ * The `gate=` probe ALONE was not enough, and that gap is why the two tolerance probes exist
+ * (review F5): it plants damage, so it fires under any tolerance, and the first version of this
+ * pin moved only because the prompts moved. A comparator change with no prompt change would have
+ * been invisible to the guard whose whole job is to see it.
+ */
+const LOOP_FINGERPRINT_PIN = '7385980405c6'
 
 /**
  * The ROUND-3 fingerprint shape: the F3 prompt alone, empty violations, at the default client's
@@ -338,8 +387,9 @@ const LOOP_FINGERPRINT_PIN = 'ab128560d45d'
  * Kept, and pinned by the selftest, because "the measured F3 prompt is byte-unchanged" is a claim
  * worth a check rather than a comment — rounds 4 and 5 both refactored around it (the shared nonce
  * wrapper; the targeted annotation's partition arm) and neither may touch it. The pinned value is
- * `738175f01711`, NOT the `88923cf3a64b` round 3's P3 files carry; the selftest's note at that check
- * is the disclosure of that difference and must be read with it.
+ * `5520c98e4258` since ENG-270 moved the response contract off JSON — it was `738175f01711` before
+ * that, and neither is the `88923cf3a64b` round 3's P3 files carry; the selftest's note at that
+ * check is the disclosure of that difference and must be read with it.
  */
 export function f3PromptFingerprint(): string {
   const rendered = buildEnforcementPrompt('<BODY>', constraintsFor(DEFAULT_CLIENT), [], 'fingerprint')
@@ -571,7 +621,15 @@ function selftest(): void {
     // from git, including dangling blobs, and no single dropped paragraph or sentence reproduces
     // the hash, so it is a wording edit). Round 4's fresh EVAL therefore measures the COMMITTED
     // prompt — the artifact that would ship — and round 3's P3 row is comparable but not identical.
-    ['the committed F3 prompt hashes to its pinned value', f3PromptFingerprint() === '738175f01711'],
+    // RE-PINNED at ENG-270 U0, deliberately: `738175f01711` → `5520c98e4258`. The response contract
+    // moved from `{"body": …}` to a nonce-delimited block, which changes FIXER_SYSTEM and the
+    // closing line of both prompts. The measured F3 INSTRUCTION text — the constraints block, the
+    // annotation, PRESERVE_BLOCK — is byte-unchanged; what moved is how the piece comes back, and
+    // it moved because the JSON contract failed deterministically on the quote-densest real article
+    // in the corpus (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`). A results file
+    // produced under the old pin is therefore NOT resumable under this one, which is exactly what
+    // the pin is for.
+    ['the committed F3 prompt hashes to its pinned value', f3PromptFingerprint() === '5520c98e4258'],
     // ── what the LOOP fingerprint actually covers (round-2 review F3, F4, F8) ──────────────────
     //
     // The check this replaces was `promptFingerprint() !== f3PromptFingerprint()`, and it could not

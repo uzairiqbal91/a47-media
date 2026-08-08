@@ -1,0 +1,115 @@
+---
+title: "A gate that refuses the very repair it licenses — over-reporting is not the harmless direction when the repair IS the trigger"
+date: "2026-08-08"
+last_updated: "2026-08-08"
+category: "logic-errors"
+module: "src/lib/content/slop/judged-content.ts, src/lib/content/slop/furniture-parity.ts, src/lib/content/slop/enforce-constraints.ts"
+problem_type: "logic_error"
+component: "enforcement"
+severity: "high"
+applies_when:
+  - "a fidelity comparator guards an editor whose signature operation is exactly what perturbs the compared surface"
+  - "a docblock argues a broad extractor is safe because 'over-reporting only costs a rejected pass'"
+  - "two arms of one comparator normalize the same event differently (one strips trailing punctuation, the other does not)"
+  - "an issue asserts a gate 'caught a real regression every time it fired' but the record stores only reason codes, never the refused candidate"
+  - "a model must return prose that contains quotation marks or emoji inside a JSON string field"
+symptoms:
+  - "Pieces ship with every violation intact while the record shows only `attributions` / `quotations` and no candidate to inspect"
+  - "The same piece is refused on every trial, deterministically, while similar pieces converge"
+  - "`\"all sides should stand down\"` and `\"all sides should stand down.\"` compare unequal after a sentence split"
+  - "`He said Netanyahu will do X` reads as an attribution TO Netanyahu, who is the subject of the reported clause"
+  - "A quote-dense body fails `unparseable` on every attempt; a heading's emoji returns as `�`"
+tags:
+  - "false-positive-gate"
+  - "comparator-asymmetry"
+  - "observability-of-refusals"
+  - "json-transport-of-prose"
+  - "measure-before-fixing"
+---
+
+# A gate that refuses the very repair it licenses
+
+## What happened
+
+The constraint-enforcement loop repairs over-long sentences by **splitting** them, and every
+candidate must hold furniture parity with the original — figures, quotations, attributions, links,
+headings. Over 30 real articles, the pieces that shipped unrepaired were dominated by `attributions`
+and `quotations` rejections, always on quote-heavy news copy.
+
+The natural reading — written into the issue — was that the rewriter garbles attribution when the
+over-long sentences *are* reported speech, and the prescribed fix was to stop asking it to touch
+those sentences.
+
+**Replaying the four failing runs with the refused candidate captured showed the opposite.** 23 of
+26 rejection reasons were false alarms:
+
+- **`quotations` (10)** — the full stop moved *inside* the quote marks when the sentence was split
+  there. US-style punctuation does that. No word changed in any of them.
+- **`attributions` (11)** — splitting produced `He said <Name> will …`, and the cue-first arm
+  (`said\s+(Name)`) cannot tell an inverted attribution (`said Reuters`) from the **subject of the
+  reported clause**. The speaker was unchanged in every case.
+- **`factDiff:numbers` (2)** — `900+ pounds` re-rendered as `more than 900 pounds`.
+
+The gate was refusing the exact operation it exists to license.
+
+## The two lessons
+
+### 1. "Over-reporting only costs a rejected pass" stops being true when the repair is the trigger
+
+`judged-content.ts` justifies broad extractors with a fail-safe argument: a false alarm rejects a
+pass and ships the original, never a damaged piece. That is sound when false alarms are *unrelated*
+to what the editor does. Here they are **caused** by it — the extractors are perturbed by sentence
+splitting, and sentence splitting is the loop's signature repair. A false-alarm rate that correlates
+with the repair is not a cost, it is a ceiling: the more work a piece needs, the likelier it is to
+be refused entirely.
+
+Before trusting that argument, ask: *can the thing I am guarding produce the perturbation the guard
+keys on?* If yes, the safe direction is not the broad extractor.
+
+### 2. Two arms of one comparator must normalize the same event the same way
+
+`judgedFigures` strips trailing punctuation, with the reason in its own docblock — *"splitting a
+long sentence necessarily moves that punctuation."* `judgedQuotations` never got the same treatment.
+So one arm called `2024.` and `2024,` the same figure while the other called
+`"stand down"` and `"stand down."` different quotations — **the same event, judged two ways**.
+When one arm carries a documented normalization, check whether its argument applies to the others.
+
+The fix folds `.`, `,`, `;`, `:` at the quote boundary and **deliberately does not fold `?` or
+`!`**: a quoted question turned into a quoted statement is a fact change. A narrowing should cover
+the measured artifact, not everything the sibling arm licenses.
+
+## The corollary: a refusal you cannot read is a refusal you cannot diagnose
+
+The record kept `rejectedReasons` and never the candidate they described. That made two opposite
+diagnoses — *the rewriter damages quotes* and *the comparator over-fires* — equally consistent with
+every byte on disk, and the issue picked the wrong one. One observer hook (`onRejected`, the mirror
+of the existing `onCandidate`) and a replay of four already-persisted bodies settled it for $0.45.
+
+**When a gate's refusals are a design input, store enough to re-read them.** The refused artifact,
+not just the reason code.
+
+## And a third thing, found in passing
+
+Two of the four real failures were not the gate at all: the model returns the revised piece inside
+`{"body": "…"}`, and **quote-dense prose breaks that contract** — the inner `"` marks come back
+unescaped, deterministically, on exactly the articles this loop most needs to repair. One heading's
+emoji returned as a broken surrogate pair. The contract moved to a nonce-delimited block, which has
+no escaping at all. A missing *closing* marker is treated as `unparseable` rather than as a body, so
+a truncated response cannot ship as an amputated piece.
+
+Markdown carrying quotations and emoji is a poor fit for a JSON string value. If a repair layer
+exists to guess where a model's string ended, that is a signal about the contract, not about the
+parser.
+
+## How it was measured
+
+`scripts/eng270-replay-rejections.ts` — replays the persisted bodies of runs whose enforcement
+record shows a rejection. Every failing run was `original-kept`, so the stored body **is** the
+writer's original and no regeneration was needed.
+
+The reconstruction (stripping the `Sources:` footnote and inline images appended after the loop
+ran) is **validated against the `violationsBefore` the stored record already carries** — 18/8/8/7,
+all four exact — so the replay is provably measuring the same string production measured. That check
+is the difference between a diagnosis and a plausible story.
+
+Full evidence: `docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`.

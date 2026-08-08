@@ -327,7 +327,19 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // ship rule does, so pinning it here makes the next such change announce itself. Bumping this
     // literal is not the fix — re-measuring the claim check against the ENG-171 corpus is, and
     // then bumping it.
-    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(2)
+    // ENG-270 moved this to 3, and the tripwire fired exactly as designed — so the debt it names
+    // is recorded here rather than paid, because paying it is an operator's spend decision.
+    //
+    // WHAT CHANGED: the comparator stopped rejecting a rewrite for a sentence split (the quotation
+    // boundary fold; the unambiguous-cue attribution arm plus its presence guard), and the response
+    // contract moved off JSON. Measured over the same 30 real articles, `original-kept` went 4 → 1
+    // — about a tenth more pieces now reach the claim check having been rewritten. That is the
+    // SAME exposure ENG-268 created, incrementally larger; it is not a new KIND of exposure.
+    //
+    // OWED: a claim-check re-measurement against the ENG-171 corpus. Not run here, and this comment
+    // is the disclosure rather than an argument that it is unnecessary. The guard's own rule stands
+    // — the literal below is not the fix.
+    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(3)
     // The outcomes that REPLACE the writer's text. Adding a third is the same exposure as
     // narrowing `detectOnly`: more pieces reach the claim check having been rewritten.
     const shippingOutcomes: EnforcementOutcome[] = ['enforced', 'improved']

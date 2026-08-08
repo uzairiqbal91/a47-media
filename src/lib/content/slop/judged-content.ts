@@ -68,12 +68,60 @@ export function judgedFigures(text: string): string[] {
     .filter((s) => /\d/.test(s))
 }
 
-/** Quoted spans — straight and curly, the shapes the corpus actually uses. */
+/**
+ * Trailing punctuation a SENTENCE SPLIT moves into or out of a quotation, and nothing else
+ * (ENG-270 U0).
+ *
+ * The figures arm already carries this rule with the rationale spelled out — "splitting a long
+ * sentence necessarily moves that punctuation" — and the quotations arm never got it, so the two
+ * arms disagreed about the same event: `2024.` and `2024,` are one figure, while
+ * `"all sides should stand down"` and `"all sides should stand down."` were two different
+ * quotations. Measured cost of that gap: 10 of 26 rejection reasons across the four ENG-262 runs
+ * that shipped unrepaired, every one of them a full stop moving inside the quote marks at a split
+ * boundary with NO WORD CHANGED (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`).
+ *
+ * `?` AND `!` ARE DELIBERATELY NOT IN THE SET. A comma or a full stop at a quote boundary is
+ * typography — US style tucks it inside the marks, and where the sentence divides decides which
+ * one appears. A question mark or an exclamation point is part of what was said: turning
+ * `"will they withdraw?"` into `"will they withdraw."` changes a quoted question into a quoted
+ * statement, which is a fact change and must still be refused. The fold is therefore the narrowest
+ * one that covers the measured artifact, not the widest one the figures arm would license.
+ */
+/**
+ * EXACTLY ONE trailing mark, never a run (ENG-270 review F2).
+ *
+ * `[.,;:\s]+$` was the first spelling and it ate an ELLIPSIS: `"we will not comply..."` folded to
+ * `we will not comply`, so deleting the elision marker — which turns a partial quotation into the
+ * speaker's complete sentence — compared EQUAL. Worse, it depended on the character: the same edit
+ * written with `…` still fired, because `…` is not in the class. One spelling of an edit visible
+ * and the other invisible is the shape this whole diagnosis was about.
+ *
+ * A sentence split moves ONE mark across the quote boundary, so one is all that may fold.
+ */
+const QUOTE_BOUNDARY_PUNCTUATION = /\s*[.,;:]\s*$/
+
+/** Below this many characters a "quotation" is punctuation noise rather than quoted speech. */
+const MIN_QUOTATION_CHARS = 4
+
+/**
+ * Quoted spans — straight and curly, the shapes the corpus actually uses.
+ *
+ * Compared with boundary punctuation folded (see {@link QUOTE_BOUNDARY_PUNCTUATION}). Every word
+ * inside the quote is still compared exactly, so a changed, dropped or added word fires as before.
+ *
+ * The length floor is applied AFTER the fold (review F9): capturing `{4,}` first made membership
+ * depend on the very punctuation the fold exists to ignore, so a 3-character quotation that gained
+ * a full stop was captured on one side and absent on the other — a false alarm manufactured by the
+ * threshold rather than by the text.
+ */
 export function judgedQuotations(text: string): string[] {
   const out: string[] = []
-  for (const re of [/"([^"]{4,})"/g, /“([^”]{4,})”/g]) {
+  for (const re of [/"([^"]+)"/g, /“([^”]+)”/g]) {
     let m: RegExpExecArray | null
-    while ((m = re.exec(text)) !== null) out.push(m[1]!.trim().toLowerCase())
+    while ((m = re.exec(text)) !== null) {
+      const folded = m[1]!.trim().toLowerCase().replace(QUOTE_BOUNDARY_PUNCTUATION, '')
+      if (folded.length >= MIN_QUOTATION_CHARS) out.push(folded)
+    }
   }
   return out.sort()
 }
@@ -107,12 +155,43 @@ const ATTRIBUTION_TOKEN = String.raw`(?:[A-Z][\w'&-]*(?:\.[A-Za-z][\w'&-]*)*|[a-
 // `…, according to Reuters.` into sentence-initial `According to Reuters, …`; a lowercase-only
 // cue made the token vanish from the after-set, so the gate rejected exactly the repair it
 // exists to license (a rejected good pass, the not-harmless false-alarm direction).
+/**
+ * The cues that make the following name a SOURCE, unambiguously (ENG-270 review F0/F1).
+ *
+ * `said`/`says`/`told` are NOT here, and their absence is the fix for two opposite defects that a
+ * lexicon of following-words could not solve at once:
+ *
+ *   - `He said Netanyahu will …` credits the SUBJECT OF THE REPORTED CLAUSE, not the speaker. The
+ *     sentence split that produces that adjacency is this loop's signature repair, so the cue arm
+ *     manufactured an attribution out of a rewrite that moved nothing.
+ *   - `told X` is worse than ambiguous: in `Trump told Reuters that …` the name is the LISTENER.
+ *
+ * The first attempt skipped a `said`-captured name when the FOLLOWING word was a verb or modal.
+ * That was wrong in both directions and both were reproduced: a skipped name was compared by
+ * nothing at all (a swapped head of state passed every gate), and membership keyed on a word the
+ * rewriter controls made `He said Reuters obtained` / `He said Reuters has obtained` asymmetric —
+ * a brand-new false alarm of exactly the kind this work exists to remove.
+ *
+ * So the positional multiset now carries only names whose ROLE is unambiguous, and every other
+ * name a cue touches is held to a weaker but symmetric rule — see {@link attributionCandidateNames}
+ * and the presence guard in {@link judgedContentMoved}.
+ */
+const SOURCE_CUE = String.raw`[Aa]ccording to|[Rr]eported by|[Pp]er`
+/** Ambiguous speech cues: they feed the PRESENCE guard only, never the positional multiset. */
+const SPEECH_CUE = String.raw`[Ss]aid|[Ss]ays|[Tt]old`
+
 const ATTRIBUTION_RE = new RegExp(
-  String.raw`(?:[Aa]ccording to|[Ss]aid|[Ss]ays|[Tt]old|[Rr]eported by|[Pp]er)\s+(?:[Tt]he\s+)?(${ATTRIBUTION_TOKEN}(?:\s+${ATTRIBUTION_TOKEN}){0,4})` +
+  String.raw`(?:${SOURCE_CUE})\s+(?:[Tt]he\s+)?(${ATTRIBUTION_TOKEN}(?:\s+${ATTRIBUTION_TOKEN}){0,4})` +
     // `(?!\()` so a markdown link's ANCHOR TEXT is not read as a source label — `[the quarterly
     // report](https://…)` is a link, not an attribution. `protected-ranges.ts` uses the same
     // lookahead for the same construct.
     String.raw`|\[([A-Za-z][\w &.'-]{1,40})\](?!\()`,
+  'g',
+)
+
+/** Every name a SPEECH cue touches, whatever its role — the presence guard's input. */
+const SPEECH_CUE_RE = new RegExp(
+  String.raw`(?:${SPEECH_CUE})\s+(?:[Tt]he\s+)?(${ATTRIBUTION_TOKEN}(?:\s+${ATTRIBUTION_TOKEN}){0,4})`,
   'g',
 )
 
@@ -164,6 +243,49 @@ export function judgedAttributions(text: string): string[] {
   return out.sort()
 }
 
+/**
+ * Every name any attribution cue touches, whatever role it plays — the PRESENCE guard's input
+ * (ENG-270 review F0).
+ *
+ * Narrowing the positional multiset to unambiguous cues fixes the false alarms, but on its own it
+ * would LOSE something real: with `said X` no longer compared by position, a rewrite that swapped
+ * `He said Netanyahu will …` to `He said Erdogan will …` moved no compared token, and no other arm
+ * of `furnitureRegressions` looks at entities (`entitySignal` is deliberately non-gating, because a
+ * sentence split manufactures sentence-initial capitals). Reproduced against `origin/main`: the
+ * swap fired `attributions` there and nothing here.
+ *
+ * So the names the positional arms decline to place are still held to a weaker rule that a split
+ * cannot break: **the name must still EXIST in the other text.** Position may move freely; the noun
+ * may not appear from nowhere or vanish.
+ *
+ * That asymmetry is the whole point. `He said Netanyahu will …` and `…that Netanyahu will …` differ
+ * in where the name sits, and `Netanyahu` is in both — quiet. `Erdogan` is in one — fires.
+ */
+export function attributionCandidateNames(text: string): string[] {
+  const out: string[] = [...judgedAttributions(text)]
+  const re = new RegExp(SPEECH_CUE_RE.source, 'gm')
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    const name = (m[1] ?? '').trim().toLowerCase().replace(/^the\s+/, '')
+    // Same stop set as the speaker-before-verb arm, for the same reason: a split promotes `…, he
+    // said.` to `He said …`, and a capitalized pronoun is not a name in either text.
+    if (!name || (!name.includes(' ') && PRE_VERB_STOP.has(name))) continue
+    out.push(name)
+  }
+  return Array.from(new Set(out))
+}
+
+/**
+ * Is `name` present anywhere in `text`? Whitespace-normalized, case-insensitive, and bounded by
+ * non-alphanumerics so `Israel` matches inside `Israel's` (the name IS there) but not inside a
+ * longer word. The name comes from a capture, so it can carry `.`/`&`/`-`/`'` and must be escaped.
+ */
+function nameAppearsIn(text: string, name: string): boolean {
+  const haystack = text.replace(/\s+/g, ' ').toLowerCase()
+  const needle = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?:^|[^a-z0-9])${needle}(?:[^a-z0-9]|$)`).test(haystack)
+}
+
 export interface JudgedContent {
   figures: string[]
   quotations: string[]
@@ -206,7 +328,14 @@ export function judgedContentMoved(before: string, after: string): string[] {
   const moved: string[] = []
   if (!sameList(a.figures, b.figures)) moved.push('figures')
   if (!sameList(a.quotations, b.quotations)) moved.push('quotations')
-  if (!sameList(a.attributions, b.attributions)) moved.push('attributions')
+  // Two rules, one dimension (review F0). The multiset pins names whose ROLE is unambiguous; the
+  // presence guard pins every other cue-touched name to merely still existing. A name that appears
+  // from nowhere or vanishes fires either way; a name that only MOVES fires under neither.
+  const attributionsMoved =
+    !sameList(a.attributions, b.attributions) ||
+    attributionCandidateNames(after).some((n) => !nameAppearsIn(before, n)) ||
+    attributionCandidateNames(before).some((n) => !nameAppearsIn(after, n))
+  if (attributionsMoved) moved.push('attributions')
   const fd = factDiff(before, after)
   if (fd.inventedNumbers.length || fd.droppedNumbers.length) moved.push('factDiff:numbers')
   return moved
