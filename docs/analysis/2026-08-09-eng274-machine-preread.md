@@ -1,5 +1,18 @@
 # ENG-274 — machine pre-read of the four refused pieces
 
+> ## ⚠️ PARTLY WITHDRAWN — 2026-08-09
+>
+> **The quotation findings for P02 and P04 are wrong and are withdrawn.** The quotes ARE in their
+> sources. The check normalised the body's whitespace but not the source's, so any quote spanning a
+> line break could not match however faithfully it was quoted.
+>
+> **P01 (fabricated figures) and P03 (wrong referent) stand** — re-verified by a method that does not
+> have the defect. Figures never span a line break, which is why the same matcher was sound on them.
+>
+> Corrected count: **2 of 4** demonstrably correct refusals, not 4 of 4. See
+> [`2026-08-09-eng274-correction-quote-finding-withdrawn.md`](./2026-08-09-eng274-correction-quote-finding-withdrawn.md).
+
+
 **Date:** 2026-08-09 · **Issue:** ENG-274 · **Sheet:** `2026-08-09-eng274-labelling-sheet.md`
 
 ## What this is, and what it is not
