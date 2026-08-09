@@ -34,13 +34,24 @@
  * evidence about the fix. Re-run this script unchanged once live workspaces have generated on the
  * new writer seam.
  *
- * TWO GUARDS AGAINST LAST SESSION'S MISTAKES.
+ * THE DENOMINATOR IS BODIES THE JUDGE ACTUALLY JUDGED, NOT BODIES SUBMITTED. `checkClaims` returns a
+ * bare `{ ok: true }` on four no-op paths, and one of them fires on real live data: when every source
+ * carries a pre-ENG-135-U3 head-500 excerpt (`!set.hasPostFixEvidence`), the check is skipped and the
+ * body looks exactly like a pass. The first version of this script did not record
+ * `ClaimCheckResult.diagnostics` — the only field that distinguishes the two — and reported 13/37 =
+ * 35.1% when the truth was 13/28 = 46.4%: nine South Era Network bodies with July excerpts had never
+ * been judged at all. A skipped body is not evidence about the gate's bar in either direction.
+ *
+ * THREE GUARDS AGAINST MEASUREMENT LIES.
  *   1. A rate is NEVER printed off an empty set. `completed === 0` is a hard error, not a 0% refusal
  *      rate. (Last session a verification script printed "the fix works" after all four runs errored,
  *      because `refused === 0` is trivially true when nothing ran.)
  *   2. Outages are excluded from the rate and counted out loud. Above OUTAGE_ALARM the headline rate
  *      is suppressed entirely rather than qualified in a footnote — ENG-271 is exactly the shape
  *      where a quiet outage made a number mean something other than what it said.
+ *   3. Skips are excluded from the rate and counted out loud, on the `diagnostics` bit rather than on
+ *      any inference from `ok`. All three failure modes share one shape: something that did not
+ *      happen being counted as something that did.
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 
@@ -100,6 +111,20 @@ interface Verdict {
   /** The judge passed the body. */
   ok: boolean
   /**
+   * THE JUDGE ACTUALLY RAN. `ClaimCheckResult.diagnostics` is present ONLY off the judging path, so
+   * it is the single bit that separates a pass from a silent no-op.
+   *
+   * This field was missing from the first version of this script and it cost the headline number.
+   * `checkClaims` returns a bare `{ ok: true }` on four skip paths — kill switch, non-`factual`,
+   * empty body, and (the one that bit) `!set.hasPostFixEvidence`, where every source carries a
+   * pre-ENG-135-U3 head-500 excerpt. Nine of 37 live bodies took that branch, were recorded as
+   * PASSES, and diluted the rate from 46.4% (13/28 judged) to a reported 35.1% (13/37).
+   *
+   * A skipped body is not evidence about the gate's bar in either direction. It is excluded from the
+   * denominator and counted out loud.
+   */
+  judged: boolean
+  /**
    * A COMPLETED judgement: a pass, or an adverse verdict the judge actually reached. Anything else
    * (timeout, parse failure, contract violation) is an OUTAGE — `checkClaims` fails CLOSED, so an
    * outage arrives looking exactly like a refusal, and counting it as one would report an infra
@@ -107,6 +132,8 @@ interface Verdict {
    */
   completed: boolean
   reason: string | null
+  /** The resolved verdict + per-trial votes, when the judge ran. Measurement metadata only. */
+  diagnostics: unknown
 }
 
 interface BodyResult {
@@ -228,10 +255,14 @@ async function main() {
 
   const judge = async (body: string, sources: unknown): Promise<Verdict> => {
     const r = await checkClaims({ body, sources, contentClass: 'factual' })
+    const judged = r.diagnostics !== undefined
     return {
       ok: r.ok === true,
-      completed: r.ok === true || r.overridable === true,
+      judged,
+      // An unjudged body is not a completed judgement, whatever `ok` says.
+      completed: judged && (r.ok === true || r.overridable === true),
       reason: r.reason ?? null,
+      diagnostics: r.diagnostics ?? null,
     }
   }
 
@@ -255,7 +286,7 @@ async function main() {
       first,
       confirm: [],
     })
-    const mark = !first.completed ? 'OUTAGE' : first.ok ? 'pass  ' : 'REFUSE'
+    const mark = !first.judged ? 'SKIP  ' : !first.completed ? 'OUTAGE' : first.ok ? 'pass  ' : 'REFUSE'
     console.log(
       `[${String(i + 1).padStart(3)}/${corpus.length}] ${mark} ${c.outputId.slice(0, 8)} ${c.workspace.padEnd(18)} ` +
         `${String(c.chars).padStart(6)}ch ${c.sourceCount}src`,
@@ -282,27 +313,31 @@ async function main() {
   }
 
   // ── the rate ──────────────────────────────────────────────────────────────────────────────────
-  const judged = results.length
-  const outages = results.filter((r) => !r.first.completed).length
+  const attempted = results.length
+  const judgeSkipped = results.filter((r) => !r.first.judged).length
+  const judged = attempted - judgeSkipped
+  const outages = results.filter((r) => r.first.judged && !r.first.completed).length
   const completed = judged - outages
   const refusals = results.filter((r) => r.first.completed && !r.first.ok).length
 
   // GUARD 1 — a rate over nothing is not 0%.
   if (completed === 0) {
     throw new Error(
-      `every one of the ${judged} judgements was an OUTAGE. No refusal rate exists for this run. ` +
-        `Do NOT read this as 0% refusals — the judge never answered. Check JUDGE_MAX_TOKENS / ` +
-        `CLAIM_CHECK_TIMEOUT_MS (ENG-271) and re-run.`,
+      `no completed judgement exists across ${attempted} bodies (${judgeSkipped} skipped, ${outages} outages). ` +
+        `No refusal rate exists for this run. Do NOT read this as 0% refusals — the judge never answered. ` +
+        `If skipped dominates, the sources carry pre-U3 excerpts and checkClaims no-ops; if outages ` +
+        `dominate, check JUDGE_MAX_TOKENS / CLAIM_CHECK_TIMEOUT_MS (ENG-271).`,
     )
   }
 
   const rate = refusals / completed
   const outageShare = judged === 0 ? 0 : outages / judged
 
-  const byWorkspace = new Map<string, { completed: number; refusals: number; outages: number }>()
+  const byWorkspace = new Map<string, { completed: number; refusals: number; outages: number; skipped: number }>()
   for (const r of results) {
-    const w = byWorkspace.get(r.workspace) ?? { completed: 0, refusals: 0, outages: 0 }
-    if (!r.first.completed) w.outages++
+    const w = byWorkspace.get(r.workspace) ?? { completed: 0, refusals: 0, outages: 0, skipped: 0 }
+    if (!r.first.judged) w.skipped++
+    else if (!r.first.completed) w.outages++
     else {
       w.completed++
       if (!r.first.ok) w.refusals++
@@ -316,9 +351,11 @@ async function main() {
   console.log(`\n${'='.repeat(78)}`)
   console.log(`LIVE-WORKSPACE CLAIM-CHECK REFUSAL RATE — pre-7adf9f00 baseline`)
   console.log(`${'='.repeat(78)}`)
-  console.log(`bodies judged      ${judged}${ceilingHit ? ' (SPEND CEILING — partial corpus)' : ''}`)
+  console.log(`bodies attempted   ${attempted}${ceilingHit ? ' (SPEND CEILING — partial corpus)' : ''}`)
+  console.log(`SKIPPED (no judge) ${judgeSkipped}  <- excluded from the rate; pre-U3 excerpts, checkClaims no-ops`)
+  console.log(`bodies judged      ${judged}`)
   console.log(`completed          ${completed}`)
-  console.log(`outages            ${outages} (${(outageShare * 100).toFixed(1)}%)`)
+  console.log(`outages            ${outages} (${(outageShare * 100).toFixed(1)}% of judged)`)
   if (outageShare > OUTAGE_ALARM) {
     console.log(`\n*** HEADLINE RATE SUPPRESSED: outages ${(outageShare * 100).toFixed(1)}% > ${OUTAGE_ALARM * 100}%.`)
     console.log(`*** ${refusals}/${completed} completed judgements refused, but at this outage share the`)
@@ -329,7 +366,10 @@ async function main() {
   console.log(`\nper workspace:`)
   for (const [name, w] of [...byWorkspace.entries()].sort((a, b) => b[1].completed - a[1].completed)) {
     const r = w.completed > 0 ? `${((w.refusals / w.completed) * 100).toFixed(0)}%` : 'n/a'
-    console.log(`  ${name.padEnd(20)} ${String(w.refusals).padStart(2)}/${String(w.completed).padEnd(3)} refused = ${r.padStart(4)}${w.outages > 0 ? `  (${w.outages} outage)` : ''}`)
+    console.log(
+      `  ${name.padEnd(20)} ${String(w.refusals).padStart(2)}/${String(w.completed).padEnd(3)} refused = ${r.padStart(4)}` +
+        `${w.skipped > 0 ? `  (${w.skipped} skipped, unjudged)` : ''}${w.outages > 0 ? `  (${w.outages} outage)` : ''}`,
+    )
   }
   if (CONFIRM_TRIALS > 0) {
     console.log(`\nstage 2 — refusal stability (${CONFIRM_TRIALS} further trials each):`)
@@ -347,6 +387,8 @@ async function main() {
         headOfBranch: '7adf9f00 shipped 2026-08-09T06:42:50Z — every body below PREDATES it',
         ceilingHit,
         liveWorkspaces: [...live.values()],
+        attempted,
+        judgeSkipped,
         judged,
         completed,
         outages,
