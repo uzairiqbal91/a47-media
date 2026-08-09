@@ -202,3 +202,71 @@ Important invariants:
 | Executor route | `src/app/api/internal/agent-effects/route.ts` |
 | Chat revamp plan (ENG-188) | `docs/plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md` |
 | Runtime runbook | `docs/runbooks/agent-workflow-runtime.md` |
+
+## Mission Control Routing Foundation (ENG-186 — extracted from CLAUDE.md, Aug 2026)
+
+Debugging runbook: [`docs/runbooks/eng-186-routing-debugging.md`](runbooks/eng-186-routing-debugging.md).
+
+### Two-stage routing, existing generators
+
+Normalized intent first selects `text | carousel | image | audio | video`. Non-video routes
+map to the existing `generate_full_pipeline` modality; video maps to `generate_video` and
+then to `paper_explainer | avatar | single_scene | multi_scene_storyboard`.
+
+> **Do NOT introduce parallel carousel, infographic, audio, text, or video generators.**
+
+### Safe rationale, never private reasoning
+
+Route decisions use versioned candidates, reason codes, confidence, clarification state, and
+missing-information fields. **Do not store or expose chain-of-thought.**
+
+### Phase B decision ledger (video first)
+
+`generate_video` still *executes* via production `decideVideoRoute`, but persists a Phase A
+`RouteDecision` (via `video-decision-adapter` + `agent_route_decisions`) when `toolCallId` is
+present, and **fails closed on Phase A ↔ production route drift**.
+
+Media-family routing (`evaluateMediaRoute`) stays **offline/eval-only** until a dedicated
+wiring PR.
+
+### Route names are NOT production names — the Phase B adapter must map them
+
+The policy's **`multi_scene_storyboard`** is production `decideVideoRoute`'s
+**`multi_scene`**. The other three (`paper_explainer`, `avatar`, `single_scene`) match by
+name.
+
+> Wiring the adapter on string equality will **silently drop every storyboard route**.
+
+### `avatar` requires a real script, not just a presenter
+
+Eligibility is `presenter && 0 < scriptCharacterCount <= AVATAR_SCRIPT_CHARACTER_LIMIT` —
+**both bounds**. `scriptCharacterCount` defaults to `0`, so an upper-bound-only check made a
+scriptless presenter avatar-eligible while production falls through to multi-scene; the
+corpora passed 16/16 without catching it.
+
+When a presenter is in play but no script is supplied, the multi-scene fallback emits
+`avatar_script_missing` so the trace explains the skip.
+
+### Reference assets do not choose output format
+
+A supplied image can guide carousel, image, or video production, but a reference **alone**
+must ask which output the operator wants.
+
+### Testing both levels
+
+| Command | Covers |
+| --- | --- |
+| `npm run eval:agent-media-routing` | the five top-level media families |
+| `npm run eval:agent-video-routing` | video sub-routing |
+
+The checked-in conversation text documents each label; current harnesses evaluate
+**normalized inputs**, not raw-chat LLM interpretation.
+
+**Manual inspection** (no provider calls, no credit spend):
+
+```bash
+npm run eval:agent-media-routing -- --subject "Create a seven-slide LinkedIn carousel" --slides 7
+```
+
+Prints the selected route, existing tool/modality mapping, candidates, reason codes,
+confidence, and clarification result.

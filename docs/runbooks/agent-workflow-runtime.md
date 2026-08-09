@@ -204,3 +204,42 @@ It must never resubmit an external provider request. Submitted effects are obser
 5. Do not adopt legacy request-bound turns into WorkflowAgent; mark them failed/cancelled with a recoverable assistant message.
 
 Record the rollback SHA, affected task IDs, workflow run IDs, effect IDs, and any provider external IDs in the incident note.
+
+## Runtime Invariants (extracted from CLAUDE.md, Aug 2026)
+
+### It is Vercel Workflow DevKit, NOT Trigger.dev
+
+`workflow` 4.6.0 + `@ai-sdk/workflow`. **This repo has zero `@trigger.dev` imports** — that
+is the sibling `a47-trigger` project.
+
+**WorkflowAgent is the ONLY chat runtime.** `agent-loop.ts` was deleted by the 2026-07-23
+cutover; both chat and automation now just `dispatchAgentTask` the same task.
+
+> Do NOT reintroduce a request-bound loop or a runtime feature flag.
+
+### Side-effecting work goes through the durable effect ledger
+
+Not a plain tool call.
+
+**`indeterminate` is a real state and is NOT `failed`** — it means *submitted, outcome
+unknown*, so it may still resolve either way.
+
+The reconcile cron **escalates an `indeterminate` effect for a human and never refunds** —
+only the media handler populates `refundedCredits`. **Detection, not self-healing.**
+
+### `idempotencyKey` ≠ exactly-once
+
+The deduct carries a stable `p_dedupe_id` derived from **the operation** (not the attempt),
+so a step retry can't double-charge. That **bounds a stranded charge to one; it does not
+return it**.
+
+### No remaining-budget gate exists
+
+`registration.timeoutMs` is a **per-call ceiling enforced only on the isolated-executor HTTP
+path** — the default **embedded** topology skips it and the executor reads it not at all.
+
+A deduct-first handler's vendor timeout must be provably shorter than a **declared**
+enclosing ceiling.
+
+- [Convention](../solutions/conventions/a-budget-checked-between-awaits-does-not-bound-the-call.md)
+- [Instance](../solutions/logic-errors/paid-agent-tool-bounded-only-by-its-own-timeout.md)

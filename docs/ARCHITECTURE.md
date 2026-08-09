@@ -977,7 +977,9 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 ## Reference Documents
 
 - [WORKSPACE-MODEL.md](./WORKSPACE-MODEL.md) — workspaces, authorization, onboarding gate
-- [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) — agent loop, tools, streaming
+- [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) — agent loop, tools, streaming, ENG-186 routing
+- [SOURCE-FIDELITY.md](./SOURCE-FIDELITY.md) — source verification + publish gates (ENG-90/170/171/176)
+- [CONSTRAINT-ENFORCEMENT.md](./CONSTRAINT-ENFORCEMENT.md) — the four lens rules (ENG-250/268/269/270)
 - [AI-VIDEOS.md](./AI-VIDEOS.md) — AI video providers, credits, CAS claims
 - [STORY-STUDIO.md](./STORY-STUDIO.md) — Story Studio pipeline
 - [UGC-REELS.md](./UGC-REELS.md) — reels + paper-explainer
@@ -1084,3 +1086,87 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 - `/src/lib/automation/scheduler.ts` — `getDueAutomations()` for the cron runner
 - `/src/lib/automation/authorize-automation.ts` / `notify.ts` / `article-selector.ts` / `angle-selector.ts` — authz, notifications, selection
 - `/src/app/api/cron/automation/` — scheduled runner (CAS claim + budget guard since #416)
+
+---
+
+## Resolved Visual System (ENG-194 — extracted from CLAUDE.md, Aug 2026)
+
+Generation code must consume **`loadResolvedVisualSystem()`** rather than independently
+guessing brand colours or fonts.
+
+It resolves only the **current approved guideline** plus workspace-scoped
+`brand_kit_assets` and **verified website evidence**, keeps **per-token provenance and
+confidence**, and **rejects draft guidance**.
+
+- The `brand-kit-assets` bucket is **private**: access files through **signed URLs** after
+  `resolveWorkspaceActor`.
+- Keep its reproducible definition in
+  `supabase/infrastructure/20260728_ensure_brand_kit_assets_bucket.sql` — **not** in
+  integration migrations, whose replay environment has no `storage` schema.
+
+---
+
+## AI Voice (`/dashboard/ai-voice` — ILMU TTS, Aug 2026, extracted from CLAUDE.md)
+
+Studio for Malaysian BM / Manglish text-to-speech. Plan:
+[`docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md`](plans/2026-08-03-001-feat-ai-voice-studio-plan.md).
+
+### Billed per WORD, not per second
+
+`calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` — **1 credit / 150 words**
+(≈1 credit/min), floor 1. The rate is **PER-MODEL config** (`wordsPerCredit`), never a
+platform constant.
+
+Count **SERVER-side** via **`billableWords`**:
+
+```
+billableWords = max(whitespace words, chars / MIN_CHARS_PER_BILLABLE_WORD)
+```
+
+Never `countWords` alone — a spaceless or CJK script is **one whitespace word**, and
+charging it 1 credit for a full-length synthesis let one caller drain the shared prepaid
+pool.
+
+### `maxCharsFor` is DERIVED from the time budget, not ILMU's 10k limit
+
+≈**6,077 chars**. Deducting before a synthesis that cannot finish inside
+`SYNTHESIS_BUDGET_MS` means **the advertised maximum always charges and always fails**.
+
+Raise `SYNTHESIS_BUDGET_MS` / `maxDuration` and the cap follows. `providerMaxChars` is the
+vendor ceiling only.
+
+> Guard it **by mutation**, never by asserting the cap fits the budget — that assertion is
+> its own inverse and cannot fail.
+> [Writeup](solutions/best-practices/deriving-from-a-constant-proves-provenance-not-truth.md)
+
+### `ai_voice_generations.model` has NO CHECK constraint BY DESIGN
+
+Unlike `ai_videos` / `ai_images`, whose CHECKs each produced a forgotten-widening 500.
+`ai-voice-models.ts` is the allowlist and the route validates before insert.
+**Don't "harden" it back.**
+
+### Refunds use the `refund_voice_credits` RPC
+
+Parameter `p_voice_gen_id`. `refund_credits` and `refund_avatar_credits` each hardcode a
+**DIFFERENT table** in their idempotency guard — reuse silently **skips the refund**.
+Refund the **stored `credits_charged`**, never a recomputed value.
+
+### New dashboard section = TWO files
+
+1. `src/lib/dashboard/nav-items.ts`
+2. `ALLOWED_ROUTES_FOR_GATED_USERS` in `src/lib/constants/feature-gating.ts`
+
+Nav alone renders the link while the client guard bounces gated users
+(`full_platform_access = false`, the default) to `/ai-videos`.
+
+### Provider
+
+ILMU (`api.ilmu.ai`, `ILMU_API_KEY`) is **PREPAID org-wide RM credit** — an empty pool fails
+**ALL users at once**. Quota-classified failures raise ONE provider-deduped `ops_alerts` row
+(`report-provider-quota.ts`).
+
+Failed ILMU requests are never billed by the provider → our refund is a clean full reversal.
+
+Synchronous generate (no webhook/poll). Output MP3 → **private `ai-voice` bucket**, signed
+URLs only. Voice previews reuse `voice_samples` (+3 `provider='ilmu'` rows; `voice_id` /
+`slug` are **GLOBALLY unique**).

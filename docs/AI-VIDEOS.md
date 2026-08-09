@@ -288,3 +288,66 @@ After rebasing on upstream/main, ALWAYS run `grep -c` checks on critical pattern
 - **Config-driven model flags**: `buildWanInput`, `VideoGeneratorForm`, AND `route.ts` (ratio + audio gating) use config flags (`requiresImage`, `requiresReferences`, `supportsAudio`, `provider`) — NEVER hardcode model ID strings. See `docs/solutions/integration-issues/happyhorse-1-0-video-models-ai-video-integration.md`.
 - **HappyHorse 1.0 (Apr 2026)**: `happyhorse-1.0-t2v`, `happyhorse-1.0-i2v`, `happyhorse-1.0-r2v`. Same DashScope endpoint + `DASHSCOPE_API_KEY` as Wan 2.7. No `promptExtend`.
 - **Enhance-prompt re-enhance loop + char cap**: enhancing always enhances from the ORIGINAL (stored `originalPrompt`/`lastEnhanced` in `VideoGeneratorForm.tsx`), never re-enhancing an already-enhanced prompt (which drifted/bloated on each press); an Undo button restores the pre-enhance text. The route's char limit is **model-aware** (was hardcoded 2000) and the input is condensed before the model call so long prompts don't blow the cap.
+
+## Kling (ENG-205 — 4 models, extracted from CLAUDE.md, Aug 2026)
+
+LIVE in the picker since the un-hide. Prompt guide: [`docs/kling-prompt-guide.md`](kling-prompt-guide.md).
+Validation runbook: [`docs/runbooks/kling-live-validation.md`](runbooks/kling-live-validation.md).
+
+### Queue & failure classification
+
+- **The queue is PER PROVIDER** (`KLING_MAX_CONCURRENT_JOBS`, 5 trial / 20 Standard).
+  Over-limit is **accepted (200, code 0) then failed async** — `"parallel task over resource
+  pack limit"` classifies **retryable** → re-queue with the charge held and
+  `external_task_id` cleared. **NEVER refund/refuse.**
+- **HTTP 200 with a non-zero body `code` is a failure.** Do not read the HTTP status alone.
+- Queued rows (pending, no task id) age out at **2h, not 30min**.
+
+### Request shape
+
+- **Stored options ≠ client shape**: always use `klingSubmitOptionsFromStored()`. A raw
+  spread dropped `aspect_ratio` (silently rendered 16:9 on t2v; 1201 on Omni).
+  [Writeup](solutions/integration-issues/kling-stored-options-shape-drift-silent-aspect-ratio.md).
+- **Per-endpoint schemas diverge**: `/text-to-video` takes a top-level `prompt`; the rest take
+  `contents[]`.
+- Always `multi_shot: false` on 3.0 / Omni.
+- **Turbo has NO `settings.audio` / `multi_shot` fields** — always-audio, one price, no
+  first/last frame.
+- Motion Control's audio enum is `original` / `off`, **never `native`**.
+- Prompt cap **2500** (hard 3072); negatives fold in post-validation.
+- Enhance has a model-aware Kling arm (Motion Control strips motion verbs).
+
+### Billing
+
+- **Audio is +50% on 3.0 / Omni while our charge is resolution-only** → their `generateAudio`
+  defaults **FALSE** (the only registry entries that do). A `?? true` fallback silently halves
+  Enterprise margin.
+- **Motion Control bills BY OUTPUT** (which can be shorter than the motion reference — the
+  model extracts usable motion). Charge the orientation cap upfront (image 10s / video 30s);
+  `reconcileKlingCompletion` refunds to observed output on **every** completion leg.
+- Prompt controls wardrobe/scene only, never motion; camera language only in
+  image-orientation.
+
+### Webhook
+
+- Parses **BOTH documented callback schemas** (`succeeded` vs legacy `succeed` — one character
+  apart, **zero shared field names**). An unrecognised body → **400, never a silent ack**.
+- Own secret (`KLING_WEBHOOK_SECRET`), **never persisted into row `options`** (the list
+  endpoint returns options to users).
+
+### Output CDN
+
+The output CDN is a **numbered pool** (`v15-kling-fdl.klingai.com`, absent from Kling's own
+docs) — allowlist the `klingai.com` + `kechuangai.com` **SUFFIXES**, never a pinned host.
+Results are deleted after 30 days → **reupload is mandatory**.
+
+### Un-hidden on an INCOMPLETE runbook
+
+Three items were never closed:
+1. The **webhook leg** — a preview sends no `callback_url` because `NEXT_PUBLIC_SITE_URL` is
+   production-only, so every smoke completion came via the **poll cron**.
+2. Which of the two callback shapes Kling actually sends (KTD4).
+3. `billing[]` on a moderation-refused task.
+
+> Do NOT read "shipped" as "the webhook is proven". The poll cron is the backstop that carried
+> the smoke pass.
