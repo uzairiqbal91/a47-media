@@ -345,7 +345,22 @@ async function grokSearch(
     if (!isHttpUrl(r.url)) continue
     const source: WebSource = { title: r.title.trim(), url: r.url }
     if (typeof r.summary === 'string') source.summary = r.summary
-    if (typeof r.source_name === 'string') source.source_name = r.source_name
+    // ENG-276 — the OUTLET LABEL COMES FROM THE URL, never from the model. A search result's own
+    // `source_name` is arbitrary LLM output (claim-check.ts says so at its own outlet-label read),
+    // and measured on prod it was wrong in the worst possible direction: 11 of 620 verified sources
+    // carried `google.com` while their URL was apnews.com, pbs.org, bnnbloomberg.ca,
+    // thenationalnews.com and seven others. The search engine, recorded as the publisher.
+    //
+    // That is not cosmetic. `judgeGrounded` runs with `considerSourceLabels: true` for the claim
+    // check — it is TOLD outlet identity is meaningful data to match a claim against — so an AP
+    // story labelled `google.com` is evidence from an outlet the judge has no reason to credit.
+    // It also removes an attacker-influenced channel into that field.
+    //
+    // The URL is the thing that was actually fetched and verified, so it is the only trustworthy
+    // signal available. Dropping the supplied name costs the occasional pretty label ("Reuters"
+    // becomes "reuters.com"); 525 of the 620 were already hostname-style, so this makes the labels
+    // CONSISTENT as well as correct.
+    source.source_name = sourceNameFromUrl(r.url)
     if (typeof r.published_date === 'string') source.published_date = r.published_date
     if (Array.isArray(r.key_facts)) {
       source.key_facts = r.key_facts.filter((f): f is string => typeof f === 'string')
@@ -983,7 +998,11 @@ export async function researchTopicToArticle(params: {
       return {
         url,
         title: s.title,
-        source_name: s.source_name || sourceNameFromUrl(url),
+        // ENG-276 — derived from `url`, which is `sv.finalUrl || s.url`: the page actually fetched
+        // after redirects, so a source that redirects is labelled where its content really came
+        // from. Never `s.source_name` — see the capture site above for why the model's own label is
+        // not trusted.
+        source_name: sourceNameFromUrl(url),
         ...(s.published_date ? { published_date: s.published_date } : {}),
         excerpt: sv.excerpt,
         excerpt_hash: sv.excerptHash,

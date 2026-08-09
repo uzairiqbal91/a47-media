@@ -326,8 +326,55 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
       final_url: 'https://news.example/1-canonical',
       excerpt: 'The 2026 budget allocates RM100b.',
       excerpt_hash: 'sha-abc',
-      source_name: 'Example News',
+      // ENG-276 — DERIVED from the fetched URL, not the `source_name: 'Example News'` the fixture
+      // supplies. A search result's own label is arbitrary model output; measured on prod, 11 of
+      // 620 verified sources carried `google.com` while their URL was apnews.com, pbs.org and
+      // eight others. The claim-check judge runs with `considerSourceLabels: true`, so a wrong
+      // outlet is wrong evidence, not a cosmetic blemish.
+      source_name: 'news.example',
     })
+  })
+
+  it('a CROSS-HOST redirect is labelled with where the content came from, not where the link pointed (ENG-276)', async () => {
+    // The discriminating case, and the reason the persist site derives from `finalUrl` rather than
+    // reusing the capture-time label. Within one host the two are identical, so the sibling test
+    // above cannot tell them apart — a mutation reverting the persist site to
+    // `s.source_name || sourceNameFromUrl(url)` survives it. Here the link points at
+    // `news.example` and the page actually served is `realpublisher.test`, so only the
+    // finalUrl-derived label is right.
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(SYNTH_MD)
+    vi.mocked(verifySources).mockImplementation(async ({ candidates }) => ({
+      verified: [
+        survivor(candidates[0], {
+          finalUrl: 'https://realpublisher.test/story',
+          excerpt: 'The 2026 budget allocates RM100b.',
+          excerptHash: 'sha-redirect',
+        }),
+      ],
+      rejected: [
+        { url: candidates[1].url, finalUrl: candidates[1].url, reason: 'off_topic', httpStatus: 200 },
+      ],
+      outage: false,
+    }))
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic: 'Malaysia Budget 2026',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result.ok).toBe(true)
+    const persisted = cap.insert!.sources as Array<Record<string, unknown>>
+    // Mutation that kills this: `s.source_name || sourceNameFromUrl(url)` at the persist site,
+    // which would carry the pre-redirect `news.example` forward.
+    expect(persisted[0]).toMatchObject({
+      final_url: 'https://realpublisher.test/story',
+      source_name: 'realpublisher.test',
+    })
+    expect(persisted[0].source_name).not.toBe('news.example')
   })
 
   it('synthesis input carries outlet names AND wraps each source block in <web_source> (R6/R22)', async () => {
@@ -343,9 +390,12 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
 
     expect(result.ok).toBe(true)
     const input = synthesisInput()
-    // Outlet name is passed so the writer attributes from verified data, not memory.
-    expect(input).toContain('Example News')
-    expect(input).toContain('Biz Daily')
+    // Outlet name is passed so the writer attributes from verified data, not memory — and since
+    // ENG-276 it is DERIVED FROM THE URL, never the model's own `source_name`. Asserted in both
+    // directions so putting that trust back turns this red.
+    expect(input).toContain('news.example')
+    expect(input).not.toContain('Example News')
+    expect(input).not.toContain('Biz Daily')
     // The untrusted per-source block is delimited as data via the registered wrapper tag.
     expect(input).toContain('<web_source>')
     expect(input).toContain('</web_source>')
