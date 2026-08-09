@@ -7,6 +7,8 @@ import { toast } from 'sonner'
 import {
   UserPlus,
   ArrowRight,
+  ShieldAlert,
+  ShieldCheck,
   BookOpen,
   CircleDashed,
   CheckCircle2,
@@ -17,6 +19,10 @@ import {
 import { Button } from '@/components/ui/button'
 import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
 import type { RosterWriterConstraintState } from '@/lib/mission-control/roster-writer-constraints'
+import {
+  MIN_HEALTHY_APPROVERS,
+  type RosterComplianceState,
+} from '@/lib/mission-control/roster-compliance'
 import { Badge } from '@/components/ui/badge'
 import { AddClientDialog } from '@/components/clients/AddClientDialog'
 import { RenameClientDialog } from '@/components/mission-control/RenameClientDialog'
@@ -64,6 +70,11 @@ export interface RosterClient {
    * "house defaults" is a claim about the writer, and a failed read licenses no claim.
    */
   writerConstraints: RosterWriterConstraintState | null
+  /**
+   * ENG-288 — regulated-ness and the live approver count, so a regulated client with nobody able to
+   * approve is visible here instead of being discovered at publish. `unknown` renders nothing.
+   */
+  compliance: RosterComplianceState
 }
 
 function formatLastActivity(iso: string | null): string {
@@ -148,6 +159,34 @@ function RosterCard({ client }: { client: RosterClient }) {
           >
             {client.name}
           </Link>
+          {client.compliance.status === 'regulated' ? (
+            client.compliance.approvers < MIN_HEALTHY_APPROVERS ? (
+              // The state Daman Markets sat in for 5 days and 19 articles. Named as a consequence
+              // ("cannot publish") rather than a config fact ("0 approvers"), because the config fact
+              // is what nobody noticed.
+              <Badge
+                variant="outline"
+                className="relative z-10 gap-1 border-destructive/40 bg-destructive/10 text-destructive"
+                title={
+                  client.compliance.approvers === 0
+                    ? `Regulated (${client.compliance.jurisdiction}) with no approver — nothing in this workspace can publish until one is granted.`
+                    : `Regulated (${client.compliance.jurisdiction}) with one approver — they cannot approve their own work, so anything they write is unpublishable. Two is the working minimum.`
+                }
+              >
+                <ShieldAlert className="h-3 w-3" aria-hidden="true" />
+                {client.compliance.approvers === 0 ? 'Cannot publish' : '1 approver'}
+              </Badge>
+            ) : (
+              <Badge
+                variant="outline"
+                className="relative z-10 gap-1 border-emerald-200 bg-emerald-50 text-emerald-700"
+                title={`Regulated (${client.compliance.jurisdiction}) · ${client.compliance.approvers} approvers`}
+              >
+                <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                Regulated
+              </Badge>
+            )
+          ) : null}
           {onboarding ? (
             <Badge
               variant="outline"
