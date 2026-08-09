@@ -1,44 +1,54 @@
 import { callOpenRouter, parseAIResponse, sanitizeForPrompt } from '@/lib/ai'
 import { searchWeb, type WebSource } from '@/lib/ai/research-topic'
-import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/website'
 
 /**
  * The brand deep-research engine (O5).
  *
- * A bounded, multi-source sweep of the live web for the things a scrape can NEVER tell us —
- * competitors, differentiation, audience, positioning — with citations. It reuses the same
- * Tavily-primary / Grok-`:online`-fallback backend as `research_topic` (`searchWeb`), then
- * synthesizes the raw results into structured findings the guideline merge can drop in as
- * `INFERRED_NEEDS_VALIDATION`.
+ * A bounded sweep of the live web for the one thing a scrape can NEVER tell us — who a publication
+ * competes with — with citations. It reuses the same Tavily-primary / Grok-`:online`-fallback
+ * backend as `research_topic` (`searchWeb`), then synthesizes the raw results into the competitor
+ * list the guideline merge drops into §17 as `INFERRED_NEEDS_VALIDATION`.
+ *
+ * ─── COMPETITORS ONLY (Andre, 2026-08-10) ───
+ *
+ * This engine used to run four searches and synthesize five findings: competitors, differentiation,
+ * category conventions, audience, and platform mix. ENG-241 deleted §16–§19, which took the fields
+ * for four of those five with it — so the sweep kept paying for content that was computed, logged
+ * as discarded, and thrown away.
+ *
+ * The decision was to stop producing them rather than re-home them. Everything cut has a better
+ * owner that already exists and is already read: audience, positioning and category conventions
+ * belong to the HOUSE LENS (Target Audience, Editorial Perspective, Tone & Style), which is written
+ * from the client's own interview rather than inferred from search results about them. Competitors
+ * is the only one of the five with no other source and a live field — nothing we scrape and nothing
+ * the client says in onboarding reliably names who they are measured against.
+ *
+ * So: one query, one synthesis, one field. If a future ticket wants audience research back, the
+ * question to answer first is which READER it has — not whether the model can produce it.
  *
  * ─── Cost cap ───
  *
- * Each web search and the one synthesis call carry an estimated cost. The engine stops issuing
- * searches once the next one would exceed the per-run cap, and skips synthesis if the cap is
- * already reached. This is a hard bound on spend per "Run deep research" click — the reason the
- * pass is staff-triggered and re-runnable rather than automatic.
+ * The web search and the synthesis call carry an estimated cost. The engine skips the search once
+ * it would exceed the per-run cap, and skips synthesis if the cap is already reached. Narrowing to
+ * one query drops the worst case from ~$0.11 to ~$0.05, well under the cap — the cap is left where
+ * it is deliberately, so it stays a bound on any future widening rather than a number that has to
+ * be raised again alongside it.
  *
  * ─── Never invents ───
  *
- * The synthesis prompt is grounded STRICTLY in the returned sources and told to leave a field
- * empty when the sources don't support it. Everything it does produce is merged as
+ * The synthesis prompt is grounded STRICTLY in the returned sources and told to return an empty
+ * list when the sources don't support one. Everything it does produce is merged as
  * INFERRED_NEEDS_VALIDATION — a human must confirm it. The web content is UNTRUSTED and wrapped
  * (`sanitizeForPrompt`) before it reaches the model.
  */
 
 export interface BrandResearchFindings {
-  /** Similar outlets / publications this brand competes with. */
+  /**
+   * Similar outlets / publications this brand competes with — the ONLY finding this engine
+   * produces. See the header: the other four were deleted rather than re-homed, because the lens
+   * already owns audience, positioning and category conventions.
+   */
   competitors: string[]
-  /** One or two sentences on what sets this brand apart. */
-  differentiation: string
-  /** Norms of the brand's category (format, cadence, house conventions). */
-  categoryConventions: string[]
-  /** Who the brand's audience actually is. */
-  primaryAudience: string
-  /** Observable signals about the audience (interests, behaviours). */
-  audienceSignals: string[]
-  /** Where the brand's audience is (platforms). */
-  platformMix: string[]
 }
 
 export interface BrandResearchSource {
@@ -60,32 +70,21 @@ const SEARCH_COST_USD = 0.02
 const SYNTH_COST_USD = 0.03
 export const BRAND_RESEARCH_COST_CAP_USD = 0.5
 
-const SYNTH_SYSTEM_PROMPT = `You are a brand research analyst. From the web search results about a media/content brand, extract ONLY what the sources actually support. NEVER invent a competitor, an audience, or a fact the sources don't show.
+const SYNTH_SYSTEM_PROMPT = `You are a brand research analyst. From the web search results about a media/content brand, name the outlets it competes with — using ONLY what the sources actually support. NEVER invent a competitor the sources don't show.
 
-Return STRICT JSON with exactly these keys:
+Return STRICT JSON with exactly this key:
 {
-  "competitors": string[],            // similar outlets / publications (names)
-  "differentiation": string,          // 1-2 sentences: what sets this brand apart
-  "categoryConventions": string[],    // norms of its category (format, cadence, conventions)
-  "primaryAudience": string,          // who actually reads/follows it
-  "audienceSignals": string[],        // observable interests/behaviours of that audience
-  "platformMix": string[]             // platforms where the audience is
+  "competitors": string[]             // similar outlets / publications (names)
 }
 
 Rules:
-- Use an empty array [] or empty string "" for anything the sources do not support. An honest gap beats a confident guess.
-- Keep each list to at most 6 concise items.
-- Do not include the brand itself in "competitors".`
+- Return an empty array [] if the sources do not name any. An honest gap beats a confident guess: an invented competitor reads as research and steers everything downstream.
+- At most 6 concise items — publication names, not descriptions.
+- Do not include the brand itself.
+- Do not return any other key. Audience, positioning and category conventions are NOT your job — they belong to the client's house lens.`
 
 function emptyFindings(): BrandResearchFindings {
-  return {
-    competitors: [],
-    differentiation: '',
-    categoryConventions: [],
-    primaryAudience: '',
-    audienceSignals: [],
-    platformMix: [],
-  }
+  return { competitors: [] }
 }
 
 function strList(value: unknown, max = 6): string[] {
@@ -97,15 +96,12 @@ function strList(value: unknown, max = 6): string[] {
     .slice(0, max)
 }
 
+/**
+ * The model may still emit the old keys — it is a language model reading a schema, not a compiler.
+ * Anything outside `competitors` is dropped here rather than carried as unread payload.
+ */
 function normalizeFindings(raw: Partial<BrandResearchFindings>): BrandResearchFindings {
-  return {
-    competitors: strList(raw.competitors),
-    differentiation: typeof raw.differentiation === 'string' ? raw.differentiation.trim().slice(0, 600) : '',
-    categoryConventions: strList(raw.categoryConventions),
-    primaryAudience: typeof raw.primaryAudience === 'string' ? raw.primaryAudience.trim().slice(0, 600) : '',
-    audienceSignals: strList(raw.audienceSignals),
-    platformMix: strList(raw.platformMix),
-  }
+  return { competitors: strList(raw.competitors) }
 }
 
 function buildSynthInput(clientName: string, sources: WebSource[]): string {
@@ -123,7 +119,7 @@ function buildSynthInput(clientName: string, sources: WebSource[]): string {
 ## Web search results
 ${wrapped}
 
-Extract the structured brand research as strict JSON per the schema.`
+Name this brand's competitors as strict JSON per the schema.`
 }
 
 async function defaultSynth(input: string): Promise<string> {
@@ -136,52 +132,30 @@ async function defaultSynth(input: string): Promise<string> {
 
 export async function runBrandDeepResearch(params: {
   clientName: string
-  beats?: string[]
   costCapUsd?: number
-  /** The client's own website — crawled (free, SSRF-safe) to feed positioning + a cited source. */
-  websiteUrl?: string | null
   /** Injectable for tests — defaults to the shared Tavily/Grok backend. */
   searchFn?: (query: string) => Promise<WebSource[]>
   /** Injectable for tests — defaults to a Sonnet synthesis call. */
   synthFn?: (input: string) => Promise<string>
-  /** Injectable for tests — defaults to the revived website crawler. */
-  websiteFn?: (url: string) => Promise<WebsiteBrandSignal>
 }): Promise<BrandResearchResult> {
   const cap = params.costCapUsd ?? BRAND_RESEARCH_COST_CAP_USD
   const search = params.searchFn ?? searchWeb
   const name = params.clientName.trim()
-  const beats = (params.beats ?? []).filter(Boolean).slice(0, 5)
 
-  const queries = [
-    `${name} competitors similar publications media outlets`,
-    `${name} audience readership who reads demographics`,
-    `${name} about positioning mission editorial focus`,
-  ]
-  if (beats.length) queries.push(`${name} ${beats.join(' ')} recent coverage`)
+  // ONE query. The audience, positioning and beat-coverage sweeps were removed with the fields
+  // they fed (see the header) — a search whose answer has no destination is spend, not research.
+  //
+  // The client's own website crawl went with them for the same reason and is worth calling out,
+  // because it did not cost an API call and so looked free to keep: its documented purpose was
+  // "feeds positioning + a cited source", and positioning is gone. A brand's own site does not
+  // name its competitors, so it could only pad the source list — which is exactly the shape of
+  // thing that survives a cut by looking harmless and is later mistaken for evidence of wiring.
+  const queries = [`${name} competitors similar publications media outlets`]
 
   let costUsd = 0
   let searchesRun = 0
   let capped = false
   const allSources: WebSource[] = []
-
-  // The revived website crawl (O5): the brand's OWN words about itself are the best signal for
-  // differentiation/positioning, and the site is a citable source. It's a plain fetch (no API
-  // cost), SSRF-guarded inside extractWebsiteBrand, and best-effort — a dead site never fails the
-  // run. Only run it when we're actually going to synthesize (a non-zero cap).
-  if (params.websiteUrl && cap >= SEARCH_COST_USD) {
-    try {
-      const site = await (params.websiteFn ?? extractWebsiteBrand)(params.websiteUrl)
-      allSources.push({
-        url: params.websiteUrl,
-        title: site.title ?? params.websiteUrl,
-        summary: [site.description, site.tokens && Object.keys(site.tokens).length ? 'brand tokens declared' : '']
-          .filter(Boolean)
-          .join(' — '),
-      })
-    } catch {
-      /* best-effort — a site that 404s or blocks us is not a run failure */
-    }
-  }
 
   for (const q of queries) {
     if (costUsd + SEARCH_COST_USD > cap) {

@@ -9,16 +9,15 @@ import { Button } from '@/components/ui/button'
  * O5 — the "Run deep research" trigger + poller.
  *
  * Kicks the staff-triggered brand deep-research pass (`POST /api/clients/[id]/brand-research`) and
- * polls it to completion (`GET`). The pass sweeps the live web for competitors / audience /
- * positioning and merges what it can into the guideline as `INFERRED_NEEDS_VALIDATION` — never
- * overwriting a field a human already confirmed. Re-runnable; cost-capped server-side. On
- * completion it fires `onCompleted` so the host can refresh the guideline editor.
+ * polls it to completion (`GET`). The pass sweeps the live web for the brand's COMPETITORS and
+ * merges what it finds into §17 as `INFERRED_NEEDS_VALIDATION` — never overwriting a field a human
+ * already confirmed. Re-runnable; cost-capped server-side. On completion it fires `onCompleted` so
+ * the host can refresh the guideline editor.
  *
- * ENG-241 shrank what this sweep can deliver, and the copy below says so honestly. Only
- * §17.competitors still has a field; differentiation, category conventions, audience, platform mix
- * and the §19 source provenance were deleted from the schema as unread, so the engine still
- * researches them and `guideline-research.ts` logs them as discarded. Promising the operator
- * "audience and positioning" would be promising a field that no longer exists.
+ * The copy below promises competitors and nothing else, which is now the literal truth rather than
+ * a hedge: ENG-241 deleted the fields for audience, positioning, category conventions and platform
+ * mix, and the engine was narrowed to stop producing them (2026-08-10). There is no longer a gap
+ * between what the sweep researches and what the operator can see.
  */
 
 interface ResearchRun {

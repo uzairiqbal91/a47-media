@@ -6,7 +6,7 @@ import type {
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { WebsiteBrandSignal } from '@/lib/ingest/website'
 // Type-only — no runtime coupling to the engine's AI/search deps.
-import type { BrandResearchFindings, BrandResearchSource } from './brand-research-engine'
+import type { BrandResearchFindings } from './brand-research-engine'
 
 /**
  * Brand research → the guideline's §17.competitors, and the seeder's prompt.
@@ -142,9 +142,11 @@ export function applyResearchSections(
  * it. This is safe to run repeatedly.
  *
  * ENG-241 narrowed this from five findings to one: differentiation, category conventions,
- * audience and platform mix lost their fields. The set of dropped findings is a CONSTANT, so it
- * is stated here and in the panel copy rather than computed and threaded back; what is logged is
- * the dynamic part — whether this particular sweep actually paid for content that went nowhere.
+ * audience and platform mix lost their fields, because the HOUSE LENS already owns all four and is
+ * written from the client's own words rather than inferred from search results about them. The
+ * ENGINE was then narrowed to match (Andre, 2026-08-10) — it no longer produces them at all, so
+ * there is nothing left to discard and the `reportHomelessFindings` warning that stood watch here
+ * is gone with them.
  *
  * THE RETURN CARRIES `wroteFields`, AND THE CALLER MUST BRANCH ON IT
  * ------------------------------------------------------------------
@@ -177,7 +179,6 @@ export interface DeepResearchMergeResult {
 export function mergeDeepResearchIntoGuideline(
   payload: EditorialGuidelinePayload,
   findings: BrandResearchFindings,
-  sources: BrandResearchSource[],
 ): DeepResearchMergeResult {
   const sections: Record<string, EditorialGuidelineSectionValue> = { ...payload.sections }
   const wroteFields: string[] = []
@@ -198,47 +199,11 @@ export function mergeDeepResearchIntoGuideline(
     wroteFields.push(key)
   }
 
-  // §17 — competitors need a human's eye (NEEDS_VALIDATION). The only finding with a field left.
+  // §17 — competitors need a human's eye (NEEDS_VALIDATION). The only finding, and the only field.
   if (findings.competitors.length)
     setField('section_17.competitors', findings.competitors, 'INFERRED_NEEDS_VALIDATION')
 
-  reportHomelessFindings(findings, sources)
-
   return { payload: { ...payload, sections }, wroteFields }
-}
-
-/**
- * ENG-241: name what this sweep produced and then discarded.
- *
- * The engine still asks for — and pays for — differentiation, category conventions, audience and
- * platform mix. Their fields are gone. Writing them anyway would put keys in the payload that the
- * saver tags `unknown` and drops, so they are discarded here, deliberately and out loud: a sweep
- * that silently throws away four of its five findings is exactly the kind of "completed
- * successfully" this repo has been bitten by.
- *
- * This log is the standing evidence for the follow-up decision — either re-home these findings or
- * stop paying the model to produce them. That is also why `sources` is NOT counted as a discarded
- * finding even though §19 held it: every successful sweep returns sources, so including it made
- * this warning fire on essentially every run, which turns the one signal that is supposed to mean
- * "you paid for content that went nowhere" into a constant. A real loss then reads exactly like the
- * baseline. Sources are still an input to the run row (`brand_research_runs.sources`) and to the
- * seeder's prompt block, so losing §19 did not make them homeless — it made them non-guideline.
- */
-function reportHomelessFindings(
-  findings: BrandResearchFindings,
-  sources: BrandResearchSource[],
-): void {
-  const homeless: string[] = []
-  if (findings.differentiation) homeless.push('differentiation')
-  if (findings.categoryConventions.length) homeless.push('categoryConventions')
-  if (findings.primaryAudience) homeless.push('primaryAudience')
-  if (findings.audienceSignals.length) homeless.push('audienceSignals')
-  if (findings.platformMix.length) homeless.push('platformMix')
-  if (!homeless.length) return
-  console.warn(
-    '[guideline-research] deep-research findings discarded — ENG-241 deleted their fields',
-    { discarded: homeless, sourceCount: sources.length },
-  )
 }
 
 // ─── field builders ───

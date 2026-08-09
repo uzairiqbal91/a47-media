@@ -83,11 +83,7 @@ async function mergeResearchIntoCurrentGuideline(
     return 'no_guideline'
   }
 
-  const { payload: merged, wroteFields } = mergeDeepResearchIntoGuideline(
-    payload,
-    result.findings,
-    result.sources,
-  )
+  const { payload: merged, wroteFields } = mergeDeepResearchIntoGuideline(payload, result.findings)
 
   // A merge that wrote nothing must not touch the row. Both of the merge's guards decline in
   // ordinary operation — a sweep can find no competitors, and §17 is `confirmed by AM` on every
@@ -201,9 +197,10 @@ export async function POST(_req: NextRequest, { params }: Params) {
   }
   const runId = (run as { id: string }).id
 
-  const workspace = session.workspace as { name: string; primary_beats?: string[] | null }
+  // `primary_beats` was read here to build a fourth "recent coverage" search query. That query is
+  // gone with the rest of the non-competitor sweep, so the workspace read narrows to the name.
+  const workspace = session.workspace as { name: string }
   const clientName = workspace.name
-  const beats = workspace.primary_beats ?? []
 
   // Fire-and-forget: the sweep + merge run AFTER the response returns.
   after(async () => {
@@ -212,19 +209,11 @@ export async function POST(_req: NextRequest, { params }: Params) {
         client,
         hashLockKey(`brand-research:${workspaceId}`),
         async () => {
-          // The client's own website, from the latest website ingest — feeds positioning + a
-          // cited source (the revived extractWebsiteBrand caller). Best-effort.
-          const { data: siteRun } = await client
-            .from('brand_kit_ingest_runs')
-            .select('source_ref')
-            .eq('client_workspace_id', workspaceId)
-            .eq('source_type', 'website')
-            .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle()
-          const websiteUrl = (siteRun as { source_ref?: string } | null)?.source_ref ?? null
-
-          const result = await runBrandDeepResearch({ clientName, beats, websiteUrl })
+          // The `brand_kit_ingest_runs` lookup that used to sit here fetched the client's own
+          // website URL to feed the engine's positioning pass. That pass is gone (competitors
+          // only, 2026-08-10), so the query went with it rather than staying as a read whose
+          // result nothing consumes.
+          const result = await runBrandDeepResearch({ clientName })
           const outcome = await mergeResearchIntoCurrentGuideline(client, workspaceId, result)
           return { result, outcome }
         },

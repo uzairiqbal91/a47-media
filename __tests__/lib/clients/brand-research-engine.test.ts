@@ -1,8 +1,14 @@
 /**
- * O5 — `runBrandDeepResearch`: bounded, cost-capped web sweep + synthesis.
+ * O5 — `runBrandDeepResearch`: a bounded, cost-capped web sweep + synthesis.
  *
  * search + synth are injected so the engine is exercised without hitting the network. The cost cap
  * is the hard bound on spend per "Run deep research" click.
+ *
+ * COMPETITORS ONLY (2026-08-10). The engine used to run up to four queries and synthesize five
+ * findings; ENG-241 deleted the fields for four of them, and the engine was then narrowed to match
+ * rather than keep paying for output with no destination. These tests pin the narrowing in both
+ * directions — one query is issued, and a model that still volunteers the old keys has them
+ * dropped rather than carried.
  */
 import { describe, it, expect, vi } from 'vitest'
 import {
@@ -25,36 +31,72 @@ const synthJson = () =>
   Promise.resolve(
     JSON.stringify({
       competitors: ['Bernama', 'Utusan', 'berita ks'], // engine trusts the model; merge de-selfs elsewhere
-      differentiation: 'Fast local politics.',
-      categoryConventions: ['breaking-first'],
-      primaryAudience: 'Urban Malay readers',
-      audienceSignals: ['politics'],
-      platformMix: ['Facebook', 'TikTok'],
     }),
   )
 
 describe('runBrandDeepResearch', () => {
-  it('runs the sweep, synthesizes findings, dedupes sources, and stays under the default cap', async () => {
+  it('runs ONE competitor query, synthesizes, and stays well under the default cap', async () => {
     const search = vi.fn(twoSources)
     const synth = vi.fn(synthJson)
 
     const result = await runBrandDeepResearch({
       clientName: 'berita ks',
-      beats: ['politics'],
       searchFn: search,
       synthFn: synth,
     })
 
-    // 4 queries (3 base + 1 beats), 2 sources each = 8 raw, all unique URLs.
-    expect(search).toHaveBeenCalledTimes(4)
+    expect(search).toHaveBeenCalledTimes(1)
+    // The query itself is asserted, not just the count: the point of the narrowing is WHICH
+    // question is asked. A refactor that kept one query but made it the audience sweep would pass
+    // a bare count assertion.
+    expect(search.mock.calls[0][0]).toBe('berita ks competitors similar publications media outlets')
     expect(synth).toHaveBeenCalledTimes(1)
-    expect(result.sources.length).toBe(8)
+    expect(result.sources.length).toBe(2)
     expect(result.findings.competitors).toContain('Bernama')
-    expect(result.findings.primaryAudience).toBe('Urban Malay readers')
     expect(result.capped).toBe(false)
-    // 4 searches (0.02) + 1 synth (0.03) = 0.11, well under the 0.50 default cap.
-    expect(result.costUsd).toBeCloseTo(0.11, 5)
+    // 1 search (0.02) + 1 synth (0.03) = 0.05 — was 0.11 with the four-query sweep.
+    expect(result.costUsd).toBeCloseTo(0.05, 5)
     expect(result.costUsd).toBeLessThanOrEqual(BRAND_RESEARCH_COST_CAP_USD)
+  })
+
+  it('asks about NOTHING but competitors — no audience, positioning or beat-coverage sweep', async () => {
+    const search = vi.fn(twoSources)
+    await runBrandDeepResearch({
+      clientName: 'berita ks',
+      searchFn: search,
+      synthFn: synthJson,
+    })
+
+    const asked = search.mock.calls.map((c) => c[0]).join(' | ')
+    expect(asked).not.toMatch(/audience|readership|demographics/i)
+    expect(asked).not.toMatch(/positioning|mission|editorial focus/i)
+    expect(asked).not.toMatch(/recent coverage/i)
+  })
+
+  it('drops the deleted keys when the model still volunteers them', async () => {
+    // The synthesis prompt asks for one key, but it is a language model reading a schema, not a
+    // compiler. Anything outside `competitors` must be dropped at the boundary rather than carried
+    // into the merge as payload nothing reads — the exact failure ENG-241's review found twice.
+    const chattySynth = () =>
+      Promise.resolve(
+        JSON.stringify({
+          competitors: ['Bernama'],
+          differentiation: 'Fast local politics.',
+          categoryConventions: ['breaking-first'],
+          primaryAudience: 'Urban Malay readers',
+          audienceSignals: ['politics'],
+          platformMix: ['Facebook', 'TikTok'],
+        }),
+      )
+
+    const result = await runBrandDeepResearch({
+      clientName: 'berita ks',
+      searchFn: twoSources,
+      synthFn: chattySynth,
+    })
+
+    expect(result.findings).toEqual({ competitors: ['Bernama'] })
+    expect(Object.keys(result.findings)).toEqual(['competitors'])
   })
 
   it('a cap below one search cost runs ZERO searches (capped, no spend, no findings)', async () => {
@@ -76,24 +118,24 @@ describe('runBrandDeepResearch', () => {
     expect(result.capped).toBe(true)
   })
 
-  it('a mid cap runs some searches but skips synthesis, staying under cap', async () => {
+  it('a cap that affords the search but not synthesis returns sources with empty findings', async () => {
     const search = vi.fn(twoSources)
     const synth = vi.fn(synthJson)
 
-    // 0.05: allows 2 searches (0.04); a 3rd (0.06) exceeds; synth (0.04+0.03=0.07) also exceeds.
+    // 0.04: allows the search (0.02); synth (0.02 + 0.03 = 0.05) exceeds it.
     const result = await runBrandDeepResearch({
       clientName: 'berita ks',
-      costCapUsd: 0.05,
+      costCapUsd: 0.04,
       searchFn: search,
       synthFn: synth,
     })
 
-    expect(result.searchesRun).toBe(2)
+    expect(result.searchesRun).toBe(1)
     expect(synth).not.toHaveBeenCalled()
-    // synthesis skipped → findings stay empty, but sources are still returned.
+    // synthesis skipped → findings stay empty, but sources are still returned (and still cost).
     expect(result.findings.competitors).toEqual([])
-    expect(result.sources.length).toBe(4)
+    expect(result.sources.length).toBe(2)
     expect(result.capped).toBe(true)
-    expect(result.costUsd).toBeLessThanOrEqual(0.05)
+    expect(result.costUsd).toBeLessThanOrEqual(0.04)
   })
 })

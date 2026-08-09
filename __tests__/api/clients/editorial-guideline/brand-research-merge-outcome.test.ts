@@ -50,14 +50,7 @@ vi.mock('@/lib/clients/guideline-research', () => ({
 }))
 vi.mock('@/lib/clients/brand-research-engine', () => ({
   runBrandDeepResearch: vi.fn(async () => ({
-    findings: {
-      competitors: ['Bernama'],
-      differentiation: '',
-      categoryConventions: [],
-      primaryAudience: '',
-      audienceSignals: [],
-      platformMix: [],
-    },
+    findings: { competitors: ['Bernama'] },
     sources: [{ url: 'https://x.test', title: 'X' }],
     costUsd: 0.05,
     searchesRun: 3,

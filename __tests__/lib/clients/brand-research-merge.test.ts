@@ -12,25 +12,13 @@
  */
 import { describe, it, expect } from 'vitest'
 import { mergeDeepResearchIntoGuideline } from '@/lib/clients/guideline-research'
-import type { BrandResearchFindings, BrandResearchSource } from '@/lib/clients/brand-research-engine'
+import type { BrandResearchFindings } from '@/lib/clients/brand-research-engine'
 import type {
   EditorialGuidelinePayload,
   EditorialGuidelineFieldValueWithMarker,
 } from '@/lib/clients/editorial-guideline-types'
 
-const FINDINGS: BrandResearchFindings = {
-  competitors: ['Bernama', 'Utusan'],
-  differentiation: 'Fastest local political coverage.',
-  categoryConventions: ['breaking-first headlines'],
-  primaryAudience: 'Malay-speaking urban readers',
-  audienceSignals: ['politics', 'crowds'],
-  platformMix: ['Facebook', 'TikTok'],
-}
-const SOURCES: BrandResearchSource[] = [
-  { url: 'https://new1.example/a', title: 'A' },
-  { url: 'https://new2.example/b', title: 'B' },
-]
-
+const FINDINGS: BrandResearchFindings = { competitors: ['Bernama', 'Utusan'] }
 function basePayload(
   overrides: Record<string, EditorialGuidelineFieldValueWithMarker> = {},
 ): EditorialGuidelinePayload {
@@ -57,7 +45,7 @@ function field(p: EditorialGuidelinePayload, key: string): EditorialGuidelineFie
 
 describe('mergeDeepResearchIntoGuideline', () => {
   it('seeds §17.competitors as INFERRED_NEEDS_VALIDATION', () => {
-    const { payload: merged } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS, SOURCES)
+    const { payload: merged } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS)
 
     const competitors = field(merged, 'section_17.competitors')
     expect(competitors.value).toEqual(['Bernama', 'Utusan'])
@@ -68,7 +56,7 @@ describe('mergeDeepResearchIntoGuideline', () => {
     // The findings are non-empty on every one of these, so a merge that still wrote them would
     // show up here. This is the assertion that stops the deleted fields being revived by accident
     // through the research path, where the schema's survivor pin would never see them.
-    const { payload: merged } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS, SOURCES)
+    const { payload: merged } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS)
 
     expect(Object.keys(merged.sections.section_17.fields)).toEqual(['section_17.competitors'])
     expect(merged.sections.section_18).toBeUndefined()
@@ -79,7 +67,7 @@ describe('mergeDeepResearchIntoGuideline', () => {
     const confirmed = basePayload({
       'section_17.competitors': { value: ['HandPickedCo'], marker: 'confirmed by AM' },
     })
-    const { payload: merged } = mergeDeepResearchIntoGuideline(confirmed, FINDINGS, SOURCES)
+    const { payload: merged } = mergeDeepResearchIntoGuideline(confirmed, FINDINGS)
 
     const competitors = field(merged, 'section_17.competitors')
     expect(competitors.value).toEqual(['HandPickedCo'])
@@ -90,24 +78,17 @@ describe('mergeDeepResearchIntoGuideline', () => {
     const confirmed = basePayload({
       'section_17.competitors': { value: ['InterviewCo'], marker: 'confirmed by interview' },
     })
-    const { payload: merged } = mergeDeepResearchIntoGuideline(confirmed, FINDINGS, SOURCES)
+    const { payload: merged } = mergeDeepResearchIntoGuideline(confirmed, FINDINGS)
     expect(field(merged, 'section_17.competitors').value).toEqual(['InterviewCo'])
     expect(field(merged, 'section_17.competitors').marker).toBe('confirmed by interview')
   })
 
   it('empty findings never blank an existing field', () => {
-    const empty: BrandResearchFindings = {
-      competitors: [],
-      differentiation: '',
-      categoryConventions: [],
-      primaryAudience: '',
-      audienceSignals: [],
-      platformMix: [],
-    }
+    const empty: BrandResearchFindings = { competitors: [] }
     const before = basePayload({
       'section_17.competitors': { value: ['KeepMe'], marker: 'INFERRED' },
     })
-    const { payload: merged } = mergeDeepResearchIntoGuideline(before, empty, [])
+    const { payload: merged } = mergeDeepResearchIntoGuideline(before, empty)
     expect(field(merged, 'section_17.competitors').value).toEqual(['KeepMe'])
     expect(field(merged, 'section_17.competitors').marker).toBe('INFERRED')
   })
@@ -123,26 +104,15 @@ describe('mergeDeepResearchIntoGuideline', () => {
    * a zero-byte diff. These pin the distinction that stops it.
    */
   describe('wroteFields — the caller must be able to tell a no-op merge from a real one', () => {
-    const EMPTY_FINDINGS: BrandResearchFindings = {
-      competitors: [],
-      differentiation: '',
-      categoryConventions: [],
-      primaryAudience: '',
-      audienceSignals: [],
-      platformMix: [],
-    }
+    const EMPTY_FINDINGS: BrandResearchFindings = { competitors: [] }
 
     it('reports the field it wrote', () => {
-      const { wroteFields } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS, SOURCES)
+      const { wroteFields } = mergeDeepResearchIntoGuideline(basePayload(), FINDINGS)
       expect(wroteFields).toEqual(['section_17.competitors'])
     })
 
     it('is EMPTY when the sweep found no competitors', () => {
-      const { wroteFields } = mergeDeepResearchIntoGuideline(
-        basePayload(),
-        EMPTY_FINDINGS,
-        SOURCES,
-      )
+      const { wroteFields } = mergeDeepResearchIntoGuideline(basePayload(), EMPTY_FINDINGS)
       expect(wroteFields).toEqual([])
     })
 
@@ -150,20 +120,13 @@ describe('mergeDeepResearchIntoGuideline', () => {
       const confirmed = basePayload({
         'section_17.competitors': { value: ['HandPickedCo'], marker: 'confirmed by AM' },
       })
-      const { wroteFields } = mergeDeepResearchIntoGuideline(confirmed, FINDINGS, SOURCES)
+      const { wroteFields } = mergeDeepResearchIntoGuideline(confirmed, FINDINGS)
       expect(wroteFields).toEqual([])
     })
 
-    it('sources alone are NOT a write — they used to be, via §19, and that is the trap', () => {
-      // A sweep always returns sources. If sources counted as a write the empty case above could
-      // never be reached, and every run would bump the version again.
-      const { wroteFields } = mergeDeepResearchIntoGuideline(
-        basePayload(),
-        EMPTY_FINDINGS,
-        SOURCES,
-      )
-      expect(SOURCES.length).toBeGreaterThan(0)
-      expect(wroteFields).toEqual([])
-    })
+    // There is no longer a test for "sources alone are not a write". §19's provenance write was the
+    // reason a sweep with no competitors still changed the payload, and that trap is now closed at
+    // the TYPE level: `mergeDeepResearchIntoGuideline` does not take sources. A test asserting it
+    // could only restate the signature, so the compiler holds this one.
   })
 })
