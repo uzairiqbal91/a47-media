@@ -77,6 +77,8 @@ import { verifyContentOutputOwnership } from '@/lib/social/verify-ownership'
 import { tryClaimPostUpload } from '@/lib/social/post-helpers'
 import { createPost } from '@/lib/social/postforme-client'
 import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { assertPublishAllowed } from '@/lib/compliance/publish-guard'
 
 import { POST as socialPost } from '@/app/api/social/post/route'
 import { POST as liText } from '@/app/api/linkedin/post-text/route'
@@ -264,5 +266,54 @@ describe('the behavioral suite covers every platform-submitting route', () => {
       .sort()
 
     expect(discovered).toEqual(COVERED_ROUTES.slice().sort())
+  })
+})
+
+/**
+ * ENG-172 — the divergence fail-closed on the WordPress route.
+ *
+ * Lives HERE and not in publish-surface-coverage.test.ts because that file stubs
+ * `blockedByApprovalGate` permanently open, which makes `exemptedAsRegulated` always false and this
+ * branch unreachable. Here the gate is REAL, so the divergence can actually be produced.
+ *
+ * The two gates resolve "regulated" from different places — the approval gate from the WORKSPACE, the
+ * compliance guard from the PIECE (and it keeps enforcing once a piece exists even if the workspace's
+ * jurisdiction is later cleared). When the first exempts a piece and the second does not treat it as
+ * regulated, NEITHER gate approved it, and publishing would be the exact fail-open ENG-172 closed.
+ */
+describe('WordPress publish — approval/compliance divergence fails CLOSED (ENG-172)', () => {
+  it('refuses when the gate exempted as regulated but the compliance guard says not regulated', async () => {
+    const svc = service(REJECTED_CLIENT_PIECE)
+    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
+    // Workspace reads as regulated → the REAL gate exempts the unapproved piece.
+    vi.mocked(isRegulatedWorkspace).mockResolvedValue(true as never)
+    // …but the guard does not treat the PIECE as regulated. Divergence.
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: false } as never)
+
+    const res = await wpPublish(
+      jsonReq('http://localhost/api/social/wordpress/publish', { contentOutputId: 'co' }),
+    )
+
+    expect(res.status).toBe(400)
+    expect(publishToWordPress).not.toHaveBeenCalled()
+    // THE DISCRIMINATING ASSERTION. This piece is unapproved, so the approval gate ALSO returns 400 —
+    // without this line the test passes whether the divergence check exists or not, and would still
+    // pass if the regulated lookup were reverted to `async () => false`. `assertPublishAllowed` is
+    // only reached once the approval gate has let the piece through by exempting it, so this proves
+    // the 400 came from the divergence branch and not from the gate above it.
+    expect(assertPublishAllowed).toHaveBeenCalledTimes(1)
+  })
+
+  it('and publishes when the two AGREE the piece is regulated — the check is not a blanket refusal', async () => {
+    const svc = service(REJECTED_CLIENT_PIECE)
+    vi.mocked(createServiceClient).mockResolvedValue(svc as never)
+    vi.mocked(isRegulatedWorkspace).mockResolvedValue(true as never)
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true } as never)
+
+    const res = await wpPublish(
+      jsonReq('http://localhost/api/social/wordpress/publish', { contentOutputId: 'co' }),
+    )
+
+    expect(res.status).not.toBe(400)
   })
 })
