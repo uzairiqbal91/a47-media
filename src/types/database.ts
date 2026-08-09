@@ -264,7 +264,7 @@ export interface EditorialGuidelineVersion {
   // and pre-approval consumers read real markdown instead of the NULL a fresh insert ships with.
   // Null only before the first render.
   rendered_markdown: string | null
-  // U16 (ENG-258 · R46/KTD19): the text the agent reads. Approval-time snapshot of the twelve
+  // U16 (ENG-258 · R46/KTD19): the text the agent reads. Approval-time snapshot of the
   // asserted business rules (GENERATION_VIEW_FIELD_KEYS), written by approveCurrentVersion in the
   // same CAS UPDATE as rendered_markdown; loadApprovedEditorialGuideline prefers it. NULL = a
   // pre-U16 approval (loader falls back to rendered_markdown; the repair arm or the next

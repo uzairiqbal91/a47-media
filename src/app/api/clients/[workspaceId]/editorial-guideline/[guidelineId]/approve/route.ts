@@ -189,7 +189,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     // Idempotent — re-read the row so the client can render the same shape
     // as the ok path. `generation_view_backfilled` (U16 repair arm) is the
     // already-approved case where re-approving a pre-U16 row materialized its
-    // missing 12-rule generation view: same row shape, distinct status token
+    // missing or stale generation view: same row shape, distinct status token
     // so the dialog can toast honestly instead of closing silently.
     const { data: row } = await session.client
       .from('editorial_guideline_versions')

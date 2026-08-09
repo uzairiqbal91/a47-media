@@ -47,7 +47,13 @@ export interface ResolvedVisualSystemLoadResult {
  * The caller must pass the workspace-scoped service client returned by
  * resolveWorkspaceActor/createStaffWorkspaceClient. Every database query is
  * additionally constrained by workspaceId as defence in depth.
- */
+  *
+ * ⚠️ NO PRODUCTION CALLER (ENG-241, 2026-08-09). This function is imported only by its own test.
+ * It reads the editorial guideline's `section_16`, which ENG-241 DELETED — the section existed
+ * solely for this unwired module, duplicating what `brand_kits.visual_identity` already holds.
+ * See the header of `resolved-visual-system.ts` before wiring this up: the fix is to read the
+ * brand kit, not to restore §16.
+*/
 export async function loadResolvedVisualSystem(
   client: SupabaseClient,
   workspaceId: string,

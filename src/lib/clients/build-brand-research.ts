@@ -4,7 +4,7 @@ import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 
 /**
  * Assemble the `BrandResearch` for a workspace from what the ingestion pipeline has stored, so the
- * editorial-guideline generator can draft §16–§19 from it (Stage 2b-ii).
+ * editorial-guideline generator can draft the research-owned sections from it (Stage 2b-ii).
  *
  * Kept out of `guideline-research.ts` on purpose — that module is pure (no DB). This is the read
  * side: it turns the `brand_kits.visual_identity` written by the scrape (Stage 2b-i) into the shape
@@ -28,20 +28,20 @@ export async function buildBrandResearchForWorkspace(
     (kit as { visual_identity?: VisualIdentity | null } | null)?.visual_identity ?? null
   if (!visualIdentity) return undefined // nothing read from a scrape yet
 
-  // Provenance for §19: which accounts, how many images, when.
-  const [{ data: runs }, { count: assetCount }] = await Promise.all([
-    client
-      .from('brand_kit_ingest_runs')
-      .select('source_type, source_ref, created_at')
-      .eq('client_workspace_id', workspaceId)
-      .eq('status', 'completed')
-      .order('created_at', { ascending: false })
-      .limit(10),
-    client
-      .from('brand_kit_assets')
-      .select('id', { count: 'exact', head: true })
-      .eq('client_workspace_id', workspaceId),
-  ])
+  // Provenance: WHICH accounts the scrape drew from. `researchPromptBlock` renders `sources` and
+  // nothing else, so that is all this reads.
+  //
+  // ENG-241 deleted §19, which took the only readers of the image count and the ingest timestamp
+  // with it. They were left populated at first — and a `brand_kit_assets` count query ran on every
+  // guideline generation to fill a field nothing then looked at. Both are gone: a value with no
+  // reader is not provenance, it is a query someone will later mistake for evidence of wiring.
+  const { data: runs } = await client
+    .from('brand_kit_ingest_runs')
+    .select('source_type, source_ref, created_at')
+    .eq('client_workspace_id', workspaceId)
+    .eq('status', 'completed')
+    .order('created_at', { ascending: false })
+    .limit(10)
 
   const runRows = (runs ?? []) as Array<{
     source_type: string
@@ -53,7 +53,5 @@ export async function buildBrandResearchForWorkspace(
   return {
     visualIdentity,
     sources: sources.length > 0 ? sources : undefined,
-    assetCount: assetCount ?? undefined,
-    ingestedAt: runRows[0]?.created_at,
   }
 }

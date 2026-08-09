@@ -53,7 +53,7 @@ Repo conventions and CLAUDE.md override anything the plan merely implies. Where 
 | **Runtime** | Trigger.dev v4. **U18 is a 2-week spike, not a build** — it compares LangGraph-on-Trigger against Trigger's own ready-made agent product, and writes down the answer before anything is built on top. |
 | **Independence** | All code in this repo. No `deepagents`. Both Agency OS repos deletable on day one — CI-enforced. |
 | **Scope** | Text + graphics only. Video / Reels / avatars / audio deferred. |
-| **Brand kit** | The Editorial Guideline — 19 sections, already built, hidden behind a 3-entry array. |
+| **Brand kit** | The Editorial Guideline — already built, hidden behind a 3-entry array. (Was 19 sections when this was written; ENG-241 cut it to the 7 sections / 15 fields the writer agent reads.) |
 | **Demand gate** | **Rejected.** You build the runtime regardless. Recorded honestly as the plan's largest assumption (R-P1), not buried. |
 | **Client #2** | Pure Health — `instagram.com/purehealthae`. Not a regulated workspace. |
 | **Money** | ~$77/mo Trigger + a $5 hard ceiling per agent job. |

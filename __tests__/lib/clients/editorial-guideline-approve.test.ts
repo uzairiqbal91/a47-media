@@ -18,7 +18,9 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { approveCurrentVersion } from '@/lib/clients/editorial-guideline-approve'
+import { renderGuidelineGenerationMarkdown } from '@/lib/clients/editorial-guideline-generation-view'
 import type { SectionDescriptor } from '@/lib/clients/editorial-guideline-schema'
+import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
 
 const VERSION_ID = '11111111-1111-1111-1111-111111111111'
 const GUIDELINE_ID = '22222222-2222-2222-2222-222222222222'
@@ -36,10 +38,16 @@ const TINY_SECTIONS: ReadonlyArray<SectionDescriptor> = [
 ]
 
 /**
- * U16 fixture: one section carrying BOTH a generation-view key (`section_15.red_lines` — one of
- * the twelve) and a non-view sibling. The generation snapshot must keep the first and drop the
- * second while the full snapshot keeps both — one positive and one negative conjunct on the same
- * payload, so neither assertion can pass vacuously.
+ * U16 fixture: one INJECTED section carrying both a generation-view key
+ * (`section_15.red_lines`) and a sibling the view does not list. The generation snapshot must
+ * keep the first and drop the second while the full snapshot keeps both — one positive and one
+ * negative conjunct on the same payload, so neither assertion can pass vacuously.
+ *
+ * The sibling is a MADE-UP key. It used to be `section_15.things_we_never_do`, until that field
+ * was restored to the agent's reading list (2026-08-10) — at which point the negative assertion
+ * started failing, correctly. Every real spec field now reaches the agent, so the only way to
+ * exercise the filter is to inject a field that does not exist. That is the right shape anyway:
+ * this test is about the FILTER, not about which fields happen to be in the spec this week.
  */
 const GEN_VIEW_SECTIONS: ReadonlyArray<SectionDescriptor> = [
   {
@@ -50,8 +58,8 @@ const GEN_VIEW_SECTIONS: ReadonlyArray<SectionDescriptor> = [
     fields: [
       { key: 'section_15.red_lines', label: 'Red lines', control: 'free_text' },
       {
-        key: 'section_15.things_we_never_do',
-        label: 'Things we never do',
+        key: 'section_15.not_in_the_generation_view',
+        label: 'Not in the generation view',
         control: 'free_text',
       },
     ],
@@ -65,7 +73,7 @@ function genViewPayload(redLines: string, neverDo: string) {
       section_15: {
         fields: {
           'section_15.red_lines': { value: redLines, marker: 'confirmed by AM' },
-          'section_15.things_we_never_do': { value: neverDo, marker: 'confirmed by AM' },
+          'section_15.not_in_the_generation_view': { value: neverDo, marker: 'confirmed by AM' },
         },
       },
     },
@@ -105,8 +113,9 @@ function buildClient(opts: {
     /** Snapshot of `version` at the last approval. `version > version_at_approval` means the
      *  guideline was edited since — a re-approve must then re-render, not short-circuit. */
     version_at_approval?: number | null
-    /** U16: an approved+unedited row with a NULL/blank view takes the backfill repair arm.
-     *  Fixtures for the plain already_approved no-op must carry a non-blank value here. */
+    /** An approved+unedited row takes the repair arm whenever this differs from what the current
+     *  spec renders from `json_payload` — NULL, blank, or merely stale. Fixtures for the plain
+     *  already_approved no-op must therefore carry the RENDERED value, not a hand-written one. */
     rendered_generation_markdown?: string | null
   } | null
   casReturnRows: Array<Record<string, unknown>> | null
@@ -271,6 +280,13 @@ describe('approveCurrentVersion', () => {
   })
 
   it('returns already_approved when the row is approved AND unedited since approval', async () => {
+    const payload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {},
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
     const { client, spies } = buildClient({
       readRow: {
         id: VERSION_ID,
@@ -278,10 +294,12 @@ describe('approveCurrentVersion', () => {
         version: 5,
         // Untouched since it was approved at this exact version — nothing to publish.
         version_at_approval: 5,
-        // U16: a post-U16 approval carries its generation view, so the repair arm has nothing
-        // to do and this stays a true no-op (the NULL-view case is its own test below).
-        rendered_generation_markdown: '## §15 Operational rules & red lines\n',
-        json_payload: { schema_version: 1, sections: {}, question_set: null, transcript_draft: null, last_extraction_at: null },
+        // The stored view is RENDERED, not hand-written, so this fixture states the real
+        // precondition for a no-op: the snapshot already equals what today's spec produces from
+        // this payload. A hand-written string here would be stale by construction and would take
+        // the repair arm — which is exactly the case the next test covers.
+        rendered_generation_markdown: renderGuidelineGenerationMarkdown(payload, TINY_SECTIONS),
+        json_payload: payload,
         is_current: true,
         is_approved: true,
       },
@@ -298,6 +316,58 @@ describe('approveCurrentVersion', () => {
 
     expect(result).toEqual({ status: 'already_approved' })
     expect(spies.update).not.toHaveBeenCalled()
+  })
+
+  /**
+   * ENG-241 regression. `GENERATION_VIEW_FIELD_KEYS` is not frozen — this ticket added §15's three
+   * operational fields to it. The repair arm used to trigger on a NULL/blank view only, so every
+   * workspace whose last approval post-dated U16 already had a non-empty snapshot and was skipped:
+   * the agent would keep reading the old field set forever, and the one remediation operators are
+   * told to run ("re-approve each client once") would silently do nothing.
+   *
+   * The trigger is a content comparison for exactly this reason.
+   */
+  it('re-renders an approved, UNEDITED row whose stored view is STALE (not just missing)', async () => {
+    const payload: EditorialGuidelinePayload = {
+      schema_version: 1,
+      sections: {
+        section_15: {
+          fields: {
+            'section_15.things_we_always_do': { value: 'Cite every figure', marker: 'confirmed by AM' },
+          },
+        },
+      },
+      question_set: null,
+      transcript_draft: null,
+      last_extraction_at: null,
+    }
+    const fresh = renderGuidelineGenerationMarkdown(payload, TINY_SECTIONS)
+    const { client, spies } = buildClient({
+      readRow: {
+        id: VERSION_ID,
+        editorial_guideline_id: GUIDELINE_ID,
+        version: 5,
+        version_at_approval: 5,
+        // Non-empty — a real post-U16 approval — but rendered from a narrower key list.
+        rendered_generation_markdown: '## §17 Competitors\n\nBernama\n',
+        json_payload: payload,
+        is_current: true,
+        is_approved: true,
+      },
+      casReturnRows: [{ id: VERSION_ID }],
+    })
+
+    const result = await approveCurrentVersion(client, {
+      versionId: VERSION_ID,
+      approverUserId: APPROVER_ID,
+      approverDisplayName: 'Andre',
+      expectedVersion: 5,
+      sections: TINY_SECTIONS,
+    })
+
+    expect(result).toEqual({ status: 'generation_view_backfilled' })
+    // ONLY the derived column moves — no version bump, no approval-state change.
+    expect(spies.update).toHaveBeenCalledWith({ rendered_generation_markdown: fresh })
   })
 
   /**

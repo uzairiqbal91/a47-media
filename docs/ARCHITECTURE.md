@@ -1091,6 +1091,18 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 
 ## Resolved Visual System (ENG-194 — extracted from CLAUDE.md, Aug 2026)
 
+> **⚠️ SUPERSEDED BY ENG-241 (2026-08-10). Do not wire `loadResolvedVisualSystem()` as written.**
+> It resolves the guideline's §16, and ENG-241 deleted §16 — so `resolveApprovedVisualSystem`
+> throws for every guideline written from now on. The cluster never had a production caller (that
+> is why §16 was cut), so nothing broke; but the rule below still reads as an instruction, and
+> following it today would fail on first call. Its own unit tests stay green because they build
+> §16 payloads by hand rather than from the shipped spec — a read site is not a call path.
+>
+> **The live source of brand visual identity is `brand_kits.visual_identity`** — written by
+> `store-visual-identity.ts`, read by `client-image-branding.ts` and `brand-brief.ts`. Whoever
+> finishes ENG-194 should point it there. The section below is retained as the design intent for
+> provenance and confidence, which is still worth having; the named entry point is not.
+
 Generation code must consume **`loadResolvedVisualSystem()`** rather than independently
 guessing brand colours or fonts.
 

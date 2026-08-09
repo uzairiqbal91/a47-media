@@ -8,7 +8,7 @@ import { extractWebsiteBrand, type WebsiteBrandSignal } from '@/lib/ingest/websi
  * A bounded, multi-source sweep of the live web for the things a scrape can NEVER tell us —
  * competitors, differentiation, audience, positioning — with citations. It reuses the same
  * Tavily-primary / Grok-`:online`-fallback backend as `research_topic` (`searchWeb`), then
- * synthesizes the raw results into structured §17/§18 findings the guideline merge can drop in as
+ * synthesizes the raw results into structured findings the guideline merge can drop in as
  * `INFERRED_NEEDS_VALIDATION`.
  *
  * ─── Cost cap ───

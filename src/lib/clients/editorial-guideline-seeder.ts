@@ -96,7 +96,7 @@ export interface SeederParams {
    * better starting point, not a prerequisite.
    *
    * It goes INTO the prompt (a voice section written in ignorance of the brand's actual tone is
-   * worse than useless) but §16–§19 are written deterministically from it AFTER the model, not
+   * worse than useless) but the research-owned sections are written deterministically from it AFTER the model, not
    * copied by it. See `guideline-research.ts`.
    */
   research?: BrandResearch
@@ -198,14 +198,13 @@ Now emit the editorial guideline as a single JSON object per OUTPUT_OVERRIDE. JS
     }
   }
 
-  // ─── 3b. Overlay the research sections (U17) ───
+  // ─── 3b. Overlay the research section (U17) ───
   //
-  // BEFORE validation, so the validator sees a complete payload — and AFTER the model, so it
-  // never gets to invent a palette it was literally shown. We already have this as structured
-  // data; asking a model to copy it back can only match or hallucinate.
-  const withResearch = params.research
-    ? applyResearchSections(parsed, params.research)
-    : parsed
+  // BEFORE validation, so the validator sees a complete payload. ENG-241 deleted §16–§19, so this
+  // no longer overlays scraped data at all — it normalises §17.competitors to "confirm me". The
+  // `params.research` gate is kept exactly as it was: it no longer selects for anything the
+  // overlay uses, but removing it would re-mark competitors on research-less seeds too.
+  const withResearch = params.research ? applyResearchSections(parsed) : parsed
 
   // ─── 4. Validate against U2 spec ───
   const validation = validateGuidelinePayload(withResearch, params.sections)

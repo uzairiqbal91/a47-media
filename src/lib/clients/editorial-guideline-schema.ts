@@ -1,24 +1,99 @@
 /**
- * Editorial Guideline schema spec (U2).
+ * Editorial Guideline schema spec (U2, reduced to the wired set by ENG-241).
  *
- * Single source-of-truth for the 15-section + 4-appendix structure of the
- * per-client editorial guideline. The Config Seeder (U4) targets this shape;
- * the validator (U3) enforces it; the structured editor (U6) renders it; the
- * markdown renderer (U3) consumes it.
+ * Single source-of-truth for the structure of the per-client editorial guideline. The Config
+ * Seeder (U4) targets this shape; the validator (U3) enforces it; the structured editor (U6)
+ * renders it; the markdown renderer (U3) consumes it.
  *
- * Section content is authored verbatim from `docs/editorial_guidelines_template.md`.
- * Control-kind choices are sanity-checked against `docs/editorial_guidelines_samples.md`
- * (e.g. signature quotes are paragraph-length → multi_line_text).
+ * ENG-241 — WHY THIS FILE IS 15 FIELDS AND NOT 122
+ * ------------------------------------------------
+ * The spec used to carry 23 sections and ~122 fields, authored verbatim from
+ * `docs/editorial_guidelines_template.md`. An operator filled in a form that long once per client.
+ * Of those ~122 fields, only a handful were read by anything — the rest were written, stored,
+ * rendered, and never consulted by a prompt or a gate. They are deleted here, and the operator
+ * form shrinks to the fields that change what the system does.
  *
- * Field keys use dot notation `section_<n>.<field_name>` so they are globally
- * unique and survive being flattened into a single Map for the merge dialog
- * (U6). The structural-uniqueness test in the U2 test suite asserts this.
+ * THE RULE, AS OF 2026-08-10: EVERY FIELD HERE REACHES THE AGENT
+ * --------------------------------------------------------------
+ * Andre's decision, and it is stronger than "delete what nothing reads": a field survives ONLY if
+ * the writer agent is given it as context. So this spec and `GENERATION_VIEW_FIELD_KEYS` carry
+ * exactly the same keys, and `editorial-guideline-schema.test.ts` pins that equality — a field
+ * added to one and not the other turns a test red.
  *
- * §1 is client-identity metadata seeded at creation but AM-editable (fields
- * are `single_line_text` so mistakes can be corrected by hand). §13 is the
- * NEEDS_TECH section — every field carries `alwaysMarker: 'NEEDS_TECH'` and
- * the control is disabled in the UI (R23). Appendices A–D carry only
- * read-only boilerplate.
+ * The two lists stay SEPARATE rather than one deriving from the other, because
+ * `buildGenerationViewSpec`'s filter is the only thing that could hold back a future field that
+ * must not reach the agent (§6's voice constraints were exactly that). Keeping the mechanism while
+ * pinning the lists equal means such an exception is possible but never accidental.
+ *
+ * Every surviving field carries its read site in `WIRED_FIELD_EVIDENCE` below. That map is the
+ * audit: a field with no evidence entry does not belong in this spec, and a spec key with no
+ * evidence (or evidence with no spec key) turns `editorial-guideline-schema.test.ts` red in both
+ * directions. Adding a field back is legitimate — but it means naming the code that reads it.
+ *
+ * THE ADMISSION TEST IS A LIVE CALL PATH, NOT A READ SITE
+ * -------------------------------------------------------
+ * §16 (visual identity) was very nearly kept, because `resolveApprovedVisualSystem` reads it out
+ * of `json_payload` and THROWS without it. It was cut once someone checked who calls that
+ * function: nothing does. The whole ENG-194 "resolved visual system" cluster
+ * (`resolved-visual-system.ts`, `load-resolved-visual-system.ts`) has no production caller, so a
+ * read inside it is not evidence of wiring — it is unshipped code reading a field.
+ *
+ * The live visual path never touched this document. `brand_kits.visual_identity` is written by
+ * `store-visual-identity.ts` and read by `client-image-branding.ts` and `brand-brief.ts`; §16 was
+ * a SECOND copy of the same vision-pass output, in a place nothing read. The brand kit owns
+ * visual identity; the guideline owns business rules.
+ *
+ * Whoever finally wires ENG-194: point it at `brand_kits.visual_identity`, not at a §16 that no
+ * longer exists.
+ *
+ * WHAT WAS DELETED AND WHAT IT COST
+ * ---------------------------------
+ * Gone entirely: §1 client identity, §2 lens audit trail, §5 format mix, §6 voice operational
+ * constraints, §7 cadence, §8 breaking news, §11 and §16 visual identity, §12 translation, §13
+ * distribution (NEEDS_TECH), §18 audience research, §19 source provenance, and appendices A–D.
+ * Partially reduced: §3, §4, §9, §10, §14, §17. **§15 is retained in full** — see its comment.
+ *
+ * The cost was taken deliberately (ENG-241, Andre, 2026-08-09: "wired only, strictly"). The
+ * commercial, legal and escalation-policy fields — escalation contacts and SLA, banned framings,
+ * attribution rules, correction-adjacent standards, the audience and provenance research — were
+ * things a HUMAN needed even though no prompt read them. Operators lose the place they recorded
+ * those. That is the known price of the shorter form, not an oversight.
+ *
+ * SECTION NUMBERS HAVE GAPS ON PURPOSE
+ * ------------------------------------
+ * §3, §4, §9, §10, §14, §15, §17 — the numbering is NOT compacted to 1–7. Section ids are
+ * embedded in every stored `json_payload` and in every field key (`section_9.correction_policy`),
+ * so renumbering would orphan every guideline in the database. The gaps are the honest record of
+ * what was removed.
+ *
+ * Field keys use dot notation `section_<n>.<field_name>` so they are globally unique and survive
+ * being flattened into a single Map for the merge dialog (U6). The structural-uniqueness test in
+ * the U2 test suite asserts this.
+ *
+ * FORWARD-COMPATIBILITY IS UNCHANGED, AND IT IS WHY DELETION IS SAFE
+ * ------------------------------------------------------------------
+ * The payload is jsonb and the validator reports unknown keys as non-blocking `extra`. A stored
+ * guideline written before this reduction still validates and still renders — its deleted keys sit
+ * in the JSON as inert data, and the saver merges rather than rebuilds, so `json_payload` keeps
+ * every deleted value byte-for-byte through any number of later saves.
+ * `editorial-guideline-legacy-payload.test.ts` is the pin on that.
+ *
+ * `json_payload` IS THE SURVIVOR. `rendered_markdown` IS NOT — SAY SO PLAINLY
+ * ---------------------------------------------------------------------------
+ * "Nothing is destroyed" is true of the payload and FALSE of the rendered artifact, and the
+ * distinction is worth being exact about because the rendered document is what humans read.
+ * `rendered_markdown` is a DERIVED, PERSISTED column: the renderer walks this spec, so a section
+ * with no descriptor can never appear in it. The next save of a legacy draft
+ * (`saveGuidelineInPlace`) or the next re-approval of a legacy approved row rewrites that column
+ * from the 7-section spec, and the previously stored full document — §1 identity, §5–§8, §11–§13,
+ * §14 escalation contacts, appendices A–D — is gone from THAT ROW. The values behind it are not:
+ * they are still in `json_payload`, and re-deriving the old document means rendering them against a
+ * spec that no longer describes them.
+ *
+ * So the deleted content survives as DATA and stops existing as a DOCUMENT. That is the accepted
+ * price of the reduction, not an oversight — but it is a one-way step, so migrate before it is
+ * taken on a client whose signed-off document matters:
+ * `docs/analysis/2026-08-09-eng241-guideline-migration-table.md`.
  */
 import type { StatusMarker } from './editorial-guideline-types'
 
@@ -26,6 +101,13 @@ import type { StatusMarker } from './editorial-guideline-types'
 // Control + marker primitives
 // ────────────────────────────────────────────────────────────
 
+/**
+ * `multi_select`, `read_only_static` and `needs_tech_only` have NO field in the reduced spec —
+ * they were the controls for §12 target languages, the appendices, and §13 distribution. They are
+ * kept because the renderer, validator, saver and field control all switch exhaustively over this
+ * union: keeping them means a future field is a spec-only edit (the property that made §16–§19
+ * cost no migration), while removing them would make re-adding one a six-file change.
+ */
 export type FieldControlKind =
   | 'single_line_text'
   | 'multi_line_text'
@@ -46,7 +128,11 @@ export interface FieldDescriptor {
   helperText?: string
   /** Initial marker if the seeder leaves the field untouched. */
   defaultMarker?: StatusMarker
-  /** Forces the marker regardless of edits — used for §13 NEEDS_TECH fields. */
+  /**
+   * Forces the marker regardless of edits. No field uses it since §13 was deleted (ENG-241); the
+   * validator's stickiness gate still honours it, so a future offline-handled field needs no new
+   * mechanism.
+   */
   alwaysMarker?: StatusMarker
   /** Enum options for `select` / `multi_select` controls. */
   selectOptions?: ReadonlyArray<{ value: string; label: string }>
@@ -57,14 +143,13 @@ export interface FieldDescriptor {
 export interface SectionDescriptor {
   /** Stable id used as the key in `EditorialGuidelinePayload.sections`. */
   id: string
-  /** Human-facing section number (e.g. '1', '2.3', 'A'). */
+  /** Human-facing section number (e.g. '3', '16'). Gapped — see the file header. */
   number: string
   title: string
   /**
-   * `editable` — normal AM-edited section.
-   * `read_only_metadata` — §1; auto-populated from client_workspaces.
-   * `needs_tech_section` — §13; every field is NEEDS_TECH sticky.
-   * `appendix` — A–D; read-only boilerplate.
+   * `editable` — normal AM-edited section; every surviving section is one.
+   * `read_only_metadata` / `needs_tech_section` / `appendix` — kept for the same reason as the
+   * unused control kinds: the consumers switch on this and a future section may need them.
    */
   kind: 'editable' | 'read_only_metadata' | 'needs_tech_section' | 'appendix'
   fields: ReadonlyArray<FieldDescriptor>
@@ -95,216 +180,29 @@ export function transitionMarkerOnEdit(
   currentMarker: StatusMarker,
   editSource: 'am_inline' | 'extractor',
 ): StatusMarker {
-  // NEEDS_TECH is sticky under both sources — the §13 controls are disabled
-  // in the UI and the extractor never targets them, but defensive code path.
+  // NEEDS_TECH is sticky under both sources. Since ENG-241 deleted §13 no spec field carries it,
+  // and this arm has NO production trigger: a stored pre-reduction payload still holds §13 markers,
+  // but every §13 key is now unknown to the spec, so the saver drops it as an extra key before any
+  // marker transition runs — and `isNeedsTechField` returns false for unknown keys, which is why the
+  // saver's `needs_tech_immutable` 400 is likewise unreachable today. Both are kept deliberately:
+  // re-admitting an offline-handled field is then a one-line `alwaysMarker` edit rather than a
+  // multi-file change, and the tests exercise both against injected specs so neither can rot into
+  // passing for the wrong reason.
   if (currentMarker === 'NEEDS_TECH') return 'NEEDS_TECH'
 
   return editSource === 'am_inline' ? 'confirmed by AM' : 'confirmed by interview'
 }
 
 // ────────────────────────────────────────────────────────────
-// Section spec — 19 sections + 4 appendices = 23 entries. If you add or remove an entry,
-// `__tests__/lib/clients/editorial-guideline-schema.test.ts` pins the spec's length (23), so that
-// test is the other edit — and this comment is the third.
+// Section spec — 7 sections, 15 fields. Every field is read by the code named in
+// `WIRED_FIELD_EVIDENCE`; `editorial-guideline-schema.test.ts` pins the spec's shape and asserts
+// the spec and that evidence map name exactly the same keys.
 // ────────────────────────────────────────────────────────────
 
 /**
- * §1 — Client identity. Seeded from `client_workspaces` at creation, but the
- * AM must be able to correct any field by hand (a seeded website / account
- * manager / time zone is often wrong or blank). So every field is an editable
- * `single_line_text` control and the section is `editable` — the values are
- * persisted in the payload and, once edited, are the source of truth for the
- * rendered markdown. Editing a field flips its marker to `confirmed by AM`.
- */
-const SECTION_1: SectionDescriptor = {
-  id: 'section_1',
-  number: '1',
-  title: 'Client identity',
-  kind: 'editable',
-  fields: [
-    { key: 'section_1.publication_name', label: 'Publication name', control: 'single_line_text' },
-    { key: 'section_1.client_id', label: 'Client ID', control: 'single_line_text' },
-    { key: 'section_1.primary_website', label: 'Primary website', control: 'single_line_text' },
-    {
-      key: 'section_1.primary_editorial_contact',
-      label: 'Primary editorial contact',
-      control: 'single_line_text',
-      helperText: 'Name, email, phone',
-    },
-    {
-      key: 'section_1.editorial_owner',
-      label: 'Editorial owner on client side',
-      control: 'single_line_text',
-      helperText: 'Final say on guideline updates',
-    },
-    { key: 'section_1.a47_account_manager', label: 'A47 account manager', control: 'single_line_text' },
-    { key: 'section_1.onboarding_date', label: 'Onboarding date', control: 'single_line_text' },
-    {
-      key: 'section_1.newsroom_time_zone',
-      label: 'Time zone of primary newsroom',
-      control: 'single_line_text',
-    },
-  ],
-}
-
-/**
- * §2 — Lens onboarding audit trail. Tracks the state of the master house lens
- * lifecycle. Most fields auto-populate from the lens pipeline but the
- * signature quotes (§2.3) are manually captured during the lens interview.
- */
-const SECTION_2: SectionDescriptor = {
-  id: 'section_2',
-  number: '2',
-  title: 'Lens onboarding audit trail',
-  kind: 'editable',
-  fields: [
-    // 2.1 — Reference samples (URLs + rationale + date submitted)
-    {
-      key: 'section_2.reference_samples',
-      label: 'Reference samples',
-      control: 'multi_line_text',
-      helperText: 'One per line: URL or filename — why representative — date submitted',
-      defaultMarker: 'INFERRED',
-    },
-    // 2.2 — Sample-based extraction
-    {
-      key: 'section_2.sample_extraction_generated_on',
-      label: 'Sample extraction — generated on',
-      control: 'single_line_text',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_2.sample_extraction_status',
-      label: 'Sample extraction — status',
-      control: 'select',
-      selectOptions: [
-        { value: 'draft', label: 'Draft' },
-        { value: 'reviewed_by_client', label: 'Reviewed by client' },
-        { value: 'superseded_by_master', label: 'Superseded by master' },
-      ],
-      defaultMarker: 'INFERRED',
-    },
-    // 2.3 — Onboarding interview
-    {
-      key: 'section_2.onboarding_interview_conducted_by',
-      label: 'Onboarding interview — conducted by (A47 AM)',
-      control: 'single_line_text',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_2.onboarding_interview_date',
-      label: 'Onboarding interview — date',
-      control: 'single_line_text',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_2.onboarding_interview_duration',
-      label: 'Onboarding interview — duration',
-      control: 'single_line_text',
-      defaultMarker: 'INFERRED',
-    },
-    // Signature quotes — one per lens section, captured from wrap-up. Paragraph length.
-    {
-      key: 'section_2.signature_quote_brand_voice',
-      label: 'Signature quote — Brand voice',
-      control: 'multi_line_text',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_2.signature_quote_target_audience',
-      label: 'Signature quote — Target audience',
-      control: 'multi_line_text',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_2.signature_quote_topics',
-      label: 'Signature quote — Topics',
-      control: 'multi_line_text',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_2.signature_quote_tone',
-      label: 'Signature quote — Tone',
-      control: 'multi_line_text',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_2.signature_quote_editorial_perspective',
-      label: 'Signature quote — Editorial perspective',
-      control: 'multi_line_text',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_2.signature_quote_content_goals',
-      label: 'Signature quote — Content goals',
-      control: 'multi_line_text',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    // 2.4 — Interview-based synthesis
-    {
-      key: 'section_2.interview_synthesis_generated_on',
-      label: 'Interview synthesis — generated on',
-      control: 'single_line_text',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_2.interview_synthesis_status',
-      label: 'Interview synthesis — status',
-      control: 'select',
-      selectOptions: [
-        { value: 'draft', label: 'Draft' },
-        { value: 'reviewed_by_client', label: 'Reviewed by client' },
-        { value: 'superseded_by_master', label: 'Superseded by master' },
-      ],
-      defaultMarker: 'INFERRED',
-    },
-    // 2.5 — Master house lens
-    {
-      key: 'section_2.master_lens_generated_on',
-      label: 'Master house lens — generated on',
-      control: 'single_line_text',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_2.master_lens_definitive_on',
-      label: 'Master house lens — marked Definitive by client on',
-      control: 'single_line_text',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_2.master_lens_approver_name',
-      label: 'Master house lens — approver name',
-      control: 'single_line_text',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_2.master_lens_next_refresh',
-      label: 'Master house lens — next scheduled refresh',
-      control: 'single_line_text',
-      helperText: 'Default: 6-12 months from Definitive date',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    // 2.6 — Refresh triggers (multi_select of fixed boilerplate triggers)
-    {
-      key: 'section_2.refresh_triggers',
-      label: 'Refresh triggers',
-      control: 'multi_select',
-      selectOptions: [
-        { value: 'editorial_pivot', label: 'Client publishes a substantial editorial pivot' },
-        { value: 'samples_updated', label: 'Reference samples are updated' },
-        { value: 'voice_drift', label: 'Spot-check feedback indicates persistent voice drift' },
-        { value: 'scheduled_refresh', label: 'Scheduled refresh date arrives' },
-        { value: 'owner_changed', label: 'Client editorial owner changes' },
-      ],
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-  ],
-}
-
-/**
- * §3 — Beats. Operational mix only; editorial framing of beats lives in the
- * master house lens. The Config Seeder infers all four beat lists from the
- * lens + samples; banned beats almost always need interview confirmation.
+ * §3 — Beats. Only the BANNED list survives: it is the one beat field the agent's brand document
+ * asserts. The primary/secondary/tertiary mix was never read — the workspace's own
+ * `client_workspaces.primary_beats` column feeds the lens pipeline, not this section.
  */
 const SECTION_3: SectionDescriptor = {
   id: 'section_3',
@@ -312,28 +210,6 @@ const SECTION_3: SectionDescriptor = {
   title: 'Beats — operational priorities',
   kind: 'editable',
   fields: [
-    {
-      key: 'section_3.primary_beats',
-      label: 'Primary beats (~60% of output)',
-      control: 'multi_string_list',
-      helperText: 'One per line: beat name + 1-line scope',
-      defaultMarker: 'INFERRED',
-      validation: { minItems: 1 },
-    },
-    {
-      key: 'section_3.secondary_beats',
-      label: 'Secondary beats (~30% of output)',
-      control: 'multi_string_list',
-      helperText: 'One per line: beat name + 1-line scope',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_3.tertiary_beats',
-      label: 'Tertiary beats (~10% of output)',
-      control: 'multi_string_list',
-      helperText: 'One per line: beat name + 1-line scope',
-      defaultMarker: 'INFERRED',
-    },
     {
       key: 'section_3.banned_beats',
       label: 'Banned beats (never cover)',
@@ -345,8 +221,8 @@ const SECTION_3: SectionDescriptor = {
 }
 
 /**
- * §4 — Geographic focus. REQUIRED. Lists are seeder-inferable; cross-border
- * framing rules need client input.
+ * §4 — Geographic focus. Only the IGNORE list survives, for the same reason as §3: a prohibition
+ * is an asserted rule, a preference is not.
  */
 const SECTION_4: SectionDescriptor = {
   id: 'section_4',
@@ -355,259 +231,19 @@ const SECTION_4: SectionDescriptor = {
   kind: 'editable',
   fields: [
     {
-      key: 'section_4.primary_regions',
-      label: 'Primary regions',
-      control: 'multi_string_list',
-      helperText: 'Regions with the most coverage',
-      defaultMarker: 'INFERRED',
-      validation: { minItems: 1 },
-    },
-    {
-      key: 'section_4.secondary_regions',
-      label: 'Secondary regions',
-      control: 'multi_string_list',
-      helperText: 'Regions with regular coverage',
-      defaultMarker: 'INFERRED',
-    },
-    {
       key: 'section_4.ignore_regions',
       label: 'Ignore regions',
       control: 'multi_string_list',
       helperText: 'Skip stories from these regions unless globally relevant',
       defaultMarker: 'INFERRED',
     },
-    {
-      key: 'section_4.cross_border_framing_rules',
-      label: 'Diaspora / cross-border framing rules',
-      control: 'free_text',
-      helperText: 'How home-country news is framed for diaspora and vice versa',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
   ],
 }
 
 /**
- * §5 — Story format mix. REQUIRED. Free-text grid; the seeder proposes 3-6
- * formats from sample analysis. AM validates with the client during the
- * operational interview. Storing the grid as a multi-line text blob keeps
- * the structured-editor v1 simple — future enhancement: typed format rows.
- */
-const SECTION_5: SectionDescriptor = {
-  id: 'section_5',
-  number: '5',
-  title: 'Story format mix',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_5.format_mix',
-      label: 'Format mix',
-      control: 'free_text',
-      helperText:
-        'One block per format: format name, what it is, target %, target word count, structural rules. Should sum to ~100%.',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-  ],
-}
-
-/**
- * §6 — Voice operational constraints. Mechanical/quantitative limits not
- * captured in the master lens. Headline word count and case are seeder-
- * inferable from sample analysis; structural labels often need interview
- * confirmation.
- */
-const SECTION_6: SectionDescriptor = {
-  id: 'section_6',
-  number: '6',
-  title: 'Voice operational constraints',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_6.headline_word_count_target',
-      label: 'Headline word count — target',
-      control: 'single_line_text',
-      helperText: 'e.g. "8-12"',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_6.headline_word_count_max',
-      label: 'Headline word count — max',
-      control: 'number',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_6.headline_case',
-      label: 'Headline case',
-      control: 'select',
-      selectOptions: [
-        { value: 'title_case', label: 'Title case' },
-        { value: 'sentence_case', label: 'Sentence case' },
-        { value: 'mixed', label: 'Mixed' },
-      ],
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_6.max_sentence_length',
-      label: 'Max sentence length (words)',
-      control: 'number',
-      helperText: 'Default: 30',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'section_6.max_paragraph_length',
-      label: 'Max paragraph length (sentences)',
-      control: 'number',
-      helperText: 'Default: 4',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'section_6.structural_labels',
-      label: 'Structural labels',
-      control: 'multi_string_list',
-      helperText: 'Recurring section labels the publication uses (e.g. "Why it matters")',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_6.global_llm_tic_ban_list',
-      label: 'Global LLM-tic ban list',
-      control: 'read_only_static',
-      helperText:
-        'Always enforced across all clients — not per-client. ("delve", "tapestry", "navigate the complexities", "in today\'s fast-paced world", "ever-evolving", "crucial", "robust", "leverage" (verb), "in conclusion", "it\'s worth noting", "moreover", "furthermore", "a testament to")',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-  ],
-}
-
-/**
- * §7 — Cadence & timing. Volume/timing fields. Most are seeder-inferable from
- * the public site's publishing pattern; weekend/holiday policies sometimes
- * need interview confirmation.
- */
-const SECTION_7: SectionDescriptor = {
-  id: 'section_7',
-  number: '7',
-  title: 'Cadence & timing',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_7.stories_per_day_target',
-      label: 'Stories per day (target)',
-      control: 'number',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_7.stories_per_day_cap',
-      label: 'Stories per day (cap)',
-      control: 'number',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_7.peak_publishing_windows',
-      label: 'Peak publishing windows',
-      control: 'multi_line_text',
-      helperText: "Reader's local time, e.g. '7-9am IST, 12-2pm IST, 6-8pm IST'",
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_7.weekend_policy',
-      label: 'Weekend policy',
-      control: 'select',
-      selectOptions: [
-        { value: 'same_volume', label: 'Same volume' },
-        { value: 'reduced', label: 'Reduced (specify in notes)' },
-        { value: 'off', label: 'Off' },
-      ],
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_7.holiday_calendar',
-      label: 'Holiday calendar',
-      control: 'single_line_text',
-      helperText: 'Country/region whose holidays are observed',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_7.embargo_handling',
-      label: 'Embargo handling',
-      control: 'select',
-      selectOptions: [
-        { value: 'wait_for_embargo', label: 'Wait for embargo' },
-        { value: 'publish_at_embargo', label: 'Publish at embargo time' },
-        { value: 'case_by_case', label: 'Case-by-case' },
-      ],
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-  ],
-}
-
-/**
- * §8 — Breaking news rules. Almost entirely interview-driven; the seeder
- * cannot reliably infer breaking-news posture from public-site samples.
- */
-const SECTION_8: SectionDescriptor = {
-  id: 'section_8',
-  number: '8',
-  title: 'Breaking news rules',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_8.run_breaking_lane',
-      label: 'Run a real-time breaking-news lane?',
-      control: 'select',
-      selectOptions: [
-        { value: 'yes', label: 'Yes' },
-        { value: 'no', label: 'No' },
-      ],
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_8.breaking_news_triggers',
-      label: 'Breaking-news triggers',
-      control: 'multi_string_list',
-      helperText: 'When the publish-fast lane activates (wire reports, social signals, entity mentions, custom)',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_8.time_to_publish_target',
-      label: 'Time-to-publish target',
-      control: 'single_line_text',
-      helperText: 'e.g. "<30 min from signal"',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_8.breaking_min_sources',
-      label: 'Breaking — minimum independent sources',
-      control: 'number',
-      helperText: 'Recommend 2',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'section_8.breaking_source_tier_required',
-      label: 'Breaking — source tier required',
-      control: 'select',
-      selectOptions: [
-        { value: 'tier1_only', label: 'Tier-1 only' },
-        { value: 'tier1_or_tier2_with_corroboration', label: 'Tier-1 or tier-2 with corroboration' },
-      ],
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_8.breaking_single_source_social_policy',
-      label: 'Breaking — single-source social policy',
-      control: 'select',
-      selectOptions: [
-        { value: 'hold', label: 'Hold' },
-        { value: 'publish_with_attribution', label: 'Publish with explicit attribution' },
-        { value: 'never_publish', label: 'Never publish' },
-      ],
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-  ],
-}
-
-/**
- * §9 — Sourcing & verification standards. Region-specific tier-1 source list
- * is seeder-inferable from the lens; named-source rules and anonymous-source
- * policy usually need interview confirmation.
+ * §9 — Sourcing & verification standards. The three surviving fields are standards the agent is
+ * told to hold itself to. Attribution rules, named-source requirements and the region-specific
+ * tier-1 list were never consulted by the verification module they were written for.
  */
 const SECTION_9: SectionDescriptor = {
   id: 'section_9',
@@ -623,25 +259,6 @@ const SECTION_9: SectionDescriptor = {
       defaultMarker: 'DEFAULT_APPLIED',
     },
     {
-      key: 'section_9.named_sources_required_for',
-      label: 'Named sources required for',
-      control: 'multi_select',
-      selectOptions: [
-        { value: 'all_quotes', label: 'All quotes' },
-        { value: 'numerical_claims', label: 'Numerical claims' },
-        { value: 'forward_looking_statements', label: 'Forward-looking statements' },
-        { value: 'other', label: 'Other (note in attribution rules)' },
-      ],
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_9.attribution_rules',
-      label: 'Attribution rules',
-      control: 'free_text',
-      helperText: 'House style for linking + crediting the publication that broke the story',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
       key: 'section_9.anonymous_source_policy',
       label: 'Anonymous source policy',
       control: 'free_text',
@@ -655,19 +272,13 @@ const SECTION_9: SectionDescriptor = {
       helperText: 'Inline edit + log? Separate corrections page? Time window for silent fixes?',
       defaultMarker: 'NEEDS_INTERVIEW',
     },
-    {
-      key: 'section_9.region_specific_tier1_sources',
-      label: 'Region-specific tier-1 sources',
-      control: 'multi_line_text',
-      helperText: 'Publications the verification module should treat as tier-1 for this client',
-      defaultMarker: 'INFERRED',
-    },
   ],
 }
 
 /**
- * §10 — Commercial & political guardrails. Almost entirely interview-driven —
- * sponsors, political alignment, COI disclosures, banned framings.
+ * §10 — Commercial & political guardrails. Three of four survive. `banned_framings` was the
+ * casualty: it reads like a red line but no prompt carried it, and §15 red lines (which does
+ * reach the agent) is where a framing prohibition now has to go.
  */
 const SECTION_10: SectionDescriptor = {
   id: 'section_10',
@@ -702,174 +313,15 @@ const SECTION_10: SectionDescriptor = {
       helperText: 'Topics requiring disclosure (e.g. parent company, investors, prior employment)',
       defaultMarker: 'NEEDS_INTERVIEW',
     },
-    {
-      key: 'section_10.banned_framings',
-      label: 'Banned framings',
-      control: 'multi_string_list',
-      helperText: 'Specific framings to never use (e.g. "never frame remittance flows as brain drain")',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
   ],
 }
 
 /**
- * §11 — Visual identity. Hero image style and palette are seeder-inferable
- * from existing samples; alt-text / caption rules sometimes need confirmation.
- */
-const SECTION_11: SectionDescriptor = {
-  id: 'section_11',
-  number: '11',
-  title: 'Visual identity',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_11.hero_image_style',
-      label: 'Hero image style',
-      control: 'select',
-      selectOptions: [
-        { value: 'photorealistic', label: 'Photorealistic' },
-        { value: 'illustration', label: 'Illustration' },
-        { value: 'photo_overlay', label: 'Photo + overlay' },
-        { value: 'stock_only', label: 'Stock-photo only' },
-        { value: 'mixed', label: 'Mixed' },
-      ],
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_11.image_source_preferences',
-      label: 'Image source preferences',
-      control: 'select',
-      selectOptions: [
-        { value: 'ai_ok', label: 'AI-generated OK' },
-        { value: 'stock_only', label: 'Stock-only' },
-        { value: 'licensed_only', label: 'Licensed only' },
-        { value: 'mixed', label: 'Mixed' },
-      ],
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_11.ai_image_visual_cues',
-      label: 'Visual cues for AI-generated images',
-      control: 'free_text',
-      helperText: 'Brand palette, mood, style references',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_11.alt_text_rules',
-      label: 'Alt-text rules',
-      control: 'free_text',
-      helperText: 'Required? Length? Descriptive vs. interpretive?',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_11.caption_rules',
-      label: 'Caption rules',
-      control: 'free_text',
-      helperText: 'Required? Format? Attribution required?',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-  ],
-}
-
-/**
- * §12 — Translation. Target language list is seeder-inferable from public
- * site; per-language voice and timing usually need confirmation.
- */
-const SECTION_12: SectionDescriptor = {
-  id: 'section_12',
-  number: '12',
-  title: 'Translation',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_12.target_languages',
-      label: 'Target languages',
-      control: 'multi_select',
-      helperText: 'In priority order',
-      selectOptions: [
-        { value: 'english', label: 'English' },
-        { value: 'arabic', label: 'Arabic' },
-        { value: 'urdu', label: 'Urdu' },
-        { value: 'hindi', label: 'Hindi' },
-        { value: 'mandarin', label: 'Mandarin' },
-        { value: 'other', label: 'Other (note below)' },
-      ],
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_12.per_language_voice_notes',
-      label: 'Per-language voice notes',
-      control: 'free_text',
-      helperText: 'If voice differs by language',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_12.translation_timing',
-      label: 'Translation timing',
-      control: 'select',
-      selectOptions: [
-        { value: 'all_simultaneous', label: 'All languages publish simultaneously' },
-        { value: 'primary_first_delay', label: 'Primary first, others within X hours' },
-      ],
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-  ],
-}
-
-/**
- * §13 — Distribution. EVERY field is permanently NEEDS_TECH (R23). CMS and
- * social credentials are handled offline by engineering with the client's
- * tech team via secure vault; only credential IDs appear in this file in
- * future versions. v1 ships this section as disabled placeholders.
- */
-const SECTION_13: SectionDescriptor = {
-  id: 'section_13',
-  number: '13',
-  title: 'Distribution',
-  kind: 'needs_tech_section',
-  fields: [
-    {
-      key: 'section_13.primary_destination',
-      label: 'Primary destination',
-      control: 'needs_tech_only',
-      alwaysMarker: 'NEEDS_TECH',
-      helperText: 'WordPress / Ghost / custom CMS / direct social / all — handled offline',
-    },
-    {
-      key: 'section_13.cms_credential_id',
-      label: 'CMS credential ID',
-      control: 'needs_tech_only',
-      alwaysMarker: 'NEEDS_TECH',
-      helperText: 'References secure vault; not stored here',
-    },
-    {
-      key: 'section_13.social_channels',
-      label: 'Social channels',
-      control: 'needs_tech_only',
-      alwaysMarker: 'NEEDS_TECH',
-      helperText: 'X/Twitter, LinkedIn, Instagram, other — handled offline',
-    },
-    {
-      key: 'section_13.social_credential_id',
-      label: 'Social credential ID',
-      control: 'needs_tech_only',
-      alwaysMarker: 'NEEDS_TECH',
-      helperText: 'References secure vault; not stored here',
-    },
-    {
-      key: 'section_13.scheduling_rules',
-      label: 'Scheduling rules',
-      control: 'needs_tech_only',
-      alwaysMarker: 'NEEDS_TECH',
-      helperText: 'Publish immediately / batch at peak windows / spaced X minutes — handled offline',
-    },
-  ],
-}
-
-/**
- * §14 — Escalation & human review. Default = fully autonomous. Override only
- * what needs a human gate. Escalation contact info almost always needs
- * interview confirmation.
+ * §14 — Escalation & human review. The two "always review" triggers survive because the agent is
+ * told about them. The escalation CONTACT fields (name, email, Slack, SLA) and the confidence
+ * threshold do not: nothing routes to a human on this signal today, so the contact details were a
+ * record with no reader. Deleting them is the sharpest edge of "wired only, strictly" — an
+ * operator who needs to record who to call now has nowhere in this document to do it.
  */
 const SECTION_14: SectionDescriptor = {
   id: 'section_14',
@@ -891,60 +343,40 @@ const SECTION_14: SectionDescriptor = {
       helperText: 'Stories with specific keywords (e.g. "investigation", "lawsuit", "fraud")',
       defaultMarker: 'NEEDS_INTERVIEW',
     },
-    {
-      key: 'section_14.review_confidence_threshold',
-      label: 'Always review — confidence threshold',
-      control: 'number',
-      helperText: 'Stories where confidence score falls below this value',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'section_14.review_beats',
-      label: 'Always review — beats',
-      control: 'multi_string_list',
-      helperText: 'Beats where every story is routed to human review',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_14.review_other',
-      label: 'Always review — other',
-      control: 'free_text',
-      helperText: 'Free-text escalation conditions',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_14.escalation_contact_name',
-      label: 'Escalation contact — name',
-      control: 'single_line_text',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_14.escalation_contact_email',
-      label: 'Escalation contact — email',
-      control: 'single_line_text',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_14.escalation_contact_slack_whatsapp',
-      label: 'Escalation contact — Slack / WhatsApp',
-      control: 'single_line_text',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
-    {
-      key: 'section_14.escalation_sla',
-      label: 'Escalation SLA',
-      control: 'single_line_text',
-      helperText: 'Max time to respond',
-      defaultMarker: 'NEEDS_INTERVIEW',
-    },
   ],
 }
 
 /**
- * §15 — Standing editorial guidance. The memory bootstrap. Operational dos /
- * don'ts captured at the interview wrap-up. Free-form prose blocks; the
- * seeder can prefill from the master lens but most content is interview-
- * driven.
+ * §15 — Standing editorial guidance. RETAINED IN FULL (Andre, 2026-08-10).
+ *
+ * The first cut of ENG-241 kept only `red_lines` and deleted the other three as unread. Andre
+ * caught it smoke-testing the PR: `things_we_always_do` on Daman Markets carries
+ * "every factual claim must be followed by a superscript citation marker… every article opens
+ * with a 3-point summary… backlink to existing Daman Markets articles" — a real, specific
+ * production standard, and it had never reached the writer.
+ *
+ * That is true on every live client, and none of it is voice:
+ *   A47 News      — caption ends on a question + ⇩; hard facts only from Gulf News / Khaleej
+ *                   Times / The National / WAM; two-person verification on visa and labour law
+ *   berita ks     — direct quotes; full titles for senior figures; quote officials verbatim
+ *                   without adding opinion
+ *   Daman Markets — superscript citations; 3-point opening summary; every global event tied to
+ *                   Gulf relevance; body opens on mechanism, never scene-setting
+ *   Myco Sports   — 4–5 question FAQ to close; dramatic opening hook; mid-article streaming promo
+ *   South Era Net — multi-source by default; single-sourcing stated in copy; distress warnings
+ *   takaful emarat— plain language, no jargon; headers and bullets; FAQ before the CTA
+ *
+ * WHY THIS IS NOT A DUPLICATE OF THE HOUSE LENS
+ * --------------------------------------------
+ * Both reach the agent in one prompt, so overlap here is the exact failure ENG-258 fixed (§6's
+ * `max_sentence_length` contradicting the lens constraints block). It does not recur, because the
+ * split is categorical: the LENS carries voice — tone, perspective, audience, topics. §15 carries
+ * OPERATIONS — citation format, article structure, verification procedure, what closes a piece.
+ * A writer needs both and they cannot contradict, because they describe different things.
+ *
+ * The seeder prompt enforces the split at the source ("stylistic guidance does NOT belong here —
+ * that's lens territory"). If a future seeder run puts tone into §15, THAT is the regression to
+ * catch, and it is a prompt bug rather than a schema one.
  */
 const SECTION_15: SectionDescriptor = {
   id: 'section_15',
@@ -983,234 +415,11 @@ const SECTION_15: SectionDescriptor = {
   ],
 }
 
-// ────────────────────────────────────────────────────────────
-// Appendices A–D — read-only boilerplate
-// ────────────────────────────────────────────────────────────
-
-const APPENDIX_A: SectionDescriptor = {
-  id: 'appendix_a',
-  number: 'A',
-  title: 'What A47 commits to',
-  kind: 'appendix',
-  fields: [
-    {
-      key: 'appendix_a.story_production_sla',
-      label: 'Story production SLA',
-      control: 'read_only_static',
-      helperText: '<X hours batch lane; <30 min breaking lane (if enabled)',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_a.voice_fidelity_target',
-      label: 'Voice fidelity target',
-      control: 'read_only_static',
-      helperText: '95%+ alignment with master house lens; measured monthly',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_a.verification_commitment',
-      label: 'Verification commitment',
-      control: 'read_only_static',
-      helperText: 'Zero unverified claims; multi-source corroboration on every published story',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_a.pipeline_uptime',
-      label: 'Pipeline uptime',
-      control: 'read_only_static',
-      helperText: '99.5%',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_a.feedback_turnaround',
-      label: 'Feedback turnaround',
-      control: 'read_only_static',
-      helperText: 'Standing guidance reflected in next-day output',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-  ],
-}
-
-const APPENDIX_B: SectionDescriptor = {
-  id: 'appendix_b',
-  number: 'B',
-  title: 'Updating this document',
-  kind: 'appendix',
-  fields: [
-    {
-      key: 'appendix_b.substantive_updates_policy',
-      label: 'Substantive operational updates',
-      control: 'read_only_static',
-      helperText:
-        'Beats, banned topics, breaking-news rules — trigger a 24h refresh cycle. Submit at least 48h before live.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_b.minor_updates_policy',
-      label: 'Minor updates',
-      control: 'read_only_static',
-      helperText: 'Cadence, distribution endpoints, escalation contacts — hot-reloaded within the hour.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_b.reference_sample_updates_policy',
-      label: 'Reference sample updates',
-      control: 'read_only_static',
-      helperText: 'Trigger the full lens onboarding process again. Allow 1-2 weeks for completion.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_b.how_to_submit_changes',
-      label: 'How to submit changes',
-      control: 'read_only_static',
-      helperText: 'Edit in shared workspace / send updated version to your A47 contact / via dashboard when available.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-  ],
-}
-
-const APPENDIX_C: SectionDescriptor = {
-  id: 'appendix_c',
-  number: 'C',
-  title: 'How the master house lens is generated',
-  kind: 'appendix',
-  fields: [
-    {
-      key: 'appendix_c.process_summary',
-      label: 'Process summary',
-      control: 'read_only_static',
-      helperText:
-        '4-step onboarding: sample collection → sample-based extraction (House Lens Seeder) → onboarding interview (~55 min) → synthesis & master generation.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_c.signoff_gate',
-      label: 'Sign-off gate',
-      control: 'read_only_static',
-      helperText:
-        "The Definitive marker is the autonomous-publish gate. Below the bar: writer output goes through human review. Above the bar: system publishes per Section 14 rules.",
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_c.refresh_cadence',
-      label: 'Refresh cadence',
-      control: 'read_only_static',
-      helperText:
-        'Default every 6-12 months. Triggered earlier by editorial pivots, sample refreshes, editorial owner changes, or persistent voice drift.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-  ],
-}
-
-const APPENDIX_D: SectionDescriptor = {
-  id: 'appendix_d',
-  number: 'D',
-  title: 'How this file itself is generated',
-  kind: 'appendix',
-  fields: [
-    {
-      key: 'appendix_d.step_1_config_seeder',
-      label: 'Step 1 — Config Seeder',
-      control: 'read_only_static',
-      helperText:
-        'Reads master house lens + samples + interview transcript + client metadata. Produces a draft with ~60-70% of fields populated from inference and defaults.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_d.step_2_operational_interview',
-      label: 'Step 2 — Operational onboarding interview (~45 min)',
-      control: 'read_only_static',
-      helperText:
-        'Second structured interview scoped to business-rule sections the seeder cannot infer: banned beats, breaking news, commercial guardrails, sourcing standards beyond defaults, escalation rules.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_d.step_3_tech_handoff',
-      label: 'Step 3 — Tech handoff (parallel)',
-      control: 'read_only_static',
-      helperText:
-        "Distribution credentials handled separately by engineering with the client's tech team via secure channel. Only credential IDs appear in this file.",
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'appendix_d.step_4_synthesis_signoff',
-      label: 'Step 4 — Synthesis & sign-off',
-      control: 'read_only_static',
-      helperText:
-        'AM merges seeder draft + interview answers + tech-confirmed integration details. Client reviews on a 15-min call and approves. Autonomous-publish eligibility activates per §14.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-  ],
-}
-
-
-// ────────────────────────────────────────────────────────────
-// §16–§19 — Brand research (U17)
-//
-// NO MIGRATION. The section spec is a ReadonlyArray in code and the payload is jsonb, so a new
-// section is a code change and nothing else. That property is why the guideline was worth
-// reviving rather than replacing.
-//
-// Everything the ingestion pipeline learns lands here with marker `INFERRED`, and
-// `transitionMarkerOnEdit()` flips a field to `confirmed by AM` the instant an operator touches
-// it. That is the whole "every AI-guessed field is marked and confirmable" requirement: not a
-// separate provenance system, just the marker that was already there.
-// ────────────────────────────────────────────────────────────
-
-/** §16 — what the brand LOOKS like. Seeded from the vision extractor over mirrored images. */
-const SECTION_16: SectionDescriptor = {
-  id: 'section_16',
-  number: '16',
-  title: 'Visual identity',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_16.palette',
-      label: 'Palette',
-      control: 'multi_string_list',
-      helperText:
-        'Hex colours, most prominent first. Seeded from the brand\'s own stylesheet where we could read it, and from vision analysis of their posts where we could not.',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_16.typography',
-      label: 'Typography',
-      control: 'multi_line_text',
-      helperText: 'Typefaces and how they are used — weights, serif/sans, character.',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_16.composition',
-      label: 'Composition',
-      control: 'multi_line_text',
-      helperText: 'Framing, spacing, how subjects sit in frame.',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_16.photography_style',
-      label: 'Photography style',
-      control: 'multi_line_text',
-      helperText: 'Lighting, colour grade, depth of field.',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_16.mood',
-      label: 'Mood',
-      control: 'single_line_text',
-      helperText: 'Warm / clinical / premium / playful.',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_16.recurring_subjects',
-      label: 'Recurring subjects',
-      control: 'multi_string_list',
-      helperText: 'What appears again and again: people, product, environment.',
-      defaultMarker: 'INFERRED',
-    },
-  ],
-}
-
-/** §17 — who else is in this space, and how this brand is not them. */
+/**
+ * §17 — Competitive landscape. Only COMPETITORS survives; it is in the agent's brand document.
+ * Differentiation and category conventions were written by the deep-research pass and read by
+ * nobody, so the research no longer writes them (`guideline-research.ts`).
+ */
 const SECTION_17: SectionDescriptor = {
   id: 'section_17',
   number: '17',
@@ -1224,122 +433,69 @@ const SECTION_17: SectionDescriptor = {
       helperText: 'Who the client is measured against, whether or not they would say so.',
       defaultMarker: 'INFERRED_NEEDS_VALIDATION',
     },
-    {
-      key: 'section_17.differentiation',
-      label: 'Differentiation',
-      control: 'multi_line_text',
-      helperText: 'What this brand does that the others do not. Confirm this one with the client.',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_17.category_conventions',
-      label: 'Category conventions to avoid',
-      control: 'multi_string_list',
-      helperText: 'The clichés of the category — the things everyone in it says.',
-      defaultMarker: 'INFERRED',
-    },
-  ],
-}
-
-/** §18 — who the content is actually for. */
-const SECTION_18: SectionDescriptor = {
-  id: 'section_18',
-  number: '18',
-  title: 'Audience research',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_18.primary_audience',
-      label: 'Primary audience',
-      control: 'multi_line_text',
-      helperText: 'Who the brand is talking to, in their own terms.',
-      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
-    },
-    {
-      key: 'section_18.audience_signals',
-      label: 'Observed audience signals',
-      control: 'multi_string_list',
-      helperText: 'What the engagement data and comments actually show — not what the brand hopes.',
-      defaultMarker: 'INFERRED',
-    },
-    {
-      key: 'section_18.platform_mix',
-      label: 'Where the audience is',
-      control: 'multi_string_list',
-      helperText: 'Platforms, ranked by where this audience actually engages.',
-      defaultMarker: 'INFERRED',
-    },
   ],
 }
 
 /**
- * §19 — where all of this came from.
- *
- * Read-only. An operator reading §16 and asking "how do you know that?" should not have to ask
- * anyone. Research that cannot be traced is research that cannot be trusted, and this guideline
- * is loaded into an agent's system prompt as ground truth.
- */
-const SECTION_19: SectionDescriptor = {
-  id: 'section_19',
-  number: '19',
-  title: 'Source provenance',
-  kind: 'editable',
-  fields: [
-    {
-      key: 'section_19.sources',
-      label: 'Sources ingested',
-      control: 'multi_string_list',
-      helperText: 'Every account, channel and URL this research was drawn from.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'section_19.ingested_at',
-      label: 'Ingested at',
-      control: 'single_line_text',
-      helperText: 'Brand accounts change. Research has a shelf life; this is when the clock started.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-    {
-      key: 'section_19.asset_count',
-      label: 'Reference images mirrored',
-      control: 'number',
-      helperText:
-        'Held in our own storage, not hotlinked — the origin CDN urls are signed and expire.',
-      defaultMarker: 'DEFAULT_APPLIED',
-    },
-  ],
-}
-
-/**
- * Full spec — 19 sections + 4 appendices (23 entries, length pinned by
- * `editorial-guideline-schema.test.ts`), in render order. Consumed by the
- * structured editor (U6), the validator (U3), and the markdown renderer (U3).
- *
- * §16–§19 are the brand-research sections (U17). Adding them cost NO migration: the spec is a
- * ReadonlyArray in code and the payload is jsonb.
+ * Full spec, in render order. Consumed by the structured editor (U6), the validator (U3), and the
+ * markdown renderer (U3).
  */
 export const EDITORIAL_GUIDELINE_SECTION_SPEC: ReadonlyArray<SectionDescriptor> = [
-  SECTION_1,
-  SECTION_2,
   SECTION_3,
   SECTION_4,
-  SECTION_5,
-  SECTION_6,
-  SECTION_7,
-  SECTION_8,
   SECTION_9,
   SECTION_10,
-  SECTION_11,
-  SECTION_12,
-  SECTION_13,
   SECTION_14,
   SECTION_15,
-  SECTION_16,
   SECTION_17,
-  SECTION_18,
-  SECTION_19,
-  APPENDIX_A,
-  APPENDIX_B,
-  APPENDIX_C,
-  APPENDIX_D,
 ]
+
+// ────────────────────────────────────────────────────────────
+// The audit — why each field is still here
+// ────────────────────────────────────────────────────────────
+
+/**
+ * The read site for every field in the spec. This is the ENG-241 admission criterion made
+ * executable: a guideline field EARNS its place by being read by a prompt or a gate, and the
+ * evidence names the reader.
+ *
+ * `editorial-guideline-schema.test.ts` asserts this map and the spec cover exactly the same keys,
+ * in both directions — so deleting a field without deleting its evidence reds, and adding a field
+ * without naming a reader reds. That is the mutation test ENG-241 asked for; it cannot pass by
+ * being edited to agree with itself, because agreeing requires naming code.
+ *
+ * There is exactly ONE consumer: the chat agent, which receives all of these as prose through the
+ * approval-time `rendered_generation_markdown` snapshot (`GENERATION_VIEW_FIELD_KEYS`). `via` is
+ * kept as a field rather than assumed, so a second consumer arriving has to declare itself here
+ * instead of being discovered later by someone grepping.
+ *
+ * `readBy` must name a symbol something ACTUALLY CALLS. §16 was cut precisely because its reader
+ * had no caller — a read site inside unshipped code looks identical to a live one in a grep.
+ */
+export interface WiredFieldEvidence {
+  /** Which consumer reads it. */
+  readonly via: 'generation_view'
+  /** `file:symbol` of the code that performs the read. */
+  readonly readBy: string
+}
+
+export const WIRED_FIELD_EVIDENCE: Readonly<Record<string, WiredFieldEvidence>> = {
+  // The asserted business rules — rendered into `rendered_generation_markdown` at approval
+  // and served to the agent by `brand-identity.ts:loadApprovedEditorialGuideline`.
+  'section_3.banned_beats': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_4.ignore_regions': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_9.min_independent_sources': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_9.anonymous_source_policy': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_9.correction_policy': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_10.sponsor_sensitive_topics': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_10.political_alignment': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_10.coi_disclosures': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_14.review_named_entities': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_14.review_keywords': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_15.things_we_always_do': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_15.things_we_never_do': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_15.recurring_operational_rules': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_15.red_lines': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  'section_17.competitors': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+
+}

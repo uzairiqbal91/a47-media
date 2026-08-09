@@ -10,10 +10,15 @@ import { Button } from '@/components/ui/button'
  *
  * Kicks the staff-triggered brand deep-research pass (`POST /api/clients/[id]/brand-research`) and
  * polls it to completion (`GET`). The pass sweeps the live web for competitors / audience /
- * positioning and merges the findings into the guideline's §17/§18/§19 as
- * `INFERRED_NEEDS_VALIDATION` — never overwriting a field a human already confirmed. Re-runnable;
- * cost-capped server-side. On completion it fires `onCompleted` so the host can refresh the
- * guideline editor to surface the newly-seeded, confirm-me fields.
+ * positioning and merges what it can into the guideline as `INFERRED_NEEDS_VALIDATION` — never
+ * overwriting a field a human already confirmed. Re-runnable; cost-capped server-side. On
+ * completion it fires `onCompleted` so the host can refresh the guideline editor.
+ *
+ * ENG-241 shrank what this sweep can deliver, and the copy below says so honestly. Only
+ * §17.competitors still has a field; differentiation, category conventions, audience, platform mix
+ * and the §19 source provenance were deleted from the schema as unread, so the engine still
+ * researches them and `guideline-research.ts` logs them as discarded. Promising the operator
+ * "audience and positioning" would be promising a field that no longer exists.
  */
 
 interface ResearchRun {
@@ -79,10 +84,15 @@ export function BrandResearchPanel({ workspaceId, onCompleted }: BrandResearchPa
       setRun(next)
       // Fire onCompleted exactly once on the running → completed transition.
       if (next && next.status === 'completed' && lastStatusRef.current === 'running') {
+        // Deliberately does NOT assert that competitors were flagged. Since ENG-241 the merge has
+        // one field left and two ways to decline it (nothing found, or §17 already confirmed by a
+        // human), so a completed sweep that changed nothing is an ordinary outcome — and the run
+        // row carries no column that would let this toast tell the two apart. Copy that is true
+        // either way beats copy that sends staff looking for a §17 edit that was never made.
         toast.success(
           `Research complete — ${next.sources?.length ?? 0} source${
             (next.sources?.length ?? 0) === 1 ? '' : 's'
-          }. Review the flagged §17/§18 fields.`,
+          }. Check §17 for anything newly flagged for review.`,
         )
         onCompleted?.()
       }
@@ -161,10 +171,10 @@ export function BrandResearchPanel({ workspaceId, onCompleted }: BrandResearchPa
             <h4 className="font-display text-sm font-semibold text-foreground">Deep research</h4>
           </div>
           <p className="font-sans text-xs text-muted-foreground">
-            Sweep the live web for competitors, audience, and positioning. Findings seed §17/§18
-            marked <span className="font-medium">needs validation</span> — nothing you&apos;ve
-            confirmed is overwritten, and the agent keeps using the approved guideline until you
-            review and re-approve.
+            Sweep the live web for this brand&apos;s competitors. Findings seed §17 marked{' '}
+            <span className="font-medium">needs validation</span> — nothing you&apos;ve confirmed is
+            overwritten, and the agent keeps using the approved guideline until you review and
+            re-approve.
           </p>
         </div>
         <Button onClick={handleRun} disabled={starting || isRunning} className="gap-2 shrink-0">
@@ -181,7 +191,7 @@ export function BrandResearchPanel({ workspaceId, onCompleted }: BrandResearchPa
         <div className="flex items-center gap-2 text-xs text-emerald-700">
           <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
           Last run found {run.sources?.length ?? 0} source
-          {(run.sources?.length ?? 0) === 1 ? '' : 's'}. Review the flagged §17/§18 fields.
+          {(run.sources?.length ?? 0) === 1 ? '' : 's'}. Review the flagged §17 competitors.
         </div>
       )}
       {run && run.status === 'failed' && (

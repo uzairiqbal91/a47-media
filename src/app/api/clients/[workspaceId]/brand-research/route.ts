@@ -22,7 +22,7 @@ import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guidelin
  *
  * POST kicks a run and returns immediately with a run id (fire-and-forget via `after()`, the same
  * pattern the reel routes use); GET polls the latest run. The work — competitor / audience /
- * positioning search + synthesis + merge into §17/§18/§19 — happens AFTER the response so it
+ * positioning search + synthesis + merge into §17.competitors — happens AFTER the response so it
  * survives the 300s ceiling and a closed tab (the GET poll surfaces the result). Implemented on
  * Vercel async/poll, NOT the deferred durable runtime.
  *
@@ -44,10 +44,10 @@ const RUN_TTL_MS = 360_000
 type Params = { params: Promise<{ workspaceId: string }> }
 
 /** Did the research actually land on the guideline? Drives the run's terminal status. */
-type MergeOutcome = 'merged' | 'no_guideline' | 'cas_miss'
+type MergeOutcome = 'merged' | 'no_changes' | 'no_guideline' | 'cas_miss'
 
 /**
- * Re-read the current guideline version, merge the research into §17/§18/§19 (respecting confirmed
+ * Re-read the current guideline version, merge the research into §17.competitors (respecting confirmed
  * markers), and CAS-update.
  *
  * ─── Never touches the approved snapshot (review #354) ───
@@ -83,7 +83,25 @@ async function mergeResearchIntoCurrentGuideline(
     return 'no_guideline'
   }
 
-  const merged = mergeDeepResearchIntoGuideline(payload, result.findings, result.sources)
+  const { payload: merged, wroteFields } = mergeDeepResearchIntoGuideline(
+    payload,
+    result.findings,
+    result.sources,
+  )
+
+  // A merge that wrote nothing must not touch the row. Both of the merge's guards decline in
+  // ordinary operation — a sweep can find no competitors, and §17 is `confirmed by AM` on every
+  // workspace whose operator has already reviewed it once — and persisting anyway would bump
+  // `version` past `version_at_approval` on an identical payload. That lights the "Edited since
+  // approval" banner and asks a human to re-approve a zero-byte diff. Distinct from `cas_miss`:
+  // nothing was superseded and there is nothing to retry, so the run is honestly complete.
+  if (wroteFields.length === 0) {
+    console.info('[brand-research] sweep merged no fields — leaving the guideline untouched', {
+      workspaceId,
+      competitorsFound: result.findings.competitors.length,
+    })
+    return 'no_changes'
+  }
 
   const updateFields: Record<string, unknown> = {
     json_payload: merged,
@@ -105,7 +123,7 @@ async function mergeResearchIntoCurrentGuideline(
 
   // `.select()` is load-bearing: without it PostgREST returns `{ error: null }` for a 0-row match,
   // so a CAS miss (a human edited or approved mid-sweep) looked identical to success and the run
-  // still reported 'completed — review the flagged §17/§18 fields' over findings that were never
+  // still reported 'completed — review the flagged §17 competitors' over findings that were never
   // written. Detect the miss the way the sibling saver/approve paths do, and tell the caller.
   const { data: updatedRows, error } = await client
     .from('editorial_guideline_versions')
@@ -221,14 +239,20 @@ export async function POST(_req: NextRequest, { params }: Params) {
       }
 
       // A sweep whose findings never reached the guideline is NOT a completed run. Reporting it as
-      // one told staff to "review the flagged §17/§18 fields" that do not exist — and the pass is
+      // one told staff to "review the flagged §17 competitors" that do not exist — and the pass is
       // cheap and idempotent, so surfacing it as failed gives them the retry the panel already
       // renders. `sources`/`cost_usd` are still recorded: the spend happened either way.
+      //
+      // `no_changes` is the exception, and it is NOT a failure: the sweep ran, and the merge
+      // legitimately declined to write (no competitors found, or §17 already human-confirmed). A
+      // retry would find the same thing, so calling it failed would send staff round a loop that
+      // cannot converge. It completes with no error — the panel's copy is written to be true of a
+      // sweep that changed nothing as well as one that did.
       const { result, outcome } = locked.result
       await client
         .from('brand_research_runs')
         .update({
-          status: outcome === 'merged' ? 'completed' : 'failed',
+          status: outcome === 'merged' || outcome === 'no_changes' ? 'completed' : 'failed',
           error:
             outcome === 'cas_miss'
               ? 'merge_superseded'

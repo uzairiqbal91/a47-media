@@ -39,12 +39,25 @@ vi.mock('@/lib/clients/editorial-guideline-persistence', () => ({
 vi.mock('@/lib/clients/editorial-guideline-markdown-renderer', () => ({
   renderGuidelineMarkdown: vi.fn(() => '# rendered'),
 }))
+// Returns the REAL shape: `{ payload, wroteFields }`. The route branches on `wroteFields` to
+// decide whether to touch the row at all, so a mock that returns a bare payload (as this one did
+// until ENG-241's review) is not a simplification — it removes the field under test.
 vi.mock('@/lib/clients/guideline-research', () => ({
-  mergeDeepResearchIntoGuideline: vi.fn((payload) => ({ ...payload, merged: true })),
+  mergeDeepResearchIntoGuideline: vi.fn((payload) => ({
+    payload: { ...payload, merged: true },
+    wroteFields: ['section_17.competitors'],
+  })),
 }))
 vi.mock('@/lib/clients/brand-research-engine', () => ({
   runBrandDeepResearch: vi.fn(async () => ({
-    findings: {},
+    findings: {
+      competitors: ['Bernama'],
+      differentiation: '',
+      categoryConventions: [],
+      primaryAudience: '',
+      audienceSignals: [],
+      platformMix: [],
+    },
     sources: [{ url: 'https://x.test', title: 'X' }],
     costUsd: 0.05,
     searchesRun: 3,
@@ -63,6 +76,7 @@ vi.mock('@/lib/api/advisory-lock', () => ({
 import { createClient } from '@/lib/supabase/server'
 import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-client'
 import { getCurrentGuidelineVersion } from '@/lib/clients/editorial-guideline-persistence'
+import { mergeDeepResearchIntoGuideline } from '@/lib/clients/guideline-research'
 import { POST } from '@/app/api/clients/[workspaceId]/brand-research/route'
 
 const STAFF = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -227,6 +241,35 @@ describe('brand-research background merge — never blinds a live client', () =>
     expect(captured.runUpdate!.status).toBe('failed')
     expect(captured.runUpdate!.error).toBe('merge_superseded')
     // The spend still happened — record it either way.
+    expect(captured.runUpdate!.cost_usd).toBe(0.05)
+  })
+
+  /**
+   * ENG-241 regression. Before this ticket the merge had an unconditional §19 provenance write, so
+   * every successful sweep changed the payload and a version bump always meant new content. §19 was
+   * deleted and §17.competitors is now the only field left — and it declines in two ordinary cases
+   * (no competitors found, or §17 already `confirmed by AM`, which is the steady state after the
+   * first review).
+   *
+   * The row must then not be touched at all. Bumping `version` on an identical payload pushes it
+   * past `version_at_approval`, lights "Edited since approval — re-approve to update the agent",
+   * and asks a human to re-approve a zero-byte diff — the false "completed" the route's own comment
+   * says it exists to prevent. It is NOT a failure either: a retry would find the same thing.
+   */
+  it('writes NOTHING and still completes when the merge wrote no fields', async () => {
+    mockGuideline(true)
+    vi.mocked(mergeDeepResearchIntoGuideline).mockReturnValueOnce({
+      payload: { schema_version: 1, sections: {} } as never,
+      wroteFields: [],
+    })
+    const captured: Captured = {}
+    await runRouteAndBackgroundWork(captured, [{ id: 'v1' }])
+
+    // No version bump, no payload write — the guideline row is untouched.
+    expect(captured.guidelineUpdate).toBeUndefined()
+    // ...and the run is honestly complete, not a failure staff are invited to retry.
+    expect(captured.runUpdate!.status).toBe('completed')
+    expect(captured.runUpdate!.error).toBeNull()
     expect(captured.runUpdate!.cost_usd).toBe(0.05)
   })
 })

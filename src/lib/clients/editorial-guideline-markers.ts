@@ -45,6 +45,21 @@ export function resolveFieldMarker(
  *
  * `confirmed` deliberately merges both confirmation markers ('confirmed by AM' + 'confirmed by
  * interview') — the approver cares that a human vouched, not which route it came by.
+ *
+ * THE DENOMINATOR IS THE SPEC, AND ENG-241 CHANGED IT (2026-08-10)
+ * ----------------------------------------------------------------
+ * This walks `sections` — the spec — not the payload's own keys, so `total` is the number of fields
+ * the guideline HAS TODAY (15), not the number the stored payload contains. When the spec was ~122
+ * fields these were nearly the same number for a mature client; they are not any more.
+ *
+ * The consequence is worth stating because this tally is the approve dialog's one safeguard: a
+ * legacy guideline whose operator hand-confirmed dozens of values across §1–§19 now reports only
+ * the confirmations that fall inside the surviving 15. The count did not become wrong — it is the
+ * honest answer to "how much of what I am about to publish did a human vouch for", which is the
+ * question the dialog asks. But it is NOT a measure of the human effort in the stored document,
+ * and a low `confirmed` on an old client means "the reduction cut fields they had confirmed", not
+ * "nobody reviewed this". Do not reintroduce a payload-keyed denominator to make the number look
+ * better: it would count fields the approver cannot see and is not publishing.
  */
 export interface GuidelineMarkerSummary {
   /** A human vouched for it — by AM edit or interview. */

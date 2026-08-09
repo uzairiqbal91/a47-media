@@ -330,7 +330,7 @@ export function OnboardingFlow({
       <OnboardingSection
         index={4}
         title="Deep research (optional)"
-        description="Run this AFTER the guideline exists — it sweeps the live web to enrich §17/§18 (competitors, audience) with cited, needs-validation findings, then flags the guideline for a quick re-approval."
+        description="Run this AFTER the guideline exists — it sweeps the live web to enrich §17 competitors with cited, needs-validation findings, then flags the guideline for a quick re-approval."
       >
         <BrandResearchPanel workspaceId={basics.workspaceId} onCompleted={() => router.refresh()} />
       </OnboardingSection>

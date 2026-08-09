@@ -1,51 +1,137 @@
 /**
- * Tests for `src/lib/clients/editorial-guideline-schema.ts` (U2).
+ * Tests for `src/lib/clients/editorial-guideline-schema.ts` (U2, reduced by ENG-241).
  *
  * Coverage:
- *   - structural assertions on EDITORIAL_GUIDELINE_SECTION_SPEC: count, IDs,
- *     numbers, field-key uniqueness
- *   - per-section-kind invariants: §1 read-only metadata, §13 NEEDS_TECH
- *     sticky, appendices A–D read-only
- *   - transitionMarkerOnEdit: every (currentMarker × editSource) combo,
- *     plus the NEEDS_TECH stickiness rule
+ *   - the SURVIVOR PIN: the spec's field keys, held against an independently written list, so
+ *     deleting a field OR adding one back turns this file red (the ENG-241 mutation test)
+ *   - the EVIDENCE PIN: every spec field names the code that reads it, and every named field is
+ *     in the spec — a field cannot be added without pointing at its reader
+ *   - structural assertions: IDs, numbers, field-key uniqueness
+ *   - transitionMarkerOnEdit: every (currentMarker × editSource) combo, plus NEEDS_TECH
+ *     stickiness — still reachable through pre-reduction stored payloads
  */
 import { describe, it, expect } from 'vitest'
 import {
   EDITORIAL_GUIDELINE_SECTION_SPEC,
+  WIRED_FIELD_EVIDENCE,
   transitionMarkerOnEdit,
 } from '@/lib/clients/editorial-guideline-schema'
+import { GENERATION_VIEW_FIELD_KEYS } from '@/lib/clients/editorial-guideline-generation-view'
 import type { StatusMarker } from '@/types/database'
+
+/**
+ * The fifteen wired fields, written out here INDEPENDENTLY of the spec — not derived from it, not
+ * imported from the generation view. That independence is the whole point: ENG-241's deletion is
+ * only trustworthy if re-adding a field silently is impossible, so this list and the spec have to
+ * be edited together, deliberately, by someone who can name the reader.
+ *
+ * All fifteen reach the chat agent as prose via the approval snapshot — that is now the admission
+ * rule (Andre, 2026-08-10): a field survives only if the agent is given it.
+ *
+ * Two corrections are baked into this list, both worth remembering:
+ *   - §16's six visual fields were briefly here, because `resolveApprovedVisualSystem` reads them
+ *     and throws without them — then cut, because nothing calls that function. A read site inside
+ *     unshipped code is indistinguishable from a live one in a grep; the test is a live CALL PATH.
+ *   - §15 was briefly cut to `red_lines` alone, then restored in full: the other three carried
+ *     real production standards on every live client, and a smoke test caught it.
+ */
+const EXPECTED_SPEC_FIELD_KEYS: ReadonlyArray<string> = [
+  'section_3.banned_beats',
+  'section_4.ignore_regions',
+  'section_9.min_independent_sources',
+  'section_9.anonymous_source_policy',
+  'section_9.correction_policy',
+  'section_10.sponsor_sensitive_topics',
+  'section_10.political_alignment',
+  'section_10.coi_disclosures',
+  'section_14.review_named_entities',
+  'section_14.review_keywords',
+  'section_15.things_we_always_do',
+  'section_15.things_we_never_do',
+  'section_15.recurring_operational_rules',
+  'section_15.red_lines',
+  'section_17.competitors',
+]
+
+function specFieldKeys(): string[] {
+  return EDITORIAL_GUIDELINE_SECTION_SPEC.flatMap((s) => s.fields.map((f) => f.key))
+}
+
+// ────────────────────────────────────────────────────────────
+// The ENG-241 survivor pin + evidence pin
+// ────────────────────────────────────────────────────────────
+
+describe('EDITORIAL_GUIDELINE_SECTION_SPEC — the wired set (ENG-241)', () => {
+  it('carries EXACTLY the fifteen wired field keys — deleting or adding one reds this test', () => {
+    // Sorted compare, so a reorder in either list is not a failure but a membership change is.
+    expect([...specFieldKeys()].sort()).toEqual([...EXPECTED_SPEC_FIELD_KEYS].sort())
+  })
+
+  it('spans exactly the seven sections those fields live in', () => {
+    expect(EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.id)).toEqual([
+      'section_3',
+      'section_4',
+      'section_9',
+      'section_10',
+      'section_14',
+      'section_15',
+      'section_17',
+    ])
+  })
+
+  it('names a reader for every field it carries, and carries every field it names', () => {
+    // Both directions. One direction alone would let a deleted field keep stale evidence, or a
+    // new field slip in with none — and "no prompt or gate reads it" is the only admission rule
+    // this document has left.
+    expect([...specFieldKeys()].sort()).toEqual([...Object.keys(WIRED_FIELD_EVIDENCE)].sort())
+  })
+
+  it('gives every field a non-empty read site naming a real module', () => {
+    for (const [key, evidence] of Object.entries(WIRED_FIELD_EVIDENCE)) {
+      expect(evidence.readBy, key).toMatch(/^[\w-]+\.ts:\w+$/)
+    }
+  })
+
+  it('routes every field through the generation view — there is exactly one consumer', () => {
+    // A second `via` appearing here means a second consumer exists, which changes what
+    // `buildGenerationViewSpec` may filter and what approval's snapshot has to carry. It should
+    // not slip in as a one-line edit.
+    for (const [key, evidence] of Object.entries(WIRED_FIELD_EVIDENCE)) {
+      expect(evidence.via, key).toBe('generation_view')
+    }
+  })
+
+  it('matches GENERATION_VIEW_FIELD_KEYS exactly — every retained field reaches the agent', () => {
+    // THE admission rule as of 2026-08-10: a field survives only if the writer agent is given it
+    // as context. The lists stay separate so a must-not-reach-the-agent field is still expressible
+    // (§6's voice constraints were one), but this equality means such an exception can only be
+    // written on purpose — never arrived at by adding a field to the form and forgetting the view.
+    expect([...specFieldKeys()].sort()).toEqual([...GENERATION_VIEW_FIELD_KEYS].sort())
+  })
+})
 
 // ────────────────────────────────────────────────────────────
 // Structural assertions
 // ────────────────────────────────────────────────────────────
 
 describe('EDITORIAL_GUIDELINE_SECTION_SPEC — structure', () => {
-  it('covers 19 sections + 4 appendices (length === 23)', () => {
-    // 15 original + §16–§19, the brand-research sections (U17). Adding them cost NO migration:
-    // the spec is a ReadonlyArray in code and the payload is jsonb. That property is exactly
-    // why this document was worth reviving rather than replacing.
-    expect(EDITORIAL_GUIDELINE_SECTION_SPEC).toHaveLength(23)
-  })
-
   it('has unique section IDs', () => {
     const ids = EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.id)
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('contains section numbers 1 through 19 and appendices A through D', () => {
-    const numbers = EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.number)
-    for (let i = 1; i <= 19; i += 1) {
-      expect(numbers).toContain(String(i))
-    }
-    for (const letter of ['A', 'B', 'C', 'D']) {
-      expect(numbers).toContain(letter)
-    }
-  })
-
-  it('keeps the appendices last, so the rendered document still reads in order', () => {
-    const ids = EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.id)
-    expect(ids.indexOf('section_19')).toBeLessThan(ids.indexOf('appendix_a'))
+  it('keeps section numbers gapped, matching the ids stored in every payload', () => {
+    // NOT 1–7. Renumbering would orphan every stored guideline, whose field keys embed the
+    // section id. The gaps are the record of what ENG-241 removed.
+    expect(EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.number)).toEqual([
+      '3',
+      '4',
+      '9',
+      '10',
+      '14',
+      '15',
+      '17',
+    ])
   })
 
   it('has no field-key collisions across sections', () => {
@@ -72,35 +158,22 @@ describe('EDITORIAL_GUIDELINE_SECTION_SPEC — structure', () => {
 // ────────────────────────────────────────────────────────────
 
 describe('EDITORIAL_GUIDELINE_SECTION_SPEC — section-specific rules', () => {
-  it('§1 is editable client-identity metadata with single_line_text fields', () => {
-    // §1 is seeded from client_workspaces but must be AM-correctable by hand,
-    // so every field is an editable single_line_text control (not read-only).
-    const section1 = EDITORIAL_GUIDELINE_SECTION_SPEC.find((s) => s.id === 'section_1')
-    expect(section1).toBeDefined()
-    expect(section1!.kind).toBe('editable')
-    for (const field of section1!.fields) {
-      expect(field.control).toBe('single_line_text')
+  it('is entirely editable — no read-only, offline-handled or appendix sections survive', () => {
+    // §1 metadata, §13 distribution and appendices A–D were the only non-editable kinds, and all
+    // three groups were deleted. An operator now edits every field the form shows.
+    for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+      expect(section.kind, section.id).toBe('editable')
     }
   })
 
-  it('§13 fields all carry alwaysMarker NEEDS_TECH and control needs_tech_only', () => {
-    const section13 = EDITORIAL_GUIDELINE_SECTION_SPEC.find((s) => s.id === 'section_13')
-    expect(section13).toBeDefined()
-    expect(section13!.kind).toBe('needs_tech_section')
-    for (const field of section13!.fields) {
-      expect(field.control).toBe('needs_tech_only')
-      expect(field.alwaysMarker).toBe('NEEDS_TECH')
-    }
-  })
-
-  it('appendices A–D are kind "appendix" with only read_only_static fields', () => {
-    const appendixIds = ['appendix_a', 'appendix_b', 'appendix_c', 'appendix_d']
-    for (const id of appendixIds) {
-      const appendix = EDITORIAL_GUIDELINE_SECTION_SPEC.find((s) => s.id === id)
-      expect(appendix).toBeDefined()
-      expect(appendix!.kind).toBe('appendix')
-      for (const field of appendix!.fields) {
-        expect(field.control).toBe('read_only_static')
+  it('carries no alwaysMarker and no offline-handled control', () => {
+    // The MECHANISM is retained (the validator's stickiness gate, the `needs_tech_only` control),
+    // but nothing uses it. Asserting that keeps a future field from quietly reviving §13's shape
+    // without the review that would deserve.
+    for (const section of EDITORIAL_GUIDELINE_SECTION_SPEC) {
+      for (const field of section.fields) {
+        expect(field.alwaysMarker, field.key).toBeUndefined()
+        expect(field.control, field.key).not.toBe('needs_tech_only')
       }
     }
   })

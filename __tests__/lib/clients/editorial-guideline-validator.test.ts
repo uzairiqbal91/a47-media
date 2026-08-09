@@ -551,24 +551,11 @@ describe('validateGuidelinePayload', () => {
       }
     })
 
-    it('accepts the full default-spec §13 when every field is correctly sticky', () => {
-      // Sanity: the full spec's §13 is shaped exactly as the invariant requires.
-      const sectionFields: Record<string, unknown> = {}
-      const s13 = EDITORIAL_GUIDELINE_SECTION_SPEC.find(s => s.id === 'section_13')!
-      for (const field of s13.fields) {
-        sectionFields[field.key] = { value: '', marker: 'NEEDS_TECH' }
-      }
-      // To keep this test focused on §13 we only assert §13 fields pass —
-      // the other sections will report missing. We narrow the spec to §13
-      // for this assertion.
-      const result = validateGuidelinePayload(
-        {
-          schema_version: 1,
-          sections: { section_13: { fields: sectionFields } },
-        },
-        [s13],
-      )
-      expect(result).toEqual({ valid: true })
-    })
+    // REMOVED by ENG-241: "accepts the full default-spec §13 when every field is correctly
+    // sticky". §13 was the only section carrying `alwaysMarker`, and it was deleted, so that
+    // sanity check had no subject left — `find(s => s.id === 'section_13')!` would throw. The
+    // complementary assertion now lives in `editorial-guideline-schema.test.ts`: the real spec
+    // carries NO alwaysMarker field at all. The stickiness INVARIANT above is unaffected — it
+    // runs against the injected NEEDS_TECH_SPEC, which is what keeps it non-vacuous.
   })
 })

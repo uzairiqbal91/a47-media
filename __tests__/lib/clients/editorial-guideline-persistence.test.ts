@@ -274,7 +274,7 @@ describe('insertGuidelineVersion', () => {
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': { value: ['Politics', 'Economy'], marker: 'INFERRED' },
+            'section_3.banned_beats': { value: ['Politics', 'Economy'], marker: 'INFERRED' },
           },
         },
       },

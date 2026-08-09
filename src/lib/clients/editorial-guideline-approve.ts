@@ -16,7 +16,7 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  *
  * U16 (ENG-258 · R46/KTD19): approval writes TWO snapshots in the same CAS UPDATE —
  * `rendered_markdown` (the full document; export endpoint + human surfaces) and
- * `rendered_generation_markdown` (the twelve asserted business rules; what
+ * `rendered_generation_markdown` (`GENERATION_VIEW_FIELD_KEYS` — what
  * `loadApprovedEditorialGuideline` serves to the agent's brand document). Both derive from the
  * same `json_payload` at the same instant, so they cannot describe different versions. Re-approval
  * of an edited row re-renders BOTH — the `already_approved` short-circuit still requires
@@ -35,11 +35,14 @@ import type { EditorialGuidelineVersion } from '@/types/database'
  *                          nothing to publish. An approved row that HAS been
  *                          edited is NOT this case: it re-renders and re-stamps,
  *                          which is the only way edits reach the agent.
- *   - `'generation_view_backfilled'` (U16 repair arm) — the row is approved AND
- *                          unedited, but it predates U16 and carries no
- *                          generation view. Re-approving such a row is how an
- *                          operator upgrades a pre-U16 approval, so instead of
- *                          a silent no-op the helper renders and writes ONLY
+ *   - `'generation_view_backfilled'` (repair arm) — the row is approved AND
+ *                          unedited, but its stored generation view differs from
+ *                          what today's `GENERATION_VIEW_FIELD_KEYS` renders:
+ *                          either it predates U16 (no view at all) or the key
+ *                          list has grown since (ENG-241 added §15's three
+ *                          operational fields). Re-approving such a row is how an
+ *                          operator publishes that change, so instead of a silent
+ *                          no-op the helper renders and writes ONLY
  *                          `rendered_generation_markdown` (no version bump, no
  *                          approval-state change — the payload is byte-identical
  *                          to what the original approval rendered, because
@@ -138,23 +141,32 @@ export async function approveCurrentVersion(
   const approvedAtVersion = current.version_at_approval
   const editedSinceApproval = approvedAtVersion == null || current.version > approvedAtVersion
   if (current.is_approved && !editedSinceApproval) {
-    // ─── U16 repair arm: backfill the generation view on a pre-U16 approval ───
+    // ─── Repair arm: re-render the generation view whenever the stored one is STALE ───
     //
     // Every approval that pre-dates U16 is approved-and-unedited (prod: all of them), so without
     // this arm the documented backfill path — "the next re-approval writes the view" — was
     // UNREACHABLE: pressing Approve again short-circuited right here and the row stayed on the
     // full-render fallback forever.
     //
+    // The trigger is a CONTENT COMPARISON, not a missing-column check, and that difference is
+    // load-bearing. `GENERATION_VIEW_FIELD_KEYS` is not frozen: ENG-241 added §15's
+    // `things_we_always_do` / `things_we_never_do` / `recurring_operational_rules` to it. A
+    // workspace whose last approval post-dates U16 already has a NON-EMPTY snapshot, so a
+    // null/blank test skips it — every such client would keep serving the old 12-field document
+    // to the agent forever, and the one remediation we tell operators to run ("re-approve each
+    // client once") would silently do nothing. Comparing against a fresh render self-heals for
+    // this change and for every future edit to the key list.
+    //
     // Safe precisely BECAUSE this branch means unedited: `json_payload` is byte-identical to what
     // the original approval rendered, so the view rendered from it now is the view that approval
-    // WOULD have written had U16 existed. Only the one column moves — no version bump, no
+    // WOULD have written under today's spec. Only the one column moves — no version bump, no
     // approval-state change, no `rendered_markdown` touch, no audit row (the approval being
     // recorded already happened; this materializes a derived column of it). The CAS predicate
     // pins `version`, so a racing edit makes this a 0-row no-op and we fall back to the honest
     // idempotent answer.
     const generationView = current.rendered_generation_markdown
-    if (generationView == null || generationView.trim().length === 0) {
-      const backfillRender = renderGuidelineGenerationMarkdown(current.json_payload, sections)
+    const backfillRender = renderGuidelineGenerationMarkdown(current.json_payload, sections)
+    if (generationView !== backfillRender) {
       const { data: backfilledRows, error: backfillErr } = await client
         .from('editorial_guideline_versions')
         .update({ rendered_generation_markdown: backfillRender })
@@ -181,7 +193,7 @@ export async function approveCurrentVersion(
 
   // ─── Step 2: render markdown from json_payload ───
   const rendered = renderGuidelineMarkdown(current.json_payload, sections)
-  // U16: the generation view — same payload, same renderer, spec filtered to the twelve asserted
+  // U16: the generation view — same payload, same renderer, spec filtered to the asserted
   // business rules (`GENERATION_VIEW_FIELD_KEYS`). Derived from the SAME `sections` the full render
   // uses so the two snapshots cannot be built from different spec revisions.
   const renderedGeneration = renderGuidelineGenerationMarkdown(current.json_payload, sections)

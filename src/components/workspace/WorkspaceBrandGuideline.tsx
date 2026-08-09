@@ -29,7 +29,7 @@ import { GUIDELINE_OPTIONAL } from '@/lib/clients/onboarding-copy'
  * `transitionMarkerOnEdit`; Approve is a single-row CAS on `version` — a stale version loses the
  * race and the dialog surfaces it, never clobbering a concurrent edit. Approval writes BOTH
  * snapshots (U16 · KTD19): `rendered_markdown` (the full document — this view, the export) and
- * `rendered_generation_markdown` (the twelve asserted business rules — what the agent's brand
+ * `rendered_generation_markdown` (the asserted business rules — what the agent's brand
  * document reads; pre-U16 approvals fall back to the full render).
  *
  * Approval does NOT unlock the workspace (U9a · R3). Promoting the Master Lens to Definitive does
@@ -151,7 +151,7 @@ export function WorkspaceBrandGuideline({
         </div>
       )}
 
-      {/* Deep research (staff only) — seeds §17/§18 with cited, confirm-me findings. */}
+      {/* Deep research (staff only) — seeds §17 competitors with cited, confirm-me findings. */}
       {canApprove && (
         <BrandResearchPanel
           workspaceId={workspaceId}

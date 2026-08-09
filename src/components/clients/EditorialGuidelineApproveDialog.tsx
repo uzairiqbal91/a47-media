@@ -20,7 +20,7 @@ import type { GuidelineMarkerSummary } from '@/lib/clients/editorial-guideline-m
  * This is the last screen between an AI-written document and a human's name on it. Approving
  * writes BOTH approval-time snapshots (U16 · KTD19): `rendered_markdown` — the full document,
  * which stays the human-facing record and the export — and `rendered_generation_markdown` — the
- * twelve asserted business rules, which is what the agent's brand document actually reads (voice
+ * asserted business rules, which is what the agent's brand document actually reads (voice
  * reaches the agent through the lens, never the guideline's §6 style entries).
  * It does NOT take the workspace live (U9a · R3) — promoting the Master Lens to Definitive does
  * that, and approval no longer touches `onboarding_status` at all. The dialog mirrors the
@@ -113,7 +113,7 @@ export function EditorialGuidelineApproveDialog({
         // U16 repair arm: this row was approved before the generation view existed; re-approving
         // materialized it. Toast honestly — closing silently would hide that anything changed.
         toast.success(
-          `Version ${currentVersionNumber} was already approved — refreshed what the agent reads (the 12 asserted business rules)`,
+          `Version ${currentVersionNumber} was already approved — refreshed what the agent reads (the asserted business rules)`,
         )
         onClose()
         return
@@ -153,7 +153,7 @@ export function EditorialGuidelineApproveDialog({
           </DialogTitle>
           <DialogDescription className="pt-2 space-y-3 text-left">
             <span className="block text-sm text-foreground">
-              This publishes the twelve asserted business rules — banned beats, sourcing and
+              This publishes the asserted business rules — banned beats, sourcing and
               correction policies, commercial guardrails, review triggers, red lines, competitors —
               to the agent. The full document stays the human-facing record and the export. Your
               name goes on it:{' '}
@@ -167,9 +167,15 @@ export function EditorialGuidelineApproveDialog({
                   className="h-3.5 w-3.5 shrink-0 text-emerald-600"
                   aria-hidden="true"
                 />
+                {/* The qualifier used to read "counted across the full document, not just the
+                    twelve" — true when the spec was ~122 fields and the generation view was 12.
+                    ENG-241 made the two sets identical, so the distinction it drew no longer
+                    exists and repeating it would claim a broader audit than this number is.
+                    `summarizeGuidelineMarkers` walks the spec, so the denominator is exactly the
+                    fields being published. */}
                 <span className="text-foreground">
-                  <strong className="text-foreground">{markerSummary.confirmed}</strong> confirmed
-                  by a human — counted across the full document, not just the twelve
+                  <strong className="text-foreground">{markerSummary.confirmed}</strong> of{' '}
+                  {markerSummary.total} confirmed by a human
                 </span>
               </span>
               <span className="flex items-center gap-2 text-sm">

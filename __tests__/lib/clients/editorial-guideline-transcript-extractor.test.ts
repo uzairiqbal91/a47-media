@@ -43,17 +43,20 @@ const CURRENT_PAYLOAD: EditorialGuidelinePayload = {
         'section_3.banned_beats': { value: [], marker: 'NEEDS_INTERVIEW' },
       },
     },
-    section_7: {
+    section_9: {
       fields: {
-        'section_7.stories_per_day_target': {
+        'section_9.min_independent_sources': {
           value: null,
           marker: 'NEEDS_INTERVIEW',
         },
-      },
-    },
-    section_13: {
-      fields: {
-        'section_13.primary_destination': {
+        'section_9.correction_policy': {
+          value: null,
+          marker: 'NEEDS_INTERVIEW',
+        },
+        // A spec-known field whose STORED marker is NEEDS_TECH. ENG-241 deleted §13, so this is
+        // now the only way the guard's `currentMarker === 'NEEDS_TECH'` arm can be reached — and
+        // it is a real state: a guideline approved before the reduction can carry that marker.
+        'section_9.anonymous_source_policy': {
           value: null,
           marker: 'NEEDS_TECH',
         },
@@ -61,7 +64,7 @@ const CURRENT_PAYLOAD: EditorialGuidelinePayload = {
     },
     section_14: {
       fields: {
-        'section_14.escalation_contact_name': {
+        'section_9.correction_policy': {
           value: null,
           marker: 'NEEDS_INTERVIEW',
         },
@@ -83,13 +86,13 @@ describe('extractFromTranscript (editorial guideline)', () => {
   it('returns ok with two well-shaped overrides on a happy path', async () => {
     const ai = [
       {
-        field_key: 'section_7.stories_per_day_target',
+        field_key: 'section_9.min_independent_sources',
         proposed_value: 8,
         evidence_snippet: 'We publish 8 stories a day on a normal weekday.',
         confidence: 'high',
       },
       {
-        field_key: 'section_14.escalation_contact_name',
+        field_key: 'section_9.correction_policy',
         proposed_value: 'Anjali Sharma',
         evidence_snippet: 'Anjali handles escalations.',
         confidence: 'high',
@@ -108,8 +111,8 @@ describe('extractFromTranscript (editorial guideline)', () => {
     if (result.status === 'ok') {
       expect(result.overrides).toHaveLength(2)
       const keys = result.overrides.map(o => o.field_key)
-      expect(keys).toContain('section_7.stories_per_day_target')
-      expect(keys).toContain('section_14.escalation_contact_name')
+      expect(keys).toContain('section_9.min_independent_sources')
+      expect(keys).toContain('section_9.correction_policy')
     }
   })
 
@@ -124,7 +127,7 @@ describe('extractFromTranscript (editorial guideline)', () => {
       },
       // valid override survives
       {
-        field_key: 'section_7.stories_per_day_target',
+        field_key: 'section_9.min_independent_sources',
         proposed_value: 8,
         evidence_snippet: '',
         confidence: 'high',
@@ -143,7 +146,7 @@ describe('extractFromTranscript (editorial guideline)', () => {
     if (result.status === 'ok') {
       expect(result.overrides).toHaveLength(1)
       expect(result.overrides[0]!.field_key).toBe(
-        'section_7.stories_per_day_target',
+        'section_9.min_independent_sources',
       )
     }
   })
@@ -171,12 +174,16 @@ describe('extractFromTranscript (editorial guideline)', () => {
     }
   })
 
-  it('drops overrides targeting NEEDS_TECH fields', async () => {
+  it('drops an override whose STORED marker is NEEDS_TECH, even on a spec-known field', async () => {
+    // The guard is a disjunction and this is its second arm — the one that survives ENG-241.
+    // `section_9.anonymous_source_policy` is a live field with a valid string value; the ONLY
+    // reason to drop it is the NEEDS_TECH marker already in the payload. Using a deleted §13 key
+    // here would pass for the wrong reason (unknown key), which is what this replaces.
     const ai = [
       {
-        field_key: 'section_13.primary_destination',
-        proposed_value: 'WordPress',
-        evidence_snippet: 'They publish on WordPress.',
+        field_key: 'section_9.anonymous_source_policy',
+        proposed_value: 'Allowed with the editor signing off.',
+        evidence_snippet: 'We allow it if the editor signs off.',
         confidence: 'high',
       },
     ]
@@ -187,6 +194,55 @@ describe('extractFromTranscript (editorial guideline)', () => {
       questionSet: null,
       transcript: TRANSCRIPT,
       sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
+    })
+
+    expect(result.status).toBe('ok')
+    if (result.status === 'ok') {
+      expect(result.overrides).toHaveLength(0)
+    }
+  })
+
+  it('drops an override on a field the SPEC declares alwaysMarker NEEDS_TECH', async () => {
+    // The guard's first arm. No shipped field carries `alwaysMarker` since §13 was deleted, so
+    // this injects a spec that does — otherwise the arm is untestable and would rot unnoticed.
+    const OFFLINE_SPEC = [
+      {
+        id: 'section_offline',
+        number: '98',
+        title: 'Offline-handled',
+        kind: 'needs_tech_section' as const,
+        fields: [
+          {
+            key: 'section_offline.credential',
+            label: 'CMS credential ID',
+            control: 'single_line_text' as const,
+            alwaysMarker: 'NEEDS_TECH' as const,
+          },
+        ],
+      },
+    ]
+    const ai = [
+      {
+        field_key: 'section_offline.credential',
+        proposed_value: 'WordPress',
+        evidence_snippet: 'They publish on WordPress.',
+        confidence: 'high',
+      },
+    ]
+    vi.mocked(callOpenRouter).mockResolvedValue(JSON.stringify(ai))
+
+    const result = await extractFromTranscript(FAKE_CLIENT, {
+      // Marker absent from the payload, so ONLY the alwaysMarker arm can cause the drop.
+      currentPayload: {
+        schema_version: 1,
+        sections: { section_offline: { fields: {} } },
+        question_set: null,
+        transcript_draft: null,
+        last_extraction_at: null,
+      },
+      questionSet: null,
+      transcript: TRANSCRIPT,
+      sections: OFFLINE_SPEC,
     })
 
     expect(result.status).toBe('ok')

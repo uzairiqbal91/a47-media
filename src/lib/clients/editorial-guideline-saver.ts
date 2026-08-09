@@ -485,7 +485,7 @@ export async function saveGuidelineInPlace(
   //
   // An APPROVED row carries TWO approval-time snapshots (U16 · KTD19): `rendered_markdown` (the
   // full document — export endpoint, human surfaces, and the loader's fallback for pre-U16
-  // approvals) and `rendered_generation_markdown` (the twelve asserted business rules —
+  // approvals) and `rendered_generation_markdown` (the asserted business rules —
   // `loadBrandIdentity` prefers this for the agent's brand document). The saver may touch NEITHER
   // on an approved row. Writing here would mean a 1Hz autosave silently republishes half-typed
   // text to a live client's agent while `is_approved` still reads true — approval would stop

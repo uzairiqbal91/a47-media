@@ -245,14 +245,14 @@ async function loadCurrentLensVersion(
  * `archived_at` filter and adds a most-recent-approved fallback — that would change the prompt).
  *
  * U16 (ENG-258 · R46/KTD19): prefers the approval-time GENERATION VIEW
- * (`rendered_generation_markdown` — the twelve asserted business rules) over the full
+ * (`rendered_generation_markdown` — the asserted business rules) over the full
  * `rendered_markdown`, whose §6 voice/style entries contradicted the lens constraints block inside
  * one system prompt. Three cases, deliberately distinct:
  *   - column NON-NULL and non-blank → serve the view (every approval after the U16 deploy);
  *   - column NULL → fall back to `rendered_markdown` (a PRE-EXISTING approval — the compatibility
  *     path, not a quality judgement; the next re-approval writes the view);
- *   - column NON-NULL but blank → NULL, never the full document. A post-U16 approval whose twelve
- *     fields are all empty asserts no business rules; falling back would put the ~117-field render
+ *   - column NON-NULL but blank → NULL, never the full document. A post-U16 approval whose view
+ *     fields are all empty asserts no business rules; falling back would put the full render
  *     (§6 included) straight back into the prompt on exactly those workspaces — the fail-open this
  *     unit exists to close.
  */

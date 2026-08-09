@@ -2,9 +2,32 @@
  * ENG-194 — canonical visual-system contract.
  *
  * This module deliberately contains no database or model calls. It is the
- * deterministic boundary between brand evidence / approved guideline §16 and
- * every later renderer. Keeping it pure makes routing and regeneration
- * decisions reproducible and gives the offline harness a stable seam.
+ * deterministic boundary between brand evidence and every later renderer.
+ * Keeping it pure makes routing and regeneration decisions reproducible and
+ * gives the offline harness a stable seam.
+ *
+ * ⚠️ NOT WIRED, AND ITS INPUT NO LONGER EXISTS (ENG-241, 2026-08-09)
+ * ------------------------------------------------------------------
+ * `loadResolvedVisualSystem` has NO production caller — only its own test. That is why ENG-241
+ * was able to delete the editorial guideline's §16: `resolveApprovedVisualSystem` below reads
+ * `section_16` and throws without it, which looks exactly like a live dependency in a grep, but
+ * nothing ever calls it. The guideline was carrying a duplicate of the vision pass for an
+ * audience of zero.
+ *
+ * **§16 is gone. This function will now throw for every guideline written after that change.**
+ *
+ * Whoever finally wires ENG-194 up: the client's visual identity lives in
+ * `brand_kits.visual_identity` — written by `store-visual-identity.ts`, and already what
+ * `client-image-branding.ts` and `brand-brief.ts` generate from. Repoint
+ * `resolveApprovedVisualSystem` and `load-resolved-visual-system.ts` at the brand kit; do not
+ * reintroduce a §16. CLAUDE.md and docs/ARCHITECTURE.md used to assert that generation "must
+ * consume `loadResolvedVisualSystem()`"; both now carry this correction instead, so the rule no
+ * longer points at an entry point that throws.
+ *
+ * This module's own tests do NOT catch the breakage, and that is expected rather than a gap to
+ * close here: they construct §16 payloads by hand, so they exercise the resolver's logic against
+ * an input the spec can no longer produce. They are a unit test of a contract, not evidence that
+ * the contract has a supplier.
  */
 
 export const MAX_VISUAL_SYSTEM_ASSETS = 12
