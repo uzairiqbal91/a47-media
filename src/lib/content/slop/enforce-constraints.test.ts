@@ -1609,3 +1609,64 @@ describe('the article veto reaches the loop from format_intent (ENG-269)', () =>
     expect(result.record.outcome).toBe('enforced')
   })
 })
+
+
+describe('the pre-edit original is kept exactly when it would otherwise be lost (ENG-272)', () => {
+  // WHY. Enforcement rewrites real client articles on every workspace, and the record kept only
+  // counts — so for every piece the loop actually changed, the writer's original was destroyed and
+  // `content_outputs` held the edited body. That is the one population worth measuring voice
+  // fidelity on, and it was the one population with nothing to compare against. ENG-270's replay
+  // only worked because its whole corpus was `original-kept`, i.e. the case where nothing moved.
+
+  it('an EDIT keeps the original verbatim, and it is not the shipped text', async () => {
+    const m = model([asBody(FIXED)])
+    const result = await enforce({}, m.fn)
+
+    expect(result.record.outcome).toBe('enforced')
+    expect(result.changed).toBe(true)
+    // Mutation that kills this: setting `originalText: null` on the replacing branch.
+    expect(result.record.originalText).toBe(PIECE)
+    // The point of keeping it: the pair is recoverable. If these were equal it would be useless.
+    expect(result.record.originalText).not.toBe(result.text)
+  })
+
+  it('an IMPROVED (still-dirty) edit keeps it too — the residue does not make the pair worthless', async () => {
+    // A candidate that removes some but not all violations still REPLACES the writer's text, so it
+    // loses the original exactly as an `enforced` one does.
+    const partial = FIXED.replace(
+      'The fourth body paragraph is tidier.',
+      'The fourth body paragraph is somewhat tidier than before but this particular sentence still runs on well past the twenty word limit set here.',
+    )
+    const m = model([asBody(partial), asBody(partial)])
+    const result = await enforce({}, m.fn)
+
+    expect(result.record.outcome).toBe('improved')
+    expect(result.record.originalText).toBe(PIECE)
+  })
+
+  it('a CLEAN piece stores nothing — the persisted body already IS the original', async () => {
+    const result = await enforce({ text: FIXED }, model([]).fn)
+    expect(result.record.outcome).toBe('clean')
+    // Mutation that kills this: storing the original unconditionally. That would duplicate
+    // kilobytes per run to say nothing, on the majority of runs.
+    expect(result.record.originalText).toBeNull()
+  })
+
+  it('ORIGINAL-KEPT stores nothing, for the same reason', async () => {
+    // Nothing survived the gate, so the writer's text ships untouched.
+    const m = model([asBody('too short'), asBody('still too short')])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('original-kept')
+    expect(result.record.originalText).toBeNull()
+    expect(result.text).toBe(PIECE)
+  })
+
+  it('is never truncated — a clipped original cannot be paired but still looks usable', async () => {
+    const m = model([asBody(FIXED)])
+    const result = await enforce({}, m.fn)
+    // Mutation that kills this: a `.slice(0, N)` on the stored value. The failure it prevents is
+    // silent — a truncated original yields a plausible-but-wrong fidelity score rather than an
+    // obviously missing field.
+    expect(result.record.originalText).toHaveLength(PIECE.length)
+  })
+})
