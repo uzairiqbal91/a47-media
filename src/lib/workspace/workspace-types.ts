@@ -3,9 +3,21 @@ import { z } from 'zod'
 // ─── Agent Config (stored as JSONB on client_workspaces) ───
 
 export const agentConfigSchema = z.object({
-  autoApproveEnabled: z.boolean().default(false),
-  autoApproveThreshold: z.number().min(0).max(100).default(90),
-  reviewThreshold: z.number().min(0).max(100).default(70),
+  // `autoApproveEnabled` / `autoApproveThreshold` were here and are DELETED (ENG-267). They fed
+  // `determineReviewStatus`, which could write `review_status: 'approved'` with no human — the
+  // value `blockedByApprovalGate` clears on across all six publish surfaces. A human always
+  // approves, so there is nothing for a threshold to mean. Do not reintroduce them; the reasoning
+  // in full lives at the top of `src/lib/agent/confidence-scorer.ts`.
+  //
+  // Removing them from the schema is safe for stored blobs: this is a non-strict zod object, so a
+  // workspace whose `agent_config` still carries the keys parses fine and the keys are dropped.
+  // One live workspace of nine did, at the default 90; none had the switch on.
+  //
+  // `reviewThreshold` went with them. It had ZERO readers anywhere — it configured nothing — and
+  // once auto-approve was gone its own UI copy ("content scoring below this value will be flagged
+  // for human review") became a false promise sitting directly under "every piece waits for a
+  // person". Removing the bypass is what made it contradict itself, so it goes in the same change
+  // rather than being left as a control that lies.
   preferredFormats: z
     .array(z.enum(['carousel', 'video', 'text', 'audio', 'infographic']))
     .default([]),

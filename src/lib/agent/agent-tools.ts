@@ -35,9 +35,8 @@ import {
 import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/lib/ai/research-topic'
 import { normalizeSources, type Source } from '@/lib/content/sources'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
-import { scoreContent, determineReviewStatus } from './confidence-scorer'
+import { scoreContent } from './confidence-scorer'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
-import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { checkClaims } from '@/lib/content/claim-check'
@@ -1204,7 +1203,10 @@ async function executeGenerateFullPipeline(
   // Get workspace lens
   const { data: workspace } = await serviceClient
     .from('client_workspaces')
-    .select('lens_id, agent_config')
+    // ENG-267 - agent_config was selected here only to read the auto-approve knobs, which are
+    // gone. Left unfetched rather than unread: a column pulled for no consumer is how the next
+    // person concludes something still depends on it.
+    .select('lens_id')
     .eq('id', workspaceId)
     .single()
 
@@ -1252,19 +1254,14 @@ async function executeGenerateFullPipeline(
     formatSpecName: contentResult.format,
   })
 
-  const agentConfig = agentConfigSchema.safeParse(workspace.agent_config)
-  const config = agentConfig.success ? agentConfig.data : { autoApproveEnabled: false, autoApproveThreshold: 90 }
-  const reviewStatus = determineReviewStatus(
-    scoring.score,
-    config.autoApproveEnabled,
-    config.autoApproveThreshold
-  )
-
-  // Update content output with review status
+  // ENG-267 — ALWAYS `pending_review`. This used to route through `determineReviewStatus`, which
+  // could return `'approved'` and thereby satisfy `blockedByApprovalGate` on all six publish
+  // surfaces without a human. A machine-produced output waits for a person, with no configuration
+  // that changes it. `confidence_score` is kept as a DISPLAY signal only — see the scorer's note.
   await serviceClient
     .from('content_outputs')
     .update({
-      review_status: reviewStatus,
+      review_status: 'pending_review',
       confidence_score: scoring.score,
     })
     .eq('run_id', prepResult.runId)
@@ -1275,7 +1272,9 @@ async function executeGenerateFullPipeline(
     data: {
       runId: prepResult.runId,
       format: contentResult.format,
-      reviewStatus,
+      // ENG-267 — a constant now, not a decision. Kept in the payload because the tool output
+      // contract declares it and the agent tells the operator their piece is awaiting review.
+      reviewStatus: 'pending_review' as const,
       confidenceScore: scoring.score,
       article: prepResult.article.title,
       // Compliance intake now happens inside routeByFormat, so the automation cron and the

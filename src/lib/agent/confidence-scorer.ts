@@ -63,15 +63,25 @@ export function scoreContent(input: ScoringInput): {
 }
 
 /**
- * Determine review status based on score and workspace config.
+ * `determineReviewStatus` was here, and it is DELETED (ENG-267). Do not reintroduce it.
+ *
+ * It read `agent_config.autoApproveEnabled` / `autoApproveThreshold` and returned `'approved'` when
+ * a score cleared the threshold. Three facts made that a gate bypass rather than a queue state:
+ *
+ *   1. `blockedByApprovalGate` (`src/lib/social/verify-ownership.ts`) clears on
+ *      `review_status === 'approved'`. So this function's return value satisfied the approval gate
+ *      on all six publish surfaces. The gate was not defeated by a hole in the gate — it was
+ *      defeated upstream, by a writer handing it the value it checks for.
+ *   2. `scoreContent` below is a field-presence check, not a quality score: 92 on pass, 45 on fail,
+ *      nothing in between. Against the default threshold of 90 the operator's slider was
+ *      decorative — any value ≤ 92 admitted everything non-empty, any value > 92 admitted nothing.
+ *   3. Product direction, confirmed 2026-08-08: a human always approves. There is no unattended
+ *      approver, so there is nothing for a threshold to mean.
+ *
+ * Deleted rather than disabled, and NOT replaced with a better scorer: a better scorer is still an
+ * unattended approver. The defect was that the branch existed, not that it scored badly.
+ *
+ * Measured before removal — the blast radius was nil, which is why this is a deletion and not an
+ * incident: 0 of 9 live workspaces had `autoApproveEnabled` true (1 carried the key at all), and
+ * all 47 approved-or-published outputs carry a `reviewed_by`. The path never fired in production.
  */
-export function determineReviewStatus(
-  score: number,
-  autoApproveEnabled: boolean,
-  autoApproveThreshold: number
-): 'approved' | 'pending_review' {
-  if (autoApproveEnabled && score >= autoApproveThreshold) {
-    return 'approved'
-  }
-  return 'pending_review'
-}

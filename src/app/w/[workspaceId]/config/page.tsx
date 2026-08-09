@@ -2,10 +2,7 @@
 
 import { useState, useCallback } from 'react'
 import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
-import { Switch } from '@/components/ui/switch'
-import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
-import { Separator } from '@/components/ui/separator'
 import { toast } from 'sonner'
 import type { AgentConfig } from '@/lib/workspace/workspace-types'
 
@@ -20,9 +17,6 @@ const FORMAT_OPTIONS = [
 type ContentFormat = AgentConfig['preferredFormats'][number]
 
 const DEFAULTS: AgentConfig = {
-  autoApproveEnabled: false,
-  autoApproveThreshold: 90,
-  reviewThreshold: 70,
   preferredFormats: [],
   maxDailyTokenBudget: 100000,
   enabledTools: [],
@@ -54,11 +48,6 @@ export default function WorkspaceConfigPage() {
   }, [])
 
   const handleSave = useCallback(async () => {
-    if (config.reviewThreshold >= config.autoApproveThreshold) {
-      toast.error('Review threshold must be lower than auto-approve threshold')
-      return
-    }
-
     setSaving(true)
     try {
       const res = await fetch(`/api/workspaces/${workspace.id}`, {
@@ -90,69 +79,17 @@ export default function WorkspaceConfigPage() {
       </p>
 
       <section className="bg-card border rounded-lg p-5 mb-6">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h2 className="font-display text-base font-semibold text-foreground">
-              Auto-Approve
-            </h2>
-            <p className="font-sans text-xs text-muted-foreground mt-0.5">
-              Automatically approve content that scores above the threshold.
-            </p>
-          </div>
-          <Switch
-            checked={config.autoApproveEnabled}
-            onCheckedChange={(checked) => updateField('autoApproveEnabled', checked)}
-          />
-        </div>
-
-        <Separator className="mb-4" />
-
-        <div className="space-y-5">
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <Label className="font-sans text-sm text-foreground">
-                Auto-Approve Threshold
-              </Label>
-              <span className="font-sans text-sm font-medium text-foreground tabular-nums">
-                {config.autoApproveThreshold}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={config.autoApproveThreshold}
-              onChange={(e) => updateField('autoApproveThreshold', Number(e.target.value))}
-              className="w-full accent-primary"
-            />
-            <p className="font-sans text-xs text-muted-foreground mt-1">
-              Content scoring at or above this value will be auto-approved.
-            </p>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <Label className="font-sans text-sm text-foreground">
-                Review Threshold
-              </Label>
-              <span className="font-sans text-sm font-medium text-foreground tabular-nums">
-                {config.reviewThreshold}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={config.reviewThreshold}
-              onChange={(e) => updateField('reviewThreshold', Number(e.target.value))}
-              className="w-full accent-primary"
-            />
-            <p className="font-sans text-xs text-muted-foreground mt-1">
-              Content scoring below this value will be flagged for human review.
-            </p>
-          </div>
+        <div className="mb-4">
+          <h2 className="font-display text-base font-semibold text-foreground">
+            Review
+          </h2>
+          {/* ENG-267 — the Auto-Approve switch and its threshold slider were here and are gone.
+              They wrote `review_status: 'approved'` with no human, which is the value the approval
+              gate clears on across all six publish surfaces. Every generated piece now waits for a
+              person, and no setting on this page changes that. */}
+          <p className="font-sans text-xs text-muted-foreground mt-0.5">
+            Every generated piece waits for a person to approve it. That is not configurable.
+          </p>
         </div>
       </section>
 

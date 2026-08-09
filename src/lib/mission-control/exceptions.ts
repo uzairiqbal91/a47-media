@@ -250,10 +250,12 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
       workspaceId: c.client_workspace_id,
       workspaceName: name,
       title: 'Content awaiting review',
-      detail:
-        c.confidence_score !== null
-          ? `Scored ${c.confidence_score} — below the auto-approve threshold.`
-          : 'Produced and waiting on a human.',
+      // ENG-267 — this used to read "Scored N — below the auto-approve threshold." Two things were
+      // wrong with it once the bypass was measured: there is no threshold any more, and there never
+      // was a meaningful score. `scoreContent` returns 92 or 45 on a field-presence check, so the
+      // number told an operator nothing about the piece while looking like it did. Every piece
+      // waits for a person now, and the queue says exactly that.
+      detail: 'Produced and waiting on a human.',
       href: `/w/${c.client_workspace_id}`,
       createdAt: c.created_at,
     })

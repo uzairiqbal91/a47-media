@@ -19,12 +19,11 @@ import {
   loadAgentTurnState,
   saveAgentTurnState,
 } from '@/lib/agent/durable/turn-state-store'
-import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
+import { scoreContent } from '@/lib/agent/confidence-scorer'
 import {
   graphicQueuedHonestyFields,
   isGraphicImageStillOutstanding,
 } from '@/lib/agent/graphic-queued-honesty'
-import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import {
   categoryForModality,
   clampIntentInt,
@@ -540,7 +539,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // ENG-217 honesty markers must be re-derived from the live run row (awaiting_image / rendering).
       const { data: output } = await input.client
         .from('content_outputs')
-        .select('content, review_status, confidence_score, runs(status, news(title), format_specs(spec_name), client_workspaces(agent_config))')
+        .select('content, review_status, confidence_score, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
@@ -566,26 +565,14 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         content,
         formatSpecName: typeof formatName === 'string' ? formatName : undefined,
       })
-      const workspace = Array.isArray(runRecord.client_workspaces)
-        ? runRecord.client_workspaces[0]
-        : runRecord.client_workspaces
-      const configResult = agentConfigSchema.safeParse(
-        workspace && typeof workspace === 'object'
-          ? (workspace as Record<string, unknown>).agent_config
-          : undefined,
-      )
-      const config = configResult.success
-        ? configResult.data
-        : { autoApproveEnabled: false, autoApproveThreshold: 90 }
-      const reviewStatus = determineReviewStatus(
-        scoring.score,
-        config.autoApproveEnabled,
-        config.autoApproveThreshold,
-      )
+      // ENG-267 — ALWAYS `pending_review`, and the workspace's `agent_config` is no longer read
+      // here at all. It used to select an auto-approve threshold that could return `'approved'`,
+      // which is the value `blockedByApprovalGate` clears on across all six publish surfaces.
+      // `confidence_score` stays as a DISPLAY signal only — see the scorer's note.
       await input.client
         .from('content_outputs')
         .update({
-          review_status: reviewStatus,
+          review_status: 'pending_review',
           confidence_score: scoring.score,
         })
         .eq('id', input.contentOutputId)
@@ -604,7 +591,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           data: {
             runId: input.runId,
             format: typeof formatName === 'string' ? formatName : 'Content',
-            reviewStatus,
+            // ENG-267 — a constant now, not a decision (see the sibling site in agent-tools.ts).
+            reviewStatus: 'pending_review' as const,
             confidenceScore: scoring.score,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,

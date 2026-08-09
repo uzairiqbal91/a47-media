@@ -5,11 +5,10 @@ import type { AgentEffectHandlerContext } from '../../executor'
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
 import { GRAPHIC_QUEUED_HONESTY_NOTE } from '@/lib/agent/graphic-queued-honesty'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
-import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
+import { scoreContent } from '@/lib/agent/confidence-scorer'
 
 vi.mock('@/lib/agent/confidence-scorer', () => ({
   scoreContent: vi.fn(() => ({ score: 88, reasons: [] })),
-  determineReviewStatus: vi.fn(() => 'pending_review'),
 }))
 
 const ACTOR_ID = '60000000-0000-4000-8000-000000000006'
@@ -118,7 +117,6 @@ function finalizeClient(runStatus: string) {
       status: runStatus,
       news: { title: 'Port fees rise' },
       format_specs: { spec_name: 'Infographic' },
-      client_workspaces: { agent_config: { autoApproveEnabled: false, autoApproveThreshold: 90 } },
     },
   }
   const builder = {
@@ -206,7 +204,9 @@ describe('finalize — ENG-217 queued-graphic honesty (live external_effect path
     })
 
     expect(scoreContent).toHaveBeenCalled()
-    expect(determineReviewStatus).toHaveBeenCalled()
+    // ENG-267 — `pending_review` is now a CONSTANT, not the output of a scorer-and-threshold
+    // decision. A score of 88 used to clear a threshold of 90 only by luck of the default; the
+    // status no longer depends on the score at all, which is the point.
     expect(updates).toEqual([{ review_status: 'pending_review', confidence_score: 88 }])
   })
 })
