@@ -50,7 +50,26 @@ The rule it encodes is that a surface listing workspaces and a surface opening t
 ### Editorial guideline
 The approved brand document for a client workspace — simultaneously the client's profile and the thing whose approval unlocks the workspace. An unapproved guideline reaches the agent as nothing at all.
 
-It is **not** the brand voice, and it is not the only thing carrying one. The voice is the Master Lens, which reaches the agent's brand document and every generation stage on its own path; the guideline reaches the agent's brand document and the per-masthead anti-slop declaration, and no generation prompt at all. An instrumented trace of five live runs found zero guideline fields in any prompt. The glossary previously called it "the only form of the brand voice the agent is given", which was wrong in both directions: it overstated the guideline's reach and it erased the lens's.
+It is **not** the brand voice, and it is not the only thing carrying one. The voice is the Master Lens, which reaches the agent's brand document and every generation stage on its own path; the guideline reaches the agent's brand document — as a Generation view rather than in full — and the per-masthead anti-slop declaration, and no generation prompt at all. An instrumented trace of five live runs found zero guideline fields in any prompt. The glossary previously called it "the only form of the brand voice the agent is given", which was wrong in both directions: it overstated the guideline's reach and it erased the lens's.
+
+It is also **not** the client's Visual identity, which belongs to the Brand kit. The guideline once carried a duplicate copy of it, read only by an unshipped module while every image the system produced was branded from the brand kit's copy. Three artifacts divide the client cleanly: the lens owns voice, the brand kit owns look, and the guideline owns the business rules a human must assert and no amount of the client's own writing could reveal.
+
+### Generation view
+The subset of an Editorial guideline that the writer agent is actually given, rendered as its own document. The full guideline remains the human-facing record and the export; the generation view is what a model sees, and the two are separate artifacts rather than two renderings resolved on demand.
+
+Two properties make it worth naming apart from the guideline. It is a **snapshot taken at approval**, not a live projection — the agent reads what approval froze, so editing a guideline, or changing which fields the view includes, reaches no model until that guideline is approved again. And because the included field set is not fixed, the view has a *stale* state distinct from an absent one: a snapshot written under an earlier field set is populated, well-formed, and wrong. Anything deciding whether to refresh one must therefore compare it against a freshly rendered view; testing whether it exists answers a different question, and answers it confidently.
+
+An approval predating the view falls back to the whole guideline, and that fallback is keyed on the view's **absence** alone — a view that exists but is empty serves nothing rather than falling back, because falling back there would restore the entire document on exactly the clients that asserted no rules.
+
+### Brand kit
+The per-workspace record of how a client's content should look and sound in production — its Visual identity, reference imagery, watermark, video and voice configuration. One per workspace, and the artifact every generated image and video is branded from.
+
+It is the counterpart to the Master Lens rather than a part of it: the lens says how the client writes, the brand kit says how the client's output looks. Unlike the lens and the Editorial guideline, it carries no approval step and no confirmation marker, so a value corrected by hand has nothing recording that a human chose it — the next ingest overwrites the whole record with what it observes.
+
+### Visual identity
+The description of a client's visual style — palette, typography, composition, photography style, mood, recurring subjects — derived by a vision pass over the client's own published imagery and held on the Brand kit.
+
+It is inferred, not asserted: it describes what the client's existing output looks like rather than what anyone decided it should look like. That makes it the opposite of the guideline's fields, which exist precisely because no amount of observing the client could reveal them. Where an operator's judgement disagrees with the inference, the inference is what generation uses, and nothing in the record marks the disagreement.
 
 ### Onboarding gate
 The rule that a client workspace stays locked to its onboarding flow — its chat, content and automation surfaces refusing to run — until its Master Lens reaches Definitive. Promoting the lens is what unlocks a gated workspace, and the same act records who took it live and when.

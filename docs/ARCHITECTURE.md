@@ -1100,21 +1100,47 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 >
 > **The live source of brand visual identity is `brand_kits.visual_identity`** — written by
 > `store-visual-identity.ts`, read by `client-image-branding.ts` and `brand-brief.ts`. Whoever
-> finishes ENG-194 should point it there. The section below is retained as the design intent for
-> provenance and confidence, which is still worth having; the named entry point is not.
+> finishes ENG-194 should point it there. The section below now separates what generation actually
+> does from the ENG-194 design intent, which is retained for its provenance and confidence model.
 
-Generation code must consume **`loadResolvedVisualSystem()`** rather than independently
-guessing brand colours or fonts.
+### What generation actually does today
 
-It resolves only the **current approved guideline** plus workspace-scoped
-`brand_kit_assets` and **verified website evidence**, keeps **per-token provenance and
-confidence**, and **rejects draft guidance**.
+Generation code reads brand visual identity from **`brand_kits.visual_identity`** rather than
+independently guessing colours or fonts. It is written by `store-visual-identity.ts` from a vision
+pass over the client's own mirrored imagery, and read by `client-image-branding.ts` (the palette
+directive folded into image prompts) and `brand-brief.ts` (the visual brief). That is the whole live
+path; there is no approval step and no per-token provenance on it.
+
+**Its one known weakness**: `storeVisualIdentityFromIngest` replaces the whole `visual_identity`
+object on every ingest, so a hand-corrected value is silently overwritten by the next re-scrape.
+Nothing records that a human chose a value. Design around this rather than assuming a correction
+sticks.
+
+The client's mirrored reference imagery lives alongside it and IS live:
 
 - The `brand-kit-assets` bucket is **private**: access files through **signed URLs** after
   `resolveWorkspaceActor`.
 - Keep its reproducible definition in
   `supabase/infrastructure/20260728_ensure_brand_kit_assets_bucket.sql` — **not** in
   integration migrations, whose replay environment has no `storage` schema.
+
+### The ENG-194 design intent (built, never wired)
+
+Retained because the goals below are still worth having — they are what a successor should deliver,
+not instructions to follow now.
+
+`loadResolvedVisualSystem()` was designed to resolve the **current approved guideline** plus
+workspace-scoped `brand_kit_assets` and **verified website evidence**, keeping **per-token
+provenance and confidence** and **rejecting draft guidance**. The guideline half of that input is
+gone: it read §16, ENG-241 deleted §16, and the resolver throws on any guideline written since.
+Whoever finishes this should keep the provenance and confidence model and re-source it from
+`brand_kits.visual_identity` plus the website/pixel evidence the loader already gathers — **not**
+restore a §16 (`editorial-guideline-schema.test.ts` pins the field list and would need a deliberate
+edit naming a live reader).
+
+Why this sat undetected is itself documented:
+[`docs/solutions/conventions/a-read-site-is-not-a-live-caller.md`](solutions/conventions/a-read-site-is-not-a-live-caller.md).
+
 
 ---
 
