@@ -30,6 +30,12 @@ import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
 import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
+// ENG-275 — the writer must read the string the claim check judges. `buildVerifiedSet` is the
+// judge's OWN builder (`claim-check.ts`), called here rather than mirrored: a second implementation
+// of the same block would drift, and drift between these two is the whole defect being fixed.
+import { buildVerifiedSet } from '@/lib/content/claim-check'
+import { MAX_MULTI_SOURCE_BODY_LENGTH } from '@/lib/ai/grounded-judge'
+import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { generateBodyImages } from '@/lib/content/body-images'
 import { isArticleTextRequest } from '@/lib/automation/article-text-format'
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
@@ -742,6 +748,56 @@ Rules:
       ? `\n## REQUESTED FORMAT & STYLE\n${intent.description}${intent.seconds ? ` (aim for about ${intent.seconds} seconds)` : ''}\n`
       : ''
 
+    // ── ENG-275: EVERY text writer reads the evidence it will be judged against ────────────────────
+    //
+    // Until this, the writer saw ONLY `deep_research_article` — a ~3.8k-char synthesis — while the
+    // publish-time claim check judged the finished body against ~16–19k chars of verified source
+    // excerpts it had never shown the writer. Measured over the four pieces ENG-274 audited, that
+    // is roughly 4× more material on the judge's side.
+    //
+    // The consequence was not a near miss. Asked for ~800 words from ~630 words of summary
+    // stripped of specifics, the writer supplied the missing detail from model memory: invented
+    // per-stock figures, invented quotations, and one index conflation. Three of five invented
+    // figures in the audited piece happened to match the real excerpt exactly — recall, not
+    // grounding, and recall that is right 60% of the time is the worst kind because nothing in
+    // the output marks which is which. `docs/analysis/2026-08-09-eng275-where-fabrication-enters.md`.
+    //
+    // This is ENG-170's defect class — writer and gate reading different corpora — at the
+    // `news → writer` seam, which ENG-170's scope did not reach.
+    //
+    // PARITY IS THE POINT, so every input is the judge's:
+    //   • `provenanceSources` is the SAME array written to `content_outputs.sources` (line ~1370),
+    //     which is exactly what the publish surfaces hand `checkClaims`;
+    //   • `buildVerifiedSet` is the judge's own function, called not copied;
+    //   • `MAX_MULTI_SOURCE_BODY_LENGTH` is the judge's own budget, so the water-filling divides
+    //     identically and the writer sees the same trimmed set.
+    //
+    // WRAPPED, because this is a new sink for attacker-influenced text. These excerpts are real
+    // page bodies; the article summary above them is at least model-authored and one step
+    // removed. `web_source` is registered in `STRIPPED_TAG_NAMES` for precisely this content
+    // class, so an excerpt cannot close its own wrapper and issue instructions to the writer.
+    // `wrapUserContent` sanitises with the same cap `judgeGrounded` applies, so the wrap does not
+    // cost parity.
+    //
+    // BUILT ONCE, ABOVE THE BRANCH, on purpose. The free-form and the legacy spec-table text paths
+    // had the identical divergence, and the claim check judges both their outputs the same way.
+    // Fixing only the branch the audit happened to sample would have left the other fabricating,
+    // and a copy in each branch is the drift this whole fix is about.
+    const verifiedSet = buildVerifiedSet(provenanceSources as Source[], MAX_MULTI_SOURCE_BODY_LENGTH)
+    const verifiedEvidence = verifiedSet.count === 0
+      ? ''
+      : `
+## VERIFIED SOURCE EXCERPTS
+These are the ONLY verified sources for this piece, and the publish gate will check every factual
+claim you write against exactly this text. A figure, quotation or attribution that is not here
+cannot be published — do not supply one from memory, and do not lengthen the piece by inventing
+detail. If the evidence does not support the requested length, write the shorter true piece.
+
+${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
+
+---
+`
+
     let userPrompt: string
     let systemPrompt: string
     let maxTokens: number
@@ -767,6 +823,7 @@ Rules:
 ${JSON.stringify(storyboard, null, 2)}
 ` : ''
 
+
       userPrompt = `
 ## SOURCE ARTICLE
 **Title:** ${news?.title || 'Untitled Article'}
@@ -774,7 +831,7 @@ ${JSON.stringify(storyboard, null, 2)}
 ${articleContent}
 
 ---
-${angleContext}
+${verifiedEvidence}${angleContext}
 ${storyboardOutline}
 ## CREATOR LENS
 ${buildLensPromptBlock(lensMarkdown, writerConstraints)}
@@ -787,7 +844,7 @@ ${lengthLine}
 
 ---
 
-Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article. Use the selected angle and narrative outline as guidance where they help the requested format. Return the JSON shape defined in your system prompt.
+Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article${verifiedSet.count > 0 ? ' and — for every figure, quotation and attribution — in the VERIFIED SOURCE EXCERPTS above' : ''}. Use the selected angle and narrative outline as guidance where they help the requested format. Return the JSON shape defined in your system prompt.
 `.trim()
 
     } else if (audioPrompt && isAudioFormat) {
@@ -908,7 +965,7 @@ ${JSON.stringify(storyboard, null, 2)}
 ${articleContent}
 
 ---
-${angleContext}
+${verifiedEvidence}${angleContext}
 ${storyboardContext}
 ## CREATOR LENS
 ${buildLensPromptBlock(lensMarkdown, writerConstraints)}
