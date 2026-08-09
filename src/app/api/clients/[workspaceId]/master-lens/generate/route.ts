@@ -183,11 +183,15 @@ export async function POST(_req: NextRequest, { params }: Params) {
     // live client too — silently re-promote.
     //
     // The self-reference the earlier revision feared is real but harmless: a live workspace whose
-    // lens is re-generated does hold a version that is Definitive but not current, and the
-    // editorial-guideline generate route does refuse that state. It is not a wedge, because
-    // `MasterLensStep` renders the "Mark as Definitive" submit block for any displayed version that
-    // is not Definitive — recovery is one explicit click, which is exactly the review step a live
-    // client's voice anchor should require.
+    // lens is re-generated does hold a version that is Definitive but not current. This comment
+    // used to add "and the editorial-guideline generate route does refuse that state" — that is no
+    // longer true. R38 · ENG-256 moved that route onto `resolveApprovedLensVersion`, which is
+    // deliberately currency-independent precisely because `is_current AND is_definitive` matched
+    // ZERO rows in exactly this window. So the state is not refused anywhere, and the wedge is
+    // doubly non-existent rather than merely survivable. The original reason still stands on its
+    // own: `MasterLensStep` renders the "Mark as Definitive" submit block for any displayed version
+    // that is not Definitive — recovery is one explicit click, which is exactly the review step a
+    // live client's voice anchor should require.
     const notLiveYet = !isWorkspaceUnlocked(workspace.onboarding_status)
     if (notLiveYet) {
       try {
