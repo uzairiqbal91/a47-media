@@ -351,6 +351,13 @@ of resolving from the live spec — the same divergence, one artifact over.
    the comparison must still cover them. Verify non-vacuity by mutation: revert the trigger to
    `generationView == null || generationView.trim().length === 0` and this test must go red.
 
+   Mutation is necessary and **not sufficient**, and this doc is its own counterexample: the OLD
+   test also went red under the always-run mutant, and was still blind to the bug, because its
+   fixture was a row production cannot occupy. Pair the mutant with the reachability question — *can
+   production ever produce this fixture row?* — and see
+   [`a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md`](../conventions/a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md),
+   which is the store's standing account of the technique's limits.
+
 7. **Do not verify a migration against the population where the bug is unobservable.** "All existing
    rows NULL as designed" confirms the branch you wrote and says nothing about the branch you did
    not. When a probe can only observe one state of a column, say so in the verification note rather
@@ -375,18 +382,26 @@ of resolving from the live spec — the same divergence, one artifact over.
   — the family root. It covers evidence about a merely-similar SUBJECT. This doc is the case where
   the subject is right and the PREDICATE's equivalence expired.
 - [`a-liveness-guard-must-read-evidence-that-survives-the-transitions-it-detects.md`](../conventions/a-liveness-guard-must-read-evidence-that-survives-the-transitions-it-detects.md)
-  — closest sibling; its guidance already says "make freshness the test rather than presence", but
-  arrives there when DESIGNING a probe field. Its Related section frames the family as two axes,
-  wrong-subject and wrong-lifetime; this doc is the third — right subject, right lifetime, a
-  predicate that was only equivalent under a frozen schema.
+  — closest sibling. Its "make freshness the test rather than presence" is a near-miss rather than
+  coverage: freshness there means the *age* of a timestamp receipt, chosen while designing the
+  field, not "is the stored value still what today's producer emits". Its Related section contrasts
+  two axes, wrong-subject and wrong-lifetime; this doc is a further one — right subject, right
+  lifetime, nothing erased, a predicate that was only equivalent under a frozen schema.
 - [`guard-predicate-queries-state-its-own-preceding-write-already-changed.md`](guard-predicate-queries-state-its-own-preceding-write-already-changed.md)
   — same module family and the same observable signature ("deleting the guard changed nothing").
-  Note that its headline detection rule — delete the `if`, see what goes red — is necessary but not
-  sufficient: the second-order finding here is a case where the test existed, was sensitive to the
-  guard, and still could not catch the bug because its fixture was unreachable from production.
+  Its detection rule is a ONE-WAY test ("no test goes red → you found it") scoped to unsatisfiable
+  predicates, so this case is not strictly a counterexample to it — the predicate here was
+  satisfiable, firing on every null row. What the second-order finding adds is the converse limit:
+  a test can exist, be sensitive to the guard, and still catch nothing when its fixture is
+  unreachable from production.
 - [`a-correct-skip-must-record-that-it-skipped.md`](../conventions/a-correct-skip-must-record-that-it-skipped.md)
   — instance 1 is an unrecorded skip in a data-repair path, where "correctly up to date", "skipped
   wrongly" and "never ran" all read identically to the operator running the remediation.
+- [`a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md`](../conventions/a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md)
+  — the prior art on mutation testing's limits, and where this doc's second-order finding is
+  recorded as a further mechanism. Its existing four are all about whether a check can discriminate
+  correct from broken *given* its fixture; the self-inconsistent fixture is the other question —
+  whether the fixture describes a row the system can occupy at all.
 - [`fallback-reroute-born-stale-created-at-premature-recovery.md`](fallback-reroute-born-stale-created-at-premature-recovery.md)
   — the "pick the right clock" member of the same proxy family.
 - [`a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md`](../conventions/a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md)

@@ -12,6 +12,8 @@ applies_when:
   - "a double's write path has no way to return an error — every insert/update always succeeds"
   - "reviewing a fix whose new test covers a race, a lost write, or an error-handling branch"
   - "mutation-testing a fix (revert the source change, confirm the test goes red) as the proof a test is meaningful"
+  - "hand-writing a fixture value that some production function is responsible for producing (a rendered snapshot, a serialized payload, a derived or cached column)"
+  - "writing or simplifying a `vi.mock` factory that declares a module's return shape rather than calling it"
 tags: [test-doubles, fakes, mutation-testing, toctou, compare-and-set, anti-rot-guard, graphics-queue, eng-179]
 ---
 
@@ -105,6 +107,22 @@ each test declares the exact write it is sinking, by table and payload shape.
 
 Revert the production change the test was written for and expect the test to go **red**. A test that stays
 green under its own mutation is reporting on the double, not on the code.
+
+### 4. A double must not express a state production CANNOT produce
+
+The two gaps above are a double that says too little. The third is one that says too much: a fixture
+asserting a row the system could never have written. ENG-241's approve-path test held a hand-typed
+`rendered_generation_markdown` beside a `json_payload` from which the real renderer produces
+something else entirely
+([a-proxy-predicate-becomes-a-silent-no-op-when-the-schema-grows.md](../logic-errors/a-proxy-predicate-becomes-a-silent-no-op-when-the-schema-grows.md)).
+The row was unreachable from production, so the test silently exercised a different branch than the
+one in its name — and §3 does not catch this one: that test *was* sensitive to the predicate and
+still could not see the bug, because the precondition it pinned never occurs.
+
+**A fixture holding a string some function in `src/` is responsible for producing is a defect unless
+that function produced it.** Call the real renderer in the test and feed it the same input the
+fixture row claims to hold. Same for a `vi.mock` factory: a shape production no longer has is
+invisible until the production signature moves, and then it fails for the wrong reason.
 
 ## Why This Matters
 
