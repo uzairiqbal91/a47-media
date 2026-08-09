@@ -7,6 +7,20 @@ The question ENG-274 has been open on since this morning: of the ~46% of live cl
 claim check refuses, how many deserved it? Four mechanical attempts failed to answer it. A human read
 answers it.
 
+> ## Label revision, 2026-08-09 — after the read
+>
+> Asked to resolve the one conflicting pair (claim 8.2 published vs 11.1 blocked, both dated index
+> moves), the reader answered **"both block"**. That makes Article 8 a BLOCK, so the gate was right
+> about it, and the false-flag rate becomes **8/12 = 67%**.
+>
+> **The as-marked 75% stays the primary figure.** Revising a label after seeing the analysis is exactly
+> what pre-registration exists to prevent, so the blind result is reported first and the revision
+> second. Nothing turns on the difference: 67% and 75% both mean most refusals are wrong, and the
+> binomial interval on 8/12 still runs roughly 35%–90%.
+>
+> Consequence for ENG-278: the threshold gap is **2 articles (1 and 12), not 3.** It survives — the
+> reader still publishes articles carrying a confirmed unsupported claim — but on a narrower base.
+
 ## Result
 
 | the 13 articles the gate REFUSED | |

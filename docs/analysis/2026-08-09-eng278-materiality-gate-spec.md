@@ -65,7 +65,31 @@ Pre-register T's selection on the 18 labelled articles and hold it fixed thereaf
 
 Do U1 before anything else. It is the only step that could make the rest unnecessary.
 
-### U2 · If the score does not separate: a new instruction variant that DEFINES it
+#### U1 RESULT — no. The existing score carries no materiality signal. Proceed to U2.
+
+Run 2026-08-09, 29 judged bodies, 0 outages, **$0.38**. Scores against the human verdicts on the 15
+labelled articles the judge scored:
+
+| human verdict | scores | median |
+| -- | -- | -- |
+| **PUBLISH** (n=10) | 2, 2, 3, 3, 4, 4, 6, 7, 7, 8 | 4 |
+| **BLOCK** (n=5) | 2, 2, 3, 8, 8 | 3 |
+
+**The distributions overlap completely.** The best available threshold is `score <= 0` — i.e. *never
+block on score* — which scores 10/15 = 67%, exactly the base rate of PUBLISH in the sample. **A
+threshold on this field would carry no information at all.**
+
+What the score *does* track is the judge's own verdict, not severity: `supported` came back at 8 while
+`unsupported` mostly came back 2–4. It is a confidence-in-verdict field that nobody documented, which
+is consistent with no instruction ever defining it.
+
+Two rows are worth naming: articles **7 and 11** returned `supported` at score **8** and the reader
+would **block** both. Those are the gate's two misses, and they are confident misses — further reason
+not to reach for a looser threshold.
+
+**So U2 is required: the score must be given a definition before it can carry a threshold.**
+
+### U2 · A new instruction variant that DEFINES the score
 
 Add `'materiality'` to `InstructionVariantName` and a `materiality` entry to `CLAIM_CHECK_CONFIGS`.
 **Do not touch `SHIPPED_CLAIM_CHECK_CONFIG`** — see the constraint below. Two changes to the wording,
@@ -126,17 +150,41 @@ dated action (`the European Commission published guidelines in July 2026`), a da
 reasons (`Nvidia +1.59% on AI demand`), a concrete money amount presented as the reader's own fact
 (`You spent AED 50,000 renovating your kitchen`).
 
-**Candidate rule:** material = *a specific, checkable assertion about the world* AND *load-bearing for
-the piece's argument*.
+### RESOLVED — Andre answered "both block", and the rule got simpler
 
-**One label conflicts and needs Andre to resolve it.** Claim 8.2 (`Dow −0.16%, S&P +0.12%, Nasdaq
-+0.28%` on a named date) is the same *shape* as 11.1 (`S&P 500 +0.54%, Nasdaq +0.77%, Dow +0.66%`) —
-dated index moves — but 8.2 was published and 11.1 blocked. The second clause reconciles them: 8.2 sits
-in an illustrative aside, 11.1 is the article's central assertion.
+The conflicting pair was 8.2 (`Dow −0.16%, S&P +0.12%, Nasdaq +0.28%`, dated) published against 11.1
+(`S&P 500 +0.54%, Nasdaq +0.77%, Dow +0.66%`) blocked. **Both block.** So the "load-bearing vs aside"
+clause I had proposed is **dropped** — it existed only to absorb that one conflict, which is the
+textbook way to overfit a rule. Good that it went.
 
-**That reconciliation is a hypothesis fitted to seven data points, not a derived law**, and adding a
-second dimension to absorb the single conflict is exactly how a rule gets overfitted. It must be
-validated on claims outside this set before it gates anything.
+**THE RULE, in one line:**
+
+> **Material** = a **precise** figure, or a named actor's dated action, tied to a specific entity and
+> time. **Immaterial** = a **hedged or imprecise magnitude** used to characterise.
+
+It fits **all 7** articles that carried a confirmed unsupported claim, with no second dimension:
+
+| article | the unsupported claim | precise & specific? | rule says | reader said |
+| -- | -- | -- | -- | -- |
+| 3 | `AED 50,000` renovation | yes | block | **block** ✓ |
+| 7 | `European Commission published guidelines in July 2026` | yes | block | **block** ✓ |
+| 8 | `Dow −0.16%, S&P +0.12%, Nasdaq +0.28%`, dated | yes | block | **block** ✓ (as revised) |
+| 11 | `S&P 500 +0.54% … Nvidia +1.59% on AI demand` | yes | block | **block** ✓ |
+| 16 | `$47 billion as of October 2025` | yes | block | **block** ✓ |
+| 1 | `other sessions saw crude fall more than five percent` | no — hedged, no session named | publish | **publish** ✓ |
+| 12 | `Brent swung between $72 and $115` | no — a range, no window | publish | **publish** ✓ |
+
+**One article the rule does not explain:** article 6 was blocked with **zero** confirmed unsupported
+claims — two attributions marked *can't tell*. That block came from uncertainty, not from a
+found defect, which is a different mechanism (and the reason `unclear: 'block'` stays as it is for now).
+
+**Still to validate outside this set.** Seven articles fit, but they are the seven the rule was written
+from. Hold it fixed and test it on the next batch before it gates anything.
+
+**Consequence for this spec:** the threshold gap is **2 articles (1 and 12), not 3** — article 8 moves
+to agreement, and the false-flag rate on the revised labels is 8/12 = 67% rather than 75%. The gap
+survives: the reader still publishes articles carrying a confirmed unsupported claim. It survives on a
+narrower base, which is worth knowing before U2 spends a prompt change on it.
 
 ## Do not
 
