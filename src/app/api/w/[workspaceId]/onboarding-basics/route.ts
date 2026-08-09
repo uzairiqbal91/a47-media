@@ -88,6 +88,9 @@ export async function POST(request: NextRequest, { params }: Params) {
   }
 
   // ─── regulated → compliance_workspace_config ───
+  // ENG-288 — surfaced in the response so the onboarding UI can tell the operator, rather than
+  // leaving a regulated-but-unpublishable workspace to be discovered at publish time.
+  let needsApprovers = false
   if (regulated) {
     const jurisdiction =
       typeof body.jurisdiction === 'string' ? body.jurisdiction.trim() : ''
@@ -104,6 +107,23 @@ export async function POST(request: NextRequest, { params }: Params) {
     // Preserve any existing residency/brand-pack/approver state; only set the two fields the
     // onboarding basics step owns.
     const existing = await loadComplianceConfig(session.client, workspaceId)
+    // ENG-288 — a regulated workspace with no approver can never publish ANYTHING, and this step is
+    // how one gets created. `/api/clients/[workspaceId]/compliance-config` refuses that combination
+    // outright; this route cannot, because approvers are appointed on a different page and a hard 400
+    // here would strand the onboarding sequence. So it proceeds and says so, loudly, in the response
+    // and in the log.
+    //
+    // The failure this closes was SILENCE, not permissiveness. Daman Markets was marked regulated on
+    // 2026-08-04 through this step with zero approvers, generated 19 articles over 5 days, and every
+    // one of them was correctly and invisibly unpublishable — the only symptom being a per-piece
+    // `not_approved` error that reads like a one-off.
+    if (existing.approvers.length === 0) {
+      console.warn(
+        '[onboarding-basics] REGULATED WORKSPACE WITH NO APPROVERS — nothing in it can publish until one is granted',
+        { workspaceId, jurisdiction, regulator },
+      )
+    }
+    needsApprovers = existing.approvers.length === 0
     try {
       await saveComplianceConfig(
         session.client,
@@ -154,5 +174,5 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
   }
 
-  return NextResponse.json({ ok: true, content_language: contentLanguage, regulated })
+  return NextResponse.json({ ok: true, content_language: contentLanguage, regulated, needsApprovers })
 }
