@@ -289,7 +289,10 @@ async function main() {
     const mark = !first.judged ? 'SKIP  ' : !first.completed ? 'OUTAGE' : first.ok ? 'pass  ' : 'REFUSE'
     console.log(
       `[${String(i + 1).padStart(3)}/${corpus.length}] ${mark} ${c.outputId.slice(0, 8)} ${c.workspace.padEnd(18)} ` +
-        `${String(c.chars).padStart(6)}ch ${c.sourceCount}src`,
+        // `c.body.length`, not `c.chars` — a Candidate has no `chars` field, so the original printed
+        // "undefinedch" on every row. Only the console line was wrong; the JSON always stored the real
+        // length. tsc caught it.
+        `${String(c.body.length).padStart(6)}ch ${c.sourceCount}src`,
     )
   })
 
