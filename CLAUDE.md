@@ -29,12 +29,13 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 ## Critical Gotchas
 
+> **16 convention rules were deliberately REMOVED on 2026-08-09** (naming, `Array.from`, `queryInChunks`, `withAdvisoryLock`, `createServiceClient`, the OpenRouter/Grok rules, carousel tokens, the Next 16 route export, `sharp`, body-size limits, and the rest). Each was cold-tested — Opus 5 derived all 16 from the code alone, usually from a comment at the point of use. **Do not re-add a rule here without first checking whether the code already says it**; if it doesn't, write the comment in the code instead. Method + results: [`docs/analysis/2026-08-09-opus5-cold-tests.md`](docs/analysis/2026-08-09-opus5-cold-tests.md).
+
 ### Database ([Architecture](docs/ARCHITECTURE.md))
-- **Table naming**: never plain `*_templates` — domain prefix (`video_`, `figma_`, `podcast_`).
-- **publishers**: `.eq('id', user.id)` (`publisher_id` is always NULL). **brand_kits**: also `.eq('publisher_id', user.id)` + handle PGRST116. **Articles**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')`. **Lenses**: `.is('archived_at', null)`.
-- **`lens_versions.is_definitive` is the COLUMN and the only source of truth** — the `json_payload` duplicate is DELETED (ENG-173). Do NOT reintroduce it.
-- **Advisory locks**: `withAdvisoryLock` row-lease only — NEVER `pg_advisory_lock` (leaks under PgBouncer).
-- **Cursor pagination**: validate ISO timestamp + UUID before interpolating (injection). **`.in()`**: `queryInChunks()` (50/batch). **RLS bypass**: `createServiceClient()`. **`credits` is in `supabase_realtime`** — no sensitive columns.
+- **brand_kits: never query the table directly.** Go through `resolvePersonalBrandKit` (read) / `getOrCreatePersonalBrandKitId` (write) in `src/lib/brand/personal-brand-kit.ts` — service client, workspace-first with a legacy `publisher_id` fallback. #344 nulls `publisher_id`, which breaks a direct `.eq('publisher_id', …)` **by filter alone**, independent of RLS.
+- **Articles privacy filter**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')`.
+- **Cursor pagination**: validate ISO timestamp + UUID before interpolating (injection).
+- **`credits` is in `supabase_realtime`** — every column ships to the browser; no sensitive columns.
 - **Visual generation must consume `loadResolvedVisualSystem()`** (ENG-194) — never guess brand colours/fonts.
 
 ### Authorization & publishing ([Workspaces](docs/WORKSPACE-MODEL.md) · [Social](docs/SOCIAL-POSTING.md))
@@ -56,12 +57,6 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **Unconfirmed workspaces get `HOUSE_DEFAULT_CONSTRAINTS`** (both `forbid*` FALSE) — never hold a client to a rule it never agreed to.
 - **The fidelity comparator must not fire on a sentence split** (ENG-270) — that is the loop's own repair. Do NOT restore either comparator arm to its broad form.
 
-### AI integration
-- **All AI via OpenRouter**: `callOpenRouter()` from `@/lib/ai` — no direct provider SDKs.
-- **Grok search**: `GROK_SEARCH_MODEL` from `@/lib/ai` (`:online` required) — never hardcode it.
-- **`parseAIResponse()` has fallback regex. OpenRouter wraps upstream 429/502 as 200 + `{"error"}`** — check `data.error` before `choices`.
-- **Carousel maxTokens 8192+** (4096 → silent `jsonrepair` data loss). **Text limits**: `enforceTextLimits()`.
-
 ### Durable agent runtime ([runbook](docs/runbooks/agent-workflow-runtime.md) · [agent](docs/AGENT-ARCHITECTURE.md))
 - **Vercel Workflow DevKit, NOT Trigger.dev** — zero `@trigger.dev` imports here. WorkflowAgent is the ONLY chat runtime; do NOT reintroduce a request-bound loop or a runtime flag.
 - **Side-effecting work goes through the durable effect ledger.** `indeterminate` is NOT `failed` — the cron escalates for a human and never refunds.
@@ -73,12 +68,10 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **Credits**: upfront `deduct_credits` → refund on failure; webhook + poll claim via CAS `processing → downloading`. **Always the model-specific refund RPC** (`refund_credits` / `refund_avatar_credits` / `refund_voice_credits`) — each hardcodes a different table in its idempotency guard, so reuse silently no-ops.
 - **Kling**: **HTTP 200 with a non-zero body `code` is a failure**; over-limit re-queues with the charge held, NEVER refunds. Always `klingSubmitOptionsFromStored()`. The webhook leg is **unproven**.
 - **Story Studio**: all `story_*` DDL is manual-run (probe `pg_proc` first); delete = ARCHIVE; re-render must null `video_generation_id` on **both** paths or the reconciler silently re-charges.
-- **Reels**: ready-gate by STATUS, never `broll_generation_ids !== null` (defaults to `'{}'`). **AI Voice**: bill server-side via `billableWords`, never `countWords` (CJK/spaceless drains the shared prepaid pool).
+- **AI Voice**: bill server-side via `billableWords`, never `countWords` (CJK/spaceless drains the shared prepaid pool).
 
 ### TypeScript / build
-- `Array.from(new Set())`, not `[...new Set()]`. **`sharp` stays 0.34.5** — 0.35.0's exports map breaks the `next build` type-check repo-wide.
-- **Next 16 build fails on any non-handler export from `route.ts`** (tsc does not catch it). No `next/dynamic` with `{ ssr: false }` in Server Components.
-- **Uploads**: `serverActions.bodySizeLimit: 100mb` covers Server Actions ONLY — API routes cap at 4.5MB on Vercel.
+- No `next/dynamic` with `{ ssr: false }` in Server Components.
 - **n8n**: `/api/webhook/n8n-images` must `await` the response; `imageUrls`/`sourceImageUrls` MUST be JSON arrays; `sourceImageUrls` needs `/public/`.
 - **Manifest** lives in `S-W-Leong/a47-10x-team-plugins`, never the `a47-10x-team` alias (404s). Vercel's `GITHUB_TOKEN` expires ~90d and breaks all builds.
 
