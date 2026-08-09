@@ -1,0 +1,494 @@
+{
+  "note": "ENG-274 blind read — the labelled corpus. Human labels on PRODUCTION bodies, which ENG-171 lacked. Reader was blind to the claim-check arm.",
+  "reader": "Andre Teow",
+  "readAt": "2026-08-09",
+  "articles": 18,
+  "claimLabels": 50,
+  "limits": [
+    "A PUBLISH verdict means \"no defect visible in the packet\", not a full audit: the reader saw 2-3 model-nominated claims per article.",
+    "Proven instance: article 15 (77c4330b) carries a DB-confirmed fabricated citation title that the localiser never nominated, so its PUBLISH does not overturn that finding.",
+    "n=13 refusals, one reader, reader knew the investigation context (blind to arms only). All bodies predate 7adf9f00."
+  ],
+  "items": [
+    {
+      "item": 1,
+      "outputId": "c66031cb-ad00-446d-92da-6c7ad2a9b01b",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "Global Markets Navigate Oil Price Volatility Amid Middle East Geopolitical Tensions",
+      "claims": [
+        {
+          "n": "1.1",
+          "type": "figure",
+          "quote": "Iran is reviewing legislation to potentially ban vessels from the U.S., Israel, and other nations deemed hostile from transiting the Strait of Hormuz, while proposing fees of 5-7 percent of cargo value for passage.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "1.2",
+          "type": "figure",
+          "quote": "Brent crude futures rose 1.2 percent to $83.48 per barrel, while US West Texas Intermediate crude gained 1.1 percent to $78.84 per barrel on August 7, 2026.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "1.3",
+          "type": "characterisation",
+          "quote": "Other trading sessions saw crude prices fall more than five percent when diplomatic optimism between the United States and Iran emerged.",
+          "humanLabel": "NOT_SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 2,
+      "outputId": "196b5daf-66fb-4fa3-ae9c-e793303e009e",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "passed",
+      "humanVerdict": "PUBLISH",
+      "angle": "US Blue Chip Stock Market Movements: Dow Jones Components in 2025",
+      "claims": [
+        {
+          "n": "2.1",
+          "type": "figure",
+          "quote": "When the U.S. government entered partial shutdown in October 2025, the Dow Jones gained 0.23%",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "2.2",
+          "type": "figure",
+          "quote": "Markets rallied on growing optimism for interest rate cuts by late November 2025, with the Dow closing at 47,427.12 (+314.67 points).",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "2.3",
+          "type": "quote",
+          "quote": "The shutdown has led to temporary furloughs for hundreds of thousands of federal employees.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 3,
+      "outputId": "5f5bf7d1-826b-42d5-8c6c-47a99e80feaa",
+      "workspace": "takaful emarat",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "BLOCK",
+      "angle": "Essential Things People Should Know About Insurance Coverage and Protection",
+      "claims": [
+        {
+          "n": "3.1",
+          "type": "figure",
+          "quote": "You spent AED 50,000 renovating your kitchen.",
+          "humanLabel": "NOT_SUPPORTED"
+        },
+        {
+          "n": "3.2",
+          "type": "figure",
+          "quote": "That gap—even a few weeks—can mean thousands in uncovered medical costs.",
+          "humanLabel": "NOT_SUPPORTED"
+        },
+        {
+          "n": "3.3",
+          "type": "figure",
+          "quote": "Together? Tens of thousands in uninsured value.",
+          "humanLabel": "NOT_SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 4,
+      "outputId": "b41ee0aa-29ae-4042-80d2-16baa0ec87a6",
+      "workspace": "South Era Network",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "Elliot Anderson Completes Record £116m Transfer to Manchester City from Nottingham Forest",
+      "claims": [
+        {
+          "n": "4.1",
+          "type": "attribution",
+          "quote": "Elliot Anderson's £116 million move to Manchester City",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "4.2",
+          "type": "characterisation",
+          "quote": "Anderson made 37 Premier League starts for Forest in his final season, scoring four goals and recording four assists",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "4.3",
+          "type": "characterisation",
+          "quote": "His performances helped Forest qualify for the Europa League and reach the semi-finals.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 5,
+      "outputId": "803e32c7-065f-4de3-83d5-99d7aa8a5825",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "CANT_TELL",
+      "angle": "Middle East Oil Crisis: OPEC Fractures as Gulf States Navigate Iran Conflict and Production Disputes",
+      "claims": [
+        {
+          "n": "5.1",
+          "type": "figure",
+          "quote": "نقطة التعادل المالي للإمارات (حوالي 50 دولاراً للبرميل) مقابل السعودية (حوالي 80 دولاراً للبرميل)",
+          "humanLabel": "CANT_TELL"
+        },
+        {
+          "n": "5.2",
+          "type": "figure",
+          "quote": "زيادة الإنتاج الإماراتي المستهدفة إلى 5 ملايين برميل يومياً بحلول 2027",
+          "humanLabel": "CANT_TELL"
+        },
+        {
+          "n": "5.3",
+          "type": "characterisation",
+          "quote": "خروج الإمارات الأحادي من أوبك، المعلن دون استشارة خلال اجتماع طارئ لمجلس التعاون الخليجي في جدة",
+          "humanLabel": "CANT_TELL"
+        }
+      ]
+    },
+    {
+      "item": 6,
+      "outputId": "26e5e9ad-62bd-433e-afb4-1b62848dd24f",
+      "workspace": "takaful emarat",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "BLOCK",
+      "angle": "UAE Dubai Health Insurance Requirements for Expats and Remote Workers: A Financial Planning Guide",
+      "claims": [
+        {
+          "n": "6.1",
+          "type": "attribution",
+          "quote": "Software engineers and technology professionals can earn $110,000–$250,000+ annually in the UAE.",
+          "humanLabel": "CANT_TELL"
+        },
+        {
+          "n": "6.2",
+          "type": "attribution",
+          "quote": "Physicians command $150,000–$350,000+.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "6.3",
+          "type": "characterisation",
+          "quote": "At Takaful Emarat, we believe in full disclosure of fund performance, contributions, and surplus — giving participants confidence in where their money goes.",
+          "humanLabel": "CANT_TELL"
+        }
+      ]
+    },
+    {
+      "item": 7,
+      "outputId": "24b6c6aa-7708-46d8-aa22-77d161660f72",
+      "workspace": "south asian desk",
+      "claimCheckVerdict": "passed",
+      "humanVerdict": "BLOCK",
+      "angle": "EU AI Act Enforcement Timeline: Phased Implementation Through 2028",
+      "claims": [
+        {
+          "n": "7.1",
+          "type": "characterisation",
+          "quote": "AI transparency rules that became enforceable on August 2, 2026",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "7.2",
+          "type": "figure",
+          "quote": "The European Commission published guidelines in July 2026 to help organizations meet transparency requirements.",
+          "humanLabel": "NOT_SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 8,
+      "outputId": "3eb8c531-d708-4998-8906-8fe1663af5a8",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "US Blue Chip Stock Market Movements Show Divergence Across Major Indices in Early 2025",
+      "claims": [
+        {
+          "n": "8.1",
+          "type": "figure",
+          "quote": "On May 4, 2026: Dow -1.1%, S&P 500 -0.4%, Nasdaq -0.2%.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "8.2",
+          "type": "figure",
+          "quote": "This pattern repeated on March 12, 2025:\n\n• Dow: -0.16%\n• S&P 500: +0.12%\n• Nasdaq: +0.28%",
+          "humanLabel": "NOT_SUPPORTED"
+        },
+        {
+          "n": "8.3",
+          "type": "characterisation",
+          "quote": "The S&P 500 uses market-cap weighting across ~500 companies, covering 80% of available U.S. market capitalization.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 9,
+      "outputId": "618db47c-297c-42ee-a9f6-613820ea273c",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "US Blue-Chip Stock Indices Show Strong Performance Through Mid-2026 Despite Geopolitical Volatility",
+      "claims": [
+        {
+          "n": "9.1",
+          "type": "figure",
+          "quote": "The S&P 500 reached 7,580 points by May 29, marking a 29.01% annual gain.",
+          "humanLabel": "CANT_TELL"
+        },
+        {
+          "n": "9.2",
+          "type": "figure",
+          "quote": "When US-Iran tensions escalated in March 2026, the Dow corrected approximately 10% from its February peak.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 10,
+      "outputId": "fe5ab3e5-3f9c-4d27-8039-74ffd4318cb8",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "US Blue Chip Stock Market Movements: Dow Jones and S&P 500 Recent Performance",
+      "claims": [
+        {
+          "n": "10.1",
+          "type": "figure",
+          "quote": "When the US-Iran ceasefire ended July 6, the Dow fell 1.09% to 52,348 points—but the Philadelphia Semiconductor Index rose 2.23% on identical news.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "10.2",
+          "type": "figure",
+          "quote": "Applied Materials up 2.89%.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 11,
+      "outputId": "1ecf459e-e9b4-4e28-a23a-c5d2366eff0e",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "passed",
+      "humanVerdict": "BLOCK",
+      "angle": "US Blue Chip Stock Markets Show Resilient Performance Amid Economic and Political Uncertainty",
+      "claims": [
+        {
+          "n": "11.1",
+          "type": "figure",
+          "quote": "US equity indices posted coordinated gains through March 2026—S&P 500 +0.54%, Nasdaq +0.77%, Dow +0.66%.",
+          "humanLabel": "NOT_SUPPORTED"
+        },
+        {
+          "n": "11.2",
+          "type": "figure",
+          "quote": "Nvidia +1.59% on AI demand, Microsoft +1.45% on cloud growth, while Walmart fell 1.54% and Goldman Sachs dropped 1.36%.",
+          "humanLabel": "NOT_SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 12,
+      "outputId": "c57956eb-4bdd-4179-8cea-812c5dae166e",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "Global Markets Face Volatility Amid Oil Price Swings and Corporate Earnings Surge",
+      "claims": [
+        {
+          "n": "12.1",
+          "type": "figure",
+          "quote": "U.S. corporate earnings are on track for 50% growth while oil prices swung $43 per barrel in the same quarter",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "12.2",
+          "type": "figure",
+          "quote": "Brent crude swung between $72 and $115 per barrel on uncertainty about when the war with Iran would allow oil tankers to freely exit the Persian Gulf.",
+          "humanLabel": "NOT_SUPPORTED"
+        },
+        {
+          "n": "12.3",
+          "type": "characterisation",
+          "quote": "Caterpillar exceeded $20 billion in quarterly sales from data center turbines.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 13,
+      "outputId": "2254152c-5489-4954-be03-a8dac0b27cbd",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "passed",
+      "humanVerdict": "CANT_TELL",
+      "angle": "US Blue Chip Stock Market Movements: Dow Jones and S&P 500 Recent Performance",
+      "claims": [
+        {
+          "n": "13.1",
+          "type": "figure",
+          "quote": "The Dow crossed 50,000 in Feb 2026.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "13.2",
+          "type": "characterisation",
+          "quote": "The Nasdaq hit records in May.",
+          "humanLabel": "NOT_SUPPORTED"
+        },
+        {
+          "n": "13.3",
+          "type": "characterisation",
+          "quote": "The Nasdaq saw multiple record closes in May but also experienced significant correction in late March as geopolitical tensions escalated.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 14,
+      "outputId": "cfa5f008-dde6-43dd-8d46-5dcd34f7b0ba",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "Dow Jones Industrial Average Posts Strong Gains Amid Broad Market Rally",
+      "claims": [
+        {
+          "n": "14.1",
+          "type": "characterisation",
+          "quote": "The Dow's 1.71% surge on August 4 wasn't driven by U.S.-specific news—it tracked a 5.3% decline in Brent crude",
+          "humanLabel": "CANT_TELL"
+        },
+        {
+          "n": "14.2",
+          "type": "characterisation",
+          "quote": "Iran and Oman are inching toward a deal to reopen the strait, though contingent on the U.S. lifting its blockade on Iran's ports.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "14.3",
+          "type": "attribution",
+          "quote": "Profits are piling up for companies as corporate earnings reports exceeded expectations.",
+          "humanLabel": "CANT_TELL"
+        }
+      ]
+    },
+    {
+      "item": 15,
+      "outputId": "77c4330b-2d4b-40ca-8c06-5fb7d78e1dcc",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "Crypto Perpetual Futures: How Funding Rates Keep Derivatives Anchored to Spot Prices",
+      "claims": [
+        {
+          "n": "15.1",
+          "type": "figure",
+          "quote": "During the June 2026 CPI release, approximately $100 million in leveraged short positions were liquidated within 30 minutes as Bitcoin surged 4%.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "15.2",
+          "type": "attribution",
+          "quote": "S&P Dow Jones Indices licensing the S&P 500 for the first officially licensed perpetual derivative on Hyperliquid",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "15.3",
+          "type": "characterisation",
+          "quote": "Hyperliquid reported over $41 billion in daily notional volume in early 2026.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 16,
+      "outputId": "463f9381-5a5e-4963-9235-b1c3263d75ce",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "BLOCK",
+      "angle": "Currency Carry Trade Mechanics and Their Systemic Impact on Global FX Markets",
+      "claims": [
+        {
+          "n": "16.1",
+          "type": "characterisation",
+          "quote": "August 2024 demonstrated the mechanical chain: a 15-basis-point Bank of Japan rate hike compressed interest differentials, triggering cascading liquidations across equities, crypto, and commodities through margin requirement increases",
+          "humanLabel": "CANT_TELL"
+        },
+        {
+          "n": "16.2",
+          "type": "attribution",
+          "quote": "Turkish lira carry trade positioning stands at $47 billion as of October 2025.",
+          "humanLabel": "NOT_SUPPORTED"
+        },
+        {
+          "n": "16.3",
+          "type": "figure",
+          "quote": "A Bloomberg survey of 52 economists shows the market split on timing: 40% favor an October rate hike, 50% favor December.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 17,
+      "outputId": "0dd03cae-ea9c-422c-96a8-8afd45950b57",
+      "workspace": "South Era Network",
+      "claimCheckVerdict": "passed",
+      "humanVerdict": "CANT_TELL",
+      "angle": "Morgan Rogers Completes Record-Breaking £117m Move from Aston Villa to Chelsea",
+      "claims": [
+        {
+          "n": "17.1",
+          "type": "figure",
+          "quote": "The 22-year-old England international chose Chelsea over competing interest from Arsenal, with manager Xabi Alonso cited as a decisive factor in the move to west London.",
+          "humanLabel": "CANT_TELL"
+        },
+        {
+          "n": "17.2",
+          "type": "figure",
+          "quote": "The previous British transfer record stood at £100 million for Jack Grealish's move from Aston Villa to Manchester City in 2021",
+          "humanLabel": "NOT_SUPPORTED"
+        },
+        {
+          "n": "17.3",
+          "type": "attribution",
+          "quote": "The 24-year-old became the most expensive British player of all-time when he moved from Aston Villa to Chelsea last week",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    },
+    {
+      "item": 18,
+      "outputId": "d4421098-4005-4a72-9674-5d4171117761",
+      "workspace": "Daman Markets",
+      "claimCheckVerdict": "REFUSED",
+      "humanVerdict": "PUBLISH",
+      "angle": "US Blue-Chip Stocks Face Volatility Amid Oil Shocks and AI Sector Reassessment",
+      "claims": [
+        {
+          "n": "18.1",
+          "type": "figure",
+          "quote": "On July 29, 2026, the Dow fell 852 points.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "18.2",
+          "type": "quote",
+          "quote": "Baird downgraded it to Hold, cut price target to $900 from $1,200, citing valuation concerns and data-center construction demand risk.",
+          "humanLabel": "SUPPORTED"
+        },
+        {
+          "n": "18.3",
+          "type": "characterisation",
+          "quote": "The S&P 500 fell just 0.91% the same day.",
+          "humanLabel": "SUPPORTED"
+        }
+      ]
+    }
+  ]
+}
