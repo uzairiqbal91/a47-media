@@ -12,12 +12,14 @@ import {
   CheckCircle2,
   Archive,
   Loader2,
+  Pencil,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
 import type { RosterWriterConstraintState } from '@/lib/mission-control/roster-writer-constraints'
 import { Badge } from '@/components/ui/badge'
 import { AddClientDialog } from '@/components/clients/AddClientDialog'
+import { RenameClientDialog } from '@/components/mission-control/RenameClientDialog'
 
 /**
  * O4 — the Mission Control client roster + entry point.
@@ -98,6 +100,7 @@ function formatConfirmedDate(iso: string): string {
 function RosterCard({ client }: { client: RosterClient }) {
   const router = useRouter()
   const [archiving, setArchiving] = useState(false)
+  const [renaming, setRenaming] = useState(false)
   const onboarding = client.onboardingStatus === 'onboarding'
   const href = onboarding
     ? `/mission-control/onboard/${client.id}`
@@ -218,6 +221,24 @@ function RosterCard({ client }: { client: RosterClient }) {
             </Link>
           </Button>
         )}
+        {/* `stopPropagation` because the card is a stretched-link: the <Link> overlay covers the
+            whole card via `before:inset-0`, so without it a click here also navigates. */}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            setRenaming(true)
+          }}
+          disabled={archiving}
+          aria-label={`Rename ${client.name}`}
+          title="Rename"
+          className="relative z-10 h-8 w-8 text-muted-foreground hover:text-foreground"
+        >
+          <Pencil className="h-4 w-4" aria-hidden="true" />
+        </Button>
         <Button
           type="button"
           variant="ghost"
@@ -237,6 +258,12 @@ function RosterCard({ client }: { client: RosterClient }) {
         <ArrowRight
           className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5"
           aria-hidden="true"
+        />
+        <RenameClientDialog
+          workspaceId={client.id}
+          currentName={client.name}
+          open={renaming}
+          onOpenChange={setRenaming}
         />
       </div>
     </div>

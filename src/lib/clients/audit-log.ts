@@ -48,6 +48,12 @@ const PROTECTED_FIELDS = [
   'am_user_id',
   'editorial_owner_name',
   'next_refresh_due',
+  // ENG-266. `name` was mutable and accepted by both PATCH routes from the start, and every rename
+  // was UNLOGGED — nothing had ever renamed a workspace, so the omission cost nothing until the
+  // affordance existed. Requires 20260809_extend_audit_log_for_workspace_rename.sql: without it the
+  // audit INSERT fails the CHECK and, because this emitter is best-effort, the rename still succeeds
+  // with its record silently dropped.
+  'name',
 ] as const satisfies readonly ClientWorkspaceAuditField[]
 
 type ProtectedField = (typeof PROTECTED_FIELDS)[number]
@@ -57,6 +63,8 @@ export type PatchableRow = {
   am_user_id?: string | null
   editorial_owner_name?: string | null
   next_refresh_due?: string | null
+  /** ENG-266 — NOT NULL in the database, but optional here: a patch that omits it is not a rename. */
+  name?: string | null
 }
 
 export interface WritePatchAuditEntriesParams {
