@@ -21,6 +21,7 @@ import {
   getModelResolutionDefault,
   getVideoModelSelection,
   getVisibleModelGroups,
+  isModelReadyForSubmission,
   isSeedance2,
   isValidModelId,
   normalizeModelResolution,
@@ -144,6 +145,21 @@ describe('model family presentation', () => {
         id === 'seedance-2-0' ? ['720p', '1080p'] : ['720p'],
       )
     }
+  })
+
+  it('registers Seedance 2.5 as a gated 720p-only Seedance variant', () => {
+    expect(AI_VIDEO_MODELS['seedance-2-5'].modelId).toBe('dreamina-seedance-2-5-260628')
+    expect(getVideoModelSelection('seedance-2-5')).toMatchObject({
+      family: 'seedance',
+      version: '2.5',
+      mode: 'multimodal',
+    })
+    expect(getModelResolutionChoices('seedance-2-5')).toEqual(['720p'])
+    expect(resolveModelResolution('seedance-2-5', '720P')).toBe('720p')
+    expect(resolveModelResolution('seedance-2-5', '1080p')).toBeNull()
+    expect(isSeedance2('seedance-2-5')).toBe(true)
+    expect(isModelReadyForSubmission('seedance-2-5')).toBe(false)
+    expect(getVisibleModelGroups().flatMap(group => group.models)).not.toContain('seedance-2-5')
   })
 })
 
@@ -322,6 +338,7 @@ describe('registry-derived bounds match the pre-refactor route behaviour (ENG-20
     ['seedance-2-0',       { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-fast',  { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['seedance-2-0-mini',  { min: 4, max: 15, resDefault: '720p', audio: true }],
+    ['seedance-2-5',       { min: 4, max: 15, resDefault: '720p', audio: true }],
     ['gemini-omni-flash',  { min: 10, max: 10, resDefault: '720p', audio: undefined }],
     ['happyhorse-1.0-t2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],
     ['happyhorse-1.0-i2v', { min: 2, max: 15, resDefault: '720P', audio: undefined }],

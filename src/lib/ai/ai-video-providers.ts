@@ -81,6 +81,17 @@ export interface Seedance2Reference {
   durationSec?: number
 }
 
+export type Seedance25InputTier = 'with-reference-video' | 'without-reference-video'
+
+/** Classify only canonical references accepted by server validation; duration metadata is inert. */
+export function classifySeedance25InputTier(
+  references: readonly Seedance2Reference[],
+): Seedance25InputTier {
+  return references.some(reference => reference.type === 'video' && reference.role === 'reference_video')
+    ? 'with-reference-video'
+    : 'without-reference-video'
+}
+
 export interface Seedance2Options {
   ratio: string
   duration: number        // 4–15, or -1 for smart

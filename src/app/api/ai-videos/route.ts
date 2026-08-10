@@ -8,7 +8,7 @@ import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-vide
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -192,6 +192,10 @@ export async function POST(req: NextRequest) {
   const modelConfig = AI_VIDEO_MODELS[model]
   const provider = modelConfig.provider
 
+  if (!isModelReadyForSubmission(model)) {
+    return NextResponse.json({ error: 'This video model is not ready for submission' }, { status: 409 })
+  }
+
   // Model-aware prompt length check
   if (prompt.length > modelConfig.maxPromptChars) {
     return NextResponse.json({ error: `Prompt exceeds ${modelConfig.maxPromptChars} characters` }, { status: 400 })
@@ -324,12 +328,20 @@ export async function POST(req: NextRequest) {
       }
 
       const role = ref.role as Seedance2ReferenceRole
+      const expectedType = role === 'reference_video'
+        ? 'video'
+        : role === 'reference_audio'
+          ? 'audio'
+          : 'image'
+      if (ref.type !== expectedType) {
+        return NextResponse.json({ error: 'Reference type does not match its role' }, { status: 400 })
+      }
       if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
       if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
 
-      if (ref.type === 'image' || role === 'first_frame' || role === 'last_frame' || role === 'reference_image') imageCount++
-      if (ref.type === 'video' || role === 'reference_video') videoCount++
-      if (ref.type === 'audio' || role === 'reference_audio') audioCount++
+      if (ref.type === 'image') imageCount++
+      if (ref.type === 'video') videoCount++
+      if (ref.type === 'audio') audioCount++
 
       if (role === 'reference_video') {
         if (typeof ref.durationSec !== 'number'

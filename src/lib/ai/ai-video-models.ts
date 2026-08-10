@@ -188,6 +188,38 @@ export const AI_VIDEO_MODELS = {
       },
     },
   },
+  'seedance-2-5': {
+    label: 'Seedance 2.5',
+    provider: 'byteplus' as const,
+    hidden: true as const,
+    readiness: 'pricing-pending' as const,
+    modelId: 'dreamina-seedance-2-5-260628',
+    description: 'BytePlus — multimodal references (images, video, audio), native audio',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsMultimodalRefs: true,
+    supportsFirstLastFrame: true,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
+        default: 'adaptive',
+      },
+      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 15, step: 1, default: 5, suffix: 's' },
+      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['720p'] as const, default: '720p' },
+      quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects, voice, and background music',
+      },
+    },
+  },
   'gemini-omni-flash': {
     label: 'Gemini Omni Flash',
     provider: 'google' as const,
@@ -854,6 +886,7 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'seedance-2-0': { family: 'seedance', familyLabel: 'Seedance', version: '2.0', mode: 'multimodal', modeLabel: 'Create' },
   'seedance-2-0-fast': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Fast', mode: 'multimodal', modeLabel: 'Create' },
   'seedance-2-0-mini': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Mini', mode: 'multimodal', modeLabel: 'Create' },
+  'seedance-2-5': { family: 'seedance', familyLabel: 'Seedance', version: '2.5', mode: 'multimodal', modeLabel: 'Create' },
   'gemini-omni-flash': { family: 'gemini', familyLabel: 'Gemini', version: 'Omni Flash', mode: 'multimodal', modeLabel: 'Generate / Edit' },
   'happyhorse-1.0-t2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 't2v', modeLabel: 'Text to video' },
   'happyhorse-1.0-i2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 'i2v', modeLabel: 'Image to video' },
@@ -1158,11 +1191,18 @@ export function isValidModelId(id: string): id is ModelId {
   return id in AI_VIDEO_MODELS
 }
 
+/** Fail-closed admission gate for registered models whose commercial contract is not ready. */
+export function isModelReadyForSubmission(modelId: ModelId): boolean {
+  const model = AI_VIDEO_MODELS[modelId]
+  return !('readiness' in model) || model.readiness !== 'pricing-pending'
+}
+
 /** Check if a model is a Seedance 2.0 variant. */
 export function isSeedance2(modelId: string): boolean {
   return modelId === 'seedance-2-0'
     || modelId === 'seedance-2-0-fast'
     || modelId === 'seedance-2-0-mini'
+    || modelId === 'seedance-2-5'
 }
 
 export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {
