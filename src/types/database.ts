@@ -5854,6 +5854,15 @@ export type Database = {
         }
         Returns: number
       }
+      adjust_ai_video_credits: {
+        Args: {
+          p_amount: number
+          p_description?: string
+          p_publisher_id: string
+          p_video_gen_id: string
+        }
+        Returns: number
+      }
       edit_agent_video_scene: {
         Args: {
           p_assembly_id: string

@@ -293,6 +293,7 @@ export async function POST(req: NextRequest) {
   // isValidFrameUrl treats an absent URL as nothing to check.
   const isSeedance2Model = isSeedance2(model)
   let validatedReferences: Seedance2Reference[] = []
+  let hasSeedanceVideoReference = false
 
   if (isSeedance2Model && Array.isArray(safeOptions.references)) {
     const refs = safeOptions.references as unknown[]
@@ -330,7 +331,7 @@ export async function POST(req: NextRequest) {
       if (ref.type === 'video' || role === 'reference_video') videoCount++
       if (ref.type === 'audio' || role === 'reference_audio') audioCount++
 
-      if (role === 'reference_video' && ref.durationSec !== undefined) {
+      if (role === 'reference_video') {
         if (typeof ref.durationSec !== 'number'
           || !Number.isFinite(ref.durationSec)
           || ref.durationSec < 2
@@ -353,6 +354,18 @@ export async function POST(req: NextRequest) {
     if (videoCount > 3) return NextResponse.json({ error: 'Maximum 3 reference videos allowed' }, { status: 400 })
     if (audioCount > 3) return NextResponse.json({ error: 'Maximum 3 reference audio files allowed' }, { status: 400 })
     if (refs.length > 12) return NextResponse.json({ error: 'Maximum 12 total references allowed' }, { status: 400 })
+
+    const totalReferenceVideoDuration = refs.reduce<number>((total, entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return total
+      const ref = entry as Record<string, unknown>
+      return ref.role === 'reference_video' && typeof ref.durationSec === 'number'
+        ? total + ref.durationSec
+        : total
+    }, 0)
+    if (totalReferenceVideoDuration > 15) {
+      return NextResponse.json({ error: 'Combined reference video duration must not exceed 15 seconds' }, { status: 400 })
+    }
+    hasSeedanceVideoReference = videoCount > 0
 
     // Audio requires at least one image or video
     if (audioCount > 0 && imageCount === 0 && videoCount === 0) {
@@ -581,7 +594,12 @@ export async function POST(req: NextRequest) {
   // Calculate total credit cost (model-aware)
   // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
   const billableDuration = duration === -1 ? 15 : duration
-  const perVideoCost = calculateVideoCreditCost(model, billableDuration, resolution)
+  const perVideoCost = calculateVideoCreditCost(
+    model,
+    billableDuration,
+    resolution,
+    hasSeedanceVideoReference ? 15 : 0,
+  )
   const totalCost = perVideoCost * quantity
 
   // Upfront credit deduction

@@ -3,6 +3,8 @@
  * Shared between frontend (form options) and backend (validation + API calls).
  */
 
+import { PRICING_TIERS } from '@/lib/credits/constants'
+
 export const AI_VIDEO_MODELS = {
   'seedance-1-5': {
     label: 'Seedance 1.5',
@@ -1096,17 +1098,60 @@ export function getModelProvider(modelId: string): Provider | undefined {
   return undefined
 }
 
-/**
- * Calculate credit cost for a single video.
- * All models: duration × {720p:1, 1080p:2}
- * 1 credit = 1 second of 720p video, 2 credits = 1 second of 1080p video.
- */
-export function calculateVideoCreditCost(_model: string, duration: number, resolution: string): number {
+/** Calculate the whole-credit hold for one video; Seedance reference jobs include input usage. */
+const MIN_REVENUE_PER_CREDIT_USD = Math.min(...PRICING_TIERS.map(tier => tier.price / tier.credits))
+const TARGET_GROSS_MARGIN = 0.30
+const NET_PROVIDER_BUDGET_PER_CREDIT_USD = MIN_REVENUE_PER_CREDIT_USD * (1 - TARGET_GROSS_MARGIN)
+
+const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<ModelId, Partial<Record<string, number>>>> = {
+  'seedance-2-0': { '720p': 0.09288, '1080p': 0.22842 },
+  'seedance-2-0-fast': { '720p': 0.07128 },
+  'seedance-2-0-mini': { '720p': 0.04536 },
+}
+
+export const SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS = 15
+export const SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS = 9
+
+export function calculateVideoCreditCost(
+  model: string,
+  duration: number,
+  resolution: string,
+  inputVideoDuration = 0,
+): number {
   // Resolution-only, model-agnostic: 1 cr/s @ 720p, 2 cr/s @ 1080p. Gemini Omni is 720p
   // → 1 cr/s (10 cr per 10s clip). Cost ~$0.10/s → ~59% margin at Starter ($0.25/cr).
   const is1080 = resolution === '1080P' || resolution === '1080p'
   const rate = is1080 ? 2 : 1
-  return duration * rate
+  const outputOnlyCost = duration * rate
+  if (!isSeedance2(model) || inputVideoDuration <= 0) return outputOnlyCost
+
+  const normalizedResolution = resolution.toLowerCase()
+  const providerUsdPerSecond = SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND[model as ModelId]?.[normalizedResolution]
+  if (!providerUsdPerSecond) return outputOnlyCost
+
+  const combinedSeconds = Math.max(
+    duration + inputVideoDuration,
+    SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS,
+  )
+  return Math.max(
+    outputOnlyCost,
+    Math.ceil(combinedSeconds * providerUsdPerSecond / NET_PROVIDER_BUDGET_PER_CREDIT_USD),
+  )
+}
+
+export function calculateSeedanceCreditsFromCompletionTokens(
+  model: string,
+  resolution: string,
+  completionTokens: number,
+): number | null {
+  if (!isSeedance2(model) || !Number.isFinite(completionTokens) || completionTokens <= 0) return null
+  const providerUsdPerMillion = model === 'seedance-2-0'
+    ? (resolution.toLowerCase() === '1080p' ? 4.7 : 4.3)
+    : model === 'seedance-2-0-fast'
+      ? 3.3
+      : 2.1
+  const providerCostUsd = completionTokens * providerUsdPerMillion / 1_000_000
+  return Math.max(1, Math.ceil(providerCostUsd / NET_PROVIDER_BUDGET_PER_CREDIT_USD))
 }
 
 export function isValidModelId(id: string): id is ModelId {

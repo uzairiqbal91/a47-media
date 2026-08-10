@@ -14,6 +14,9 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
+import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
+import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
+import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 
 function safeCompare(a: string, b: string): boolean {
   if (a.length !== b.length) return false
@@ -65,7 +68,7 @@ export async function POST(req: NextRequest) {
   // 4. Look up DB row by external_task_id — only match rows still processing
   const { data: row } = await serviceClient
     .from('ai_video_generations')
-    .select('id, publisher_id, status, credit_cost, client_workspace_id')
+    .select('id, publisher_id, status, credit_cost, client_workspace_id, model, options, account_index')
     .eq('external_task_id', taskId)
     .eq('status', 'processing')
     .maybeSingle()
@@ -88,7 +91,9 @@ export async function POST(req: NextRequest) {
       .eq('status', 'processing')
       .select('id')
       .maybeSingle()
-    await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, errMsg)
+    if (claimedFail) {
+      await refundVideoCredits(serviceClient, row.id, row.publisher_id, row.credit_cost, errMsg)
+    }
     // Reflect the failure into the workspace feed (agent single-scene generations only), but ONLY
     // when THIS handler won the processing→failed CAS — a concurrent poll racer that lost must not
     // also backfill-create the (index-less) feed row. Else the clip sits 'processing'.
@@ -128,6 +133,19 @@ export async function POST(req: NextRequest) {
     const result = await handleVideoCompletion(serviceClient, row, videoUrl, 'webhook')
 
     if (result.success) {
+      const webhookUsage = body.usage && typeof body.usage === 'object'
+        ? (body.usage as Record<string, unknown>).completion_tokens
+        : undefined
+      let completionTokens = typeof webhookUsage === 'number' ? webhookUsage : undefined
+      if (completionTokens === undefined) {
+        try {
+          const polled = await pollSeedanceJob(taskId, getKeyForAccount((row.account_index as number | null) ?? null))
+          completionTokens = polled.completionTokens
+        } catch (error) {
+          console.warn('[byteplus-webhook] usage lookup failed for row', row.id, error instanceof Error ? error.message : error)
+        }
+      }
+      await reconcileSeedanceCompletion(serviceClient, row, completionTokens)
       console.log('[byteplus-webhook] Video completed with CDN URL:', { rowId: row.id, videoUrl: videoUrl.slice(0, 80) })
       // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
       drainPendingJobs(serviceClient).catch(err =>

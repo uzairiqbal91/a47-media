@@ -204,4 +204,29 @@ describe('POST /api/ai-videos model media validation', () => {
       expect(mockCreateServiceClient).not.toHaveBeenCalled()
     },
   )
+
+  it('requires duration metadata for every reference video', async () => {
+    const response = await POST(request({
+      model: 'seedance-2-0',
+      options: { references: [{ type: 'video', role: 'reference_video', url: OWN_UPLOAD }] },
+    }))
+    expect(response.status).toBe(400)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('rejects reference videos whose combined duration exceeds 15 seconds', async () => {
+    const response = await POST(request({
+      model: 'seedance-2-0',
+      options: {
+        references: [
+          { type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec: 8 },
+          { type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec: 8 },
+        ],
+      },
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Combined reference video duration must not exceed 15 seconds' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
 })

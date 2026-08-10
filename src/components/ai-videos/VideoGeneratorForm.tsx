@@ -8,7 +8,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -614,7 +614,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const resolution = String(options.resolution ?? '720p')
 
   // Credit cost preview
-  const perVideoCost = calculateVideoCreditCost(selectedModelId, durationSec, resolution)
+  const hasSeedanceVideoInput = isSeedance2Model
+    && s2References.some(ref => ref.role === 'reference_video' || ref.type === 'video')
+  const estimateDurationSec = isSeedance2Model && durationSec === -1 ? 15 : durationSec
+  const perVideoCost = calculateVideoCreditCost(
+    selectedModelId,
+    estimateDurationSec,
+    resolution,
+    hasSeedanceVideoInput ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
+  )
   const totalCreditCost = perVideoCost * quantity
 
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
@@ -1262,7 +1270,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           <div className="mb-3 rounded-lg bg-muted/50 px-3 py-2">
             <div className="flex items-center justify-between text-xs">
               <span className="text-muted-foreground">
-                {durationSec}s × {resolution}{quantity > 1 ? ` × ${quantity}` : ''}
+                {durationSec}s × {resolution}{hasSeedanceVideoInput ? ' + video reference hold' : ''}{quantity > 1 ? ` × ${quantity}` : ''}
               </span>
               <span className="font-semibold text-foreground">
                 {totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}

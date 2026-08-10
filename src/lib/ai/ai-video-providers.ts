@@ -292,6 +292,7 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
   status: 'pending' | 'processing' | 'succeeded' | 'failed'
   videoUrl?: string
   errorMessage?: string
+  completionTokens?: number
 }> {
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
@@ -319,5 +320,8 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
     status,
     videoUrl: status === 'succeeded' ? (data.content?.video_url as string | undefined) : undefined,
     errorMessage,
+    completionTokens: typeof data.usage?.completion_tokens === 'number'
+      ? data.usage.completion_tokens
+      : undefined,
   }
 }

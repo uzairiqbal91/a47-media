@@ -4,6 +4,7 @@ import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
 import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
+import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
@@ -94,7 +95,7 @@ export async function GET(
 
       // Provider dispatch for polling
       const rowProvider = (row as Record<string, unknown>).provider as string | undefined
-      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string }
+      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string; completionTokens?: number }
       let klingObservedSec: number | undefined // provider-reported output duration, for reconcile
 
       if (rowProvider === 'dashscope') {
@@ -177,6 +178,8 @@ export async function GET(
           // bills by output; no-op for other Kling modes). Post-CAS — this leg won.
           if (rowProvider === 'kling') {
             await reconcileKlingCompletion(serviceClient, row, row.model as string, resolutionFromOptions(row.options), klingObservedSec)
+          } else if (rowProvider === 'byteplus') {
+            await reconcileSeedanceCompletion(serviceClient, row, result.completionTokens)
           }
           // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
           drainPendingJobs(serviceClient).catch(err =>

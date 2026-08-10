@@ -12,6 +12,7 @@ import {
   AI_VIDEO_MODELS,
   PROVIDER_LABELS,
   calculateVideoCreditCost,
+  calculateSeedanceCreditsFromCompletionTokens,
   getDefaultOptions,
   getModelAudioDefault,
   getModelDurationBounds,
@@ -197,6 +198,17 @@ describe('Kling registry entries (ENG-205)', () => {
   it('charges Seedance 2.0 Standard 1080p at two credits per output second', () => {
     expect(calculateVideoCreditCost('seedance-2-0', 4, '1080p')).toBe(8)
     expect(calculateVideoCreditCost('seedance-2-0', 15, '1080p')).toBe(30)
+  })
+
+  it('rounds a Seedance reference-video hold once per generation', () => {
+    expect(calculateVideoCreditCost('seedance-2-0', 11, '720p', 15)).toBe(21)
+    expect(calculateVideoCreditCost('seedance-2-0', 5, '1080p', 4)).toBe(18)
+    expect(calculateVideoCreditCost('seedance-2-0-fast', 5, '720p', 4)).toBe(6)
+    expect(calculateVideoCreditCost('seedance-2-0-mini', 5, '720p', 4)).toBe(5)
+  })
+
+  it('settles the measured Standard 720p smoke job at 17 whole credits', () => {
+    expect(calculateSeedanceCreditsFromCompletionTokens('seedance-2-0', '720p', 454_500)).toBe(17)
   })
 
   it('exposes every Kling entry, appended after the pre-Kling picker (R5)', () => {

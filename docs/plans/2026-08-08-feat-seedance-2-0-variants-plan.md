@@ -120,3 +120,18 @@ Still gated:
 
 - Paid provider smoke tests must prove the model/resolution matrix and usage response shape.
 - Final input-sensitive commercial rates, help copy, and estimate changes remain blocked on that evidence.
+
+## Reference-video billing decision — 2026-08-10
+
+Paid Standard 720p evidence proved that BytePlus returns stable `usage.completion_tokens` and that reference-video duration materially increases provider cost. ENG-260 will therefore keep whole integer credits and round up exactly once per generation row.
+
+- Estimate combined input and output usage, apply the documented BytePlus minimum-token floor, and convert provider cost to credits using the cheapest-package revenue and a 30% target margin.
+- Use coefficients of 0.795 credits/combined-second for Standard 720p, 1.954 for Standard 1080p, 0.610 for Fast 720p, and 0.388 for Mini 720p. These are estimate coefficients; actual successful usage remains authoritative.
+- Enforce at most three reference videos, each 2–15 seconds, with no more than 15 seconds combined.
+- Treat browser duration as display metadata only. It may not reduce the server-side hold.
+- Reserve a conservative whole-credit cap before submission, then settle downward once after successful completion using `usage.completion_tokens`.
+- Do not reuse the one-shot full-refund guard for successful partial settlement. Add a separately idempotent integer credit-adjustment operation so terminal failure refunds remain available.
+- Keep `ai_video_generations.credit_cost` equal to the final net charge after a successful adjustment; all failure paths continue using the stored charge.
+- SQL migrations are committed for manual application only and must not be run automatically.
+
+Measured evidence: generation `850e2935-3b1d-4d36-9eef-6968618c868b`, BytePlus task `cgt-20260810004625-26hxp`, 10.053991s input + 11s output, 454,500 completion tokens, $1.95435 provider cost, and a recommended 17-credit final charge at the target margin.
