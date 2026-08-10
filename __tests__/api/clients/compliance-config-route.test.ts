@@ -2,25 +2,13 @@
  * Tests for `PUT /api/clients/[workspaceId]/compliance-config` (U10).
  *
  * The business logic — the hand-reconciled approver set, the revoke-before-insert ordering, the
- * partial-index/42P10 trap — lives in `__tests__/lib/clients/compliance-config.test.ts`.
+ * partial-index/42P10 trap, and the self-grant rule — lives in
+ * `__tests__/lib/clients/compliance-config.test.ts`.
  *
- * What is tested HERE is the route's own guards, and one of them is load-bearing in a way that is
- * easy to miss:
- *
- * ─── The self-grant guard is the ONLY thing enforcing no-self-appointment ───
- *
- * The database HAS a rule for this — the `prevent_self_grant_approver` trigger. But read it:
- *
- *     IF auth.role() IS DISTINCT FROM 'service_role'
- *        AND NEW.approver_id = auth.uid() ...  RAISE
- *
- * **It exempts `service_role` — which is exactly what this route writes as.** So the trigger is
- * inert on this path. Route the write through the service client and a database-enforced rule
- * silently becomes no rule at all, and nothing anywhere would have told you.
- *
- * The route re-enforces it at the one place the caller's identity is still known. That check is
- * therefore not defence-in-depth — it is the *entire* defence, and an untested one would rot the
- * first time somebody "simplified" the route. Hence this file.
+ * What is tested HERE is the route's own guards. Self-grant used to live in this route alone;
+ * ENG-288 moved it into `saveComplianceConfig` (scoped to inserts, not the whole desired set)
+ * so every caller gets it. Re-adding a whole-set check here recreates the Daman Markets lockout:
+ * an already-active approver cannot save the form.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -50,14 +38,13 @@ import {
   createStaffWorkspaceSession,
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
-import { saveComplianceConfig } from '@/lib/clients/compliance-config'
+import { ComplianceConfigError, saveComplianceConfig } from '@/lib/clients/compliance-config'
 import { PUT } from '@/app/api/clients/[workspaceId]/compliance-config/route'
 
 // Real v4 UUIDs — the version nibble (`4`) and the variant nibble (`8`) both matter.
 // `22222222-2222-2222-2222-222222222222` LOOKS like a uuid and zod rejects it, so the body would
-// fail schema validation and 400 before the self-grant guard ever ran. A test asserting only
-// `status === 400` would then pass for entirely the wrong reason — which is exactly what happened
-// on the first run of this file. Every assertion below checks the MESSAGE, not just the status.
+// fail schema validation and 400 before any guard ran. Every assertion below checks the MESSAGE,
+// not just the status.
 const WORKSPACE = '11111111-1111-4111-8111-111111111111'
 const STAFF = '22222222-2222-4222-8222-222222222222'
 const COLLEAGUE = '33333333-3333-4333-8333-333333333333'
@@ -92,44 +79,50 @@ beforeEach(() => {
   saveMock.mockResolvedValue({} as never)
 })
 
-describe('PUT compliance-config — the self-grant guard', () => {
-  it('REFUSES a staff member appointing THEMSELVES as approver — the DB trigger exempts service_role, so this is the only guard', async () => {
+describe('PUT compliance-config — self-grant lives in saveComplianceConfig', () => {
+  it('ALLOWS a request that includes the caller as an already-listed approver — the route must not whole-set refuse', async () => {
+    // ENG-288 lockout fix. A whole-set `approvers.some(a => a.approverId === user.id)` check here
+    // made every existing Daman approver unable to save the form. Insert-scoped refusal is the
+    // shared function's job; this route must pass the body through.
     const res = await PUT(
       req({
         jurisdiction: 'UAE',
-        approvers: [{ approverId: STAFF, role: 'compliance_officer' }], // <-- themselves
+        approvers: [{ approverId: STAFF, role: 'compliance_officer' }],
       }),
       { params },
     )
 
-    expect(res.status).toBe(400)
-    await expect(res.json()).resolves.toMatchObject({
-      error: expect.stringContaining('cannot grant yourself'),
-    })
-    // The point: the write must never reach the service client, because once it does the
-    // trigger waves it through.
-    expect(saveMock).not.toHaveBeenCalled()
+    expect(res.status).toBe(200)
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(saveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      WORKSPACE,
+      expect.objectContaining({
+        approvers: [{ approverId: STAFF, role: 'compliance_officer' }],
+      }),
+      STAFF,
+    )
   })
 
-  it('REFUSES even when the caller hides themselves among other approvers', async () => {
+  it('surfaces a fresh self-grant refusal from saveComplianceConfig (the real guard)', async () => {
+    saveMock.mockRejectedValue(
+      new ComplianceConfigError(
+        'An approver cannot be granted by themselves. Ask another operator to grant this role — that separation is the point of the approver record.',
+      ),
+    )
+
     const res = await PUT(
       req({
         jurisdiction: 'UAE',
-        approvers: [
-          { approverId: COLLEAGUE, role: 'compliance_officer' },
-          { approverId: STAFF, role: 'mlro' }, // <-- themselves, second
-        ],
+        approvers: [{ approverId: STAFF, role: 'compliance_officer' }],
       }),
       { params },
     )
 
-    expect(res.status).toBe(400)
-    // Assert the MESSAGE, not just the status. A 400 from schema validation would otherwise
-    // satisfy this test while the self-grant guard was never reached at all.
+    expect(res.status).toBe(409)
     await expect(res.json()).resolves.toMatchObject({
-      error: expect.stringContaining('cannot grant yourself'),
+      error: expect.stringContaining('cannot be granted by themselves'),
     })
-    expect(saveMock).not.toHaveBeenCalled()
   })
 
   it('ACCEPTS appointing a colleague', async () => {
