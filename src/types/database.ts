@@ -189,6 +189,13 @@ export type ClientWorkspaceAuditField =
   // publishing over a COMPLETED adverse publish-time claim-check verdict; a judge
   // FAILURE is never overridable, so no row of this kind can exist for an outage.
   | 'claim_check_override'
+  // ─── New (ENG-266 client workspace rename) ───
+  // Widened in lockstep with the DB CHECK extension migration
+  // 20260809_extend_audit_log_for_workspace_rename.sql. Records a rename of a client workspace;
+  // old_value / new_value carry the display names. Unlike `claim_check_override`, shipping this
+  // value BEFORE its migration does not fail closed — `logProtectedFieldChanges` is best-effort, so
+  // the rename would succeed while its audit row was silently rejected.
+  | 'name'
 
 export interface ClientWorkspaceAuditEvent {
   id: string

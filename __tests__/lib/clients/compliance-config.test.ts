@@ -259,6 +259,57 @@ describe('saveComplianceConfig', () => {
   })
 })
 
+/**
+ * ENG-288 — the self-grant rule, moved into the function so every caller gets it.
+ *
+ * `trg_prevent_self_grant_approver` EXEMPTS `service_role`, which is what every caller of
+ * `saveComplianceConfig` writes as, so the database cannot enforce this. It used to be enforced in
+ * `/api/clients/[workspaceId]/compliance-config` alone — and a one-off script wrote through the
+ * service client and granted its own operator, bypassing both the trigger and the route.
+ */
+describe('saveComplianceConfig — no self-granting', () => {
+  it('refuses to insert an approver whose grant would come from themselves', async () => {
+    const client = makeClient()
+    await expect(
+      saveComplianceConfig(
+        client.client as unknown as SupabaseClient,
+        WORKSPACE,
+        { jurisdiction: 'UAE', regulator: 'CMA', dataResidencyRegion: null, brandPackReady: false,
+          approvers: [{ approverId: STAFF, role: 'compliance_officer' }] },
+        STAFF, // granter === approver
+      ),
+    ).rejects.toThrow(ComplianceConfigError)
+    expect(client.calls.inserted).toEqual([]) // and nothing was written
+  })
+
+  it('allows granting SOMEONE ELSE, so the rule is not a blanket refusal', async () => {
+    const client = makeClient()
+    await saveComplianceConfig(
+      client.client as unknown as SupabaseClient,
+      WORKSPACE,
+      { jurisdiction: 'UAE', regulator: 'CMA', dataResidencyRegion: null, brandPackReady: false,
+        approvers: [{ approverId: 'someone-else', role: 'compliance_officer' }] },
+      STAFF,
+    )
+    expect(client.calls.inserted.length).toBe(1)
+  })
+
+  it('does NOT refuse an operator who is ALREADY an approver from saving the config', async () => {
+    // The check is scoped to rows being INSERTED. Checking the whole desired set would break
+    // `onboarding-basics`, which passes `approvers: existing.approvers` straight through — an
+    // operator\'s own pre-existing row would read as a fresh self-grant and lock them out of the step.
+    const client = makeClient({ activeApprovers: [{ id: 'row-1', approver_id: STAFF, role: 'compliance_officer' }] })
+    await saveComplianceConfig(
+      client.client as unknown as SupabaseClient,
+      WORKSPACE,
+      { jurisdiction: 'UAE', regulator: 'CMA', dataResidencyRegion: null, brandPackReady: false,
+        approvers: [{ approverId: STAFF, role: 'compliance_officer' }] },
+      STAFF,
+    )
+    expect(client.calls.inserted).toEqual([]) // unchanged, so nothing to insert and nothing to refuse
+  })
+})
+
 describe('loadComplianceConfig', () => {
   it('reads only the ACTIVE approvers — a revoked grant is not an approver', async () => {
     const { client } = makeClient({

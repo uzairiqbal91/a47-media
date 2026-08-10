@@ -166,6 +166,26 @@ async function reconcileApprovers(
   )
   const toInsert = desired.filter((a) => !stillActive.has(a.approverId))
 
+  // NO SELF-GRANTING — enforced HERE, on the rows actually being inserted, so the rule holds for
+  // every caller instead of only the one route that remembers to check (ENG-288).
+  //
+  // The database's `trg_prevent_self_grant_approver` EXEMPTS `service_role`, which is what every
+  // caller of this function writes as, so the trigger cannot enforce it. It used to be enforced in
+  // `/api/clients/[workspaceId]/compliance-config` alone — and on 2026-08-09 a one-off script wrote
+  // through the service client and granted its own operator, bypassing both. A rule enforced above
+  // the function is not enforced; that grant is still live and recorded on ENG-286.
+  //
+  // Scoped to `toInsert` deliberately. Checking the whole DESIRED set would refuse an operator who is
+  // already an approver from ever saving this config again — `onboarding-basics` passes
+  // `approvers: existing.approvers` straight through, so their own pre-existing row would be read as
+  // a fresh self-grant and the onboarding step would break for that workspace.
+  const selfGrant = toInsert.find((a) => a.approverId === grantedBy)
+  if (selfGrant) {
+    throw new ComplianceConfigError(
+      'An approver cannot be granted by themselves. Ask another operator to grant this role — that separation is the point of the approver record.',
+    )
+  }
+
   if (toInsert.length > 0) {
     const { error } = await client.from('compliance_workspace_approvers').insert(
       toInsert.map((a) => ({

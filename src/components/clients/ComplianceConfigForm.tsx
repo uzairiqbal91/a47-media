@@ -146,6 +146,29 @@ export function ComplianceConfigForm({
           workspace with no approver can never publish anything.
         </p>
 
+        {/* ENG-288 — TWO is the working minimum, and the route only enforces ONE.
+            `gate.ts` refuses an approver who is the piece's creator or last editor, so a single
+            approver cannot clear their own work — and on a small team the approvers are the authors.
+            One approver is therefore the configuration that PASSES validation and still cannot publish
+            anything that person wrote. It is valid only when they never write; nothing distinguishes
+            the two cases, so this warns and the operator judges. Daman Markets needed two. */}
+        {config.jurisdiction && config.approvers.length < 2 && (
+          <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 font-sans text-xs text-amber-900">
+            {config.approvers.length === 0 ? (
+              <>
+                <strong>With no approver, nothing in this workspace can ever publish.</strong> A
+                regulated piece needs an independent approval, and there is nobody who can give one.
+              </>
+            ) : (
+              <>
+                <strong>One approver is usually not enough.</strong> They cannot approve their own
+                work, so anything they write or last edit will be unpublishable. Add a second unless
+                this person never writes for this client.
+              </>
+            )}
+          </div>
+        )}
+
         <Separator className="mb-4" />
 
         <div className="space-y-3">

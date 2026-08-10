@@ -21,6 +21,7 @@ vi.mock('@/lib/ai/grounded-judge', async (orig) => {
 import { checkClaims } from '@/lib/content/claim-check'
 import {
   buildInstruction,
+  claimVerdictSchema,
   CLAIM_CHECK_CONFIGS,
   INSTRUCTION_VARIANT_NAMES,
   SHIPPED_CLAIM_CHECK_CONFIG,
@@ -33,6 +34,8 @@ const SUPPORTED = { verdict: 'supported', score: 9, failed: false }
 const UNSUPPORTED = { verdict: 'unsupported', score: 1, failed: false }
 const UNCLEAR = { verdict: 'unclear', score: 5, failed: false }
 const CLOSED = { verdict: 'unsupported', score: 0, failed: true }
+/** ENG-278 — an unsupported claim the judge judged IMMATERIAL. Only the `materiality` variant offers it. */
+const MINOR = { verdict: 'unsupported_minor', score: 4, failed: false }
 
 /** `excerpt_v: 2` is the ENG-135 marker — without it every call takes the pre-fix skip. */
 const SOURCES: Source[] = [
@@ -127,6 +130,81 @@ describe('claim-check configuration registry', () => {
       expect(text).toContain('"unclear"')
     }
   })
+
+  // ── ENG-278: the fourth verdict must appear in EXACTLY the variant whose schema accepts it ──
+  //
+  // The two halves are coupled and fail in opposite directions. A variant that OFFERS
+  // `unsupported_minor` without the schema accepting it makes `judgeGrounded` reject a well-formed
+  // answer, which fails CLOSED — a silent block on a piece nobody objected to. A variant whose schema
+  // accepts it without the prompt offering it is merely dead. Both are caught here.
+  it('only the materiality variant offers the fourth verdict, and only its schema accepts it', () => {
+    for (const variant of INSTRUCTION_VARIANT_NAMES) {
+      const offered = buildInstruction(variant).includes('"unsupported_minor"')
+      expect(offered, `variant ${variant}`).toBe(variant === 'materiality')
+
+      const accepted = claimVerdictSchema({
+        name: `probe-${variant}`,
+        instruction: variant,
+        judgeTrials: 1,
+        unclear: 'block',
+        model: 'test/model',
+      }).verdicts.includes('unsupported_minor')
+      expect(accepted, `schema for ${variant}`).toBe(offered)
+    }
+  })
+
+  it('the closed sentinel BLOCKS under every variant — an outage can never take the immaterial exception', () => {
+    // The whole safety argument for adding a permissive verdict rests on this: a judge failure
+    // resolves to `closedVerdict`, and if that were ever `unsupported_minor` an outage would publish.
+    for (const variant of INSTRUCTION_VARIANT_NAMES) {
+      const schema = claimVerdictSchema({
+        name: `probe-${variant}`,
+        instruction: variant,
+        judgeTrials: 1,
+        unclear: 'block',
+        model: 'test/model',
+      })
+      expect(schema.closedVerdict, `variant ${variant}`).toBe('unsupported')
+      expect(schema.closedScore).toBe(0)
+    }
+  })
+
+  it("rejects immaterial:'pass' on a variant that cannot produce the verdict — a silently inert lever", () => {
+    expect(() =>
+      assertConfigSane({
+        name: 'inert',
+        instruction: 'balanced',
+        judgeTrials: 1,
+        unclear: 'block',
+        immaterial: 'pass',
+        model: 'test/model',
+      }),
+    ).toThrow(/requires instruction:'materiality'/)
+
+    // …and accepts the pairing that CAN work.
+    expect(() =>
+      assertConfigSane({
+        name: 'ok',
+        instruction: 'materiality',
+        judgeTrials: 1,
+        unclear: 'block',
+        immaterial: 'pass',
+        model: 'test/model',
+      }),
+    ).not.toThrow()
+  })
+
+  it('the SHIPPED config is untouched by ENG-278 — no immaterial policy, three-value vocabulary', () => {
+    // SHIPPED_CLAIM_CHECK_CONFIG's own docstring warns that editing it invalidates a calibration pair
+    // that cost three people half a day each. This is that warning as a test.
+    expect(SHIPPED_CLAIM_CHECK_CONFIG.immaterial).toBeUndefined()
+    expect(SHIPPED_CLAIM_CHECK_CONFIG.instruction).toBe('balanced')
+    expect(claimVerdictSchema(SHIPPED_CLAIM_CHECK_CONFIG).verdicts).toEqual([
+      'supported',
+      'unsupported',
+      'unclear',
+    ])
+  })
 })
 
 describe('majorityVerdict', () => {
@@ -192,6 +270,61 @@ describe('the config actually reaches the judge', () => {
     judgeMock.mockResolvedValue(SUPPORTED)
     await checkClaims({ ...ARGS, config: 'haiku-judge', model: 'anthropic/claude-sonnet-4.5' })
     expect((judgeMock.mock.calls[0][0] as { model: string }).model).toBe('anthropic/claude-sonnet-4.5')
+  })
+
+  // ── ENG-278: the gate acts on materiality, and only where it is configured to ──
+  it("materiality + immaterial:'pass' PUBLISHES an immaterial unsupported claim", async () => {
+    judgeMock.mockResolvedValue(MINOR)
+    const r = await checkClaims({ ...ARGS, config: 'materiality' })
+    expect(r.ok).toBe(true)
+    // The verdict is still RECORDED — the piece published, and the run is still measurable as one
+    // where the judge found an unsupported claim. A pass that erased that would be unauditable.
+    expect(r.diagnostics?.verdict).toBe('unsupported_minor')
+  })
+
+  it("the same verdict BLOCKS under immaterial:'block' — so the judge SEEING it and the gate ACTING on it are separable", async () => {
+    judgeMock.mockResolvedValue(MINOR)
+    const r = await checkClaims({ ...ARGS, config: 'materiality-detect-only' })
+    expect(r.ok).toBe(false)
+    // A completed adverse verdict, so an operator may still acknowledge it (KTD8).
+    expect(r.overridable).toBe(true)
+    expect(r.diagnostics?.verdict).toBe('unsupported_minor')
+  })
+
+  it('a MATERIAL unsupported claim still blocks under the materiality config', async () => {
+    judgeMock.mockResolvedValue(UNSUPPORTED)
+    const r = await checkClaims({ ...ARGS, config: 'materiality' })
+    expect(r.ok).toBe(false)
+    expect(r.overridable).toBe(true)
+  })
+
+  it('a judge OUTAGE still blocks non-overridably under the materiality config — the exception is unreachable on failure', async () => {
+    // The safety argument in one test: `closedVerdict` is `unsupported`, never the permissive value,
+    // so no outage can take the immaterial exception however the policy is set.
+    judgeMock.mockResolvedValue(CLOSED)
+    const r = await checkClaims({ ...ARGS, config: 'materiality' })
+    expect(r.ok).toBe(false)
+    expect(r.overridable).toBe(false)
+    expect(r.diagnostics?.judgeFailed).toBe(true)
+    expect(r.diagnostics?.verdict).toBe('unsupported')
+  })
+
+  it('the SHIPPED path is unmoved: the fourth verdict is not offered and would block if it arrived', async () => {
+    judgeMock.mockResolvedValue(SUPPORTED)
+    await checkClaims(ARGS)
+    expect(capturedQuestion(0)).not.toContain('unsupported_minor')
+    expect((judgeMock.mock.calls[0][0] as { verdictSchema: { verdicts: string[] } }).verdictSchema.verdicts).toEqual([
+      'supported',
+      'unsupported',
+      'unclear',
+    ])
+
+    // And if the value somehow arrived anyway, the gate's "anything not supported is adverse" default
+    // blocks it — the fail-OPEN direction stays closed without an allow-list.
+    judgeMock.mockReset()
+    judgeMock.mockResolvedValue(MINOR)
+    const r = await checkClaims(ARGS)
+    expect(r.ok).toBe(false)
   })
 
   it('throws on an unknown config name even on a path that never reaches the judge', async () => {

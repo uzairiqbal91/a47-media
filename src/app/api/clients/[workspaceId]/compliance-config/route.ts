@@ -106,18 +106,13 @@ export async function PUT(
     )
   }
 
-  // No self-granting.
-  //
-  // The database has a `prevent_self_grant_approver` trigger — and it EXEMPTS `service_role`,
-  // which is exactly what this route writes as. So routing the write through the service
-  // client would silently turn a database-enforced rule into no rule at all. Enforce it here,
-  // where the caller's identity is still known.
-  if (approvers.some((a) => a.approverId === user.id)) {
-    return NextResponse.json(
-      { error: 'You cannot grant yourself the compliance approver role.' },
-      { status: 400 },
-    )
-  }
+  // Self-grant is enforced inside `saveComplianceConfig` (ENG-288), scoped to rows being
+  // INSERTED — not the whole desired set. Checking `approvers` here used to lock out any staff
+  // member who was already an approver from ever saving this form again (Daman Markets: Andre
+  // and Amna both hit "cannot grant yourself" on a no-op re-save). The shared function refuses
+  // a fresh self-appointment and allows an already-active self through; do not re-add a
+  // whole-set check above it. The DB trigger still exempts `service_role`, so the function is
+  // the real guard for every caller of this writer.
 
   try {
     const config = await saveComplianceConfig(

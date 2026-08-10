@@ -82,6 +82,8 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
 
   if (loading) return <p className="text-sm text-neutral-500">Loading approval queue…</p>;
 
+  const ownCount = pieces.filter((p) => p.isOwnPiece).length
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
@@ -94,6 +96,32 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
       {error && (
         <div className="rounded-md border border-[#B8451E]/40 bg-[#B8451E]/5 px-3 py-2 text-sm text-[#B8451E]">
           {error}
+        </div>
+      )}
+
+      {/* ENG-288 — separation of duties, explained where an operator meets it.
+          `gate.ts` refuses an approver who is the piece's creator or last editor. Per piece that was
+          only ever a `title` tooltip on a disabled button — invisible unless you hover. When EVERY
+          piece in the queue is your own (the single-approver case: Daman Markets had one approver and
+          19 unapprovable articles), the queue rendered a full list of work that could never move, with
+          no statement of why or what would fix it. That reads as a per-piece failure repeated N times,
+          which is exactly what it is not. */}
+      {ownCount > 0 && (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          {ownCount === pieces.length ? (
+            <>
+              <strong>None of these can be approved by you.</strong> An approver may not clear a piece
+              they wrote or last edited — that separation is the point of the approval. This workspace
+              needs a second approver before {pieces.length === 1 ? 'this piece' : 'any of these'} can
+              publish.
+            </>
+          ) : (
+            <>
+              {ownCount} of these {pieces.length} {ownCount === 1 ? 'is' : 'are'} yours, so{' '}
+              {ownCount === 1 ? 'it needs' : 'they need'} another approver — you may not clear a piece
+              you wrote or last edited.
+            </>
+          )}
         </div>
       )}
 
@@ -134,6 +162,11 @@ export function ApprovalQueue({ workspaceId }: { workspaceId: string }) {
                     >
                       Approve
                     </button>
+                    {/* Visible, not hover-only: a disabled button with a `title` explains itself to a
+                        mouse and to nobody else. */}
+                    {piece.isOwnPiece && (
+                      <span className="text-right text-xs text-neutral-500">yours — needs another approver</span>
+                    )}
                     <button
                       disabled={busyId === piece.id}
                       onClick={() => setRejectingId(rejectingId === piece.id ? null : piece.id)}

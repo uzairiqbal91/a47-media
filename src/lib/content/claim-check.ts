@@ -42,6 +42,7 @@ import type { ContentClass } from './content-class'
 import {
   assertConfigSane,
   buildInstruction,
+  claimVerdictSchema,
   DEFAULT_CLAIM_CHECK_MODEL,
   majorityVerdict,
   resolveClaimCheckConfig,
@@ -362,7 +363,11 @@ async function runJudgeTrials(
       // and the headline check is neutered (a body crediting the wrong outlet would pass).
       considerSourceLabels: true,
       question: buildInstruction(config.instruction),
-      verdictSchema: CLAIM_VERDICT_SCHEMA,
+      // ENG-278: the vocabulary is per-configuration — `materiality` offers a fourth verdict, every
+      // other variant offers the three it always did. `closedVerdict`/`closedScore` are IDENTICAL in
+      // both shapes ('unsupported' / 0), which is why the closed-sentinel references elsewhere in this
+      // module stay correct against the module constant: a judge failure cannot land on the new value.
+      verdictSchema: claimVerdictSchema(config),
       model: args.model,
       // Omitted for every shipped configuration → judgeGrounded's 15s default, unchanged.
       ...(config.timeoutMs ? { timeoutMs: config.timeoutMs } : {}),
@@ -507,9 +512,17 @@ export async function checkClaims(args: CheckClaimsArgs): Promise<ClaimCheckResu
   // Written as "anything that is not `supported` is adverse, EXCEPT a configured `unclear` pass" —
   // not as an allow-list of adverse values. A verdict added to the schema later must default to
   // blocking; an enum the gate does not recognise publishing is the fail-OPEN direction.
+  // ENG-278 adds the second exception, in the same shape and for the same reason: the editorial bar
+  // lives HERE, in code, not in the judge's prompt. `materiality` lets the judge report that every
+  // unsupported claim it found was immaterial; this line is where the gate decides whether that
+  // publishes. `config.immaterial` OMITTED means 'block', so every existing configuration — including
+  // `shipped` — is behaviourally unchanged, and a new configuration that forgets the field fails
+  // CLOSED. A judge failure cannot reach this line at all (the `judgeFailed` branch returned above),
+  // and its sentinel is `unsupported` regardless, so an outage can never take this exception.
   const adverse =
     verdict.verdict !== 'supported' &&
-    !(verdict.verdict === 'unclear' && config.unclear === 'pass')
+    !(verdict.verdict === 'unclear' && config.unclear === 'pass') &&
+    !(verdict.verdict === 'unsupported_minor' && config.immaterial === 'pass')
 
   if (adverse) {
     // The body overclaims or misattributes. BLOCK (AE7).
