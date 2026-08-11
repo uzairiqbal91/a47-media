@@ -20,6 +20,12 @@ vi.mock('@/lib/ai', async (importOriginal) => ({
     throw new Error('the queued-graphic path must not call a model')
   }),
 }))
+vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/openrouter')>()),
+  callOpenRouterWithFinishReason: vi.fn(async () => {
+    throw new Error('the queued-graphic path must not call a model')
+  }),
+}))
 vi.mock('@/lib/content/infographic-image', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/content/infographic-image')>()
   return {

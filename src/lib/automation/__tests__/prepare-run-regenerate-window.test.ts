@@ -35,6 +35,21 @@ interface VersionRow {
  * `.maybeSingle()`; the current-versions read as a thenable off the builder.
  */
 function makeClient(versions: VersionRow[], opts: { archived?: boolean } = {}) {
+  const normalizedVersions = versions.map((version) => ({
+    writer_max_sentence_words: null,
+    writer_max_paragraph_sentences: null,
+    writer_max_paragraph_words: null,
+    writer_forbid_body_questions: null,
+    writer_forbid_body_exclamations: null,
+    writer_opening_summary_enabled: null,
+    writer_opening_summary_bullet_count: null,
+    writer_opening_summary_max_words_per_bullet: null,
+    writer_research_posture: null,
+    writer_constraints_confirmed_at: null,
+    writer_constraints_confirmed_by: null,
+    writer_constraints_confirmed_by_name: null,
+    ...version,
+  }))
   const inserted: Array<Record<string, unknown>> = []
   let table = ''
   let filters: Array<[string, unknown]> = []
@@ -52,7 +67,7 @@ function makeClient(versions: VersionRow[], opts: { archived?: boolean } = {}) {
     return b
   }
   const matched = () =>
-    versions.filter((r) =>
+    normalizedVersions.filter((r) =>
       filters.every(([col, val]) =>
         col === 'lens_id' ? true : (r as unknown as Record<string, unknown>)[col] === val,
       ),

@@ -24,6 +24,7 @@ function makeClient(
     guidelineError?: Error
     guidelineThrows?: Error
     researchPosture?: 'evergreen' | 'current_news' | null
+    confirmedPosture?: boolean
   } = {},
 ) {
   const b: Record<string, unknown> = {}
@@ -42,7 +43,18 @@ function makeClient(
           is_definitive: true,
           lens_type: 'master',
           json_payload: null,
+          writer_max_sentence_words: opts.confirmedPosture ? 20 : null,
+          writer_max_paragraph_sentences: opts.confirmedPosture ? 4 : null,
+          writer_max_paragraph_words: opts.confirmedPosture ? 45 : null,
+          writer_forbid_body_questions: opts.confirmedPosture ? true : null,
+          writer_forbid_body_exclamations: opts.confirmedPosture ? true : null,
+          writer_opening_summary_enabled: opts.confirmedPosture ? true : null,
+          writer_opening_summary_bullet_count: opts.confirmedPosture ? 3 : null,
+          writer_opening_summary_max_words_per_bullet: opts.confirmedPosture ? 35 : null,
           writer_research_posture: opts.researchPosture ?? null,
+          writer_constraints_confirmed_at: opts.confirmedPosture ? '2026-08-11T00:00:00.000Z' : null,
+          writer_constraints_confirmed_by: opts.confirmedPosture ? 'staff-1' : null,
+          writer_constraints_confirmed_by_name: opts.confirmedPosture ? 'Editor' : null,
         },
         error: null,
       }
@@ -160,7 +172,7 @@ describe('prepareRun — ad_hoc_references carriage', () => {
 
     await prepareRun(
       { ...BASE_INPUT, articleTitle: topic },
-      makeClient(inserted, { guideline, researchPosture: 'evergreen' }),
+      makeClient(inserted, { guideline, researchPosture: 'evergreen', confirmedPosture: true }),
     )
 
     expect(inserted).toHaveLength(1)
@@ -177,6 +189,16 @@ describe('prepareRun — ad_hoc_references carriage', () => {
           },
         },
       }),
+    }))
+  })
+
+  it('keeps legacy current_news when an evergreen posture is not backed by a complete confirmation', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+
+    await prepareRun(BASE_INPUT, makeClient(inserted, { researchPosture: 'evergreen' }))
+
+    expect(inserted[0].metadata).toEqual(expect.objectContaining({
+      generation_context: expect.objectContaining({ researchPosture: 'current_news' }),
     }))
   })
 

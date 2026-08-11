@@ -9,6 +9,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createHash } from 'node:crypto'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constraints'
+import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { selectArticle } from './article-selector'
@@ -467,7 +468,7 @@ export async function prepareRun(
   // Preserve the legacy research behavior until a workspace has a staff-confirmed default on the
   // pinned lens version. Task 3 carries this server-resolved value through retrieval.
   const researchPosture: ResearchPosture =
-    lensVersion.writer_research_posture === 'evergreen' ? 'evergreen' : 'current_news'
+    resolveWriterConstraints(lensVersion).researchPosture ?? 'current_news'
   const editorialGuideline = guidelineResult.guideline
     ? {
         versionId: guidelineResult.guideline.versionId,
