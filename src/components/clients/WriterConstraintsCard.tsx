@@ -13,7 +13,9 @@ import {
 } from '@/lib/clients/lens-writer-constraints'
 import {
   PLAUSIBLE_PARAGRAPH_SENTENCES,
+  PLAUSIBLE_PARAGRAPH_WORDS,
   PLAUSIBLE_SENTENCE_WORDS,
+  PLAUSIBLE_OPENING_SUMMARY_WORDS,
 } from '@/lib/lens/writer-constraints'
 
 /**
@@ -94,8 +96,13 @@ interface Draft {
    */
   maxSentenceWords: string
   maxParagraphSentences: string
+  maxParagraphWords: string
   forbidBodyQuestions: boolean
   forbidBodyExclamations: boolean
+  openingSummaryEnabled: boolean
+  openingSummaryBulletCount: string
+  openingSummaryMaxWordsPerBullet: string
+  researchPosture: 'evergreen' | 'current_news'
 }
 
 function draftFrom(state: WriterConstraintsState): Draft {
@@ -109,14 +116,24 @@ function draftFrom(state: WriterConstraintsState): Draft {
           {
             maxSentenceWords: 0,
             maxParagraphSentences: 0,
+            maxParagraphWords: 100,
             forbidBodyQuestions: false,
             forbidBodyExclamations: false,
+            openingSummaryEnabled: false,
+            openingSummaryBulletCount: 3,
+            openingSummaryMaxWordsPerBullet: 35,
+            researchPosture: 'evergreen',
           }
   return {
     maxSentenceWords: String(values.maxSentenceWords),
     maxParagraphSentences: String(values.maxParagraphSentences),
+    maxParagraphWords: String(values.maxParagraphWords),
     forbidBodyQuestions: values.forbidBodyQuestions,
     forbidBodyExclamations: values.forbidBodyExclamations,
+    openingSummaryEnabled: values.openingSummaryEnabled,
+    openingSummaryBulletCount: String(values.openingSummaryBulletCount),
+    openingSummaryMaxWordsPerBullet: String(values.openingSummaryMaxWordsPerBullet),
+    researchPosture: values.researchPosture,
   }
 }
 
@@ -300,8 +317,13 @@ export function WriterConstraintsCard({
   const parsed = validateWriterConstraintValues({
     maxSentenceWords: numeric(draft.maxSentenceWords),
     maxParagraphSentences: numeric(draft.maxParagraphSentences),
+    maxParagraphWords: numeric(draft.maxParagraphWords),
     forbidBodyQuestions: draft.forbidBodyQuestions,
     forbidBodyExclamations: draft.forbidBodyExclamations,
+    openingSummaryEnabled: draft.openingSummaryEnabled,
+    openingSummaryBulletCount: numeric(draft.openingSummaryBulletCount),
+    openingSummaryMaxWordsPerBullet: numeric(draft.openingSummaryMaxWordsPerBullet),
+    researchPosture: draft.researchPosture,
   })
 
   async function handleSubmit() {
@@ -320,8 +342,13 @@ export function WriterConstraintsCard({
             version_id: currentVersionId,
             max_sentence_words: parsed.values.maxSentenceWords,
             max_paragraph_sentences: parsed.values.maxParagraphSentences,
+            max_paragraph_words: parsed.values.maxParagraphWords,
             forbid_body_questions: parsed.values.forbidBodyQuestions,
             forbid_body_exclamations: parsed.values.forbidBodyExclamations,
+            opening_summary_enabled: parsed.values.openingSummaryEnabled,
+            opening_summary_bullet_count: parsed.values.openingSummaryBulletCount,
+            opening_summary_max_words_per_bullet: parsed.values.openingSummaryMaxWordsPerBullet,
+            research_posture: parsed.values.researchPosture,
           }),
           signal: AbortSignal.timeout(60_000),
         },
@@ -358,7 +385,7 @@ export function WriterConstraintsCard({
   const numberField = (
     id: string,
     label: string,
-    key: 'maxSentenceWords' | 'maxParagraphSentences',
+    key: 'maxSentenceWords' | 'maxParagraphSentences' | 'maxParagraphWords' | 'openingSummaryBulletCount' | 'openingSummaryMaxWordsPerBullet',
     band: { min: number; max: number },
   ) => (
     <div className="space-y-1">
@@ -385,7 +412,7 @@ export function WriterConstraintsCard({
   const toggleField = (
     id: string,
     label: string,
-    key: 'forbidBodyQuestions' | 'forbidBodyExclamations',
+    key: 'forbidBodyQuestions' | 'forbidBodyExclamations' | 'openingSummaryEnabled',
   ) => (
     <label htmlFor={id} className="flex items-center gap-2 font-sans text-sm text-foreground">
       <input
@@ -442,7 +469,7 @@ export function WriterConstraintsCard({
             : 'other_house'
 
   const summary = (values: WriterConstraintValues) =>
-    `${values.maxSentenceWords} words per sentence · ${values.maxParagraphSentences} sentences per paragraph · ` +
+    `${values.maxSentenceWords} words per sentence · ${values.maxParagraphSentences} sentences per paragraph · ${values.maxParagraphWords} words per paragraph · ` +
     `rhetorical questions ${values.forbidBodyQuestions ? 'forbidden' : 'allowed'} in body · ` +
     `exclamation points ${values.forbidBodyExclamations ? 'forbidden' : 'allowed'} in body`
 
@@ -496,6 +523,12 @@ export function WriterConstraintsCard({
               PLAUSIBLE_SENTENCE_WORDS,
             )}
             {numberField(
+              'writer-max-paragraph-words',
+              'Maximum words per paragraph',
+              'maxParagraphWords',
+              PLAUSIBLE_PARAGRAPH_WORDS,
+            )}
+            {numberField(
               'writer-max-paragraph-sentences',
               'Max sentences per paragraph',
               'maxParagraphSentences',
@@ -513,6 +546,46 @@ export function WriterConstraintsCard({
               'Forbid exclamation points in body text',
               'forbidBodyExclamations',
             )}
+            {toggleField(
+              'writer-opening-summary-enabled',
+              'Require opening summary',
+              'openingSummaryEnabled',
+            )}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {numberField(
+              'writer-opening-summary-bullet-count',
+              'Opening-summary bullets',
+              'openingSummaryBulletCount',
+              { min: 3, max: 3 },
+            )}
+            {numberField(
+              'writer-opening-summary-max-words',
+              'Maximum words per summary bullet',
+              'openingSummaryMaxWordsPerBullet',
+              PLAUSIBLE_OPENING_SUMMARY_WORDS,
+            )}
+          </div>
+          <div className="space-y-1">
+            <label htmlFor="writer-research-posture" className="font-sans text-xs text-muted-foreground">
+              Default research style
+            </label>
+            <select
+              id="writer-research-posture"
+              value={draft.researchPosture}
+              onChange={(e) =>
+                setDraft((d) => ({
+                  ...d,
+                  researchPosture: e.target.value as 'evergreen' | 'current_news',
+                }))
+              }
+              disabled={isSubmitting}
+              className="h-9 w-full rounded-md border border-input bg-background px-3 font-sans text-sm text-foreground"
+            >
+              <option value="evergreen">Evergreen explainer</option>
+              <option value="current_news">Current news</option>
+            </select>
           </div>
 
           {!parsed.ok ? (

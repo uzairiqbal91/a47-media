@@ -72,6 +72,19 @@ export const HOUSE_DEFAULTS: { maxSentenceWords: number; maxParagraphSentences: 
  */
 export const PLAUSIBLE_SENTENCE_WORDS = { min: 5, max: 60 }
 export const PLAUSIBLE_PARAGRAPH_SENTENCES = { min: 1, max: 10 }
+export const PLAUSIBLE_PARAGRAPH_WORDS = { min: 20, max: 200 }
+export const PLAUSIBLE_OPENING_SUMMARY_WORDS = { min: 10, max: 80 }
+
+export type ResearchPosture = 'evergreen' | 'current_news'
+
+export interface ArticleRequirements {
+  maxParagraphWords: number
+  openingSummary: {
+    enabled: boolean
+    bulletCount: number
+    maxWordsPerBullet: number
+  }
+}
 
 /**
  * The text pipeline.ts passes when a workspace has no lens at all.
@@ -250,6 +263,10 @@ export interface ResolvedWriterConstraints {
    * query someone has to remember to write correctly.
    */
   confirmedForVersionId: string | null
+  /** Present only for a person-confirmed lens version; house defaults make no article-structure claim. */
+  articleRequirements?: ArticleRequirements
+  /** The approved research style bound to that same confirmed version. */
+  researchPosture?: ResearchPosture
 }
 
 /**
@@ -547,9 +564,23 @@ export function renderConstraintsBlock(resolved: ResolvedWriterConstraints): str
     ...prohibition('exclamation_points_in_body', c.forbidBodyExclamations, c.exclamationExemption),
   ]
 
+  const articleRequirements =
+    resolved.provenance === 'confirmed' && resolved.articleRequirements
+      ? [
+          '## CONFIRMED ARTICLE REQUIREMENTS',
+          `- Each prose paragraph is at most ${resolved.articleRequirements.maxParagraphWords} words.`,
+          ...(resolved.articleRequirements.openingSummary.enabled
+            ? [
+                `- Begin with exactly ${resolved.articleRequirements.openingSummary.bulletCount} top-level summary bullets before the first prose paragraph.`,
+                `- Each opening-summary bullet is at most ${resolved.articleRequirements.openingSummary.maxWordsPerBullet} words.`,
+              ]
+            : []),
+        ].join('\n')
+      : null
+
   return `${heading}
 
-${lines.join('\n')}
+${lines.join('\n')}${articleRequirements ? `\n\n${articleRequirements}` : ''}
 
 Every sentence and paragraph you write must satisfy these before you consider the piece done.
 `

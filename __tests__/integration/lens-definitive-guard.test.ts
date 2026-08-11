@@ -886,8 +886,13 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
   const CONSTRAINT_COLUMNS = [
     'writer_max_sentence_words',
     'writer_max_paragraph_sentences',
+    'writer_max_paragraph_words',
     'writer_forbid_body_questions',
     'writer_forbid_body_exclamations',
+    'writer_opening_summary_enabled',
+    'writer_opening_summary_bullet_count',
+    'writer_opening_summary_max_words_per_bullet',
+    'writer_research_posture',
     'writer_constraints_confirmed_at',
     'writer_constraints_confirmed_by',
     'writer_constraints_confirmed_by_name',
@@ -903,8 +908,13 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
   const VALUE: Record<string, string> = {
     writer_max_sentence_words: `8`,
     writer_max_paragraph_sentences: `1`,
+    writer_max_paragraph_words: `45`,
     writer_forbid_body_questions: `false`,
     writer_forbid_body_exclamations: `false`,
+    writer_opening_summary_enabled: `true`,
+    writer_opening_summary_bullet_count: `3`,
+    writer_opening_summary_max_words_per_bullet: `35`,
+    writer_research_posture: `'evergreen'`,
     writer_constraints_confirmed_at: `now()`,
     writer_constraints_confirmed_by: `gen_random_uuid()`,
     writer_constraints_confirmed_by_name: `'Forged Operator'`,
@@ -914,8 +924,13 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
   const TAMPERED: Record<string, string> = {
     writer_max_sentence_words: `6`,
     writer_max_paragraph_sentences: `2`,
+    writer_max_paragraph_words: `55`,
     writer_forbid_body_questions: `false`,
     writer_forbid_body_exclamations: `false`,
+    writer_opening_summary_enabled: `false`,
+    writer_opening_summary_bullet_count: `4`,
+    writer_opening_summary_max_words_per_bullet: `45`,
+    writer_research_posture: `'current_news'`,
     writer_constraints_confirmed_at: `now() + interval '1 day'`,
     writer_constraints_confirmed_by: `gen_random_uuid()`,
     writer_constraints_confirmed_by_name: `'Someone Else Entirely'`,
@@ -928,8 +943,13 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
       `UPDATE lens_versions
           SET writer_max_sentence_words = 18,
               writer_max_paragraph_sentences = 3,
+              writer_max_paragraph_words = 45,
               writer_forbid_body_questions = true,
               writer_forbid_body_exclamations = true,
+              writer_opening_summary_enabled = true,
+              writer_opening_summary_bullet_count = 3,
+              writer_opening_summary_max_words_per_bullet = 35,
+              writer_research_posture = 'evergreen',
               writer_constraints_confirmed_at = now(),
               writer_constraints_confirmed_by = $2,
               writer_constraints_confirmed_by_name = 'Real Operator'
@@ -1044,13 +1064,18 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
         `UPDATE lens_versions
             SET writer_max_sentence_words = $2,
                 writer_max_paragraph_sentences = $3,
-                writer_forbid_body_questions = $4,
-                writer_forbid_body_exclamations = $5,
+                writer_max_paragraph_words = $4,
+                writer_forbid_body_questions = $5,
+                writer_forbid_body_exclamations = $6,
+                writer_opening_summary_enabled = $7,
+                writer_opening_summary_bullet_count = $8,
+                writer_opening_summary_max_words_per_bullet = $9,
+                writer_research_posture = $10,
                 writer_constraints_confirmed_at = now(),
-                writer_constraints_confirmed_by = $6,
-                writer_constraints_confirmed_by_name = $7
+                writer_constraints_confirmed_by = $11,
+                writer_constraints_confirmed_by_name = $12
           WHERE id = $1`,
-        [f.versionId, 18, 3, true, false, f.ownerId, 'Staff Operator'],
+        [f.versionId, 18, 3, 45, true, false, true, 3, 35, 'evergreen', f.ownerId, 'Staff Operator'],
       ),
     )
 
@@ -1088,7 +1113,7 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
     })
   })
 
-  it('the seven columns exist, are all nullable, and carry the types the module reads', async () => {
+  it('the confirmed constraint columns exist, are all nullable, and carry the types the module reads', async () => {
     // Types are asserted, not just presence: `loadConfirmedConstraints` reads the numerics as
     // numbers and the two flags as booleans, and a column typed `text` would satisfy a
     // presence-only check while silently handing the resolver strings.
@@ -1117,7 +1142,12 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
       { writer_forbid_body_exclamations: 'boolean/YES' },
       { writer_forbid_body_questions: 'boolean/YES' },
       { writer_max_paragraph_sentences: 'integer/YES' },
+      { writer_max_paragraph_words: 'integer/YES' },
       { writer_max_sentence_words: 'integer/YES' },
+      { writer_opening_summary_bullet_count: 'integer/YES' },
+      { writer_opening_summary_enabled: 'boolean/YES' },
+      { writer_opening_summary_max_words_per_bullet: 'integer/YES' },
+      { writer_research_posture: 'text/YES' },
     ])
   })
 })

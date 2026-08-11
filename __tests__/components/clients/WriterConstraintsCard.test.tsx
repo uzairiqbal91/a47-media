@@ -70,8 +70,13 @@ import type { ConfirmedWriterConstraints } from '@/lib/clients/lens-writer-const
 const SUGGESTION = {
   maxSentenceWords: 18,
   maxParagraphSentences: 3,
+  maxParagraphWords: 45,
   forbidBodyQuestions: true,
   forbidBodyExclamations: false,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen' as const,
 }
 
 const CONFIRMED: ConfirmedWriterConstraints = {
@@ -79,8 +84,13 @@ const CONFIRMED: ConfirmedWriterConstraints = {
   versionNumber: 2,
   maxSentenceWords: 22,
   maxParagraphSentences: 5,
+  maxParagraphWords: 45,
   forbidBodyQuestions: false,
   forbidBodyExclamations: true,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen',
   confirmedAt: '2026-08-07T00:00:00Z',
   confirmedByName: 'Andre',
 }
@@ -326,8 +336,8 @@ describe('R3 — it never gates, and it stays reachable after promotion', () => 
   })
 })
 
-describe('confirming posts exactly the four values', () => {
-  it('sends the four values and the version id, and nothing derived client-side', async () => {
+describe('confirming posts exactly the approved values', () => {
+  it('sends the approved values and the version id, and nothing derived client-side', async () => {
     vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
     renderCard()
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
@@ -346,8 +356,13 @@ describe('confirming posts exactly the four values', () => {
       version_id: 'ver-1',
       max_sentence_words: 12,
       max_paragraph_sentences: 3,
+      max_paragraph_words: 45,
       forbid_body_questions: true,
       forbid_body_exclamations: true,
+      opening_summary_enabled: true,
+      opening_summary_bullet_count: 3,
+      opening_summary_max_words_per_bullet: 35,
+      research_posture: 'evergreen',
     })
     await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
   })

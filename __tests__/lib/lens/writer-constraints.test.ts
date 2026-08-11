@@ -283,6 +283,31 @@ describe('the honesty condition — the block claims provenance only when a pers
     expect(block).toContain('max_sentence_words: 18')
   })
 
+  it('renders confirmed article requirements only with a confirmed version', () => {
+    const block = renderConstraintsBlock({
+      ...confirmed(HOUSE_RESOLVED_CONSTRAINTS.constraints),
+      articleRequirements: {
+        maxParagraphWords: 45,
+        openingSummary: { enabled: true, bulletCount: 3, maxWordsPerBullet: 35 },
+      },
+      researchPosture: 'evergreen',
+    })
+
+    expect(block).toContain(`## CONFIRMED ARTICLE REQUIREMENTS
+- Each prose paragraph is at most 45 words.
+- Begin with exactly 3 top-level summary bullets before the first prose paragraph.
+- Each opening-summary bullet is at most 35 words.`)
+    expect(
+      renderConstraintsBlock({
+        ...asHouse(HOUSE_RESOLVED_CONSTRAINTS.constraints),
+        articleRequirements: {
+          maxParagraphWords: 45,
+          openingSummary: { enabled: true, bulletCount: 3, maxWordsPerBullet: 35 },
+        },
+      }),
+    ).not.toContain('CONFIRMED ARTICLE REQUIREMENTS')
+  })
+
   it('each branch emits its OWN heading — the two are not interchangeable', () => {
     // Which heading each branch reaches for. The wordings themselves are pinned once, above; this
     // pins the ROUTING, so swapping the two consts in the ternary fails here even though both

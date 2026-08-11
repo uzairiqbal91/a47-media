@@ -54,8 +54,13 @@ const STORED = {
   versionNumber: 2,
   maxSentenceWords: 18,
   maxParagraphSentences: 3,
+  maxParagraphWords: 45,
   forbidBodyQuestions: true,
   forbidBodyExclamations: false,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen',
   confirmedAt: '2026-08-07T00:00:00Z',
   confirmedByName: 'Andre',
 }
@@ -86,8 +91,13 @@ const VALID = {
   version_id: VERSION,
   max_sentence_words: 18,
   max_paragraph_sentences: 3,
+  max_paragraph_words: 45,
   forbid_body_questions: true,
   forbid_body_exclamations: false,
+  opening_summary_enabled: true,
+  opening_summary_bullet_count: 3,
+  opening_summary_max_words_per_bullet: 35,
+  research_posture: 'evergreen',
 }
 
 beforeEach(() => {
@@ -262,7 +272,7 @@ describe('attribution is server-derived', () => {
     expect(JSON.stringify(args)).not.toContain('Someone Else')
   })
 
-  it('passes exactly the four values through, and nothing else', async () => {
+  it('passes exactly the confirmed values through, and nothing else', async () => {
     // The card posts four values and nothing derived client-side. A body carrying extra keys must
     // not smuggle them into the write.
     await post({ ...VALID, derived_fields: ['max_sentence_words'], provenance: 'confirmed' })
@@ -271,8 +281,13 @@ describe('attribution is server-derived', () => {
     expect(args.values).toEqual({
       maxSentenceWords: 18,
       maxParagraphSentences: 3,
+      maxParagraphWords: 45,
       forbidBodyQuestions: true,
       forbidBodyExclamations: false,
+      openingSummaryEnabled: true,
+      openingSummaryBulletCount: 3,
+      openingSummaryMaxWordsPerBullet: 35,
+      researchPosture: 'evergreen',
     })
     expect(JSON.stringify(args)).not.toContain('derived_fields')
     expect(JSON.stringify(args)).not.toContain('provenance')

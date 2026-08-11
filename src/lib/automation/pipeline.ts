@@ -115,8 +115,9 @@ export async function generateAnglesForRun(
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
-        writer_max_sentence_words, writer_max_paragraph_sentences,
-        writer_forbid_body_questions, writer_forbid_body_exclamations,
+        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
+        writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
         writer_constraints_confirmed_by_name,
         lenses!lens_versions_lens_id_fkey ( id, name )
@@ -216,8 +217,9 @@ export async function generateStoryboardForRun(
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, lens_type,
-        writer_max_sentence_words, writer_max_paragraph_sentences,
-        writer_forbid_body_questions, writer_forbid_body_exclamations,
+        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
+        writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
         writer_constraints_confirmed_by_name,
         lenses!lens_versions_lens_id_fkey ( id, name )
@@ -485,8 +487,9 @@ export async function generateContentForRun(
       *,
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
-        writer_max_sentence_words, writer_max_paragraph_sentences,
-        writer_forbid_body_questions, writer_forbid_body_exclamations,
+        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
+        writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
         writer_constraints_confirmed_by_name,
         lenses!lens_versions_lens_id_fkey ( id, name )

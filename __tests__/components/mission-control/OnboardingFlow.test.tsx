@@ -158,8 +158,13 @@ function flowProps(
         suggestion: {
           maxSentenceWords: 25,
           maxParagraphSentences: 4,
+          maxParagraphWords: 100,
           forbidBodyQuestions: false,
           forbidBodyExclamations: false,
+          openingSummaryEnabled: false,
+          openingSummaryBulletCount: 3,
+          openingSummaryMaxWordsPerBullet: 35,
+          researchPosture: 'evergreen',
         },
         suggestedFields: [],
       },

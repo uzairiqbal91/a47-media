@@ -53,7 +53,11 @@ import {
   HOUSE_DEFAULT_CONSTRAINTS,
   HOUSE_RESOLVED_CONSTRAINTS,
   PLAUSIBLE_PARAGRAPH_SENTENCES,
+  PLAUSIBLE_PARAGRAPH_WORDS,
+  PLAUSIBLE_OPENING_SUMMARY_WORDS,
+  type ArticleRequirements,
   PLAUSIBLE_SENTENCE_WORDS,
+  type ResearchPosture,
   type DerivedConstraints,
   type ResolvedWriterConstraints,
 } from '@/lib/lens/writer-constraints'
@@ -69,8 +73,13 @@ import {
 export interface WriterConstraintValues {
   maxSentenceWords: number
   maxParagraphSentences: number
+  maxParagraphWords: number
   forbidBodyQuestions: boolean
   forbidBodyExclamations: boolean
+  openingSummaryEnabled: boolean
+  openingSummaryBulletCount: number
+  openingSummaryMaxWordsPerBullet: number
+  researchPosture: ResearchPosture
 }
 
 /** A confirmation as stored, with the attribution the card renders. */
@@ -113,8 +122,13 @@ export type RecordConfirmedConstraintsResult =
 export const WRITER_CONSTRAINT_COLUMNS = [
   'writer_max_sentence_words',
   'writer_max_paragraph_sentences',
+  'writer_max_paragraph_words',
   'writer_forbid_body_questions',
   'writer_forbid_body_exclamations',
+  'writer_opening_summary_enabled',
+  'writer_opening_summary_bullet_count',
+  'writer_opening_summary_max_words_per_bullet',
+  'writer_research_posture',
   'writer_constraints_confirmed_at',
   'writer_constraints_confirmed_by',
   'writer_constraints_confirmed_by_name',
@@ -140,8 +154,13 @@ export function buildConfirmationPatch(
   return {
     writer_max_sentence_words: values.maxSentenceWords,
     writer_max_paragraph_sentences: values.maxParagraphSentences,
+    writer_max_paragraph_words: values.maxParagraphWords,
     writer_forbid_body_questions: values.forbidBodyQuestions,
     writer_forbid_body_exclamations: values.forbidBodyExclamations,
+    writer_opening_summary_enabled: values.openingSummaryEnabled,
+    writer_opening_summary_bullet_count: values.openingSummaryBulletCount,
+    writer_opening_summary_max_words_per_bullet: values.openingSummaryMaxWordsPerBullet,
+    writer_research_posture: values.researchPosture,
     writer_constraints_confirmed_at: new Date().toISOString(),
     writer_constraints_confirmed_by: attribution.confirmedByUserId,
     writer_constraints_confirmed_by_name: attribution.confirmedByName,
@@ -165,8 +184,13 @@ export type ValidateResult =
 export function validateWriterConstraintValues(input: {
   maxSentenceWords?: unknown
   maxParagraphSentences?: unknown
+  maxParagraphWords?: unknown
   forbidBodyQuestions?: unknown
   forbidBodyExclamations?: unknown
+  openingSummaryEnabled?: unknown
+  openingSummaryBulletCount?: unknown
+  openingSummaryMaxWordsPerBullet?: unknown
+  researchPosture?: unknown
 }): ValidateResult {
   const band = (
     raw: unknown,
@@ -194,6 +218,14 @@ export function validateWriterConstraintValues(input: {
     PLAUSIBLE_PARAGRAPH_SENTENCES,
   )
   if (!sentences.ok) return sentences
+  const paragraphWords = band(input.maxParagraphWords, 'maxParagraphWords', PLAUSIBLE_PARAGRAPH_WORDS)
+  if (!paragraphWords.ok) return paragraphWords
+  const openingSummaryWords = band(
+    input.openingSummaryMaxWordsPerBullet,
+    'openingSummaryMaxWordsPerBullet',
+    PLAUSIBLE_OPENING_SUMMARY_WORDS,
+  )
+  if (!openingSummaryWords.ok) return openingSummaryWords
 
   if (typeof input.forbidBodyQuestions !== 'boolean') {
     return { ok: false, error: 'forbidBodyQuestions must be true or false' }
@@ -201,14 +233,31 @@ export function validateWriterConstraintValues(input: {
   if (typeof input.forbidBodyExclamations !== 'boolean') {
     return { ok: false, error: 'forbidBodyExclamations must be true or false' }
   }
+  if (typeof input.openingSummaryEnabled !== 'boolean') {
+    return { ok: false, error: 'openingSummaryEnabled must be true or false' }
+  }
+  if (typeof input.openingSummaryBulletCount !== 'number' || !Number.isInteger(input.openingSummaryBulletCount)) {
+    return { ok: false, error: 'openingSummaryBulletCount must be a whole number' }
+  }
+  if (input.openingSummaryEnabled && input.openingSummaryBulletCount !== 3) {
+    return { ok: false, error: 'openingSummaryBulletCount must be exactly 3 when openingSummaryEnabled' }
+  }
+  if (input.researchPosture !== 'evergreen' && input.researchPosture !== 'current_news') {
+    return { ok: false, error: 'researchPosture must be evergreen or current_news' }
+  }
 
   return {
     ok: true,
     values: {
       maxSentenceWords: words.value,
       maxParagraphSentences: sentences.value,
+      maxParagraphWords: paragraphWords.value,
       forbidBodyQuestions: input.forbidBodyQuestions,
       forbidBodyExclamations: input.forbidBodyExclamations,
+      openingSummaryEnabled: input.openingSummaryEnabled,
+      openingSummaryBulletCount: input.openingSummaryBulletCount,
+      openingSummaryMaxWordsPerBullet: openingSummaryWords.value,
+      researchPosture: input.researchPosture,
     },
   }
 }
@@ -378,6 +427,8 @@ export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraint
     constraints: toDerivedConstraints(parsed),
     provenance: 'confirmed',
     confirmedForVersionId: parsed.versionId,
+    articleRequirements: toArticleRequirements(parsed),
+    researchPosture: parsed.researchPosture,
   }
 }
 
@@ -404,6 +455,17 @@ function toDerivedConstraints(confirmed: ConfirmedWriterConstraints): DerivedCon
   }
 }
 
+function toArticleRequirements(confirmed: ConfirmedWriterConstraints): ArticleRequirements {
+  return {
+    maxParagraphWords: confirmed.maxParagraphWords,
+    openingSummary: {
+      enabled: confirmed.openingSummaryEnabled,
+      bulletCount: confirmed.openingSummaryBulletCount,
+      maxWordsPerBullet: confirmed.openingSummaryMaxWordsPerBullet,
+    },
+  }
+}
+
 /**
  * ONE definition of "this row carries a confirmation", used by the read, the write's read-back, and
  * the resolver.
@@ -427,8 +489,13 @@ function readConfirmationFromRow(row: Record<string, unknown>): ConfirmedWriterC
 
   const words = row.writer_max_sentence_words
   const sentences = row.writer_max_paragraph_sentences
+  const paragraphWords = row.writer_max_paragraph_words
   const questions = row.writer_forbid_body_questions
   const exclamations = row.writer_forbid_body_exclamations
+  const openingSummaryEnabled = row.writer_opening_summary_enabled
+  const openingSummaryBulletCount = row.writer_opening_summary_bullet_count
+  const openingSummaryMaxWordsPerBullet = row.writer_opening_summary_max_words_per_bullet
+  const researchPosture = row.writer_research_posture
   // The version's own identity is checked with the rest, not asserted. `id` and `version_number`
   // are not in `WRITER_CONSTRAINT_COLUMNS` — they ride along in the select strings — so the
   // resolver's presence loop cannot cover them, and a select that named the seven constraint
@@ -443,8 +510,13 @@ function readConfirmationFromRow(row: Record<string, unknown>): ConfirmedWriterC
     confirmedAt.length === 0 ||
     typeof words !== 'number' ||
     typeof sentences !== 'number' ||
+    typeof paragraphWords !== 'number' ||
     typeof questions !== 'boolean' ||
     typeof exclamations !== 'boolean' ||
+    typeof openingSummaryEnabled !== 'boolean' ||
+    typeof openingSummaryBulletCount !== 'number' ||
+    typeof openingSummaryMaxWordsPerBullet !== 'number' ||
+    (researchPosture !== 'evergreen' && researchPosture !== 'current_news') ||
     typeof versionId !== 'string' ||
     versionId.length === 0 ||
     typeof versionNumber !== 'number'
@@ -469,8 +541,13 @@ function readConfirmationFromRow(row: Record<string, unknown>): ConfirmedWriterC
     versionNumber,
     maxSentenceWords: words,
     maxParagraphSentences: sentences,
+    maxParagraphWords: paragraphWords,
     forbidBodyQuestions: questions,
     forbidBodyExclamations: exclamations,
+    openingSummaryEnabled,
+    openingSummaryBulletCount,
+    openingSummaryMaxWordsPerBullet,
+    researchPosture,
     confirmedAt,
     confirmedByName: (row.writer_constraints_confirmed_by_name as string | null) ?? null,
   }
@@ -489,7 +566,12 @@ export function prefillFromExtraction(extracted: DerivedConstraints | null): Wri
   return {
     maxSentenceWords: source.maxSentenceWords,
     maxParagraphSentences: source.maxParagraphSentences,
+    maxParagraphWords: 100,
     forbidBodyQuestions: source.forbidBodyQuestions,
     forbidBodyExclamations: source.forbidBodyExclamations,
+    openingSummaryEnabled: false,
+    openingSummaryBulletCount: 3,
+    openingSummaryMaxWordsPerBullet: 35,
+    researchPosture: 'evergreen',
   }
 }
