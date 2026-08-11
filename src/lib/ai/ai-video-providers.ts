@@ -7,6 +7,7 @@
  */
 
 import { AI_VIDEO_MODELS, isSeedance2 } from '@/lib/ai/ai-video-models'
+import { parseSeedance25TotalTokens, type Seedance25InputTier } from '@/lib/ai/seedance-2-5-pricing'
 
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
@@ -80,8 +81,6 @@ export interface Seedance2Reference {
   /** Estimate metadata only; omitted from the provider request content. */
   durationSec?: number
 }
-
-export type Seedance25InputTier = 'with-reference-video' | 'without-reference-video'
 
 /** Classify only canonical references accepted by server validation; duration metadata is inert. */
 export function classifySeedance25InputTier(
@@ -304,6 +303,7 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
   videoUrl?: string
   errorMessage?: string
   completionTokens?: number
+  totalTokens?: number
 }> {
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
@@ -334,5 +334,6 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
     completionTokens: typeof data.usage?.completion_tokens === 'number'
       ? data.usage.completion_tokens
       : undefined,
+    totalTokens: status === 'succeeded' ? parseSeedance25TotalTokens(data) : undefined,
   }
 }

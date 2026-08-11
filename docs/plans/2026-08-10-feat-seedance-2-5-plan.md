@@ -33,19 +33,24 @@ Excluded:
 - 1080p or 4K until official support and live evidence exist.
 - Adding 2.5 to PR #547 or merging either feature PR from these worktrees.
 
-## Billing contract to decide before implementation
+## Approved billing contract
 
 The current product deducts a fixed integer `credit_cost` before submission and refunds that stored amount on failure. Seedance 2.5 is token-priced, so implementation requires two explicit amounts:
 
 1. `reservedCredits`: conservative pre-submit amount shown to and authorized by the user.
 2. `finalCredits`: terminal amount derived from verified `usage.total_tokens`, the correct input tier, the approved USD-to-credit rule, and upward integer rounding.
 
-The plan must settle these product decisions from evidence:
-
-- Over-reservation: refund `reservedCredits - finalCredits` exactly once.
-- Under-reservation: either absorb the overage or perform an explicitly authorized additional deduction; never silently create a negative balance.
-- Missing/malformed usage: fail closed under a documented conservative charge or refund policy; never mark reconciliation complete without an auditable reason.
-- Duplicate terminal delivery: webhook and poller may race, but only one reconciliation transaction may win.
+- Over-reservation refunds `reservedCredits - finalCredits` exactly once through ENG-260's
+  `adjust_ai_video_credits` RPC. Successful adjustments never consume `credits_refunded`.
+- Under-reservation is absorbed and recorded; it never causes a surprise additional deduction.
+- Missing or malformed usage retains the reservation and remains durably retryable/auditable.
+- `credit_cost` is the reservation until settlement and the final net charge afterward. The
+  original deduction transaction preserves the reservation evidence, so duplicate reserved/final
+  columns and a separate billing ledger are unnecessary.
+- Duplicate terminal delivery converges through the adjustment RPC's transaction lock/dedupe plus
+  durable reconciliation state and recovery.
+- The commercial policy floor is 25% gross margin at $0.167/credit, making the maximum provider
+  cost per charged credit $0.12525. Final credits round upward.
 
 Client-supplied reference duration remains estimate metadata and may never independently lower the server reservation or final charge.
 
@@ -76,9 +81,14 @@ For each case attach to ENG-289: task ID, request shape, output duration, refere
 
 5. **Introduce the smallest reusable billing seam.** Extend the existing `calculateVideoCreditCost` path rather than creating a parallel pricing subsystem. Separate request-time reservation from terminal reconciliation while keeping fixed-price models behaviorally unchanged. Use one authoritative input-tier classifier across UI estimate, server reservation, webhook, poller, retry, and refund paths.
 
-6. **Make reconciliation exactly once.** Add a database-backed idempotency/CAS boundary so duplicate webhook and polling completions cannot refund or charge twice. Persist reserved credits, final credits, token usage, applied rate tier, and reconciliation status in an auditable shape. Preserve stored final charge as the refund source of truth after reconciliation.
+6. **Make reconciliation recoverable and idempotent.** Reuse ENG-260's atomic
+   `adjust_ai_video_credits` RPC. Persist only provider token usage, immutable input tier, pricing
+   policy version, reconciliation status, and reconciliation timestamp. Add recovery for completed
+   rows left pending by a crash or transient failure. Preserve `credit_cost` as the refund source.
 
-7. **Migrate safely.** Add a forward migration that widens the live model constraint without deleting production-only values. Probe the live constraint first. Any billing columns/RPC changes must be additive, access-controlled, and tested against repeated delivery and rollback.
+7. **Migrate safely.** Add nullable reconciliation metadata and a forward migration that widens the
+   live model constraint without deleting production-only values. Probe the live constraint first.
+   Do not replace ENG-260's adjustment RPC or add a separate billing table.
 
 8. **Update product surfaces.** Add Seedance 2.5 beneath the Seedance family selector, show 720p only, label the pre-submit credit value as an estimate, and explain that reference-video input affects final provider pricing. Generate help copy from registry/pricing policy rather than duplicating rates.
 

@@ -1231,6 +1231,11 @@ export interface AiVideoGeneration {
   error_message?: string | null
   credit_cost: number
   credits_refunded: boolean
+  provider_total_tokens?: number | null
+  billing_input_tier?: 'with-reference-video' | 'without-reference-video' | null
+  billing_policy_version?: string | null
+  usage_reconciliation_status?: 'pending' | 'applied' | 'no-adjustment' | 'absorbed-overage' | 'missing-usage' | 'retryable-error' | null
+  usage_reconciled_at?: string | null
   storage_provider: 'supabase' | 'tos'
   created_at: string
   updated_at: string

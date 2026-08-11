@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import { classifySeedance25InputTier, submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -17,6 +17,7 @@ import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/li
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -606,12 +607,16 @@ export async function POST(req: NextRequest) {
   // Calculate total credit cost (model-aware)
   // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
   const billableDuration = duration === -1 ? 15 : duration
-  const perVideoCost = calculateVideoCreditCost(
-    model,
-    billableDuration,
-    resolution,
-    hasSeedanceVideoReference ? 15 : 0,
+  const seedance25Tier = model === 'seedance-2-5'
+    ? classifySeedance25InputTier(validatedReferences)
+    : undefined
+  const referenceVideoDurationSec = validatedReferences.reduce(
+    (sum, reference) => reference.role === 'reference_video' ? sum + (reference.durationSec ?? 0) : sum,
+    0,
   )
+  const perVideoCost = seedance25Tier
+    ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, referenceVideoDurationSec)
+    : calculateVideoCreditCost(model, billableDuration, resolution, hasSeedanceVideoReference ? 15 : 0)
   const totalCost = perVideoCost * quantity
 
   // Upfront credit deduction
@@ -791,6 +796,11 @@ export async function POST(req: NextRequest) {
     options: providerOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
+    ...(seedance25Tier && {
+      billing_input_tier: seedance25Tier,
+      billing_policy_version: SEEDANCE_25_PRICING_POLICY_VERSION,
+      usage_reconciliation_status: 'pending',
+    }),
   }))
 
   const { data: insertedRows, error: insertError } = await serviceClient
