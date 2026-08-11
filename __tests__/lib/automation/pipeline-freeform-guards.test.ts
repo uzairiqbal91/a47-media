@@ -72,4 +72,29 @@ describe('generateContentForRun free-form guards (#369)', () => {
     // Audio branch still selects the preset's audio prompt (schema anchor).
     expect(body).toMatch(/getAudioFormatPrompt\(format\.spec_name\)/)
   })
+
+  it('uses the detailed completion for final text and rejects non-stop output before parsing', () => {
+    expect(body).toMatch(/isTextFormat\s*\?\s*await callOpenRouterWithFinishReason/)
+    const stopGuard = body.indexOf("finishReason !== 'stop'")
+    const parse = body.indexOf('parseAIResponse(', stopGuard)
+    expect(stopGuard).toBeGreaterThan(-1)
+    expect(parse).toBeGreaterThan(stopGuard)
+  })
+
+  it('records only whitelisted final-writer diagnostics, never prompt or model-body text', () => {
+    const start = body.indexOf('const writerDiagnostics = {')
+    const end = body.indexOf('\n    let parsed = parseAIResponse', start)
+    const recordedDiagnostics = body.slice(start, end)
+
+    expect(recordedDiagnostics).toContain('model: completion.model')
+    expect(recordedDiagnostics).toContain('finishReason: completion.finishReason')
+    expect(recordedDiagnostics).toContain('usage: completion.usage')
+    expect(recordedDiagnostics).toContain('lensChars: lensMarkdown.length')
+    expect(recordedDiagnostics).toContain('protectedTopicPresent: protectedTopic.length > 0')
+    expect(recordedDiagnostics).not.toContain('userPrompt')
+    expect(recordedDiagnostics).not.toContain('systemPrompt')
+    expect(recordedDiagnostics).not.toContain('completion.content')
+    expect(recordedDiagnostics).not.toContain('aiResponse')
+    expect(JSON.stringify(recordedDiagnostics)).not.toContain('full prompt text')
+  })
 })

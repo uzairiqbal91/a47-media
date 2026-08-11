@@ -1,9 +1,10 @@
 /**
  * U2 (plan 2026-07-22-004, KTD2) — the ad-hoc reference is stamped ON THE RUN as
- * `metadata.ad_hoc_references`, alongside (never instead of) the #369 format_intent, and absent
- * entirely when no reference was supplied (the automation path's metadata stays at its default).
+ * `metadata.ad_hoc_references`, alongside (never instead of) the #369 format_intent and the
+ * generation context every new run now pins.
  */
-import { describe, it, expect } from 'vitest'
+import { createHash } from 'node:crypto'
+import { describe, it, expect, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { prepareRun } from '../orchestrator'
 
@@ -15,7 +16,16 @@ import { prepareRun } from '../orchestrator'
  * thenable read of the current ones. This stub models both queries; the version is a promoted
  * master row so these ad-hoc-reference assertions reach the insert they are about.
  */
-function makeClient(inserted: Array<Record<string, unknown>>) {
+function makeClient(
+  inserted: Array<Record<string, unknown>>,
+  opts: {
+    newsSearchKeyword?: string | null
+    guideline?: { id: string; markdown: string } | null
+    guidelineError?: Error
+    guidelineThrows?: Error
+    researchPosture?: 'evergreen' | 'current_news' | null
+  } = {},
+) {
   const b: Record<string, unknown> = {}
   let table = ''
   b.from = (t: string) => { table = t; return b }
@@ -23,9 +33,34 @@ function makeClient(inserted: Array<Record<string, unknown>>) {
   b.eq = () => b
   b.is = () => b
   b.maybeSingle = async () => {
+    if (table === 'editorial_guidelines' && opts.guidelineThrows) throw opts.guidelineThrows
     if (table === 'lens_versions') {
       return {
-        data: { id: 'lv-1', version_number: 3, is_definitive: true, lens_type: 'master', json_payload: null },
+        data: {
+          id: 'lv-1',
+          version_number: 3,
+          is_definitive: true,
+          lens_type: 'master',
+          json_payload: null,
+          writer_research_posture: opts.researchPosture ?? null,
+        },
+        error: null,
+      }
+    }
+    if (table === 'editorial_guidelines') {
+      return opts.guidelineError
+        ? { data: null, error: { message: opts.guidelineError.message } }
+        : { data: opts.guideline ? { id: 'guideline-1' } : null, error: null }
+    }
+    if (table === 'editorial_guideline_versions') {
+      return {
+        data: opts.guideline
+          ? {
+              id: opts.guideline.id,
+              rendered_generation_markdown: opts.guideline.markdown,
+              rendered_markdown: opts.guideline.markdown,
+            }
+          : null,
         error: null,
       }
     }
@@ -35,13 +70,24 @@ function makeClient(inserted: Array<Record<string, unknown>>) {
     if (table === 'lenses') {
       return { data: { id: 'lens-1', name: 'Lens' }, error: null }
     }
-    if (table === 'news') return { data: { news_id: 'news-1', title: 'T', summary: 'S' }, error: null }
+    if (table === 'news') {
+      return {
+        data: {
+          news_id: 'news-1',
+          title: 'T',
+          summary: 'S',
+          search_keyword: opts.newsSearchKeyword ?? null,
+        },
+        error: null,
+      }
+    }
     return { data: null, error: null }
   }
   b.insert = (row: Record<string, unknown>) => {
-    inserted.push(row)
+    if (table === 'runs') inserted.push(row)
     return {
       select: () => ({ single: async () => ({ data: { id: 'run-1', ...row }, error: null }) }),
+      then: (resolve: (value: unknown) => unknown) => resolve({ error: null }),
     }
   }
   return b as unknown as SupabaseClient
@@ -71,13 +117,24 @@ describe('prepareRun — ad_hoc_references carriage', () => {
     expect(inserted[0].metadata).toEqual({
       format_intent: { modality: 'carousel', description: 'a deck', slides: 5 },
       ad_hoc_references: ['agent-chat-attachments/ws-1/att-1.png'],
+      generation_context: {
+        protectedTopic: 'T',
+        researchPosture: 'current_news',
+        editorialGuideline: null,
+      },
     })
   })
 
-  it('no reference, no intent → metadata is NOT set (automation path unchanged)', async () => {
+  it('no reference or intent still pins generation context without adding their keys', async () => {
     const inserted: Array<Record<string, unknown>> = []
     await prepareRun(BASE_INPUT, makeClient(inserted))
-    expect(inserted[0].metadata).toBeUndefined()
+    expect(inserted[0].metadata).toEqual({
+      generation_context: {
+        protectedTopic: 'T',
+        researchPosture: 'current_news',
+        editorialGuideline: null,
+      },
+    })
   })
 
   it('references WITHOUT an intent still stamp (carousel/image carry no format_intent for preset runs)', async () => {
@@ -88,6 +145,71 @@ describe('prepareRun — ad_hoc_references carriage', () => {
     )
     expect(inserted[0].metadata).toEqual({
       ad_hoc_references: ['agent-chat-attachments/ws-1/att-1.png'],
+      generation_context: {
+        protectedTopic: 'T',
+        researchPosture: 'current_news',
+        editorialGuideline: null,
+      },
     })
+  })
+
+  it('inserts the approved guideline, requested topic, and confirmed posture atomically', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+    const topic = 'The importance of oil for the United Arab Emirates'
+    const guideline = { id: 'egv-7', markdown: 'Use measured, direct language.' }
+
+    await prepareRun(
+      { ...BASE_INPUT, articleTitle: topic },
+      makeClient(inserted, { guideline, researchPosture: 'evergreen' }),
+    )
+
+    expect(inserted).toHaveLength(1)
+    expect(inserted[0]).toEqual(expect.objectContaining({
+      brand_context_cache: `## APPROVED EDITORIAL GUIDELINE\n\n${guideline.markdown}`,
+      metadata: expect.objectContaining({
+        generation_context: {
+          protectedTopic: topic,
+          researchPosture: 'evergreen',
+          editorialGuideline: {
+            versionId: guideline.id,
+            sha256: createHash('sha256').update(guideline.markdown).digest('hex'),
+            markdown: guideline.markdown,
+          },
+        },
+      }),
+    }))
+  })
+
+  it('uses news.search_keyword before the selected article title when no requested title is supplied', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+    await prepareRun(BASE_INPUT, makeClient(inserted, { newsSearchKeyword: 'Pinned research topic' }))
+
+    expect(inserted[0].metadata).toEqual(expect.objectContaining({
+      generation_context: expect.objectContaining({ protectedTopic: 'Pinned research topic' }),
+    }))
+  })
+
+  it('fails rather than silently omitting an expected guideline after read failure', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(
+      prepareRun(BASE_INPUT, makeClient(inserted, { guidelineError: new Error('database offline') })),
+    ).rejects.toThrow(/guideline.*retry/i)
+
+    errorSpy.mockRestore()
+    expect(inserted).toHaveLength(0)
+  })
+
+  it('classifies a rejected guideline query as retryable and inserts no run', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    await expect(
+      prepareRun(BASE_INPUT, makeClient(inserted, { guidelineThrows: new Error('network reset') })),
+    ).rejects.toThrow(/guideline.*retry/i)
+
+    errorSpy.mockRestore()
+    expect(inserted).toHaveLength(0)
   })
 })

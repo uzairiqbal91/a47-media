@@ -48,6 +48,16 @@ export interface BrandVoice {
   narrationSlug: string | null
 }
 
+export interface EditorialGuidelineSnapshot {
+  versionId: string
+  markdown: string
+}
+
+export type EditorialGuidelineLoadResult =
+  | { outcome: 'approved'; guideline: EditorialGuidelineSnapshot }
+  | { outcome: 'none'; guideline: null }
+  | { outcome: 'error'; guideline: null }
+
 export interface BrandIdentity {
   workspaceId: string
   /** client_workspaces.name — the masthead, used as the credit line on generated graphics. */
@@ -75,6 +85,9 @@ export interface BrandIdentity {
   guidelines: string | null
   /** The CURRENT + APPROVED editorial guideline markdown, or null. */
   editorialGuideline: string | null
+  /** Distinguishes an ordinary no-guideline state from a failed read and carries approved-version
+   *  provenance for generation snapshots. */
+  editorialGuidelineResult: EditorialGuidelineLoadResult
   /** Seedream prompt fragment (palette + photography style + mood). Populated only when
    *  `withImageBranding` is requested — image gen needs it, the agent prompt does not. */
   paletteDirective: string
@@ -107,6 +120,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     colors: null,
     guidelines: null,
     editorialGuideline: null,
+    editorialGuidelineResult: { outcome: 'none', guideline: null },
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',
@@ -256,10 +270,10 @@ async function loadCurrentLensVersion(
  *     (§6 included) straight back into the prompt on exactly those workspaces — the fail-open this
  *     unit exists to close.
  */
-async function loadApprovedEditorialGuideline(
+async function readApprovedEditorialGuideline(
   workspaceId: string,
   client: SupabaseClient,
-): Promise<string | null> {
+): Promise<EditorialGuidelineLoadResult> {
   const eg = await client
     .from('editorial_guidelines')
     .select('id')
@@ -279,10 +293,10 @@ async function loadApprovedEditorialGuideline(
       message: 'Editorial guideline lookup failed; the agent brand document has NO guideline',
       context: { workspaceId, surface: 'loadApprovedEditorialGuideline', step: 'guideline', error: eg.error.message },
     }).catch(() => {})
-    return null
+    return { outcome: 'error', guideline: null }
   }
   const id = (eg.data as { id?: string } | null)?.id
-  if (!id) return null
+  if (!id) return { outcome: 'none', guideline: null }
 
   // ONE unbroken select literal — supabase-js parses select strings at the TYPE level.
   // NOTE: `rendered_generation_markdown` ships in
@@ -290,7 +304,7 @@ async function loadApprovedEditorialGuideline(
   // BEFORE this deploys, or this select 400s and every brand document loses its guideline.
   const v = await client
     .from('editorial_guideline_versions')
-    .select('rendered_markdown, rendered_generation_markdown')
+    .select('id, rendered_markdown, rendered_generation_markdown')
     .eq('editorial_guideline_id', id)
     .eq('is_current', true)
     .eq('is_approved', true)
@@ -305,19 +319,44 @@ async function loadApprovedEditorialGuideline(
       message: 'Editorial guideline version read failed; the agent brand document has NO guideline',
       context: { workspaceId, surface: 'loadApprovedEditorialGuideline', step: 'version', error: v.error.message },
     }).catch(() => {})
-    return null
+    return { outcome: 'error', guideline: null }
   }
   const row = v.data as
-    | { rendered_markdown?: string | null; rendered_generation_markdown?: string | null }
+    | { id?: string; rendered_markdown?: string | null; rendered_generation_markdown?: string | null }
     | null
-  if (!row) return null
+  if (!row) return { outcome: 'none', guideline: null }
   const generation = row.rendered_generation_markdown
-  if (generation != null) {
-    // A post-U16 approval. Blank means "no asserted rules" — serve nothing, never the full render.
-    return generation.trim() || null
+  // A post-U16 approval whose view is blank asserts no rules; it must never fall back to the full
+  // render. NULL remains the compatibility path for approvals created before the generation view.
+  const markdown = generation != null ? generation.trim() : row.rendered_markdown?.trim()
+  if (!markdown) return { outcome: 'none', guideline: null }
+  if (!row.id) {
+    console.error('[brand-identity] approved editorial guideline version is missing its id', { workspaceId })
+    return { outcome: 'error', guideline: null }
   }
-  const md = row.rendered_markdown?.trim()
-  return md || null
+  return { outcome: 'approved', guideline: { versionId: row.id, markdown } }
+}
+
+export async function loadApprovedEditorialGuideline(
+  workspaceId: string,
+  client: SupabaseClient,
+): Promise<EditorialGuidelineLoadResult> {
+  try {
+    return await readApprovedEditorialGuideline(workspaceId, client)
+  } catch (error) {
+    console.error('[brand-identity] editorial guideline read threw', { workspaceId, error })
+    await reportBrandVoiceFailure(client, {
+      dedupeKey: `${workspaceId}:editorial-guideline`,
+      message: 'Editorial guideline read failed; the agent brand document has NO guideline',
+      context: {
+        workspaceId,
+        surface: 'loadApprovedEditorialGuideline',
+        step: 'query',
+        error: error instanceof Error ? error.message : String(error),
+      },
+    }).catch(() => {})
+    return { outcome: 'error', guideline: null }
+  }
 }
 
 export async function loadBrandIdentity(
@@ -333,7 +372,7 @@ export async function loadBrandIdentity(
   if (!workspaceId) return emptyIdentity('')
   try {
     const withImageBranding = opts?.withImageBranding ?? false
-    const [wsRes, editorialGuideline, imageBranding] = await Promise.all([
+    const [wsRes, editorialGuidelineResult, imageBranding] = await Promise.all([
       serviceClient
         .from('client_workspaces')
         .select(`
@@ -417,7 +456,8 @@ export async function loadBrandIdentity(
       visualIdentity,
       colors: kit?.colors ?? null,
       guidelines: kit?.guidelines ?? null,
-      editorialGuideline,
+      editorialGuideline: editorialGuidelineResult.guideline?.markdown ?? null,
+      editorialGuidelineResult,
       paletteDirective: imageBranding.paletteDirective,
       referenceImageUrls: imageBranding.referenceImageUrls,
       referenceTier: imageBranding.refTier,

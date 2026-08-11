@@ -24,6 +24,7 @@ import {
   getTTSInstructions,
   buildHeroImagePrompt,
 } from '@/lib/ai'
+import { callOpenRouterWithFinishReason } from '@/lib/ai/openrouter'
 import { SEEDREAM_MODEL } from '@/lib/ai/ai-image-models'
 import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE_HERO_MODEL } from '@/lib/content/hero-image'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
@@ -582,6 +583,7 @@ export async function generateContentForRun(
   // no seam on this path filtered, which is itself distinguishable from "filtered and found nothing"
   // because the marker is absent rather than present-with-an-empty-record.
   let slopFilterMetadata: unknown | undefined
+  let writerDiagnosticsMetadata: Record<string, unknown> | undefined
 
   if (isInfographicFormat) {
     // INFOGRAPHIC — copy now, PICTURE LATER (ENG-179 U1).
@@ -1011,14 +1013,74 @@ Transform this storyboard into publish-ready content that matches the creator's 
 `.trim()
     }
 
-    const aiResponse = await callOpenRouter(systemPrompt, userPrompt, {
+    const completionOptions = {
       temperature: 0.7,
       maxTokens,
       timeout: 240_000,
-      responseFormat: { type: 'json_object' },
-    })
+      responseFormat: { type: 'json_object' as const },
+    }
+    const completion = isTextFormat
+      ? await callOpenRouterWithFinishReason(systemPrompt, userPrompt, completionOptions)
+      : {
+          content: await callOpenRouter(systemPrompt, userPrompt, completionOptions),
+          finishReason: null,
+          model: null,
+          usage: null,
+        }
 
-    let parsed = parseAIResponse(aiResponse)
+    const rawMetadata = run.metadata && typeof run.metadata === 'object' && !Array.isArray(run.metadata)
+      ? run.metadata as Record<string, unknown>
+      : {}
+    const rawGenerationContext = rawMetadata.generation_context
+    const generationContext = rawGenerationContext && typeof rawGenerationContext === 'object' && !Array.isArray(rawGenerationContext)
+      ? rawGenerationContext as Record<string, unknown>
+      : {}
+    const protectedTopic = typeof generationContext.protectedTopic === 'string'
+      ? generationContext.protectedTopic
+      : ''
+    const posture = generationContext.researchPosture === 'evergreen' ? 'evergreen' : 'current_news'
+    const rawGuideline = generationContext.editorialGuideline
+    const guideline = rawGuideline && typeof rawGuideline === 'object' && !Array.isArray(rawGuideline)
+      ? rawGuideline as Record<string, unknown>
+      : null
+    const guidelineMarkdown = typeof guideline?.markdown === 'string' ? guideline.markdown : ''
+    const writerDiagnostics = {
+      model: completion.model,
+      finishReason: completion.finishReason,
+      usage: completion.usage,
+      sections: {
+        lensChars: lensMarkdown.length,
+        guidelineChars: guidelineMarkdown.length,
+        protectedTopicChars: protectedTopic.length,
+        sourceChars: verifiedSet.text.length,
+        storyboardChars: JSON.stringify(storyboard).length,
+      },
+      guidelineVersionId: typeof guideline?.versionId === 'string' ? guideline.versionId : null,
+      guidelineSha256: typeof guideline?.sha256 === 'string' ? guideline.sha256 : null,
+      posture,
+      protectedTopicPresent: protectedTopic.length > 0,
+      validation: {
+        articleRequirements: completion.finishReason === 'stop' ? 'passed' : 'failed',
+        topicAdherence: completion.finishReason === 'stop' ? 'passed' : 'failed',
+      },
+    }
+    if (isTextFormat) writerDiagnosticsMetadata = writerDiagnostics
+
+    // A truncated final text is never handed to the tolerant JSON parser. Persist only the safe
+    // completion facts first so Mission Control can distinguish truncation from missing context;
+    // prompt strings and response bodies are deliberately absent from the whitelist above.
+    if (isTextFormat && completion.finishReason !== 'stop') {
+      const { error: diagnosticsError } = await client
+        .from('runs')
+        .update({ metadata: { ...rawMetadata, writer_diagnostics: writerDiagnostics } })
+        .eq('id', runId)
+      if (diagnosticsError) {
+        console.warn(`[generateContentForRun] writer diagnostics not persisted: ${diagnosticsError.message}`)
+      }
+      throw new Error(`Final text was incomplete (finish reason: ${completion.finishReason ?? 'missing'}); retry`)
+    }
+
+    let parsed = parseAIResponse(completion.content)
     if (!parsed) {
       throw new Error('Failed to parse content: AI returned invalid JSON')
     }
@@ -1250,13 +1312,20 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // that has already produced a persisted, publishable piece. `runs.metadata` is client-writable
   // under `runs_update_own`, which is exactly why no gate, guard, or precondition may read the
   // record as evidence.
-  if (slopFilterMetadata !== undefined) {
+  const metadataBase = slopFilterMetadata !== undefined ? slopFilterMetadata : run.metadata
+  const metadataRecord = metadataBase && typeof metadataBase === 'object' && !Array.isArray(metadataBase)
+    ? metadataBase as Record<string, unknown>
+    : {}
+  const metadataToPersist = writerDiagnosticsMetadata
+    ? { ...metadataRecord, writer_diagnostics: writerDiagnosticsMetadata }
+    : slopFilterMetadata
+  if (metadataToPersist !== undefined) {
     const { error: metadataError } = await client
       .from('runs')
-      .update({ metadata: slopFilterMetadata as Record<string, unknown> })
+      .update({ metadata: metadataToPersist as Record<string, unknown> })
       .eq('id', runId)
     if (metadataError) {
-      console.warn(`[generateContentForRun] slop filter record not persisted: ${metadataError.message}`)
+      console.warn(`[generateContentForRun] run metadata not persisted: ${metadataError.message}`)
     }
   }
 
