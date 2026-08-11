@@ -206,8 +206,13 @@ describe('body validation', () => {
   it.each([
     ['max_sentence_words', 'max_sentence_words'],
     ['max_paragraph_sentences', 'max_paragraph_sentences'],
+    ['max_paragraph_words', 'max_paragraph_words'],
     ['forbid_body_questions', 'forbid_body_questions'],
     ['forbid_body_exclamations', 'forbid_body_exclamations'],
+    ['opening_summary_enabled', 'opening_summary_enabled'],
+    ['opening_summary_bullet_count', 'opening_summary_bullet_count'],
+    ['opening_summary_max_words_per_bullet', 'opening_summary_max_words_per_bullet'],
+    ['research_posture', 'research_posture'],
   ])('400 when %s is missing, and writes nothing', async (_label, key) => {
     // A partial confirmation must not be storable: the resolver requires all four, so a row missing
     // one reads as unconfirmed forever while the operator is told it saved.
@@ -243,6 +248,13 @@ describe('body validation', () => {
     const res = await post({ ...VALID, max_sentence_words: '18' })
     expect(res.status).toBe(400)
     expect(recordConfirmedConstraints).not.toHaveBeenCalled()
+  })
+
+  it('400 on an unsupported research posture, and writes nothing', async () => {
+    const res = await post({ ...VALID, research_posture: 'breaking_news' })
+    expect(res.status).toBe(400)
+    expect(recordConfirmedConstraints).not.toHaveBeenCalled()
+    expect(await res.json()).toEqual({ error: 'researchPosture must be evergreen or current_news' })
   })
 
   it('accepts the exact band edges', async () => {

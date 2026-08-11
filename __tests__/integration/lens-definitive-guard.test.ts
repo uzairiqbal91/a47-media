@@ -911,7 +911,7 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
     writer_max_paragraph_words: `45`,
     writer_forbid_body_questions: `false`,
     writer_forbid_body_exclamations: `false`,
-    writer_opening_summary_enabled: `true`,
+    writer_opening_summary_enabled: `false`,
     writer_opening_summary_bullet_count: `3`,
     writer_opening_summary_max_words_per_bullet: `35`,
     writer_research_posture: `'evergreen'`,
