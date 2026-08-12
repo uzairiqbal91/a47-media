@@ -48,6 +48,23 @@ import { MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
 import type { VerifiedSource, VerifySourcesResult } from '@/lib/ai/verify-sources'
 import { callOpenRouter } from '@/lib/ai'
 import { freshnessLabel } from '@/components/workspace/ChatMessage'
+import { assessTopicAdherence } from '@/lib/content/topic-adherence'
+
+const OIL_UAE = 'The importance of oil for the United Arab Emirates'
+const OIL_UAE_SYNTH = `# ${OIL_UAE}
+
+## Overview
+Oil has shaped the United Arab Emirates' economy, public finances, and international role for decades. Recent OPEC decisions illustrate that continuing importance without replacing the article's subject.
+
+## Key Findings
+Hydrocarbon revenue financed infrastructure and economic diversification [Example].`
+const OPEC_PIVOT = `# The UAE's OPEC Exit Could Reshape Global Oil Markets
+
+## Overview
+The central story is a possible exit from OPEC and the consequences for production quotas.
+
+## Key Findings
+The article focuses on the organisation's response and near-term market reaction.`
 
 /** Build a VerifiedSource survivor from a candidate — mirrors what U2 returns (finalUrl + excerpt). */
 function survivor(candidate: WebSource, over: Partial<VerifiedSource> = {}): VerifiedSource {
@@ -118,6 +135,23 @@ beforeEach(() => {
 })
 
 describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
+  it('uses non-recency Grok fallback instructions for evergreen research', async () => {
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(OIL_UAE_SYNTH)
+
+    const result = await researchTopicToArticle({
+      topic: OIL_UAE,
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(vi.mocked(callOpenRouter).mock.calls[0]?.[0]).toContain('Do not prioritize recency')
+    expect(vi.mocked(callOpenRouter).mock.calls[0]?.[0]).not.toContain('last 30 days')
+  })
+
   it('web-researches, synthesizes, and persists a source article', async () => {
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON) // step 1: Grok web research (fallback)
@@ -179,6 +213,68 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
 })
 
 describe('researchTopicToArticle — Tavily primary (key set)', () => {
+  it('uses general retrieval and fixed-topic synthesis for evergreen research', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [{
+          title: 'UAE energy overview',
+          url: 'https://example.com/uae-energy',
+          content: 'Oil has shaped the UAE economy over several decades.',
+          score: 0.1,
+        }],
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(OIL_UAE_SYNTH)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic: OIL_UAE,
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(tavilyBody(fetchMock).topic).toBe('general')
+    const synthesisCall = vi.mocked(callOpenRouter).mock.calls.find((call) =>
+      String(call[0]).includes('research synthesis specialist'),
+    )
+    expect(synthesisCall?.[0]).toContain('Recent developments may illustrate the topic; never replace it')
+    expect(synthesisCall?.[0]).toContain(`exact protected topic as the H1: "${OIL_UAE}"`)
+    expect(cap.insert).toMatchObject({ title: OIL_UAE, search_keyword: OIL_UAE })
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps news retrieval and its score floor for current-news research', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [{
+          title: 'Current UAE oil report',
+          url: 'https://example.com/current-uae-oil',
+          content: 'A current report about UAE oil policy.',
+          score: RESEARCH_SCORE_FLOOR + 0.1,
+        }],
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    await researchTopicToArticle({
+      topic: 'Malaysia Budget 2026',
+      posture: 'current_news',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+    })
+
+    expect(tavilyBody(fetchMock).topic).toBe('news')
+    vi.unstubAllGlobals()
+  })
+
   it('searches via Tavily and does NOT call Grok for research', async () => {
     process.env.TAVILY_API_KEY = 'tvly-test'
     const fetchMock = vi.fn(async () => ({
@@ -234,6 +330,49 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     // Grok research + synthesis = two OpenRouter calls.
     expect(callOpenRouter).toHaveBeenCalledTimes(2)
     vi.unstubAllGlobals()
+  })
+})
+
+describe('protected-topic adherence', () => {
+  it('rejects an OPEC-exit pivot for an oil/UAE evergreen explainer', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: OPEC_PIVOT,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('accepts an OPEC development as support under the exact evergreen subject', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: OIL_UAE_SYNTH,
+    })).toEqual({ ok: true })
+  })
+
+  it('distinguishes a faithful UAE title paraphrase from a subject pivot', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: '# Why Oil Matters to the UAE\n\nOil has shaped the country for decades.',
+    })).toEqual({ ok: false, reason: 'title_mismatch' })
+  })
+
+  it('refuses a synthesis pivot before a news row is persisted', async () => {
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(OPEC_PIVOT)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic: OIL_UAE,
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result).toEqual(expect.objectContaining({ ok: false, reason: 'topic_adherence_failed' }))
+    expect(cap.insert).toBeUndefined()
   })
 })
 

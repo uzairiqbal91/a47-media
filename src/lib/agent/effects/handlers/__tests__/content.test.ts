@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   CONTENT_PIPELINE_OPERATIONS,
   createContentEffectHandlers,
+  resolveResearchPosture,
   type ContentEffectCapabilities,
 } from '../content'
 import type {
@@ -114,9 +115,10 @@ function capabilities(): ContentEffectCapabilities {
     research: vi.fn(async () => ({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
+      researchPosture: 'current_news' as const,
     })),
-    persistArticle: vi.fn(async () => ({
-      checkpoint: { articleId: 'article-1' },
+    persistArticle: vi.fn(async (input) => ({
+      checkpoint: { articleId: 'article-1', researchPosture: input.researchPosture },
       result: {
         success: true as const,
         data: {
@@ -144,6 +146,61 @@ function capabilities(): ContentEffectCapabilities {
 }
 
 describe('content effect handlers', () => {
+  it('lets an explicit posture win without reading workspace defaults', async () => {
+    const from = vi.fn(() => { throw new Error('workspace defaults must not be read') })
+    await expect(resolveResearchPosture(
+      { from } as never,
+      'workspace-1',
+      'evergreen',
+    )).resolves.toBe('evergreen')
+    expect(from).not.toHaveBeenCalled()
+  })
+
+  it('uses the confirmed approved workspace posture when no argument is explicit', async () => {
+    let table = ''
+    const builder: Record<string, unknown> = {}
+    builder.select = () => builder
+    builder.eq = () => builder
+    builder.is = () => builder
+    builder.maybeSingle = async () => {
+      if (table === 'lenses') return { data: { id: 'lens-1' }, error: null }
+      if (table === 'lens_versions') {
+        return {
+          data: {
+            id: 'lv-1',
+            version_number: 1,
+            is_definitive: true,
+            lens_type: 'master',
+            json_payload: null,
+            created_at: null,
+            writer_max_sentence_words: 20,
+            writer_max_paragraph_sentences: 4,
+            writer_max_paragraph_words: 45,
+            writer_forbid_body_questions: true,
+            writer_forbid_body_exclamations: true,
+            writer_opening_summary_enabled: true,
+            writer_opening_summary_bullet_count: 3,
+            writer_opening_summary_max_words_per_bullet: 35,
+            writer_research_posture: 'evergreen',
+            writer_constraints_confirmed_at: '2026-08-11T00:00:00.000Z',
+            writer_constraints_confirmed_by: 'staff-1',
+            writer_constraints_confirmed_by_name: 'Editor',
+          },
+          error: null,
+        }
+      }
+      return { data: null, error: null }
+    }
+    const client = {
+      from(nextTable: string) {
+        table = nextTable
+        return builder
+      },
+    }
+
+    await expect(resolveResearchPosture(client as never, 'workspace-1')).resolves.toBe('evergreen')
+  })
+
   it('keeps the registered nine-operation pipeline order stable', () => {
     expect(CONTENT_PIPELINE_OPERATIONS).toEqual([
       'prepare',
@@ -226,6 +283,7 @@ describe('content effect handlers', () => {
     expect(researchApi.markSucceeded).toHaveBeenCalledWith({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
+      researchPosture: 'current_news',
     })
 
     vi.mocked(caps.review).mockResolvedValueOnce({
@@ -243,6 +301,53 @@ describe('content effect handlers', () => {
     expect(reviewApi.finalize).toHaveBeenCalledWith({
       success: false,
       error: 'Independent human approval is required.',
+    })
+  })
+
+  it('carries the resolved research posture through both durable checkpoints', async () => {
+    const caps = capabilities()
+    vi.mocked(caps.research).mockResolvedValueOnce({
+      articleId: 'article-1',
+      sourceIds: ['https://example.com/source'],
+      researchPosture: 'evergreen',
+    })
+    const handlers = createContentEffectHandlers(caps)
+    const researchApi = effects({})
+
+    await handlers.research_topic!(context(
+      'research_topic',
+      'research',
+      { topic: 'Oil and the UAE', research_posture: 'evergreen' },
+      researchApi,
+    ))
+
+    expect(caps.research).toHaveBeenCalledWith(expect.objectContaining({
+      explicitPosture: 'evergreen',
+    }))
+    expect(researchApi.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
+      researchPosture: 'evergreen',
+    }))
+
+    const persistApi = effects({
+      research: {
+        articleId: 'article-1',
+        sourceIds: ['https://example.com/source'],
+        researchPosture: 'evergreen',
+      },
+    })
+    await handlers.research_topic!(context(
+      'research_topic',
+      'persist_article',
+      { topic: 'Oil and the UAE', research_posture: 'evergreen' },
+      persistApi,
+    ))
+
+    expect(caps.persistArticle).toHaveBeenCalledWith(expect.objectContaining({
+      researchPosture: 'evergreen',
+    }))
+    expect(persistApi.markSucceeded).toHaveBeenCalledWith({
+      articleId: 'article-1',
+      researchPosture: 'evergreen',
     })
   })
 })

@@ -465,8 +465,8 @@ export async function prepareRun(
   const protectedTopic = inputArticleTitle?.trim() || article.search_keyword?.trim() || article.title.trim()
   if (!protectedTopic) throw new Error('The run requires a protected topic')
 
-  // Preserve the legacy research behavior until a workspace has a staff-confirmed default on the
-  // pinned lens version. Task 3 carries this server-resolved value through retrieval.
+  // Pin the confirmed research posture alongside the protected topic so every generation stage
+  // receives one immutable framing decision; unconfirmed workspaces retain the legacy news mode.
   const researchPosture: ResearchPosture =
     resolveWriterConstraints(lensVersion).researchPosture ?? 'current_news'
   const editorialGuideline = guidelineResult.guideline

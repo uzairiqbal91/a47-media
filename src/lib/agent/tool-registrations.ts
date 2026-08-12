@@ -36,7 +36,7 @@ export function createAgentToolRegistry(
     register({
       name: 'research_topic',
       description:
-        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. This is your PRIMARY way to source content: it pulls current, real information from the open web (not the limited pre-indexed article library), so use it for any topic the operator names — including local, niche, or very recent stories the library would not have. Returns an article_id to pass to generate_full_pipeline.',
+        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. Live research gathers verified evidence; it does not automatically turn the operator\'s subject into a breaking-news story. This is your PRIMARY way to source content for any topic the operator names, including evergreen, local, niche, or very recent subjects. Returns an article_id to pass to generate_full_pipeline.',
       inputSchema: z.object({
         topic: z.string().trim().min(3).max(200).describe(
           'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news".',
@@ -45,6 +45,9 @@ export function createAgentToolRegistry(
           .max(10)
           .optional()
           .describe('Operator-pasted source URLs that research must read and preserve as sources.'),
+        research_posture: z.enum(['evergreen', 'current_news'])
+          .optional()
+          .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',

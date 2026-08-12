@@ -25,6 +25,13 @@ vi.mock('@/lib/ai', async (importOriginal) => ({
 }))
 vi.mock('@/lib/content/slop/seam', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/content/slop/seam')>()),
+  filterAtSeam: vi.fn(async (value: string, context: { metadata: unknown }) => ({
+    text: value,
+    changed: false,
+    metadata: context.metadata,
+    record: null,
+    skipped: null,
+  })),
   filterFieldsAtSeam: vi.fn(async (fields: Array<{ value: string }>, context: { metadata: unknown }) => ({
     values: fields.map((field) => field.value),
     metadata: context.metadata,
@@ -103,6 +110,23 @@ describe('generateContentForRun free-form guards (#369)', () => {
     const parse = body.indexOf('parseAIResponse(', stopGuard)
     expect(stopGuard).toBeGreaterThan(-1)
     expect(parse).toBeGreaterThan(stopGuard)
+  })
+
+  it('threads one fixed protected-topic section through angles, storyboard, and the final writer', () => {
+    const anglesBody = functionBody(src, 'generateAnglesForRun')
+    const storyboardBody = functionBody(src, 'generateStoryboardForRun')
+    for (const stage of [anglesBody, storyboardBody, body]) {
+      expect(stage).toContain('protectedTopicContext')
+    }
+    expect(src).toContain('buildProtectedTopicPrompt')
+    expect(src.match(/search_keyword/g)?.length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('runs the final article topic gate before the content insert', () => {
+    const gate = body.indexOf('assessTopicAdherence(')
+    const insert = body.indexOf(".from('content_outputs')")
+    expect(gate).toBeGreaterThan(-1)
+    expect(insert).toBeGreaterThan(gate)
   })
 
 })
@@ -203,6 +227,96 @@ function makeTruncatedCarouselClient() {
   return { client, runUpdates, contentInserts }
 }
 
+function makeEvergreenArticleClient() {
+  const runUpdates: Array<Record<string, unknown>> = []
+  const contentInserts: Array<Record<string, unknown>> = []
+  const run = {
+    id: RUN_ID,
+    metadata: {
+      format_intent: { modality: 'text', description: 'a long-form article' },
+      generation_context: {
+        protectedTopic: 'The importance of oil for the United Arab Emirates',
+        researchPosture: 'evergreen',
+        editorialGuideline: null,
+      },
+    },
+    client_workspace_id: null,
+    selected_angle_index: null,
+    brand_context_cache: '',
+    lens_versions: {
+      id: 'lv-1',
+      version_number: 1,
+      json_payload: null,
+      lens_type: 'master',
+      writer_max_sentence_words: null,
+      writer_max_paragraph_sentences: null,
+      writer_max_paragraph_words: null,
+      writer_forbid_body_questions: null,
+      writer_forbid_body_exclamations: null,
+      writer_opening_summary_enabled: null,
+      writer_opening_summary_bullet_count: null,
+      writer_opening_summary_max_words_per_bullet: null,
+      writer_research_posture: null,
+      writer_constraints_confirmed_at: null,
+      writer_constraints_confirmed_by: null,
+      writer_constraints_confirmed_by_name: null,
+      lenses: { id: 'lens-1', name: 'House' },
+    },
+    format_specs: { id: 'fs-1', spec_name: 'Custom Text', format: 'text', spec_details: {} },
+    news: {
+      id: 'news-1',
+      title: 'The importance of oil for the United Arab Emirates',
+      search_keyword: 'The importance of oil for the United Arab Emirates',
+      summary: 'Oil has shaped the UAE economy.',
+      deep_research_article: '# The importance of oil for the United Arab Emirates\n\nOil shaped the UAE economy.',
+      image_scrape_url: null,
+      sources: [],
+      source_type: 'user_topic',
+    },
+  }
+  const client = {
+    from(table: string) {
+      if (table === 'runs') {
+        return {
+          select: () => ({ eq: () => ({ single: async () => ({ data: run, error: null }) }) }),
+          update: (payload: Record<string, unknown>) => {
+            runUpdates.push(payload)
+            return { eq: async () => ({ error: null }) }
+          },
+        }
+      }
+      if (table === 'artifacts') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: () => ({
+                  limit: () => ({
+                    single: async () => ({
+                      data: { id: 'storyboard-1', content: { text_structure: { sections: [] } } },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+        }
+      }
+      if (table === 'content_outputs') {
+        return {
+          insert: (payload: Record<string, unknown>) => {
+            contentInserts.push(payload)
+            return { select: () => ({ single: async () => ({ data: { id: 'co-1' }, error: null }) }) }
+          },
+        }
+      }
+      throw new Error(`unexpected table ${table}`)
+    },
+  }
+  return { client, runUpdates, contentInserts }
+}
+
 describe('generateContentForRun final-writer diagnostics', () => {
   beforeEach(() => vi.clearAllMocks())
 
@@ -229,11 +343,37 @@ describe('generateContentForRun final-writer diagnostics', () => {
       guidelineSha256: 'a'.repeat(64),
       posture: 'evergreen',
     }))
-    expect(diagnostics).not.toHaveProperty('protectedTopicPresent')
+    expect(diagnostics).toHaveProperty('protectedTopicPresent', true)
     expect(diagnostics).not.toHaveProperty('validation')
     const serialized = JSON.stringify(diagnostics)
     expect(serialized).not.toContain(RAW_MODEL_BODY)
     expect(serialized).not.toContain(RAW_ARTICLE)
     expect(serialized).not.toContain('private approved guideline text')
+  })
+
+  it('rejects an evergreen subject pivot before content persistence', async () => {
+    mockDetailedCompletion.mockResolvedValue({
+      content: JSON.stringify({
+        content: {
+          title: "The UAE's OPEC Exit Could Reshape Global Oil Markets",
+          body: 'The central story is a possible exit from OPEC and its effect on production quotas.',
+          metadata: {},
+        },
+      }),
+      finishReason: 'stop',
+      model: 'anthropic/claude-sonnet-4.5',
+      usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+    })
+    const { client, runUpdates, contentInserts } = makeEvergreenArticleClient()
+
+    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
+
+    expect(contentInserts).toHaveLength(0)
+    const diagnostics = (runUpdates.at(-1)?.metadata as Record<string, unknown>)
+      .writer_diagnostics as Record<string, unknown>
+    expect(diagnostics).toMatchObject({
+      protectedTopicPresent: true,
+      validation: { topicAdherence: 'failed' },
+    })
   })
 })

@@ -12,7 +12,13 @@ import {
   type SelectAngleOperationOutput,
   type BuildStoryboardOperationOutput,
 } from '@/lib/automation/orchestrator'
-import { loadRunLensText } from '@/lib/lens/approved-lens'
+import {
+  findWorkspaceMasterLensId,
+  loadRunLensText,
+  resolveApprovedLensVersion,
+} from '@/lib/lens/approved-lens'
+import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
+import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { markTurnUrl } from '@/lib/agent/agent-tools'
 import {
@@ -134,18 +140,20 @@ export interface ContentEffectCapabilities {
     input: {
       topic: string
       sourceUrls: string[]
+      explicitPosture?: ResearchPosture
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
-  ) => Promise<{ articleId: string; sourceIds: string[] }>
+  ) => Promise<{ articleId: string; sourceIds: string[]; researchPosture: ResearchPosture }>
   persistArticle: (
     input: {
       articleId: string
       sourceIds: string[]
+      researchPosture: ResearchPosture
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
-  ) => Promise<{ checkpoint: { articleId: string }; result: unknown }>
+  ) => Promise<{ checkpoint: { articleId: string; researchPosture: ResearchPosture }; result: unknown }>
   review: (
     input: {
       contentOutputId: string
@@ -175,6 +183,28 @@ function serviceClientFromContext(context: AgentEffectHandlerContext): SupabaseC
 function stringArg(args: Record<string, unknown>, key: string): string {
   const value = args[key]
   return typeof value === 'string' ? value.trim() : ''
+}
+
+export async function resolveResearchPosture(
+  client: SupabaseClient,
+  workspaceId: string,
+  explicitPosture?: ResearchPosture,
+): Promise<ResearchPosture> {
+  if (explicitPosture === 'evergreen' || explicitPosture === 'current_news') return explicitPosture
+
+  try {
+    const masterLens = await findWorkspaceMasterLensId(client, workspaceId)
+    if (!masterLens.ok || !masterLens.lensId) return 'current_news'
+    const approved = await resolveApprovedLensVersion(client, masterLens.lensId)
+    if (!approved.version) return 'current_news'
+    return resolveWriterConstraints(approved.version).researchPosture ?? 'current_news'
+  } catch (error) {
+    console.warn('[research_topic] approved research posture could not be resolved; using legacy current_news', {
+      workspaceId,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return 'current_news'
+  }
 }
 
 /**
@@ -441,10 +471,15 @@ export function createContentEffectHandlers(
         const sourceUrls = Array.isArray(context.command.args.source_urls)
           ? context.command.args.source_urls.map(String)
           : []
+        const postureArg = stringArg(context.command.args, 'research_posture')
+        const explicitPosture = postureArg === 'evergreen' || postureArg === 'current_news'
+          ? postureArg
+          : undefined
         return await runCheckpointed(context, {
           run: async () => await capabilities.research({
             topic,
             sourceUrls,
+            explicitPosture,
             client,
             context,
           }),
@@ -455,6 +490,7 @@ export function createContentEffectHandlers(
         const persisted = await capabilities.persistArticle({
           articleId: requirePrior(research, 'articleId'),
           sourceIds: Array.isArray(research.sourceIds) ? research.sourceIds.map(String) : [],
+          researchPosture: research.researchPosture === 'evergreen' ? 'evergreen' : 'current_news',
           client,
           context,
         })
@@ -604,6 +640,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async research(input) {
+      const researchPosture = await resolveResearchPosture(
+        input.client,
+        input.context.workspaceId,
+        input.explicitPosture,
+      )
       const turnState = await loadAgentTurnState(
         input.client,
         input.context.task.id,
@@ -614,6 +655,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         userId: input.context.actorUserId,
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
+        posture: researchPosture,
       })
       if (!result.ok) {
         for (const url of input.sourceUrls) {
@@ -646,6 +688,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       return {
         articleId: result.article.news_id,
         sourceIds: result.article.sources.map((source) => source.url),
+        researchPosture,
       }
     },
     async persistArticle(input) {
@@ -661,7 +704,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       if (error || !article) throw new Error('Persisted research article could not be loaded.')
       const sources = Array.isArray(article.sources) ? article.sources : []
       return {
-        checkpoint: { articleId: article.news_id },
+        checkpoint: { articleId: article.news_id, researchPosture: input.researchPosture },
         result: {
           success: true,
           data: {

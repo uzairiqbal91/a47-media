@@ -208,6 +208,18 @@ describe('production agent tool registry', () => {
     })
   })
 
+  it('accepts only the two supported optional research postures', () => {
+    const research = getAgentToolRegistration('research_topic')!
+    expect(research.inputSchema.safeParse({
+      topic: 'Oil and the UAE',
+      research_posture: 'evergreen',
+    }).success).toBe(true)
+    expect(research.inputSchema.safeParse({
+      topic: 'Oil and the UAE',
+      research_posture: 'breaking_news',
+    }).success).toBe(false)
+  })
+
   it('keeps workflow tool inputs free of unsupported JSON Schema formats', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const jsonSchema = z.toJSONSchema(tool.inputSchema, { target: 'draft-7' })
@@ -336,8 +348,8 @@ describe('production agent tool registry', () => {
   it('enforces an exact bounded contract for every registered operation', () => {
     const examples: Record<string, Record<string, unknown>> = {
       research_topic: {
-        research: { articleId: 'article-1', sourceIds: ['source-1'] },
-        persist_article: { articleId: 'article-1' },
+        research: { articleId: 'article-1', sourceIds: ['source-1'], researchPosture: 'evergreen' },
+        persist_article: { articleId: 'article-1', researchPosture: 'evergreen' },
       },
       generate_full_pipeline: {
         prepare: { runId: 'run-1' },
