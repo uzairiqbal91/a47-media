@@ -60,6 +60,7 @@ describe('model family presentation', () => {
       'seedance-2-0',
       'seedance-2-0-fast',
       'seedance-2-0-mini',
+      'seedance-2-5',
     ])
   })
 
@@ -147,7 +148,7 @@ describe('model family presentation', () => {
     }
   })
 
-  it('registers Seedance 2.5 as a gated 720p-only Seedance variant', () => {
+  it('registers Seedance 2.5 as a ready 720p-only Seedance variant', () => {
     expect(AI_VIDEO_MODELS['seedance-2-5'].modelId).toBe('dreamina-seedance-2-5-260628')
     expect(getVideoModelSelection('seedance-2-5')).toMatchObject({
       family: 'seedance',
@@ -158,8 +159,8 @@ describe('model family presentation', () => {
     expect(resolveModelResolution('seedance-2-5', '720P')).toBe('720p')
     expect(resolveModelResolution('seedance-2-5', '1080p')).toBeNull()
     expect(isSeedance2('seedance-2-5')).toBe(true)
-    expect(isModelReadyForSubmission('seedance-2-5')).toBe(false)
-    expect(getVisibleModelGroups().flatMap(group => group.models)).not.toContain('seedance-2-5')
+    expect(isModelReadyForSubmission('seedance-2-5')).toBe(true)
+    expect(getVisibleModelGroups().flatMap(group => group.models)).toContain('seedance-2-5')
   })
 })
 
@@ -244,6 +245,7 @@ describe('Kling registry entries (ENG-205)', () => {
       'seedance-2-0',
       'seedance-2-0-fast',
       'seedance-2-0-mini',
+      'seedance-2-5',
       'gemini-omni-flash',
       'happyhorse-1.1-t2v',
       'happyhorse-1.1-i2v',

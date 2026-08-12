@@ -21,6 +21,8 @@ import { FrameUploadSlot } from './video-form/FrameUploadSlot'
 import { ImageDropZone } from './video-form/ImageDropZone'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
+import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 interface VideoGeneratorFormProps {
   /** Resolves true when the job was accepted; false on any rejection (the form keeps its inputs). */
@@ -617,12 +619,27 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const hasSeedanceVideoInput = isSeedance2Model
     && s2References.some(ref => ref.role === 'reference_video' || ref.type === 'video')
   const estimateDurationSec = isSeedance2Model && durationSec === -1 ? 15 : durationSec
-  const perVideoCost = calculateVideoCreditCost(
-    selectedModelId,
-    estimateDurationSec,
-    resolution,
-    hasSeedanceVideoInput ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
+  const seedance25References = s2References.map(reference => ({
+    type: reference.type,
+    role: reference.role,
+    url: reference.url,
+    ...(reference.durationSec !== undefined && { durationSec: reference.durationSec }),
+  }))
+  const seedance25Tier = selectedModelId === 'seedance-2-5'
+    ? classifySeedance25InputTier(seedance25References)
+    : undefined
+  const seedance25ReferenceSeconds = seedance25References.reduce(
+    (sum, reference) => reference.role === 'reference_video' ? sum + (reference.durationSec ?? 0) : sum,
+    0,
   )
+  const perVideoCost = seedance25Tier
+    ? calculateSeedance25ReservationCredits(estimateDurationSec, seedance25Tier, seedance25ReferenceSeconds)
+    : calculateVideoCreditCost(
+        selectedModelId,
+        estimateDurationSec,
+        resolution,
+        hasSeedanceVideoInput ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
+      )
   const totalCreditCost = perVideoCost * quantity
 
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
@@ -1273,12 +1290,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 {durationSec}s × {resolution}{hasSeedanceVideoInput ? ' + video reference hold' : ''}{quantity > 1 ? ` × ${quantity}` : ''}
               </span>
               <span className="font-semibold text-foreground">
-                {totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}
+                {selectedModelId === 'seedance-2-5' ? 'Estimated ' : ''}{totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}
               </span>
             </div>
             {isDashScopeModel && (
               <p className="text-[10px] text-muted-foreground/70 mt-0.5">
                 DashScope models use more credits than Seedance
+              </p>
+            )}
+            {selectedModelId === 'seedance-2-5' && (
+              <p className="text-[10px] text-muted-foreground/70 mt-0.5">
+                Final credits use provider token usage; a reference video selects the video-input rate.
               </p>
             )}
           </div>

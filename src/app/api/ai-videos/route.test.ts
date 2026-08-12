@@ -166,17 +166,6 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
 
-  it('rejects gated Seedance 2.5 before creating the credit-capable service client', async () => {
-    const response = await POST(request({
-      model: 'seedance-2-5',
-      options: { resolution: '720p' },
-    }))
-
-    expect(response.status).toBe(409)
-    expect(await response.json()).toEqual({ error: 'This video model is not ready for submission' })
-    expect(mockCreateServiceClient).not.toHaveBeenCalled()
-  })
-
   it('rejects inconsistent Seedance reference type and role before credits', async () => {
     const response = await POST(request({
       model: 'seedance-2-0',

@@ -191,8 +191,6 @@ export const AI_VIDEO_MODELS = {
   'seedance-2-5': {
     label: 'Seedance 2.5',
     provider: 'byteplus' as const,
-    hidden: true as const,
-    readiness: 'pricing-pending' as const,
     modelId: 'dreamina-seedance-2-5-260628',
     description: 'BytePlus — multimodal references (images, video, audio), native audio',
     maxPromptChars: 5000,
