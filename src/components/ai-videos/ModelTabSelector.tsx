@@ -180,7 +180,7 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
             {selectedGroup.variants.map(variant => (
               <span key={variant.version} className="relative inline-flex pt-1.5">
                 {selectedGroup.family === 'seedance' && variant.version === '2.5' && (
-                  <span className="absolute -top-1 right-0 rounded-full bg-red-600 px-1.5 py-px text-[8px] font-bold leading-none tracking-wide text-white">
+                  <span className="absolute -right-2 -top-1 z-10 rotate-45 rounded-sm bg-red-600 px-1.5 py-px text-[8px] font-bold leading-none tracking-wide text-white shadow-sm">
                     HOT
                   </span>
                 )}
