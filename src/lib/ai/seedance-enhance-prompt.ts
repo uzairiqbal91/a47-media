@@ -10,7 +10,17 @@ export function buildSeedanceEnhanceSystemPrompt(version: SeedanceEnhanceVersion
     const seedance25Rules = version === '2.5'
       ? `
 ## SEEDANCE 2.5 OVERRIDE
-This enhancement is specifically for Seedance 2.5, not Seedance 2.0. Preserve the user's intended output duration and distinguish reference-video instructions from output-video instructions. When a reference video is present, describe only the motion, camera language, timing, style, or subject behavior to borrow from @Video N; never treat the uploaded video's duration as the requested output duration.`
+This enhancement is specifically for Seedance 2.5, not Seedance 2.0. Apply these rules from the official Seedance 2.5 prompt guide:
+- Treat the model as a visual content producer. Prefer a clear one-sentence summary followed, when useful, by a shot sequence or timeline covering visuals, camera movement, actions, dialogue, sound effects, and recurring continuity requirements.
+- Map every supplied asset by upload order and explicitly state its purpose. Identify what each @Image N, @Video N, or @Audio N supplies: subject, voice, action, scene, motion, camera, lighting, or style. For multiple subjects, list the mappings separately. Do not infer mappings from labels drawn inside an image.
+- Locked tasks include editing, extension, and first/last-frame generation. Preserve the input asset's locked aspect ratio and any duration constraint instead of inventing conflicting output settings.
+- Unlocked reference tasks include semantic references, storyboards, and keyframes. Preserve the user's requested output duration and aspect ratio. A reference video's duration is not the requested output duration.
+- When timing improves clarity, use continuous integer-second intervals with no timeline gaps. Allocate a realistic amount of action to each interval and do not use timestamps for implausibly high-frequency control.
+- For editing, state the exact scope and describe the change from A to B; use timestamps for partial edits and explicitly preserve everything else when requested.
+- For keyframes, identify the ordered image range in the first sentence. For storyboards, keep the intended order and fill in plot information not visible in the panels without claiming frame-perfect alignment.
+- Negative constraints are reliable for subtitle and audio control (for example, no subtitles, no BGM, environmental sounds only). Avoid broad generic negative-prompt lists that replace positive visual direction.
+- Use standard camera and shot language directly. If a technical term may be ambiguous, pair it with a short visual explanation. For transitions, specify both the trigger point and the transition method.
+- Prefer positive, concise descriptions. Do not redundantly narrate every movement already shown clearly by a reference asset; state which properties to follow instead.`
       : ''
 
     return `${guideContent}
