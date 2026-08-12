@@ -39,6 +39,7 @@ import {
   withConstraintEnforcementRecord,
 } from './enforce-constraints'
 import { LENS_CONSTRAINT_PATTERN_IDS, type LensViolation } from './lens-constraints-rules'
+import { furnitureRegressions } from './furniture-parity'
 import { filterFieldsAtSeam } from './seam'
 import { SEAM_CEILINGS } from './seam-ceilings'
 
@@ -79,6 +80,28 @@ const FIXED = [
   'What do you think?',
   'Subscribe for more.',
 ].join('\n\n')
+
+describe('opening-summary repair boundary', () => {
+  it('keeps generic list parity strict for arbitrary opening-list edits', () => {
+    const openingSummary = [
+      '# Oil and the United Arab Emirates',
+      '',
+      '- Oil revenue still supports public investment.',
+      '- Production capacity informs planning choices.',
+      '- Export income connects the sector to trade.',
+      '',
+      'Oil remains central to the United Arab Emirates economy.',
+    ].join('\n')
+    const arbitraryEdit = openingSummary.replace(
+      'Production capacity informs planning choices.',
+      'Production capacity solves every economic question.',
+    )
+
+    // Article-requirement correction owns its deliberately narrow opening-summary exception.
+    // The generic prose-enforcement fidelity gate must keep refusing an arbitrary list mutation.
+    expect(furnitureRegressions(openingSummary, arbitraryEdit)).toContain('list-items')
+  })
+})
 
 /**
  * ENG-270 review F13 — the stub answers through the SHIPPED contract, not the fallback.

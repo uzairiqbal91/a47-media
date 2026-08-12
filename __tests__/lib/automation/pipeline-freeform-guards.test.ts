@@ -237,7 +237,7 @@ function makeTruncatedCarouselClient() {
   return { client, runUpdates, contentInserts }
 }
 
-function makeEvergreenArticleClient() {
+function makeEvergreenArticleClient(options: { confirmedRequirements?: boolean } = {}) {
   const runUpdates: Array<Record<string, unknown>> = []
   const contentInserts: Array<Record<string, unknown>> = []
   const run = {
@@ -258,18 +258,18 @@ function makeEvergreenArticleClient() {
       version_number: 1,
       json_payload: null,
       lens_type: 'master',
-      writer_max_sentence_words: null,
-      writer_max_paragraph_sentences: null,
-      writer_max_paragraph_words: null,
-      writer_forbid_body_questions: null,
-      writer_forbid_body_exclamations: null,
-      writer_opening_summary_enabled: null,
-      writer_opening_summary_bullet_count: null,
-      writer_opening_summary_max_words_per_bullet: null,
-      writer_research_posture: null,
-      writer_constraints_confirmed_at: null,
-      writer_constraints_confirmed_by: null,
-      writer_constraints_confirmed_by_name: null,
+      writer_max_sentence_words: options.confirmedRequirements ? 20 : null,
+      writer_max_paragraph_sentences: options.confirmedRequirements ? 4 : null,
+      writer_max_paragraph_words: options.confirmedRequirements ? 45 : null,
+      writer_forbid_body_questions: options.confirmedRequirements ? false : null,
+      writer_forbid_body_exclamations: options.confirmedRequirements ? false : null,
+      writer_opening_summary_enabled: options.confirmedRequirements ? true : null,
+      writer_opening_summary_bullet_count: options.confirmedRequirements ? 3 : null,
+      writer_opening_summary_max_words_per_bullet: options.confirmedRequirements ? 35 : null,
+      writer_research_posture: options.confirmedRequirements ? 'evergreen' : null,
+      writer_constraints_confirmed_at: options.confirmedRequirements ? '2026-08-11T00:00:00.000Z' : null,
+      writer_constraints_confirmed_by: options.confirmedRequirements ? 'staff-1' : null,
+      writer_constraints_confirmed_by_name: options.confirmedRequirements ? 'Andre' : null,
       lenses: { id: 'lens-1', name: 'House' },
     },
     format_specs: { id: 'fs-1', spec_name: 'Custom Text', format: 'text', spec_details: {} },
@@ -429,5 +429,70 @@ describe('generateContentForRun final-writer diagnostics', () => {
 
     await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
     expect(contentInserts).toHaveLength(1)
+  })
+
+  it('persists only compliant repaired text', async () => {
+    const protectedTopic = 'The importance of oil for the United Arab Emirates'
+    const invalidDraft = [
+      `# ${protectedTopic}`,
+      '',
+      'Oil has shaped the UAE economy for decades through export revenue and public investment.',
+    ].join('\n')
+    const compliantDraft = [
+      `# ${protectedTopic}`,
+      '',
+      '- Oil supports the United Arab Emirates through national investment.',
+      '- Oil production informs long-term United Arab Emirates planning.',
+      '- Oil export income links the United Arab Emirates to trade.',
+      '',
+      'Oil has shaped the UAE economy for decades through export revenue and public investment.',
+    ].join('\n')
+    mockDetailedCompletion
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ content: { title: protectedTopic, body: invalidDraft, metadata: {} } }),
+        finishReason: 'stop',
+        model: 'anthropic/claude-sonnet-4.5',
+        usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      })
+      .mockResolvedValueOnce({
+        content: compliantDraft,
+        finishReason: 'stop',
+        model: 'anthropic/claude-sonnet-4.5',
+        usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      })
+    const { client, contentInserts } = makeEvergreenArticleClient({ confirmedRequirements: true })
+
+    await generateContentForRun(RUN_ID, client as never)
+
+    expect(contentInserts).toHaveLength(1)
+    expect(contentInserts[0]?.content).toEqual(expect.objectContaining({
+      content: expect.objectContaining({ body: compliantDraft }),
+    }))
+  })
+
+  it('does not persist truncated article-requirement repair', async () => {
+    const protectedTopic = 'The importance of oil for the United Arab Emirates'
+    const invalidDraft = [
+      `# ${protectedTopic}`,
+      '',
+      'Oil has shaped the UAE economy for decades through export revenue and public investment.',
+    ].join('\n')
+    mockDetailedCompletion
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ content: { title: protectedTopic, body: invalidDraft, metadata: {} } }),
+        finishReason: 'stop',
+        model: 'anthropic/claude-sonnet-4.5',
+        usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      })
+      .mockResolvedValueOnce({
+        content: '# partial repair',
+        finishReason: 'length',
+        model: 'anthropic/claude-sonnet-4.5',
+        usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      })
+    const { client, contentInserts } = makeEvergreenArticleClient({ confirmedRequirements: true })
+
+    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/requirements|truncated/i)
+    expect(contentInserts).toHaveLength(0)
   })
 })

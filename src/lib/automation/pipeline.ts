@@ -40,13 +40,23 @@ import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { generateBodyImages } from '@/lib/content/body-images'
 import { isArticleTextRequest } from '@/lib/automation/article-text-format'
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
+import {
+  validateArticleRequirements,
+  withoutOpeningSummaryForRepairParity,
+  type ArticleRequirementViolation,
+} from '@/lib/content/article-requirements'
 import { assessTopicAdherence, buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
-import { buildLensPromptBlock, lensPromptWithoutConstraints, NO_LENS_SENTINEL } from '@/lib/lens/writer-constraints'
+import {
+  buildLensPromptBlock,
+  lensPromptWithoutConstraints,
+  NO_LENS_SENTINEL,
+  type ArticleRequirements,
+} from '@/lib/lens/writer-constraints'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
@@ -65,6 +75,7 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
+import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from '@/lib/content/slop/lens-exemptions'
 import { emptyRecord, mergeRecords, withFilterMetadata, withFilterRecordOnly, type SlopChangeRecord } from '@/lib/content/slop/record'
 import { filterAtSeam, filterFieldsAtSeam } from '@/lib/content/slop/seam'
@@ -126,6 +137,33 @@ function markdownForTopicGate(content: unknown): string {
   const title = [root.title, root.headline, wrapper.title, wrapper.headline]
     .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
   return title ? `# ${title.trim()}\n\n${resolved.body}` : resolved.body
+}
+
+const ARTICLE_REQUIREMENTS_REPAIR_SYSTEM = `You are a copy editor for a digital publication. Return only the complete repaired markdown article, with no commentary or code fence.`
+
+function articleRequirementsRepairPrompt(input: {
+  body: string
+  requirements: ArticleRequirements
+  violations: readonly ArticleRequirementViolation[]
+  protectedTopic: string
+}): string {
+  return `## APPROVED ARTICLE REQUIREMENTS
+- Each reader-facing prose paragraph is at most ${input.requirements.maxParagraphWords} words.
+${input.requirements.openingSummary.enabled
+    ? `- Begin with exactly ${input.requirements.openingSummary.bulletCount} top-level unordered summary bullets before the first prose paragraph.\n- Each opening-summary bullet is at most ${input.requirements.openingSummary.maxWordsPerBullet} words.`
+    : '- No opening summary is required.'}
+
+## REQUIRED PRESERVATION
+- Preserve the protected topic exactly: ${input.protectedTopic}
+- Preserve every verified claim, citation, source URL, heading, blockquote, image, fenced code block, and section order.
+- Change only what is necessary to satisfy the approved article requirements.
+- This is the one deliberate opening-summary correction path. Do not make arbitrary list edits.
+
+## VIOLATIONS TO REPAIR
+${JSON.stringify(input.violations)}
+
+## ARTICLE TO REPAIR
+${input.body}`
 }
 
 export interface PipelineResult {
@@ -1318,6 +1356,105 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // Confirmed article requirements are a persistence gate, not prompt-only guidance. This runs
+    // after every existing body mutator, while the body is still free of the appended Sources
+    // footnote, so the validator judges the exact article prose and the subsequent source append
+    // cannot move a closing list or inflate a paragraph count.
+    if (isArticleTextFormat && writerConstraints.articleRequirements) {
+      const resolvedBody = resolveArticleBody(parsed)
+      if (!resolvedBody) {
+        const writerDiagnostics = {
+          ...(writerDiagnosticsMetadata ?? {}),
+          validation: { articleRequirements: 'failed' },
+        }
+        writerDiagnosticsMetadata = writerDiagnostics
+        await persistWriterDiagnostics(writerDiagnostics)
+        throw new Error('Article could not be generated to the approved requirements')
+      }
+
+      const requirements = writerConstraints.articleRequirements
+      const originalBody = resolvedBody.body
+      const initialViolations = validateArticleRequirements(originalBody, requirements)
+      if (initialViolations.length === 0) {
+        writerDiagnosticsMetadata = {
+          ...(writerDiagnosticsMetadata ?? {}),
+          validation: {
+            ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+            articleRequirements: 'passed',
+          },
+        }
+      } else {
+        const repairPrompt = articleRequirementsRepairPrompt({
+          body: originalBody,
+          requirements,
+          violations: initialViolations,
+          protectedTopic,
+        })
+        const repair = await callOpenRouterWithFinishReason(
+          ARTICLE_REQUIREMENTS_REPAIR_SYSTEM,
+          repairPrompt,
+          {
+            temperature: 0,
+            maxTokens,
+            timeout: 240_000,
+          },
+        )
+        if (repair.finishReason !== 'stop') {
+          const writerDiagnostics = {
+            ...(writerDiagnosticsMetadata ?? {}),
+            validation: {
+              ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+              articleRequirements: 'failed',
+            },
+          }
+          writerDiagnosticsMetadata = writerDiagnostics
+          await persistWriterDiagnostics(writerDiagnostics)
+          throw new Error(`Article requirements repair was truncated (finish reason: ${repair.finishReason ?? 'missing'})`)
+        }
+
+        const repairedBody = repair.content
+        const repairedContent = replaceArticleBody(parsed, resolvedBody, repairedBody)
+        const remainingViolations = validateArticleRequirements(repairedBody, requirements)
+        const genericRegressions = furnitureRegressions(originalBody, repairedBody)
+          .filter((regression) => (
+            !requirements.openingSummary.enabled
+            || (regression !== 'list-items' && regression !== 'headings')
+          ))
+        const bodyForRepairParity = requirements.openingSummary.enabled
+          ? withoutOpeningSummaryForRepairParity
+          : (body: string) => body
+        const residualRegressions = furnitureRegressions(
+          bodyForRepairParity(originalBody),
+          bodyForRepairParity(repairedBody),
+        )
+        const topicAdherence = assessTopicAdherence({
+          protectedTopic,
+          posture,
+          markdown: markdownForTopicGate(repairedContent),
+        })
+        const writerDiagnostics = {
+          ...(writerDiagnosticsMetadata ?? {}),
+          validation: {
+            ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+            articleRequirements: remainingViolations.length === 0 && genericRegressions.length === 0 && residualRegressions.length === 0
+              ? 'corrected'
+              : 'failed',
+            topicAdherence: topicAdherence.ok ? 'passed' : 'failed',
+          },
+        }
+        writerDiagnosticsMetadata = writerDiagnostics
+        if (remainingViolations.length > 0 || genericRegressions.length > 0 || residualRegressions.length > 0) {
+          await persistWriterDiagnostics(writerDiagnostics)
+          throw new Error('Article could not be generated to the approved requirements')
+        }
+        if (!topicAdherence.ok) {
+          await persistWriterDiagnostics(writerDiagnostics)
+          throw new Error(`Final article changed the protected subject (${topicAdherence.reason}); no content was saved.`)
+        }
+        parsed = repairedContent as typeof parsed
+      }
+    }
+
     if (isArticleTextFormat) {
       const topicAdherence = assessTopicAdherence({
         protectedTopic,
@@ -1326,7 +1463,10 @@ Transform this storyboard into publish-ready content that matches the creator's 
       })
       const writerDiagnostics = {
         ...(writerDiagnosticsMetadata ?? {}),
-        validation: { topicAdherence: topicAdherence.ok ? 'passed' : 'failed' },
+        validation: {
+          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+          topicAdherence: topicAdherence.ok ? 'passed' : 'failed',
+        },
       }
       writerDiagnosticsMetadata = writerDiagnostics
       if (!topicAdherence.ok) {
