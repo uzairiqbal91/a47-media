@@ -21,6 +21,7 @@ describe('Seedance 2.5 pricing', () => {
   it('uses the measured upper envelope for conservative reservation', () => {
     expect(calculateSeedance25ReservationCredits(4, 'without-reference-video')).toBe(8)
     expect(calculateSeedance25ReservationCredits(4, 'with-reference-video', 10)).toBe(16)
+    expect(calculateSeedance25ReservationCredits(10, 'without-reference-video')).toBe(19)
   })
 
   it('does not let invalid uploaded duration reduce a reservation', () => {
