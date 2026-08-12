@@ -45,7 +45,7 @@ import type {
   AgentEffectHandlerContext,
   AgentEffectHandlerOutcome,
 } from '../executor'
-import { clientForAgentEffectHandler } from '../executor'
+import { AgentEffectExecutorError, clientForAgentEffectHandler } from '../executor'
 
 export { CONTENT_PIPELINE_OPERATIONS }
 
@@ -194,16 +194,34 @@ export async function resolveResearchPosture(
 
   try {
     const masterLens = await findWorkspaceMasterLensId(client, workspaceId)
-    if (!masterLens.ok || !masterLens.lensId) return 'current_news'
+    if (!masterLens.ok) {
+      throw new AgentEffectExecutorError(
+        'DATABASE_UNAVAILABLE',
+        503,
+        undefined,
+        'Workspace research posture could not be read; retry.',
+      )
+    }
+    if (!masterLens.lensId) return 'current_news'
     const approved = await resolveApprovedLensVersion(client, masterLens.lensId)
+    if (approved.outcome === 'error') {
+      throw new AgentEffectExecutorError(
+        'DATABASE_UNAVAILABLE',
+        503,
+        undefined,
+        'Approved research posture could not be read; retry.',
+      )
+    }
     if (!approved.version) return 'current_news'
     return resolveWriterConstraints(approved.version).researchPosture ?? 'current_news'
   } catch (error) {
-    console.warn('[research_topic] approved research posture could not be resolved; using legacy current_news', {
-      workspaceId,
-      error: error instanceof Error ? error.message : String(error),
-    })
-    return 'current_news'
+    if (error instanceof AgentEffectExecutorError) throw error
+    throw new AgentEffectExecutorError(
+      'DATABASE_UNAVAILABLE',
+      503,
+      undefined,
+      'Workspace research posture could not be read; retry.',
+    )
   }
 }
 

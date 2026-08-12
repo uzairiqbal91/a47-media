@@ -39,6 +39,15 @@ vi.mock('@/lib/content/slop/seam', async (importOriginal) => ({
     skipped: null,
   })),
 }))
+vi.mock('@/lib/content/hero-image', () => ({
+  SOURCE_HERO_MODEL: 'source-photo',
+  renderSourceHeroBytes: vi.fn(async () => null),
+  renderHeroImageBytes: vi.fn(async () => ({
+    bytes: new Uint8Array([1]),
+    mimeType: 'image/png' as const,
+  })),
+  applyHeroWatermark: vi.fn(async (bytes: Uint8Array) => bytes),
+}))
 
 import { callOpenRouterWithFinishReason } from '@/lib/ai/openrouter'
 import { generateContentForRun } from '@/lib/automation/pipeline'
@@ -219,6 +228,7 @@ function makeTruncatedCarouselClient() {
             contentInserts.push(payload)
             return { select: () => ({ single: async () => ({ data: { id: 'co-1' }, error: null }) }) }
           },
+          update: () => ({ eq: async () => ({ error: null }) }),
         }
       }
       throw new Error(`unexpected table ${table}`)
@@ -309,6 +319,7 @@ function makeEvergreenArticleClient() {
             contentInserts.push(payload)
             return { select: () => ({ single: async () => ({ data: { id: 'co-1' }, error: null }) }) }
           },
+          update: () => ({ eq: async () => ({ error: null }) }),
         }
       }
       throw new Error(`unexpected table ${table}`)
@@ -375,5 +386,48 @@ describe('generateContentForRun final-writer diagnostics', () => {
       protectedTopicPresent: true,
       validation: { topicAdherence: 'failed' },
     })
+  })
+
+  it('rejects an OPEC-led body with the exact protected title before content persistence', async () => {
+    mockDetailedCompletion.mockResolvedValue({
+      content: JSON.stringify({
+        content: {
+          title: 'The importance of oil for the United Arab Emirates',
+          body: 'The central story is a possible UAE exit from OPEC and its effect on production quotas. The article focuses on the organisation\'s response and near-term market reaction.',
+          metadata: {},
+        },
+      }),
+      finishReason: 'stop',
+      model: 'anthropic/claude-sonnet-4.5',
+      usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+    })
+    const { client, runUpdates, contentInserts } = makeEvergreenArticleClient()
+
+    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
+
+    expect(contentInserts).toHaveLength(0)
+    expect(mockDetailedCompletion.mock.calls[0]?.[1]).toContain('Research posture: evergreen')
+    const diagnostics = (runUpdates.at(-1)?.metadata as Record<string, unknown>)
+      .writer_diagnostics as Record<string, unknown>
+    expect(diagnostics).toMatchObject({ validation: { topicAdherence: 'failed' } })
+  })
+
+  it('allows OPEC as a supporting example under an oil-and-UAE-led body', async () => {
+    mockDetailedCompletion.mockResolvedValue({
+      content: JSON.stringify({
+        content: {
+          title: 'The importance of oil for the United Arab Emirates',
+          body: 'Oil has shaped the UAE economy, public finances, and international role for decades. Recent OPEC decisions illustrate that continuing importance without replacing the article subject.',
+          metadata: {},
+        },
+      }),
+      finishReason: 'stop',
+      model: 'anthropic/claude-sonnet-4.5',
+      usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+    })
+    const { client, contentInserts } = makeEvergreenArticleClient()
+
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 })

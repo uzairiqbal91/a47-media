@@ -310,6 +310,7 @@ export interface NewsArticle {
   source_type?: 'editorial' | 'user_search' | 'user_topic'
   publisher_id?: string
   search_keyword?: string
+  research_posture?: 'evergreen' | 'current_news' | null
   original_url?: string
   topic_tags?: string[] | null
 }
@@ -3759,6 +3760,7 @@ export type Database = {
           original_url: string | null
           podcast_text: string | null
           publisher_id: string | null
+          research_posture: string | null
           search_keyword: string | null
           search_tsv: unknown
           signal: string | null
@@ -3792,6 +3794,7 @@ export type Database = {
           original_url?: string | null
           podcast_text?: string | null
           publisher_id?: string | null
+          research_posture?: string | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null
@@ -3825,6 +3828,7 @@ export type Database = {
           original_url?: string | null
           podcast_text?: string | null
           publisher_id?: string | null
+          research_posture?: string | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null

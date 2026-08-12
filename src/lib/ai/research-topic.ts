@@ -1083,6 +1083,7 @@ export async function researchTopicToArticle(params: {
     source_type: sourceUrls.length > 0 ? 'user_url' : 'user_topic',
     publisher_id: params.userId,
     search_keyword: topic,
+    research_posture: posture,
   })
 
   if (insertError) {

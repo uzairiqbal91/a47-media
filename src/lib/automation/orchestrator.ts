@@ -414,13 +414,19 @@ export async function prepareRun(
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
   // Select or validate article
-  let article: { news_id: string; title: string; summary?: string; search_keyword?: string | null }
+  let article: {
+    news_id: string
+    title: string
+    summary?: string
+    search_keyword?: string | null
+    research_posture?: string | null
+  }
 
   if (articleNewsId) {
     // Pre-selected article — validate it exists
     const { data: existingArticle } = await client
       .from('news')
-      .select('news_id, title, summary, search_keyword')
+      .select('news_id, title, summary, search_keyword, research_posture')
       .eq('news_id', articleNewsId)
       .single()
 
@@ -467,8 +473,13 @@ export async function prepareRun(
 
   // Pin the confirmed research posture alongside the protected topic so every generation stage
   // receives one immutable framing decision; unconfirmed workspaces retain the legacy news mode.
-  const researchPosture: ResearchPosture =
-    resolveWriterConstraints(lensVersion).researchPosture ?? 'current_news'
+  const boundResearchPosture = article.research_posture === 'evergreen'
+    || article.research_posture === 'current_news'
+    ? article.research_posture
+    : null
+  const researchPosture: ResearchPosture = boundResearchPosture
+    ?? resolveWriterConstraints(lensVersion).researchPosture
+    ?? 'current_news'
   const editorialGuideline = guidelineResult.guideline
     ? {
         versionId: guidelineResult.guideline.versionId,

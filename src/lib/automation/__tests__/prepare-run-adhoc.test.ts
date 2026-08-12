@@ -20,6 +20,7 @@ function makeClient(
   inserted: Array<Record<string, unknown>>,
   opts: {
     newsSearchKeyword?: string | null
+    newsResearchPosture?: 'evergreen' | 'current_news' | null
     guideline?: { id: string; markdown: string } | null
     guidelineError?: Error
     guidelineThrows?: Error
@@ -89,6 +90,7 @@ function makeClient(
           title: 'T',
           summary: 'S',
           search_keyword: opts.newsSearchKeyword ?? null,
+          research_posture: opts.newsResearchPosture ?? null,
         },
         error: null,
       }
@@ -208,6 +210,27 @@ describe('prepareRun — ad_hoc_references carriage', () => {
 
     expect(inserted[0].metadata).toEqual(expect.objectContaining({
       generation_context: expect.objectContaining({ protectedTopic: 'Pinned research topic' }),
+    }))
+  })
+
+  it('keeps an explicit posture bound to research ahead of a differing confirmed workspace default', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+
+    await prepareRun(
+      BASE_INPUT,
+      makeClient(inserted, {
+        newsSearchKeyword: 'The importance of oil for the United Arab Emirates',
+        newsResearchPosture: 'evergreen',
+        researchPosture: 'current_news',
+        confirmedPosture: true,
+      }),
+    )
+
+    expect(inserted[0].metadata).toEqual(expect.objectContaining({
+      generation_context: expect.objectContaining({
+        protectedTopic: 'The importance of oil for the United Arab Emirates',
+        researchPosture: 'evergreen',
+      }),
     }))
   })
 

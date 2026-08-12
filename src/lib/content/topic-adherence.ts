@@ -31,6 +31,40 @@ function firstH1(markdown: string): string | null {
   return match?.[1]?.trim() || null
 }
 
+function firstLeadSentence(markdown: string): string | null {
+  const body = markdown
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'))
+    .join(' ')
+  if (!body) return null
+  return body.match(/^.*?(?:[.!?](?:\s|$)|$)/)?.[0]?.trim() || null
+}
+
+function expandProtectedAcronyms(tokens: Set<string>, protectedTopic: string): void {
+  for (const [acronym, words] of properNameAcronyms(protectedTopic)) {
+    if (tokens.has(acronym)) words.forEach((word) => tokens.add(word))
+  }
+}
+
+function subjectOverlap(protectedTopic: string, candidate: string): number {
+  const protectedTokens = subjectTokens(protectedTopic)
+  const candidateTokens = subjectTokens(candidate)
+  expandProtectedAcronyms(candidateTokens, protectedTopic)
+  const overlap = [...protectedTokens].filter((token) => candidateTokens.has(token)).length
+  return protectedTokens.size > 0 ? overlap / protectedTokens.size : 0
+}
+
+function hasNovelAcronym(protectedTopic: string, candidate: string): boolean {
+  const protectedNames = properNameAcronyms(protectedTopic)
+  const protectedAcronyms = new Set([
+    ...(protectedTopic.match(/\b[A-Z]{2,}\b/g) ?? []),
+    ...[...protectedNames.keys()].map((token) => token.toLocaleUpperCase('en')),
+  ])
+  return (candidate.match(/\b[A-Z]{2,}\b/g) ?? [])
+    .some((token) => !protectedAcronyms.has(token))
+}
+
 function properNameAcronyms(value: string): Map<string, string[]> {
   const phrases = value.match(/\b(?:[A-Z][\p{L}'’-]*\s+){1,}[A-Z][\p{L}'’-]*\b/gu) ?? []
   const result = new Map<string, string[]>()
@@ -47,9 +81,8 @@ function properNameAcronyms(value: string): Map<string, string[]> {
  *
  * Evergreen output has a stronger contract: its H1 must be the exact protected topic. A clearly
  * different headline is reported as a subject pivot; a recognisable paraphrase is a title mismatch.
- * Current-news output retains the legacy flexible-headline behavior. The evergreen gate deliberately
- * judges the H1 rather than trying to infer article meaning from generated prose with another model
- * call.
+ * Current-news output retains the legacy flexible-headline behavior. The evergreen gate judges the
+ * H1 and first lead sentence rather than trying to infer the whole article with another model call.
  */
 export function assessTopicAdherence(input: {
   protectedTopic: string
@@ -62,34 +95,28 @@ export function assessTopicAdherence(input: {
     return { ok: false, reason: input.posture === 'evergreen' ? 'title_mismatch' : 'subject_pivot' }
   }
 
-  if (title === protectedTopic) return { ok: true }
-
   // Current-news headlines are intentionally allowed to foreground the verified development. Its
   // retrieval, score floor, and why-now synthesis posture remain the legacy subject guard; the exact
   // title/anti-pivot rule is the additional invariant evergreen explainers require.
   if (input.posture === 'current_news') return { ok: true }
 
-  const protectedTokens = subjectTokens(protectedTopic)
-  const titleTokens = subjectTokens(title)
-  const protectedNames = properNameAcronyms(protectedTopic)
-  for (const [acronym, words] of protectedNames) {
-    if (titleTokens.has(acronym)) words.forEach((word) => titleTokens.add(word))
-  }
-  const overlap = [...protectedTokens].filter((token) => titleTokens.has(token)).length
-  const overlapRatio = protectedTokens.size > 0 ? overlap / protectedTokens.size : 0
+  const exactTitle = title === protectedTopic
+  const overlapRatio = subjectOverlap(protectedTopic, title)
 
   // A new acronym in an evergreen headline is a strong signal that a supporting organisation or
   // event has become the lead subject (the observed failure was an OPEC-exit story replacing the
   // requested oil/UAE explainer).
-  const protectedAcronyms = new Set([
-    ...(protectedTopic.match(/\b[A-Z]{2,}\b/g) ?? []),
-    ...[...protectedNames.keys()].map((token) => token.toLocaleUpperCase('en')),
-  ])
-  const novelAcronym = (title.match(/\b[A-Z]{2,}\b/g) ?? [])
-    .some((token) => !protectedAcronyms.has(token))
-  if (novelAcronym || overlapRatio < 0.5) return { ok: false, reason: 'subject_pivot' }
+  if (hasNovelAcronym(protectedTopic, title) || overlapRatio < 0.5) {
+    return { ok: false, reason: 'subject_pivot' }
+  }
+  if (!exactTitle) return { ok: false, reason: 'title_mismatch' }
 
-  return { ok: false, reason: 'title_mismatch' }
+  const lead = firstLeadSentence(input.markdown)
+  if (!lead || hasNovelAcronym(protectedTopic, lead) || subjectOverlap(protectedTopic, lead) < 0.5) {
+    return { ok: false, reason: 'subject_pivot' }
+  }
+
+  return { ok: true }
 }
 
 export function buildProtectedTopicPrompt(input: {

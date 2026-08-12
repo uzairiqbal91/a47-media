@@ -201,6 +201,41 @@ describe('content effect handlers', () => {
     await expect(resolveResearchPosture(client as never, 'workspace-1')).resolves.toBe('evergreen')
   })
 
+  it('makes a failed workspace master-lens lookup retryable instead of selecting news posture', async () => {
+    const builder: Record<string, unknown> = {}
+    builder.select = () => builder
+    builder.eq = () => builder
+    builder.is = () => builder
+    builder.maybeSingle = async () => ({ data: null, error: { message: 'database offline' } })
+    const client = { from: () => builder }
+
+    const result = resolveResearchPosture(client as never, 'workspace-1')
+    await expect(result).rejects.toMatchObject({
+      code: 'DATABASE_UNAVAILABLE',
+      status: 503,
+    })
+  })
+
+  it('makes an approved-lens resolution error retryable instead of selecting news posture', async () => {
+    let table = ''
+    const builder: Record<string, unknown> = {}
+    builder.select = () => builder
+    builder.eq = () => builder
+    builder.is = () => builder
+    builder.order = () => builder
+    builder.limit = () => builder
+    builder.maybeSingle = async () => table === 'lenses'
+      ? { data: { id: 'lens-1' }, error: null }
+      : { data: null, error: { message: 'lens versions unavailable' } }
+    const client = { from: (nextTable: string) => { table = nextTable; return builder } }
+
+    const result = resolveResearchPosture(client as never, 'workspace-1')
+    await expect(result).rejects.toMatchObject({
+      code: 'DATABASE_UNAVAILABLE',
+      status: 503,
+    })
+  })
+
   it('keeps the registered nine-operation pipeline order stable', () => {
     expect(CONTENT_PIPELINE_OPERATIONS).toEqual([
       'prepare',

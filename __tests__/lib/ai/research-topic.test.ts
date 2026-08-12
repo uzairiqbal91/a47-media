@@ -65,6 +65,13 @@ The central story is a possible exit from OPEC and the consequences for producti
 
 ## Key Findings
 The article focuses on the organisation's response and near-term market reaction.`
+const EXACT_TITLE_OPEC_PIVOT = `# ${OIL_UAE}
+
+## Overview
+The central story is a possible UAE exit from OPEC and the consequences for production quotas.
+
+## Key Findings
+The article focuses on the organisation's response and near-term market reaction.`
 
 /** Build a VerifiedSource survivor from a candidate — mirrors what U2 returns (finalUrl + excerpt). */
 function survivor(candidate: WebSource, over: Partial<VerifiedSource> = {}): VerifiedSource {
@@ -244,7 +251,11 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     )
     expect(synthesisCall?.[0]).toContain('Recent developments may illustrate the topic; never replace it')
     expect(synthesisCall?.[0]).toContain(`exact protected topic as the H1: "${OIL_UAE}"`)
-    expect(cap.insert).toMatchObject({ title: OIL_UAE, search_keyword: OIL_UAE })
+    expect(cap.insert).toMatchObject({
+      title: OIL_UAE,
+      search_keyword: OIL_UAE,
+      research_posture: 'evergreen',
+    })
     vi.unstubAllGlobals()
   })
 
@@ -350,6 +361,14 @@ describe('protected-topic adherence', () => {
     })).toEqual({ ok: true })
   })
 
+  it('rejects an OPEC-led body even when the evergreen H1 is exact', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: EXACT_TITLE_OPEC_PIVOT,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
   it('distinguishes a faithful UAE title paraphrase from a subject pivot', () => {
     expect(assessTopicAdherence({
       protectedTopic: OIL_UAE,
@@ -362,6 +381,23 @@ describe('protected-topic adherence', () => {
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON)
       .mockResolvedValueOnce(OPEC_PIVOT)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic: OIL_UAE,
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result).toEqual(expect.objectContaining({ ok: false, reason: 'topic_adherence_failed' }))
+    expect(cap.insert).toBeUndefined()
+  })
+
+  it('refuses an exact-title synthesis whose lead pivots before a news row is persisted', async () => {
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(EXACT_TITLE_OPEC_PIVOT)
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
