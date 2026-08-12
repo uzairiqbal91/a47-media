@@ -51,6 +51,24 @@ vi.mock('@/lib/content/hero-image', () => ({
 
 import { callOpenRouterWithFinishReason } from '@/lib/ai/openrouter'
 import { generateContentForRun } from '@/lib/automation/pipeline'
+import { validateArticleRequirements } from '@/lib/content/article-requirements'
+import { assessTopicAdherence } from '@/lib/content/topic-adherence'
+import type { ArticleRequirements } from '@/lib/lens/writer-constraints'
+
+const OIL_UAE = 'The importance of oil for the United Arab Emirates'
+const OPEC_EXIT_SOURCE = {
+  source_name: 'OPEC',
+  title: 'OPEC exit reshapes regional production outlook',
+  url: 'https://example.com/opec-exit',
+}
+const DAMAN_REQUIREMENTS: ArticleRequirements = {
+  maxParagraphWords: 45,
+  openingSummary: {
+    enabled: true,
+    bulletCount: 3,
+    maxWordsPerBullet: 35,
+  },
+}
 
 describe('generateContentForRun free-form guards (#369)', () => {
   const src = readPipelineSource()
@@ -237,7 +255,11 @@ function makeTruncatedCarouselClient() {
   return { client, runUpdates, contentInserts }
 }
 
-function makeEvergreenArticleClient(options: { confirmedRequirements?: boolean; verifiedSources?: boolean } = {}) {
+function makeEvergreenArticleClient(options: {
+  confirmedRequirements?: boolean
+  verifiedSources?: boolean
+  sources?: Array<{ source_name: string; title: string; url: string }>
+} = {}) {
   const runUpdates: Array<Record<string, unknown>> = []
   const contentInserts: Array<Record<string, unknown>> = []
   const run = {
@@ -280,9 +302,9 @@ function makeEvergreenArticleClient(options: { confirmedRequirements?: boolean; 
       summary: 'Oil has shaped the UAE economy.',
       deep_research_article: '# The importance of oil for the United Arab Emirates\n\nOil shaped the UAE economy.',
       image_scrape_url: null,
-      sources: options.verifiedSources
-        ? [{ source_name: 'Verified News', url: 'https://example.com/verified-oil-source' }]
-        : [],
+      sources: options.sources ?? (options.verifiedSources
+        ? [{ source_name: 'Verified News', title: 'Verified oil source', url: 'https://example.com/verified-oil-source' }]
+        : []),
       source_type: 'user_topic',
     },
   }
@@ -431,6 +453,45 @@ describe('generateContentForRun final-writer diagnostics', () => {
 
     await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
     expect(contentInserts).toHaveLength(1)
+  })
+
+  it('keeps evergreen topic despite OPEC-heavy sources', async () => {
+    const body = [
+      '- Oil remains vital to the United Arab Emirates economy, while OPEC developments provide supporting market context.',
+      '- Oil revenue helps the United Arab Emirates fund infrastructure, diversification, and long-term national planning.',
+      '- OPEC production decisions matter because they influence the oil income supporting the United Arab Emirates.',
+      '',
+      'Oil has shaped the United Arab Emirates for decades through exports, public investment, and economic planning. OPEC decisions are supporting evidence, not the subject of this evergreen explainer.',
+    ].join('\n')
+    mockDetailedCompletion.mockResolvedValue({
+      content: JSON.stringify({ content: { title: OIL_UAE, body, metadata: {} } }),
+      finishReason: 'stop',
+      model: 'anthropic/claude-sonnet-4.5',
+      usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+    })
+    const { client, contentInserts } = makeEvergreenArticleClient({
+      confirmedRequirements: true,
+      sources: [OPEC_EXIT_SOURCE],
+    })
+
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+
+    expect(contentInserts).toHaveLength(1)
+    const output = contentInserts[0]?.content as {
+      content?: { title?: string; body?: string }
+    }
+    const title = output.content?.title
+    const generatedBody = output.content?.body ?? ''
+    expect(title).toBe(OIL_UAE)
+    expect(contentInserts[0]?.sources).toEqual(expect.arrayContaining([
+      expect.objectContaining(OPEC_EXIT_SOURCE),
+    ]))
+    expect(validateArticleRequirements(generatedBody, DAMAN_REQUIREMENTS)).toEqual([])
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${title}\n\n${generatedBody}`,
+    })).toEqual({ ok: true })
   })
 
   it('persists only compliant repaired text', async () => {
