@@ -34,7 +34,10 @@ interface VersionRow {
  * assumed. `lenses` resolves through `.single()`; the promoted-version read through
  * `.maybeSingle()`; the current-versions read as a thenable off the builder.
  */
-function makeClient(versions: VersionRow[], opts: { archived?: boolean } = {}) {
+function makeClient(
+  versions: VersionRow[],
+  opts: { archived?: boolean; lensReadError?: boolean; versionReadError?: boolean } = {},
+) {
   const normalizedVersions = versions.map((version) => ({
     writer_max_sentence_words: null,
     writer_max_paragraph_sentences: null,
@@ -72,14 +75,23 @@ function makeClient(versions: VersionRow[], opts: { archived?: boolean } = {}) {
         col === 'lens_id' ? true : (r as unknown as Record<string, unknown>)[col] === val,
       ),
     )
-  b.maybeSingle = async () =>
-    table === 'lens_versions' ? { data: matched()[0] ?? null, error: null } : { data: null, error: null }
+  b.maybeSingle = async () => {
+    if (table === 'lens_versions' && opts.versionReadError) {
+      return { data: null, error: { code: '08006', message: 'connection lost' } }
+    }
+    return table === 'lens_versions'
+      ? { data: matched()[0] ?? null, error: null }
+      : { data: null, error: null }
+  }
   b.then = (resolve: (v: unknown) => unknown) =>
     resolve(table === 'lens_versions' ? { data: matched(), error: null } : { data: null, error: null })
   b.single = async () => {
     if (table === 'lenses') {
+      if (opts.lensReadError) {
+        return { data: null, error: { code: '08006', message: 'connection lost' } }
+      }
       return opts.archived
-        ? { data: null, error: { message: 'no rows' } }
+        ? { data: null, error: { code: 'PGRST116', message: 'no rows' } }
         : { data: { id: 'lens-1', name: 'Acme House Lens' }, error: null }
     }
     if (table === 'news') return { data: { news_id: 'news-1', title: 'T', summary: 'S' }, error: null }
@@ -140,6 +152,22 @@ describe('prepareRun — the re-generate window (R26)', () => {
   it('still refuses an archived lens, with the message that has always been true of it', async () => {
     const { client } = makeClient([], { archived: true })
     await expect(prepareRun(INPUT, client)).rejects.toThrow(/not found or archived/i)
+  })
+
+  it('distinguishes a transient lens-row read failure from a missing lens', async () => {
+    const { client } = makeClient([], { lensReadError: true })
+
+    await expect(prepareRun(INPUT, client)).rejects.toMatchObject({
+      name: 'PrepareRunReadError',
+    })
+  })
+
+  it('distinguishes a transient approved-version read failure from no promoted version', async () => {
+    const { client } = makeClient([], { versionReadError: true })
+
+    await expect(prepareRun(INPUT, client)).rejects.toMatchObject({
+      name: 'PrepareRunReadError',
+    })
   })
 
   it('generates for a personal qa lens, which can never hold a promoted version', async () => {

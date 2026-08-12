@@ -30,7 +30,12 @@ import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
-import { normalizeSources, appendFootnoteToTextContent, hasSourcesBlock, type Source } from '@/lib/content/sources'
+import {
+  normalizeSources,
+  appendFootnoteToTextContent,
+  hasUntrustedSourcesMarker,
+  type Source,
+} from '@/lib/content/sources'
 // ENG-275 — the writer must read the string the claim check judges. `buildVerifiedSet` is the
 // judge's OWN builder (`claim-check.ts`), called here rather than mirrored: a second implementation
 // of the same block would drift, and drift between these two is the whole defect being fixed.
@@ -38,7 +43,10 @@ import { buildVerifiedSet } from '@/lib/content/claim-check'
 import { MAX_MULTI_SOURCE_BODY_LENGTH } from '@/lib/ai/grounded-judge'
 import { wrapDocumentContent, wrapUserContent } from '@/lib/ai/prompt-safety'
 import { generateBodyImages } from '@/lib/content/body-images'
-import { isArticleTextRequest } from '@/lib/automation/article-text-format'
+import {
+  isArticleTextRequest,
+  isScalarArticleTextRequest,
+} from '@/lib/automation/article-text-format'
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import {
   readerFacingProseIsPreserved,
@@ -47,6 +55,7 @@ import {
   type ArticleRequirementViolation,
 } from '@/lib/content/article-requirements'
 import { assessTopicAdherence, buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
+import { generatedContentTitles } from '@/lib/content/article-title'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
@@ -75,6 +84,7 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
+import { isBlogPostOutput } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
 import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from '@/lib/content/slop/lens-exemptions'
@@ -125,19 +135,55 @@ function protectedTopicContext(
   } as const
 }
 
-function markdownForTopicGate(content: unknown): string {
+function contentForTopicGate(content: unknown): {
+  markdown: string
+  primaryPassages?: string[]
+  negativePassages?: string[]
+  supportingPassages?: string[]
+  supportingTags?: string[]
+} {
+  if (isBlogPostOutput(content)) {
+    const blog = content.content
+    const metaDescription = typeof blog.meta_description === 'string' ? blog.meta_description : ''
+    const tags = Array.isArray(blog.tags)
+      ? blog.tags.filter((tag): tag is string => typeof tag === 'string')
+      : []
+    const markdown = [
+      blog.introduction,
+      ...blog.sections.flatMap((section) => [`## ${section.heading}`, section.body]),
+      blog.conclusion,
+      metaDescription ? `## Meta description\n\n${metaDescription}` : '',
+      tags.length > 0 ? `## Tags\n\n${tags.map((tag) => `- ${tag}`).join('\n')}` : '',
+    ].filter((value) => typeof value === 'string' && value.trim()).join('\n\n')
+    const primaryPassages = [
+      blog.introduction,
+      ...blog.sections.map((section) => section.body),
+      blog.conclusion,
+    ].filter((value) => typeof value === 'string' && value.trim())
+    const supportingPassages = [metaDescription]
+      .filter((value) => typeof value === 'string' && value.trim())
+    return {
+      markdown,
+      primaryPassages,
+      negativePassages: blog.sections.map((section) => section.heading),
+      supportingPassages,
+      supportingTags: tags,
+    }
+  }
+  if (hasBlogPostEnvelope(content)) return { markdown: '', primaryPassages: [] }
   const resolved = resolveArticleBody(content)
-  if (!resolved) return ''
-  if (/^#\s+/m.test(resolved.body)) return resolved.body
-  const root = content && typeof content === 'object' && !Array.isArray(content)
-    ? content as Record<string, unknown>
-    : {}
-  const wrapper = root.content && typeof root.content === 'object' && !Array.isArray(root.content)
-    ? root.content as Record<string, unknown>
-    : {}
-  const title = [root.title, root.headline, wrapper.title, wrapper.headline]
-    .find((value): value is string => typeof value === 'string' && value.trim().length > 0)
-  return title ? `# ${title.trim()}\n\n${resolved.body}` : resolved.body
+  return { markdown: resolved?.body ?? '' }
+}
+
+function hasBlogPostEnvelope(content: unknown): boolean {
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return false
+  const nested = (content as Record<string, unknown>).content
+  if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return false
+  const fields = nested as Record<string, unknown>
+  return 'title' in fields
+    && 'introduction' in fields
+    && 'sections' in fields
+    && 'conclusion' in fields
 }
 
 const ARTICLE_REQUIREMENTS_REPAIR_SYSTEM = `You are a copy editor for a digital publication. Return only the complete repaired markdown article, with no commentary or code fence.`
@@ -165,6 +211,9 @@ ${input.requirements.openingSummary.enabled
 - Preserve every verified claim, citation, source URL, heading, blockquote, image, fenced code block, and section order.
 - Change only what is necessary to satisfy the approved article requirements.
 - This is the one deliberate opening-summary correction path. Do not make arbitrary list edits.
+- Preserve every existing opening-summary bullet verbatim. When adding a missing summary bullet,
+  copy one complete existing article sentence verbatim; never shorten, replace, combine, paraphrase,
+  infer, or invent a claim.
 
 ## VIOLATIONS TO REPAIR
 ${JSON.stringify(input.violations)}
@@ -472,6 +521,13 @@ Make it actionable for content creators to execute from.
     storyboardSlopMetadata = filtered.metadata as Record<string, unknown>
   }
 
+  // This artifact is still entirely model-authored: no canonical verified footnote is ever added
+  // to a storyboard. Reject every nested marker after the model-backed filter and before the first
+  // persistence boundary, so the graphics queue cannot later render a fabricated Sources label.
+  if (hasUntrustedSourcesMarker(storyboardContent)) {
+    throw new Error('Storyboard contained an unverified Sources block; no artifact was saved.')
+  }
+
   // Version 1 for automation (first-time generation)
   const { error: artifactError } = await client
     .from('artifacts')
@@ -664,10 +720,15 @@ export async function generateContentForRun(
   // are article-only and actively damage the others: threading photos through the body turns a script
   // into an illustrated document, and the placeholder strip deletes the bracketed cues a script needs
   // (`[VISUAL: drone shot of the stadium]`). See `article-text-format.ts` for the predicate.
-  const isArticleTextFormat = isTextFormat && isArticleTextRequest(intent?.description)
+  const articleRequestContext = { intent, formatSpecName: format.spec_name }
+  const isArticleTextFormat = isTextFormat && isArticleTextRequest(articleRequestContext)
+  const isScalarArticleTextFormat = isTextFormat && isScalarArticleTextRequest(articleRequestContext)
 
   let contentData: any
   let insertPayload: Record<string, any>
+  // Infographic and carousel copy never receives the pipeline's canonical verified footnote. Keep
+  // their model-derived payload for one shared check immediately before the content-output insert.
+  let nonCanonicalGeneratedPayload: unknown
   // ENG-179: set by the infographic branch only. Drives the terminal status below — `awaiting_image`
   // instead of `completed`, because the piece is not finished until its picture is attached.
   let queuedForImage = false
@@ -762,6 +823,9 @@ export async function generateContentForRun(
       styleGuidance: intent?.description ?? null,
       caption,
     })
+    // The selected caption may live at `storyboard.caption`, outside `graphic_structure`; scanning
+    // the final metadata covers that fallback while retaining the full structure for on-image copy.
+    nonCanonicalGeneratedPayload = { graphicStructure, infographicImage }
 
     queuedForImage = true
     contentData = { infographic_image: infographicImage }
@@ -875,6 +939,7 @@ Rules:
       news_id: news.id,
       artifact_id: storyboardArtifact.id,
     }
+    nonCanonicalGeneratedPayload = carouselCopy
     const carouselStructure = {
       total_slides: slides.length,
       figma_template_mode: false,
@@ -1212,6 +1277,22 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // Generated text must never supply its own Sources marker. At this point the verified
+    // provenance footer has not been appended yet, so any marker in any rendered structured field
+    // is model-authored. Rejecting it prevents suppression of the canonical verified source block.
+    if (hasUntrustedSourcesMarker(parsed)) {
+      const writerDiagnostics = {
+        ...(writerDiagnosticsMetadata ?? {}),
+        validation: {
+          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+          sources: 'failed',
+        },
+      }
+      writerDiagnosticsMetadata = writerDiagnostics
+      await persistWriterDiagnostics(writerDiagnostics)
+      throw new Error('Final content contained an unverified Sources block; no content was saved.')
+    }
+
     // ENG-126 U5 — the anti-slop filter, inserted BETWEEN the placeholder strip and the Sources
     // footnote append (KTD5). Both existing body-mutating passes already run here and the ordering
     // comment between them documents why; filtering BEFORE the footnote exists means R7's footnote
@@ -1367,7 +1448,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // after every existing body mutator, while the body is still free of the appended Sources
     // footnote, so the validator judges the exact article prose and the subsequent source append
     // cannot move a closing list or inflate a paragraph count.
-    if (isArticleTextFormat && writerConstraints.articleRequirements) {
+    if (isScalarArticleTextFormat && writerConstraints.articleRequirements) {
       const resolvedBody = resolveArticleBody(parsed)
       if (!resolvedBody) {
         const writerDiagnostics = {
@@ -1424,10 +1505,9 @@ Transform this storyboard into publish-ready content that matches the creator's 
         const repairedContent = replaceArticleBody(parsed, resolvedBody, repairedBody)
         const remainingViolations = validateArticleRequirements(repairedBody, requirements)
         const proseIsPreserved = readerFacingProseIsPreserved(originalBody, repairedBody)
-        // `appendFootnoteToTextContent` deliberately treats every `Sources:` substring as already
-        // appended. Before that canonical append exists, a repair may not carry any such marker:
-        // otherwise a model-authored line could suppress the verified provenance footnote.
-        const repairCarriesSourcesMarker = hasSourcesBlock(repairedBody)
+        // Before the canonical append exists, a repair may not carry any marker variant in any
+        // rendered field. The final pre-append assertion below repeats this after every mutator.
+        const repairCarriesSourcesMarker = hasUntrustedSourcesMarker(repairedContent)
         const genericRegressions = furnitureRegressions(originalBody, repairedBody)
           .filter((regression) => (
             !requirements.openingSummary.enabled
@@ -1443,7 +1523,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
         const topicAdherence = assessTopicAdherence({
           protectedTopic,
           posture,
-          markdown: markdownForTopicGate(repairedContent),
+          ...contentForTopicGate(repairedContent),
+          displayTitles: generatedContentTitles(repairedContent),
         })
         const writerDiagnostics = {
           ...(writerDiagnosticsMetadata ?? {}),
@@ -1482,11 +1563,29 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // The anti-slop seam and requirements repair are model-backed mutators. Re-check the complete
+    // structured payload after all of them and immediately before topic validation and the only
+    // canonical append. This also keeps an injected Sources heading from being misclassified as a
+    // subject pivot before the provenance-specific failure can be recorded.
+    if (hasUntrustedSourcesMarker(parsed)) {
+      const writerDiagnostics = {
+        ...(writerDiagnosticsMetadata ?? {}),
+        validation: {
+          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+          sources: 'failed',
+        },
+      }
+      writerDiagnosticsMetadata = writerDiagnostics
+      await persistWriterDiagnostics(writerDiagnostics)
+      throw new Error('Final content contained an unverified Sources block; no content was saved.')
+    }
+
     if (isArticleTextFormat) {
       const topicAdherence = assessTopicAdherence({
         protectedTopic,
         posture,
-        markdown: markdownForTopicGate(parsed),
+        ...contentForTopicGate(parsed),
+        displayTitles: generatedContentTitles(parsed),
       })
       const writerDiagnostics = {
         ...(writerDiagnosticsMetadata ?? {}),
@@ -1507,7 +1606,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // formats only — audio narration + video scripts stay clean (their sources ride the caption at
     // publish). No-op when the piece isn't research-derived.
     if (isTextFormat && provenanceSources.length > 0) {
-      appendFootnoteToTextContent(parsed, provenanceSources)
+      parsed = appendFootnoteToTextContent(parsed, provenanceSources) as typeof parsed
     }
 
     contentData = parsed
@@ -1519,6 +1618,22 @@ Transform this storyboard into publish-ready content that matches the creator's 
       status: 'final',
       ...(isTextFormat ? { hero_image: { status: 'generating' as const } } : {}),
     }
+  }
+
+  // The generic branch validates its complete parsed payload before the canonical verified append.
+  // These two branches append nothing, so scan their post-filter payload here at the shared write
+  // funnel. This rejects both direct writer output and a marker introduced by a model-backed seam.
+  if (hasUntrustedSourcesMarker(nonCanonicalGeneratedPayload)) {
+    const writerDiagnostics = {
+      ...(writerDiagnosticsMetadata ?? {}),
+      validation: {
+        ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+        sources: 'failed',
+      },
+    }
+    writerDiagnosticsMetadata = writerDiagnostics
+    await persistWriterDiagnostics(writerDiagnostics)
+    throw new Error('Final content contained an unverified Sources block; no content was saved.')
   }
 
   // Bind the output to the client workspace that commissioned the run. All three

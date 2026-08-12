@@ -6,6 +6,7 @@ import {
   formatSourceCaption,
   appendFootnoteToTextContent,
   hasSourcesBlock,
+  hasUntrustedSourcesMarker,
   platformCaptionLimit,
   type Source,
 } from './sources'
@@ -156,6 +157,26 @@ describe('formatSourceCaption', () => {
 })
 
 describe('appendFootnoteToTextContent', () => {
+  it('returns a sourced replacement for an immutable bare-string body', () => {
+    const result = appendFootnoteToTextContent('The story.', [S()])
+    const repeated = appendFootnoteToTextContent(result, [S()])
+
+    expect(result).toBe(
+      'The story.\n\n---\nSources:\n1. Reuters — https://reuters.com/a',
+    )
+    expect(repeated).toBe(result)
+  })
+  it('appends to a content-string wrapper that the article body resolver accepts', () => {
+    const parsed = { content: 'The wrapped story.' }
+
+    const result = appendFootnoteToTextContent(parsed, [S()])
+    appendFootnoteToTextContent(parsed, [S()])
+
+    expect(result).toBe(parsed)
+    expect(parsed.content).toBe(
+      'The wrapped story.\n\n---\nSources:\n1. Reuters — https://reuters.com/a',
+    )
+  })
   it('appends into the free-form content.content.body (agent shape)', () => {
     const parsed: any = { content: { title: 'X', body: 'The story.' }, quality_checks: {} }
     appendFootnoteToTextContent(parsed, [S()])
@@ -172,19 +193,71 @@ describe('appendFootnoteToTextContent', () => {
     appendFootnoteToTextContent(concl, [S()])
     expect(concl.content.conclusion).toContain('Sources:')
   })
+  it('targets authoritative LinkedIn full_text instead of a stale body sibling', () => {
+    const parsed: any = {
+      content: {
+        hook: 'Hook',
+        body: 'stale assembled body',
+        closing: 'Closing',
+        full_text: 'The rendered LinkedIn post.',
+      },
+    }
+
+    appendFootnoteToTextContent(parsed, [S()])
+
+    expect(parsed.content.full_text).toContain('1. Reuters — https://reuters.com/a')
+    expect(parsed.content.body).toBe('stale assembled body')
+  })
+  it.each([
+    [
+      'Newsletter',
+      {
+        subject_line: 'Weekly', preview_text: 'Preview', greeting: 'Hello', introduction: 'Intro',
+        sections: [], cta: { text: 'Read', button_text: 'Open' }, sign_off: 'Bye',
+      },
+    ],
+    [
+      'Tweet Thread',
+      {
+        thread_hook: 'Thread',
+        tweets: [{ position: 1, text: 'Tweet one', character_count: 9, tweet_type: 'hook', has_media_hook: false }],
+      },
+    ],
+  ])('stores canonical provenance outside constrained rendered fields for %s', (_format, content) => {
+    const parsed: any = { content }
+    const beforeTweets = 'tweets' in content ? JSON.stringify(content.tweets) : null
+
+    appendFootnoteToTextContent(parsed, [S()])
+    appendFootnoteToTextContent(parsed, [S()])
+
+    expect(parsed.content.sources_footer).toBe('\n\n---\nSources:\n1. Reuters — https://reuters.com/a')
+    if (beforeTweets) expect(JSON.stringify(parsed.content.tweets)).toBe(beforeTweets)
+  })
   it('does not double-append', () => {
     const parsed: any = { content: { body: 'story\n\n---\nSources:\n1. Reuters — https://reuters.com/a' } }
     const before = parsed.content.body
     appendFootnoteToTextContent(parsed, [S()])
     expect(parsed.content.body).toBe(before)
   })
-  it('no-ops for empty sources or missing body field', () => {
+  it('does not let a bare model-authored Sources marker suppress the verified footnote', () => {
+    const parsed: any = { content: { body: 'story\n\nSources: model supplied' } }
+    appendFootnoteToTextContent(parsed, [S()])
+    expect(parsed.content.body).toContain('Sources: model supplied')
+    expect(parsed.content.body).toContain('---\nSources:\n1. Reuters — https://reuters.com/a')
+  })
+  it('does not let a fabricated structural marker suppress the exact verified footnote', () => {
+    const parsed: any = { content: { body: 'story\n\n---\nSOURCES :' } }
+    appendFootnoteToTextContent(parsed, [S()])
+    expect(parsed.content.body).toContain('---\nSOURCES :')
+    expect(parsed.content.body).toContain('---\nSources:\n1. Reuters — https://reuters.com/a')
+  })
+  it('no-ops for empty sources or an unrecognised shape with no rendered text target', () => {
     const parsed: any = { content: { body: 'story' } }
     appendFootnoteToTextContent(parsed, [])
     expect(parsed.content.body).toBe('story')
-    const noBody: any = { content: { tweets: [{ text: 'a' }] } }
+    const noBody: any = { content: { widgets: [{ text: 'a' }] } }
     appendFootnoteToTextContent(noBody, [S()])
-    expect(noBody.content.tweets).toEqual([{ text: 'a' }])
+    expect(noBody.content.widgets).toEqual([{ text: 'a' }])
   })
 })
 
@@ -194,6 +267,42 @@ describe('hasSourcesBlock', () => {
     expect(hasSourcesBlock('plain body')).toBe(false)
     expect(hasSourcesBlock('')).toBe(false)
     expect(hasSourcesBlock(null)).toBe(false)
+  })
+})
+
+describe('hasUntrustedSourcesMarker', () => {
+  it.each([
+    'Sources: model supplied',
+    'SOURCES: model supplied',
+    '## sources: model supplied',
+    '## Sources : model supplied',
+    'Sources',
+    'SOURCES   ',
+    '## sources',
+    '###   SoUrCeS   ',
+    '**Sources**:',
+    '__Sources__:',
+    '## **Sources**:',
+    '[Sources](https://example.com):',
+    '## Sources & References',
+    '### Sources and further reading',
+    '<h2>Sources</h2>',
+    '## Sources — links',
+    '## [Sources](https://example.com) & References',
+    '<h3><strong>Sources</strong> and further reading</h3>',
+  ])('detects model-authored marker variant %s', (marker) => {
+    expect(hasUntrustedSourcesMarker({ content: { sign_off: marker } })).toBe(true)
+  })
+
+  it('scans nested rendered fields without confusing ordinary source prose', () => {
+    expect(hasUntrustedSourcesMarker({
+      content: {
+        tweets: [
+          { text: 'Reported by two sources.' },
+          { text: 'Sources familiar with the matter disputed the claim.' },
+        ],
+      },
+    })).toBe(false)
   })
 })
 

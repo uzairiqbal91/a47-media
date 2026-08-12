@@ -275,7 +275,7 @@ export async function loadDefinitiveVersionsForLenses(
  * that is sitting right there).
  */
 export type WorkspaceMasterLensRef =
-  | { ok: true; lensId: string | null }
+  | { ok: true; lensId: string | null; lensName?: string | null }
   | { ok: false }
 
 export async function findWorkspaceMasterLensId(
@@ -284,7 +284,7 @@ export async function findWorkspaceMasterLensId(
 ): Promise<WorkspaceMasterLensRef> {
   const { data, error } = await client
     .from('lenses')
-    .select('id')
+    .select('id, name')
     .eq('client_workspace_id', workspaceId)
     .eq('lens_type', 'master')
     .is('archived_at', null)
@@ -297,7 +297,12 @@ export async function findWorkspaceMasterLensId(
     })
     return { ok: false }
   }
-  return { ok: true, lensId: (data as { id?: string } | null)?.id ?? null }
+  const lens = data as { id?: string; name?: string | null } | null
+  return {
+    ok: true,
+    lensId: lens?.id ?? null,
+    lensName: lens?.name ?? null,
+  }
 }
 
 /**

@@ -39,6 +39,7 @@ import { WRITER_CONSTRAINT_COLUMNS } from '@/lib/clients/lens-writer-constraints
 const asHouse = (constraints: DerivedConstraints) => ({
   constraints,
   provenance: 'house' as const,
+  confirmationCoverage: null,
   confirmedForVersionId: null,
 })
 
@@ -46,6 +47,7 @@ const asHouse = (constraints: DerivedConstraints) => ({
 const confirmed = (constraints: DerivedConstraints) => ({
   constraints,
   provenance: 'confirmed' as const,
+  confirmationCoverage: 'complete' as const,
   confirmedForVersionId: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
 })
 

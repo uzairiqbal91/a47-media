@@ -66,7 +66,13 @@ export async function buildAgentSystemPrompt(
   // workspace exists and isn't archived, so `actor.workspace` supplies the non-brand fields
   // (name, agent_config) without a second query.
   const workspace = actor.workspace
-  const brand = await loadBrandIdentity(workspaceId, client)
+  const brand = await loadBrandIdentity(workspaceId, client, { canonicalMasterLens: true })
+  if (brand.masterLensResult?.outcome === 'error') {
+    throw new Error('Workspace Master Lens could not be read; retry the agent turn')
+  }
+  if (brand.editorialGuidelineResult.outcome === 'error') {
+    throw new Error('Approved editorial guideline could not be read; retry the agent turn')
+  }
 
   const sections: string[] = []
 
@@ -142,7 +148,7 @@ ${complianceRules}
 - REPORT BOTH HALVES of a research result. \`read_urls\` is what we actually fetched and cited; \`unread_urls\` is a link we followed from a post and could not reach. If content was produced, say so and name what could not be reached — NEVER say you could not read a link that appears in \`read_urls\`. Getting this backwards tells the operator their source was ignored when it was used.
 - If a research result carries \`unverified_reason\`, SAY SO in your reply before anything else: the piece exists but is classified unverified and cannot be published until it has a non-social source. Do not describe it as ready. The operator needs to hear this when they can still act on it, not at publish time.
 - A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
-- generate_full_pipeline is FREE-FORM: you are NOT limited to a fixed menu of formats. Infer the \`modality\` (text / carousel / image / audio) from what the operator wants, and put their exact request in \`format_description\`. For anything written — a sonnet, a poem, a press release, a video script, a Snapchat caption, a long-form explainer, a listicle — use modality "text" and describe it precisely; it will be produced as asked. Do NOT downgrade "long-form" to a short post or force the request into a blog/tweet/LinkedIn template. Pass \`target_words\` when the operator implies a length. Use "carousel" for slide decks, "image" for a single graphic, "audio" for a podcast/voice piece. generate_full_pipeline does NOT make videos.
+- generate_full_pipeline is FREE-FORM: you are NOT limited to a fixed menu of formats. Infer the \`modality\` (text / carousel / image / audio) from what the operator wants, and put their exact request in \`format_description\`. For every NEW text request you MUST pass text_kind="article" for a reader-facing reported/editorial article, explainer, analysis, profile, or listicle; pass text_kind="non_article" for every other text deliverable such as a poem, press release, script, caption, or social post. Use modality "text" for anything written and describe it precisely; it will be produced as asked. Do NOT downgrade "long-form" to a short post or force the request into a blog/tweet/LinkedIn template. Pass \`target_words\` when the operator implies a length. Use "carousel" for slide decks, "image" for a single graphic, "audio" for a podcast/voice piece. generate_full_pipeline does NOT make videos.
 - To make an actual VIDEO, call generate_video — NEVER generate_full_pipeline. generate_video reads the workspace Brand Kit and auto-routes: a talking-head AVATAR when a presenter is configured and the script is short, otherwise a multi-scene STORYBOARD. A multi-scene request returns a storyboard posted to the feed as pending review — nothing is rendered or charged until a human approves it. (generate_full_pipeline can only write a video SCRIPT, as modality "text"; it cannot produce a video file.)
 
 ## Important rules:

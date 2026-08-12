@@ -63,7 +63,8 @@ import {
 } from '@/lib/lens/writer-constraints'
 
 /**
- * The four values an operator supplies. Nothing else — every attribution field is server-derived.
+ * The current constraint values an operator supplies. Nothing else — every attribution field is
+ * server-derived.
  *
  * `forbid…`, not `allow…`, matching {@link DerivedConstraints} and the column names 1:1. There is no
  * polarity flip anywhere between the column and the rendered block, which is deliberate: an
@@ -82,12 +83,50 @@ export interface WriterConstraintValues {
   researchPosture: ResearchPosture
 }
 
-/** A confirmation as stored, with the attribution the card renders. */
-export interface ConfirmedWriterConstraints extends WriterConstraintValues {
+/** The four fields the original confirmation flow stored before article requirements existed. */
+export interface LegacyWriterConstraintValues {
+  maxSentenceWords: number
+  maxParagraphSentences: number
+  forbidBodyQuestions: boolean
+  forbidBodyExclamations: boolean
+}
+
+interface WriterConstraintConfirmationAttribution {
   versionId: string
   versionNumber: number
   confirmedAt: string
   confirmedByName: string | null
+}
+
+/** A current confirmation: every writing and article-requirement field was reviewed together. */
+export interface ConfirmedWriterConstraints extends WriterConstraintValues {
+  confirmationCoverage: 'complete'
+  versionId: string
+  versionNumber: number
+  confirmedAt: string
+  confirmedByName: string | null
+}
+
+/**
+ * A confirmation written before the article-requirement columns were added.
+ *
+ * Its four stored decisions remain authoritative. The absent fields are intentionally not filled
+ * from house defaults: doing so under the old person's timestamp would manufacture an approval.
+ */
+export interface LegacyConfirmedWriterConstraints
+  extends LegacyWriterConstraintValues,
+    WriterConstraintConfirmationAttribution {
+  confirmationCoverage: 'legacy'
+}
+
+export type WriterConstraintsConfirmation =
+  | ConfirmedWriterConstraints
+  | LegacyConfirmedWriterConstraints
+
+/** The promoted writer version and how much of its constraint schema a person reviewed. */
+export interface AppliedWriterConstraints {
+  versionId: string | null
+  confirmationCoverage: WriterConstraintsConfirmation['confirmationCoverage'] | null
 }
 
 /**
@@ -99,7 +138,7 @@ export interface ConfirmedWriterConstraints extends WriterConstraintValues {
  * that would overwrite a real record the page merely failed to load.
  */
 export type LoadConfirmedConstraintsResult =
-  | { status: 'confirmed'; constraints: ConfirmedWriterConstraints }
+  | { status: 'confirmed'; constraints: WriterConstraintsConfirmation }
   | { status: 'unconfirmed' }
   | { status: 'read_failed'; error: string }
 
@@ -144,8 +183,8 @@ export const WRITER_CONSTRAINT_SELECT = ['id', 'version_number', ...WRITER_CONST
  *
  * Split out of {@link recordConfirmedConstraints} so its KEYS are inspectable without a database —
  * that is what lets a unit test prove the write cannot name a column the read does not select.
- * Every attribution field is derived here from the server's own state; the caller supplies the four
- * values and the recorder's identity, never a timestamp.
+ * Every attribution field is derived here from the server's own state; the caller supplies the
+ * constraint values and the recorder's identity, never a timestamp.
  */
 export function buildConfirmationPatch(
   values: WriterConstraintValues,
@@ -333,7 +372,7 @@ export async function recordConfirmedConstraints(
   if (!data) return { status: 'not_found' }
 
   const parsed = readConfirmationFromRow(data as unknown as Record<string, unknown>)
-  if (!parsed) {
+  if (!parsed || parsed.confirmationCoverage !== 'complete') {
     // The row came back from the write we just issued, so this is unreachable through any sanctioned
     // path — and if it ever fires, reporting success would tell the operator a confirmation exists
     // that the read half cannot see. Loud beats plausible.
@@ -377,8 +416,16 @@ export async function loadConfirmedConstraints(
   // is an answer. It is also not a confirmation, which is all the caller needs from it.
   if (!data) return { status: 'unconfirmed' }
 
-  const parsed = readConfirmationFromRow(data as Record<string, unknown>)
-  return parsed ? { status: 'confirmed', constraints: parsed } : { status: 'unconfirmed' }
+  try {
+    const parsed = readConfirmationFromRow(data as Record<string, unknown>)
+    return parsed ? { status: 'confirmed', constraints: parsed } : { status: 'unconfirmed' }
+  } catch (err) {
+    console.error('[writer-constraints] confirmation row could not be decoded', {
+      versionId,
+      error: (err as Error).message,
+    })
+    return { status: 'read_failed', error: (err as Error).message }
+  }
 }
 
 /**
@@ -405,11 +452,10 @@ export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraint
   if (row === null || row === undefined) return HOUSE_RESOLVED_CONSTRAINTS
 
   const record = row as Record<string, unknown>
-  // `id` and `version_number` are checked alongside the seven, because `readConfirmationFromRow`
-  // reads them too. They are not IN `WRITER_CONSTRAINT_COLUMNS` — they ride along in each select
-  // string — so without naming them here a select that dropped one would fall through to the
-  // reader's type check and resolve to house defaults SILENTLY, which is the exact fallback this
-  // throw exists to prevent for the other seven.
+  // `id` and `version_number` are checked alongside the shared column list because
+  // `readConfirmationFromRow` reads them too. They are not IN `WRITER_CONSTRAINT_COLUMNS` — they
+  // ride along in each select string — so without naming them here a select that dropped one would
+  // fall through to the reader's type check and resolve to house defaults SILENTLY.
   for (const column of ['id', 'version_number', ...WRITER_CONSTRAINT_COLUMNS]) {
     if (!Object.prototype.hasOwnProperty.call(record, column)) {
       throw new Error(
@@ -423,13 +469,17 @@ export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraint
   const parsed = readConfirmationFromRow(record)
   if (!parsed) return HOUSE_RESOLVED_CONSTRAINTS
 
-  return {
+  const resolved: ResolvedWriterConstraints = {
     constraints: toDerivedConstraints(parsed),
     provenance: 'confirmed',
+    confirmationCoverage: parsed.confirmationCoverage,
     confirmedForVersionId: parsed.versionId,
-    articleRequirements: toArticleRequirements(parsed),
-    researchPosture: parsed.researchPosture,
   }
+  if (parsed.confirmationCoverage === 'complete') {
+    resolved.articleRequirements = toArticleRequirements(parsed)
+    resolved.researchPosture = parsed.researchPosture
+  }
+  return resolved
 }
 
 /**
@@ -443,7 +493,7 @@ export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraint
  * `derivedFields` is empty for the same reason: these values did not come from a regex, and putting
  * the field names in there would invite a reader to conclude they did.
  */
-function toDerivedConstraints(confirmed: ConfirmedWriterConstraints): DerivedConstraints {
+function toDerivedConstraints(confirmed: WriterConstraintsConfirmation): DerivedConstraints {
   return {
     maxSentenceWords: confirmed.maxSentenceWords,
     maxParagraphSentences: confirmed.maxParagraphSentences,
@@ -470,14 +520,12 @@ function toArticleRequirements(confirmed: ConfirmedWriterConstraints): ArticleRe
  * ONE definition of "this row carries a confirmation", used by the read, the write's read-back, and
  * the resolver.
  *
- * All five columns must be present and well-typed. A row whose timestamp is set but whose values are
- * missing is NOT a confirmation: the write sets all seven columns in one statement and the database
- * guard refuses everyone else, so a partial record cannot arise through any sanctioned path — and
- * treating one as confirmed would let a half-written row license the block's provenance claim. It
- * resolves to house defaults instead, which is the safe direction (R6), and says so in the log,
- * because "impossible" states that happen anyway deserve a trace.
+ * A timestamp plus the original four fields is a safe legacy confirmation. The five migrated fields
+ * must be either all NULL (legacy coverage) or all present and well-typed (complete coverage). A
+ * mixed row throws rather than guessing that the newer values were approved or silently replacing
+ * an older confirmation with house defaults.
  */
-function readConfirmationFromRow(row: Record<string, unknown>): ConfirmedWriterConstraints | null {
+function readConfirmationFromRow(row: Record<string, unknown>): WriterConstraintsConfirmation | null {
   const confirmedAt = row.writer_constraints_confirmed_at
 
   // NULL is the ordinary, silent answer: this version was never confirmed. Everything else is an
@@ -498,7 +546,7 @@ function readConfirmationFromRow(row: Record<string, unknown>): ConfirmedWriterC
   const researchPosture = row.writer_research_posture
   // The version's own identity is checked with the rest, not asserted. `id` and `version_number`
   // are not in `WRITER_CONSTRAINT_COLUMNS` — they ride along in the select strings — so the
-  // resolver's presence loop cannot cover them, and a select that named the seven constraint
+  // resolver's presence loop cannot cover them, and a select that named the shared constraint
   // columns while omitting `version_number` produced a `ConfirmedWriterConstraints` whose
   // `versionNumber` was `undefined` behind a `number`. That is a type lie regardless of whether
   // today's readers happen to use the field.
@@ -510,13 +558,8 @@ function readConfirmationFromRow(row: Record<string, unknown>): ConfirmedWriterC
     confirmedAt.length === 0 ||
     typeof words !== 'number' ||
     typeof sentences !== 'number' ||
-    typeof paragraphWords !== 'number' ||
     typeof questions !== 'boolean' ||
     typeof exclamations !== 'boolean' ||
-    typeof openingSummaryEnabled !== 'boolean' ||
-    typeof openingSummaryBulletCount !== 'number' ||
-    typeof openingSummaryMaxWordsPerBullet !== 'number' ||
-    (researchPosture !== 'evergreen' && researchPosture !== 'current_news') ||
     typeof versionId !== 'string' ||
     versionId.length === 0 ||
     typeof versionNumber !== 'number'
@@ -536,20 +579,55 @@ function readConfirmationFromRow(row: Record<string, unknown>): ConfirmedWriterC
     return null
   }
 
-  return {
+  const attribution: WriterConstraintConfirmationAttribution = {
     versionId,
     versionNumber,
+    confirmedAt,
+    confirmedByName: (row.writer_constraints_confirmed_by_name as string | null) ?? null,
+  }
+  const legacyValues: LegacyWriterConstraintValues = {
     maxSentenceWords: words,
     maxParagraphSentences: sentences,
-    maxParagraphWords: paragraphWords,
     forbidBodyQuestions: questions,
     forbidBodyExclamations: exclamations,
+  }
+
+  const migratedValues = [
+    paragraphWords,
     openingSummaryEnabled,
     openingSummaryBulletCount,
     openingSummaryMaxWordsPerBullet,
     researchPosture,
-    confirmedAt,
-    confirmedByName: (row.writer_constraints_confirmed_by_name as string | null) ?? null,
+  ]
+  if (migratedValues.every((value) => value === null)) {
+    return {
+      ...legacyValues,
+      ...attribution,
+      confirmationCoverage: 'legacy',
+    }
+  }
+
+  if (
+    typeof paragraphWords !== 'number' ||
+    typeof openingSummaryEnabled !== 'boolean' ||
+    typeof openingSummaryBulletCount !== 'number' ||
+    typeof openingSummaryMaxWordsPerBullet !== 'number' ||
+    (researchPosture !== 'evergreen' && researchPosture !== 'current_news')
+  ) {
+    throw new Error(
+      `lens version ${versionId} has a mixed or wrongly typed set of migrated writer-constraint fields`,
+    )
+  }
+
+  return {
+    ...legacyValues,
+    ...attribution,
+    confirmationCoverage: 'complete',
+    maxParagraphWords: paragraphWords,
+    openingSummaryEnabled,
+    openingSummaryBulletCount,
+    openingSummaryMaxWordsPerBullet,
+    researchPosture,
   }
 }
 

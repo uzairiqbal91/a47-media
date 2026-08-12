@@ -31,7 +31,6 @@ import {
   normalizeSources,
   formatSourceFootnote,
   formatSourceCaption,
-  hasStructuredSourcesBlock,
   platformCaptionLimit,
 } from './sources'
 import type { ContentClass } from './content-class'
@@ -191,6 +190,8 @@ function classifyDisposition(output: SourcedOutput): PublishDisposition {
 export interface CaptionSourcesResult {
   /** The caption to actually publish (base + appended sources, when applicable). */
   caption: string
+  /** Exact verified block required by a needs-sources disposition, even when already in `caption`. */
+  sourceBlock?: string
   /** True when the piece must not ship as-is — the caller MUST refuse. */
   blocked: boolean
   reason?: string
@@ -230,7 +231,9 @@ export function applyCaptionSources(
     // double-append). Deduping on the EXACT emitted block — NOT a bare "Sources:" substring — means
     // a fabricated "Sources:" line in the client caption can no longer suppress the real verified
     // block (the bypass that let a research-derived piece ship uncited).
-    if (block && baseCaption.includes(block)) return { caption: baseCaption, blocked: false }
+    if (block && baseCaption.includes(block)) {
+      return { caption: baseCaption, sourceBlock: block, blocked: false }
+    }
     if (!block) {
       return {
         caption: baseCaption,
@@ -238,15 +241,22 @@ export function applyCaptionSources(
         reason: 'no room in the caption for the required research sources — shorten the caption and retry',
       }
     }
-    return { caption: baseCaption + block, blocked: false }
+    return { caption: baseCaption + block, sourceBlock: block, blocked: false }
   }
 
-  // Text: full footnote (generous platforms; X's thread splitter carries a long tail). Dedupe on
-  // OUR structural `---\nSources:` marker (what the footnote / appendFootnoteToTextContent emit), NOT
-  // a bare "Sources:" substring — a fabricated bare "Sources:" line must not suppress the real
-  // verified footnote. Matches the WordPress route's structural dedupe.
-  if (hasStructuredSourcesBlock(baseCaption)) return { caption: baseCaption, blocked: false }
-  return { caption: baseCaption + formatSourceFootnote(sources), blocked: false }
+  // Text: full footnote (generous platforms; X's thread splitter carries a long tail). Dedupe only
+  // the exact block derived from the persisted verified set. A fabricated structural marker cannot
+  // stand in for the canonical URLs and suppress their append.
+  const footnote = formatSourceFootnote(sources)
+  const caption = baseCaption.includes(footnote) ? baseCaption : baseCaption + footnote
+  if (platform?.toLowerCase() === 'linkedin' && caption.trim().length > platformCaptionLimit(platform)) {
+    return {
+      caption: baseCaption,
+      blocked: true,
+      reason: 'no room in the caption for the complete required research sources — shorten the caption and retry',
+    }
+  }
+  return { caption, sourceBlock: footnote, blocked: false }
 }
 
 /**

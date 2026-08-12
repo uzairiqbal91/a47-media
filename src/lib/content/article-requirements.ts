@@ -5,7 +5,6 @@
  */
 import { marked } from 'marked'
 
-import { STRUCTURAL_SOURCES_MARKER } from '@/lib/content/sources'
 import type { ArticleRequirements } from '@/lib/lens/writer-constraints'
 
 export type ArticleRequirementViolation =
@@ -19,11 +18,18 @@ interface MarkdownToken {
   readonly depth?: number
   readonly ordered?: boolean
   readonly items?: readonly MarkdownListItem[]
+  readonly tokens?: readonly MarkdownToken[]
+  readonly header?: readonly MarkdownTableCell[]
+  readonly rows?: readonly (readonly MarkdownTableCell[])[]
 }
 
 interface MarkdownListItem {
   readonly text?: string
   readonly tokens?: readonly MarkdownToken[]
+}
+
+interface MarkdownTableCell {
+  readonly text?: string
 }
 
 export class ArticleRequirementsParseError extends Error {
@@ -52,12 +58,6 @@ function readerWords(text: string): number {
     .length
 }
 
-/** A structural sources footnote and every trailing definition are not article prose. */
-function articleBodyBeforeSources(markdown: string): string {
-  const structuralSourcesAt = markdown.indexOf(STRUCTURAL_SOURCES_MARKER)
-  return structuralSourcesAt === -1 ? markdown : markdown.slice(0, structuralSourcesAt)
-}
-
 function isReaderFacingParagraph(token: MarkdownToken): boolean {
   if (token.type !== 'paragraph') return false
   const text = token.text?.trim() ?? ''
@@ -76,10 +76,117 @@ function lexMarkdown(markdown: string): MarkdownToken[] {
 }
 
 function readerFacingParagraphs(markdown: string): string[] {
-  return lexMarkdown(articleBodyBeforeSources(markdown))
+  return lexMarkdown(markdown)
     .filter(isReaderFacingParagraph)
     .map((token) => readerFacingText(token.text ?? '').replace(/\s+/g, ' ').trim())
     .filter(Boolean)
+}
+
+function directListItemBlocks(item: MarkdownListItem): MarkdownToken[] {
+  return (item.tokens ?? [])
+    .filter((token) => token.type === 'paragraph' || token.type === 'text')
+    .filter((token) => readerFacingText(token.text ?? '').trim().length > 0)
+}
+
+function openingSummaryBullets(markdown: string): string[] {
+  const summary = topLevelOpeningSummary(lexMarkdown(markdown))
+  return (summary?.items ?? []).map((item) => directListItemBlocks(item)
+    .map((token) => readerFacingText(token.text ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' '))
+}
+
+function collectReaderFacingClaims(
+  tokens: readonly MarkdownToken[],
+  claims: string[],
+): void {
+  for (const token of tokens) {
+    if (token.type === 'paragraph' || token.type === 'text') {
+      const text = readerFacingText(token.text ?? '').replace(/\s+/g, ' ').trim()
+      if (text && !/^\[\^[^\]]+\]:/.test(text)) claims.push(text)
+      continue
+    }
+    if (token.type === 'list') {
+      for (const item of token.items ?? []) collectReaderFacingClaims(item.tokens ?? [], claims)
+      continue
+    }
+    if (token.type === 'table') {
+      const cells = [token.header ?? [], ...(token.rows ?? [])].map((row) => row.map((cell) => (
+        readerFacingText(cell.text ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim()
+      )))
+      claims.push(JSON.stringify(cells))
+      continue
+    }
+    if (token.type === 'blockquote') collectReaderFacingClaims(token.tokens ?? [], claims)
+  }
+}
+
+function residualReaderFacingClaims(markdown: string): string {
+  const claims: string[] = []
+  collectReaderFacingClaims(lexMarkdown(withoutOpeningSummaryForRepairParity(markdown)), claims)
+  return claims.join(' ').replace(/\s+/g, ' ').trim()
+}
+
+function completeBodySentences(markdown: string): string[] {
+  return readerFacingParagraphs(withoutOpeningSummaryForRepairParity(markdown))
+    .flatMap((paragraph) => paragraph.match(/[^.!?]+(?:[.!?]+|$)/g) ?? [])
+    .map((sentence) => sentence.normalize('NFKC').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+}
+
+function normalizeReaderClaim(claim: string): string {
+  return readerFacingText(claim).normalize('NFKC').replace(/\s+/g, ' ').trim()
+}
+
+function hasDistinctMatches(
+  claims: readonly string[],
+  sources: readonly string[],
+  matches: (claim: string, source: string) => boolean,
+): boolean {
+  const used = new Set<number>()
+  function visit(index: number): boolean {
+    if (index === claims.length) return true
+    for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex += 1) {
+      if (used.has(sourceIndex) || !matches(claims[index]!, sources[sourceIndex]!)) continue
+      used.add(sourceIndex)
+      if (visit(index + 1)) return true
+      used.delete(sourceIndex)
+    }
+    return false
+  }
+  return visit(0)
+}
+
+/**
+ * The opening-summary exception is structural, not permission to rewrite claims. Existing bullets
+ * must remain verbatim after reader-facing Markdown and whitespace normalization. Any newly added
+ * bullet must be a complete reader-facing body sentence copied verbatim from a distinct source.
+ */
+export function openingSummaryClaimsArePreserved(before: string, after: string): boolean {
+  const original = openingSummaryBullets(before)
+  const repaired = openingSummaryBullets(after)
+  const bodySentences = completeBodySentences(before)
+
+  function matchInOrder(repairedIndex: number, originalIndex: number, additions: string[]): boolean {
+    if (repairedIndex === repaired.length) {
+      return originalIndex === original.length && hasDistinctMatches(
+        additions,
+        bodySentences,
+        (claim, source) => normalizeReaderClaim(claim) === normalizeReaderClaim(source),
+      )
+    }
+
+    const repairedClaim = repaired[repairedIndex]!
+    if (
+      originalIndex < original.length
+      && normalizeReaderClaim(repairedClaim) === normalizeReaderClaim(original[originalIndex]!)
+      && matchInOrder(repairedIndex + 1, originalIndex + 1, additions)
+    ) return true
+
+    return matchInOrder(repairedIndex + 1, originalIndex, [...additions, repairedClaim])
+  }
+
+  return matchInOrder(0, 0, [])
 }
 
 function topLevelOpeningSummary(tokens: readonly MarkdownToken[]): MarkdownToken | null {
@@ -119,23 +226,25 @@ export function withoutOpeningSummaryForRepairParity(markdown: string): string {
 }
 
 /**
- * A repair may add or shorten the opening summary and re-wrap prose, but it must not rewrite the
- * article's ordinary claims. Compare reader-facing paragraph text after whitespace normalisation:
- * a paragraph split to meet a word cap remains equal, while a changed or added claim fails closed.
+ * A repair may add a missing opening-summary bullet and re-wrap prose, but it must not rewrite
+ * reader-facing claims. The residual comparison includes later lists as well as ordinary prose;
+ * joining reader-facing blocks permits a paragraph split without permitting changed words.
  */
 export function readerFacingProseIsPreserved(before: string, after: string): boolean {
-  return readerFacingParagraphs(before).join(' ') === readerFacingParagraphs(after).join(' ')
+  return openingSummaryClaimsArePreserved(before, after)
+    && residualReaderFacingClaims(before) === residualReaderFacingClaims(after)
 }
 
 /**
- * Check reader-facing markdown only. Headings, quotes, lists after the opening summary, images,
- * fenced code and structural Sources material are deliberately outside paragraph-word counting.
+ * Check reader-facing markdown only. Headings, quotes, later lists, images, and fenced code are
+ * outside paragraph-word counting. The full draft is scanned: a model-authored Sources marker is
+ * never trusted as an end-of-article boundary.
  */
 export function validateArticleRequirements(
   markdown: string,
   requirements: ArticleRequirements,
 ): ArticleRequirementViolation[] {
-  const tokens = lexMarkdown(articleBodyBeforeSources(markdown))
+  const tokens = lexMarkdown(markdown)
 
   const violations: ArticleRequirementViolation[] = []
   const openingSummary = topLevelOpeningSummary(tokens)
@@ -156,10 +265,11 @@ export function validateArticleRequirements(
       })
     }
     bullets.forEach((bullet, index) => {
-      // `item.text` includes nested-list text. Count only the item's first reader-facing block,
-      // because nested items are independent list furniture and are not opening-summary bullets.
-      const firstBlock = bullet.tokens?.find((token) => token.type !== 'space')
-      const actual = readerWords(firstBlock?.text ?? '')
+      // Join every direct block so a loose continuation cannot evade the bullet cap. Nested lists
+      // remain independent furniture and are deliberately excluded.
+      const actual = readerWords(
+        directListItemBlocks(bullet).map((token) => token.text ?? '').join(' '),
+      )
       if (actual > requirements.openingSummary.maxWordsPerBullet) {
         violations.push({
           code: 'opening_summary_bullet_words',
@@ -171,9 +281,14 @@ export function validateArticleRequirements(
     })
   }
 
-  let paragraphIndex = 0
-  for (const token of tokens) {
-    if (!isReaderFacingParagraph(token)) continue
+  const looseSummaryContinuations = (openingSummary?.items ?? [])
+    .flatMap((item) => directListItemBlocks(item).slice(1))
+    .filter(isReaderFacingParagraph)
+  const paragraphs = [
+    ...looseSummaryContinuations,
+    ...tokens.filter(isReaderFacingParagraph),
+  ]
+  for (const [paragraphIndex, token] of paragraphs.entries()) {
     const actual = readerWords(token.text ?? '')
     if (actual > requirements.maxParagraphWords) {
       violations.push({
@@ -183,7 +298,6 @@ export function validateArticleRequirements(
         max: requirements.maxParagraphWords,
       })
     }
-    paragraphIndex += 1
   }
 
   return violations

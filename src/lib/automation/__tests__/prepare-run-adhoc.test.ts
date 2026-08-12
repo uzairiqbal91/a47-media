@@ -24,6 +24,7 @@ function makeClient(
     guideline?: { id: string; markdown: string } | null
     guidelineError?: Error
     guidelineThrows?: Error
+    newsError?: Error
     researchPosture?: 'evergreen' | 'current_news' | null
     confirmedPosture?: boolean
   } = {},
@@ -84,6 +85,12 @@ function makeClient(
       return { data: { id: 'lens-1', name: 'Lens' }, error: null }
     }
     if (table === 'news') {
+      if (opts.newsError) {
+        return {
+          data: null,
+          error: { code: '08006', message: opts.newsError.message },
+        }
+      }
       return {
         data: {
           news_id: 'news-1',
@@ -240,7 +247,7 @@ describe('prepareRun — ad_hoc_references carriage', () => {
 
     await expect(
       prepareRun(BASE_INPUT, makeClient(inserted, { guidelineError: new Error('database offline') })),
-    ).rejects.toThrow(/guideline.*retry/i)
+    ).rejects.toMatchObject({ name: 'PrepareRunReadError' })
 
     errorSpy.mockRestore()
     expect(inserted).toHaveLength(0)
@@ -252,9 +259,19 @@ describe('prepareRun — ad_hoc_references carriage', () => {
 
     await expect(
       prepareRun(BASE_INPUT, makeClient(inserted, { guidelineThrows: new Error('network reset') })),
-    ).rejects.toThrow(/guideline.*retry/i)
+    ).rejects.toMatchObject({ name: 'PrepareRunReadError' })
 
     errorSpy.mockRestore()
+    expect(inserted).toHaveLength(0)
+  })
+
+  it('distinguishes a transient article read failure from a missing article', async () => {
+    const inserted: Array<Record<string, unknown>> = []
+
+    await expect(
+      prepareRun(BASE_INPUT, makeClient(inserted, { newsError: new Error('connection lost') })),
+    ).rejects.toMatchObject({ name: 'PrepareRunReadError' })
+
     expect(inserted).toHaveLength(0)
   })
 })

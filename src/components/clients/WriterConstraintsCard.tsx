@@ -8,8 +8,10 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import {
   validateWriterConstraintValues,
+  type AppliedWriterConstraints,
   type ConfirmedWriterConstraints,
   type WriterConstraintValues,
+  type WriterConstraintsConfirmation,
 } from '@/lib/clients/lens-writer-constraints'
 import {
   PLAUSIBLE_PARAGRAPH_SENTENCES,
@@ -59,7 +61,7 @@ import {
 export type WriterConstraintsState =
   | {
       ok: true
-      confirmed: ConfirmedWriterConstraints | null
+      confirmed: WriterConstraintsConfirmation | null
       /** Best-effort extraction, or house defaults where it found nothing. NEVER a consumer's input (R5). */
       suggestion: WriterConstraintValues
       /** Which of the four the extraction actually recovered — the ones worth checking hardest. */
@@ -83,7 +85,7 @@ export interface WriterConstraintsCardProps {
    *
    * `null` means the page could not resolve it; the card then makes no claim in either direction.
    */
-  applied?: { versionId: string | null; confirmed: boolean } | null
+  applied?: AppliedWriterConstraints | null
 }
 
 interface Draft {
@@ -106,24 +108,33 @@ interface Draft {
 }
 
 function draftFrom(state: WriterConstraintsState): Draft {
-  const values: WriterConstraintValues =
-    state.ok && state.confirmed
+  const values: WriterConstraintValues = state.ok
+    ? state.confirmed?.confirmationCoverage === 'complete'
       ? state.confirmed
-      : state.ok
-        ? state.suggestion
-        : // Unreachable: the read-failed arm returns before a draft is needed. A neutral value here
-          // rather than a throw, because a render-time crash in a card is a lost onboarding page.
-          {
-            maxSentenceWords: 0,
-            maxParagraphSentences: 0,
-            maxParagraphWords: 100,
-            forbidBodyQuestions: false,
-            forbidBodyExclamations: false,
-            openingSummaryEnabled: false,
-            openingSummaryBulletCount: 3,
-            openingSummaryMaxWordsPerBullet: 35,
-            researchPosture: 'evergreen',
+      : state.confirmed
+        ? {
+            // Preserve the four decisions that were actually confirmed before the migration. New
+            // fields come from the visible suggestion and remain unapproved until this form saves.
+            ...state.suggestion,
+            maxSentenceWords: state.confirmed.maxSentenceWords,
+            maxParagraphSentences: state.confirmed.maxParagraphSentences,
+            forbidBodyQuestions: state.confirmed.forbidBodyQuestions,
+            forbidBodyExclamations: state.confirmed.forbidBodyExclamations,
           }
+        : state.suggestion
+    : // Unreachable: the read-failed arm returns before a draft is needed. A neutral value here
+      // rather than a throw, because a render-time crash in a card is a lost onboarding page.
+      {
+        maxSentenceWords: 0,
+        maxParagraphSentences: 0,
+        maxParagraphWords: 100,
+        forbidBodyQuestions: false,
+        forbidBodyExclamations: false,
+        openingSummaryEnabled: false,
+        openingSummaryBulletCount: 3,
+        openingSummaryMaxWordsPerBullet: 35,
+        researchPosture: 'evergreen',
+      }
   return {
     maxSentenceWords: String(values.maxSentenceWords),
     maxParagraphSentences: String(values.maxParagraphSentences),
@@ -335,7 +346,7 @@ export function WriterConstraintsCard({
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          // Exactly the four values and the version they belong to. Nothing derived client-side —
+          // Exactly the constraint values and the version they belong to. Nothing derived client-side —
           // the timestamp and the confirming user are the server's to decide, and sending a
           // provenance or derived-fields hint would let the browser influence what the block claims.
           body: JSON.stringify({
@@ -439,7 +450,8 @@ export function WriterConstraintsCard({
    * it, so a confirmation made moments ago is in force only if the current version was already the
    * approved one — which is precisely what `applied.versionId` reports.
    *
-   * `applied.confirmed` is the SECOND thing the not-in-force branch needs, and getting it wrong is
+   * Applied confirmation coverage is the SECOND thing the not-in-force branch needs, and getting
+   * it wrong is
    * its own false claim. The promoted version may carry a confirmation of its own — an earlier
    * round of this same card — in which case the writer is on THOSE limits, not house limits. Saying
    * "on house limits" there is the same shape of error as claiming provenance that does not exist,
@@ -448,7 +460,8 @@ export function WriterConstraintsCard({
   /**
    * WHAT THE WRITER IS ACTUALLY DOING — derived ONCE, for both branches below.
    *
-   * This started as a boolean on the confirmed branch. Then `applied.confirmed` had to be handled,
+   * This started as a boolean on the confirmed branch. Then applied confirmation coverage had to
+   * be handled,
    * and was added to both branches. Then "nothing is promoted at all" had to be handled, and was
    * added to ONE — leaving the unconfirmed branch telling an operator "this client runs on house
    * limits … generation works either way" for a workspace where `prepareRun` actually refuses.
@@ -464,10 +477,14 @@ export function WriterConstraintsCard({
         ? 'nothing_promoted'
         : applied.versionId === currentVersionId
           ? 'in_force'
-          : applied.confirmed
+          : applied.confirmationCoverage !== null
             ? 'other_confirmed'
             : 'other_house'
 
+  const legacySummary = (values: WriterConstraintsConfirmation) =>
+    `${values.maxSentenceWords} words per sentence · ${values.maxParagraphSentences} sentences per paragraph · ` +
+    `rhetorical questions ${values.forbidBodyQuestions ? 'forbidden' : 'allowed'} in body · ` +
+    `exclamation points ${values.forbidBodyExclamations ? 'forbidden' : 'allowed'} in body`
   const summary = (values: WriterConstraintValues) =>
     `${values.maxSentenceWords} words per sentence · ${values.maxParagraphSentences} sentences per paragraph · ${values.maxParagraphWords} words per paragraph · ` +
     `rhetorical questions ${values.forbidBodyQuestions ? 'forbidden' : 'allowed'} in body · ` +
@@ -475,7 +492,17 @@ export function WriterConstraintsCard({
 
   return (
     <CardShell>
-      {confirmed ? (
+      {confirmed?.confirmationCoverage === 'legacy' ? (
+        <p className="font-sans text-sm text-muted-foreground">
+          Confirmed{confirmed.confirmedByName ? ` by ${confirmed.confirmedByName}` : ''} on{' '}
+          {formatDate(confirmed.confirmedAt)}, against{' '}
+          <strong className="text-foreground">v{confirmed.versionNumber}</strong> — the earlier
+          writing limits remain confirmed: {legacySummary(confirmed)}. Article requirements and
+          research style need staff review before they are treated as confirmed; their form values
+          are suggestions until you save.{' '}
+          {CONFIRMED_STATUS_COPY[writerStatus]}
+        </p>
+      ) : confirmed ? (
         <p className="font-sans text-sm text-muted-foreground">
           Confirmed{confirmed.confirmedByName ? ` by ${confirmed.confirmedByName}` : ''} on{' '}
           {formatDate(confirmed.confirmedAt)}, against{' '}
@@ -620,10 +647,20 @@ export function WriterConstraintsCard({
       ) : (
         <button
           type="button"
-          onClick={() => setEditing(true)}
+          onClick={() => {
+            // A server refresh can advance legacy → complete without changing the version id.
+            // Seed when editing starts so a newer confirmation cannot be overwritten by stale
+            // suggested fields. This button is absent during an active edit, so typed work stays.
+            setDraft(draftFrom(effectiveState))
+            setEditing(true)
+          }}
           className="pt-1 font-sans text-sm text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground"
         >
-          {confirmed ? 'Change these constraints' : 'Review and confirm constraints'}
+          {confirmed?.confirmationCoverage === 'legacy'
+            ? 'Review new requirements'
+            : confirmed
+              ? 'Change these constraints'
+              : 'Review and confirm constraints'}
         </button>
       )}
     </CardShell>

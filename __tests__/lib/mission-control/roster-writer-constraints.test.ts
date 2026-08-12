@@ -179,6 +179,17 @@ function confirmedColumns(): Row {
   }
 }
 
+function legacyConfirmedColumns(): Row {
+  return {
+    ...confirmedColumns(),
+    writer_max_paragraph_words: null,
+    writer_opening_summary_enabled: null,
+    writer_opening_summary_bullet_count: null,
+    writer_opening_summary_max_words_per_bullet: null,
+    writer_research_posture: null,
+  }
+}
+
 beforeEach(() => {
   vi.mocked(reportOpsAlert).mockClear()
   // The partial-row and missing-column fixtures route through loud console.error paths; keep test
@@ -195,6 +206,15 @@ describe('the display states', () => {
     })
     const states = await loadRosterWriterConstraintStates(client, [ref()])
     expect(states.get(WS)).toEqual({ status: 'confirmed', confirmedAt: CONFIRMED_AT })
+  })
+
+  it('a pre-migration confirmation remains visibly legacy until the new fields are reviewed', async () => {
+    const { client } = makeClient({
+      lenses: [lensRow()],
+      lensVersions: [versionRow(legacyConfirmedColumns())],
+    })
+    const states = await loadRosterWriterConstraintStates(client, [ref()])
+    expect(states.get(WS)).toEqual({ status: 'legacy', confirmedAt: CONFIRMED_AT })
   })
 
   it('an unconfirmed definitive version reads as house defaults', async () => {

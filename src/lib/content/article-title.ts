@@ -2,17 +2,23 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
-export function generatedContentTitle(content: unknown): string | null {
-  if (!content || typeof content !== 'object' || Array.isArray(content)) return null
+export function generatedContentTitles(content: unknown): string[] {
+  if (!content || typeof content !== 'object' || Array.isArray(content)) return []
 
   const root = content as Record<string, unknown>
   const nested = root.content && typeof root.content === 'object' && !Array.isArray(root.content)
     ? root.content as Record<string, unknown>
     : null
 
-  return [root.title, nested?.title]
-    .map(nonEmptyString)
-    .find((title): title is string => title !== null) ?? null
+  return [...new Set(
+    [root.title, nested?.title]
+      .map(nonEmptyString)
+      .filter((title): title is string => title !== null),
+  )]
+}
+
+export function generatedContentTitle(content: unknown): string | null {
+  return generatedContentTitles(content)[0] ?? null
 }
 
 export function protectedTopicFromRunMetadata(metadata: unknown): string | null {

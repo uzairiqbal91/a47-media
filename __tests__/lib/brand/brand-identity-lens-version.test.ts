@@ -12,11 +12,12 @@
  * resolver's own unit tests cannot reach: the wiring, and what the agent's brand document ends up
  * carrying. The re-generate case is the one that used to be wrong here.
  */
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 
 interface VersionRow {
+  lens_id?: string
   id: string
   version_number: number
   is_definitive: boolean | null
@@ -41,7 +42,12 @@ interface VersionRow {
  * resolves via `.maybeSingle()`; the current-versions read is awaited as a thenable off the
  * builder; the definitive read ends in `.maybeSingle()`.
  */
-function makeClient(workspace: Record<string, unknown>, versions: VersionRow[]): SupabaseClient {
+function makeClient(
+  workspace: Record<string, unknown>,
+  versions: VersionRow[],
+  canonicalLens?: { id: string; name: string },
+  opts: { versionReadError?: boolean; workspaceReadThrows?: boolean } = {},
+): SupabaseClient {
   return {
     from(table: string) {
       const filters: Array<[string, unknown]> = []
@@ -60,16 +66,22 @@ function makeClient(workspace: Record<string, unknown>, versions: VersionRow[]):
           ? versions.filter((r) =>
               filters.every(([col, val]) =>
                 col === 'lens_id'
-                  ? true
+                  ? r.lens_id == null || r.lens_id === val
                   : (r as unknown as Record<string, unknown>)[col] === val,
               ),
             )
           : []
       b.maybeSingle = () =>
-        Promise.resolve(
+        opts.workspaceReadThrows && table === 'client_workspaces'
+          ? Promise.reject(new Error('workspace database offline'))
+          : Promise.resolve(
           table === 'client_workspaces'
             ? { data: workspace, error: null }
-            : { data: matched()[0] ?? null, error: null },
+            : table === 'lenses'
+              ? { data: canonicalLens ?? null, error: null }
+              : table === 'lens_versions' && opts.versionReadError
+                ? { data: null, error: { message: 'database offline' } }
+              : { data: matched()[0] ?? null, error: null },
         )
       b.single = b.maybeSingle
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -91,6 +103,55 @@ function payload(marker: string): Record<string, unknown> {
 }
 
 describe('loadBrandIdentity — lens-version pick', () => {
+  it('uses the canonical workspace Master row when the prompt requests strict lens resolution', async () => {
+    const versions: VersionRow[] = [
+      { lens_id: 'pointer-lens', id: 'v-pointer', version_number: 8, is_definitive: true, is_current: true, lens_type: 'master', json_payload: payload('POINTER_VOICE') },
+      { lens_id: 'canonical-master', id: 'v-master', version_number: 2, is_definitive: true, is_current: true, lens_type: 'master', json_payload: payload('CANONICAL_VOICE') },
+    ]
+    const id = await loadBrandIdentity(
+      'ws-1',
+      makeClient(
+        { ...WORKSPACE, lenses: { id: 'pointer-lens', name: 'Stale pointer' } },
+        versions,
+        { id: 'canonical-master', name: 'Canonical Master' },
+      ),
+      { canonicalMasterLens: true },
+    )
+
+    expect(id.lensName).toBe('Canonical Master')
+    expect((id.lensPayload as { brand_voice?: string })?.brand_voice).toBe('CANONICAL_VOICE')
+  })
+
+  it('surfaces a canonical Master version read failure to strict prompt callers', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const id = await loadBrandIdentity(
+      'ws-1',
+      makeClient(
+        { ...WORKSPACE, lenses: { id: 'pointer-lens', name: 'Stale pointer' } },
+        [],
+        { id: 'canonical-master', name: 'Canonical Master' },
+        { versionReadError: true },
+      ),
+      { canonicalMasterLens: true },
+    )
+    errorSpy.mockRestore()
+
+    expect(id.masterLensResult).toEqual({ outcome: 'error' })
+  })
+
+  it('preserves an unexpected strict identity-load exception as failed context reads', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const id = await loadBrandIdentity(
+      'ws-1',
+      makeClient(WORKSPACE, [], undefined, { workspaceReadThrows: true }),
+      { canonicalMasterLens: true },
+    )
+    errorSpy.mockRestore()
+
+    expect(id.masterLensResult).toEqual({ outcome: 'error' })
+    expect(id.editorialGuidelineResult).toEqual({ outcome: 'error', guideline: null })
+  })
+
   it('client/master: resolves the is_definitive+is_current version (parity with the render)', async () => {
     // Three current rows for the one lens (qa/sample/master). Only the master row is definitive.
     const versions: VersionRow[] = [

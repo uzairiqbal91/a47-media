@@ -70,6 +70,7 @@ function serviceClient(
         return b
       }
       b.ilike = () => b
+      b.is = () => b
       b.limit = () => b
       b.order = () => b
       b.maybeSingle = () =>
@@ -79,12 +80,14 @@ function serviceClient(
               ? opts.resolveSpec
                 ? opts.resolveSpec(queryEqs)
                 : { id: 'fs-1' }
+              : table === 'lenses'
+                ? { id: 'canonical-master' }
               : null,
           error: null,
         })
       b.single = () =>
         Promise.resolve({
-          data: table === 'client_workspaces' ? { lens_id: 'lens-1', agent_config: {} } : null,
+          data: table === 'client_workspaces' ? { lens_id: 'stale-pointer', agent_config: {} } : null,
           error: null,
         })
       return b
@@ -108,7 +111,7 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
   it('text: anchors the Custom Text base spec and passes the free-form intent', async () => {
     const rec: { formatSpecSelect?: string; eqs?: Array<[string, unknown]> } = {}
     const result = await run(
-      { modality: 'text', format_description: 'a Shakespearean sonnet about the news', target_words: 120, article_id: 'a1' },
+      { modality: 'text', text_kind: 'non_article', format_description: 'a Shakespearean sonnet about the news', target_words: 120, article_id: 'a1' },
       rec,
     )
 
@@ -121,11 +124,13 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     )
     // The free-form intent reaches prepareRun verbatim.
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
-    const arg = prepareRunMock.mock.calls[0][0] as { formatSpecId: string; formatIntent?: unknown }
+    const arg = prepareRunMock.mock.calls[0][0] as { lensId: string; formatSpecId: string; formatIntent?: unknown }
+    expect(arg.lensId).toBe('canonical-master')
     expect(arg.formatSpecId).toBe('fs-1')
     expect(arg.formatIntent).toEqual({
       modality: 'text',
       description: 'a Shakespearean sonnet about the news',
+      textKind: 'non_article',
       words: 120,
     })
     expect(result.error ?? '').not.toMatch(/not found/i)
@@ -133,7 +138,7 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
 
   it('rejects a text request with no format_description', async () => {
     const rec = {}
-    const result = await run({ modality: 'text', article_id: 'a1' }, rec)
+    const result = await run({ modality: 'text', text_kind: 'non_article', article_id: 'a1' }, rec)
     expect(result.success).toBe(false)
     expect(result.error).toMatch(/format_description is required/i)
     expect(prepareRunMock).not.toHaveBeenCalled()
@@ -217,7 +222,7 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
 
   it('returns the seed-migration error when the Custom Text base spec is missing', async () => {
     const result = await run(
-      { modality: 'text', format_description: 'a sonnet', article_id: 'a1' },
+      { modality: 'text', text_kind: 'non_article', format_description: 'a sonnet', article_id: 'a1' },
       {},
       { resolveSpec: () => null },
     )
@@ -231,6 +236,7 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     await run(
       {
         modality: 'text',
+        text_kind: 'non_article',
         format_description: 'x'.repeat(5000),
         target_words: 50_000,
         article_id: 'a1',

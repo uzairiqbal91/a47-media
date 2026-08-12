@@ -4,6 +4,7 @@ import {
   CONTENT_PIPELINE_OPERATIONS,
   createDefaultContentPipelineOperations,
   prepareRun,
+  PrepareRunReadError,
   type ArtifactOperationOutput,
   type GenerateAnglesOperationOutput,
   type GenerateContentOperationOutput,
@@ -36,6 +37,7 @@ import {
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
   isContentModality,
+  isTextKind,
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
@@ -225,6 +227,18 @@ export async function resolveResearchPosture(
   }
 }
 
+/** Resolve the same lens identity for generation that research uses for workspace defaults. */
+export async function resolveGenerationLensId(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<string> {
+  const masterLens = await findWorkspaceMasterLensId(client, workspaceId)
+  if (!masterLens.ok) {
+    throw new PrepareRunReadError('Workspace Master Lens could not be read; retry the run')
+  }
+  return masterLens.lensId ?? ''
+}
+
 /**
  * The R22 citation-only projection, applied to a `news.sources` row on the way back to the model:
  * url/title/outlet/date only. The stored row also carries the fetched page excerpt and its hash, which
@@ -286,12 +300,7 @@ async function prepareInputFromArgs(
 
   const canQuery = typeof (client as { from?: unknown }).from === 'function'
   if (!lensId && canQuery) {
-    const { data: workspace } = await client
-      .from('client_workspaces')
-      .select('lens_id')
-      .eq('id', context.workspaceId)
-      .single()
-    lensId = workspace?.lens_id ?? ''
+    lensId = await resolveGenerationLensId(client, context.workspaceId)
   }
 
   const modality = normalizeModality(args)
@@ -303,6 +312,9 @@ async function prepareInputFromArgs(
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
+  const textKind = modality === 'text' && isTextKind(args.text_kind)
+    ? args.text_kind
+    : undefined
 
   if (!formatSpecId && modality === 'text' && canQuery) {
     const { data } = await client
@@ -344,6 +356,7 @@ async function prepareInputFromArgs(
     formatIntent = {
       modality,
       description,
+      ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
@@ -383,7 +396,21 @@ export function createContentEffectHandlers(
       switch (context.operationKey) {
       case 'prepare':
         return await runCheckpointed(context, {
-          run: async () => await capabilities.prepare(await prepareInputFromArgs(context, client)),
+          run: async () => {
+            try {
+              return await capabilities.prepare(await prepareInputFromArgs(context, client))
+            } catch (error) {
+              if (error instanceof PrepareRunReadError) {
+                throw new AgentEffectExecutorError(
+                  'DATABASE_UNAVAILABLE',
+                  503,
+                  undefined,
+                  error.message,
+                )
+              }
+              throw error
+            }
+          },
         })
       case 'generate-angles': {
         const prepare = await context.effects.getPriorCheckpoint('prepare')

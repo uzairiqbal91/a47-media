@@ -66,6 +66,22 @@ export interface RunGenerationContext {
   editorialGuideline: { versionId: string; sha256: string; markdown: string } | null
 }
 
+/**
+ * A pre-insert database read failed, so the caller could not distinguish the requested resource
+ * from an unavailable database. The effect-handler boundary maps this dependency-neutral error to
+ * retryable `DATABASE_UNAVAILABLE`; ordinary absence remains a normal `Error` and is terminal.
+ */
+export class PrepareRunReadError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PrepareRunReadError'
+  }
+}
+
+function isNoRowsError(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'PGRST116'
+}
+
 export interface PrepareRunResult {
   runId: string
   article: { news_id: string; title: string; summary?: string }
@@ -383,7 +399,10 @@ export async function prepareRun(
     .is('archived_at', null)
     .single()
 
-  if (lensError || !lensData) {
+  if (lensError && !isNoRowsError(lensError)) {
+    throw new PrepareRunReadError('House Lens could not be read; retry the run')
+  }
+  if (!lensData) {
     throw new Error('House Lens not found or archived')
   }
 
@@ -399,7 +418,9 @@ export async function prepareRun(
     // deleted lens that is sitting right there, and retrying is the correct response to exactly
     // one of the two.
     if (resolved.outcome === 'error') {
-      throw new Error('House Lens could not be read — the lens version lookup failed; retry')
+      throw new PrepareRunReadError(
+        'House Lens could not be read — the lens version lookup failed; retry',
+      )
     }
     throw new Error(
       resolved.outcome === 'awaiting_promotion'
@@ -424,12 +445,15 @@ export async function prepareRun(
 
   if (articleNewsId) {
     // Pre-selected article — validate it exists
-    const { data: existingArticle } = await client
+    const { data: existingArticle, error: articleError } = await client
       .from('news')
       .select('news_id, title, summary, search_keyword, research_posture')
       .eq('news_id', articleNewsId)
       .single()
 
+    if (articleError && !isNoRowsError(articleError)) {
+      throw new PrepareRunReadError('Article could not be read; retry the run')
+    }
     if (!existingArticle) {
       throw new Error(`Article not found: ${articleNewsId}`)
     }
@@ -465,7 +489,7 @@ export async function prepareRun(
     ? await loadApprovedEditorialGuideline(clientWorkspaceId, client)
     : { outcome: 'none' as const, guideline: null }
   if (guidelineResult.outcome === 'error') {
-    throw new Error('Approved editorial guideline could not be read; retry the run')
+    throw new PrepareRunReadError('Approved editorial guideline could not be read; retry the run')
   }
 
   const protectedTopic = inputArticleTitle?.trim() || article.search_keyword?.trim() || article.title.trim()

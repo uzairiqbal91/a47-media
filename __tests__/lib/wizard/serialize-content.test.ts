@@ -58,6 +58,18 @@ describe('serializeContentToText', () => {
     expect(serializeContentToText(content)).toBe('Tweet one\n\nTweet two')
   })
 
+  it('includes a tweet thread canonical sources footer without changing tweet text', () => {
+    const content = {
+      content: {
+        tweets: [{ text: 'Tweet one', character_count: 9 }],
+        sources_footer: '\n\n---\nSources:\n1. Reuters — https://reuters.com/a',
+      },
+    }
+    expect(serializeContentToText(content)).toBe(
+      'Tweet one\n\n---\nSources:\n1. Reuters — https://reuters.com/a',
+    )
+  })
+
   it('serializes a newsletter with subject, sections, and CTA', () => {
     const content = {
       content: {
@@ -82,6 +94,17 @@ describe('serializeContentToText', () => {
     expect(out).toContain('Cheers')
     // Section B has no key_takeaway → no stray blockquote for it
     expect(out).not.toContain('> Body B')
+  })
+
+  it('includes a Newsletter canonical sources footer', () => {
+    const content = {
+      content: {
+        subject_line: 'Weekly Digest', preview_text: 'Preview', greeting: 'Hello', introduction: 'Intro',
+        sections: [], cta: { text: 'Read more' }, sign_off: 'Cheers',
+        sources_footer: '\n\n---\nSources:\n1. Reuters — https://reuters.com/a',
+      },
+    }
+    expect(serializeContentToText(content)).toContain('1. Reuters — https://reuters.com/a')
   })
 
   it('serializes a blog post with title, sections, and conclusion', () => {

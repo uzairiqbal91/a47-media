@@ -4,7 +4,13 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { CONSTRAINTS_FOLLOW_UP, GUIDELINE_OPTIONAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
+import {
+  CONSTRAINTS_FOLLOW_UP,
+  GUIDELINE_OPTIONAL,
+  LEGACY_CONSTRAINTS_FOLLOW_UP,
+  UNLOCK_RULE,
+} from '@/lib/clients/onboarding-copy'
+import type { AppliedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { WorkspaceCompletionState } from '@/lib/clients/workspace-completion'
 
 /**
@@ -59,7 +65,7 @@ export interface WorkspaceCompletionBannerProps {
    * which is exactly the invisible-no-op shape this unit exists to remove. Pass `null`
    * consciously, to mean "the read failed".
    */
-  constraintsApplied: { versionId: string | null; confirmed: boolean } | null
+  constraintsApplied: AppliedWriterConstraints | null
 }
 
 /**
@@ -78,19 +84,19 @@ export interface WorkspaceCompletionBannerProps {
  *    until a promotion — so the CTA's "confirm … until then house limits" would be a promise the
  *    mechanism does not deliver. The card's own status copy ("Not in force yet — …") explains
  *    that state; this banner stays silent rather than contradicting it.
- *  - `applied.confirmed` → the promoted version already carries a confirmation; there is nothing
- *    to ask for.
+ *  - complete coverage → the promoted version already carries a confirmation of every current
+ *    field; legacy coverage deliberately keeps the review ask visible.
  */
 export function shouldOfferConstraintsFollowUp(
   state: WorkspaceCompletionState,
-  applied: { versionId: string | null; confirmed: boolean } | null | undefined,
+  applied: AppliedWriterConstraints | null | undefined,
   currentVersionId: string | null,
 ): boolean {
   if (state !== 'live') return false
   if (!applied) return false
   if (applied.versionId === null) return false
   if (applied.versionId !== currentVersionId) return false
-  return !applied.confirmed
+  return applied.confirmationCoverage !== 'complete'
 }
 
 /** Date only. The operator wants "when did this client go live", not a clock reading. */
@@ -148,7 +154,9 @@ export function WorkspaceCompletionBanner({
                 href="#writer-constraints"
                 className="inline-block font-sans text-sm text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground"
               >
-                {CONSTRAINTS_FOLLOW_UP}
+                {constraintsApplied?.confirmationCoverage === 'legacy'
+                  ? LEGACY_CONSTRAINTS_FOLLOW_UP
+                  : CONSTRAINTS_FOLLOW_UP}
               </a>
             )}
           </div>

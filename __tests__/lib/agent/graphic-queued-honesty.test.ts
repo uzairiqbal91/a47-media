@@ -38,6 +38,8 @@ const WORKSPACE = {
   brand_kits: null,
 }
 
+const MASTER_LENS = { id: 'lens-master', name: 'House' }
+
 function makeClient(): SupabaseClient {
   return {
     from(table: string) {
@@ -53,12 +55,24 @@ function makeClient(): SupabaseClient {
       b.limit = () => Promise.resolve({ data: [], error: null })
       b.single = () =>
         Promise.resolve({
-          data: table === 'client_workspaces' ? WORKSPACE : table === 'format_specs' ? { id: 'fs-1' } : null,
+          data: table === 'client_workspaces'
+            ? WORKSPACE
+            : table === 'lenses'
+              ? MASTER_LENS
+              : table === 'format_specs'
+                ? { id: 'fs-1' }
+                : null,
           error: null,
         })
       b.maybeSingle = () =>
         Promise.resolve({
-          data: table === 'client_workspaces' ? WORKSPACE : table === 'format_specs' ? { id: 'fs-1' } : null,
+          data: table === 'client_workspaces'
+            ? WORKSPACE
+            : table === 'lenses'
+              ? MASTER_LENS
+              : table === 'format_specs'
+                ? { id: 'fs-1' }
+                : null,
           error: null,
         })
       return b
@@ -103,7 +117,12 @@ async function generate(modality: string, isGraphicQueued: boolean) {
   })
   return executeAgentTool(
     'generate_full_pipeline',
-    { article_id: 'news-1', modality, format_description: 'a bold explainer graphic' },
+    {
+      article_id: 'news-1',
+      modality,
+      format_description: 'a bold explainer graphic',
+      ...(modality === 'text' ? { text_kind: 'non_article' } : {}),
+    },
     WORKSPACE_ID,
     USER_ID,
     makeClient(),

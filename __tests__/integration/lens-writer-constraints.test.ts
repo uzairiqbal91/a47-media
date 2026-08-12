@@ -175,7 +175,7 @@ const VALUES: WriterConstraintValues = {
   researchPosture: 'evergreen',
 }
 
-/** Are the seven columns still all NULL on this row? The "nothing was written" assertion. */
+/** Are all constraint and attribution columns still NULL? The "nothing was written" assertion. */
 async function isUntouched(db: PoolClient, versionId: string): Promise<boolean> {
   const { rows } = await db.query<{ untouched: boolean }>(
     `SELECT (writer_max_sentence_words IS NULL
@@ -269,6 +269,8 @@ describe('the write persists exactly what was confirmed', () => {
 
     expect(read.status).toBe('confirmed')
     if (read.status !== 'confirmed') return
+    expect(read.constraints.confirmationCoverage).toBe('complete')
+    if (read.constraints.confirmationCoverage !== 'complete') return
     expect({
       versionId: read.constraints.versionId,
       versionNumber: read.constraints.versionNumber,

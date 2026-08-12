@@ -52,6 +52,14 @@ const researchCheckpointResponse = {
   },
 } as const
 
+const legacyResearchCheckpointResponse = {
+  ...researchCheckpointResponse,
+  result: {
+    articleId: 'article-1',
+    sourceIds: ['source-1'],
+  },
+} as const
+
 const finalSuccessResponse = {
   version: AGENT_EFFECT_PROTOCOL_VERSION,
   ok: true,
@@ -226,6 +234,13 @@ describe('control-plane effect client', () => {
 
     await expect(sendAgentEffectCommand(command, { env: clientEnv, fetchImpl }))
       .resolves.toEqual(researchCheckpointResponse)
+  })
+
+  it('accepts a pre-posture version-1 intermediate checkpoint on resume', async () => {
+    const fetchImpl = vi.fn(async () => Response.json(legacyResearchCheckpointResponse))
+
+    await expect(sendAgentEffectCommand(command, { env: clientEnv, fetchImpl }))
+      .resolves.toEqual(legacyResearchCheckpointResponse)
   })
 
   it('rejects a final tool-output shape on an intermediate operation', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { resolveArticleTextTitle } from './article-title'
+import { generatedContentTitles, resolveArticleTextTitle } from './article-title'
 
 const OIL_UAE = 'Oil and the United Arab Emirates'
 const OPEC_EXIT = 'OPEC exit reshapes regional production outlook'
@@ -44,5 +44,19 @@ describe('resolveArticleTextTitle', () => {
       generatedTitle: OIL_UAE,
       sourceTitle: null,
     })).toBe('Untitled')
+  })
+})
+
+describe('generatedContentTitles', () => {
+  it('returns every distinct root and nested title that a reader-facing surface can render', () => {
+    expect(generatedContentTitles({
+      title: OIL_UAE,
+      content: { title: OPEC_EXIT },
+    })).toEqual([OIL_UAE, OPEC_EXIT])
+
+    expect(generatedContentTitles({
+      title: `  ${OIL_UAE}  `,
+      content: { title: OIL_UAE },
+    })).toEqual([OIL_UAE])
   })
 })

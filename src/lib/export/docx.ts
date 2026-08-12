@@ -22,10 +22,15 @@ type DocxRun = InstanceType<DocxModule['TextRun'] | DocxModule['ExternalHyperlin
 export const DOCX_MIME_TYPE =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
+const DOCX_EXTENSION = '.docx'
+const MAX_DOCX_FILENAME_CHARS = 240
+
 /** `My Article: Q3!` → `my-article-q3.docx`; untitled/empty → `article.docx`. */
 export function articleDocxFilename(title?: string): string {
-  const slug = normaliseTitle(title).slice(0, 240).replace(/-+$/g, '') || 'article'
-  return `${slug}.docx`
+  const slug = normaliseTitle(title)
+    .slice(0, MAX_DOCX_FILENAME_CHARS - DOCX_EXTENSION.length)
+    .replace(/-+$/g, '') || 'article'
+  return `${slug}${DOCX_EXTENSION}`
 }
 
 function normaliseTitle(title?: string): string {

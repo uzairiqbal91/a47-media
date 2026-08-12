@@ -143,6 +143,18 @@ function confirmedRow(overrides: Record<string, unknown> = {}) {
   }
 }
 
+/** A confirmation written before the article-requirement columns existed. */
+function legacyConfirmedRow(overrides: Record<string, unknown> = {}) {
+  return confirmedRow({
+    writer_max_paragraph_words: null,
+    writer_opening_summary_enabled: null,
+    writer_opening_summary_bullet_count: null,
+    writer_opening_summary_max_words_per_bullet: null,
+    writer_research_posture: null,
+    ...overrides,
+  })
+}
+
 /** A `lens_versions` row that was selected correctly and holds no confirmation. */
 function unconfirmedRow(id = VERSION) {
   return {
@@ -346,6 +358,27 @@ describe('the read is version-pinned and three-way (KTD5, KTD7)', () => {
     expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('unconfirmed')
   })
 
+  it('keeps a pre-migration confirmation explicit instead of replacing it with house defaults', async () => {
+    const { client } = makeClient([{ data: legacyConfirmedRow(), error: null }])
+
+    const result = await loadConfirmedConstraints(client, VERSION)
+
+    expect(result.status).toBe('confirmed')
+    if (result.status !== 'confirmed') return
+    expect(result.constraints.confirmationCoverage).toBe('legacy')
+    expect(result.constraints.maxSentenceWords).toBe(18)
+    expect(result.constraints.maxParagraphSentences).toBe(3)
+  })
+
+  it('refuses a mixed migrated-field group instead of mistaking it for legacy or unconfirmed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const row = legacyConfirmedRow({ writer_max_paragraph_words: 45 })
+    const { client } = makeClient([{ data: row, error: null }])
+
+    expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('read_failed')
+    expect(() => resolveWriterConstraints(row)).toThrow(/migrated writer-constraint fields/i)
+  })
+
   it('returns read_failed on a query error — asserted on the discriminant, not the values', async () => {
     const { client } = makeClient([{ data: null, error: { message: 'connection reset' } }])
 
@@ -453,6 +486,7 @@ describe('the resolver hands both consumers the same answer (KTD4)', () => {
     const resolved = resolveWriterConstraints(confirmedRow())
 
     expect(resolved.provenance).toBe('confirmed')
+    expect(resolved.confirmationCoverage).toBe('complete')
     expect(resolved.confirmedForVersionId).toBe(VERSION)
     expect(resolved.constraints.maxSentenceWords).toBe(18)
     expect(resolved.constraints.maxParagraphSentences).toBe(3)
@@ -467,6 +501,22 @@ describe('the resolver hands both consumers the same answer (KTD4)', () => {
     expect(resolved.confirmedForVersionId).toBeNull()
     expect(resolved.constraints.maxSentenceWords).toBe(HOUSE_DEFAULTS.maxSentenceWords)
     expect(resolved.constraints.maxParagraphSentences).toBe(HOUSE_DEFAULTS.maxParagraphSentences)
+  })
+
+  it('preserves only the four approved legacy values and invents no new approvals', () => {
+    const resolved = resolveWriterConstraints(legacyConfirmedRow())
+
+    expect(resolved.provenance).toBe('confirmed')
+    expect(resolved.confirmationCoverage).toBe('legacy')
+    expect(resolved.confirmedForVersionId).toBe(VERSION)
+    expect(resolved.constraints).toMatchObject({
+      maxSentenceWords: 18,
+      maxParagraphSentences: 3,
+      forbidBodyQuestions: true,
+      forbidBodyExclamations: false,
+    })
+    expect(resolved.articleRequirements).toBeUndefined()
+    expect(resolved.researchPosture).toBeUndefined()
   })
 
   it('resolves a run with no lens version at all to house defaults', () => {

@@ -593,7 +593,10 @@ export async function executeAgentEffectCommand(
   const command = parsedCommand.data
   const registration = getAgentToolRegistration(command.toolName)
   if (!registration) throw new AgentEffectExecutorError('INVALID_COMMAND', 400)
-  if (registration.version !== command.toolVersion) {
+  const inputSchema = command.toolVersion === registration.version
+    ? registration.inputSchema
+    : registration.replayInputSchemas[command.toolVersion]
+  if (!inputSchema) {
     throw new AgentEffectExecutorError('TOOL_VERSION_UNSUPPORTED', 409)
   }
   if (
@@ -605,12 +608,12 @@ export async function executeAgentEffectCommand(
   if (!registration.operationKeys.includes(command.operationKey)) {
     throw new AgentEffectExecutorError('OPERATION_UNSUPPORTED', 400)
   }
-  const argsResult = registration.inputSchema.safeParse(command.args)
+  const argsResult = inputSchema.safeParse(command.args)
   if (!argsResult.success || !argsResult.data || typeof argsResult.data !== 'object') {
     throw new AgentEffectExecutorError('INVALID_TOOL_ARGUMENTS', 400)
   }
   const args = argsResult.data as Record<string, unknown>
-  const canonicalArgsHash = hashEffectArgs(args, registration.version)
+  const canonicalArgsHash = hashEffectArgs(args, command.toolVersion)
   const handler = dependencies.handlers?.[command.toolName]
   if (!handler) throw new AgentEffectExecutorError('HANDLER_NOT_IMPLEMENTED', 501)
 
@@ -720,7 +723,7 @@ export async function executeAgentEffectCommand(
     } catch {
       throw new AgentEffectExecutorError('APPROVAL_ACTION_UNAVAILABLE', 503)
     }
-    const actionHash = hashEffectArgs(currentAction.action, registration.version)
+    const actionHash = hashEffectArgs(currentAction.action, command.toolVersion)
     const now = (dependencies.now ?? (() => new Date()))().getTime()
     const expiresAt = Date.parse(approval.expiresAt)
     if (
@@ -770,7 +773,7 @@ export async function executeAgentEffectCommand(
     taskId: task.id,
     toolCallId: command.toolCallId,
     toolName: command.toolName,
-    toolVersion: registration.version,
+    toolVersion: command.toolVersion,
     args,
     claimOwner: owner,
     quotedCredits: maximumCredits,

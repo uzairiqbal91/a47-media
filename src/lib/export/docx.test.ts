@@ -117,9 +117,10 @@ describe('articleDocxFilename', () => {
     expect(articleDocxFilename('!!!')).toBe('article.docx')
   })
 
-  it('keeps up to 240 slug characters before the extension', () => {
+  it('keeps the complete filename, including .docx, within 240 characters', () => {
     expect(articleDocxFilename('a'.repeat(100))).toHaveLength(105)
-    expect(articleDocxFilename('a'.repeat(300))).toHaveLength(245)
+    expect(articleDocxFilename('a'.repeat(300))).toHaveLength(240)
+    expect(articleDocxFilename('a'.repeat(235))).toBe(`${'a'.repeat(235)}.docx`)
   })
 
   it('does not leave a trailing hyphen when a long normalized title is cut', () => {

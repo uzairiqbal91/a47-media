@@ -23,6 +23,7 @@ import {
 } from '@/components/clients/WorkspaceCompletionBanner'
 import { Lock } from 'lucide-react'
 import { WORKSPACE_LOCKED_REFUSAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
+import type { AppliedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 
 /**
  * O4 — the client onboarding flow, hosted at `/mission-control/onboard/[workspaceId]`.
@@ -111,7 +112,7 @@ export interface OnboardingFlowProps {
      * Which version the WRITER will generate from, and whether that version carries a confirmation.
      * `null` when the page could not resolve it — the card then makes no claim either way.
      */
-    applied: { versionId: string | null; confirmed: boolean } | null
+    applied: AppliedWriterConstraints | null
   }
 }
 

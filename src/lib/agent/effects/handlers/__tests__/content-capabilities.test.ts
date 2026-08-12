@@ -21,6 +21,7 @@ const PERSISTED_ARTICLE = {
   news_id: NEWS_ID,
   title: 'SpaceX Starship Booster Experiences Hard Splashdown',
   summary: 'The booster failed a controlled splashdown after five engines failed.',
+  research_posture: 'evergreen',
   sources: [{
     url: 'https://www.example.com/starship',
     title: 'Starship test flight',

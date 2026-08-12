@@ -10,7 +10,6 @@ import {
   READ_IMAGE_URL_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
-
 import type {
   AgentToolRegistration,
   RegistrationInput,
@@ -28,6 +27,57 @@ const workflowHttpUrl = (description?: string) => {
   const schema = z.string().regex(/^https?:\/\/[^\s]+$/i)
   return description ? schema.describe(description) : schema
 }
+
+const pipelineTextKind = z.enum(['article', 'non_article']).describe(
+  'Required for every new text request: article for reader-facing reported/editorial articles; non_article for scripts, captions, poems, social posts, newsletters, threads, and every other written form. Omit for non-text modalities.',
+)
+const pipelineInputShape = {
+  article_id: id('The news_id of the article to use'),
+  format_description: z.string().describe(
+    'The operator\'s desired format, in your words, as specifically as they expressed it.',
+  ),
+  target_words: z.number().optional().describe(
+    'Optional approximate length in words for text.',
+  ),
+  target_slides: z.number().optional().describe(
+    'Optional slide count for a carousel.',
+  ),
+  target_seconds: z.number().optional().describe(
+    'Optional duration in seconds for audio.',
+  ),
+  reference_images: z.array(z.string().trim().min(1).max(4_000)).max(6).optional().describe(
+    'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
+  ),
+}
+const currentPipelineInputShape = {
+  ...pipelineInputShape,
+  format_description: z.string().trim().min(1).describe(
+    'The operator\'s desired format, in your words, as specifically as they expressed it.',
+  ),
+}
+const legacyPipelineInputSchema = z.object({
+  ...pipelineInputShape,
+  modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
+    'Which kind of content to produce — this selects the generation machinery, not the exact format.',
+  ),
+  text_kind: pipelineTextKind.optional(),
+})
+const currentPipelineInputSchema = z.discriminatedUnion('modality', [
+  z.object({
+    ...currentPipelineInputShape,
+    modality: z.literal('text').describe(
+      'Written content. text_kind is required so article safeguards cannot be bypassed.',
+    ),
+    text_kind: pipelineTextKind,
+  }),
+  z.object({
+    ...currentPipelineInputShape,
+    modality: z.enum(['carousel', 'audio', 'image']).describe(
+      'Non-text generation machinery.',
+    ),
+    text_kind: pipelineTextKind.optional(),
+  }),
+])
 
 export function createAgentToolRegistry(
   register: (input: RegistrationInput) => AgentToolRegistration<unknown, unknown>,
@@ -67,29 +117,11 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'generate_full_pipeline',
+      version: 2,
+      replayInputSchemas: { 1: legacyPipelineInputSchema },
       description:
         'Generate content from an article through the full pipeline (select angle, storyboard, generate). You choose the MODALITY (which machinery runs) and describe the exact format the operator asked for. For text (modality "text") you are NOT limited to a fixed list — produce ANY written form the operator wants. Put their request verbatim in format_description. Use "carousel" for multi-slide graphics, "image" for a single graphic/infographic, "audio" for a podcast/voice piece. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
-      inputSchema: z.object({
-        article_id: id('The news_id of the article to use'),
-        modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
-          'Which kind of content to produce — this selects the generation machinery, not the exact format.',
-        ),
-        format_description: z.string().describe(
-          'The operator\'s desired format, in your words, as specifically as they expressed it.',
-        ),
-        target_words: z.number().optional().describe(
-          'Optional approximate length in words for text.',
-        ),
-        target_slides: z.number().optional().describe(
-          'Optional slide count for a carousel.',
-        ),
-        target_seconds: z.number().optional().describe(
-          'Optional duration in seconds for audio.',
-        ),
-        reference_images: z.array(z.string().trim().min(1).max(4_000)).max(6).optional().describe(
-          'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
-        ),
-      }),
+      inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: [

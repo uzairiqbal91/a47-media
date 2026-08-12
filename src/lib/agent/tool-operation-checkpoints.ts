@@ -51,9 +51,12 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
     research: z.object({
       articleId: checkpointId,
       sourceIds: checkpointIdList,
-      researchPosture,
+      researchPosture: researchPosture.optional(),
     }).strict(),
-    persist_article: z.object({ articleId: checkpointId, researchPosture }).strict(),
+    persist_article: z.object({
+      articleId: checkpointId,
+      researchPosture: researchPosture.optional(),
+    }).strict(),
   },
   search_articles: {},
   generate_full_pipeline: {

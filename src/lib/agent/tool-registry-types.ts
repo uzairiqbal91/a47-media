@@ -42,6 +42,8 @@ export interface AgentToolRegistration<I, O> {
   readonly version: number
   readonly description: string
   readonly inputSchema: z.ZodType<I>
+  /** Older command decoders retained only for already-issued durable calls. */
+  readonly replayInputSchemas: Readonly<Partial<Record<number, z.ZodType<unknown>>>>
   readonly outputSchema: z.ZodType<O>
   readonly safeOutputSchema: z.ZodType<unknown>
   readonly executionClass: ToolExecutionClass
@@ -58,8 +60,9 @@ export interface AgentToolRegistration<I, O> {
 }
 
 export type RegistrationInput = Omit<AgentToolRegistration<unknown, unknown>,
-  'version' | 'outputSchema' | 'safeOutputSchema' | 'operationCheckpoints'
+  'version' | 'replayInputSchemas' | 'outputSchema' | 'safeOutputSchema' | 'operationCheckpoints'
   | 'privateArgAllowedFields' | 'renderSafeResult'> & {
   version?: number
+  replayInputSchemas?: Readonly<Partial<Record<number, z.ZodType<unknown>>>>
   privateArgAllowedFields?: readonly string[]
 }

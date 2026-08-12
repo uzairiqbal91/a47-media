@@ -17,7 +17,10 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
   const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
   return { ...actual, resolveWorkspaceActor: vi.fn() }
 })
-vi.mock('@/lib/agent/tool-policy', () => ({ assertToolEnabled: vi.fn(async () => {}) }))
+vi.mock('@/lib/agent/tool-policy', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/agent/tool-policy')>()
+  return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
+})
 
 import { executeAgentTool, AGENT_TOOL_DEFINITIONS } from '@/lib/agent/agent-tools'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -34,10 +37,17 @@ function makeClient() {
   b.from = (t: string) => { table = t; return b }
   b.select = () => b
   b.eq = () => b
+  b.is = () => b
   b.order = () => b
   b.limit = () => b
   b.single = async () => (table === 'client_workspaces' ? { data: { lens_id: 'lens-1', agent_config: {} }, error: null } : { data: null, error: null })
-  b.maybeSingle = async () => (table === 'format_specs' ? { data: { id: 'carousel-spec-id' }, error: null } : { data: null, error: null })
+  b.maybeSingle = async () => (
+    table === 'format_specs'
+      ? { data: { id: 'carousel-spec-id' }, error: null }
+      : table === 'lenses'
+        ? { data: { id: 'lens-1', name: 'Canonical Master' }, error: null }
+        : { data: null, error: null }
+  )
   return b as never
 }
 
@@ -55,9 +65,15 @@ const attachment = `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png`
 describe('U2 — tool schema', () => {
   it('generate_full_pipeline exposes an OPTIONAL reference_images array', () => {
     const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
-    const props = def!.function.parameters.properties as Record<string, { type: string }>
-    expect(props.reference_images.type).toBe('array')
-    expect(def!.function.parameters.required as string[]).not.toContain('reference_images')
+    const variants = def!.function.parameters.oneOf as Array<{
+      properties: Record<string, { type: string }>
+      required: string[]
+    }>
+    expect(variants).not.toHaveLength(0)
+    for (const variant of variants) {
+      expect(variant.properties.reference_images.type).toBe('array')
+      expect(variant.required).not.toContain('reference_images')
+    }
   })
 })
 

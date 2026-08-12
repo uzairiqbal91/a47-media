@@ -30,6 +30,9 @@
 
 export type ContentModality = 'text' | 'carousel' | 'video' | 'audio' | 'image'
 
+/** Article-only hard gates may run only when this structured signal is explicit. */
+export type TextKind = 'article' | 'non_article'
+
 export const CONTENT_MODALITIES: ContentModality[] = [
   'text',
   'carousel',
@@ -42,6 +45,10 @@ export function isContentModality(v: unknown): v is ContentModality {
   return typeof v === 'string' && (CONTENT_MODALITIES as string[]).includes(v)
 }
 
+export function isTextKind(v: unknown): v is TextKind {
+  return v === 'article' || v === 'non_article'
+}
+
 /**
  * The free-form intent stamped onto `runs.metadata.format_intent`. Present only
  * for free-form runs (Stage 1: text); absent on every legacy automation/wizard
@@ -51,6 +58,8 @@ export interface FormatIntent {
   modality: ContentModality
   /** The operator's format request, verbatim — e.g. "a Shakespearean sonnet". */
   description: string
+  /** Structured text purpose; absent on legacy runs and irrelevant to non-text modalities. */
+  textKind?: TextKind
   /** Optional length target for text (words) — drives maxTokens + prompt guidance. */
   words?: number
   /** Optional carousel slide target (Stage 2). */
@@ -156,9 +165,13 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   const words = clampIntentInt(raw.words, INTENT_BOUNDS.maxWords)
   const slides = clampIntentInt(raw.slides, INTENT_BOUNDS.maxSlides)
   const seconds = clampIntentInt(raw.seconds, INTENT_BOUNDS.maxSeconds)
+  const textKind = raw.modality === 'text' && isTextKind(raw.textKind)
+    ? raw.textKind
+    : undefined
   return {
     modality: raw.modality,
     description,
+    ...(textKind ? { textKind } : {}),
     ...(words ? { words } : {}),
     ...(slides ? { slides } : {}),
     ...(seconds ? { seconds } : {}),

@@ -171,6 +171,7 @@ describe('production agent tool registry', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       expect(tool.version).toBeGreaterThanOrEqual(1)
       expect(tool.inputSchema).toBeInstanceOf(z.ZodType)
+      expect(tool.replayInputSchemas).toBeTypeOf('object')
       expect(tool.outputSchema).toBeInstanceOf(z.ZodType)
       expect(tool.safeOutputSchema).toBeInstanceOf(z.ZodType)
       expect(['read', 'local_cas', 'external_effect', 'async_effect', 'control']).toContain(tool.executionClass)
@@ -217,6 +218,31 @@ describe('production agent tool registry', () => {
     expect(research.inputSchema.safeParse({
       topic: 'Oil and the UAE',
       research_posture: 'breaking_news',
+    }).success).toBe(false)
+  })
+
+  it('versions the stricter pipeline command while retaining its v1 replay decoder', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const legacyTextArgs = {
+      article_id: 'article-1',
+      modality: 'text',
+      format_description: 'A concise article',
+    }
+
+    expect(pipeline.version).toBe(2)
+    expect(pipeline.inputSchema.safeParse(legacyTextArgs).success).toBe(false)
+    expect(pipeline.replayInputSchemas[1]?.safeParse(legacyTextArgs).success).toBe(true)
+    expect(pipeline.replayInputSchemas[2]).toBeUndefined()
+  })
+
+  it('rejects a whitespace-only v2 format description before it can erase structured article intent', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+
+    expect(pipeline.inputSchema.safeParse({
+      article_id: 'article-1',
+      modality: 'text',
+      text_kind: 'article',
+      format_description: '   ',
     }).success).toBe(false)
   })
 
@@ -441,6 +467,20 @@ describe('production agent tool registry', () => {
           expect(parsedExtra.success).toBe(false)
         }
       }
+    }
+  })
+
+  it('keeps version-1 research checkpoints compatible with pre-posture ledger rows', () => {
+    const registration = getAgentToolRegistration('research_topic')!
+    const legacy = {
+      research: { articleId: 'article-1', sourceIds: ['source-1'] },
+      persist_article: { articleId: 'article-1' },
+    }
+
+    for (const [operationKey, checkpoint] of Object.entries(legacy)) {
+      const contract = registration.operationCheckpoints[operationKey]!
+      expect(contract.schema.safeParse(checkpoint).success).toBe(true)
+      expect(contract.renderSafeCheckpoint(checkpoint)).toEqual(checkpoint)
     }
   })
 

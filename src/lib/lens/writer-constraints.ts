@@ -254,6 +254,8 @@ export type ConstraintsProvenance = 'confirmed' | 'house'
 export interface ResolvedWriterConstraints {
   constraints: DerivedConstraints
   provenance: ConstraintsProvenance
+  /** Which schema generation a person reviewed; null when the values are house defaults. */
+  confirmationCoverage: 'complete' | 'legacy' | null
   /**
    * The `lens_versions.id` the confirmation was written against, or null when nobody confirmed.
    *
@@ -685,6 +687,7 @@ export const HOUSE_DEFAULT_CONSTRAINTS: DerivedConstraints = {
 export const HOUSE_RESOLVED_CONSTRAINTS: ResolvedWriterConstraints = {
   constraints: HOUSE_DEFAULT_CONSTRAINTS,
   provenance: 'house',
+  confirmationCoverage: null,
   confirmedForVersionId: null,
 }
 
