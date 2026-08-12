@@ -26,12 +26,26 @@ interface MarkdownListItem {
   readonly tokens?: readonly MarkdownToken[]
 }
 
-function readerWords(text: string): number {
+export class ArticleRequirementsParseError extends Error {
+  constructor(cause: unknown) {
+    super('Could not parse article requirements Markdown')
+    this.name = 'ArticleRequirementsParseError'
+    this.cause = cause
+  }
+}
+
+const MARKDOWN_IMAGE = /!\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])/g
+
+function readerFacingText(text: string): string {
   return text
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(MARKDOWN_IMAGE, '')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/\[(?:\^)?\d{1,3}\]/g, '')
+    .replace(/\[\^[^\]]+\]/g, '')
     .replace(/[*_`~]/g, '')
+}
+
+function readerWords(text: string): number {
+  return readerFacingText(text)
     .trim()
     .split(/\s+/)
     .filter(Boolean)
@@ -50,7 +64,22 @@ function isReaderFacingParagraph(token: MarkdownToken): boolean {
   if (!text || /^\[\^[^\]]+\]:/.test(text)) return false
   // An image-only markdown paragraph has no prose to constrain. Its alt text is presentation
   // metadata, not article prose; mixed image/prose paragraphs retain their prose for counting.
-  return text.replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim().length > 0
+  return readerFacingText(text).trim().length > 0
+}
+
+function lexMarkdown(markdown: string): MarkdownToken[] {
+  try {
+    return marked.lexer(markdown, { gfm: true }) as unknown as MarkdownToken[]
+  } catch (cause) {
+    throw new ArticleRequirementsParseError(cause)
+  }
+}
+
+function readerFacingParagraphs(markdown: string): string[] {
+  return lexMarkdown(articleBodyBeforeSources(markdown))
+    .filter(isReaderFacingParagraph)
+    .map((token) => readerFacingText(token.text ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
 }
 
 function topLevelOpeningSummary(tokens: readonly MarkdownToken[]): MarkdownToken | null {
@@ -74,12 +103,7 @@ function topLevelOpeningSummary(tokens: readonly MarkdownToken[]): MarkdownToken
  * separately makes an edit to any later list (including Sources) fail parity as before.
  */
 export function withoutOpeningSummaryForRepairParity(markdown: string): string {
-  let tokens: MarkdownToken[]
-  try {
-    tokens = marked.lexer(markdown, { gfm: true }) as unknown as MarkdownToken[]
-  } catch {
-    return markdown
-  }
+  const tokens = lexMarkdown(markdown)
 
   let index = 0
   while (tokens[index]?.type === 'space') index += 1
@@ -95,6 +119,15 @@ export function withoutOpeningSummaryForRepairParity(markdown: string): string {
 }
 
 /**
+ * A repair may add or shorten the opening summary and re-wrap prose, but it must not rewrite the
+ * article's ordinary claims. Compare reader-facing paragraph text after whitespace normalisation:
+ * a paragraph split to meet a word cap remains equal, while a changed or added claim fails closed.
+ */
+export function readerFacingProseIsPreserved(before: string, after: string): boolean {
+  return readerFacingParagraphs(before).join(' ') === readerFacingParagraphs(after).join(' ')
+}
+
+/**
  * Check reader-facing markdown only. Headings, quotes, lists after the opening summary, images,
  * fenced code and structural Sources material are deliberately outside paragraph-word counting.
  */
@@ -102,16 +135,7 @@ export function validateArticleRequirements(
   markdown: string,
   requirements: ArticleRequirements,
 ): ArticleRequirementViolation[] {
-  let tokens: MarkdownToken[]
-  try {
-    tokens = marked.lexer(articleBodyBeforeSources(markdown), { gfm: true }) as unknown as MarkdownToken[]
-  } catch {
-    // A malformed markdown document cannot be proven compliant. Returning the required-summary
-    // violation fails the article closed without inventing a parser-specific error contract.
-    return requirements.openingSummary.enabled
-      ? [{ code: 'opening_summary_missing', actual: 0, expected: requirements.openingSummary.bulletCount }]
-      : []
-  }
+  const tokens = lexMarkdown(articleBodyBeforeSources(markdown))
 
   const violations: ArticleRequirementViolation[] = []
   const openingSummary = topLevelOpeningSummary(tokens)

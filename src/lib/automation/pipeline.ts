@@ -30,17 +30,18 @@ import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
-import { normalizeSources, appendFootnoteToTextContent, type Source } from '@/lib/content/sources'
+import { normalizeSources, appendFootnoteToTextContent, hasSourcesBlock, type Source } from '@/lib/content/sources'
 // ENG-275 — the writer must read the string the claim check judges. `buildVerifiedSet` is the
 // judge's OWN builder (`claim-check.ts`), called here rather than mirrored: a second implementation
 // of the same block would drift, and drift between these two is the whole defect being fixed.
 import { buildVerifiedSet } from '@/lib/content/claim-check'
 import { MAX_MULTI_SOURCE_BODY_LENGTH } from '@/lib/ai/grounded-judge'
-import { wrapUserContent } from '@/lib/ai/prompt-safety'
+import { wrapDocumentContent, wrapUserContent } from '@/lib/ai/prompt-safety'
 import { generateBodyImages } from '@/lib/content/body-images'
 import { isArticleTextRequest } from '@/lib/automation/article-text-format'
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import {
+  readerFacingProseIsPreserved,
   validateArticleRequirements,
   withoutOpeningSummaryForRepairParity,
   type ArticleRequirementViolation,
@@ -141,11 +142,17 @@ function markdownForTopicGate(content: unknown): string {
 
 const ARTICLE_REQUIREMENTS_REPAIR_SYSTEM = `You are a copy editor for a digital publication. Return only the complete repaired markdown article, with no commentary or code fence.`
 
+// The writer output is bounded by `maxTokens`; this derived character allowance leaves a generous
+// margin for normal UTF-16 article text while `wrapDocumentContent` still refuses any oversize body
+// instead of silently truncating the claims the repair is required to preserve.
+const REPAIR_DOCUMENT_CHARS_PER_WRITER_TOKEN = 8
+
 function articleRequirementsRepairPrompt(input: {
   body: string
   requirements: ArticleRequirements
   violations: readonly ArticleRequirementViolation[]
   protectedTopic: string
+  documentMaxChars: number
 }): string {
   return `## APPROVED ARTICLE REQUIREMENTS
 - Each reader-facing prose paragraph is at most ${input.requirements.maxParagraphWords} words.
@@ -163,7 +170,7 @@ ${input.requirements.openingSummary.enabled
 ${JSON.stringify(input.violations)}
 
 ## ARTICLE TO REPAIR
-${input.body}`
+${wrapDocumentContent('current_payload', input.body, input.documentMaxChars)}`
 }
 
 export interface PipelineResult {
@@ -1389,6 +1396,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
           requirements,
           violations: initialViolations,
           protectedTopic,
+          documentMaxChars: maxTokens * REPAIR_DOCUMENT_CHARS_PER_WRITER_TOKEN,
         })
         const repair = await callOpenRouterWithFinishReason(
           ARTICLE_REQUIREMENTS_REPAIR_SYSTEM,
@@ -1415,6 +1423,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
         const repairedBody = repair.content
         const repairedContent = replaceArticleBody(parsed, resolvedBody, repairedBody)
         const remainingViolations = validateArticleRequirements(repairedBody, requirements)
+        const proseIsPreserved = readerFacingProseIsPreserved(originalBody, repairedBody)
+        // `appendFootnoteToTextContent` deliberately treats every `Sources:` substring as already
+        // appended. Before that canonical append exists, a repair may not carry any such marker:
+        // otherwise a model-authored line could suppress the verified provenance footnote.
+        const repairCarriesSourcesMarker = hasSourcesBlock(repairedBody)
         const genericRegressions = furnitureRegressions(originalBody, repairedBody)
           .filter((regression) => (
             !requirements.openingSummary.enabled
@@ -1436,16 +1449,30 @@ Transform this storyboard into publish-ready content that matches the creator's 
           ...(writerDiagnosticsMetadata ?? {}),
           validation: {
             ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-            articleRequirements: remainingViolations.length === 0 && genericRegressions.length === 0 && residualRegressions.length === 0
+            articleRequirements: remainingViolations.length === 0
+              && proseIsPreserved
+              && !repairCarriesSourcesMarker
+              && genericRegressions.length === 0
+              && residualRegressions.length === 0
               ? 'corrected'
               : 'failed',
             topicAdherence: topicAdherence.ok ? 'passed' : 'failed',
           },
         }
         writerDiagnosticsMetadata = writerDiagnostics
-        if (remainingViolations.length > 0 || genericRegressions.length > 0 || residualRegressions.length > 0) {
+        if (
+          remainingViolations.length > 0
+          || !proseIsPreserved
+          || repairCarriesSourcesMarker
+          || genericRegressions.length > 0
+          || residualRegressions.length > 0
+        ) {
           await persistWriterDiagnostics(writerDiagnostics)
-          throw new Error('Article could not be generated to the approved requirements')
+          throw new Error(
+            repairCarriesSourcesMarker
+              ? 'Article requirements repair contained an unverified Sources block'
+              : 'Article could not be generated to the approved requirements without changing verified claims',
+          )
         }
         if (!topicAdherence.ok) {
           await persistWriterDiagnostics(writerDiagnostics)

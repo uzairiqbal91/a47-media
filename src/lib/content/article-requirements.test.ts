@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { marked } from 'marked'
 
 import type { ArticleRequirements } from '@/lib/lens/writer-constraints'
 import { validateArticleRequirements } from './article-requirements'
@@ -65,6 +66,8 @@ const FORTY_SIX_WORD_PARAGRAPH = openingSummary([
 ]) + `\n\n${words(46, 'overLimit')}`
 
 describe('validateArticleRequirements', () => {
+  afterEach(() => vi.restoreAllMocks())
+
   it('accepts 3 bullets of 35 words and 45-word prose', () => {
     expect(validateArticleRequirements(VALID_ARTICLE, DAMAN_REQUIREMENTS)).toEqual([])
   })
@@ -130,5 +133,31 @@ describe('validateArticleRequirements', () => {
       ...DAMAN_REQUIREMENTS,
       openingSummary: { ...DAMAN_REQUIREMENTS.openingSummary, enabled: false },
     })).toEqual([])
+  })
+
+  it('does not count named footnotes or reference-style image alt text as reader prose', () => {
+    const articleWithReaderFurniture = [
+      openingSummary([words(35, 'one'), words(35, 'two'), words(35, 'three')]),
+      '',
+      `${words(45, 'paragraph')} [^source-note]`,
+      '',
+      `![${words(46, 'imageAlt')}][oil-terminal]`,
+      '',
+      '[oil-terminal]: https://example.com/oil-terminal.jpg',
+      '[^source-note]: A named source footnote.',
+    ].join('\n')
+
+    expect(validateArticleRequirements(articleWithReaderFurniture, DAMAN_REQUIREMENTS)).toEqual([])
+  })
+
+  it('fails closed when the Markdown lexer cannot scan even if the summary is disabled', () => {
+    vi.spyOn(marked, 'lexer').mockImplementationOnce(() => {
+      throw new Error('lexer unavailable')
+    })
+
+    expect(() => validateArticleRequirements(words(45, 'paragraph'), {
+      ...DAMAN_REQUIREMENTS,
+      openingSummary: { ...DAMAN_REQUIREMENTS.openingSummary, enabled: false },
+    })).toThrow(/could not parse article requirements/i)
   })
 })
