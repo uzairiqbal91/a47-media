@@ -44,6 +44,7 @@ import { MAX_MULTI_SOURCE_BODY_LENGTH } from '@/lib/ai/grounded-judge'
 import { wrapDocumentContent, wrapUserContent } from '@/lib/ai/prompt-safety'
 import { generateBodyImages } from '@/lib/content/body-images'
 import {
+  isFixedBlogPostFormat,
   isArticleTextRequest,
   isScalarArticleTextRequest,
 } from '@/lib/automation/article-text-format'
@@ -84,7 +85,7 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
-import { isBlogPostOutput } from '@/types/text-content'
+import { blogPostOutputSchema, isBlogPostOutput } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
 import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from '@/lib/content/slop/lens-exemptions'
@@ -1259,6 +1260,23 @@ Transform this storyboard into publish-ready content that matches the creator's 
     let parsed = parseAIResponse(aiResponse)
     if (!parsed) {
       throw new Error('Failed to parse content: AI returned invalid JSON')
+    }
+
+    if (
+      isTextFormat
+      && isFixedBlogPostFormat(format.spec_name)
+      && !blogPostOutputSchema.safeParse(parsed).success
+    ) {
+      const writerDiagnostics = {
+        ...(writerDiagnosticsMetadata ?? {}),
+        validation: {
+          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
+          formatEnvelope: 'failed',
+        },
+      }
+      writerDiagnosticsMetadata = writerDiagnostics
+      await persistWriterDiagnostics(writerDiagnostics)
+      throw new Error('Fixed Blog output did not match the required Blog format; no content was saved.')
     }
 
     // Strip writer-emitted inline image placeholders (`[Image N: …]`, `[Photo: …]`) BEFORE anything

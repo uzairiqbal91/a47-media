@@ -166,22 +166,24 @@ function isUntrustedSourcesSectionLabel(text: string): boolean {
       renderedAsSectionLabel = true
     }
 
-    // Reduce inline markup inside an already-recognized block label to its rendered text shape.
-    // The URL destination is discarded; only the visible link label participates in the decision.
-    line = line
-      .replace(/<\/?(?:strong|b|em|i)\b[^>]*>/giu, '')
-      .replace(/\[([^\]\r\n]+)\]\([^\r\n]+\)/gu, '$1')
-      .replace(/(?:\*\*|__)([^\r\n]+?)(?:\*\*|__)/gu, '$1')
-      .trim()
-
-    const styledSources = line.match(/^(?:\*\*sources\*\*|__sources__|\[sources\]\([^\r\n]+\))(.*)$/iu)
-    if (styledSources) {
-      line = `Sources${styledSources[1]}`.trim()
-      renderedAsSectionLabel = true
+    // Reduce nested inline markup to rendered text before matching the reserved label grammar.
+    // Repeating covers combinations such as `**_Sources_**`; underscores inside ordinary words
+    // (for example `data_sources`) remain intact because only punctuation-bound runs are removed.
+    for (let pass = 0; pass < 3; pass += 1) {
+      const rendered = line
+        .replace(/<\/?(?:strong|b|em|i)\b[^>]*>/giu, '')
+        .replace(/\[([^\]\r\n]+)\]\([^\r\n]+\)/gu, '$1')
+        .replace(/(?<![\p{L}\p{N}])[*_]{1,3}|[*_]{1,3}(?![\p{L}\p{N}])/gu, '')
+        .trim()
+      if (rendered === line) break
+      line = rendered
     }
 
     if (/^sources\s*(?::[^\r\n]*)?$/iu.test(line)) return true
-    return renderedAsSectionLabel && /^sources\s*(?:&|and\b|[—–-])\s*\S.*$/iu.test(line)
+    if (renderedAsSectionLabel && /^sources\s*(?:&|and\b|[—–-])\s*\S.*$/iu.test(line)) {
+      return true
+    }
+    return /^sources\s*(?:(?:&|and\b)\s*(?:references?|citations?|further\s+reading|links?|bibliography)|[—–-]\s*(?:references?|citations?|further\s+reading|links?|bibliography))\s*(?::[^\r\n]*)?$/iu.test(line)
   })
 }
 

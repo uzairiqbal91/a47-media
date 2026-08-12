@@ -15,9 +15,9 @@ const TOPIC_FRAMING_WORDS = new Set([
   'shaping', 'story', 'today',
 ])
 const GENERIC_HEADING_WORDS = new Set([
-  'background', 'comparison', 'context', 'details', 'effect', 'effects', 'example', 'findings', 'foundations',
-  'implementation', 'implications', 'introduction', 'key', 'long', 'next', 'outlook', 'response',
-  'snapshot', 'term', 'timeline',
+  'background', 'built', 'comparison', 'context', 'details', 'effect', 'effects', 'example', 'findings',
+  'foundations', 'implementation', 'implications', 'infrastructure', 'introduction', 'key', 'long',
+  'next', 'outlook', 'response', 'snapshot', 'term', 'timeline',
 ])
 const MIN_SUBJECT_OVERLAP = 0.5
 const STRONG_SUBJECT_OVERLAP = 0.75
@@ -44,7 +44,8 @@ function originalTokens(value: string): string[] {
 }
 
 function subjectTokens(value: string): Set<string> {
-  return new Set(originalTokens(value)
+  const normalizedInitialisms = value.replace(/\b(?:[\p{L}]\.){2,}/gu, (match) => match.replace(/\./gu, ''))
+  return new Set(originalTokens(normalizedInitialisms)
     .filter((token) => token.length > 2 || /^[A-Z]{2,}$/u.test(token))
     .map((token) => token.toLocaleLowerCase('en'))
     .filter((token) => !TOPIC_STOP_WORDS.has(token)))
@@ -53,6 +54,13 @@ function subjectTokens(value: string): Set<string> {
 function firstH1(markdown: string): string | null {
   const match = markdown.match(/^#\s+(.+?)\s*$/m)
   return match?.[1]?.trim() || null
+}
+
+function withoutCanonicalSourceFootnote(markdown: string): string {
+  return markdown.replace(
+    /\n\n---\nSources:\n(?:\d+\. [^\r\n]+ — https?:\/\/\S+(?:\r?\n|$))+$/u,
+    '',
+  )
 }
 
 function proseParagraphs(markdown: string): string[] {
@@ -67,8 +75,8 @@ function proseParagraphs(markdown: string): string[] {
       // An opening bullet summary is one reader-facing unit. Collapsing only that first list keeps
       // three faithful summary bullets from outvoting an article body that has changed subject;
       // lists later in the article retain item-level coverage.
-      if (token.type === 'list' && paragraphs.length === 0) paragraphs.push(passages.join('\n'))
-      else paragraphs.push(...passages)
+      if (token.type === 'list' && paragraphs.length === 0) paragraphs.push(passages.join(' '))
+      else paragraphs.push(...passages.flatMap(sentencePassages))
     }
     return paragraphs
   } catch {
@@ -105,13 +113,45 @@ function renderedPassages(token: Token): string[] {
 }
 
 function sentencePassages(value: string): string[] {
-  const text = value.replace(/\s+/g, ' ').trim()
+  let text = value.replace(/\s+/g, ' ').trim()
   if (!text) return []
-  return text.split(/(?<=[.!?])\s+/u).map((sentence) => sentence.trim()).filter(Boolean)
+
+  // Protect punctuation that looks like a sentence boundary but is internal to ordinary prose.
+  const protectedPeriods: string[] = []
+  const protect = (match: string): string => {
+    const index = protectedPeriods.push(match) - 1
+    return `\uE000${index}\uE001`
+  }
+  text = text
+    .replace(/\b(?:[\p{L}]\.){2,}/gu, protect)
+    .replace(/\b(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St)\./giu, protect)
+    .replace(/\b\d+\.\d+\b/gu, protect)
+
+  const restore = (passage: string): string => passage.replace(/\uE000(\d+)\uE001/gu, (_match, index) => (
+    protectedPeriods[Number(index)] ?? ''
+  ))
+  const strongUnits = text
+    .split(/(?<=[.!?;:…。！？])\s+/u)
+    .map(restore)
+    .map((sentence) => sentence.trim())
+    .filter(Boolean)
+
+  return strongUnits
 }
 
 function structuredFieldPassages(value: string): string[] {
-  return proseParagraphs(value).flatMap(sentencePassages)
+  return proseParagraphs(value)
+}
+
+function nonTitleHeadings(markdown: string): string[] {
+  try {
+    return marked.lexer(markdown, { gfm: true })
+      .filter((token): token is Tokens.Heading => token.type === 'heading' && token.depth > 1)
+      .map((token) => token.text.trim())
+      .filter(Boolean)
+  } catch {
+    return []
+  }
 }
 
 function expandProtectedAcronyms(tokens: Set<string>, protectedTopic: string): void {
@@ -229,51 +269,116 @@ function tagKeepsSubject(protectedTopic: string, tag: string): boolean {
 function passagePivotsSubject(protectedTopic: string, passage: string): boolean {
   const overlap = subjectOverlap(protectedTopic, passage)
   return (hasNovelAcronym(protectedTopic, passage) && overlap < STRONG_SUBJECT_OVERLAP)
+    || (hasExplicitSubjectPivot(passage) && overlap < MIN_SUBJECT_OVERLAP)
     || (overlap >= MIN_SUBJECT_OVERLAP && !candidateRetainsEntities(protectedTopic, passage))
+}
+
+function hasExplicitSubjectPivot(passage: string): boolean {
+  return /\b(?:dominat\w*|central\s+(?:story|subject|focus)|focus\s+of\s+(?:every|this|the)\b|article\s+(?:focuses|is\s+about))\b/iu.test(passage)
+}
+
+function hasNovelProperName(protectedTopic: string, passage: string): boolean {
+  const protectedTokens = subjectTokens(protectedTopic)
+  return originalTokens(passage).slice(1).some((word) => {
+    if (!/^\p{Lu}[\p{L}'’-]{2,}$/u.test(word)) return false
+    const token = normalize(word)
+    return !protectedTokens.has(token)
+      && !TOPIC_FRAMING_WORDS.has(token)
+      && !GENERIC_HEADING_WORDS.has(token)
+  })
+}
+
+function safelyClosesContextualDetailRun(protectedTopic: string, passage: string): boolean {
+  const passageTokens = subjectTokens(passage)
+  const hasLexicalAnchor = [...protectedLexicalAnchors(protectedTopic)]
+    .filter((anchor) => !/^\d+$/u.test(anchor))
+    .some((anchor) => passageTokens.has(anchor))
+  return hasLexicalAnchor
+    && !passagePivotsSubject(protectedTopic, passage)
+    && !hasNovelProperName(protectedTopic, passage)
 }
 
 function contextStems(value: string): Set<string> {
   return new Set([...subjectTokens(value)]
     .filter((token) => !TOPIC_FRAMING_WORDS.has(token))
-    .map((token) => token.length >= 7 ? token.slice(0, 6) : token))
+    .map((token) => (
+      token === 'economic' ? 'economy'
+        : token.length > 4 && token.endsWith('ies') ? `${token.slice(0, -3)}y`
+          : token.length > 4 && token.endsWith('s') ? token.slice(0, -1)
+            : token
+    )))
 }
 
 function classifyContextualPassages(
   protectedTopic: string,
   passages: readonly string[],
+  maxBridgeLength: number,
 ): { faithful: string[]; related: string[]; unrelated: string[] } {
   const faithful: string[] = []
   const related: string[] = []
   const unrelated: string[] = []
-  const context = new Set<string>()
-  let previousWasRelated = false
+  const protectedContext = contextStems(protectedTopic)
+  const passageContext = passages.map((passage) => new Set(
+    [...contextStems(passage)].filter((token) => !protectedContext.has(token)),
+  ))
+  const trustedContext = new Set<string>()
+  const faithfulIndexes = new Set<number>()
 
-  for (const passage of passages) {
-    if (passageKeepsSubject(protectedTopic, passage)) {
-      faithful.push(passage)
-      contextStems(passage).forEach((stem) => context.add(stem))
-      previousWasRelated = true
+  passages.forEach((passage, index) => {
+    if (!passageKeepsSubject(protectedTopic, passage)) return
+    faithful.push(passage)
+    faithfulIndexes.add(index)
+    passageContext[index].forEach((token) => trustedContext.add(token))
+  })
+
+  const relatedIndexes = new Set<number>()
+  for (let pass = 0; pass < 2; pass += 1) {
+    passages.forEach((passage, index) => {
+      if (faithfulIndexes.has(index) || relatedIndexes.has(index)) return
+      if (passagePivotsSubject(protectedTopic, passage)) return
+      const shared = [...passageContext[index]].filter((token) => trustedContext.has(token))
+      if (shared.length === 0) return
+      if (shared.length >= 1) {
+        relatedIndexes.add(index)
+        related.push(passage)
+        if (shared.length >= 2) passageContext[index].forEach((token) => trustedContext.add(token))
+      }
+    })
+  }
+
+  const trustedIndexes = new Set([...faithfulIndexes, ...relatedIndexes])
+  for (let index = 0; index < passages.length;) {
+    if (trustedIndexes.has(index)) {
+      index += 1
       continue
     }
-
-    const stems = contextStems(passage)
-    const sharesContext = [...stems].some((stem) => context.has(stem))
-    const explicitlyContinues = /^(?:these|this|those|such|their|its)\b/iu.test(passage)
-      && previousWasRelated
-    const isBudgetEvidence = subjectTokens(protectedTopic).has('budget')
-      && /\b(?:allocat\w*|fund\w*|spend\w*|RM\s?\d|\d+(?:m|bn|billion|million))\b/iu.test(passage)
-    if (
-      !passagePivotsSubject(protectedTopic, passage)
-      && (sharesContext || explicitlyContinues || isBudgetEvidence)
-    ) {
-      related.push(passage)
-      stems.forEach((stem) => context.add(stem))
-      previousWasRelated = true
-      continue
-    }
-
-    unrelated.push(passage)
-    previousWasRelated = false
+    const start = index
+    while (index < passages.length && !trustedIndexes.has(index)) index += 1
+    const gap = passages.slice(start, index)
+    const topicEchoes = gap.filter((passage) => subjectOverlap(protectedTopic, passage) > 0)
+    const gapTokenCount = gap.reduce((count, passage) => count + subjectTokens(passage).size, 0)
+    const adjacentTokenCount = [passages[start - 1], passages[index]]
+      .filter((passage): passage is string => Boolean(passage))
+      .reduce((count, passage) => count + subjectTokens(passage).size, 0)
+    const boundedInterior = gap.length <= maxBridgeLength
+      && start > 0 && index < passages.length
+      && trustedIndexes.has(start - 1) && trustedIndexes.has(index)
+      // Neutral context must remain subordinate to the trusted prose surrounding it. Otherwise two
+      // very long unrelated sentences can dominate a short faithful lead and close while still
+      // exploiting the unit-count allowance.
+      && gapTokenCount * 2 <= adjacentTokenCount * 3
+    const boundedLead = gap.length === 1
+      && start === 0 && index < passages.length && trustedIndexes.has(index)
+    const boundedAnchoredTail = gap.length <= 3
+      && start > 0 && index === passages.length && trustedIndexes.has(start - 1)
+      && safelyClosesContextualDetailRun(protectedTopic, gap.at(-1) ?? '')
+    const boundedBridge = (boundedInterior || boundedLead || boundedAnchoredTail)
+      && !gap.some(hasExplicitSubjectPivot)
+      // A bounded bridge may carry one supporting mention, but repeated partial topic-token echoes
+      // are not neutral: they are the observed way an unrelated sense ("oil painting prices" or
+      // "budget airlines") hid between faithful lead and close passages.
+      && topicEchoes.length <= 1
+    if (!boundedBridge) unrelated.push(...gap)
   }
 
   return { faithful, related, unrelated }
@@ -285,14 +390,20 @@ function headingPivotsSubject(
   primaryPassages: readonly string[],
 ): boolean {
   if (passagePivotsSubject(protectedTopic, heading)) return true
-  // Headings are negative-only assertions. Use exact normalized words here: the looser prefix stems
-  // that help follow ordinary prose context would conflate unrelated words such as "transformed"
-  // and "transfers", allowing a visible subject-pivoted heading to pass.
-  const headingTokens = subjectTokens(heading)
-  const coreTokens = new Set(primaryPassages.flatMap((passage) => [...subjectTokens(passage)]))
-  if ([...headingTokens].some((token) => coreTokens.has(token))) return false
-  return [...headingTokens].some((token) => (
-    !GENERIC_HEADING_WORDS.has(token) && !TOPIC_FRAMING_WORDS.has(token)
+  const protectedVocabulary = contextStems(protectedTopic)
+  const faithfulVocabulary = new Set(primaryPassages
+    .filter((passage) => passageKeepsSubject(protectedTopic, passage))
+    .flatMap((passage) => [...contextStems(passage)]))
+  const meaningful = [...contextStems(heading)].filter((token) => (
+    !GENERIC_HEADING_WORDS.has(token)
+    && !GENERIC_HEADING_WORDS.has(`${token}s`)
+    && !TOPIC_FRAMING_WORDS.has(token)
+    && !['economic', 'economy', 'matter', 'matters', 'transformation'].includes(token)
+  ))
+  // A heading is a reader-visible assertion, so a protected word alone cannot bless unrelated
+  // qualifiers. Only topic vocabulary or vocabulary established by faithful prose is accounted.
+  return meaningful.some((token) => (
+    !protectedVocabulary.has(token) && !faithfulVocabulary.has(token)
   ))
 }
 
@@ -360,40 +471,60 @@ export function assessTopicAdherence(input: {
 
   const primaryPassages = (input.primaryPassages
     ? input.primaryPassages.flatMap(structuredFieldPassages)
-    : proseParagraphs(input.markdown))
+    : proseParagraphs(withoutCanonicalSourceFootnote(input.markdown)))
     .filter(Boolean)
-  if (!primaryPassages[0] || !passageKeepsSubject(protectedTopic, primaryPassages[0])) {
+  if (
+    !primaryPassages[0]
+    || !primaryPassages.slice(0, 2).some((passage) => passageKeepsSubject(protectedTopic, passage))
+  ) {
     return { ok: false, reason: 'subject_pivot' }
   }
 
-  if ((input.negativePassages ?? [])
+  const negativePassages = [
+    ...(input.negativePassages ?? []),
+    ...(input.primaryPassages ? [] : nonTitleHeadings(withoutCanonicalSourceFootnote(input.markdown))),
+    ...(input.primaryPassages ?? []).flatMap(nonTitleHeadings),
+  ]
+  if (negativePassages
     .some((passage) => headingPivotsSubject(protectedTopic, passage, primaryPassages))) {
     return { ok: false, reason: 'subject_pivot' }
   }
 
-  const contextual = input.primaryPassages
-    ? classifyContextualPassages(protectedTopic, primaryPassages)
-    : {
-        faithful: primaryPassages.filter((passage) => passageKeepsSubject(protectedTopic, passage)),
-        related: [],
-        unrelated: primaryPassages.filter(
-          (passage) => subjectOverlap(protectedTopic, passage) < MIN_SUBJECT_OVERLAP,
-        ),
-      }
+  const protectedContext = contextStems(protectedTopic)
+  const faithfulContext = new Set(primaryPassages
+    .filter((passage) => passageKeepsSubject(protectedTopic, passage))
+    .flatMap((passage) => [...contextStems(passage)])
+    .filter((token) => !protectedContext.has(token)))
+  const hasTopicLinkedHeading = negativePassages.some((heading) => {
+    const headingTokens = subjectTokens(heading)
+    const headingContext = [...contextStems(heading)].filter((token) => !protectedContext.has(token))
+    return [...protectedLexicalAnchors(protectedTopic)].some((anchor) => headingTokens.has(anchor))
+      && headingContext.some((token) => faithfulContext.has(token))
+  })
+  const contextual = classifyContextualPassages(
+    protectedTopic,
+    primaryPassages,
+    hasTopicLinkedHeading ? 4 : 2,
+  )
   const faithfulPassages = contextual.faithful
   const relatedPassages = [...faithfulPassages, ...contextual.related]
   const unrelatedPassages = contextual.unrelated
-  const pivotedPassages = primaryPassages.filter((passage) => passagePivotsSubject(protectedTopic, passage))
+  const pivotedPassages = unrelatedPassages
+    .filter((passage) => passagePivotsSubject(protectedTopic, passage))
   const faithfulTokenCount = faithfulPassages
     .reduce((count, passage) => count + subjectTokens(passage).size, 0)
   const unrelatedTokenCount = unrelatedPassages
     .reduce((count, passage) => count + subjectTokens(passage).size, 0)
   if (
-    pivotedPassages.length >= faithfulPassages.length
+    pivotedPassages.some(hasExplicitSubjectPivot)
+    || pivotedPassages.length >= faithfulPassages.length
     || unrelatedPassages.length > relatedPassages.length
     || (
       unrelatedPassages.length === relatedPassages.length
-      && unrelatedTokenCount > faithfulTokenCount
+      && (
+        unrelatedPassages.length > 1
+        || unrelatedTokenCount > faithfulTokenCount
+      )
     )
   ) {
     return { ok: false, reason: 'subject_pivot' }

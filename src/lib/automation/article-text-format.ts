@@ -7,6 +7,10 @@ export interface ArticleTextRequestContext {
 
 const FIXED_ARTICLE_FORMATS = new Set(['Blog Post Long', 'Blog Post Short'])
 
+export function isFixedBlogPostFormat(formatSpecName: string | null | undefined): boolean {
+  return typeof formatSpecName === 'string' && FIXED_ARTICLE_FORMATS.has(formatSpecName)
+}
+
 /**
  * True when the format is a fixed Blog article or sanitized format intent explicitly identifies
  * free-form text as an article.
@@ -22,7 +26,7 @@ export function isArticleTextRequest({
   intent,
   formatSpecName,
 }: ArticleTextRequestContext): boolean {
-  if (typeof formatSpecName === 'string' && FIXED_ARTICLE_FORMATS.has(formatSpecName)) return true
+  if (isFixedBlogPostFormat(formatSpecName)) return true
   if (intent) return intent.modality === 'text' && intent.textKind === 'article'
   return false
 }

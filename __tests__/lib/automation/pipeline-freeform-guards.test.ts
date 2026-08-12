@@ -585,6 +585,13 @@ describe('generateContentForRun final-writer diagnostics', () => {
   it.each([
     ['bare', 'Sources: model supplied'],
     ['structural', '---\nSources:\n1. Model supplied — https://unverified.example/source'],
+    ['plain colonless label', 'Sources'],
+    ['italicized colonless label', '*Sources*'],
+    ['plain combined colonless label', 'Sources & References'],
+    ['nested-emphasis colonless label', '***Sources***'],
+    ['nested mixed-emphasis label', '**_Sources_**'],
+    ['plain combined label with a colon', 'Sources & References: model supplied'],
+    ['styled combined label with a colon', '## *Sources & References*: model supplied'],
     ['standalone heading without a colon', '##   SOURCES'],
     ['emphasized Markdown label', '## **Sources**:'],
     ['linked Markdown label', '[Sources](https://unverified.example/source):'],
@@ -866,7 +873,10 @@ describe('generateContentForRun final-writer diagnostics', () => {
       content: {
         title: OIL_UAE,
         introduction: 'Oil remains important to the United Arab Emirates economy and public investment model.',
-        sections: [],
+        sections: [{
+          heading: 'Long-term role',
+          body: 'Oil income supports United Arab Emirates infrastructure and diversification.',
+        }],
         conclusion: 'Oil income supports United Arab Emirates diversification and long-term national planning.',
         meta_description: 'OPEC withdrawal negotiations dominate the next membership vote.',
         tags: ['OPEC exit', 'membership vote'],
@@ -1117,6 +1127,97 @@ describe('generateContentForRun final-writer diagnostics', () => {
     expect(contentInserts).toHaveLength(1)
   })
 
+  it.each([
+    ['introduction', {
+      title: OIL_UAE,
+      sections: [{
+        heading: 'Long-term role',
+        body: 'Oil income supports United Arab Emirates infrastructure and diversification.',
+      }],
+      conclusion: 'Oil remains important to the United Arab Emirates economy and public investment.',
+    }],
+    ['sections', {
+      title: OIL_UAE,
+      introduction: 'Oil remains important to the United Arab Emirates economy and public investment.',
+      conclusion: 'Oil income supports United Arab Emirates infrastructure and diversification.',
+    }],
+  ])('rejects a fixed Blog missing its required %s field before generic body fallback', async (_field, content) => {
+    mockDetailedCompletion.mockResolvedValue({
+      content: JSON.stringify({
+        generation_meta: { format: 'Blog Post Long' },
+        content,
+        quality_checks: {},
+      }),
+      finishReason: 'stop',
+      model: 'anthropic/claude-sonnet-4.5',
+      usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+    })
+    const { client, contentInserts } = makeEvergreenArticleClient({
+      confirmedRequirements: true,
+      formatIntent: false,
+      formatSpec: { spec_name: 'Blog Post Long', format: 'text' },
+    })
+
+    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/Blog.*format/i)
+    expect(contentInserts).toHaveLength(0)
+  })
+
+  it.each([
+    ['Blog Post Short', 'generation metadata', {
+      content: {
+        title: OIL_UAE,
+        introduction: 'Oil remains important to the United Arab Emirates economy and public investment.',
+        sections: [{
+          heading: 'Long-term role',
+          body: 'Oil income supports United Arab Emirates infrastructure and diversification.',
+        }],
+        conclusion: 'Oil remains important to the United Arab Emirates economy and public investment.',
+      },
+      quality_checks: {},
+    }],
+    ['Blog Post Long', 'a nonblank introduction', {
+      generation_meta: { format: 'Blog Post Long' },
+      content: {
+        title: OIL_UAE,
+        introduction: '   ',
+        sections: [{
+          heading: 'Long-term role',
+          body: 'Oil income supports United Arab Emirates infrastructure and diversification.',
+        }],
+        conclusion: 'Oil remains important to the United Arab Emirates economy and public investment.',
+      },
+      quality_checks: {},
+    }],
+    ['Blog Post Long', 'at least one section', {
+      generation_meta: { format: 'Blog Post Long' },
+      content: {
+        title: OIL_UAE,
+        introduction: 'Oil remains important to the United Arab Emirates economy and public investment.',
+        sections: [],
+        conclusion: 'Oil income supports United Arab Emirates infrastructure and diversification.',
+      },
+      quality_checks: {},
+    }],
+  ])('rejects %s without %s and records envelope diagnostics', async (specName, _case, output) => {
+    mockDetailedCompletion.mockResolvedValue({
+      content: JSON.stringify(output),
+      finishReason: 'stop',
+      model: 'anthropic/claude-sonnet-4.5',
+      usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+    })
+    const { client, runUpdates, contentInserts } = makeEvergreenArticleClient({
+      confirmedRequirements: true,
+      formatIntent: false,
+      formatSpec: { spec_name: specName, format: 'text' },
+    })
+
+    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/Blog.*format/i)
+    expect(contentInserts).toHaveLength(0)
+    const diagnostics = (runUpdates.at(-1)?.metadata as Record<string, unknown>)
+      .writer_diagnostics as Record<string, unknown>
+    expect(diagnostics).toMatchObject({ validation: { formatEnvelope: 'failed' } })
+  })
+
   it('rejects a Blog section body array that the renderer would otherwise display', async () => {
     const output = {
       generation_meta: { format: 'Blog Post Long' },
@@ -1148,7 +1249,7 @@ describe('generateContentForRun final-writer diagnostics', () => {
       formatSpec: { spec_name: 'Blog Post Long', format: 'text' },
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
+    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/Blog.*format/i)
     expect(contentInserts).toHaveLength(0)
   })
 

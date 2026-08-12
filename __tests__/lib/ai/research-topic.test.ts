@@ -436,6 +436,373 @@ describe('protected-topic adherence', () => {
     })).toEqual({ ok: false, reason: 'subject_pivot' })
   })
 
+  it('rejects an unrelated scalar H2 even when every prose paragraph remains faithful', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        '## Football transfers dominate the Premier League',
+        '',
+        'Oil revenue still supports United Arab Emirates investment and diversification.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not excuse an unrelated H2 because one incidental word appears in faithful prose', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped United Arab Emirates investment and diversification for decades.',
+        '',
+        '## Football investment strategies dominate Premier League transfers',
+        '',
+        'Oil revenue still supports the United Arab Emirates economy.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not excuse a short unrelated H2 at the incidental-token threshold', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped United Arab Emirates investment and diversification for decades.',
+        '',
+        '## Football investment outlook',
+        '',
+        'Oil revenue still supports the United Arab Emirates economy.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('accepts a faithful scalar H2 that paraphrases the protected subject', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        '## Economic transformation',
+        '',
+        'Oil revenue financed infrastructure and diversification across the United Arab Emirates.',
+      ].join('\n'),
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects a scalar paragraph whose protected-topic sentence masks an off-topic majority', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy. Football transfers now dominate the Premier League. Clubs are negotiating striker contracts. League fixtures and championship results drive the article.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not discard two long off-topic sentence units as a neutral interior bridge', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\n${[
+        'Oil matters to the United Arab Emirates.',
+        'Football transfers across Europe involve agents, clubs, expensive contracts, league rules, transfer windows, supporters, coaches, and players competing throughout an eventful season.',
+        'Championship fixtures and tournament results attract millions of viewers while broadcast rights, stadium crowds, sponsorship agreements, team tactics, and player injuries occupy weekly discussion.',
+        'Oil remains important to the United Arab Emirates.',
+      ].join(' ')}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    'Oil has shaped the United Arab Emirates economy: football transfers dominate the Premier League, clubs negotiate striker contracts, and championship fixtures drive this article.',
+    'Oil has shaped the United Arab Emirates economy… Football transfers dominate the Premier League。 Clubs negotiate striker contracts。 Championship fixtures drive this article。',
+  ])('rejects an off-topic scalar majority packed behind rendered sentence separators', (paragraph) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\n${paragraph}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    'The U.S. oil sector offers a comparison, while oil has shaped the United Arab Emirates economy.',
+    'Dr. Smith explains how oil has shaped the United Arab Emirates economy.',
+    'The U.A.E. oil policy shows how oil has shaped the United Arab Emirates economy.',
+  ])('does not split a faithful scalar lead at an abbreviation: %s', (lead) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\n${lead}\n\nOil revenue supports United Arab Emirates investment.`,
+    })).toEqual({ ok: true })
+  })
+
+  it('accepts a dotted protected acronym in a faithful scalar lead', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'UAE oil policy',
+      posture: 'evergreen',
+      markdown: '# UAE oil policy\n\nThe U.A.E. oil policy continues to shape public investment.',
+    })).toEqual({ ok: true })
+  })
+
+  it('accepts a thematic hook when the next sentence explicitly names the protected subject', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\nFew resources have changed a nation so profoundly. Oil has shaped the United Arab Emirates economy for decades.`,
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects a semantic collision that repeats a protected word with an unrelated meaning', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        'Oil painting shaped European art and museum collections.',
+        'Oil painting shaped European art and museum collections.',
+        'Oil painting shaped European art and museum collections.',
+      ].join('\n\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    {
+      topic: 'Oil prices in the United Arab Emirates',
+      lead: 'Oil prices affect the United Arab Emirates economy.',
+      pivot: 'Oil painting prices rose at European auctions.',
+      close: 'Oil prices still influence United Arab Emirates public revenue.',
+    },
+    {
+      topic: 'Malaysia Budget 2026 housing measures',
+      lead: 'Malaysia Budget 2026 introduces housing measures.',
+      pivot: 'Budget airlines expanded routes across Europe.',
+      close: 'Malaysia Budget 2026 housing measures still support first-time buyers.',
+    },
+  ])('rejects a repeated semantic collision for $topic', ({ topic, lead, pivot, close }) => {
+    expect(assessTopicAdherence({
+      protectedTopic: topic,
+      posture: 'evergreen',
+      markdown: `# ${topic}\n\n${lead}\n\n${pivot}\n\n${pivot}\n\n${close}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not combine different single-anchor collisions into trusted context', () => {
+    const topic = 'Malaysia Budget 2026 housing measures'
+    expect(assessTopicAdherence({
+      protectedTopic: topic,
+      posture: 'evergreen',
+      markdown: [
+        `# ${topic}`,
+        '',
+        'Malaysia Budget 2026 introduces housing measures for first-time buyers.',
+        '',
+        'Budget airlines expanded routes across Europe.',
+        '',
+        'Housing prices climbed in central London.',
+        '',
+        'The 2026 football season begins next month.',
+        '',
+        'Malaysia Budget 2026 housing measures still support first-time buyers.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    'For example, football transfers dominate the Premier League.',
+    'This week, football transfers dominate the Premier League.',
+    'Those football transfers dominate the Premier League.',
+  ])('does not let contextual framing launder a subject pivot: %s', (pivot) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\nOil has shaped the United Arab Emirates economy. ${pivot}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not ignore unrelated prose merely because faithful passages surround it', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        'Football transfers are the focus of every section.',
+        '',
+        'League contracts concern clubs and players.',
+        '',
+        'Oil revenue still supports United Arab Emirates investment.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not ignore a neutral off-topic majority surrounded by faithful prose', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        'Football transfers concern clubs and players.',
+        '',
+        'League contracts determine salaries and transfer fees.',
+        '',
+        'Championship fixtures attract supporters each weekend.',
+        '',
+        'Oil revenue still supports United Arab Emirates investment.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not let repeated support framing launder an off-topic scalar sentence majority', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy. Football transfers provide supporting context, not the topic. League contracts provide evidence for this subject. Championship fixtures illustrate this topic.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('accepts faithful scalar detail sentences that continue the protected subject context', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy and public investment model for decades.',
+        '',
+        'Hydrocarbon income financed infrastructure and economic diversification across the federation.',
+        '',
+        'Those export revenues underwrote roads, ports, schools, and new industries.',
+        '',
+        'Oil therefore remains important to the United Arab Emirates even as its economy diversifies.',
+      ].join('\n'),
+    })).toEqual({ ok: true })
+  })
+
+  it('accepts faithful scalar infrastructure details under a topic-linked heading', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        '## Infrastructure built with oil revenue',
+        '',
+        'Roads, ports, hospitals, and schools expanded across the federation.',
+        'These assets supported trade and public services.',
+        'Airports connected the country to global markets.',
+        'Utilities and factories enabled economic diversification.',
+        '',
+        'Oil revenue therefore remains central to the United Arab Emirates development model.',
+      ].join('\n'),
+    })).toEqual({ ok: true })
+  })
+
+  it('does not let a semantic-collision heading widen a neutral bridge', () => {
+    const topic = 'Oil prices in the United Arab Emirates'
+    expect(assessTopicAdherence({
+      protectedTopic: topic,
+      posture: 'evergreen',
+      markdown: [
+        `# ${topic}`,
+        '',
+        'Oil prices affect the United Arab Emirates economy.',
+        '',
+        '## Oil painting prices',
+        '',
+        'European galleries expanded their collections.',
+        'Auction houses promoted modern canvases.',
+        'Museum curators catalogued new acquisitions.',
+        'Collectors raised bids for abstract art.',
+        '',
+        'Oil prices still influence United Arab Emirates public revenue.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects a semantic-collision heading even when all prose is faithful', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        '## Oil painting techniques',
+        '',
+        'Oil revenue still supports United Arab Emirates investment.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not let trusted prose vocabulary mask an unrelated heading qualifier', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped United Arab Emirates investment for decades.',
+        '',
+        '## Oil painting investment',
+        '',
+        'Oil revenue still supports United Arab Emirates investment.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects an unrelated heading embedded inside a structured primary field', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}`,
+      primaryPassages: [
+        'Oil has shaped the United Arab Emirates economy.\n\n## Football transfers dominate the Premier League\n\nOil revenue still supports United Arab Emirates investment.',
+      ],
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects unrelated defence spending laundered as Malaysia Budget evidence', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'Malaysia Budget 2026 housing measures',
+      posture: 'evergreen',
+      markdown: [
+        '# Malaysia Budget 2026 housing measures',
+        '',
+        'Malaysia Budget 2026 introduces housing measures for first-time buyers.',
+        'RM50bn will fund fighter jets and naval vessels.',
+        'Defence spending will expand military bases.',
+        'A further allocation will buy missiles and surveillance aircraft.',
+        'Military procurement now dominates this article.',
+      ].join('\n\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
   it.each([
     [
       'list items',
