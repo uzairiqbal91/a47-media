@@ -22,6 +22,7 @@ import { ImageDropZone } from './video-form/ImageDropZone'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
 import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { getVideoPromptGuideUrl } from '@/lib/ai/video-prompt-guides'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 interface VideoGeneratorFormProps {
@@ -641,6 +642,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         hasSeedanceVideoInput ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
       )
   const totalCreditCost = perVideoCost * quantity
+  const seedancePromptGuideUrl = getVideoPromptGuideUrl(selectedModelId)
 
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
   const hasRatio = 'ratio' in modelOptions
@@ -719,7 +721,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             )}
             {isSeedance2Model && (
               <a
-                href="https://docs.byteplus.com/en/docs/ModelArk/2222480"
+                href={seedancePromptGuideUrl ?? undefined}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
