@@ -494,6 +494,107 @@ describe('generateContentForRun final-writer diagnostics', () => {
     })).toEqual({ ok: true })
   })
 
+  it('repairs a 46-word Daman paragraph before persisting an OPEC-supported evergreen article', async () => {
+    const overlongParagraph = [
+      'Oil has shaped the United Arab Emirates economy for decades, while OPEC decisions provide supporting context.',
+      'Export revenue funds infrastructure, public services, diversification, and long-term planning across the federation.',
+      'This enduring relationship shows why oil remains central to national development and economic resilience over many generations.',
+    ].join(' ')
+    const openingSummary = [
+      '- Oil has shaped the United Arab Emirates economy for decades, with OPEC decisions providing supporting market context.',
+      '- Oil revenue supports United Arab Emirates infrastructure, diversification, and long-term economic planning.',
+      '- OPEC developments inform market conditions without replacing the oil and United Arab Emirates subject.',
+    ]
+    const invalidBody = [...openingSummary, '', overlongParagraph].join('\n')
+    const repairedBody = [
+      ...openingSummary,
+      '',
+      'Oil has shaped the United Arab Emirates economy for decades, while OPEC decisions provide supporting context.',
+      '',
+      'Export revenue funds infrastructure, public services, diversification, and long-term planning across the federation. This enduring relationship shows why oil remains central to national development and economic resilience over many generations.',
+    ].join('\n')
+    mockDetailedCompletion
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ content: { title: OIL_UAE, body: invalidBody, metadata: {} } }),
+        finishReason: 'stop',
+        model: 'anthropic/claude-sonnet-4.5',
+        usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      })
+      .mockResolvedValueOnce({
+        content: repairedBody,
+        finishReason: 'stop',
+        model: 'anthropic/claude-sonnet-4.5',
+        usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      })
+    const { client, contentInserts } = makeEvergreenArticleClient({
+      confirmedRequirements: true,
+      sources: [OPEC_EXIT_SOURCE],
+    })
+
+    await generateContentForRun(RUN_ID, client as never)
+
+    expect(validateArticleRequirements(invalidBody, DAMAN_REQUIREMENTS)).toContainEqual({
+      code: 'paragraph_words', index: 0, actual: 46, max: 45,
+    })
+    expect(contentInserts[0]?.content).toEqual(expect.objectContaining({
+      content: expect.objectContaining({ body: expect.stringContaining(repairedBody) }),
+    }))
+    expect(validateArticleRequirements(repairedBody, DAMAN_REQUIREMENTS)).toEqual([])
+  })
+
+  it('repairs a 36-word Daman opening-summary bullet before persisting an OPEC-supported evergreen article', async () => {
+    const overlongBullet = [
+      'Oil', 'guides', 'the', 'United', 'Arab', 'Emirates', 'while', 'OPEC', 'decisions',
+      ...Array.from({ length: 27 }, () => 'context'),
+    ].join(' ')
+    const repairedBullet = [
+      'Oil', 'guides', 'the', 'United', 'Arab', 'Emirates', 'while', 'OPEC', 'decisions',
+      ...Array.from({ length: 26 }, () => 'context'),
+    ].join(' ')
+    const paragraph = 'Oil has shaped the United Arab Emirates economy for decades, while OPEC decisions provide supporting context.'
+    const invalidBody = [
+      `- ${overlongBullet}`,
+      '- Oil revenue supports United Arab Emirates infrastructure, diversification, and long-term economic planning.',
+      '- OPEC developments inform market conditions without replacing the oil and United Arab Emirates subject.',
+      '',
+      paragraph,
+    ].join('\n')
+    const repairedBody = [
+      `- ${repairedBullet}`,
+      '- Oil revenue supports United Arab Emirates infrastructure, diversification, and long-term economic planning.',
+      '- OPEC developments inform market conditions without replacing the oil and United Arab Emirates subject.',
+      '',
+      paragraph,
+    ].join('\n')
+    mockDetailedCompletion
+      .mockResolvedValueOnce({
+        content: JSON.stringify({ content: { title: OIL_UAE, body: invalidBody, metadata: {} } }),
+        finishReason: 'stop',
+        model: 'anthropic/claude-sonnet-4.5',
+        usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      })
+      .mockResolvedValueOnce({
+        content: repairedBody,
+        finishReason: 'stop',
+        model: 'anthropic/claude-sonnet-4.5',
+        usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+      })
+    const { client, contentInserts } = makeEvergreenArticleClient({
+      confirmedRequirements: true,
+      sources: [OPEC_EXIT_SOURCE],
+    })
+
+    await generateContentForRun(RUN_ID, client as never)
+
+    expect(validateArticleRequirements(invalidBody, DAMAN_REQUIREMENTS)).toContainEqual({
+      code: 'opening_summary_bullet_words', index: 0, actual: 36, max: 35,
+    })
+    expect(contentInserts[0]?.content).toEqual(expect.objectContaining({
+      content: expect.objectContaining({ body: expect.stringContaining(repairedBody) }),
+    }))
+    expect(validateArticleRequirements(repairedBody, DAMAN_REQUIREMENTS)).toEqual([])
+  })
+
   it('persists only compliant repaired text', async () => {
     const protectedTopic = 'The importance of oil for the United Arab Emirates'
     const invalidDraft = [
