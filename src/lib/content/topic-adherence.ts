@@ -8,6 +8,8 @@ const TOPIC_STOP_WORDS = new Set([
   'a', 'an', 'and', 'as', 'at', 'by', 'for', 'from', 'how', 'in', 'is', 'of', 'on', 'the', 'to',
   'what', 'why', 'with',
 ])
+const MIN_SUBJECT_OVERLAP = 0.5
+const STRONG_SUBJECT_OVERLAP = 0.75
 
 function normalize(value: string): string {
   return value
@@ -106,13 +108,19 @@ export function assessTopicAdherence(input: {
   // A new acronym in an evergreen headline is a strong signal that a supporting organisation or
   // event has become the lead subject (the observed failure was an OPEC-exit story replacing the
   // requested oil/UAE explainer).
-  if (hasNovelAcronym(protectedTopic, title) || overlapRatio < 0.5) {
+  if (hasNovelAcronym(protectedTopic, title) || overlapRatio < MIN_SUBJECT_OVERLAP) {
     return { ok: false, reason: 'subject_pivot' }
   }
   if (!exactTitle) return { ok: false, reason: 'title_mismatch' }
 
   const lead = firstLeadSentence(input.markdown)
-  if (!lead || hasNovelAcronym(protectedTopic, lead) || subjectOverlap(protectedTopic, lead) < 0.5) {
+  const leadOverlap = lead ? subjectOverlap(protectedTopic, lead) : 0
+  const novelLeadAcronym = lead ? hasNovelAcronym(protectedTopic, lead) : false
+  if (
+    !lead
+    || leadOverlap < MIN_SUBJECT_OVERLAP
+    || (novelLeadAcronym && leadOverlap < STRONG_SUBJECT_OVERLAP)
+  ) {
     return { ok: false, reason: 'subject_pivot' }
   }
 

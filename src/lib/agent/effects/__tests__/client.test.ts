@@ -48,6 +48,7 @@ const researchCheckpointResponse = {
   result: {
     articleId: 'article-1',
     sourceIds: ['source-1'],
+    researchPosture: 'current_news',
   },
 } as const
 

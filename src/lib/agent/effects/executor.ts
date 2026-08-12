@@ -538,9 +538,15 @@ export function createHandlerEffects(input: {
       ) {
         throw new AgentEffectExecutorError('INVALID_HANDLER_RESULT', 500)
       }
+      const retryableDatabaseRead = operationState === 'claimed'
+        && !submissionStarted
+        && safeError.code === 'DATABASE_UNAVAILABLE'
+        && safeError.retryable === true
       const newState = operationState === 'claimed' && submissionStarted
         ? 'indeterminate'
-        : 'failed'
+        : retryableDatabaseRead
+          ? 'pending'
+          : 'failed'
       await input.ledger.completeOperation({
         ...transitionInput(),
         newState,

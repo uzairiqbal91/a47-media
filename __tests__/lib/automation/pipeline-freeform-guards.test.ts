@@ -417,7 +417,7 @@ describe('generateContentForRun final-writer diagnostics', () => {
       content: JSON.stringify({
         content: {
           title: 'The importance of oil for the United Arab Emirates',
-          body: 'Oil has shaped the UAE economy, public finances, and international role for decades. Recent OPEC decisions illustrate that continuing importance without replacing the article subject.',
+          body: 'Oil has shaped the UAE economy for decades, with OPEC production quotas influencing policy. That evidence illustrates oil\'s continuing importance without replacing the article subject.',
           metadata: {},
         },
       }),

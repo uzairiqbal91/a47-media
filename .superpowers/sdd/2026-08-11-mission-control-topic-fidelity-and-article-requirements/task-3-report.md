@@ -87,3 +87,52 @@ git diff --check
 ```
 
 The pre-existing unstaged `package-lock.json` remains excluded and its SHA-1 remains `78be02697bf733e7c73d6dfd5a9cdfc9c306c91f`.
+
+## Review Fix Round 2
+
+### Findings addressed
+
+- Preserved a pre-submit, retryable `DATABASE_UNAVAILABLE` settlement as `pending` in the operation ledger. The handler still returns the same retryable error to the caller, and a later claim can execute and settle the same operation row as `succeeded`. Post-submission failures retain the existing `indeterminate` protection, and unrelated errors remain terminal `failed`.
+- Changed lead acronym handling from an unconditional veto to corroborating pivot evidence. A novel acronym only rejects a lead whose protected-subject overlap is below the stronger threshold. Oil/UAE-led first sentences may therefore cite OPEC, and ordinary GDP/IMF context passes, while the exact-title OPEC-led pivot remains rejected at both research and final persistence gates.
+- Added the read-only pre-deploy catalog probe `scripts/compliance/news-research-posture-predeploy.sql` and the hard-block release checklist `docs/runbooks/news-research-posture-predeploy.md` for the nullable `public.news.research_posture` text column and its validated named CHECK constraint.
+- Updated the Task 3 research checkpoint transport fixture to include the required `researchPosture`, keeping client contract coverage aligned with the durable schema.
+
+### TDD evidence
+
+The initial focused run failed with four expected behavioral failures:
+
+- ledger settlement changed retryable `DATABASE_UNAVAILABLE` to terminal `failed` instead of reopening it as `pending`;
+- a strongly oil/UAE-led sentence mentioning OPEC failed;
+- a strongly oil/UAE-led sentence using GDP and IMF context failed;
+- the equivalent OPEC-supporting final article failed before persistence.
+
+After the implementation, the focused command passed 106 tests. The broader verification first exposed the pre-existing Task 3 transport fixture omission (`researchPosture` absent), then passed after that fixture was brought into contract:
+
+```text
+npm test -- __tests__/lib/ai/research-topic.test.ts src/lib/agent/effects/handlers/__tests__/content.test.ts src/lib/agent/effects/handlers/__tests__/content-capabilities.test.ts src/lib/agent/effects/__tests__/operation-settlement.test.ts src/lib/agent/__tests__/tool-registry.test.ts src/lib/automation/__tests__/prepare-run-adhoc.test.ts src/lib/automation/__tests__/prepare-run-regenerate-window.test.ts __tests__/lib/automation/pipeline-freeform-guards.test.ts src/lib/agent/effects/__tests__/client.test.ts src/lib/agent/effects/__tests__/handler-safe-error.test.ts
+
+Test Files  10 passed (10)
+Tests       190 passed (190)
+```
+
+Additional verification:
+
+```text
+npx tsc --noEmit --pretty false
+# exit 0
+```
+
+### Schema release gate
+
+The probe was validated against a temporary local PostgreSQL 15 cluster using the actual migration:
+
+- positive control after applying `supabase/migrations/20260812_news_research_posture.sql`: exit 0 with `PASS: public.news.research_posture schema dependency is ready`;
+- negative control after dropping `news_research_posture_check`: non-zero exit, correctly blocking release.
+
+No production or external migration was applied. **Release remains blocked** until an authorized operator applies the migration to the exact target and records a successful run of:
+
+```bash
+psql "$A47_TARGET_DATABASE_URL" --set=ON_ERROR_STOP=1 --file=scripts/compliance/news-research-posture-predeploy.sql
+```
+
+The Supabase platform changelog was checked on 2026-08-12; no relevant breaking change alters this direct PostgreSQL catalog verification or migration-order requirement.

@@ -6,9 +6,10 @@ import {
   resolveResearchPosture,
   type ContentEffectCapabilities,
 } from '../content'
-import type {
-  AgentEffectHandlerContext,
-  AgentEffectHandlerEffects,
+import {
+  AgentEffectExecutorError,
+  type AgentEffectHandlerContext,
+  type AgentEffectHandlerEffects,
 } from '../../executor'
 
 const TASK_ID = '10000000-0000-4000-8000-000000000001'
@@ -234,6 +235,28 @@ describe('content effect handlers', () => {
       code: 'DATABASE_UNAVAILABLE',
       status: 503,
     })
+  })
+
+  it('passes a retryable posture lookup failure through handler settlement', async () => {
+    const caps = capabilities()
+    const unavailable = new AgentEffectExecutorError(
+      'DATABASE_UNAVAILABLE',
+      503,
+      undefined,
+      'Workspace research posture could not be read; retry.',
+    )
+    vi.mocked(caps.research).mockRejectedValueOnce(unavailable)
+    const api = effects({})
+
+    await expect(createContentEffectHandlers(caps).research_topic!(context(
+      'research_topic',
+      'research',
+      { topic: 'Oil and the UAE' },
+      api,
+    ))).rejects.toBe(unavailable)
+
+    expect(api.markFailed).toHaveBeenCalledWith(unavailable)
+    expect(api.markSucceeded).not.toHaveBeenCalled()
   })
 
   it('keeps the registered nine-operation pipeline order stable', () => {

@@ -361,6 +361,23 @@ describe('protected-topic adherence', () => {
     })).toEqual({ ok: true })
   })
 
+  it.each([
+    [
+      'OPEC evidence',
+      'Oil has shaped the UAE economy for decades, with OPEC production quotas influencing policy.',
+    ],
+    [
+      'ordinary GDP and IMF evidence',
+      'Oil remains central to the UAE economy and GDP, while IMF analysis helps quantify that role.',
+    ],
+  ])('accepts %s in a strongly topic-led first sentence', (_case, lead) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\n${lead}`,
+    })).toEqual({ ok: true })
+  })
+
   it('rejects an OPEC-led body even when the evergreen H1 is exact', () => {
     expect(assessTopicAdherence({
       protectedTopic: OIL_UAE,
