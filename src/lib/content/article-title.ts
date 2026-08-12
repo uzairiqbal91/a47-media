@@ -38,5 +38,5 @@ export function resolveArticleTextTitle(input: {
     return generatedTitle ?? protectedTopic ?? sourceTitle ?? 'Untitled'
   }
 
-  return sourceTitle ?? generatedTitle ?? 'Untitled'
+  return sourceTitle ?? 'Untitled'
 }

@@ -43,6 +43,6 @@ describe('resolveArticleTextTitle', () => {
       modality: null,
       generatedTitle: OIL_UAE,
       sourceTitle: null,
-    })).toBe(OIL_UAE)
+    })).toBe('Untitled')
   })
 })

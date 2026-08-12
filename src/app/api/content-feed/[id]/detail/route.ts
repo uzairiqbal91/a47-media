@@ -119,15 +119,19 @@ export async function GET(
     console.error('[content-feed detail] content_output_posts query failed:', postsError)
   }
 
+  const title = fmt?.format === 'text'
+    ? resolveArticleTextTitle({
+        modality: fmt.format,
+        generatedTitle: generatedContentTitle(row.content),
+        protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+        sourceTitle: news?.title ?? null,
+      })
+    : news?.title ?? 'Untitled'
+
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
-    title: resolveArticleTextTitle({
-      modality: fmt?.format ?? null,
-      generatedTitle: generatedContentTitle(row.content),
-      protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
-      sourceTitle: news?.title ?? null,
-    }),
+    title,
     summary: news?.summary ?? '',
     formatName: fmt?.spec_name ?? 'Content',
     formatCategory: fmt?.format ?? '',

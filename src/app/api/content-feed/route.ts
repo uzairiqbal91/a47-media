@@ -285,7 +285,7 @@ export async function GET(req: NextRequest) {
       news?.image_scrape_url ||
       null
 
-    const content = item.content as { kind?: string } | null
+    const content = item.content as { title?: string; kind?: string } | null
     const convId = (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
     const publisherId = (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
 
@@ -296,12 +296,14 @@ export async function GET(req: NextRequest) {
       // Unresolvable publisher (deleted account, legacy row) → null; the card falls back to
       // rendering without a name rather than mis-attributing.
       creator: publisherId ? creatorById.get(publisherId) ?? null : null,
-      title: resolveArticleTextTitle({
-        modality: formatSpec?.format ?? null,
-        generatedTitle: generatedContentTitle(item.content),
-        protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
-        sourceTitle: news?.title ?? null,
-      }),
+      title: formatSpec?.format === 'text'
+        ? resolveArticleTextTitle({
+            modality: formatSpec.format,
+            generatedTitle: generatedContentTitle(item.content),
+            protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+            sourceTitle: news?.title ?? null,
+          })
+        : news?.title ?? content?.title ?? 'Untitled',
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,
       thumbnailUrl,
