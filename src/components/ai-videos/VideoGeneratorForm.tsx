@@ -816,7 +816,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 ) : (
                   <>
                     <Sparkles className="h-3 w-3" />
-                    {isSeedance2Model ? 'Enhance (Seedance 2.0)' : isSeedance ? 'Enhance (1.5)' : 'Enhance'}
+                    {selectedModelId === 'seedance-2-5'
+                      ? 'Enhance (Seedance 2.5)'
+                      : isSeedance2Model ? 'Enhance (Seedance 2.0)' : isSeedance ? 'Enhance (1.5)' : 'Enhance'}
                   </>
                 )}
               </Button>
