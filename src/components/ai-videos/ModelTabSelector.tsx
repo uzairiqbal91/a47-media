@@ -178,20 +178,26 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
           <p className="mb-1.5 text-[11px] font-medium text-muted-foreground">Version</p>
           <div className="flex flex-wrap gap-1">
             {selectedGroup.variants.map(variant => (
-              <button
-                key={variant.version}
-                type="button"
-                aria-pressed={variant.version === selectedPresentation.version}
-                onClick={() => selectVersion(variant.version)}
-                className={cn(
-                  'rounded-md border px-2.5 py-1 text-xs transition-colors',
-                  variant.version === selectedPresentation.version
-                    ? 'border-primary bg-primary/5 text-primary'
-                    : 'border-border text-muted-foreground hover:border-primary/50 hover:text-foreground',
+              <span key={variant.version} className="relative inline-flex pt-1.5">
+                {selectedGroup.family === 'seedance' && variant.version === '2.5' && (
+                  <span className="absolute -top-1 right-0 rounded-full bg-red-600 px-1.5 py-px text-[8px] font-bold leading-none tracking-wide text-white">
+                    HOT
+                  </span>
                 )}
-              >
-                {variant.version}
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={variant.version === selectedPresentation.version}
+                  onClick={() => selectVersion(variant.version)}
+                  className={cn(
+                    'rounded-md border px-2.5 py-1 text-xs transition-colors',
+                    variant.version === selectedPresentation.version
+                      ? 'border-primary bg-primary/5 text-primary'
+                      : 'border-border text-muted-foreground hover:border-primary/50 hover:text-foreground',
+                  )}
+                >
+                  {variant.version}
+                </button>
+              </span>
             ))}
           </div>
         </div>
