@@ -212,6 +212,23 @@ describe('GET /api/content-feed — auth + boundary (U1)', () => {
 })
 
 describe('GET /api/content-feed — cross-staff visibility (U1)', () => {
+  it('uses the generated title for text instead of the source title', async () => {
+    const item = coItem({
+      content: { content: { title: 'Oil and the United Arab Emirates' } },
+      runs: {
+        ...coItem().runs,
+        format_specs: { id: 'fs-1', spec_name: 'Blog Post Long', format: 'text' },
+        news: { title: 'OPEC exit reshapes regional production outlook', summary: '' },
+      },
+    })
+    const { client } = makeActorClient({ contentOutputs: [item] })
+    authorize(client)
+
+    const body = await (await GET(req())).json()
+
+    expect(body.items[0].title).toBe('Oil and the United Arab Emirates')
+  })
+
   it("R1: a staff co-viewer sees content whose run a colleague triggered", async () => {
     const { client } = makeActorClient({ contentOutputs: [coItem()] })
     authorize(client)

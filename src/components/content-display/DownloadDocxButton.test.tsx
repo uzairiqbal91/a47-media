@@ -9,7 +9,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const buildArticleDocx = vi.fn()
 vi.mock('@/lib/export/docx', () => ({
-  buildArticleDocx: (md: string) => buildArticleDocx(md),
+  buildArticleDocx: (md: string, title?: string) => buildArticleDocx(md, title),
   articleDocxFilename: (title?: string) => `${(title || 'article').toLowerCase()}.docx`,
   DOCX_MIME_TYPE: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 }))
@@ -50,7 +50,7 @@ describe('DownloadDocxButton (U3)', () => {
     render(<DownloadDocxButton markdown={MARKDOWN} title="My Article" />)
     fireEvent.click(screen.getByRole('button', { name: /download \.docx/i }))
 
-    await waitFor(() => expect(buildArticleDocx).toHaveBeenCalledWith(MARKDOWN))
+    await waitFor(() => expect(buildArticleDocx).toHaveBeenCalledWith(MARKDOWN, 'My Article'))
     await waitFor(() => expect(clicks).toBe(1))
     expect(created).toHaveLength(1)
     // The button returns to its idle label after a successful export.

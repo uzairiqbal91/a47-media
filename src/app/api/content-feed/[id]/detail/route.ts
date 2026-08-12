@@ -4,6 +4,11 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { extractBestText } from '@/lib/social/post-capabilities'
 import type { ContentOutputDetails } from '@/types/content-output'
+import {
+  generatedContentTitle,
+  protectedTopicFromRunMetadata,
+  resolveArticleTextTitle,
+} from '@/lib/content/article-title'
 
 export const maxDuration = 30
 
@@ -36,7 +41,7 @@ export async function GET(
       id, run_id, client_workspace_id, content, review_status, rejection_reason,
       carousel_structure, carousel_copy, generated_image_urls, infographic_image,
       audio_file, video_url, video_status, hero_image,
-      runs!inner ( publisher_id, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )
+      runs!inner ( publisher_id, metadata, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )
     `)
     .eq('id', id)
     .single()
@@ -47,7 +52,7 @@ export async function GET(
 
   // Authorize on the row's workspace. Fall back to the run publisher for pre-workspace content.
   const run = (Array.isArray(row.runs) ? row.runs[0] : row.runs) as
-    | { publisher_id?: string; format_specs?: unknown; news?: unknown }
+    | { publisher_id?: string; metadata?: unknown; format_specs?: unknown; news?: unknown }
     | undefined
   if (row.client_workspace_id) {
     const actor = await resolveWorkspaceActor(row.client_workspace_id as string, user.id)
@@ -117,7 +122,12 @@ export async function GET(
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
-    title: news?.title ?? 'Untitled',
+    title: resolveArticleTextTitle({
+      modality: fmt?.format ?? null,
+      generatedTitle: generatedContentTitle(row.content),
+      protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+      sourceTitle: news?.title ?? null,
+    }),
     summary: news?.summary ?? '',
     formatName: fmt?.spec_name ?? 'Content',
     formatCategory: fmt?.format ?? '',

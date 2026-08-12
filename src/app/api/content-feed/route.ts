@@ -5,6 +5,11 @@ import {
   workspaceActorErrorResponse,
 } from '@/lib/workspace/resolve-workspace-actor'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import {
+  generatedContentTitle,
+  protectedTopicFromRunMetadata,
+  resolveArticleTextTitle,
+} from '@/lib/content/article-title'
 
 export const maxDuration = 30
 
@@ -91,6 +96,7 @@ export async function GET(req: NextRequest) {
         news_id,
         publisher_id,
         conversation_id,
+        metadata,
         format_specs!runs_format_spec_id_fkey (
           id,
           spec_name,
@@ -279,7 +285,7 @@ export async function GET(req: NextRequest) {
       news?.image_scrape_url ||
       null
 
-    const content = item.content as { title?: string; kind?: string } | null
+    const content = item.content as { kind?: string } | null
     const convId = (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
     const publisherId = (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
 
@@ -290,7 +296,12 @@ export async function GET(req: NextRequest) {
       // Unresolvable publisher (deleted account, legacy row) → null; the card falls back to
       // rendering without a name rather than mis-attributing.
       creator: publisherId ? creatorById.get(publisherId) ?? null : null,
-      title: news?.title ?? content?.title ?? 'Untitled',
+      title: resolveArticleTextTitle({
+        modality: formatSpec?.format ?? null,
+        generatedTitle: generatedContentTitle(item.content),
+        protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+        sourceTitle: news?.title ?? null,
+      }),
       summary: news?.summary ?? '',
       imageUrl: news?.image_scrape_url ?? null,
       thumbnailUrl,

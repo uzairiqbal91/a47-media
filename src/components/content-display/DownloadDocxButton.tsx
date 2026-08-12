@@ -24,7 +24,7 @@ export function DownloadDocxButton({
     if (state === 'working') return
     setState('working')
     try {
-      const blob = await buildArticleDocx(markdown)
+      const blob = await buildArticleDocx(markdown, title)
       const file = new Blob([blob], { type: DOCX_MIME_TYPE })
       const url = URL.createObjectURL(file)
       const link = document.createElement('a')
