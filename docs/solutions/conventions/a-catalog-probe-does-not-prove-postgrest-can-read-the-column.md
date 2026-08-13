@@ -86,10 +86,15 @@ PostgREST maintains **its own schema cache**. A column can be fully present in
 `information_schema.columns` — the `ALTER TABLE` committed, `psql` sees it, `\d` lists it — while
 the REST layer still rejects a select naming it, because the cache has not reloaded.
 
-So a green catalog probe is **not** proof that production works. It answers a question about
-Postgres; the application talks to PostgREST. Every prior doc in this family prescribes a catalog
-probe (`information_schema.columns`, `pg_proc`, `pg_policies`) — which is exactly the check that
-can pass while the app is still broken.
+So a green catalog probe is **not** proof that production works *for a read the app performs*. It
+answers a question about Postgres; the application talks to PostgREST.
+
+Be precise about when this bites, because the catalog is the right instrument for other questions
+and swapping it out would be a downgrade. A catalog probe is **sufficient** when the question is
+"did this DDL actually run" — verifying a `DROP` landed, or that an object exists so the next apply
+will not hit `duplicate_object`. A REST probe cannot answer those at all: a dropped object leaves
+nothing to select. It is **insufficient** for exactly one question — "can the app read this
+column" — because PostgREST answers that from a cache the catalog does not control.
 
 The check that settles it is an HTTP round-trip to the REST endpoint:
 
@@ -165,12 +170,15 @@ they were applied to prod. Even fully healthy and green, it would not have caugh
 distinction matters because a reviewer on an earlier PR asserted *"CI replays every migration from
 scratch, so the guard is exercised pre-merge"* and used it to justify a GO. (session history)
 
-On top of that structural gap, the job had two independent ways of producing no signal at all: it
-self-skips green while legacy dash-dated migrations exist, and on 2026-08-13 it was red because it
-never started — the GitHub Actions billing block, where every job reports `steps: 0`. A
-never-started job and a genuinely-failing job are the same colour in the UI. Read the **step
-count**, not the colour (auto memory [claude]: `github-actions-billing-block-diagnostic`; the block
-flip-flops, so re-check it every time rather than assuming).
+On top of that structural gap, the job has had two separate ways of producing no signal at all. The
+first is closed: until PR #388 a filename gate self-skipped every step and reported SUCCESS, and the
+workflow's own header at `.github/workflows/migrations-fresh-replay.yml:13-22` now records that
+post-mortem — the gate is gone and no dash-dated file remains in `supabase/migrations/`. The second
+is live: on 2026-08-13 the job was red because it never started, the GitHub Actions billing block,
+where every job reports `steps: 0`. A never-started job and a genuinely-failing job are the same
+colour in the UI. Read the **step count**, not the colour (auto memory [claude]:
+`github-actions-billing-block-diagnostic`; the block flip-flops, so re-check it every time rather
+than assuming).
 
 **Preview deployments cannot catch this.** Vercel Development, Preview and Production all share one
 Supabase database, so a preview build of a PR whose columns are not yet on prod runs against the
@@ -259,7 +267,7 @@ Supporting context:
 - [`../database-issues/prepared-migration-partial-apply-prod-divergence.md`](../database-issues/prepared-migration-partial-apply-prod-divergence.md)
   — reaches the same conclusion about `fresh-replay` from schema drift rather than a dead job.
 - [`../database-issues/supabase-schema-baseline-postgres-integration-test-harness.md`](../database-issues/supabase-schema-baseline-postgres-integration-test-harness.md)
-  — the self-skip-green mode of the same job.
+  — the same job's earlier self-skip-green mode, closed by PR #388.
 - [`../database-issues/agent-tasks-status-check-migration-narrowed-live-constraint.md`](../database-issues/agent-tasks-status-check-migration-narrowed-live-constraint.md)
   — the limit case on "it only widens": verify against prod, do not assert from the file.
 - [`../database-issues/supabase-migration-manual-application-not-tracked-in-schema-migrations.md`](../database-issues/supabase-migration-manual-application-not-tracked-in-schema-migrations.md)

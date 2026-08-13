@@ -92,5 +92,5 @@ Folding the negative prompt inline works because Seedream models take prompt-emb
 ## Related Issues
 
 - `docs/solutions/integration-issues/openrouter-gpt-image-2-size-param-aspect-ratio-fix.md` — the `size` CHECK version of the same trap (legacy rows, widening migration)
-- Plan: `docs/plans/2026-07-20-001-feat-seedream-5-pro-ai-images-plan.md` (KTD4 predicted the risk; its "appears unconstrained" assumption is the part that failed)
+- Plan: never committed to the repo. The assumption that failed was its KTD4 — `ai_image_generations.model` "appears unconstrained". The merged work is PR #410.
 - Commits: `351862ec` (feature), `fd3554d0` + `d2e8cdfe` (migration + applied marker)

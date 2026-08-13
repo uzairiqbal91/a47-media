@@ -37,27 +37,29 @@ tags:
 
 ## Problem
 
-`supabase/migrations/` holds 133 `.sql` files and **no baseline**. There is no `CREATE TABLE` for `content_outputs`, `runs`, or `publishers` anywhere in it — yet 8 migrations `ALTER TABLE content_outputs`, 7 `ALTER TABLE runs`, and 3 `ALTER TABLE publishers`. Those tables were created out-of-band (Supabase Studio / SQL Editor) and only their *deltas* were ever committed. So a fresh `postgres:17` + "just replay the migrations" dies on the first `ALTER TABLE ... does not exist`.
+`supabase/migrations/` held 133 `.sql` files and **no baseline** (as of 2026-07-19 those 133 live in `supabase/migrations-archive/`, replayed by nothing; the live tree holds only the post-baseline deltas). There is no `CREATE TABLE` for `content_outputs`, `runs`, or `publishers` anywhere in it — yet 8 migrations `ALTER TABLE content_outputs`, 7 `ALTER TABLE runs`, and 3 `ALTER TABLE publishers`. Those tables were created out-of-band (Supabase Studio / SQL Editor) and only their *deltas* were ever committed. So a fresh `postgres:17` + "just replay the migrations" dies on the first `ALTER TABLE ... does not exist`.
 
-That gap is why the repo has **zero tests that talk to a real Postgres** — its own `__tests__/README.md` logs it as known gap `test-009`: *"We have ZERO end-to-end tests that talk to an actual Postgres instance. Every 'Supabase client' in this suite is a `vi.fn()` chain."* 88 test files use `vi.fn()`; 55 mention Supabase at all; **22 mock the Supabase client outright**. The README's own characterisation is qualitative — *"most tests construct a small `vi.fn()` chain that mirrors PostgREST builder semantics"* — and that is the right framing: the exact count of PostgREST-mirroring chains isn't the point. The point is that **none** of them touch a database.
+That gap is why the repo *had* **zero tests that talk to a real Postgres** — its own `__tests__/README.md` logged it as known gap `test-009` (**closed July 2026**; see Related): *"We have ZERO end-to-end tests that talk to an actual Postgres instance. Every 'Supabase client' in this suite is a `vi.fn()` chain."* 88 test files use `vi.fn()`; 55 mention Supabase at all; **22 mock the Supabase client outright**. The README's own characterisation is qualitative — *"most tests construct a small `vi.fn()` chain that mirrors PostgREST builder semantics"* — and that is the right framing: the exact count of PostgREST-mirroring chains isn't the point. The point is that **none** of them touch a database.
 
 A mock will happily prove a broken CAS claim correct. It cannot prove an RLS policy denies, that a CAS claim is won exactly once, or that a `SECURITY DEFINER` grant is actually revoked. The repo already knows this: `__tests__/README.md` admits the CAS predicates in `editorial-guideline-saver`/`-approve` are *"verified at the SQL builder level … but not against a real concurrent writer"*, and the `client_workspaces` version-bump trigger is *"tested by reading the migration file, NOT by exercising it."*
 
 **The blocker to closing `test-009` was never the test-writing. It was that there was no way to stand up the schema.**
 
-### CI already hit this wall — and its stated remedy will detonate
+### CI already hit this wall — and its stated remedy would have detonated
 
-`.github/workflows/migrations-fresh-replay.yml` exists and independently diagnosed the same problem on its very first run (PR #262). Its own header:
+> **RESOLVED 2026-07-19 (#315).** The trap below was disarmed the way this section prescribes. Kept because the failure mode — *a filename gate that reports SUCCESS having applied nothing* — is what's worth remembering, not the filenames.
+
+`.github/workflows/migrations-fresh-replay.yml` existed and independently diagnosed the same problem on its very first run (PR #262). Its header at the time:
 
 > *"the repo's HISTORICAL migrations use a dash-dated name … that the Supabase CLI SKIPS … **So foundational tables (content_outputs, …) are never created on a fresh DB and the first timestamp-named ALTER fails ("relation does not exist")**. Fresh-replay therefore CANNOT pass until those legacy files are renamed to the `YYYYMMDD*_name.sql` pattern (a tracked, separate repo-hygiene task)."*
 
-The diagnosis is right. **The remedy is wrong, and it is armed.**
+The diagnosis was right. **The remedy was wrong, and it was armed.**
 
-Renaming the seven dash-dated files fixes nothing: grep them (and every other migration) for `CREATE TABLE … content_outputs|runs|publishers` and you get **zero hits**. Those tables were created out-of-band in the SQL Editor; the CLI was never skipping their creation, because their creation was never committed. The naming is a red herring.
+Renaming the seven dash-dated files fixes nothing: grep them (and every other migration) for `CREATE TABLE … content_outputs|runs|publishers` and you get **zero hits**. Those tables were created out-of-band in the SQL Editor; the CLI was never skipping their creation, because their creation was never committed. The naming was a red herring. (A second reason surfaced later: the baseline's `\restrict` meta-commands cannot be ingested by the CLI's replay at all — so a rename would have failed even with the tables present.)
 
-And the job **`AUTO-ACTIVATES` into a hard gate "the moment no dash-dated migrations remain."** It triggers on `src/**` — i.e. essentially every PR. So the day somebody does that "repo-hygiene task," fresh-replay switches on, fails immediately and permanently on `relation "content_outputs" does not exist`, and blocks the repo.
+And the job **`AUTO-ACTIVATED` into a hard gate "the moment no dash-dated migrations remain."** It triggered on `src/**` — i.e. essentially every PR. So the day somebody did that "repo-hygiene task," fresh-replay would switch on and fail permanently on `relation "content_outputs" does not exist`.
 
-**This baseline is the real unblock.** Point the workflow at `supabase/baseline/` (prelude + dump) *before* any timestamp-only migrations, and fresh-replay can genuinely pass. Rename the legacy files without doing that and you arm the trap.
+**This baseline was the real unblock, and it is what shipped.** The job now seeds `supabase/baseline/` (prelude + dump) before the post-baseline deltas (`migrations-fresh-replay.yml:96-100`), then applies `supabase/migrations/*.sql` in `LC_ALL=C` filename order (`:106-123`) and runs the REVOKE probe (`:125-133`). The filename gate is gone. Critically, the pre-baseline files were **archived to `supabase/migrations-archive/`, not renamed** — which sidesteps the trap rather than defusing it. A stray pre-baseline filename in the live tree now fails the job loudly (`:116-119`) instead of silently.
 
 ## Symptoms
 
@@ -91,7 +93,7 @@ And the job **`AUTO-ACTIVATES` into a hard gate "the moment no dash-dated migrat
 
 ## Solution
 
-Three files in `supabase/baseline/` (**PR #308 — open, unmerged as of this writing**):
+Three files in `supabase/baseline/` (**PR #308 — merged**):
 
 | File | What it is |
 |---|---|
@@ -134,7 +136,7 @@ pg_dump --schema-only --no-owner --schema=public "$SUPABASE_DB_URL" \
 
 `SUPABASE_DB_URL` must be the **session-mode pooler**: host `aws-1-….pooler.supabase.com`, port **5432**.
 
-**This is deliberately NOT a migration.** It lives in `supabase/baseline/`, not `supabase/migrations/`, because the baseline already *contains* everything the 133 historical deltas did — replaying them on top of it would fail. Migrations dated after 2026-07-14 stack on top of it; the historical ones are archival.
+**This is deliberately NOT a migration.** It lives in `supabase/baseline/`, not `supabase/migrations/`, because the baseline already *contains* everything the 133 historical deltas did — replaying them on top of it would fail. Migrations dated after 2026-07-14 stack on top of it; the historical ones were physically moved to `supabase/migrations-archive/` (#315) and are replayed by nothing. See that directory's README for the three-way split.
 
 **Verified**: restored into a clean Postgres 17 with **zero errors**, and matched production exactly on all seven dimensions:
 
@@ -197,17 +199,18 @@ That transcript is only reproducible because the `ALTER DEFAULT PRIVILEGES` line
 - **Never let an `auth.*` stub be a constant.** `auth.uid()` must read `current_setting('request.jwt.claims', true)` — the same GUC production reads. A stub returning a fixed UUID (or `NULL`) makes every RLS policy pass and turns the whole suite into theatre.
 - **Keep the baseline out of `supabase/migrations/`.** It contains what the 133 deltas did; replaying them on top of it fails. New migrations stack on top of the baseline by date.
 - **Regenerate, don't hand-edit.** The command is in `supabase/baseline/README.md`. Hand-editing the dump is how the `ALTER DEFAULT PRIVILEGES` lines get lost.
-- **Once the integration suite lands, every new `SECURITY DEFINER` RPC should be asserted un-executable as `authenticated` against a real connection**, not reviewed by eye. (The baseline unblocks this; it does not by itself enforce it — PR #308 ships the baseline, not the suite.) The standard migration footer remains `REVOKE EXECUTE ON FUNCTION name(args) FROM PUBLIC, anon, authenticated; GRANT EXECUTE … TO service_role;` — all three grantees, never `FROM PUBLIC` alone. `scripts/compliance/revoke-probe.sql` is the existing CI gate; the harness is what will let a *test* enforce it.
+- **Once the integration suite lands, every new `SECURITY DEFINER` RPC should be asserted un-executable as `authenticated` against a real connection**, not reviewed by eye. (The baseline unblocked this, and the suite has since landed: `__tests__/integration/` + `vitest.integration.config.ts`, gated by `.github/workflows/integration.yml`.) The standard migration footer remains `REVOKE EXECUTE ON FUNCTION name(args) FROM PUBLIC, anon, authenticated; GRANT EXECUTE … TO service_role;` — all three grantees, never `FROM PUBLIC` alone. `scripts/compliance/revoke-probe.sql` is the existing CI gate; the harness is what will let a *test* enforce it.
 - **Connection troubleshooting, in order:** `tenant/user … not found` = wrong Supavisor cluster (this project is `aws-1-`, not the legacy `aws-0-`). `password authentication failed` = right cluster, wrong password. `No route to host` on `db.<ref>.supabase.co` = the direct host is **IPv6-only**; use the **session-mode pooler on port 5432**. Any IPv4-only egress (CI, Trigger.dev workers) has no other route.
 - **Refresh the baseline when the schema drifts**, and re-run the 7-dimension parity check (tables / RLS-enabled / policies / functions / SECURITY DEFINER / indexes / triggers). A baseline that silently lags production is a harness that certifies the wrong schema.
-- **⚠️ Do NOT rename the legacy dash-dated migrations until `migrations-fresh-replay.yml` applies this baseline first.** That job self-skips green today *only* because the legacy files exist; it auto-activates into a hard gate the moment they are gone, and it triggers on `src/**` — every PR. Renaming without wiring the baseline in arms a trap that fails the repo on `relation "content_outputs" does not exist` and cannot be fixed by renaming, because the `CREATE TABLE`s are not in those files (or any file).
+- **Keep the live migrations tree post-baseline-only.** The legacy files were archived rather than renamed (#315), and both replay harnesses now hard-fail on a pre-baseline filename in `supabase/migrations/` (`migrations-fresh-replay.yml:116-119`, `global-setup.ts:179-184`). Never move an archived file back: its effect is already inside the baseline dump, so replaying it either errors on duplicate objects or silently diverges the scratch schema from prod.
+- **`fresh-replay` certifies the migration *files*, never production.** It replays deltas onto a prod-verified baseline and asserts they apply cleanly and pass the REVOKE probe. It knows nothing about what has actually been applied to the live database, so a green run is not evidence that a committed migration has shipped — see [`../conventions/a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md`](../conventions/a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md).
 
 ## Related Issues
 
 - [`supabase-migration-alphabetical-ordering-fk-replay-fix-2026-05-12.md`](./supabase-migration-alphabetical-ordering-fk-replay-fix-2026-05-12.md) — **the motivating prior art.** That doc is the earlier instance of "fresh-DB replay of `supabase/migrations/*.sql` fails," and its Prevention section explicitly asks for what this baseline finally delivers: *a fresh-DB bootstrap step in CI*. This work is the fulfilment of that 2026-05-12 ask.
 - [`../security-issues/supabase-default-privileges-revoke-public-insufficient.md`](../security-issues/supabase-default-privileges-revoke-public-insufficient.md) — the default-privileges mechanism this baseline now *reproduces and tests*. Its pre-existing-offender list was closed by the 2026-07-14 audit above (issue #270, closed 2026-06-23).
-- `.github/workflows/migrations-fresh-replay.yml` — **already diagnosed this exact problem** on its first run (PR #262) and self-skips green because of it. **Its stated remedy — rename the legacy dash-dated migrations — will not work and will arm a hard gate.** See the Problem section. This baseline is what the workflow actually needs.
+- `.github/workflows/migrations-fresh-replay.yml` — **already diagnosed this exact problem** on its first run (PR #262), then self-skipped green because of it. Rewritten in #315 to seed this baseline first and replay for real; its header carries the post-mortem. What it certifies is narrow and stated there: *"every post-baseline delta applies cleanly to the prod-verified baseline, and the resulting schema passes the blanket REVOKE probe."*
 - [`../security-issues/security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md`](../security-issues/security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md) — the originating `sec-new-01` incident. Its 2026-06-19 note that `promote_master_to_definitive` is authenticated-executable *"again"* is also superseded by the audit.
 - [`./supabase-migration-manual-application-not-tracked-in-schema-migrations.md`](./supabase-migration-manual-application-not-tracked-in-schema-migrations.md) — why repo migration files and live DB state diverge in the first place. This is the root of the missing baseline.
-- `__tests__/README.md` — known gap `test-009` ("ZERO end-to-end tests that talk to an actual Postgres instance"). This baseline is the unblock; the gap itself stays open until the integration suite lands.
+- `__tests__/README.md:24` — known gap `test-009`, **CLOSED July 2026**. This baseline was the unblock; the suite is `npm run test:integration` (`__tests__/integration/`, 12 files), gated by `.github/workflows/integration.yml`.
 - PR #308 — `chore(db): verified schema baseline`.

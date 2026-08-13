@@ -71,7 +71,7 @@ npm run build       # add this when pushing main auto-deploys to prod — tsc+te
 
 Do not proceed if anything is red — **with one exception**: a failure that already exists on the target branch is not your regression. Prove it before discounting it: if `git diff origin/main HEAD -- <failing-test-file> <code-under-test>` is **empty**, the files are byte-identical to `origin/main` and the failure pre-dates your work (e.g. a stale test left red by an earlier commit). Don't block the merge on the target branch's own pre-existing redness; flag it separately. A failure in files your merge *did* touch is a real regression — fix it or revert.
 
-**Step 3.5 — Verify any DB migration the PR's code DEPENDS ON is already applied to prod.** `tsc`/tests/build cannot catch this: a green build that `SELECT`s or writes a new column still 500s in production if the migration was never run. On this repo `story_*` migrations are hand-run in the Supabase SQL Editor (not auto-applied by deploy), so the migration file shipping in the PR does **not** prove the column exists in prod — and pushing to `main` deploys the dependent code immediately. Confirm the column/table/constraint is live *before* the push:
+**Step 3.5 — Verify any DB migration the PR's code DEPENDS ON is already applied to prod.** `tsc`/tests/build cannot catch this: a green build that `SELECT`s a column production doesn't have gets **HTTP 400** from PostgREST, and the read fails **wholesale** — no rows, no partial result, no `null` for the absent field. What the user sees depends on the route, and it is often not a 500: the handler in `src/app/api/story-studio/projects/[id]/route.ts:62` collapses any select error into `404 'Project not found'`, so the outage can arrive with nothing in the logs to chase. On this repo `story_*` migrations are hand-run in the Supabase SQL Editor (not auto-applied by deploy), so the migration file shipping in the PR does **not** prove the column exists in prod — and pushing to `main` deploys the dependent code immediately. Confirm the column/table/constraint is live *before* the push:
 
 ```sql
 -- prod check for a column the PR's routes SELECT (e.g. PR #291 added these reads)
@@ -81,7 +81,17 @@ WHERE table_name = 'story_projects' AND column_name = 'sub_genre_guidance';
 -- expect one row; an empty result means the migration is NOT applied → do NOT push
 ```
 
-If the migration isn't applied, apply it (or have the migration owner apply it) and re-check before pushing — never ship code whose first prod request hits a missing column.
+**The catalog query above is necessary but NOT sufficient.** PostgREST keeps its own schema cache, which can lag the Postgres catalog — `information_schema` can list the column while the REST layer still 400s. Settle it with an HTTP round-trip and read the **status code**, never the body (the body is empty either way, because RLS blocks anon reads):
+
+```bash
+curl -s -o /dev/null -w "HTTP %{http_code}\n" \
+  "$NEXT_PUBLIC_SUPABASE_URL/rest/v1/story_projects?select=id,sub_genre_guidance&limit=1" \
+  -H "apikey: $NEXT_PUBLIC_SUPABASE_ANON_KEY" \
+  -H "Authorization: Bearer $NEXT_PUBLIC_SUPABASE_ANON_KEY"
+# 200 = the schema cache has it → safe to push. 400 = it does not, whatever information_schema says.
+```
+
+If the migration isn't applied, apply it (or have the migration owner apply it) and re-check before pushing — never ship code whose first prod request hits a missing column. See [`../conventions/a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md`](../conventions/a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md).
 
 **Step 4 — Integrate into main and push:**
 
@@ -136,7 +146,7 @@ Two gotchas seen on PR #290:
 - **`maintainerCanModify: true` is a GitHub-API permission, not a git-remote permission.** The Merge button and web editor act through the GitHub API on your behalf; a local `git push <fork-remote>` authenticates directly against the fork and is a different code path the flag does not unlock.
 - **It also sidesteps the Vercel fork-auth gate.** The merge commit is authored on origin, not on the fork, so the per-commit fork-auth gate does not re-fire (see Related) — no `--admin` workaround needed.
 - **Direct push to `main` bypasses PR CI** — the local verification in Step 3 is the whole safety net.
-- **An auto-deploy `main` makes the migration-applied check (Step 3.5) part of that net.** Migrations here are hand-run in Supabase, decoupled from the code deploy, so a code-green PR can still take prod down the instant a route reads a column that was never added. CI never checks this; the human landing the PR is the only gate. Verify the schema dependency is live before the push, not after the 500s.
+- **An auto-deploy `main` makes the migration-applied check (Step 3.5) part of that net.** Migrations here are hand-run in Supabase, decoupled from the code deploy, so a code-green PR can still take prod down the instant a route reads a column that was never added. CI never checks this; the human landing the PR is the only gate. Verify the schema dependency is live before the push — and verify it through PostgREST, not the catalog. Don't wait for the errors: they arrive as a PostgREST 400 and may reach the user as a 404, so there may be no 500 to notice.
 
 ## When to Apply
 
