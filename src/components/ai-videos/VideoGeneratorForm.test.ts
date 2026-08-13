@@ -6,6 +6,7 @@ const videoReference: UploadedReference = {
   type: 'video',
   role: 'reference_video',
   url: 'https://example.com/reference.mp4',
+  fileName: 'reference.mp4',
 }
 
 describe('video prompt enhancement admission', () => {

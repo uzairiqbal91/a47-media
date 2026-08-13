@@ -3,7 +3,10 @@ import { decideSeedance25Reconciliation, reconcileSeedance25Completion } from '@
 
 function makeClient(options: { rpcError?: string; persistErrors?: Array<string | null> } = {}) {
   const updates: Record<string, unknown>[] = []
-  const rpc = vi.fn(async () => ({ data: null, error: options.rpcError ? { message: options.rpcError } : null }))
+  const rpc = vi.fn(async (_functionName: string, _params: Record<string, unknown>) => ({
+    data: null,
+    error: options.rpcError ? { message: options.rpcError } : null,
+  }))
   let persistIndex = 0
   const from = vi.fn(() => ({
     update(payload: Record<string, unknown>) {
