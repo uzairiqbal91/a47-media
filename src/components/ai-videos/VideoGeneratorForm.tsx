@@ -68,6 +68,11 @@ function carryOverOptions(
   return carried
 }
 
+export function mediaReferencesBlockEnhance(modelId: ModelId, references: UploadedReference[]): boolean {
+  const hasVideoOrAudio = references.some(reference => reference.type === 'video' || reference.type === 'audio')
+  return hasVideoOrAudio && modelId !== 'seedance-2-5'
+}
+
 // ── Main Component ───────────────────────────────────────────
 
 export const VideoGeneratorForm = forwardRef<VideoGeneratorFormHandle, VideoGeneratorFormProps>(
@@ -779,9 +784,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         {/* Enhance prompt button — Seedance + Kling (Wan uses DashScope's native prompt_extend).
             Kling gets its own model-aware system prompt server-side: single-continuous-take
             rules for 3.0/Turbo/Omni, wardrobe/scene-only rules for Motion Control. */}
-        {/* Disabled when video/audio refs are attached — can't analyze those, would produce blind guesses */}
         {(isSeedance || isSeedance2Model || isKlingProvider) && prompt.trim().length > 0 && (() => {
-          const hasVideoOrAudioRefs = s2References.some(r => r.type === 'video' || r.type === 'audio')
+          const mediaRefsBlockEnhance = mediaReferencesBlockEnhance(selectedModelId, s2References)
           return (
             <div className="flex items-center justify-end gap-2 mt-2">
               {originalPrompt !== null && prompt !== originalPrompt && (
@@ -796,7 +800,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                   Undo
                 </Button>
               )}
-              {hasVideoOrAudioRefs && (
+              {mediaRefsBlockEnhance && (
                 <span className="text-[10px] text-muted-foreground/60">
                   Use @Video 1, @Audio 1 in your prompt
                 </span>
@@ -806,9 +810,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 variant="outline"
                 size="sm"
                 onClick={handleEnhancePrompt}
-                disabled={isEnhancing || isSubmitting || hasVideoOrAudioRefs}
+                disabled={isEnhancing || isSubmitting || mediaRefsBlockEnhance}
                 className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary disabled:opacity-40"
-                title={hasVideoOrAudioRefs ? 'Enhance is not available when video or audio references are attached' : undefined}
+                title={mediaRefsBlockEnhance ? 'Enhance is not available when video or audio references are attached' : undefined}
               >
                 {isEnhancing ? (
                   <>
