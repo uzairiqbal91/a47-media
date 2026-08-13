@@ -356,6 +356,34 @@ export function readCarouselQaFromCarouselCopy(value: unknown): CarouselQaSnapsh
   return readCarouselQaSnapshot(metadata.qa_snapshot)
 }
 
+/**
+ * Is this carousel subject to the ENG-197 QA gate at all?
+ *
+ * THE ONE PREDICATE. The review route, the publish route and the agent's `review` capability all
+ * ask this — they must not each spell it out, because they must not be able to disagree.
+ *
+ * WHY IT IS NOT "does it have slides". That was the first spelling, and it was retroactive: it
+ * demanded a snapshot from every carousel ever made, including the 979 on production that predate
+ * this feature entirely. Their only remedy would have been a full re-render, which itself resets
+ * the piece to `draft` — so 35 items awaiting review and 2 already approved became permanently
+ * un-approvable, and 3 approved ones un-publishable. A gate that no existing row can satisfy is
+ * not a gate, it is an outage.
+ *
+ * `render_metadata.renderer` is the discriminator because it is written by exactly the renderers
+ * that also emit `qa_snapshot`, and by nothing before them. Measured on production: 979 legacy
+ * carousels carry no `renderer` key at all; every carousel that has one came from this pipeline.
+ * So the gate binds precisely the population that can satisfy it, and binds every future render.
+ *
+ * A carousel WITH a renderer key but NO snapshot stays gated on purpose — that is a render which
+ * did not finish its verification, and re-rendering is the honest remedy.
+ */
+export function carouselRequiresQaEvidence(carouselCopy: unknown): boolean {
+  const copy = record(carouselCopy)
+  if (!Array.isArray(copy.slides) || copy.slides.length === 0) return false
+  const renderer = record(copy.render_metadata).renderer
+  return typeof renderer === 'string' && renderer.trim() !== ''
+}
+
 export function carouselQaHasHardBlocker(
   qa: CarouselQaSnapshot | CarouselQaSummary | null | undefined,
 ): boolean {

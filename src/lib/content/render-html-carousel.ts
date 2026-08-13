@@ -1085,7 +1085,15 @@ export async function renderHtmlCarouselForRun(
     ok,
     rendered: urls.filter(Boolean).length,
     total: urls.length,
-    imageUrls: urls.filter(Boolean),
+    // POSITION-ALIGNED, gaps included. A slide whose copy is `blocked` never sets `urls[index]`, so
+    // compacting here silently renumbered everything after it: `regenerate-slide` returns
+    // `imageUrls[slideIndex]` and the panel maps `imageUrls[index]` onto its items, so a 5-slide
+    // carousel withholding slide 2 showed slide 3's image AS slide 2 while the per-slide
+    // `content.image_url` stayed right — screen and database disagreeing.
+    //
+    // The DB column is the opposite contract on purpose: `generated_image_urls` stays COMPACTED
+    // above, because the publish surfaces iterate it to upload files and a '' would break them.
+    imageUrls: urls,
     qa: qaSnapshot ? summarizeCarouselQa(qaSnapshot) : undefined,
     qaSnapshot,
     error: ok
