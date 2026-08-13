@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
+import { classifySeedance25InputTier, submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail, foldNegativeIntoPrompt } from '@/lib/ai/seedance-prompt-kit'
 import type { Seedance2Options, Seedance2Reference, Seedance2ReferenceRole } from '@/lib/ai/ai-video-providers'
 import { submitWanJob, getDashScopeUserMessage, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
@@ -8,7 +8,7 @@ import { generateGeminiVideo, reconcileGeminiCredit } from '@/lib/ai/gemini-vide
 import { isOwnSupabaseUpload } from '@/lib/ai/upload-url-guard'
 import { deleteVideoFromStorage } from '@/lib/storage/upload-video'
 import type { WanModel, WanOptions } from '@/lib/ai/dashscope-video-provider'
-import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, klingMotionCapSeconds, normalizeModelResolution, resolveModelImageUrl, validateVideoModelMediaShape } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isValidModelId, calculateVideoCreditCost, isSeedanceResolution, getModelProvider, isSeedance2, getModelDurationBounds, getModelAudioDefault, getModelResolutionChoices, isModelReadyForSubmission, klingMotionCapSeconds, resolveModelResolution, resolveModelImageUrl, validateVideoModelMediaShape } from '@/lib/ai/ai-video-models'
 import type { SeedanceResolution } from '@/lib/ai/ai-video-models'
 import type { SeedanceOptions } from '@/lib/ai/ai-video-providers'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
@@ -17,6 +17,7 @@ import { getAccountCounts, pickLeastLoadedAccount, getKeyForAccount } from '@/li
 import { getProviderConcurrencyCap } from '@/lib/ai/provider-concurrency'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
+import { calculateSeedance25ReservationCredits, SEEDANCE_25_PRICING_POLICY_VERSION } from '@/lib/ai/seedance-2-5-pricing'
 
 // 300s: Gemini Omni Flash is SYNCHRONOUS — the request blocks for the full generation
 // (~34s measured) + up to a 60s file-poll. generateGeminiVideo self-bounds to OVERALL_BUDGET_MS
@@ -192,6 +193,10 @@ export async function POST(req: NextRequest) {
   const modelConfig = AI_VIDEO_MODELS[model]
   const provider = modelConfig.provider
 
+  if (!isModelReadyForSubmission(model)) {
+    return NextResponse.json({ error: 'This video model is not ready for submission' }, { status: 409 })
+  }
+
   // Model-aware prompt length check
   if (prompt.length > modelConfig.maxPromptChars) {
     return NextResponse.json({ error: `Prompt exceeds ${modelConfig.maxPromptChars} characters` }, { status: 400 })
@@ -293,6 +298,7 @@ export async function POST(req: NextRequest) {
   // isValidFrameUrl treats an absent URL as nothing to check.
   const isSeedance2Model = isSeedance2(model)
   let validatedReferences: Seedance2Reference[] = []
+  let hasSeedanceVideoReference = false
 
   if (isSeedance2Model && Array.isArray(safeOptions.references)) {
     const refs = safeOptions.references as unknown[]
@@ -323,12 +329,32 @@ export async function POST(req: NextRequest) {
       }
 
       const role = ref.role as Seedance2ReferenceRole
+      const expectedType = role === 'reference_video'
+        ? 'video'
+        : role === 'reference_audio'
+          ? 'audio'
+          : 'image'
+      if (ref.type !== expectedType) {
+        return NextResponse.json({ error: 'Reference type does not match its role' }, { status: 400 })
+      }
       if (role === 'first_frame' || role === 'last_frame') hasFirstLastFrame = true
       if (role === 'reference_image' || role === 'reference_video' || role === 'reference_audio') hasReferenceRoles = true
 
-      if (ref.type === 'image' || role === 'first_frame' || role === 'last_frame' || role === 'reference_image') imageCount++
-      if (ref.type === 'video' || role === 'reference_video') videoCount++
-      if (ref.type === 'audio' || role === 'reference_audio') audioCount++
+      if (ref.type === 'image') imageCount++
+      if (ref.type === 'video') videoCount++
+      if (ref.type === 'audio') audioCount++
+
+      if (role === 'reference_video') {
+        if (typeof ref.durationSec !== 'number'
+          || !Number.isFinite(ref.durationSec)
+          || ref.durationSec < 2
+          || ref.durationSec > 15) {
+          return NextResponse.json(
+            { error: 'Reference video duration must be between 2 and 15 seconds' },
+            { status: 400 },
+          )
+        }
+      }
     }
 
     // Mutual exclusivity: first/last frame cannot mix with reference_* roles
@@ -342,6 +368,18 @@ export async function POST(req: NextRequest) {
     if (audioCount > 3) return NextResponse.json({ error: 'Maximum 3 reference audio files allowed' }, { status: 400 })
     if (refs.length > 12) return NextResponse.json({ error: 'Maximum 12 total references allowed' }, { status: 400 })
 
+    const totalReferenceVideoDuration = refs.reduce<number>((total, entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return total
+      const ref = entry as Record<string, unknown>
+      return ref.role === 'reference_video' && typeof ref.durationSec === 'number'
+        ? total + ref.durationSec
+        : total
+    }, 0)
+    if (totalReferenceVideoDuration > 15) {
+      return NextResponse.json({ error: 'Combined reference video duration must not exceed 15 seconds' }, { status: 400 })
+    }
+    hasSeedanceVideoReference = videoCount > 0
+
     // Audio requires at least one image or video
     if (audioCount > 0 && imageCount === 0 && videoCount === 0) {
       return NextResponse.json({ error: 'Audio references require at least one image or video' }, { status: 400 })
@@ -351,6 +389,7 @@ export async function POST(req: NextRequest) {
       type: r.type as 'image' | 'video' | 'audio',
       url: r.url as string,
       role: r.role as Seedance2ReferenceRole,
+      ...(typeof r.durationSec === 'number' && { durationSec: r.durationSec }),
     }))
   }
 
@@ -434,6 +473,17 @@ export async function POST(req: NextRequest) {
     if (klingRefs.length > maxRefImages) {
       return NextResponse.json({ error: `Maximum ${maxRefImages} reference images allowed` }, { status: 400 })
     }
+  }
+
+  // Reject unsupported requested resolutions before service-role access or credit deduction.
+  // Casing differences are harmless (for example 720P vs 720p), but silently replacing 1080p
+  // with 720p makes the receipt disagree with the operator's request and hides capability drift.
+  const resolution = resolveModelResolution(model, safeOptions.resolution)
+  if (!resolution) {
+    return NextResponse.json(
+      { error: `Resolution must be one of: ${getModelResolutionChoices(model).join(', ')}` },
+      { status: 400 },
+    )
   }
 
   // Validate optional parentVideoId — must be owned by this user
@@ -552,19 +602,21 @@ export async function POST(req: NextRequest) {
     : (isSeedance2Model && rawDuration === -1)
       ? -1
       : Math.min(Math.max(Math.round(rawDuration), minDurationForModel), maxDurationForModel)
-  // Resolution must be one of the model's registry choices, else the model's own default.
-  // This generalizes the old Gemini-only server-side pin (Omni only ever outputs 720p, so a
-  // crafted resolution:'1080p' must not over-charge — its choices list contains only '720p')
-  // and closes the same over-charge on every 720p-only model: the old code passed arbitrary
-  // client strings through for non-google providers, so resolution:'1080p' on seedance-2-0
-  // billed 2 credits/s for output the model cannot produce. Only non-form callers could
-  // reach that — the form only offers registry choices.
-  const resolution = normalizeModelResolution(model, safeOptions.resolution)
-
+  // `resolution` was resolved against this model's registry before service-role access. An
+  // omitted value uses the registry default; an explicit unsupported value has already 400ed.
   // Calculate total credit cost (model-aware)
   // Smart duration (-1): charge for max duration (15s) upfront, actual cost adjusted after completion
   const billableDuration = duration === -1 ? 15 : duration
-  const perVideoCost = calculateVideoCreditCost(model, billableDuration, resolution)
+  const seedance25Tier = model === 'seedance-2-5'
+    ? classifySeedance25InputTier(validatedReferences)
+    : undefined
+  const referenceVideoDurationSec = validatedReferences.reduce(
+    (sum, reference) => reference.role === 'reference_video' ? sum + (reference.durationSec ?? 0) : sum,
+    0,
+  )
+  const perVideoCost = seedance25Tier
+    ? calculateSeedance25ReservationCredits(billableDuration, seedance25Tier, referenceVideoDurationSec)
+    : calculateVideoCreditCost(model, billableDuration, resolution, hasSeedanceVideoReference ? 15 : 0)
   const totalCost = perVideoCost * quantity
 
   // Upfront credit deduction
@@ -744,6 +796,11 @@ export async function POST(req: NextRequest) {
     options: providerOpts,
     status: 'pending' as const,
     credit_cost: perVideoCost,
+    ...(seedance25Tier && {
+      billing_input_tier: seedance25Tier,
+      billing_policy_version: SEEDANCE_25_PRICING_POLICY_VERSION,
+      usage_reconciliation_status: 'pending',
+    }),
   }))
 
   const { data: insertedRows, error: insertError } = await serviceClient
@@ -833,7 +890,7 @@ export async function POST(req: NextRequest) {
           if (errDetail.includes('InvalidParameter') && errDetail.includes('pixel count')) {
             errMsg = 'Video resolution not supported. Reference videos must be 480p–720p (640×640 to ~834×1112 pixels).'
           } else if (errDetail.includes('InputImageSensitiveContentDetected') || errDetail.includes('PrivacyInformation')) {
-            errMsg = 'Real person faces detected. Seedance 2.0 does not allow real human faces in reference uploads. Use illustrated or non-photorealistic images instead.'
+            errMsg = `Real person faces detected. ${modelLabel} does not allow real human faces in reference uploads. Use illustrated or non-photorealistic images instead.`
           } else if (errDetail.includes('resource download failed')) {
             errMsg = 'Failed to download reference file. The URL may have expired — please re-upload and try again.'
           }

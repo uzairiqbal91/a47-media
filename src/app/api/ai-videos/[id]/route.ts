@@ -4,12 +4,14 @@ import { pollSeedanceJob } from '@/lib/ai/ai-video-providers'
 import { pollWanJob, getDashScopeUserMessage } from '@/lib/ai/dashscope-video-provider'
 import { pollKlingJob } from '@/lib/ai/kling-video-provider'
 import { reconcileKlingCompletion, resolutionFromOptions } from '@/lib/ai/kling-reconcile'
+import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
 import { getKeyForAccount } from '@/lib/ai/byteplus-accounts'
 import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { deleteVideoFromStorage, type StorageProvider } from '@/lib/storage/upload-video'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { reconcileGenerationFailure } from '@/lib/ai/reconcile-generation-failure'
+import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 
 function isStorageProvider(v: unknown): v is StorageProvider {
   return v === 'supabase' || v === 'tos'
@@ -94,7 +96,7 @@ export async function GET(
 
       // Provider dispatch for polling
       const rowProvider = (row as Record<string, unknown>).provider as string | undefined
-      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string }
+      let result: { status: string; videoUrl?: string; errorMessage?: string; errorCode?: string; completionTokens?: number; totalTokens?: number }
       let klingObservedSec: number | undefined // provider-reported output duration, for reconcile
 
       if (rowProvider === 'dashscope') {
@@ -177,6 +179,9 @@ export async function GET(
           // bills by output; no-op for other Kling modes). Post-CAS — this leg won.
           if (rowProvider === 'kling') {
             await reconcileKlingCompletion(serviceClient, row, row.model as string, resolutionFromOptions(row.options), klingObservedSec)
+          } else if (rowProvider === 'byteplus') {
+            if (row.model === 'seedance-2-5') await reconcileSeedance25Completion(serviceClient, row, result.totalTokens)
+            else await reconcileSeedanceCompletion(serviceClient, row, result.completionTokens)
           }
           // Slot opened — drain pending queue (fire-and-forget; cron is safety net)
           drainPendingJobs(serviceClient).catch(err =>
@@ -255,10 +260,14 @@ export async function DELETE(
 
   // In-progress: soft-cancel to prevent orphaned completion handler + refund credits
   if (['pending', 'processing', 'downloading'].includes(row.status)) {
-    await serviceClient
+    const { data: cancelled } = await serviceClient
       .from('ai_video_generations')
       .update({ status: 'cancelled' })
       .eq('id', row.id)
+      .in('status', ['pending', 'processing', 'downloading'])
+      .select('id')
+      .maybeSingle()
+    if (!cancelled) return NextResponse.json({ error: 'Generation is no longer cancellable' }, { status: 409 })
     await refundVideoCredits(serviceClient, row.id, user.id, row.credit_cost, 'cancelled by user')
     // Slot freed — drain pending queue so next job starts immediately
     drainPendingJobs(serviceClient).catch(err =>

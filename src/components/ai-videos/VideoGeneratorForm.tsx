@@ -8,7 +8,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
-import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, type ModelId } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoModelSelection, isSeedance2, klingMotionCapSeconds, SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS, type ModelId } from '@/lib/ai/ai-video-models'
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
@@ -21,6 +21,9 @@ import { FrameUploadSlot } from './video-form/FrameUploadSlot'
 import { ImageDropZone } from './video-form/ImageDropZone'
 import { ToggleSwitch } from './video-form/ToggleSwitch'
 import { RatioSelector, DurationSlider, ResolutionPills, QuantityPills } from './video-form/OptionControls'
+import { calculateSeedance25ReservationCredits } from '@/lib/ai/seedance-2-5-pricing'
+import { getVideoPromptGuideUrl } from '@/lib/ai/video-prompt-guides'
+import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 interface VideoGeneratorFormProps {
   /** Resolves true when the job was accepted; false on any rejection (the form keeps its inputs). */
@@ -63,6 +66,11 @@ function carryOverOptions(
     }
   }
   return carried
+}
+
+export function mediaReferencesBlockEnhance(modelId: ModelId, references: UploadedReference[]): boolean {
+  const hasVideoOrAudio = references.some(reference => reference.type === 'video' || reference.type === 'audio')
+  return hasVideoOrAudio && modelId !== 'seedance-2-5'
 }
 
 // ── Main Component ───────────────────────────────────────────
@@ -249,12 +257,13 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       }
       // Seedance 2.0 references
       if (Array.isArray(prefillData.options?.references)) {
-        const refs = prefillData.options.references as Array<{ type: string; url: string; role: string; fileName?: string }>
+        const refs = prefillData.options.references as Array<{ type: string; url: string; role: string; fileName?: string; durationSec?: number }>
         const restored = refs.map(r => ({
           type: r.type as 'image' | 'video' | 'audio',
           url: r.url,
           role: r.role as UploadedReference['role'],
           fileName: r.fileName ?? `${r.type} (reuse)`,
+          ...(typeof r.durationSec === 'number' && { durationSec: r.durationSec }),
         }))
         setS2References(restored)
         // Auto-detect mode from restored references
@@ -405,7 +414,12 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           lastFrameUrl: lastFrameUrl || undefined,
           referenceImageUrl: undefined,
           ...(isSeedance2Model && s2References.length > 0 && {
-            references: s2References.map(r => ({ type: r.type, url: r.url, role: r.role })),
+            references: s2References.map(r => ({
+              type: r.type,
+              url: r.url,
+              role: r.role,
+              ...(r.durationSec !== undefined && { durationSec: r.durationSec }),
+            })),
           }),
           // Kling: MC's appearance image (the contract is "restate the outfit", so enhance
           // must SEE the character); Omni's style refs inform the scene/style description.
@@ -513,6 +527,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         url: r.url,
         role: r.role,
         fileName: r.fileName,
+        ...(r.durationSec !== undefined && { durationSec: r.durationSec }),
       }))
     }
 
@@ -607,8 +622,32 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
   const resolution = String(options.resolution ?? '720p')
 
   // Credit cost preview
-  const perVideoCost = calculateVideoCreditCost(selectedModelId, durationSec, resolution)
+  const hasSeedanceVideoInput = isSeedance2Model
+    && s2References.some(ref => ref.role === 'reference_video' || ref.type === 'video')
+  const estimateDurationSec = isSeedance2Model && durationSec === -1 ? 15 : durationSec
+  const seedance25References = s2References.map(reference => ({
+    type: reference.type,
+    role: reference.role,
+    url: reference.url,
+    ...(reference.durationSec !== undefined && { durationSec: reference.durationSec }),
+  }))
+  const seedance25Tier = selectedModelId === 'seedance-2-5'
+    ? classifySeedance25InputTier(seedance25References)
+    : undefined
+  const seedance25ReferenceSeconds = seedance25References.reduce(
+    (sum, reference) => reference.role === 'reference_video' ? sum + (reference.durationSec ?? 0) : sum,
+    0,
+  )
+  const perVideoCost = seedance25Tier
+    ? calculateSeedance25ReservationCredits(estimateDurationSec, seedance25Tier, seedance25ReferenceSeconds)
+    : calculateVideoCreditCost(
+        selectedModelId,
+        estimateDurationSec,
+        resolution,
+        hasSeedanceVideoInput ? SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS : 0,
+      )
   const totalCreditCost = perVideoCost * quantity
+  const seedancePromptGuideUrl = getVideoPromptGuideUrl(selectedModelId)
 
   // Check which options this model has (isSeedance/isSeedance2Model/isI2V/isR2V/supportsAudio declared above)
   const hasRatio = 'ratio' in modelOptions
@@ -687,7 +726,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             )}
             {isSeedance2Model && (
               <a
-                href="https://docs.byteplus.com/en/docs/ModelArk/2222480"
+                href={seedancePromptGuideUrl ?? undefined}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[10px] text-muted-foreground/50 hover:text-primary transition-colors"
@@ -745,9 +784,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         {/* Enhance prompt button — Seedance + Kling (Wan uses DashScope's native prompt_extend).
             Kling gets its own model-aware system prompt server-side: single-continuous-take
             rules for 3.0/Turbo/Omni, wardrobe/scene-only rules for Motion Control. */}
-        {/* Disabled when video/audio refs are attached — can't analyze those, would produce blind guesses */}
         {(isSeedance || isSeedance2Model || isKlingProvider) && prompt.trim().length > 0 && (() => {
-          const hasVideoOrAudioRefs = s2References.some(r => r.type === 'video' || r.type === 'audio')
+          const mediaRefsBlockEnhance = mediaReferencesBlockEnhance(selectedModelId, s2References)
           return (
             <div className="flex items-center justify-end gap-2 mt-2">
               {originalPrompt !== null && prompt !== originalPrompt && (
@@ -762,7 +800,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                   Undo
                 </Button>
               )}
-              {hasVideoOrAudioRefs && (
+              {mediaRefsBlockEnhance && (
                 <span className="text-[10px] text-muted-foreground/60">
                   Use @Video 1, @Audio 1 in your prompt
                 </span>
@@ -772,9 +810,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 variant="outline"
                 size="sm"
                 onClick={handleEnhancePrompt}
-                disabled={isEnhancing || isSubmitting || hasVideoOrAudioRefs}
+                disabled={isEnhancing || isSubmitting || mediaRefsBlockEnhance}
                 className="gap-1 text-[10px] h-6 px-1.5 text-primary border-primary/30 hover:bg-primary/10 hover:text-primary disabled:opacity-40"
-                title={hasVideoOrAudioRefs ? 'Enhance is not available when video or audio references are attached' : undefined}
+                title={mediaRefsBlockEnhance ? 'Enhance is not available when video or audio references are attached' : undefined}
               >
                 {isEnhancing ? (
                   <>
@@ -784,7 +822,9 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
                 ) : (
                   <>
                     <Sparkles className="h-3 w-3" />
-                    {isSeedance2Model ? 'Enhance (Seedance 2.0)' : isSeedance ? 'Enhance (1.5)' : 'Enhance'}
+                    {selectedModelId === 'seedance-2-5'
+                      ? 'Enhance (Seedance 2.5)'
+                      : isSeedance2Model ? 'Enhance (Seedance 2.0)' : isSeedance ? 'Enhance (1.5)' : 'Enhance'}
                   </>
                 )}
               </Button>
@@ -1255,15 +1295,20 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           <div className="mb-3 rounded-lg bg-muted/50 px-3 py-2">
             <div className="flex items-center justify-between text-xs">
               <span className="text-muted-foreground">
-                {durationSec}s × {resolution}{quantity > 1 ? ` × ${quantity}` : ''}
+                {durationSec}s × {resolution}{hasSeedanceVideoInput ? ' + video reference hold' : ''}{quantity > 1 ? ` × ${quantity}` : ''}
               </span>
               <span className="font-semibold text-foreground">
-                {totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}
+                {selectedModelId === 'seedance-2-5' ? 'Estimated ' : ''}{totalCreditCost} credit{totalCreditCost !== 1 ? 's' : ''}
               </span>
             </div>
             {isDashScopeModel && (
               <p className="text-[10px] text-muted-foreground/70 mt-0.5">
                 DashScope models use more credits than Seedance
+              </p>
+            )}
+            {selectedModelId === 'seedance-2-5' && (
+              <p className="text-[10px] text-muted-foreground/70 mt-0.5">
+                Final credits use provider token usage; a reference video selects the video-input rate.
               </p>
             )}
           </div>

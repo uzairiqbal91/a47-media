@@ -7,6 +7,7 @@
  */
 
 import { AI_VIDEO_MODELS, isSeedance2 } from '@/lib/ai/ai-video-models'
+import { parseSeedance25TotalTokens, type Seedance25InputTier } from '@/lib/ai/seedance-2-5-pricing'
 
 // ============================================================
 // SSRF Protection — allowlist of trusted video CDN hostnames
@@ -77,12 +78,23 @@ export interface Seedance2Reference {
   type: 'image' | 'video' | 'audio'
   url: string
   role: Seedance2ReferenceRole
+  /** Estimate metadata only; omitted from the provider request content. */
+  durationSec?: number
+}
+
+/** Classify only canonical references accepted by server validation; duration metadata is inert. */
+export function classifySeedance25InputTier(
+  references: readonly Seedance2Reference[],
+): Seedance25InputTier {
+  return references.some(reference => reference.type === 'video' && reference.role === 'reference_video')
+    ? 'with-reference-video'
+    : 'without-reference-video'
 }
 
 export interface Seedance2Options {
   ratio: string
   duration: number        // 4–15, or -1 for smart
-  resolution: string      // '720p' only
+  resolution: string      // registry-validated (Standard: 720p/1080p; Fast/Mini: 720p)
   generate_audio: boolean
   watermark: boolean
   callbackUrl?: string
@@ -290,6 +302,8 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
   status: 'pending' | 'processing' | 'succeeded' | 'failed'
   videoUrl?: string
   errorMessage?: string
+  completionTokens?: number
+  totalTokens?: number
 }> {
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
@@ -317,5 +331,9 @@ export async function pollSeedanceJob(taskId: string, apiKeyOverride?: string): 
     status,
     videoUrl: status === 'succeeded' ? (data.content?.video_url as string | undefined) : undefined,
     errorMessage,
+    completionTokens: typeof data.usage?.completion_tokens === 'number'
+      ? data.usage.completion_tokens
+      : undefined,
+    totalTokens: status === 'succeeded' ? parseSeedance25TotalTokens(data) : undefined,
   }
 }
