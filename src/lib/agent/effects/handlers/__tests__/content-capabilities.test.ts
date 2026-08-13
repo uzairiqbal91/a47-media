@@ -21,6 +21,7 @@ const PERSISTED_ARTICLE = {
   news_id: NEWS_ID,
   title: 'SpaceX Starship Booster Experiences Hard Splashdown',
   summary: 'The booster failed a controlled splashdown after five engines failed.',
+  research_posture: 'evergreen',
   sources: [{
     url: 'https://www.example.com/starship',
     title: 'Starship test flight',
@@ -66,6 +67,7 @@ describe('persistArticle', () => {
     const persisted = await createDefaultContentEffectCapabilities().persistArticle({
       articleId: NEWS_ID,
       sourceIds: [],
+      researchPosture: 'evergreen',
       client: client as never,
       context: context(),
     })
@@ -75,7 +77,7 @@ describe('persistArticle', () => {
     // loaded." (ENG-193).
     expect(filters).toEqual({ news_id: NEWS_ID, publisher_id: ACTOR_ID })
     // The identity handed back is the one `generate_full_pipeline` resolves on (`articleNewsId`).
-    expect(persisted.checkpoint).toEqual({ articleId: NEWS_ID })
+    expect(persisted.checkpoint).toEqual({ articleId: NEWS_ID, researchPosture: 'evergreen' })
     // Exact equality is the point: the stored excerpt and its hash exist for the publish-time claim
     // check and must not ride back to the model (ENG-176 KTD24).
     expect(persisted.result).toEqual({
@@ -101,6 +103,7 @@ describe('persistArticle', () => {
     await expect(createDefaultContentEffectCapabilities().persistArticle({
       articleId: NEWS_ID,
       sourceIds: [],
+      researchPosture: 'current_news',
       client: client as never,
       context: context(),
     })).rejects.toThrow('Persisted research article could not be loaded.')

@@ -46,7 +46,7 @@ const client = {} as unknown as SupabaseClient
 async function draft(urls: TurnUrlState, tool = 'generate_full_pipeline') {
   return executeAgentTool(
     tool as Parameters<typeof executeAgentTool>[0],
-    { article_id: 'a-1', modality: 'text', format_description: 'a post' },
+    { article_id: 'a-1', modality: 'text', text_kind: 'non_article', format_description: 'a post' },
     WS,
     USER,
     client,
@@ -179,6 +179,7 @@ describe('U6 — no drafting tool runs while a source URL is outstanding', () =>
       {
         article_id: 'a-1',
         modality: 'text',
+        text_kind: 'non_article',
         format_description: 'the pasted link is just a reference, not a source',
         reference_only: true,
         source_urls: ['https://news.example/a-story'],
@@ -273,7 +274,7 @@ describe('U6 — no drafting tool runs while a source URL is outstanding', () =>
   it('a non-loop caller with no URL state is unaffected', async () => {
     const result = await executeAgentTool(
       'generate_full_pipeline',
-      { article_id: 'a-1', modality: 'text', format_description: 'a post' },
+      { article_id: 'a-1', modality: 'text', text_kind: 'non_article', format_description: 'a post' },
       WS,
       USER,
       client,

@@ -6,9 +6,8 @@ import {
   sanitizeForPrompt,
   GROK_SEARCH_MODEL,
   HAIKU_MODEL,
-  TOPIC_RESEARCH_SYSTEM_PROMPT,
-  TOPIC_SYNTHESIS_PROMPT,
 } from '@/lib/ai'
+import { topicResearchSystemPrompt, topicSynthesisPrompt } from '@/lib/ai/search-prompts'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import {
   verifySources,
@@ -27,6 +26,8 @@ import {
 } from '@/lib/content/source-budget'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { hasNonSocialSource } from '@/lib/content/content-class'
+import { assessTopicAdherence } from '@/lib/content/topic-adherence'
+import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 
 /**
  * Research a topic with LIVE web search and persist a synthesized source article.
@@ -176,6 +177,7 @@ export type ResearchFailureReason =
   | 'backend_unavailable'
   | 'no_survivors'
   | 'synthesis_failed'
+  | 'topic_adherence_failed'
   | 'persist_failed'
   /**
    * ENG-176 R12 — the `topic` argument carried a URL. Refused, never searched: a URL turned into a
@@ -324,15 +326,16 @@ function isHttpUrl(value: unknown): value is string {
  */
 async function grokSearch(
   topic: string,
-  options: { timeout?: number; maxRetries?: number } = {},
+  options: { timeout?: number; maxRetries?: number; posture?: ResearchPosture } = {},
 ): Promise<WebSource[] | null> {
+  const { posture = 'current_news', ...completionOptions } = options
   const raw = await callOpenRouter(
-    TOPIC_RESEARCH_SYSTEM_PROMPT,
+    topicResearchSystemPrompt(posture),
     `Research this topic thoroughly: ${topic}`,
     // Bounded per-caller: the research route passes a short timeout + a single retry so a Tavily
     // outage that falls through here fails FAST and graceful; brand deep-research passes nothing and
     // keeps callOpenRouter's generous 180s/3-retry defaults.
-    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096, ...options },
+    { model: GROK_SEARCH_MODEL, temperature: 0.3, maxTokens: 4096, ...completionOptions },
   )
   const parsed = parseAIResponse(raw)
   if (!parsed || !Array.isArray(parsed) || parsed.length === 0) return null
@@ -741,6 +744,7 @@ export function buildCorroborationQuery(topic: string, pinned: VerifiedSource[])
 
 export async function researchTopicToArticle(params: {
   topic: string
+  posture?: ResearchPosture
   userId: string
   serviceClient: SupabaseClient
   /**
@@ -766,6 +770,7 @@ export async function researchTopicToArticle(params: {
   }
 
   const topic = sanitizeForPrompt(params.topic, 200)
+  const posture: ResearchPosture = params.posture === 'evergreen' ? 'evergreen' : 'current_news'
   if (topic.length < 3) {
     return {
       ok: false,
@@ -890,10 +895,14 @@ export async function researchTopicToArticle(params: {
     // where the string is untrusted rather than operator-typed.
     const corroborationQuery = sanitizeForPrompt(buildCorroborationQuery(topic, pinned), 200)
     const webSources =
-      (await tavilySearch(corroborationQuery, 'news', {
+      (await tavilySearch(corroborationQuery, posture === 'evergreen' ? 'general' : 'news', {
         includeRawContent: true,
-        scoreFloor: RESEARCH_SCORE_FLOOR,
-      })) ?? (await grokSearch(corroborationQuery, { timeout: GROK_FALLBACK_TIMEOUT_MS, maxRetries: 1 }))
+        ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
+      })) ?? (await grokSearch(corroborationQuery, {
+        timeout: GROK_FALLBACK_TIMEOUT_MS,
+        maxRetries: 1,
+        posture,
+      }))
     // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
     // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
     if (!webSources || webSources.length === 0) {
@@ -958,7 +967,7 @@ export async function researchTopicToArticle(params: {
   // ── Step 2: synthesize a structured reference article — from the VERIFIED survivors only ──
   const synthesisInput = buildSynthesisInput(topic, survivors)
 
-  const synthesizedArticle = await callOpenRouter(TOPIC_SYNTHESIS_PROMPT, synthesisInput, {
+  const synthesizedArticle = await callOpenRouter(topicSynthesisPrompt(topic, posture), synthesisInput, {
     temperature: 0.4,
     maxTokens: 2048,
     // Deadline safety: this runs under a 120s route AFTER verifySources (~60s worst case). The
@@ -976,9 +985,23 @@ export async function researchTopicToArticle(params: {
     }
   }
 
+  const topicAdherence = assessTopicAdherence({
+    protectedTopic: topic,
+    posture,
+    markdown: synthesizedArticle,
+  })
+  if (!topicAdherence.ok) {
+    return {
+      ok: false,
+      reason: 'topic_adherence_failed',
+      error: `Topic synthesis changed the protected subject (${topicAdherence.reason}); no article was saved.`,
+      status: 422,
+    }
+  }
+
   // Title = first markdown H1; summary = the Overview section (or the opening paragraph).
   const titleMatch = synthesizedArticle.match(/^#\s+(.+)$/m)
-  const articleTitle = titleMatch ? titleMatch[1].trim() : topic
+  const articleTitle = posture === 'evergreen' ? topic : (titleMatch ? titleMatch[1].trim() : topic)
   const afterTitle = synthesizedArticle.replace(/^#\s+.+$/m, '').trim()
   const overviewMatch = afterTitle.match(/## Overview\s*\n([\s\S]*?)(?=\n##|\n$)/i)
   const summary = overviewMatch ? overviewMatch[1].trim().slice(0, 300) : afterTitle.slice(0, 300)
@@ -1060,6 +1083,7 @@ export async function researchTopicToArticle(params: {
     source_type: sourceUrls.length > 0 ? 'user_url' : 'user_topic',
     publisher_id: params.userId,
     search_keyword: topic,
+    research_posture: posture,
   })
 
   if (insertError) {

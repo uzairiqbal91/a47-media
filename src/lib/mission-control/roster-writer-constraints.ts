@@ -13,9 +13,11 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
  * a client, so the state renders there — and counting the roster IS the measurement. No separate
  * counter exists on purpose.
  *
- * ─── The four states, and what each is allowed to claim ───
+ * ─── The five states, and what each is allowed to claim ───
  *
  *   `confirmed`        — the Definitive version carries a full confirmation. Renders with its date.
+ *   `legacy`           — the older four fields were confirmed, but the five migrated fields still
+ *                        need staff review. Renders the date and a review nudge.
  *   `house_defaults`   — a Definitive version EXISTS and is unconfirmed. This is the only state
  *                        where "runs on house defaults" is true of the writer, and the only one
  *                        that carries the confirm nudge.
@@ -60,6 +62,7 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
  */
 export type RosterWriterConstraintState =
   | { status: 'confirmed'; confirmedAt: string }
+  | { status: 'legacy'; confirmedAt: string }
   | { status: 'house_defaults' }
   | { status: 'no_promoted_lens' }
   | { status: 'unknown' }
@@ -210,13 +213,15 @@ async function loadStates(
       continue
     }
     try {
-      // The writer's own predicate. `provenance === 'confirmed'` requires all five confirmation
-      // columns present and well-typed — a partial row resolves to house, same as it does for the
-      // writer, so the roster cannot show "confirmed" for a version the writer treats as not.
+      // The writer's own predicate distinguishes a complete confirmation from a safe legacy one.
+      // A mixed migrated-field group throws, so it can never be mislabeled as either state here.
       const resolved = resolveWriterConstraints(row)
       const confirmedAt = row.writer_constraints_confirmed_at
       if (resolved.provenance === 'confirmed' && typeof confirmedAt === 'string') {
-        states.set(ws.id, { status: 'confirmed', confirmedAt })
+        states.set(ws.id, {
+          status: resolved.confirmationCoverage === 'legacy' ? 'legacy' : 'confirmed',
+          confirmedAt,
+        })
       } else {
         states.set(ws.id, { status: 'house_defaults' })
       }

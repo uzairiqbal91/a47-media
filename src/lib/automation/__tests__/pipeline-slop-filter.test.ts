@@ -281,14 +281,17 @@ describe('U9 — every marker write happens AFTER the artifact it certifies', ()
   // graphic-storyboard seam. The old assertion counted `slopFilterMetadata = ` occurrences, which
   // the storyboard writer never used — so it reported "exactly one place" while a second writer
   // existed AND wrote its marker BEFORE the artifacts insert, permanently exempting a re-drive.
-  it('has exactly the two known runs.metadata writers — a third cannot appear unnoticed', () => {
-    expect(indexOfAll('.update({ metadata')).toHaveLength(2)
-    expect(indexOfAll('slop filter record not persisted')).toHaveLength(2)
+  it('has exactly the three known runs.metadata writers — a fourth cannot appear unnoticed', () => {
+    // Storyboard filter, rejected final-writer diagnostics, and the post-content metadata funnel.
+    expect(indexOfAll('.update({ metadata')).toHaveLength(3)
+    expect(indexOfAll('writer diagnostics not persisted')).toHaveLength(1)
+    expect(indexOfAll('run metadata not persisted')).toHaveLength(1)
+    expect(indexOfAll('slop filter record not persisted')).toHaveLength(1)
   })
 
   it('the content funnel persists AFTER the content_outputs insert', () => {
     expect(firstIndex(".from('content_outputs')")).toBeLessThan(
-      firstIndex('[generateContentForRun] slop filter record not persisted'),
+      firstIndex('[generateContentForRun] run metadata not persisted'),
     )
   })
 
@@ -309,7 +312,7 @@ describe('U9 — every marker write happens AFTER the artifact it certifies', ()
 
   it('neither write fails the run', () => {
     for (const needle of [
-      '[generateContentForRun] slop filter record not persisted',
+      '[generateContentForRun] run metadata not persisted',
       '[generateStoryboardForRun] slop filter record not persisted',
     ]) {
       const at = firstIndex(needle)

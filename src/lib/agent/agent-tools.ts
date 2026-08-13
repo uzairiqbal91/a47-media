@@ -23,6 +23,7 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
+import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import {
   isContentModality,
   presetSpecNameForMediaModality,
@@ -30,6 +31,7 @@ import {
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
   clampIntentInt,
+  isTextKind,
   type FormatIntent,
 } from '@/lib/content/format-intent'
 import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/lib/ai/research-topic'
@@ -840,6 +842,9 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
     if (!String(args.format_description ?? '').trim()) {
       return 'format_description is required — describe the format the operator asked for.'
     }
+    if (modality === 'text' && !isTextKind(args.text_kind)) {
+      return 'text_kind is required for text: use "article" for reader-facing editorial work or "non_article" for every other written form.'
+    }
     return `Invalid modality "${modality}". Must be one of: text, carousel, audio, image.`
   }
   if (toolName === 'generate_avatar' && args.avatar_source !== 'preset' && args.avatar_source !== 'generated') {
@@ -913,7 +918,18 @@ async function executeResearchTopic(
     }
   }
 
-  const result = await researchTopicToArticle({ topic, sourceUrls, userId, serviceClient })
+  const researchPosture = args.research_posture === 'evergreen'
+    ? 'evergreen'
+    : args.research_posture === 'current_news'
+      ? 'current_news'
+      : undefined
+  const result = await researchTopicToArticle({
+    topic,
+    sourceUrls,
+    userId,
+    serviceClient,
+    posture: researchPosture,
+  })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
     // drafting tool can run afterwards. Recorded from THIS call's server-side result; the model
@@ -1101,6 +1117,7 @@ async function executeGenerateFullPipeline(
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
+  const textKind = isTextKind(args.text_kind) ? args.text_kind : undefined
 
   // Plan 2026-07-22-004 (R10/U2): optional ad-hoc reference images — chat attachments or a
   // re-hosted URL from read_image_url. Validate against the ACTING workspace's own-storage
@@ -1156,6 +1173,7 @@ async function executeGenerateFullPipeline(
     formatIntent = {
       modality,
       description: formatDescription,
+      ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
     }
   } else {
@@ -1200,17 +1218,13 @@ async function executeGenerateFullPipeline(
     }
   }
 
-  // Get workspace lens
-  const { data: workspace } = await serviceClient
-    .from('client_workspaces')
-    // ENG-267 - agent_config was selected here only to read the auto-approve knobs, which are
-    // gone. Left unfetched rather than unread: a column pulled for no consumer is how the next
-    // person concludes something still depends on it.
-    .select('lens_id')
-    .eq('id', workspaceId)
-    .single()
-
-  if (!workspace?.lens_id) {
+  // The denormalized `client_workspaces.lens_id` pointer can disagree with the workspace's real
+  // Master Lens row. Research posture and generation must bind to the same canonical row.
+  const masterLens = await findWorkspaceMasterLensId(serviceClient, workspaceId)
+  if (!masterLens.ok) {
+    return { success: false, error: 'Workspace Master Lens could not be read; retry generation.' }
+  }
+  if (!masterLens.lensId) {
     return { success: false, error: 'No House Lens configured for this workspace' }
   }
 
@@ -1218,7 +1232,7 @@ async function executeGenerateFullPipeline(
   const prepResult = await prepareRun(
     {
       publisherId: userId,
-      lensId: workspace.lens_id,
+      lensId: masterLens.lensId,
       formatSpecId,
       formatIntent,
       articleNewsId: articleId,

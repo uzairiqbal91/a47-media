@@ -104,8 +104,13 @@ export async function POST(request: NextRequest, { params }: Params) {
     version_id?: unknown
     max_sentence_words?: unknown
     max_paragraph_sentences?: unknown
+    max_paragraph_words?: unknown
     forbid_body_questions?: unknown
     forbid_body_exclamations?: unknown
+    opening_summary_enabled?: unknown
+    opening_summary_bullet_count?: unknown
+    opening_summary_max_words_per_bullet?: unknown
+    research_posture?: unknown
   }
 
   // Shape-checked HERE rather than left to PostgREST. A non-uuid string reaches the database, raises
@@ -118,8 +123,13 @@ export async function POST(request: NextRequest, { params }: Params) {
   const validated = validateWriterConstraintValues({
     maxSentenceWords: body.max_sentence_words,
     maxParagraphSentences: body.max_paragraph_sentences,
+    maxParagraphWords: body.max_paragraph_words,
     forbidBodyQuestions: body.forbid_body_questions,
     forbidBodyExclamations: body.forbid_body_exclamations,
+    openingSummaryEnabled: body.opening_summary_enabled,
+    openingSummaryBulletCount: body.opening_summary_bullet_count,
+    openingSummaryMaxWordsPerBullet: body.opening_summary_max_words_per_bullet,
+    researchPosture: body.research_posture,
   })
   if (!validated.ok) {
     return NextResponse.json({ error: validated.error }, { status: 400 })

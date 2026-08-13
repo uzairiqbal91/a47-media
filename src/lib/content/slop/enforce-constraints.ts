@@ -417,7 +417,8 @@ export interface EnforceConstraintsInput {
   readonly workspaceId: string | null
   /**
    * ENG-269 — is this text-modality body an ARTICLE (illustratable prose), or one of the other
-   * written forms the same modality carries? `isArticleTextRequest(format_intent.description)`.
+   * written forms the same modality carries? The caller derives this from sanitized structured
+   * format intent plus the fixed format-spec allowlist (`isArticleTextRequest`).
    *
    * REQUIRED, for `workspaceId`'s reason and not a weaker one. The call site used to make this
    * decision itself and simply not call the loop when the answer was false, which is why a correct

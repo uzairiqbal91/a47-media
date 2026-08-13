@@ -128,12 +128,11 @@ function sourceLabel(s: Source): string {
 export const SOURCES_MARKER = 'Sources:'
 
 /**
- * STRUCTURAL marker that only OUR text-body footnote emits (`formatSourceFootnote` /
- * `appendFootnoteToTextContent`): the `---` rule line immediately above `Sources:`. Unlike the bare
- * `SOURCES_MARKER` substring, a caption/body a user or model authored with a fabricated "Sources:"
- * line does NOT contain this, so deduping on it prevents a fabricated line from suppressing the real
- * verified footnote. The WordPress route pioneered this; it is centralised here so every caller
- * dedupes identically.
+ * STRUCTURAL shape emitted by our text-body footnote (`formatSourceFootnote` /
+ * `appendFootnoteToTextContent`): the `---` rule line immediately above `Sources:`. It distinguishes
+ * an ordinary prose mention from a footnote for layout/splitting, but is not proof of provenance:
+ * model text can imitate the same two lines. Untrusted append/dedupe paths must compare the exact
+ * canonical block derived from persisted verified sources.
  */
 export const STRUCTURAL_SOURCES_MARKER = `---\n${SOURCES_MARKER}`
 
@@ -142,18 +141,82 @@ export const STRUCTURAL_SOURCES_MARKER = `---\n${SOURCES_MARKER}`
  *
  * DELIBERATELY a bare-substring test — retained for callers that only need a cheap "does this text
  * mention sources at all" check. It is NOT safe as an idempotency guard against fabricated input:
- * a client/model caption containing the literal "Sources:" trips it. Publish gating that must not
- * let a fabricated line suppress the real verified sources uses {@link hasStructuredSourcesBlock}
- * (or dedupes against the exact emitted block) instead.
+ * a client/model caption containing the literal "Sources:" trips it. Untrusted append/dedupe paths
+ * must compare against the exact canonical block derived from persisted verified sources instead.
+ * {@link hasStructuredSourcesBlock} is only suitable for trusted layout/splitting after append.
  */
 export function hasSourcesBlock(text: string | null | undefined): boolean {
   return !!text && text.includes(SOURCES_MARKER)
 }
 
+const UNTRUSTED_SOURCES_MARKER = /(?:^|[^\p{L}\p{N}_])sources\s*:/iu
+
+function isUntrustedSourcesSectionLabel(text: string): boolean {
+  return text.split(/\r?\n/u).some((rawLine) => {
+    let line = rawLine.trim()
+    if (!line) return false
+
+    let renderedAsSectionLabel = false
+    const htmlHeading = line.match(/^<h([1-6])(?:\s[^>]*)?>(.*?)<\/h\1>$/iu)
+    if (htmlHeading) {
+      line = htmlHeading[2].trim()
+      renderedAsSectionLabel = true
+    } else if (/^#{1,6}(?:\s|$)/u.test(line)) {
+      line = line.replace(/^#{1,6}\s*/u, '').replace(/\s+#{1,6}$/u, '').trim()
+      renderedAsSectionLabel = true
+    }
+
+    // Reduce nested inline markup to rendered text before matching the reserved label grammar.
+    // Repeating covers combinations such as `**_Sources_**`; underscores inside ordinary words
+    // (for example `data_sources`) remain intact because only punctuation-bound runs are removed.
+    for (let pass = 0; pass < 3; pass += 1) {
+      const rendered = line
+        .replace(/<\/?(?:strong|b|em|i)\b[^>]*>/giu, '')
+        .replace(/\[([^\]\r\n]+)\]\([^\r\n]+\)/gu, '$1')
+        .replace(/(?<![\p{L}\p{N}])[*_]{1,3}|[*_]{1,3}(?![\p{L}\p{N}])/gu, '')
+        .trim()
+      if (rendered === line) break
+      line = rendered
+    }
+
+    if (/^sources\s*(?::[^\r\n]*)?$/iu.test(line)) return true
+    if (renderedAsSectionLabel && /^sources\s*(?:&|and\b|[—–-])\s*\S.*$/iu.test(line)) {
+      return true
+    }
+    return /^sources\s*(?:(?:&|and\b)\s*(?:references?|citations?|further\s+reading|links?|bibliography)|[—–-]\s*(?:references?|citations?|further\s+reading|links?|bibliography))\s*(?::[^\r\n]*)?$/iu.test(line)
+  })
+}
+
 /**
- * True if a body already carries OUR structural footnote (the `---\nSources:` rule). Safe as an
- * idempotency guard against attacker/model-authored text: a fabricated bare "Sources:" line does
- * NOT satisfy it, so the real verified footnote is still appended rather than silently dropped.
+ * Find a model-authored Sources marker anywhere in a generated payload.
+ *
+ * Generated text is structured: newsletters, threads and blogs render strings outside a scalar
+ * body. Walking the parsed JSON keeps those fields under the same provenance rule. The token is
+ * case-insensitive and permits heading/spacing variants, while the left boundary avoids treating
+ * words such as "resources:" as a marker. A colonless `Sources` label is only a marker when it
+ * occupies a whole rendered label (Markdown/HTML heading, emphasis, or link label). Sources-led
+ * section labels such as "Sources & References" are also reserved, while ordinary prose such as
+ * "sources familiar with the matter" remains valid.
+ */
+export function hasUntrustedSourcesMarker(value: unknown): boolean {
+  const seen = new WeakSet<object>()
+  function visit(candidate: unknown): boolean {
+    if (typeof candidate === 'string') {
+      return UNTRUSTED_SOURCES_MARKER.test(candidate) || isUntrustedSourcesSectionLabel(candidate)
+    }
+    if (!candidate || typeof candidate !== 'object') return false
+    if (seen.has(candidate)) return false
+    seen.add(candidate)
+    if (Array.isArray(candidate)) return candidate.some(visit)
+    return Object.values(candidate as Record<string, unknown>).some(visit)
+  }
+  return visit(value)
+}
+
+/**
+ * True if a body carries the structural footnote shape (the `---\nSources:` rule). Use this for
+ * trusted post-append layout/splitting only. It is not an untrusted idempotency guard because model
+ * text can imitate the marker; append/publish compares the exact verified block instead.
  */
 export function hasStructuredSourcesBlock(text: string | null | undefined): boolean {
   return !!text && text.includes(STRUCTURAL_SOURCES_MARKER)
@@ -176,26 +239,64 @@ export function formatSourceFootnote(sources: Source[]): string {
 /**
  * Bake the `Sources` footnote INTO a generated text-content object's body so the sources are part of
  * the story itself — visible in the workspace/history story view, copied, downloaded, and carried to
- * the published caption. Mutates in place. Targets the same field `FormatContentDisplay` renders:
- * the `content.content` wrapper's (or top-level) `body` / `full_text` / `conclusion` string. No-op
- * when there are no sources, no body-like field, or a footnote is already present. TEXT ONLY — audio
- * narration and video scripts stay clean (their provenance rides the caption at publish).
+ * the published caption. Returns the effective content value (and mutates object shapes in place),
+ * because a bare string cannot be mutated. LinkedIn targets its authoritative `full_text`; generic
+ * text and Blogs target their rendered body/conclusion. Newsletter and Tweet Thread outputs keep a
+ * canonical `sources_footer` beside their constrained editorial fields so the UI/export can render
+ * it without changing a sign-off or pushing a tweet past 280 characters. No-op when there are no
+ * sources or no supported rendered target. TEXT ONLY — audio narration and video scripts stay clean
+ * (their provenance rides the caption at publish).
  */
-export function appendFootnoteToTextContent(parsed: unknown, sources: Source[]): void {
+export function appendFootnoteToTextContent(parsed: unknown, sources: Source[]): unknown {
   const footnote = formatSourceFootnote(sources)
-  if (!footnote || !parsed || typeof parsed !== 'object') return
+  if (!footnote) return parsed
+  if (typeof parsed === 'string') {
+    return parsed.includes(footnote) ? parsed : parsed + footnote
+  }
+  if (!parsed || typeof parsed !== 'object') return parsed
   const root = parsed as Record<string, unknown>
+
+  // `resolveArticleBody` treats this legacy wrapper as a rendered body, so provenance must follow
+  // the same shape instead of silently leaving it uncited.
+  if (typeof root.content === 'string') {
+    if (!root.content.includes(footnote)) root.content += footnote
+    return parsed
+  }
+
   const inner =
     root.content && typeof root.content === 'object'
       ? (root.content as Record<string, unknown>)
       : root
+
+  // LinkedIn renders/copies/publishes `full_text`; a stale sibling `body` must not win merely due to
+  // generic field precedence.
+  if (
+    typeof inner.full_text === 'string'
+    && (typeof inner.hook === 'string' || typeof inner.closing === 'string')
+  ) {
+    if (!inner.full_text.includes(footnote)) inner.full_text += footnote
+    return parsed
+  }
+
+  // These formats have no single unconstrained editorial body. Persist the server-authored footer
+  // separately; their render/copy/export paths consume it, while X publishes it as tail segments.
+  const isNewsletter = typeof inner.subject_line === 'string' && Array.isArray(inner.sections) && !!inner.cta
+  const isTweetThread = Array.isArray(inner.tweets)
+  if (isNewsletter || isTweetThread) {
+    inner.sources_footer = footnote
+    return parsed
+  }
+
   for (const field of ['body', 'full_text', 'conclusion'] as const) {
     const val = inner[field]
     if (typeof val === 'string') {
-      if (!hasSourcesBlock(val)) inner[field] = val + footnote
-      return
+      // Dedupe only the exact block derived from the persisted verified set. A model-authored
+      // structural marker (even one spelled exactly like ours) cannot stand in for those URLs.
+      if (!val.includes(footnote)) inner[field] = val + footnote
+      return parsed
     }
   }
+  return parsed
 }
 
 /**

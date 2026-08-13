@@ -12,6 +12,7 @@ import {
   loadConfirmedConstraints,
   prefillFromExtraction,
   resolveWriterConstraints,
+  type AppliedWriterConstraints,
 } from '@/lib/clients/lens-writer-constraints'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
@@ -351,7 +352,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // version, and a `masterLens &&` gate nulled `applied` exactly there, telling every consumer
   // "we could not find out" about the one workspace state where the answer was knowable and
   // mattered most.
-  let applied: { versionId: string | null; confirmed: boolean } | null = null
+  let applied: AppliedWriterConstraints | null = null
   if (approvedResolution) {
     const approved = approvedResolution
     if (approved.outcome === 'error') {
@@ -376,9 +377,10 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         context: { workspaceId, lensId, currentVersionId: masterLens?.versionId ?? null },
       })
     } else {
+      const resolved = resolveWriterConstraints(approved.version)
       applied = {
         versionId: approved.version?.id ?? null,
-        confirmed: resolveWriterConstraints(approved.version).provenance === 'confirmed',
+        confirmationCoverage: resolved.confirmationCoverage,
       }
     }
   }

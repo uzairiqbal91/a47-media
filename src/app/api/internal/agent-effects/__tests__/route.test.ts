@@ -280,6 +280,157 @@ function executorDeps(overrides: Partial<AgentEffectExecutorDependencies> = {}) 
 }
 
 describe('executeAgentEffectCommand', () => {
+  it('rejects whitespace-only v2 format intent before claiming or invoking the pipeline handler', async () => {
+    const handler = vi.fn()
+    const current = executorDeps({ handlers: { generate_full_pipeline: handler } })
+    const command = {
+      ...pipelineCommand('prepare'),
+      toolVersion: 2,
+      args: {
+        ...pipelineArgs,
+        text_kind: 'article',
+        format_description: '   ',
+      },
+    }
+
+    await expect(executeAgentEffectCommand(command, current.dependencies))
+      .rejects.toMatchObject({ code: 'INVALID_TOOL_ARGUMENTS' })
+    expect(current.effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('keeps v1 pipeline replay compatible but rejects the same missing intent on v2', async () => {
+    const legacyCommand = pipelineCommand('prepare')
+    const legacyLedger = ledger()
+    ;(legacyLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(legacyLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      kind: 'replay_succeeded',
+      effect: {
+        ...claimed('generate_full_pipeline').effect,
+        toolCallId: 'pipeline-call',
+        canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+        state: 'claimed',
+        safeResult: null,
+      },
+      operation: {
+        ...operation('succeeded', { runId: 'run-1' }),
+        operationKey: 'prepare',
+      },
+    })
+    const legacy = executorDeps({
+      ledger: legacyLedger,
+      handlers: { generate_full_pipeline: vi.fn() },
+    })
+
+    await expect(executeAgentEffectCommand(legacyCommand, legacy.dependencies)).resolves.toMatchObject({
+      state: 'succeeded',
+      replayed: true,
+      result: { runId: 'run-1' },
+    })
+
+    const currentCommand = { ...legacyCommand, toolVersion: 2 }
+    const current = executorDeps({ handlers: { generate_full_pipeline: vi.fn() } })
+    await expect(executeAgentEffectCommand(currentCommand, current.dependencies))
+      .rejects.toMatchObject({ code: 'INVALID_TOOL_ARGUMENTS' })
+    expect(current.effectLedger.claimEffectOperationCommand).not.toHaveBeenCalled()
+  })
+
+  it('executes the first delivery of a predeploy v1 pipeline command through its replay decoder', async () => {
+    const command = pipelineCommand('prepare')
+    const freshLegacyClaim = {
+      kind: 'claimed' as const,
+      effect: {
+        ...claimed('generate_full_pipeline').effect,
+        toolCallId: 'pipeline-call',
+        canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+        claimAttempts: 1,
+      },
+      operation: {
+        ...operation('claimed'),
+        operationKey: 'prepare',
+        claimAttempts: 1,
+        claimToken: OPERATION_TOKEN,
+      },
+    }
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(freshLegacyClaim)
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: {
+          ...freshLegacyClaim.effect,
+          state: 'claimed',
+          claimToken: undefined,
+        },
+        operation: {
+          ...operation('succeeded', { runId: 'predeploy-run-1' }),
+          operationKey: 'prepare',
+        },
+      })
+    const handler = vi.fn(async (context: AgentEffectHandlerContext) => {
+      await context.effects.markSucceeded({ runId: 'predeploy-run-1' })
+      return { state: 'succeeded' as const, result: { ignored: true } }
+    })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: { generate_full_pipeline: handler },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies)).resolves.toMatchObject({
+      state: 'succeeded',
+      replayed: false,
+      result: { runId: 'predeploy-run-1' },
+    })
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it('resumes an already-issued v1 pipeline claim with legacy args and runs its handler', async () => {
+    const command = pipelineCommand('prepare')
+    const effectRow = {
+      ...claimed('generate_full_pipeline').effect,
+      toolCallId: 'pipeline-call',
+      canonicalArgsHash: hashEffectArgs(pipelineArgs, 1),
+      claimAttempts: 2,
+    }
+    const effectLedger = ledger()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>).mockReset()
+    ;(effectLedger.claimEffectOperationCommand as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({
+        kind: 'claimed',
+        effect: effectRow,
+        operation: {
+          ...operation('claimed'),
+          operationKey: 'prepare',
+          claimAttempts: 2,
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'replay_succeeded',
+        effect: { ...effectRow, state: 'claimed', claimToken: undefined },
+        operation: {
+          ...operation('succeeded', { runId: 'legacy-run-1' }),
+          operationKey: 'prepare',
+          claimAttempts: 2,
+        },
+      })
+    const handler = vi.fn(async (context: AgentEffectHandlerContext) => {
+      await context.effects.markSucceeded({ runId: 'legacy-run-1' })
+      return { state: 'succeeded' as const, result: { ignored: true } }
+    })
+    const { dependencies } = executorDeps({
+      ledger: effectLedger,
+      handlers: { generate_full_pipeline: handler },
+    })
+
+    await expect(executeAgentEffectCommand(command, dependencies)).resolves.toMatchObject({
+      state: 'succeeded',
+      replayed: false,
+      result: { runId: 'legacy-run-1' },
+    })
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
   it('derives workspace and actor from the task, reauthorizes, claims, then dispatches', async () => {
     const { dependencies, effectLedger, handler } = executorDeps()
 
@@ -1487,7 +1638,7 @@ describe('executeAgentEffectCommand', () => {
       'generate-angles': { runId: 'run-1', angleIds: ['angle-1'] },
     }
     const effect = {
-      ...claimed().effect,
+      ...claimed('generate_full_pipeline').effect,
       toolCallId: 'pipeline-call',
       toolName: 'generate_full_pipeline',
       canonicalArgsHash: hashEffectArgs(args, 1),

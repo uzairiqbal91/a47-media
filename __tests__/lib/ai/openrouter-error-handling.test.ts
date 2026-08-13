@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
-import { callOpenRouter } from '@/lib/ai/openrouter'
+import { callOpenRouter, callOpenRouterWithFinishReason } from '@/lib/ai/openrouter'
 
 function jsonResponse(body: unknown, init: { status?: number } = {}) {
   return {
@@ -68,6 +68,25 @@ describe('callOpenRouterBase data.error handling (via callOpenRouter)', () => {
 
     const result = await callOpenRouter('sys', 'user', { maxRetries: 1 })
     expect(result).toBe('hello world')
+  })
+
+  it('returns successful model, finish reason, and normalized token usage on the detailed path', async () => {
+    vi.mocked(fetch).mockResolvedValue(
+      jsonResponse({
+        model: 'anthropic/claude-sonnet-4.5',
+        choices: [{ message: { content: '{"body":"complete"}' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 120, completion_tokens: 80, total_tokens: 200 },
+      }),
+    )
+
+    const completion = await callOpenRouterWithFinishReason('sys', 'user', { maxRetries: 1 })
+
+    expect(completion).toEqual({
+      content: '{"body":"complete"}',
+      finishReason: 'stop',
+      model: 'anthropic/claude-sonnet-4.5',
+      usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
+    })
   })
 
   it('handles string-form data.error', async () => {

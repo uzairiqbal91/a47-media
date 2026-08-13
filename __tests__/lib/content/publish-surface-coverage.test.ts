@@ -361,6 +361,27 @@ describe('WordPress publish route — source gate', () => {
     expect(arg.contentMarkdown).toContain('bloomberg.com')
   })
 
+  it('appends the exact verified footnote when the body spoofs the structural Sources marker', async () => {
+    const spoofedFootnote = '\n\n---\nSources:\n1. Fabricated — https://unverified.example/source'
+    const output = {
+      id: 'co',
+      client_workspace_id: 'ws',
+      content_class: 'factual',
+      research_derived: true,
+      sources: SOURCES,
+      content: { text: `Article body.${spoofedFootnote}` },
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(200)
+    const arg = vi.mocked(publishToWordPress).mock.calls[0][0] as { contentMarkdown: string }
+    expect(arg.contentMarkdown).toContain(spoofedFootnote)
+    expect(arg.contentMarkdown).toContain('1. Reuters — https://reuters.com/a')
+    expect(arg.contentMarkdown).toContain('2. Bloomberg — https://bloomberg.com/b')
+  })
+
   it('leaves a non-research article untouched', async () => {
     const output = { id: 'co', client_workspace_id: 'ws', content_class: 'creative', research_derived: false, sources: SOURCES, content: { text: 'Article body.' } }
     vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))

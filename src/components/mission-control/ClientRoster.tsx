@@ -221,6 +221,17 @@ function RosterCard({ client }: { client: RosterClient }) {
             Constraints confirmed {formatConfirmedDate(client.writerConstraints.confirmedAt)}
           </p>
         )}
+        {client.writerConstraints?.status === 'legacy' && (
+          <p className="font-sans text-xs text-muted-foreground">
+            Earlier constraints confirmed {formatConfirmedDate(client.writerConstraints.confirmedAt)} ·{' '}
+            <Link
+              href={`/mission-control/onboard/${client.id}#writer-constraints`}
+              className="relative z-10 underline underline-offset-2 transition-colors hover:text-foreground"
+            >
+              review new requirements
+            </Link>
+          </p>
+        )}
         {client.writerConstraints?.status === 'house_defaults' && (
           <p className="font-sans text-xs text-muted-foreground">
             Constraints: house defaults ·{' '}

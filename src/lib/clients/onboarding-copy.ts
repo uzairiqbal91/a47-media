@@ -37,3 +37,7 @@ export const GUIDELINE_OPTIONAL =
  */
 export const CONSTRAINTS_FOLLOW_UP =
   'Next: confirm the writer constraints — until then this client runs on house limits.'
+
+/** Follow-up for migrated confirmations whose original four decisions remain in force. */
+export const LEGACY_CONSTRAINTS_FOLLOW_UP =
+  'Next: review the new article requirements and research style — the earlier writing limits remain confirmed.'

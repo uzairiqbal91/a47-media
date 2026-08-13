@@ -2,6 +2,8 @@
 // FORMAT-SPECIFIC TEXT CONTENT TYPE DEFINITIONS
 // ============================================
 
+import { z } from 'zod'
+
 // Shared types
 export interface GenerationMeta {
   format: string
@@ -88,6 +90,8 @@ export interface NewsletterContent {
   sections: NewsletterSection[]
   cta: NewsletterCTA
   sign_off: string
+  /** Server-authored canonical provenance; rendered/exported separately from editorial copy. */
+  sources_footer?: string
 }
 
 export interface NewsletterOutput {
@@ -113,6 +117,8 @@ export interface Tweet {
 export interface TweetThreadContent {
   thread_hook: string
   tweets: Tweet[]
+  /** Server-authored canonical provenance; kept outside 280-character tweet payloads. */
+  sources_footer?: string
 }
 
 export interface TweetThreadOutput {
@@ -132,13 +138,47 @@ export type TextFormatOutput =
   | TweetThreadOutput
 
 // Type guards
+const nonBlankBlogString = z.string().refine((value) => value.trim().length > 0)
+
+const blogPostContentSchema = z.object({
+  content: z.object({
+    title: nonBlankBlogString,
+    introduction: nonBlankBlogString,
+    sections: z.array(z.object({
+      heading: nonBlankBlogString,
+      body: nonBlankBlogString,
+    }).passthrough()).min(1),
+    conclusion: nonBlankBlogString,
+    meta_description: z.string().optional(),
+    tags: z.array(z.string()).optional(),
+  }).passthrough(),
+}).passthrough()
+
+export const blogPostOutputSchema = blogPostContentSchema.extend({
+  generation_meta: z.object({
+    format: nonBlankBlogString,
+  }).passthrough(),
+  quality_checks: z.object({}).passthrough(),
+}).passthrough()
+
 export function isBlogPostOutput(data: any): data is BlogPostOutput {
+  const content = data?.content
   return (
-    data?.content?.title !== undefined &&
-    data?.content?.introduction !== undefined &&
-    data?.content?.sections !== undefined &&
-    Array.isArray(data.content.sections) &&
-    data?.content?.conclusion !== undefined
+    typeof content?.title === 'string'
+    && typeof content?.introduction === 'string'
+    && Array.isArray(content.sections)
+    && content.sections.every((section: unknown) => (
+      Boolean(section)
+      && typeof section === 'object'
+      && !Array.isArray(section)
+      && typeof (section as Record<string, unknown>).heading === 'string'
+      && typeof (section as Record<string, unknown>).body === 'string'
+    ))
+    && typeof content.conclusion === 'string'
+    && (content.meta_description === undefined || typeof content.meta_description === 'string')
+    && (content.tags === undefined || (
+      Array.isArray(content.tags) && content.tags.every((tag: unknown) => typeof tag === 'string')
+    ))
   )
 }
 

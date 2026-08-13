@@ -90,11 +90,17 @@ function isNonRetryable(status: number): boolean {
   return status >= 400 && status < 500
 }
 
-/** A completion with its termination signal. `finishReason` is OpenRouter's normalized value
+/** A completion with its safe transport metadata. `finishReason` is OpenRouter's normalized value
  *  ('stop', 'length', …) or null when the provider omitted it. */
 export interface OpenRouterCompletion {
   content: string
   finishReason: string | null
+  model: string | null
+  usage: {
+    promptTokens: number | null
+    completionTokens: number | null
+    totalTokens: number | null
+  } | null
 }
 
 /**
@@ -204,7 +210,20 @@ async function callOpenRouterBaseDetailed(
         })
       }
 
-      return { content: messageContent, finishReason: data.choices[0].finish_reason ?? null }
+      const responseUsage = data.usage
+      const usage = responseUsage && typeof responseUsage === 'object'
+        ? {
+            promptTokens: typeof responseUsage.prompt_tokens === 'number' ? responseUsage.prompt_tokens : null,
+            completionTokens: typeof responseUsage.completion_tokens === 'number' ? responseUsage.completion_tokens : null,
+            totalTokens: typeof responseUsage.total_tokens === 'number' ? responseUsage.total_tokens : null,
+          }
+        : null
+      return {
+        content: messageContent,
+        finishReason: data.choices[0].finish_reason ?? null,
+        model: typeof data.model === 'string' ? data.model : null,
+        usage,
+      }
     } catch (error) {
       lastError = error as Error
       console.error(`OpenRouter ${label} attempt ${attempt + 1} failed:`, error)

@@ -20,6 +20,7 @@ import { NextRequest } from 'next/server'
 
 const seenByGuard: Array<string | null | undefined> = []
 const seenByPoster: string[] = []
+const ownershipFixture = vi.hoisted(() => ({ factualText: false }))
 
 vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) } }),
@@ -28,14 +29,27 @@ vi.mock('@/lib/supabase/server', () => ({
 
 vi.mock('@/lib/social/verify-ownership', () => ({
   APPROVAL_REQUIRED_MESSAGE: 'approval required',
-  verifyContentOutputOwnership: async () => ({
-    id: 'co1',
-    review_status: 'approved',
-    client_workspace_id: 'ws1',
-    sources: [],
-    content_class: 'creative',
-    generated_image_urls: ['https://cdn.example/g.png'],
-  }),
+  verifyContentOutputOwnership: async () => ownershipFixture.factualText
+    ? {
+        id: 'co1',
+        review_status: 'approved',
+        client_workspace_id: 'ws1',
+        research_derived: true,
+        content_class: 'factual',
+        sources: [
+          { url: 'https://reuters.com/a', source_name: 'Reuters' },
+          { url: 'https://bloomberg.com/b', source_name: 'Bloomberg' },
+        ],
+        generated_image_urls: [],
+      }
+    : {
+        id: 'co1',
+        review_status: 'approved',
+        client_workspace_id: 'ws1',
+        sources: [],
+        content_class: 'creative',
+        generated_image_urls: ['https://cdn.example/g.png'],
+      },
   blockedByApprovalGate: async () => ({ blocked: null }),
 }))
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
@@ -48,10 +62,6 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 }))
 
 vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: async () => true }))
-vi.mock('@/lib/content/publish-sources', () => ({
-  // Pass the operator's caption through untouched — the source-append behaviour has its own suite.
-  applyCaptionSources: (_o: unknown, caption: string) => ({ blocked: false, caption }),
-}))
 vi.mock('@/lib/compliance/publish-guard', () => ({
   assertPublishAllowed: async (_c: unknown, _id: string, _a: string, caption?: string | null) => {
     seenByGuard.push(caption)
@@ -110,13 +120,15 @@ vi.stubGlobal('fetch', async (url: unknown, init?: { body?: unknown }) => {
   return new Response('{}', { status: 200 })
 })
 
-import { POST } from '@/app/api/linkedin/post-image/route'
+import { POST as postImage } from '@/app/api/linkedin/post-image/route'
+import { POST as postText } from '@/app/api/linkedin/post-text/route'
 
 const DISCLAIMER = 'Capital at risk. Past performance is not a guide to future performance.'
 
 beforeEach(() => {
   seenByGuard.length = 0
   seenByPoster.length = 0
+  ownershipFixture.factualText = false
 })
 
 describe('LinkedIn post-image — the guard judges the string that ships', () => {
@@ -131,7 +143,7 @@ describe('LinkedIn post-image — the guard judges the string that ships', () =>
       headers: { 'content-type': 'application/json' },
     })
 
-    await POST(req)
+    await postImage(req)
     await settle()
 
     expect(seenByGuard).toHaveLength(1)
@@ -155,9 +167,28 @@ describe('LinkedIn post-image — the guard judges the string that ships', () =>
       headers: { 'content-type': 'application/json' },
     })
 
-    await POST(req)
+    await postImage(req)
     await settle()
 
     expect(seenByGuard[0]).toBe(caption)
+  })
+})
+
+describe('LinkedIn post-text — source tail survives the 3,000-character boundary', () => {
+  it('refuses before claim/publish when the complete verified footnote cannot fit', async () => {
+    ownershipFixture.factualText = true
+    const req = new NextRequest('http://localhost/api/linkedin/post-text', {
+      method: 'POST',
+      body: JSON.stringify({ content_output_id: 'co1', text: 'x'.repeat(2990) }),
+      headers: { 'content-type': 'application/json' },
+    })
+
+    const response = await postText(req)
+    await settle()
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'sources_required' })
+    expect(seenByGuard).toHaveLength(0)
+    expect(seenByPoster).toHaveLength(0)
   })
 })

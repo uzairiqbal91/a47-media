@@ -66,15 +66,38 @@ import {
   type WriterConstraintsState,
 } from '@/components/clients/WriterConstraintsCard'
 import type { ConfirmedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
+import type { AppliedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 
 const SUGGESTION = {
   maxSentenceWords: 18,
   maxParagraphSentences: 3,
+  maxParagraphWords: 45,
   forbidBodyQuestions: true,
   forbidBodyExclamations: false,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen' as const,
 }
 
 const CONFIRMED: ConfirmedWriterConstraints = {
+  confirmationCoverage: 'complete',
+  versionId: 'ver-1',
+  versionNumber: 2,
+  maxSentenceWords: 22,
+  maxParagraphSentences: 5,
+  maxParagraphWords: 45,
+  forbidBodyQuestions: false,
+  forbidBodyExclamations: true,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen',
+  confirmedAt: '2026-08-07T00:00:00Z',
+  confirmedByName: 'Andre',
+}
+
+const LEGACY_CONFIRMED = {
   versionId: 'ver-1',
   versionNumber: 2,
   maxSentenceWords: 22,
@@ -83,7 +106,8 @@ const CONFIRMED: ConfirmedWriterConstraints = {
   forbidBodyExclamations: true,
   confirmedAt: '2026-08-07T00:00:00Z',
   confirmedByName: 'Andre',
-}
+  confirmationCoverage: 'legacy',
+} as const
 
 const UNCONFIRMED: WriterConstraintsState = {
   ok: true,
@@ -98,7 +122,7 @@ function renderCard(
     currentVersionId: string | null
     currentVersionNumber: number | null
     state: WriterConstraintsState
-    applied: { versionId: string | null; confirmed: boolean } | null
+    applied: AppliedWriterConstraints | null
   }> = {},
 ) {
   return render(
@@ -115,7 +139,9 @@ function renderCard(
       // The ordinary case: the version the card is pinned to IS the one the writer generates from.
       // The tests that care about the divergence pass their own `applied`.
       applied={
-        overrides.applied === undefined ? { versionId: 'ver-1', confirmed: false } : overrides.applied
+        overrides.applied === undefined
+          ? { versionId: 'ver-1', confirmationCoverage: null }
+          : overrides.applied
       }
     />,
   )
@@ -175,6 +201,25 @@ describe('the three states are visibly different (KTD7)', () => {
     expect(text).toMatch(/came from this publication/i)
   })
 
+  it('keeps legacy writing limits confirmed while asking staff to review only the new fields', () => {
+    renderCard({ state: { ...UNCONFIRMED, confirmed: LEGACY_CONFIRMED } })
+
+    const text = document.body.textContent ?? ''
+    expect(text).toMatch(/earlier writing limits remain confirmed/i)
+    expect(text).toMatch(/article requirements and research style need staff review/i)
+    expect(text).not.toContain('undefined')
+
+    fireEvent.click(screen.getByRole('button', { name: /review new requirements/i }))
+    expect(words().value).toBe('22')
+    expect(sentences().value).toBe('5')
+    expect(
+      (screen.getByLabelText(/maximum words per paragraph/i) as HTMLInputElement).value,
+    ).toBe('45')
+    expect((screen.getByLabelText(/default research style/i) as HTMLSelectElement).value).toBe(
+      'evergreen',
+    )
+  })
+
   /**
    * ─── The claim is about the version the WRITER reads, not the one this card shows ───
    *
@@ -190,7 +235,7 @@ describe('the three states are visibly different (KTD7)', () => {
   it('does NOT claim the writer was told, when a different version is the live one', () => {
     renderCard({
       state: { ...UNCONFIRMED, confirmed: CONFIRMED },
-      applied: { versionId: 'ver-0-promoted', confirmed: false },
+      applied: { versionId: 'ver-0-promoted', confirmationCoverage: null },
     })
 
     const text = document.body.textContent ?? ''
@@ -208,7 +253,7 @@ describe('the three states are visibly different (KTD7)', () => {
     // the provenance claim, and just as confidently stated.
     renderCard({
       state: { ...UNCONFIRMED, confirmed: CONFIRMED },
-      applied: { versionId: 'ver-0-promoted', confirmed: true },
+      applied: { versionId: 'ver-0-promoted', confirmationCoverage: 'complete' },
     })
 
     const text = document.body.textContent ?? ''
@@ -223,7 +268,7 @@ describe('the three states are visibly different (KTD7)', () => {
     // sentinel-collapse shape as reading a failed read as "not confirmed".
     renderCard({
       state: { ...UNCONFIRMED, confirmed: CONFIRMED },
-      applied: { versionId: null, confirmed: false },
+      applied: { versionId: null, confirmationCoverage: null },
     })
 
     const text = document.body.textContent ?? ''
@@ -235,7 +280,7 @@ describe('the three states are visibly different (KTD7)', () => {
     // The same false claim as the confirmed branch had, on the branch most clients actually sit on:
     // this draft is unconfirmed, but the PROMOTED version carries a confirmation, so the writer is
     // on those limits and not on house ones.
-    renderCard({ applied: { versionId: 'ver-0-promoted', confirmed: true } })
+    renderCard({ applied: { versionId: 'ver-0-promoted', confirmationCoverage: 'complete' } })
 
     const text = document.body.textContent ?? ''
     expect(text).toMatch(/confirmed against that one/i)
@@ -253,13 +298,13 @@ describe('the three states are visibly different (KTD7)', () => {
   it.each([
     [
       'nothing promoted',
-      { versionId: null, confirmed: false },
+      { versionId: null, confirmationCoverage: null },
       /no version of this lens is promoted/i,
       /house limits|generation works either way/i,
     ],
     [
       'a different, confirmed promoted version',
-      { versionId: 'ver-0', confirmed: true },
+      { versionId: 'ver-0', confirmationCoverage: 'complete' },
       /confirmed against that one/i,
       /this client runs on house limits/i,
     ],
@@ -326,8 +371,8 @@ describe('R3 — it never gates, and it stays reachable after promotion', () => 
   })
 })
 
-describe('confirming posts exactly the four values', () => {
-  it('sends the four values and the version id, and nothing derived client-side', async () => {
+describe('confirming posts exactly the approved values', () => {
+  it('sends the approved values and the version id, and nothing derived client-side', async () => {
     vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
     renderCard()
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
@@ -346,8 +391,13 @@ describe('confirming posts exactly the four values', () => {
       version_id: 'ver-1',
       max_sentence_words: 12,
       max_paragraph_sentences: 3,
+      max_paragraph_words: 45,
       forbid_body_questions: true,
       forbid_body_exclamations: true,
+      opening_summary_enabled: true,
+      opening_summary_bullet_count: 3,
+      opening_summary_max_words_per_bullet: 35,
+      research_posture: 'evergreen',
     })
     await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
   })
@@ -420,7 +470,7 @@ describe('confirming posts exactly the four values', () => {
         currentVersionId="ver-1"
         currentVersionNumber={2}
         state={UNCONFIRMED}
-        applied={{ versionId: 'ver-1', confirmed: false }}
+        applied={{ versionId: 'ver-1', confirmationCoverage: null }}
       />,
     )
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
@@ -435,7 +485,7 @@ describe('confirming posts exactly the four values', () => {
         currentVersionId="ver-2"
         currentVersionNumber={3}
         state={UNCONFIRMED}
-        applied={{ versionId: 'ver-2', confirmed: false }}
+        applied={{ versionId: 'ver-2', confirmationCoverage: null }}
       />,
     )
 
@@ -478,13 +528,54 @@ describe('confirming posts exactly the four values', () => {
           ...UNCONFIRMED,
           confirmed: { ...CONFIRMED, maxSentenceWords: 9, confirmedAt: '2026-08-07T06:00:00Z' },
         }}
-        applied={{ versionId: 'ver-1', confirmed: true }}
+        applied={{ versionId: 'ver-1', confirmationCoverage: 'complete' }}
       />,
     )
 
     const text = document.body.textContent ?? ''
     expect(text).toContain('9 words per sentence')
     expect(text).not.toContain('12 words per sentence')
+  })
+
+  it('seeds edit from a same-version legacy-to-complete refresh, not stale suggestions', () => {
+    const { rerender } = renderCard({
+      state: { ...UNCONFIRMED, confirmed: LEGACY_CONFIRMED },
+    })
+
+    rerender(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={{
+          ...UNCONFIRMED,
+          confirmed: {
+            ...CONFIRMED,
+            maxParagraphWords: 72,
+            openingSummaryEnabled: false,
+            openingSummaryMaxWordsPerBullet: 28,
+            researchPosture: 'current_news',
+            confirmedAt: '2026-08-07T06:00:00Z',
+          },
+        }}
+        applied={{ versionId: 'ver-1', confirmationCoverage: 'complete' }}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+    expect(
+      (screen.getByLabelText(/maximum words per paragraph/i) as HTMLInputElement).value,
+    ).toBe('72')
+    expect(
+      (screen.getByLabelText(/maximum words per summary bullet/i) as HTMLInputElement).value,
+    ).toBe('28')
+    expect(
+      (screen.getByLabelText(/require opening summary/i) as HTMLInputElement).checked,
+    ).toBe(false)
+    expect((screen.getByLabelText(/default research style/i) as HTMLSelectElement).value).toBe(
+      'current_news',
+    )
   })
 
   it('Cancel returns the form to the just-confirmed values, not to the suggestion', async () => {
@@ -574,7 +665,7 @@ describe('the onboarding flow actually renders it (KTD2)', () => {
           // The MASTER LENS's own id, which is what the flow must hand the card — not
           // `completion.lensId`, which comes from the denormalised workspace pointer.
           lensId: 'lens-1',
-          applied: { versionId: 'ver-1', confirmed: false },
+          applied: { versionId: 'ver-1', confirmationCoverage: null },
         }}
       />,
     )

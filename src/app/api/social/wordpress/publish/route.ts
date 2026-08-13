@@ -11,7 +11,7 @@ import { beginPublishing } from '@/lib/compliance/publish-state'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { checkClaims } from '@/lib/content/claim-check'
 import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
-import { formatSourceFootnote, normalizeSources, STRUCTURAL_SOURCES_MARKER } from '@/lib/content/sources'
+import { formatSourceFootnote, normalizeSources } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
@@ -235,14 +235,13 @@ export async function POST(req: NextRequest) {
       }
     }
     // A research_derived body ALWAYS gets the verified footnote — the gate above already guaranteed
-    // real sources exist (empty → 422). Dedupe ONLY against the formatter's OWN structural marker
-    // (`STRUCTURAL_SOURCES_MARKER` = the `---\nSources:` rule it emits), NOT a bare `Sources:`
-    // substring: a generated body that fabricates the word "Sources:" must not satisfy the check and
-    // silently drop the real, verified citations. The marker is shared from `@/lib/content/sources`
-    // and `applyCaptionSources` (the X/LinkedIn caption path) now dedupes structurally too.
+    // real sources exist (empty → 422). Dedupe only the exact canonical block derived from the
+    // persisted verified set. A generated body can spoof both `Sources:` and the `---\nSources:`
+    // structural marker, but it cannot make either stand in for the canonical URLs.
+    const verifiedFootnote = formatSourceFootnote(normalizeSources(details.sources))
     const contentMarkdown =
-      details.research_derived && !wpContent.markdown.includes(STRUCTURAL_SOURCES_MARKER)
-        ? wpContent.markdown + formatSourceFootnote(normalizeSources(details.sources))
+      details.research_derived && verifiedFootnote && !wpContent.markdown.includes(verifiedFootnote)
+        ? wpContent.markdown + verifiedFootnote
         : wpContent.markdown
 
     // ─── The compliance chokepoint (ENG-172) ───

@@ -64,8 +64,13 @@ export interface ApprovedLensVersion {
   created_at?: string | null
   writer_max_sentence_words?: number | null
   writer_max_paragraph_sentences?: number | null
+  writer_max_paragraph_words?: number | null
   writer_forbid_body_questions?: boolean | null
   writer_forbid_body_exclamations?: boolean | null
+  writer_opening_summary_enabled?: boolean | null
+  writer_opening_summary_bullet_count?: number | null
+  writer_opening_summary_max_words_per_bullet?: number | null
+  writer_research_posture?: 'evergreen' | 'current_news' | null
   writer_constraints_confirmed_at?: string | null
   writer_constraints_confirmed_by?: string | null
   writer_constraints_confirmed_by_name?: string | null
@@ -105,7 +110,7 @@ export type ApprovedLensResolution =
  * the property composition would have given for free.
  */
 const VERSION_COLUMNS =
-  'id, version_number, is_definitive, lens_type, json_payload, created_at, writer_max_sentence_words, writer_max_paragraph_sentences, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
+  'id, version_number, is_definitive, lens_type, json_payload, created_at, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled, writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
 
 /**
  * Resolve the approved version of `lensId`.
@@ -194,7 +199,7 @@ export async function resolveApprovedLensVersion(
  * cost that would make someone "optimize" this read into a wrong one later.
  */
 export const DEFINITIVE_BATCH_COLUMNS =
-  'lens_id, id, version_number, writer_max_sentence_words, writer_max_paragraph_sentences, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
+  'lens_id, id, version_number, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled, writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
 
 export interface DefinitiveVersionsByLens {
   /** The definitive `lens_versions` row per lens id, writer columns riding along. */
@@ -270,7 +275,7 @@ export async function loadDefinitiveVersionsForLenses(
  * that is sitting right there).
  */
 export type WorkspaceMasterLensRef =
-  | { ok: true; lensId: string | null }
+  | { ok: true; lensId: string | null; lensName?: string | null }
   | { ok: false }
 
 export async function findWorkspaceMasterLensId(
@@ -279,7 +284,7 @@ export async function findWorkspaceMasterLensId(
 ): Promise<WorkspaceMasterLensRef> {
   const { data, error } = await client
     .from('lenses')
-    .select('id')
+    .select('id, name')
     .eq('client_workspace_id', workspaceId)
     .eq('lens_type', 'master')
     .is('archived_at', null)
@@ -292,7 +297,12 @@ export async function findWorkspaceMasterLensId(
     })
     return { ok: false }
   }
-  return { ok: true, lensId: (data as { id?: string } | null)?.id ?? null }
+  const lens = data as { id?: string; name?: string | null } | null
+  return {
+    ok: true,
+    lensId: lens?.id ?? null,
+    lensName: lens?.name ?? null,
+  }
 }
 
 /**

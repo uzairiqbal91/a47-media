@@ -432,6 +432,45 @@ describe('production agent turn', () => {
 })
 
 describe('workflow tool adapters', () => {
+  it('requires structured text intent on new pipeline calls and dispatches current tool version 2', async () => {
+    const sendEffectCommand = vi.fn(async () => ({
+      version: 1 as const,
+      ok: true as const,
+      state: 'succeeded' as const,
+      effectId: 'effect-1',
+      replayed: false,
+      result: { runId: 'run-1' },
+    }))
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+    const base = {
+      article_id: 'article-1',
+      modality: 'text' as const,
+      format_description: 'A concise article',
+    }
+
+    expect(adapters.generate_full_pipeline.inputSchema.safeParse(base).success).toBe(false)
+    expect(adapters.generate_full_pipeline.inputSchema.safeParse({
+      ...base,
+      text_kind: 'article',
+    }).success).toBe(true)
+
+    await adapters.generate_full_pipeline.execute(
+      { ...base, text_kind: 'article' },
+      { toolCallId: 'pipeline-call-2' },
+    )
+
+    expect(sendEffectCommand).toHaveBeenCalled()
+    expect(sendEffectCommand).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'generate_full_pipeline',
+      toolVersion: 2,
+      args: expect.objectContaining({ text_kind: 'article' }),
+    }))
+  })
+
   it('routes read/local tools to the in-process executor with durable identity', async () => {
     const executeLocalTool = vi.fn(async () => ({ success: true, data: { stats: {}, recentContent: [] } }))
     const adapters = createWorkflowToolAdapters({

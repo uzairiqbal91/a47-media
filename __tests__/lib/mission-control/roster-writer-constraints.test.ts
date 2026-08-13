@@ -146,8 +146,13 @@ function versionRow(overrides: Row = {}): Row {
     is_current: false,
     writer_max_sentence_words: null,
     writer_max_paragraph_sentences: null,
+    writer_max_paragraph_words: null,
     writer_forbid_body_questions: null,
     writer_forbid_body_exclamations: null,
+    writer_opening_summary_enabled: null,
+    writer_opening_summary_bullet_count: null,
+    writer_opening_summary_max_words_per_bullet: null,
+    writer_research_posture: null,
     writer_constraints_confirmed_at: null,
     writer_constraints_confirmed_by: null,
     writer_constraints_confirmed_by_name: null,
@@ -161,11 +166,27 @@ function confirmedColumns(): Row {
   return {
     writer_max_sentence_words: 18,
     writer_max_paragraph_sentences: 3,
+    writer_max_paragraph_words: 45,
     writer_forbid_body_questions: true,
     writer_forbid_body_exclamations: false,
+    writer_opening_summary_enabled: true,
+    writer_opening_summary_bullet_count: 3,
+    writer_opening_summary_max_words_per_bullet: 35,
+    writer_research_posture: 'evergreen',
     writer_constraints_confirmed_at: CONFIRMED_AT,
     writer_constraints_confirmed_by: 'user-1',
     writer_constraints_confirmed_by_name: 'Andre',
+  }
+}
+
+function legacyConfirmedColumns(): Row {
+  return {
+    ...confirmedColumns(),
+    writer_max_paragraph_words: null,
+    writer_opening_summary_enabled: null,
+    writer_opening_summary_bullet_count: null,
+    writer_opening_summary_max_words_per_bullet: null,
+    writer_research_posture: null,
   }
 }
 
@@ -185,6 +206,15 @@ describe('the display states', () => {
     })
     const states = await loadRosterWriterConstraintStates(client, [ref()])
     expect(states.get(WS)).toEqual({ status: 'confirmed', confirmedAt: CONFIRMED_AT })
+  })
+
+  it('a pre-migration confirmation remains visibly legacy until the new fields are reviewed', async () => {
+    const { client } = makeClient({
+      lenses: [lensRow()],
+      lensVersions: [versionRow(legacyConfirmedColumns())],
+    })
+    const states = await loadRosterWriterConstraintStates(client, [ref()])
+    expect(states.get(WS)).toEqual({ status: 'legacy', confirmedAt: CONFIRMED_AT })
   })
 
   it('an unconfirmed definitive version reads as house defaults', async () => {

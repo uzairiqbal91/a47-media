@@ -4,6 +4,7 @@ import {
   CONTENT_PIPELINE_OPERATIONS,
   createDefaultContentPipelineOperations,
   prepareRun,
+  PrepareRunReadError,
   type ArtifactOperationOutput,
   type GenerateAnglesOperationOutput,
   type GenerateContentOperationOutput,
@@ -12,7 +13,13 @@ import {
   type SelectAngleOperationOutput,
   type BuildStoryboardOperationOutput,
 } from '@/lib/automation/orchestrator'
-import { loadRunLensText } from '@/lib/lens/approved-lens'
+import {
+  findWorkspaceMasterLensId,
+  loadRunLensText,
+  resolveApprovedLensVersion,
+} from '@/lib/lens/approved-lens'
+import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
+import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
 import { markTurnUrl } from '@/lib/agent/agent-tools'
 import {
@@ -30,6 +37,7 @@ import {
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
   isContentModality,
+  isTextKind,
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
@@ -39,7 +47,7 @@ import type {
   AgentEffectHandlerContext,
   AgentEffectHandlerOutcome,
 } from '../executor'
-import { clientForAgentEffectHandler } from '../executor'
+import { AgentEffectExecutorError, clientForAgentEffectHandler } from '../executor'
 
 export { CONTENT_PIPELINE_OPERATIONS }
 
@@ -134,18 +142,20 @@ export interface ContentEffectCapabilities {
     input: {
       topic: string
       sourceUrls: string[]
+      explicitPosture?: ResearchPosture
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
-  ) => Promise<{ articleId: string; sourceIds: string[] }>
+  ) => Promise<{ articleId: string; sourceIds: string[]; researchPosture: ResearchPosture }>
   persistArticle: (
     input: {
       articleId: string
       sourceIds: string[]
+      researchPosture: ResearchPosture
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
-  ) => Promise<{ checkpoint: { articleId: string }; result: unknown }>
+  ) => Promise<{ checkpoint: { articleId: string; researchPosture: ResearchPosture }; result: unknown }>
   review: (
     input: {
       contentOutputId: string
@@ -175,6 +185,58 @@ function serviceClientFromContext(context: AgentEffectHandlerContext): SupabaseC
 function stringArg(args: Record<string, unknown>, key: string): string {
   const value = args[key]
   return typeof value === 'string' ? value.trim() : ''
+}
+
+export async function resolveResearchPosture(
+  client: SupabaseClient,
+  workspaceId: string,
+  explicitPosture?: ResearchPosture,
+): Promise<ResearchPosture> {
+  if (explicitPosture === 'evergreen' || explicitPosture === 'current_news') return explicitPosture
+
+  try {
+    const masterLens = await findWorkspaceMasterLensId(client, workspaceId)
+    if (!masterLens.ok) {
+      throw new AgentEffectExecutorError(
+        'DATABASE_UNAVAILABLE',
+        503,
+        undefined,
+        'Workspace research posture could not be read; retry.',
+      )
+    }
+    if (!masterLens.lensId) return 'current_news'
+    const approved = await resolveApprovedLensVersion(client, masterLens.lensId)
+    if (approved.outcome === 'error') {
+      throw new AgentEffectExecutorError(
+        'DATABASE_UNAVAILABLE',
+        503,
+        undefined,
+        'Approved research posture could not be read; retry.',
+      )
+    }
+    if (!approved.version) return 'current_news'
+    return resolveWriterConstraints(approved.version).researchPosture ?? 'current_news'
+  } catch (error) {
+    if (error instanceof AgentEffectExecutorError) throw error
+    throw new AgentEffectExecutorError(
+      'DATABASE_UNAVAILABLE',
+      503,
+      undefined,
+      'Workspace research posture could not be read; retry.',
+    )
+  }
+}
+
+/** Resolve the same lens identity for generation that research uses for workspace defaults. */
+export async function resolveGenerationLensId(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<string> {
+  const masterLens = await findWorkspaceMasterLensId(client, workspaceId)
+  if (!masterLens.ok) {
+    throw new PrepareRunReadError('Workspace Master Lens could not be read; retry the run')
+  }
+  return masterLens.lensId ?? ''
 }
 
 /**
@@ -238,12 +300,7 @@ async function prepareInputFromArgs(
 
   const canQuery = typeof (client as { from?: unknown }).from === 'function'
   if (!lensId && canQuery) {
-    const { data: workspace } = await client
-      .from('client_workspaces')
-      .select('lens_id')
-      .eq('id', context.workspaceId)
-      .single()
-    lensId = workspace?.lens_id ?? ''
+    lensId = await resolveGenerationLensId(client, context.workspaceId)
   }
 
   const modality = normalizeModality(args)
@@ -255,6 +312,9 @@ async function prepareInputFromArgs(
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
+  const textKind = modality === 'text' && isTextKind(args.text_kind)
+    ? args.text_kind
+    : undefined
 
   if (!formatSpecId && modality === 'text' && canQuery) {
     const { data } = await client
@@ -296,6 +356,7 @@ async function prepareInputFromArgs(
     formatIntent = {
       modality,
       description,
+      ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
@@ -335,7 +396,21 @@ export function createContentEffectHandlers(
       switch (context.operationKey) {
       case 'prepare':
         return await runCheckpointed(context, {
-          run: async () => await capabilities.prepare(await prepareInputFromArgs(context, client)),
+          run: async () => {
+            try {
+              return await capabilities.prepare(await prepareInputFromArgs(context, client))
+            } catch (error) {
+              if (error instanceof PrepareRunReadError) {
+                throw new AgentEffectExecutorError(
+                  'DATABASE_UNAVAILABLE',
+                  503,
+                  undefined,
+                  error.message,
+                )
+              }
+              throw error
+            }
+          },
         })
       case 'generate-angles': {
         const prepare = await context.effects.getPriorCheckpoint('prepare')
@@ -441,10 +516,15 @@ export function createContentEffectHandlers(
         const sourceUrls = Array.isArray(context.command.args.source_urls)
           ? context.command.args.source_urls.map(String)
           : []
+        const postureArg = stringArg(context.command.args, 'research_posture')
+        const explicitPosture = postureArg === 'evergreen' || postureArg === 'current_news'
+          ? postureArg
+          : undefined
         return await runCheckpointed(context, {
           run: async () => await capabilities.research({
             topic,
             sourceUrls,
+            explicitPosture,
             client,
             context,
           }),
@@ -455,6 +535,7 @@ export function createContentEffectHandlers(
         const persisted = await capabilities.persistArticle({
           articleId: requirePrior(research, 'articleId'),
           sourceIds: Array.isArray(research.sourceIds) ? research.sourceIds.map(String) : [],
+          researchPosture: research.researchPosture === 'evergreen' ? 'evergreen' : 'current_news',
           client,
           context,
         })
@@ -604,6 +685,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async research(input) {
+      const researchPosture = await resolveResearchPosture(
+        input.client,
+        input.context.workspaceId,
+        input.explicitPosture,
+      )
       const turnState = await loadAgentTurnState(
         input.client,
         input.context.task.id,
@@ -614,6 +700,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         userId: input.context.actorUserId,
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
+        posture: researchPosture,
       })
       if (!result.ok) {
         for (const url of input.sourceUrls) {
@@ -646,6 +733,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       return {
         articleId: result.article.news_id,
         sourceIds: result.article.sources.map((source) => source.url),
+        researchPosture,
       }
     },
     async persistArticle(input) {
@@ -661,7 +749,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       if (error || !article) throw new Error('Persisted research article could not be loaded.')
       const sources = Array.isArray(article.sources) ? article.sources : []
       return {
-        checkpoint: { articleId: article.news_id },
+        checkpoint: { articleId: article.news_id, researchPosture: input.researchPosture },
         result: {
           success: true,
           data: {

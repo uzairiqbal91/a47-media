@@ -4,6 +4,7 @@ import type { AgentToolName } from './tool-registry-types'
 
 const checkpointId = z.string().trim().min(1).max(500)
 const checkpointIdList = z.array(checkpointId).max(100)
+const researchPosture = z.enum(['evergreen', 'current_news'])
 
 /**
  * Pipeline checkpoints keep a bounded identity set in the ledger. Handler returns from
@@ -50,8 +51,12 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
     research: z.object({
       articleId: checkpointId,
       sourceIds: checkpointIdList,
+      researchPosture: researchPosture.optional(),
     }).strict(),
-    persist_article: z.object({ articleId: checkpointId }).strict(),
+    persist_article: z.object({
+      articleId: checkpointId,
+      researchPosture: researchPosture.optional(),
+    }).strict(),
   },
   search_articles: {},
   generate_full_pipeline: {
