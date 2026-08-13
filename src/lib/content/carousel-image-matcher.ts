@@ -1,0 +1,327 @@
+import { z } from 'zod'
+import sharp from 'sharp'
+import {
+  callOpenRouterVision,
+  GEMINI_FLASH_MODEL,
+  parseAIResponse,
+} from '@/lib/ai/openrouter'
+import type { ResolvedSourceImage } from '@/lib/content/source-image'
+import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
+
+export const CAROUSEL_IMAGE_MATCHER_MODEL = GEMINI_FLASH_MODEL
+export const MIN_IMAGE_MATCH_SCORE = 0.58
+
+export interface CarouselImageMatchSlide {
+  position: number
+  headline: string
+  body?: string
+}
+
+export interface CarouselImageCandidate extends ResolvedSourceImage {
+  id: string
+}
+
+export interface CarouselImageAnalysis {
+  candidateId: string
+  visualSummary: string
+  subjects: string[]
+  entities: string[]
+  textDensity: number
+  editorialPhoto: boolean
+  cropSuitability: number
+}
+
+export interface CarouselSlideImageScore {
+  slidePosition: number
+  candidateId: string
+  semanticRelevance: number
+  entityMatch: number
+  sameEvent: boolean
+  totalScore: number
+  rationale: string
+  reasonCodes: string[]
+}
+
+export interface CarouselImageAssignment extends CarouselSlideImageScore {
+  candidate: CarouselImageCandidate
+}
+
+export interface CarouselImageMatchResult {
+  model: string
+  status: 'matched' | 'vision_unavailable'
+  analyses: CarouselImageAnalysis[]
+  scores: CarouselSlideImageScore[]
+  assignments: CarouselImageAssignment[]
+  error?: string
+}
+
+const responseSchema = z.object({
+  candidates: z.array(z.object({
+    candidate_index: z.number().int().nonnegative(),
+    visual_summary: z.string().max(600),
+    subjects: z.array(z.string().max(100)).max(12).default([]),
+    entities: z.array(z.string().max(100)).max(12).default([]),
+    text_density: z.number().min(0).max(1),
+    editorial_photo: z.boolean(),
+    crop_suitability: z.number().min(0).max(1),
+    slide_scores: z.array(z.object({
+      slide_position: z.number().int().positive(),
+      semantic_relevance: z.number().min(0).max(1),
+      entity_match: z.number().min(0).max(1),
+      same_event: z.boolean(),
+      rationale: z.string().max(300),
+    })),
+  })),
+})
+
+const MATCHER_SYSTEM = `You are the photo editor for a factual Instagram news carousel.
+Analyze each numbered candidate image, then score how well it illustrates each numbered slide.
+
+Return ONLY JSON matching the requested schema.
+- semantic_relevance: visual relevance to the slide's specific claim, 0..1.
+- entity_match: visible person/place/organization match, 0..1. Do not infer an identity you cannot see.
+- same_event: true only when the image plausibly depicts the exact event described, not merely the topic.
+- crop_suitability: whether the important subject survives a centered 4:5 crop with a lower text panel.
+- editorial_photo: false for logos, screenshots, charts, memes, illustrations, generic UI, or mostly text.
+- text_density: fraction of the image occupied by readable text.
+- Give low scores to generic topic imagery and unrelated people.
+- Never reward an image merely because its publisher article concerns the same broad story.
+- Keep rationales factual and concise.`
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value))
+}
+
+function reasonCodes(input: {
+  semanticRelevance: number
+  entityMatch: number
+  sameEvent: boolean
+  editorialPhoto: boolean
+  cropSuitability: number
+  textDensity: number
+}): string[] {
+  const reasons: string[] = []
+  if (input.sameEvent) reasons.push('same_event_match')
+  if (input.entityMatch >= 0.75) reasons.push('exact_named_entity_match')
+  else if (input.entityMatch >= 0.4) reasons.push('partial_entity_match')
+  if (input.semanticRelevance >= 0.75) reasons.push('strong_semantic_match')
+  else if (input.semanticRelevance >= 0.5) reasons.push('general_topic_match')
+  if (input.cropSuitability < 0.45) reasons.push('poor_portrait_crop')
+  if (input.textDensity > 0.2) reasons.push('text_heavy_image')
+  if (!input.editorialPhoto) reasons.push('not_editorial_photo')
+  return reasons
+}
+
+export function calculateImageMatchScore(input: {
+  semanticRelevance: number
+  entityMatch: number
+  sameEvent: boolean
+  editorialPhoto: boolean
+  cropSuitability: number
+  textDensity: number
+  isCover: boolean
+}): number {
+  const base =
+    input.semanticRelevance * 0.52 +
+    input.entityMatch * 0.2 +
+    (input.sameEvent ? 0.16 : 0) +
+    input.cropSuitability * 0.12
+  const qualityPenalty =
+    (input.editorialPhoto ? 0 : 0.35) +
+    Math.max(0, input.textDensity - 0.18) * 0.45
+  const coverBonus = input.isCover && input.sameEvent && input.cropSuitability >= 0.6 ? 0.04 : 0
+  return Number(clamp01(base - qualityPenalty + coverBonus).toFixed(4))
+}
+
+/**
+ * Maximum-weight one-to-one assignment. The candidate set is capped by the shared cited-source
+ * budget (currently 10), so a bitmask dynamic program stays tiny even for the 20-slide ceiling.
+ */
+export function assignCarouselImages(
+  slides: CarouselImageMatchSlide[],
+  candidates: CarouselImageCandidate[],
+  scores: CarouselSlideImageScore[],
+  threshold = MIN_IMAGE_MATCH_SCORE,
+): CarouselImageAssignment[] {
+  const candidateIndex = new Map(candidates.map((candidate, index) => [candidate.id, index]))
+  const scoresBySlide = new Map<number, CarouselSlideImageScore[]>()
+  for (const score of scores) {
+    if (score.totalScore < threshold || !candidateIndex.has(score.candidateId)) continue
+    const rows = scoresBySlide.get(score.slidePosition) ?? []
+    rows.push(score)
+    scoresBySlide.set(score.slidePosition, rows)
+  }
+  for (const rows of scoresBySlide.values()) {
+    rows.sort((a, b) => b.totalScore - a.totalScore || a.candidateId.localeCompare(b.candidateId))
+  }
+
+  type State = { total: number; picks: CarouselSlideImageScore[] }
+  let states = new Map<number, State>([[0, { total: 0, picks: [] }]])
+  for (const slide of slides) {
+    const next = new Map(states)
+    const eligible = scoresBySlide.get(slide.position) ?? []
+    for (const [mask, state] of states) {
+      for (const score of eligible) {
+        const index = candidateIndex.get(score.candidateId)
+        if (index == null || (mask & (1 << index)) !== 0) continue
+        const nextMask = mask | (1 << index)
+        const proposal = { total: state.total + score.totalScore, picks: [...state.picks, score] }
+        const current = next.get(nextMask)
+        if (
+          !current ||
+          proposal.total > current.total ||
+          (proposal.total === current.total && proposal.picks.length > current.picks.length)
+        ) {
+          next.set(nextMask, proposal)
+        }
+      }
+    }
+    states = next
+  }
+
+  const best = [...states.values()].sort(
+    (a, b) => b.total - a.total || b.picks.length - a.picks.length,
+  )[0] ?? { total: 0, picks: [] }
+  const candidateById = new Map(candidates.map((candidate) => [candidate.id, candidate]))
+  return best.picks
+    .map((score) => ({ ...score, candidate: candidateById.get(score.candidateId)! }))
+    .sort((a, b) => a.slidePosition - b.slidePosition)
+}
+
+export async function matchCarouselImages(
+  slides: CarouselImageMatchSlide[],
+  candidates: CarouselImageCandidate[],
+): Promise<CarouselImageMatchResult> {
+  if (slides.length === 0 || candidates.length === 0) {
+    return {
+      model: CAROUSEL_IMAGE_MATCHER_MODEL,
+      status: 'matched',
+      analyses: [],
+      scores: [],
+      assignments: [],
+    }
+  }
+
+  // Do not ask OpenRouter to hotlink publisher URLs. One protected URL can return 403 and make the
+  // provider reject the entire multimodal request. Fetch through our SSRF-safe validator, normalize
+  // to bounded JPEG bytes, and drop only the candidate that fails.
+  const attached = (await Promise.all(candidates.map(async (candidate) => {
+    const raw = await fetchUsableSourcePhoto(candidate.imageUrl)
+    if (!raw) return null
+    try {
+      const jpeg = await sharp(raw)
+        .resize(1280, 1280, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 82 })
+        .toBuffer()
+      return {
+        candidate,
+        image: { base64: jpeg.toString('base64'), mimeType: 'image/jpeg' },
+      }
+    } catch {
+      return null
+    }
+  }))).filter((row): row is NonNullable<typeof row> => Boolean(row))
+  if (attached.length === 0) {
+    return {
+      model: CAROUSEL_IMAGE_MATCHER_MODEL,
+      status: 'matched',
+      analyses: [],
+      scores: [],
+      assignments: [],
+    }
+  }
+  const attachedCandidates = attached.map((row) => row.candidate)
+
+  const userText = `Slides:
+${JSON.stringify(slides)}
+
+Candidate images are attached in candidate_index order, starting at 0.
+Candidate provenance:
+${JSON.stringify(attachedCandidates.map((candidate, candidate_index) => ({
+  candidate_index,
+  source_name: candidate.sourceName,
+  source_url: candidate.sourceUrl,
+})))}
+
+Return:
+{"candidates":[{"candidate_index":0,"visual_summary":"...","subjects":[],"entities":[],"text_density":0,"editorial_photo":true,"crop_suitability":0,"slide_scores":[{"slide_position":1,"semantic_relevance":0,"entity_match":0,"same_event":false,"rationale":"..."}]}]}`
+
+  try {
+    const raw = await callOpenRouterVision(
+      MATCHER_SYSTEM,
+      attached.map((row) => row.image),
+      userText,
+      {
+        model: CAROUSEL_IMAGE_MATCHER_MODEL,
+        temperature: 0,
+        maxTokens: 8192,
+        timeout: 45_000,
+      },
+    )
+    const parsed = responseSchema.safeParse(parseAIResponse(raw))
+    if (!parsed.success) throw new Error('matcher returned invalid JSON')
+
+    const validSlides = new Set(slides.map((slide) => slide.position))
+    const analyses: CarouselImageAnalysis[] = []
+    const scores: CarouselSlideImageScore[] = []
+    for (const row of parsed.data.candidates) {
+      const candidate = attachedCandidates[row.candidate_index]
+      if (!candidate) continue
+      analyses.push({
+        candidateId: candidate.id,
+        visualSummary: row.visual_summary,
+        subjects: row.subjects,
+        entities: row.entities,
+        textDensity: row.text_density,
+        editorialPhoto: row.editorial_photo,
+        cropSuitability: row.crop_suitability,
+      })
+      for (const score of row.slide_scores) {
+        if (!validSlides.has(score.slide_position)) continue
+        const totalScore = calculateImageMatchScore({
+          semanticRelevance: score.semantic_relevance,
+          entityMatch: score.entity_match,
+          sameEvent: score.same_event,
+          editorialPhoto: row.editorial_photo,
+          cropSuitability: row.crop_suitability,
+          textDensity: row.text_density,
+          isCover: score.slide_position === 1,
+        })
+        scores.push({
+          slidePosition: score.slide_position,
+          candidateId: candidate.id,
+          semanticRelevance: score.semantic_relevance,
+          entityMatch: score.entity_match,
+          sameEvent: score.same_event,
+          totalScore,
+          rationale: score.rationale,
+          reasonCodes: reasonCodes({
+            semanticRelevance: score.semantic_relevance,
+            entityMatch: score.entity_match,
+            sameEvent: score.same_event,
+            editorialPhoto: row.editorial_photo,
+            cropSuitability: row.crop_suitability,
+            textDensity: row.text_density,
+          }),
+        })
+      }
+    }
+
+    return {
+      model: CAROUSEL_IMAGE_MATCHER_MODEL,
+      status: 'matched',
+      analyses,
+      scores,
+      assignments: assignCarouselImages(slides, attachedCandidates, scores),
+    }
+  } catch (error) {
+    return {
+      model: CAROUSEL_IMAGE_MATCHER_MODEL,
+      status: 'vision_unavailable',
+      analyses: [],
+      scores: [],
+      assignments: [],
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}

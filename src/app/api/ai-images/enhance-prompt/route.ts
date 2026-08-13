@@ -95,7 +95,12 @@ export async function POST(request: NextRequest) {
               'You describe images concisely for an image generation AI. Focus on: subject appearance, setting/environment, lighting, color palette, composition, and artistic style. Be factual and brief — max 150 words per image.',
               refUrls.map(url => ({ url })),
               refUrls.length === 1 ? 'Describe this reference image briefly.' : `Describe these ${refUrls.length} reference images briefly.`,
-              { temperature: 0.2, maxTokens: 250 * refUrls.length, timeout: 15_000, model: GEMINI_FLASH_MODEL }
+              {
+                temperature: 0.2,
+                maxTokens: Math.max(1024, 250 * refUrls.length),
+                timeout: 15_000,
+                model: GEMINI_FLASH_MODEL,
+              }
             )
             return `The user attached ${refUrls.length} reference image${refUrls.length > 1 ? 's' : ''}. Here's what's in ${refUrls.length > 1 ? 'them' : 'it'}:\n${visionDescription.trim()}\nThe prompt should describe the desired output while drawing visual inspiration from ${refUrls.length > 1 ? 'these references' : 'this reference'} — don't just re-describe ${refUrls.length > 1 ? 'them' : 'it'}.`
           } catch (err) {

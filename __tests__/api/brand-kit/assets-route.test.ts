@@ -29,6 +29,7 @@ function serviceClient(
   runRows: unknown[],
   visualIdentity: unknown = null,
   errors: Partial<Record<'assets' | 'runs' | 'kit', { message: string }>> = {},
+  sourceRows: unknown[] = [],
 ) {
   return {
     from(table: string) {
@@ -36,11 +37,22 @@ function serviceClient(
       const chain = () => b
       b.select = chain
       b.eq = chain
+      b.in = chain
       b.order = chain
       b.limit = () =>
         Promise.resolve({
-          data: table === 'brand_kit_assets' ? assetRows : runRows,
-          error: table === 'brand_kit_assets' ? errors.assets ?? null : errors.runs ?? null,
+          data:
+            table === 'brand_kit_assets'
+              ? assetRows
+              : table === 'brand_kit_asset_sources'
+                ? sourceRows
+                : runRows,
+          error:
+            table === 'brand_kit_assets'
+              ? errors.assets ?? null
+              : table === 'brand_kit_ingest_runs'
+                ? errors.runs ?? null
+                : null,
         })
       // The brand_kits visual-identity read (Stage 2b) uses maybeSingle().
       b.maybeSingle = () =>
@@ -165,7 +177,7 @@ describe('GET brand-kit assets', () => {
 
     const res = await GET(req(), { params })
     const body = await res.json()
-    expect(body).toEqual({ assets: [], runs: [], visualIdentity: null })
+    expect(body).toEqual({ assets: [], carousels: [], runs: [], visualIdentity: null })
     expect(createSignedUrls).not.toHaveBeenCalled() // no assets -> no signing round-trip
   })
 })

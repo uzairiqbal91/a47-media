@@ -14,6 +14,7 @@ import {
   createByteBudget,
   EXCERPT_MAX_CHARS,
   type VerifiedSource,
+  type VerifySourcesResult,
 } from '@/lib/ai/verify-sources'
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
@@ -371,6 +372,109 @@ async function grokSearch(
     valid.push(source)
   }
   return valid.length > 0 ? valid : null
+}
+
+type VerifyResearchCandidates = (args: {
+  candidates: WebSource[]
+  topic: string
+  model: string
+  budget?: Parameters<typeof verifySources>[0]['budget']
+}) => Promise<VerifySourcesResult>
+
+interface VerifiedResearchFallbackDeps {
+  tavily: typeof tavilySearch
+  grok: typeof grokSearch
+  verify: VerifyResearchCandidates
+}
+
+export interface VerifiedResearchFallbackResult {
+  verified: VerifiedSource[]
+  /** True when at least one backend returned candidates and verification completed definitively. */
+  hadDefinitiveVerdict: boolean
+}
+
+/**
+ * Tavily remains the primary search backend, but "returned candidates" is not success: the pages
+ * still have to survive our own fetch + grounding judge. If Tavily's candidates all fail that gate,
+ * try Grok before reporting no survivors. Both attempts spend the SAME byte budget, preserving the
+ * per-invocation network bound.
+ *
+ * Exported only to make the provider transition independently regression-testable.
+ */
+export async function findVerifiedResearchSources(
+  query: string,
+  topic: string,
+  budget: Parameters<typeof verifySources>[0]['budget'],
+  // Posture is REQUIRED, not defaulted. This helper replaced an inline call site that already
+  // varied the Tavily search type, the score floor and the Grok prompt by posture; a default here
+  // would have let an evergreen request be researched as breaking news with no visible symptom.
+  posture: ResearchPosture,
+  deps: VerifiedResearchFallbackDeps = {
+    tavily: tavilySearch,
+    grok: grokSearch,
+    verify: verifySources,
+  },
+): Promise<VerifiedResearchFallbackResult> {
+  let hadDefinitiveVerdict = false
+
+  const verifyProvider = async (
+    provider: 'tavily' | 'grok',
+    candidates: WebSource[] | null,
+  ): Promise<VerifiedSource[]> => {
+    if (!candidates?.length) {
+      console.info('[researchTopic] provider returned no candidates', { provider })
+      return []
+    }
+
+    const result = await deps.verify({
+      candidates,
+      topic,
+      model: HAIKU_MODEL,
+      budget,
+    })
+    if (!result.outage) hadDefinitiveVerdict = true
+
+    console.info('[researchTopic] provider verification', {
+      provider,
+      candidates: candidates.length,
+      verified: result.verified.length,
+      rejected: result.rejected.length,
+      outage: result.outage,
+      urls: candidates.map((candidate) => candidate.url),
+    })
+    return result.verified
+  }
+
+  const tavilyCandidates = await deps.tavily(
+    query,
+    posture === 'evergreen' ? 'general' : 'news',
+    {
+      includeRawContent: true,
+      ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
+    },
+  )
+  const tavilyVerified = await verifyProvider('tavily', tavilyCandidates)
+  if (tavilyVerified.length > 0) {
+    return { verified: tavilyVerified, hadDefinitiveVerdict }
+  }
+
+  console.info('[researchTopic] falling back to Grok', {
+    reason: tavilyCandidates?.length ? 'zero_verified_survivors' : 'no_candidates',
+  })
+  let grokCandidates: WebSource[] | null = null
+  try {
+    grokCandidates = await deps.grok(query, {
+      timeout: GROK_FALLBACK_TIMEOUT_MS,
+      maxRetries: 1,
+      posture,
+    })
+  } catch (error) {
+    console.warn('[researchTopic] Grok fallback failed', {
+      error: error instanceof Error ? error.message : 'unknown_error',
+    })
+  }
+  const grokVerified = await verifyProvider('grok', grokCandidates)
+  return { verified: grokVerified, hadDefinitiveVerdict }
 }
 
 /**
@@ -894,47 +998,21 @@ export async function researchTopicToArticle(params: {
     // sanitises its own query at the same 200-char bound; this is the same discipline on the path
     // where the string is untrusted rather than operator-typed.
     const corroborationQuery = sanitizeForPrompt(buildCorroborationQuery(topic, pinned), 200)
-    const webSources =
-      (await tavilySearch(corroborationQuery, posture === 'evergreen' ? 'general' : 'news', {
-        includeRawContent: true,
-        ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
-      })) ?? (await grokSearch(corroborationQuery, {
-        timeout: GROK_FALLBACK_TIMEOUT_MS,
-        maxRetries: 1,
-        posture,
-      }))
-    // Retrieval-empty is an OUTAGE, not a no-survivors verdict (KTD8): we never got to judge anything,
-    // so "we couldn't verify sources" would be a lie — both backends simply failed to return.
-    if (!webSources || webSources.length === 0) {
-      if (!hasPinned) return outageResult()
-    } else {
-      // ── Step 1.5: verify the candidates — fetch each page OURSELVES and judge the body (U2). Three
-      // outcomes flow out of one call: an outage (retry), no survivors (real verdict), or the
-      // survivors synthesis may see. Only VERIFIED survivors reach the writer and persistence.
-      const verification = await verifySources({
-        candidates: webSources,
-        topic,
-        model: HAIKU_MODEL,
-        // Same budget the pinned reads drew from — see `fetchBudget` above.
-        budget: fetchBudget,
-      })
-      if (verification.outage) {
-        // Judge degenerate across the batch — an outage, NOT N genuine rejections (KTD8).
-        if (!hasPinned) return outageResult()
-      } else if (verification.verified.length === 0) {
-        // Candidates existed but NONE substantiated the topic — a real "nothing verified" verdict. No
-        // `news` row is written; the writer never runs on unverified retrieval.
-        if (!hasPinned) {
-          return {
-            ok: false,
-            reason: 'no_survivors',
-            error:
-              "We couldn't verify reliable sources for this topic. Try a more specific description.",
-            status: 422,
-          }
-        }
-      } else {
-        searchedSurvivors = verification.verified
+    const searchResult = await findVerifiedResearchSources(
+      corroborationQuery,
+      topic,
+      // Same budget the pinned reads drew from — see `fetchBudget` above.
+      fetchBudget,
+      posture,
+    )
+    searchedSurvivors = searchResult.verified
+    if (searchedSurvivors.length === 0 && !hasPinned) {
+      if (!searchResult.hadDefinitiveVerdict) return outageResult()
+      return {
+        ok: false,
+        reason: 'no_survivors',
+        error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
+        status: 422,
       }
     }
   }

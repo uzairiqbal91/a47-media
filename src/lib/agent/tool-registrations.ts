@@ -54,6 +54,23 @@ const currentPipelineInputShape = {
   format_description: z.string().trim().min(1).describe(
     'The operator\'s desired format, in your words, as specifically as they expressed it.',
   ),
+  // ENG-197's carousel controls live on the CURRENT (v2) shape only. `legacyPipelineInputSchema`
+  // replays v1 inputs, which predate these fields and must keep validating exactly as they did.
+  target_slides: z.number().optional().describe(
+    'Optional slide count for a carousel. With a selected style, exact_reference uses the reference count even when this differs.',
+  ),
+  carousel_fidelity_mode: z.enum(['exact_reference', 'brand_adapted']).optional().describe(
+    'Selected-style count policy for carousels. exact_reference (default) preserves the selected carousel count and position mapping. brand_adapted honors target_slides by extrapolating the brand design language and is not an exact structural match.',
+  ),
+  acknowledge_style_count_mismatch: z.boolean().optional().describe(
+    'Set true only after the operator explicitly chooses brand_adapted despite being told that a different target_slides count cannot match the selected reference position-for-position.',
+  ),
+  carousel_render_method: z.enum(['html_css', 'ai_reference', 'compare']).optional().describe(
+    'How carousel pixels should be produced. html_css is deterministic and remains the default; ai_reference generates a whole slide while conditioning on the selected reference images; compare produces both and keeps HTML/CSS selected until the operator chooses otherwise.',
+  ),
+  carousel_image_model: z.enum(['auto', 'gpt-image-2', 'nano-banana-pro', 'seedream', 'seedream-pro']).optional().describe(
+    'Whole-slide AI model for ai_reference or compare. Choose seedream-pro when the operator wants the selected visual references followed closely or expects later point/bounding-box edits. If an explicit non-auto model is provided without carousel_render_method, ai_reference is implied. Explicit selections never silently fall back to another provider.',
+  ),
 }
 const legacyPipelineInputSchema = z.object({
   ...pipelineInputShape,
@@ -135,6 +152,49 @@ export function createAgentToolRegistry(
         'synthesize-audio',
         'finalize',
       ],
+    }),
+    register({
+      name: 'edit_carousel_image',
+      description:
+        'Edit one already-generated AI carousel slide with Seedream 5.0 Pro. Use a point for a precise add/replace near one location, or a bounding box to replace/remove a bounded region. Coordinates are normalized integers from 0 to 999, measured from the upper-left of the slide. This creates a new flattened review variant; it never overwrites or selects the source variant.',
+      inputSchema: z.object({
+        content_output_id: id('The carousel content output ID'),
+        variant_id: workflowUuid('The existing AI + references render variant to edit'),
+        slide_number: z.number().int().min(1).max(20).describe('One-based slide number to edit'),
+        instruction: z.string().trim().min(3).max(1_000).describe(
+          'The exact localized change. State what should change and what nearby content must remain unchanged.',
+        ),
+        selection: z.discriminatedUnion('type', [
+          z.object({
+            type: z.literal('point'),
+            x: z.number().int().min(0).max(999),
+            y: z.number().int().min(0).max(999),
+          }).strict(),
+          z.object({
+            type: z.literal('bbox'),
+            x1: z.number().int().min(0).max(999),
+            y1: z.number().int().min(0).max(999),
+            x2: z.number().int().min(0).max(999),
+            y2: z.number().int().min(0).max(999),
+          }).strict().refine(
+            (value) => value.x1 < value.x2 && value.y1 < value.y2,
+            'Bounding box must have positive width and height.',
+          ),
+        ]).describe('Normalized edit target. The upper-left is 0,0 and the lower-right is 999,999.'),
+        protected_areas: z.array(z.object({
+          type: z.literal('bbox'),
+          x1: z.number().int().min(0).max(999),
+          y1: z.number().int().min(0).max(999),
+          x2: z.number().int().min(0).max(999),
+          y2: z.number().int().min(0).max(999),
+        }).strict().refine(
+          (value) => value.x1 < value.x2 && value.y1 < value.y2,
+          'Protected bounding box must have positive width and height.',
+        )).max(5).optional().describe('Optional regions that must not change.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: 1, timeoutMs: 300_000, retry: 'proven_pre_submit_only',
+      operationKeys: ['edit_image'],
     }),
     register({
       name: 'get_workspace_status',

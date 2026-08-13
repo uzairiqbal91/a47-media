@@ -1,0 +1,234 @@
+import { describe, expect, it } from 'vitest'
+import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
+import {
+  compileCarouselGenerationCopyContracts,
+  evaluateCarouselCopyContract,
+  evaluateCarouselCopyFit,
+  hasHardCarouselCopyFailure,
+  headlineSimilarity,
+  isCompleteCarouselProse,
+  normalizeCarouselCopyForSlots,
+} from '@/lib/content/carousel-copy-fit'
+import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
+
+const slide: CarouselRenderSlide = {
+  position: 2,
+  kind: 'news',
+  headline: 'The Money Split',
+  body: "Bahrain pays F1's hosting fee. Malaysia pays for track preparation.",
+  resolvedImageUrl: 'data:image/png;base64,abc',
+  asset: { assetType: 'real_photo', reasonCode: 'verified_source_relevant_image' },
+}
+
+describe('evaluateCarouselCopyFit', () => {
+  it('does not hard-block a word-budget warning when measured copy fits the reference box', () => {
+    expect(hasHardCarouselCopyFailure(
+      ['headline_overfilled'],
+      {
+        headlineLines: 3,
+        bodyLines: 0,
+        headlineOverflow: false,
+        bodyOverflow: false,
+      },
+      { headlineMaxLines: 4, bodyMaxLines: 0 },
+    )).toBe(false)
+  })
+
+  it('still hard-blocks physical overflow and reference line-limit violations', () => {
+    expect(hasHardCarouselCopyFailure(
+      ['headline_overfilled'],
+      {
+        headlineLines: 3,
+        bodyLines: 0,
+        headlineOverflow: true,
+        bodyOverflow: false,
+      },
+      { headlineMaxLines: 4, bodyMaxLines: 0 },
+    )).toBe(true)
+
+    expect(hasHardCarouselCopyFailure(
+      ['headline_overfilled'],
+      {
+        headlineLines: 5,
+        bodyLines: 0,
+        headlineOverflow: false,
+        bodyOverflow: false,
+      },
+      { headlineMaxLines: 4, bodyMaxLines: 0 },
+    )).toBe(true)
+  })
+
+  it('rejects pre-truncated prose instead of treating a browser-safe box as valid copy', () => {
+    expect(isCompleteCarouselProse("Elon Musk criticised the casting and posted dozens of")).toBe(false)
+    expect(isCompleteCarouselProse("Elon Musk criticised the casting in several posts.")).toBe(true)
+
+    const verdict = evaluateCarouselCopyContract(
+      { ...slide, body: "Elon Musk criticised the casting and posted dozens of" },
+      DEFAULT_CAROUSEL_STYLE_PROFILE,
+    )
+    expect(verdict.reasons).toContain('body_incomplete')
+  })
+
+  it('compiles position-specific template budgets before copy generation', () => {
+    const contracts = compileCarouselGenerationCopyContracts(DEFAULT_CAROUSEL_STYLE_PROFILE, 3)
+    expect(contracts).toHaveLength(3)
+    expect(contracts[0]).toMatchObject({ position: 1, kind: 'cover' })
+    expect(contracts[1].headline.maxWords).toBeGreaterThan(0)
+    expect(contracts[1].body.textMode).toBe('complete_prose')
+    expect(contracts[2].kind).toBe('receipt')
+  })
+
+  it('flags copy that leaves a selected middle-slide archetype underfilled', () => {
+    const verdict = evaluateCarouselCopyFit(
+      slide,
+      { headlineLines: 1, bodyLines: 2, fitScale: 1 },
+      DEFAULT_CAROUSEL_STYLE_PROFILE,
+    )
+
+    expect(verdict.status).toBe('rewrite')
+    expect(verdict.reasons).toContain('headline_underfilled')
+    expect(verdict.reasons).toContain('body_underfilled')
+  })
+
+  it('accepts copy whose rendered geometry and word density match the archetype', () => {
+    const verdict = evaluateCarouselCopyFit(
+      {
+        ...slide,
+        headline: 'How Malaysia and Bahrain Split Formula One Revenue',
+        body: 'Bahrain pays the hosting fee while Malaysia funds track preparation. Bahrain then receives ticket revenue and controls pricing under the proposed arrangement.',
+      },
+      { headlineLines: 2, bodyLines: 4, fitScale: 1 },
+      DEFAULT_CAROUSEL_STYLE_PROFILE,
+    )
+
+    expect(verdict).toEqual({ status: 'pass', reasons: [] })
+  })
+
+  it('enforces cover capacity instead of silently shrinking oversized copy', () => {
+    const cover = {
+      ...slide,
+      kind: 'cover' as const,
+      headline: 'Malaysia to offer free AI subscriptions to one hundred thousand young people today',
+    }
+    const verdict = evaluateCarouselCopyFit(
+      cover,
+      { headlineLines: 5, bodyLines: 1, fitScale: 1, headlineOverflow: true },
+      DEFAULT_CAROUSEL_STYLE_PROFILE,
+    )
+    expect(verdict.status).toBe('rewrite')
+    expect(verdict.reasons).toContain('headline_overfilled')
+
+    expect(evaluateCarouselCopyFit(
+      { ...slide, resolvedImageUrl: undefined },
+      { headlineLines: 1, bodyLines: 1, fitScale: 1 },
+      DEFAULT_CAROUSEL_STYLE_PROFILE,
+    ).status).toBe('rewrite')
+  })
+
+  it('enforces body-only slide contracts without inventing a headline', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      slideArchetypes: DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes.map((archetype) =>
+        archetype.id === 'photo-explainer'
+          ? {
+              ...archetype,
+              slots: {
+                ...archetype.slots,
+                headline: { ...archetype.slots.headline, presence: 'forbidden' as const },
+                body: {
+                  ...archetype.slots.body,
+                  presence: 'required' as const,
+                  targetLines: 3,
+                  minLines: 2,
+                  maxLines: 5,
+                  minWords: 10,
+                  maxWords: 36,
+                },
+              },
+            }
+          : archetype,
+      ),
+    }
+
+    expect(evaluateCarouselCopyFit(
+      slide,
+      { headlineLines: 1, bodyLines: 3, fitScale: 1 },
+      profile,
+    ).reasons).toContain('headline_forbidden')
+
+    expect(evaluateCarouselCopyFit(
+      {
+        ...slide,
+        headline: '',
+        body: 'Malaysia will provide eligible young people with temporary access to selected artificial intelligence tools.',
+      },
+      { headlineLines: 0, bodyLines: 3, fitScale: 1 },
+      profile,
+    )).toEqual({ status: 'pass', reasons: [] })
+
+    expect(normalizeCarouselCopyForSlots(slide, profile)).toEqual({
+      headline: '',
+      body: "The Money Split. Bahrain pays F1's hosting fee. Malaysia pays for track preparation.",
+      highlightPhrase: undefined,
+      changed: true,
+    })
+  })
+
+  it('detects near-duplicate headlines across slides', () => {
+    expect(headlineSimilarity(
+      'Bahrain Keeps Revenue While Malaysia Hosts 2026 Grand Prix',
+      'Bahrain Keeps All Revenue While Malaysia Hosts 2026 Grand Prix',
+    )).toBeGreaterThan(0.72)
+
+    const verdict = evaluateCarouselCopyFit(
+      {
+        ...slide,
+        headline: 'Bahrain Keeps Revenue While Malaysia Hosts 2026 Grand Prix',
+        body: 'Bahrain retains ticket proceeds while Malaysia covers local operating costs under the proposed race arrangement.',
+      },
+      { headlineLines: 2, bodyLines: 4, fitScale: 1 },
+      DEFAULT_CAROUSEL_STYLE_PROFILE,
+      ['Bahrain Keeps All Revenue While Malaysia Hosts 2026 Grand Prix'],
+    )
+
+    expect(verdict.reasons).toContain('duplicate_headline')
+  })
+
+  it('uses the exact reference slide word budget instead of the broad archetype budget', () => {
+    const profile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      referenceSequence: [{
+        position: 2,
+        archetypeId: 'photo-explainer',
+        layout: {
+          source: 'reconciled_component_analysis' as const,
+          confidence: 0.9,
+          warnings: [],
+          headlineSlot: {
+            ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[1].slots.headline,
+            presence: 'required' as const,
+            observedWords: 8,
+            minWords: 7,
+            maxWords: 8,
+          },
+        },
+      }],
+    }
+
+    expect(evaluateCarouselCopyFit(
+      { ...slide, headline: 'Malaysia invests in practical AI access for youths' },
+      { headlineLines: 2, bodyLines: 4, fitScale: 1 },
+      profile,
+    ).reasons).not.toContain('headline_overfilled')
+    expect(evaluateCarouselCopyFit(
+      { ...slide, headline: 'Malaysia invests in AI access' },
+      { headlineLines: 1, bodyLines: 4, fitScale: 1 },
+      profile,
+    ).reasons).toContain('headline_underfilled')
+    expect(evaluateCarouselCopyFit(
+      { ...slide, headline: 'Malaysia invests in practical nationwide AI access for young people' },
+      { headlineLines: 2, bodyLines: 4, fitScale: 1 },
+      profile,
+    ).reasons).toContain('headline_overfilled')
+  })
+})

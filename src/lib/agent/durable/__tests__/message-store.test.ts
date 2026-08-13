@@ -146,4 +146,41 @@ describe('durable message and event stores', () => {
       metadata: { toolName: 'research_topic', provider: 'openrouter' },
     }))
   })
+
+  it('accepts bounded carousel QA event metadata without exposing render internals', async () => {
+    const from = vi.fn()
+    const { insert } = successfulInsert(from)
+    const store = createTaskEventStore({ from } as unknown as AgentTaskEventStoreClient)
+
+    await store.appendTaskEvent({
+      taskId,
+      workspaceId,
+      eventKey: 'carousel-render:effect-1',
+      eventType: 'carousel_render_completed',
+      toolCallId,
+      metadata: {
+        toolName: 'generate_full_pipeline',
+        toolCallId,
+        stage: 'render-carousel',
+        status: 'needs_review',
+        outcome: 'succeeded',
+        success: true,
+        runId: 'run-1',
+        contentOutputId: 'content-1',
+        renderedCount: 3,
+        expectedCount: 3,
+        qaStatus: 'needs_review',
+        reasonCodes: ['ai_fallback_used'],
+        safeSummary: 'Rendered 3/3 slides; review required for: ai_fallback_used.',
+      },
+    })
+
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({
+      event_type: 'carousel_render_completed',
+      metadata: expect.objectContaining({
+        qaStatus: 'needs_review',
+        reasonCodes: ['ai_fallback_used'],
+      }),
+    }))
+  })
 })

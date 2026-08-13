@@ -1,7 +1,7 @@
 /**
  * U6 (plan 2026-07-22-004, R15/R16/R17) — the BrandSources management surface: per-tile usable
  * toggle (soft exclusion), delete behind an inline confirm with the "past posts unaffected"
- * copy, the dimmed "Off" state, and the empty state.
+ * copy, the dimmed "AI ref off" state, and the empty state.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
@@ -32,8 +32,24 @@ function mockFetch() {
     if (method === 'GET' && u.includes('/brand-kit/assets')) {
       return new Response(JSON.stringify({ assets: ASSETS, runs: [], visualIdentity: null }), { status: 200 })
     }
-    if (method === 'PATCH' || method === 'DELETE') {
-      return new Response(JSON.stringify({ success: true, ...(method === 'PATCH' ? { is_usable: true } : {}) }), { status: 200 })
+    if (method === 'PATCH') {
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      return new Response(
+        JSON.stringify(
+          Array.isArray(body.style_reference_asset_ids)
+            ? {
+                success: true,
+                style_reference_asset_ids: body.style_reference_asset_ids,
+                style_reference_slide_count: body.style_reference_slide_count,
+                style_reference_complete: body.style_reference_complete,
+              }
+            : { success: true, is_usable: body.is_usable },
+        ),
+        { status: 200 },
+      )
+    }
+    if (method === 'DELETE') {
+      return new Response(JSON.stringify({ success: true }), { status: 200 })
     }
     return new Response('{}', { status: 200 })
   }) as unknown as typeof fetch
@@ -47,20 +63,214 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('BrandSources management (U6)', () => {
-  it('renders the tiles, dimming the not-usable one with an "Off" badge (R15)', async () => {
+  it('uploads the primary logo unchanged and labels it as a logo asset', async () => {
+    let uploadedForm: FormData | null = null
+    global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const requestUrl = String(url)
+      if ((init?.method ?? 'GET') === 'POST' && requestUrl.includes('/brand-kit/assets')) {
+        uploadedForm = init?.body as FormData
+        return new Response(JSON.stringify({ success: true, kind: 'logo' }), { status: 200 })
+      }
+      return new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: null }), { status: 200 })
+    }) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+    const input = document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/webp,image/gif"]') as HTMLInputElement
+    const logo = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'brand-logo.png', { type: 'image/png' })
+    fireEvent.change(input, { target: { files: [logo] } })
+
+    await waitFor(() => expect(uploadedForm).not.toBeNull())
+    expect(uploadedForm!.get('kind')).toBe('logo')
+    const uploadedLogo = uploadedForm!.get('file') as File
+    expect(uploadedLogo.name).toBe(logo.name)
+    expect(uploadedLogo.type).toBe(logo.type)
+    expect(uploadedLogo.size).toBe(logo.size)
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith('Primary logo updated')
+  })
+
+  it('immediately reconciles a newly started scrape so localhost does not depend on a webhook', async () => {
+    const calls: Array<{ url: string; method: string }> = []
+    global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const requestUrl = String(url)
+      const method = init?.method ?? 'GET'
+      calls.push({ url: requestUrl, method })
+
+      if (method === 'GET' && requestUrl.endsWith('/brand-kit')) {
+        return new Response(JSON.stringify({ brandKit: { id: 'kit-1' } }), { status: 200 })
+      }
+      if (method === 'POST' && requestUrl === '/api/brand-kits/kit-1/ingest') {
+        return new Response(JSON.stringify({ ingestRunId: 'run-new', externalRunId: 'apify-new' }), {
+          status: 202,
+        })
+      }
+      if (method === 'POST' && requestUrl.includes('/ingest-runs/reconcile')) {
+        return new Response(JSON.stringify({ ok: true, checked: 1, active: 1 }), { status: 200 })
+      }
+      if (method === 'GET' && requestUrl.includes('/brand-kit/assets')) {
+        return new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: null }), { status: 200 })
+      }
+      return new Response('{}', { status: 200 })
+    }) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+    fireEvent.change(screen.getByPlaceholderText('@handle or instagram.com/handle'), {
+      target: { value: 'https://www.instagram.com/beritaks/?hl=en' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add source' }))
+
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) => call.method === 'POST' && call.url.includes('/ingest-runs/reconcile'),
+        ),
+      ).toBe(true),
+    )
+  })
+
+  it('renders the tiles, dimming the not-usable one with an "AI ref off" badge (R15)', async () => {
     render(<BrandSources workspaceId={WS} />)
     await waitFor(() => expect(screen.getByText(/2 images in this client/)).toBeInTheDocument())
-    expect(screen.getByText('Off')).toBeInTheDocument()
-    expect(screen.getByText(/1 off/)).toBeInTheDocument()
+    expect(screen.getByText('AI ref off')).toBeInTheDocument()
+    expect(screen.getByText(/1 AI refs off/)).toBeInTheDocument()
+  })
+
+  it('reports saved image count instead of the actor dataset-row count', async () => {
+    global.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          assets: [],
+          runs: [
+            {
+              id: 'run-1',
+              source_type: 'instagram',
+              source_ref: 'https://www.instagram.com/beritaks/',
+              status: 'completed',
+              item_count: 1,
+              failure_reason: null,
+              image_mirrored_count: 12,
+              image_reused_count: 1,
+              created_at: '2026-08-04T10:00:00.000Z',
+            },
+          ],
+          visualIdentity: null,
+        }),
+        { status: 200 },
+      ),
+    ) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('instagram "https://www.instagram.com/beritaks/" — 13 images saved'),
+      ).toBeInTheDocument(),
+    )
+  })
+
+  it('groups carousel slides in actor order without duplicating them in the flat gallery', async () => {
+    const slides = [
+      {
+        ...ASSETS[0],
+        id: 'slide-1',
+        source: {
+          ingestRunId: 'run-1',
+          postUrl: 'https://instagram.com/p/CAROUSEL01/',
+          postKey: 'post-1',
+          timestamp: '2026-07-27T10:00:00.000Z',
+          caption: 'Carousel',
+          slideIndex: 0,
+          slideCount: 2,
+        },
+      },
+      {
+        ...ASSETS[1],
+        id: 'slide-2',
+        usable: true,
+        source: {
+          ingestRunId: 'run-1',
+          postUrl: 'https://instagram.com/p/CAROUSEL01/',
+          postKey: 'post-1',
+          timestamp: '2026-07-27T10:00:00.000Z',
+          caption: 'Carousel',
+          slideIndex: 1,
+          slideCount: 2,
+        },
+      },
+    ]
+    global.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          assets: slides,
+          carousels: [
+            {
+              ingestRunId: 'run-1',
+              postUrl: 'https://instagram.com/p/CAROUSEL01/',
+              postKey: 'post-1',
+              timestamp: '2026-07-27T10:00:00.000Z',
+              caption: 'Carousel',
+              slideCount: 2,
+              slides,
+            },
+          ],
+          runs: [],
+          visualIdentity: null,
+        }),
+        { status: 200 },
+      ),
+    ) as unknown as typeof fetch
+
+    render(<BrandSources workspaceId={WS} />)
+
+    await waitFor(() => expect(screen.getByText('Instagram carousel · 2 of 2 slides')).toBeInTheDocument())
+    expect(screen.getAllByRole('img')).toHaveLength(2)
+    expect(screen.getByRole('link', { name: 'View post' })).toHaveAttribute(
+      'href',
+      'https://instagram.com/p/CAROUSEL01/',
+    )
+    expect(screen.queryByText('Single-image styles and references')).not.toBeInTheDocument()
+  })
+
+  it('lets an ungrouped image become an explicit one-slide style', async () => {
+    const { calls } = mockFetch()
+    render(<BrandSources workspaceId={WS} />)
+
+    await waitFor(() =>
+      expect(screen.getByText('Single-image styles and references')).toBeInTheDocument(),
+    )
+    const styleButtons = screen.getAllByRole('button', { name: 'Use as style' })
+    expect(styleButtons).toHaveLength(2)
+
+    await act(async () => {
+      fireEvent.click(styleButtons[0])
+    })
+
+    await waitFor(() =>
+      expect(
+        calls.some(
+          (call) =>
+            call.method === 'PATCH' &&
+            JSON.stringify(call.body) ===
+              JSON.stringify({
+                style_reference_asset_ids: ['a-1'],
+                style_reference_slide_count: 1,
+                style_reference_complete: true,
+              }),
+        ),
+      ).toBe(true),
+    )
+    expect(screen.getByRole('button', { name: 'Selected style' })).toBeInTheDocument()
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith(
+      expect.stringMatching(/single-image style selected/i),
+    )
   })
 
   it('the usable toggle PATCHes is_usable and flips the tile optimistically (R17)', async () => {
     const { calls } = mockFetch()
     render(<BrandSources workspaceId={WS} />)
-    await waitFor(() => screen.getByTitle('Turn off — future generations skip this image'))
+    await waitFor(() => screen.getByTitle('Exclude from AI image generation; HTML/CSS style analysis still uses it'))
 
     await act(async () => {
-      fireEvent.click(screen.getByTitle('Turn off — future generations skip this image'))
+      fireEvent.click(screen.getByTitle('Exclude from AI image generation; HTML/CSS style analysis still uses it'))
     })
 
     await waitFor(() =>

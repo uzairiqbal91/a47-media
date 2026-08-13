@@ -63,9 +63,44 @@ export async function storeVisualIdentityFromIngest(
       scrapedText: scrapedText || undefined,
     })
 
+    // A fresh scrape refreshes the derived description, but must not erase the operator's explicit
+    // style choice. Keep that preference inside the existing JSONB document (no schema migration).
+    const { data: currentKit } = await service
+      .from('brand_kits')
+      .select('visual_identity')
+      .eq('id', input.brandKitId)
+      .maybeSingle()
+    const currentVisualIdentity = (
+      currentKit as {
+        visual_identity?: {
+          style_reference_asset_ids?: unknown
+          style_reference_slide_count?: unknown
+          style_reference_complete?: unknown
+          carousel_style_profile?: unknown
+        } | null
+      } | null
+    )?.visual_identity
+    const selectedIds = currentVisualIdentity?.style_reference_asset_ids
+    const selectedSlideCount = currentVisualIdentity?.style_reference_slide_count
+    const selectedReferenceComplete = currentVisualIdentity?.style_reference_complete
+    const selectedProfile = currentVisualIdentity?.carousel_style_profile
+    const nextIdentity = Array.isArray(selectedIds)
+      ? {
+          ...identity,
+          style_reference_asset_ids: selectedIds,
+          ...(typeof selectedSlideCount === 'number'
+            ? { style_reference_slide_count: selectedSlideCount }
+            : {}),
+          ...(typeof selectedReferenceComplete === 'boolean'
+            ? { style_reference_complete: selectedReferenceComplete }
+            : {}),
+          ...(selectedProfile ? { carousel_style_profile: selectedProfile } : {}),
+        }
+      : identity
+
     await service
       .from('brand_kits')
-      .update({ visual_identity: identity, updated_at: new Date().toISOString() })
+      .update({ visual_identity: nextIdentity, updated_at: new Date().toISOString() })
       .eq('id', input.brandKitId)
   } catch (e) {
     // Never fail the ingest over an enrichment.

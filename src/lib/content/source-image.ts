@@ -174,3 +174,50 @@ export async function resolveSourceImageUrl(sources: Source[]): Promise<string |
   }
   return null
 }
+
+export interface ResolvedSourceImage {
+  imageUrl: string
+  sourceUrl: string
+  sourceName?: string
+}
+
+/**
+ * Resolve one usable article photo per verified source, preserving research-source order.
+ *
+ * Sources are checked concurrently so a multi-image carousel stays within roughly one publisher
+ * timeout rather than multiplying latency by the requested slide count. Duplicate share-image URLs
+ * collapse, and failures remain best-effort.
+ */
+export async function resolveSourceImageUrls(
+  sources: Source[],
+  maxImages: number,
+): Promise<ResolvedSourceImage[]> {
+  const limit = Math.max(0, Math.min(Math.floor(maxImages), sources.length))
+  if (limit === 0) return []
+
+  const candidates = await Promise.all(
+    sources.map(async (source, index) => {
+      if (!source?.url) return null
+      const imageUrl = await extractSourceImageUrl(source.url)
+      if (!imageUrl || !(await isUsableSourcePhoto(imageUrl))) return null
+      return {
+        index,
+        imageUrl,
+        sourceUrl: source.url,
+        sourceName: source.source_name || source.title,
+      }
+    }),
+  )
+
+  const seen = new Set<string>()
+  return candidates
+    .filter((candidate): candidate is NonNullable<typeof candidate> => Boolean(candidate))
+    .sort((a, b) => a.index - b.index)
+    .filter((candidate) => {
+      if (seen.has(candidate.imageUrl)) return false
+      seen.add(candidate.imageUrl)
+      return true
+    })
+    .slice(0, limit)
+    .map(({ imageUrl, sourceUrl, sourceName }) => ({ imageUrl, sourceUrl, sourceName }))
+}

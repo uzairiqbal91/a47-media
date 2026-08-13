@@ -26,6 +26,7 @@ function serviceDouble(assetRows: unknown[] | Error) {
       const b: Record<string, unknown> = {}
       b.select = () => b
       b.eq = () => b
+      b.maybeSingle = () => Promise.resolve({ data: { visual_identity: null }, error: null })
       b.limit = () => {
         if (assetRows instanceof Error) return Promise.reject(assetRows)
         return Promise.resolve({ data: assetRows, error: null })

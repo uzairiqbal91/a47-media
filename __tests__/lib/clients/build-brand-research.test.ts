@@ -27,6 +27,7 @@ function clientWith(opts: {
       const chain = () => b
       b.select = chain
       b.eq = chain
+      b.in = chain
       b.order = chain
       b.limit = () => Promise.resolve({ data: opts.runs ?? [], error: null })
       b.maybeSingle = () =>

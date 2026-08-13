@@ -28,6 +28,7 @@ function makeClient(opts: {
   asset?: { id: string; storage_path: string } | null
   updateMatched?: number
   listRows?: Array<Record<string, unknown>>
+  sourceRows?: Array<Record<string, unknown>>
 }) {
   const touchedTables = new Set<string>()
   const removed: string[][] = []
@@ -38,9 +39,18 @@ function makeClient(opts: {
   b.from = (t: string) => { table = t; touchedTables.add(t); return b }
   b.select = () => b
   b.eq = () => b
+  b.in = () => b
   b.is = () => b
   b.order = () => b
-  b.limit = async () => ({ data: table === 'brand_kit_assets' ? (opts.listRows ?? []) : [], error: null })
+  b.limit = async () => ({
+    data:
+      table === 'brand_kit_assets'
+        ? (opts.listRows ?? [])
+        : table === 'brand_kit_asset_sources'
+          ? (opts.sourceRows ?? [])
+          : [],
+    error: null,
+  })
   b.maybeSingle = async () => ({ data: opts.asset ?? null, error: null })
   b.single = b.maybeSingle
   b.delete = () => {
@@ -179,6 +189,54 @@ describe('GET brand-kit/assets — the usable flag reaches the UI (R15)', () => 
     expect(body.assets).toEqual([
       expect.objectContaining({ id: '1', usable: true, uploaded: true }),
       expect.objectContaining({ id: '2', usable: false, uploaded: false }),
+    ])
+  })
+
+  it('returns ordered carousel groups without removing the legacy flat assets', async () => {
+    const c = makeClient({
+      listRows: [
+        { id: 'slide-2', storage_path: 'p2', kind: 'image', source_url: 'cdn-2', ingest_run_id: 'run-1', is_usable: true, width: null, height: null },
+        { id: 'slide-1', storage_path: 'p1', kind: 'image', source_url: 'cdn-1', ingest_run_id: 'run-1', is_usable: true, width: null, height: null },
+      ],
+      sourceRows: [
+        {
+          asset_id: 'slide-2',
+          ingest_run_id: 'run-1',
+          source_post_url: 'https://instagram.com/p/CAROUSEL01/',
+          source_post_key: 'post-1',
+          source_timestamp: '2026-07-27T10:00:00.000Z',
+          caption: 'Three slides',
+          slide_index: 1,
+          slide_count: 2,
+        },
+        {
+          asset_id: 'slide-1',
+          ingest_run_id: 'run-1',
+          source_post_url: 'https://instagram.com/p/CAROUSEL01/',
+          source_post_key: 'post-1',
+          source_timestamp: '2026-07-27T10:00:00.000Z',
+          caption: 'Three slides',
+          slide_index: 0,
+          slide_count: 2,
+        },
+      ],
+    })
+    actorWith(c.client)
+
+    const res = await GET({} as never, { params })
+    const body = await res.json()
+
+    expect(body.assets).toHaveLength(2)
+    expect(body.carousels).toHaveLength(1)
+    expect(body.carousels[0]).toEqual(
+      expect.objectContaining({
+        postUrl: 'https://instagram.com/p/CAROUSEL01/',
+        slideCount: 2,
+      }),
+    )
+    expect(body.carousels[0].slides.map((slide: { id: string }) => slide.id)).toEqual([
+      'slide-1',
+      'slide-2',
     ])
   })
 })

@@ -79,4 +79,28 @@ describe('generate_full_pipeline checkpoint contracts vs real handler returns', 
       expect(Object.keys(rendered).length).toBeGreaterThan(0)
     }
   })
+
+  it('retains bounded carousel QA evidence in the render checkpoint', () => {
+    const value = {
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      artifactId: 'content-1',
+      qa: {
+        status: 'needs_review',
+        renderedCount: 3,
+        expectedCount: 3,
+        reasonCodes: ['ai_fallback_used'],
+        safeSummary: 'Rendered 3/3 slides; review required for: ai_fallback_used.',
+      },
+      unboundedWorkingPayload: { slides: Array.from({ length: 100 }, () => 'discarded') },
+    }
+
+    const parsed = TOOL_OPERATION_CHECKPOINT_SCHEMAS.generate_full_pipeline['render-carousel']!.parse(value)
+    expect(parsed).toEqual({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      artifactId: 'content-1',
+      qa: value.qa,
+    })
+  })
 })

@@ -1,0 +1,1109 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
+import puppeteer from 'puppeteer'
+import sharp from 'sharp'
+import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
+import { isSeedreamConfigured } from '@/lib/ai/seedream'
+import { loadBrandIdentity } from '@/lib/brand/brand-identity'
+import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
+import { onContentEdited } from '@/lib/compliance/gate'
+import { buildCarouselSlideHtml } from '@/lib/content/carousel-html'
+import {
+  headingFontRequestForCategory,
+  loadApprovedCarouselFont,
+} from '@/lib/content/carousel-font-registry'
+import {
+  carouselSlideKindForPosition,
+  evaluateCarouselCopyFit,
+  hasHardCarouselCopyFailure,
+  normalizeCarouselCopyForSlots,
+  resolveCarouselTextMode,
+  rewriteCarouselCopyToFit,
+  type CarouselCopyFitReason,
+} from '@/lib/content/carousel-copy-fit'
+import {
+  buildCarouselQaSnapshot,
+  summarizeCarouselQa,
+  type CarouselQaSnapshot,
+  type CarouselQaSummary,
+} from '@/lib/content/carousel-qa-snapshot'
+import {
+  matchCarouselImages,
+  type CarouselImageAssignment,
+  type CarouselImageCandidate,
+  type CarouselImageMatchResult,
+  type CarouselImageMatchSlide,
+} from '@/lib/content/carousel-image-matcher'
+import {
+  CAROUSEL_RENDER_HEIGHT,
+  CAROUSEL_RENDER_WIDTH,
+  type CarouselRenderInput,
+  type CarouselFontProvenance,
+  type CarouselRenderSlide,
+  type CarouselRenderTheme,
+  type CarouselSlideKind,
+} from '@/lib/content/carousel-render-contract'
+import { applyManualColorOverrides, resolveCarouselTheme } from '@/lib/content/carousel-theme'
+import {
+  resolveCarouselSlideTextSlots,
+  resolveCarouselStyleProfile,
+  type CarouselArchetypeRole,
+  type CarouselStyleProfile,
+} from '@/lib/content/carousel-style-profile'
+import {
+  discoverPerplexityVisualSources,
+  type PerplexityVisualSearchResult,
+} from '@/lib/content/perplexity-visual-search'
+import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
+import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
+import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
+import { normalizeSources } from '@/lib/content/sources'
+import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
+
+interface StoredSlide {
+  position?: number
+  content?: Record<string, unknown>
+  source_content?: Record<string, unknown>
+  copy_policy?: Record<string, unknown>
+}
+
+interface StoredCarouselCopy extends Record<string, unknown> {
+  slides?: StoredSlide[]
+}
+
+interface RunNews {
+  title?: string | null
+  summary?: string | null
+  date?: string | null
+  image_scrape_url?: string | null
+  sources?: unknown
+}
+
+export function formatCarouselReferenceDate(
+  value: string | null | undefined,
+  spec: { locale: string; format: 'day_month_year' | 'month_day_year' | 'iso' } | undefined,
+): string | undefined {
+  if (!value || !spec) return undefined
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? new Date(`${value}T00:00:00.000Z`)
+    : new Date(value)
+  if (Number.isNaN(date.getTime())) return undefined
+  if (spec.format === 'iso') return date.toISOString().slice(0, 10)
+  const dateOptions: Intl.DateTimeFormatOptions = spec.format === 'month_day_year'
+    ? { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }
+    : { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }
+  try {
+    return new Intl.DateTimeFormat(spec.locale, dateOptions).format(date)
+  } catch {
+    return new Intl.DateTimeFormat('en-GB', dateOptions).format(date)
+  }
+}
+
+export interface HtmlCarouselContext {
+  input: CarouselRenderInput
+  carouselCopy: StoredCarouselCopy
+  articleTitle: string
+  articleSummary: string
+  researchSourceCount: number
+  resolvedRealImageCount: number
+  requestedImageCount: number
+  imageMatch: CarouselImageMatchResult
+  visualSearch: PerplexityVisualSearchResult
+  styleReferenceAssetIds: string[]
+}
+
+export interface RenderHtmlCarouselResult {
+  ok: boolean
+  skipped?: boolean
+  rendered: number
+  total: number
+  imageUrls: string[]
+  decisions?: Array<{
+    position: number
+    assetType: CarouselRenderSlide['asset']['assetType']
+    reasonCode: CarouselRenderSlide['asset']['reasonCode']
+    sourceUrl?: string
+  }>
+  qa?: CarouselQaSummary
+  qaSnapshot?: CarouselQaSnapshot
+  error?: string
+}
+
+interface CarouselLayoutMetric {
+  position: number
+  headingFontLoaded: boolean
+  bodyFontLoaded: boolean
+  bodyBoldFontLoaded: boolean
+  accentFontLoaded: boolean
+  headlineSize: number
+  supportingSize: number
+  fitScale: number
+  headlineAnchorOffset: number
+  headlineLines: number
+  bodyLines: number
+  headlineOverflow: boolean
+  bodyOverflow: boolean
+  slotMetrics?: Record<string, {
+    x: number
+    y: number
+    width: number
+    height: number
+    lines: number
+    overflow: boolean
+  }>
+  copyFitStatus: 'pass' | 'rewrite_failed' | 'blocked'
+  copyFitReasons: CarouselCopyFitReason[]
+  copyRewriteAttempts: number
+}
+
+function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
+  return {
+    family: font.family, file: font.file, weight: font.weight, style: font.style,
+    source: font.source, selectionSource: font.selectionSource, confidence: font.confidence,
+    exact: font.exact, fallbackReason: font.fallbackReason,
+    variable: font.variable,
+  }
+}
+
+function bundledProvenance(font: Awaited<ReturnType<typeof loadApprovedCarouselFont>>): CarouselFontProvenance {
+  return {
+    family: font.family, file: font.file, weight: font.weight, style: 'normal', source: 'bundled',
+    selectionSource: 'bundled_fallback', confidence: null, exact: font.matched,
+    ...(font.matched ? {} : { fallbackReason: 'approved_bundle_family_substitute' }),
+    variable: font.variable,
+  }
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function hasClosingIntent(slide: Pick<CarouselRenderSlide, 'headline' | 'body'>): boolean {
+  const copy = `${slide.headline} ${slide.body ?? ''}`.toLocaleLowerCase()
+  return /\b(follow|subscribe|save|share|swipe|comment|learn more|read more|visit|sign up|join us)\b/.test(copy)
+}
+
+export function selectCarouselSlideArchetype(
+  profile: CarouselStyleProfile,
+  slide: Pick<CarouselRenderSlide, 'position' | 'kind' | 'headline' | 'body' | 'resolvedImageUrl'>,
+  totalSlides?: number,
+): {
+  id: string
+  role: CarouselArchetypeRole
+  reason: string
+} {
+  const available = profile.slideArchetypes
+  const pick = (role: CarouselArchetypeRole) => available.find((candidate) => candidate.role === role)
+  let role: CarouselArchetypeRole
+  let reason: string
+  const reference = totalSlides === profile.referenceCount
+    ? profile.referenceSequence.find((entry) => entry.position === slide.position)
+    : undefined
+  const referenceArchetype = reference
+    ? available.find((candidate) => candidate.id === reference.archetypeId)
+    : undefined
+
+  if (referenceArchetype && (referenceArchetype.mediaMode !== 'none' || !slide.resolvedImageUrl)) {
+    role = referenceArchetype.role
+    reason = 'reference_position_match'
+  } else if (slide.kind === 'cover') {
+    role = 'cover'
+    reason = 'first_slide'
+  } else if (hasClosingIntent(slide) && !slide.resolvedImageUrl && pick('close_cta')) {
+    role = 'close_cta'
+    reason = 'explicit_closing_intent'
+  } else if ((slide.kind === 'receipt' || slide.kind === 'decode') && pick('screenshot_card')) {
+    role = 'screenshot_card'
+    reason = `${slide.kind}_content`
+  } else if (slide.resolvedImageUrl && pick('photo_explainer')) {
+    role = 'photo_explainer'
+    reason = 'verified_or_generated_media_available'
+  } else {
+    role = 'text_editorial'
+    reason = slide.resolvedImageUrl ? 'no_matching_media_archetype' : 'no_resolved_media'
+  }
+
+  const chosen =
+    pick(role) ??
+    pick(slide.kind === 'cover' ? 'cover' : 'text_editorial') ??
+    available[0]
+  return {
+    id: chosen.id,
+    role: chosen.role,
+    reason: chosen.role === role ? reason : `fallback_from_${role}`,
+  }
+}
+
+function sourceNames(sources: unknown): string {
+  if (!Array.isArray(sources)) return ''
+  return sources
+    .map((source) => {
+      if (typeof source === 'string') {
+        try {
+          return new URL(source).hostname.replace(/^www\./, '')
+        } catch {
+          return source
+        }
+      }
+      if (!source || typeof source !== 'object') return ''
+      const row = source as Record<string, unknown>
+      return text(row.name) || text(row.title) || text(row.publisher) || text(row.url)
+    })
+    .filter(Boolean)
+    .slice(0, 3)
+    .join(' · ')
+}
+
+async function loadBrandMarkUrl(
+  workspaceId: string | null,
+  serviceClient: SupabaseClient,
+): Promise<string | undefined> {
+  if (!workspaceId) return undefined
+  try {
+    const { data } = await serviceClient
+      .from('brand_kit_assets')
+      .select('storage_path')
+      .eq('client_workspace_id', workspaceId)
+      .eq('kind', 'logo')
+      .or('is_usable.is.null,is_usable.eq.true')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle()
+    const storagePath = (data as { storage_path?: string | null } | null)?.storage_path
+    if (!storagePath) return undefined
+    const { data: signed } = await serviceClient.storage
+      .from(BRAND_KIT_BUCKET)
+      .createSignedUrl(storagePath, 3600)
+    return signed?.signedUrl || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function buildAiImagePrompt(params: {
+  position: number
+  total: number
+  articleTitle: string
+  headline: string
+  body: string
+  brandContext: string
+}): string {
+  return [
+    `Create a text-free editorial news photograph for slide ${params.position} of ${params.total} in a social carousel.`,
+    'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
+    'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
+    `Article: ${params.articleTitle}`,
+    `Slide headline: ${params.headline}`,
+    params.body ? `Slide meaning: ${params.body}` : '',
+    params.brandContext,
+  ].filter(Boolean).join('\n')
+}
+
+async function resolveAiAsset(params: {
+  position: number
+  total: number
+  articleTitle: string
+  headline: string
+  body: string
+  brandContext: string
+  referenceImageUrls: string[]
+  fallbackReason: CarouselRenderSlide['asset']['reasonCode']
+}): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
+  const prompt = buildAiImagePrompt(params)
+  if (process.env.OPENROUTER_API_KEY || isSeedreamConfigured()) {
+    try {
+      const generated = await generateGraphicImage({
+        prompt,
+        aspectRatio: '4:5',
+        seedreamSize: '2K',
+        referenceImageUrls: params.referenceImageUrls.length ? params.referenceImageUrls : undefined,
+        budgetMs: 150_000,
+      })
+      const png = await sharp(generated.bytes)
+        .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
+        .png()
+        .toBuffer()
+      return {
+        resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
+        asset: {
+          assetType: 'ai_fallback',
+          reasonCode: params.fallbackReason,
+          generationModel: generated.model,
+          generationPrompt: prompt,
+          fellBackFrom: generated.fellBackFrom,
+        },
+      }
+    } catch (error) {
+      console.warn(`[html-carousel] AI fallback failed for slide ${params.position}:`, error)
+      return {
+        asset: {
+          assetType: 'typographic_fallback',
+          reasonCode: 'ai_generation_failed',
+          generationPrompt: prompt,
+        },
+      }
+    }
+  }
+
+  return {
+    asset: {
+      assetType: 'typographic_fallback',
+      reasonCode: params.fallbackReason,
+      generationPrompt: prompt,
+    },
+  }
+}
+
+async function resolveRealAsset(
+  assignment: CarouselImageAssignment,
+  matcherModel: string,
+  matcherUnavailable = false,
+): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'> | null> {
+  const raw = await fetchUsableSourcePhoto(assignment.candidate.imageUrl)
+  if (!raw) return null
+  const png = await sharp(raw).png().toBuffer()
+  return {
+    resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
+    asset: {
+      assetType: 'real_photo',
+      reasonCode: matcherUnavailable ? 'vision_matcher_unavailable' : 'verified_source_relevant_image',
+      sourceUrl: assignment.candidate.sourceUrl,
+      credit: assignment.candidate.sourceName,
+      candidateId: assignment.candidate.id,
+      matchScore: matcherUnavailable ? undefined : assignment.totalScore,
+      reasonCodes: matcherUnavailable ? ['source_order_fallback'] : assignment.reasonCodes,
+      rationale: matcherUnavailable
+        ? 'Vision matching was unavailable; preserved verified research-source order.'
+        : assignment.rationale,
+      matcherModel,
+    },
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  values: T[],
+  concurrency: number,
+  mapper: (value: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(values.length)
+  let cursor = 0
+  const worker = async () => {
+    while (cursor < values.length) {
+      const index = cursor++
+      results[index] = await mapper(values[index], index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, values.length) }, worker))
+  return results
+}
+
+export async function loadHtmlCarouselContext(
+  runId: string,
+  serviceClient: SupabaseClient,
+  expectedWorkspaceId?: string | null,
+  options: { assetResolution?: 'full' | 'stored_only' } = {},
+): Promise<HtmlCarouselContext | null> {
+  const [{ data: contentOutput }, { data: run }] = await Promise.all([
+    serviceClient
+      .from('content_outputs')
+      .select('id, carousel_copy')
+      .eq('run_id', runId)
+      .eq('is_current', true)
+      .single(),
+    serviceClient
+      .from('runs')
+      .select(`
+        client_workspace_id,
+        news!runs_news_id_fkey ( title, summary, date, image_scrape_url, sources )
+      `)
+      .eq('id', runId)
+      .single(),
+  ])
+
+  const workspaceId = (run as { client_workspace_id?: string | null } | null)?.client_workspace_id ?? null
+  if (expectedWorkspaceId != null && workspaceId !== expectedWorkspaceId) return null
+
+  const carouselCopy = (contentOutput?.carousel_copy ?? {}) as StoredCarouselCopy
+  const storedSlides = carouselCopy.slides ?? []
+  if (!contentOutput?.id || !storedSlides.length) return null
+
+  const newsValue = (run as { news?: RunNews | RunNews[] | null } | null)?.news
+  const news = (Array.isArray(newsValue) ? newsValue[0] : newsValue) ?? {}
+  const brand = await loadBrandIdentity(workspaceId, serviceClient, { withImageBranding: true })
+  const baseTheme = resolveCarouselTheme(brand)
+  const styleProfile = await resolveCarouselStyleProfile(brand, serviceClient)
+  const headingRequest = headingFontRequestForCategory(styleProfile.heading.family)
+  let resolvedFonts: CarouselRenderInput['theme']['fontProvenance'] = {}
+  let fontFaces: Partial<Record<'heading' | 'body' | 'bodyBold' | 'accent', { dataUrl: string; weight: number; variable: boolean }>> = {}
+  try {
+    const [workspaceHeading, workspaceBody, workspaceBodyBold, workspaceAccent, bundledHeading, bundledBody, bundledBodyBold, bundledAccent] = await Promise.all([
+      loadWorkspaceFont(serviceClient, workspaceId, 'heading', baseTheme.headingFont, 800, {
+        catalogFallbackFamily: headingRequest,
+      }),
+      loadWorkspaceFont(serviceClient, workspaceId, 'body', baseTheme.bodyFont, 500, {
+        catalogFallbackFamily: 'Montserrat',
+      }),
+      loadWorkspaceFont(serviceClient, workspaceId, 'body', baseTheme.bodyFont, 700, {
+        catalogFallbackFamily: 'Montserrat',
+      }),
+      loadWorkspaceFont(serviceClient, workspaceId, 'accent', baseTheme.headingFont, 700, {
+        catalogFallbackFamily: headingRequest,
+      }),
+      loadApprovedCarouselFont(headingRequest, 'heading'),
+      loadApprovedCarouselFont(baseTheme.bodyFont, 'body'),
+      loadApprovedCarouselFont(baseTheme.bodyFont, 'body_bold'),
+      loadApprovedCarouselFont(headingRequest, 'accent'),
+    ])
+    const heading = workspaceHeading ?? bundledHeading
+    const body = workspaceBody ?? bundledBody
+    const bodyBold = workspaceBodyBold ?? bundledBodyBold
+    const accent = workspaceAccent ?? bundledAccent
+    fontFaces = {
+      heading: { dataUrl: heading.dataUrl, weight: heading.weight, variable: workspaceHeading?.variable ?? bundledHeading.variable },
+      body: { dataUrl: body.dataUrl, weight: body.weight, variable: workspaceBody?.variable ?? false },
+      bodyBold: { dataUrl: bodyBold.dataUrl, weight: bodyBold.weight, variable: workspaceBodyBold?.variable ?? false },
+      accent: { dataUrl: accent.dataUrl, weight: accent.weight, variable: workspaceAccent?.variable ?? bundledAccent.variable },
+    }
+    resolvedFonts = {
+      heading: workspaceHeading ? workspaceProvenance(workspaceHeading) : bundledProvenance(bundledHeading),
+      body: workspaceBody ? workspaceProvenance(workspaceBody) : bundledProvenance(bundledBody),
+      bodyBold: workspaceBodyBold ? workspaceProvenance(workspaceBodyBold) : bundledProvenance(bundledBodyBold),
+      accent: workspaceAccent ? workspaceProvenance(workspaceAccent) : bundledProvenance(bundledAccent),
+    }
+  } catch (error) {
+    console.warn('[html-carousel] font resolution unavailable:', error)
+  }
+  const theme: CarouselRenderTheme = applyManualColorOverrides({
+    ...baseTheme,
+    ...(styleProfile.colors ?? {}),
+    headingFontCategory: styleProfile.heading.family === 'serif'
+      ? 'serif'
+      : styleProfile.heading.family === 'condensed_sans'
+        ? 'condensed_sans'
+        : 'sans',
+    headingFontDataUrl: fontFaces.heading?.dataUrl,
+    headingFontWeight: fontFaces.heading?.weight,
+    headingFontVariable: fontFaces.heading?.variable,
+    headingFontResolvedName: resolvedFonts.heading?.family,
+    headingFontResolvedFile: resolvedFonts.heading?.file,
+    headingFontMatched: resolvedFonts.heading?.exact,
+    bodyFontDataUrl: fontFaces.body?.dataUrl,
+    bodyFontWeight: fontFaces.body?.weight,
+    bodyFontVariable: fontFaces.body?.variable,
+    bodyBoldFontDataUrl: fontFaces.bodyBold?.dataUrl,
+    bodyBoldFontWeight: fontFaces.bodyBold?.weight,
+    bodyBoldFontVariable: fontFaces.bodyBold?.variable,
+    accentFont: resolvedFonts.accent?.family,
+    accentFontDataUrl: fontFaces.accent?.dataUrl,
+    accentFontWeight: fontFaces.accent?.weight,
+    accentFontVariable: fontFaces.accent?.variable,
+    fontProvenance: resolvedFonts,
+    brandMarkUrl: await loadBrandMarkUrl(workspaceId, serviceClient),
+  }, brand.colorOverrides)
+  const verifiedSources = normalizeSources(news.sources)
+  const sourceLine = sourceNames(news.sources)
+  const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
+    const content = slide.content ?? {}
+    const kind = carouselSlideKindForPosition(index + 1, storedSlides.length)
+    const referenceLayout = styleProfile.referenceSequence.find(
+      (entry) => entry.position === index + 1,
+    )?.layout
+    const dateBadge = referenceLayout?.dateBadge
+    const sourceDate = text(news.date) || verifiedSources.find((source) => source.published_date)?.published_date
+    return {
+      position: index + 1,
+      kind,
+      dateLabel: formatCarouselReferenceDate(sourceDate, dateBadge),
+      eyebrow: text(content.eyebrow) || (
+        kind === 'cover' ? undefined
+          : kind === 'receipt' ? 'The receipt'
+            : kind === 'decode' ? 'Why it matters'
+              : kind === 'close' ? 'The takeaway'
+                : 'What happened'
+      ),
+      headline: text(content.headline) || (index === 0 ? text(news.title) : `Update ${index + 1}`),
+      highlightPhrase: text(content.highlight_phrase) || text(content.accent_text) || undefined,
+      body: text(content.body) || text(content.caption) || text(content.description),
+      attribution: text(content.credit) || text(content.attribution),
+      sourceLine: referenceLayout?.sourceFooter?.present ? sourceLine : undefined,
+      asset: { assetType: 'typographic_fallback', reasonCode: 'no_eligible_real_image' },
+    }
+  })
+  const primaryImageUrl = text(news.image_scrape_url)
+  const resolvedSourceImages = await resolveSourceImageUrls(verifiedSources, storedSlides.length)
+  const verifiedRealImageRows: ResolvedSourceImage[] = [
+    ...(primaryImageUrl
+      ? [{
+          imageUrl: primaryImageUrl,
+          sourceUrl: verifiedSources[0]?.url || primaryImageUrl,
+          sourceName: verifiedSources[0]?.source_name || verifiedSources[0]?.title,
+        }]
+      : []),
+    ...resolvedSourceImages.filter(
+      (candidate) =>
+        candidate.imageUrl !== primaryImageUrl &&
+        (!primaryImageUrl || candidate.sourceUrl !== verifiedSources[0]?.url),
+    ),
+  ].slice(0, storedSlides.length)
+  if (options.assetResolution === 'stored_only') {
+    const slides = slideDrafts.map((slide, index) => {
+      const candidate = verifiedRealImageRows[index]
+      const resolved = candidate
+        ? {
+            ...slide,
+            resolvedImageUrl: candidate.imageUrl,
+            asset: {
+              assetType: 'real_photo' as const,
+              reasonCode: 'verified_source_relevant_image' as const,
+              sourceUrl: candidate.sourceUrl,
+              credit: candidate.sourceName,
+            },
+          }
+        : slide
+      const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
+      return {
+        ...resolved,
+        styleArchetypeId: archetype.id,
+        styleArchetypeRole: archetype.role,
+        styleArchetypeReason: archetype.reason,
+      }
+    })
+    return {
+      carouselCopy,
+      articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+      articleSummary: text(news.summary),
+      researchSourceCount: verifiedSources.length,
+      resolvedRealImageCount: verifiedRealImageRows.length,
+      requestedImageCount: storedSlides.length,
+      imageMatch: {
+        model: 'stored-source-order', status: 'matched', analyses: [], scores: [], assignments: [],
+      },
+      visualSearch: {
+        provider: 'openrouter', model: 'disabled-for-export', status: 'skipped',
+        requestedImages: 0, candidatePages: [],
+      },
+      styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
+        ? brand.visualIdentity.style_reference_asset_ids.filter(
+            (id): id is string => typeof id === 'string',
+          )
+        : [],
+      input: {
+        runId,
+        contentOutputId: contentOutput.id,
+        width: CAROUSEL_RENDER_WIDTH,
+        height: CAROUSEL_RENDER_HEIGHT,
+        theme,
+        styleProfile,
+        slides,
+      },
+    }
+  }
+  const matchSlides: CarouselImageMatchSlide[] = slideDrafts.map((slide) => ({
+    position: slide.position,
+    headline: slide.headline,
+    body: slide.body,
+  }))
+  const verifiedCandidates: CarouselImageCandidate[] = verifiedRealImageRows.map((candidate, index) => ({
+    ...candidate,
+    id: `verified-source-image-${index + 1}`,
+  }))
+  const initialMatch = await matchCarouselImages(matchSlides, verifiedCandidates)
+  const initiallyCoveredSlides = initialMatch.status === 'matched'
+    ? initialMatch.assignments.length
+    : 0
+  const initialShortfall = Math.max(0, storedSlides.length - initiallyCoveredSlides)
+  const visualSearch = await discoverPerplexityVisualSources({
+    articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+    slides: slideDrafts.map((slide) => ({
+      position: slide.position,
+      headline: slide.headline,
+      body: slide.body,
+    })),
+    requestedImages: initialShortfall,
+  })
+  const seenImageUrls = new Set(verifiedRealImageRows.map((row) => row.imageUrl))
+  const discoveryRows: ResolvedSourceImage[] = visualSearch.candidatePages
+    .filter((candidate) => candidate.status === 'usable' && candidate.imageUrl)
+    .filter((candidate) => {
+      if (seenImageUrls.has(candidate.imageUrl!)) return false
+      seenImageUrls.add(candidate.imageUrl!)
+      return true
+    })
+    .map((candidate) => ({
+      imageUrl: candidate.imageUrl!,
+      sourceUrl: candidate.pageUrl,
+      sourceName: candidate.pageTitle,
+    }))
+  // Candidate count is a SEARCH/vision safety cap, not the number of output slides. Keep the full
+  // usable pool so the matcher can compare several photos against each slide's copy.
+  const realImageRows = [...verifiedRealImageRows, ...discoveryRows].slice(0, MAX_CITED_SET_SIZE)
+  const realImageCandidates: CarouselImageCandidate[] = realImageRows.map((candidate, index) => ({
+    ...candidate,
+    id: index < verifiedRealImageRows.length
+      ? `verified-source-image-${index + 1}`
+      : `visual-search-image-${index - verifiedRealImageRows.length + 1}`,
+  }))
+  const imageMatch = discoveryRows.length > 0
+    ? await matchCarouselImages(matchSlides, realImageCandidates)
+    : initialMatch
+  // Fail closed: an unavailable matcher must never approve candidates in source order. That path
+  // admitted a Wikipedia circuit schematic after an unrelated publisher URL returned 403.
+  const assignments = imageMatch.status === 'matched' ? imageMatch.assignments : []
+  const assignmentByPosition = new Map(assignments.map((assignment) => [
+    assignment.slidePosition,
+    assignment,
+  ]))
+  const realAssetsByPosition = new Map<number, Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>>()
+  await Promise.all(assignments.map(async (assignment) => {
+    const asset = await resolveRealAsset(
+      assignment,
+      imageMatch.model,
+      false,
+    )
+    if (asset) realAssetsByPosition.set(assignment.slidePosition, asset)
+  }))
+
+  const unresolvedSlides = slideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
+  // Image generation is provider-heavy. Serial fallback avoids several missing slides competing
+  // for the same OpenRouter capacity and timing out together.
+  const aiAssets = await mapWithConcurrency(unresolvedSlides, 1, async (slide) => {
+    const fallbackReason: CarouselRenderSlide['asset']['reasonCode'] =
+      realImageCandidates.length < slide.position
+        ? 'research_source_limit_exhausted'
+        : assignmentByPosition.has(slide.position)
+          ? 'real_image_fetch_failed'
+          : realImageCandidates.length > 0
+            ? 'no_semantic_image_match'
+            : 'no_eligible_real_image'
+    return resolveAiAsset({
+      position: slide.position,
+      total: slideDrafts.length,
+      articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+      headline: slide.headline,
+      body: slide.body || '',
+      brandContext: brand.paletteDirective,
+      referenceImageUrls: brand.referenceImageUrls,
+      fallbackReason,
+    })
+  })
+  const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [
+    slide.position,
+    aiAssets[index],
+  ]))
+  const slides = slideDrafts.map((slide) => {
+    const resolved = {
+      ...slide,
+      ...(realAssetsByPosition.get(slide.position) ?? aiAssetsByPosition.get(slide.position)),
+    }
+    const archetype = selectCarouselSlideArchetype(styleProfile, resolved, slideDrafts.length)
+    return {
+      ...resolved,
+      styleArchetypeId: archetype.id,
+      styleArchetypeRole: archetype.role,
+      styleArchetypeReason: archetype.reason,
+    }
+  })
+  const resolvedRealImageCount = [...realAssetsByPosition.values()].length
+
+  return {
+    carouselCopy,
+    articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+    articleSummary: text(news.summary),
+    researchSourceCount: verifiedSources.length,
+    resolvedRealImageCount,
+    requestedImageCount: storedSlides.length,
+    imageMatch,
+    visualSearch,
+    styleReferenceAssetIds: Array.isArray(brand.visualIdentity?.style_reference_asset_ids)
+      ? brand.visualIdentity.style_reference_asset_ids.filter(
+          (id): id is string => typeof id === 'string',
+        )
+      : [],
+    input: {
+      runId,
+      contentOutputId: contentOutput.id,
+      width: CAROUSEL_RENDER_WIDTH,
+      height: CAROUSEL_RENDER_HEIGHT,
+      theme,
+      styleProfile,
+      slides,
+    },
+  }
+}
+
+async function saveSlideUrls(
+  context: HtmlCarouselContext,
+  urls: string[],
+  serviceClient: SupabaseClient,
+  layoutMetrics: CarouselLayoutMetric[],
+  phase: 'rendering' | 'complete' | 'failed',
+): Promise<CarouselQaSnapshot> {
+  const slides = context.carouselCopy.slides ?? []
+  slides.forEach((slide, index) => {
+    if (urls[index]) {
+      slide.content = { ...(slide.content ?? {}), image_url: urls[index] }
+    } else if (slide.content && 'image_url' in slide.content) {
+      const contentWithoutImage = { ...slide.content }
+      delete contentWithoutImage.image_url
+      slide.content = contentWithoutImage
+    }
+  })
+  const renderMetadata: Record<string, unknown> = {
+    renderer: 'html_css',
+    version: 2,
+    rendered_at: new Date().toISOString(),
+    width: context.input.width,
+    height: context.input.height,
+    style_profile: context.input.styleProfile,
+    style_profile_version: context.input.styleProfile.version,
+    style_reference_asset_ids: context.styleReferenceAssetIds,
+    palette_analysis: context.input.styleProfile.paletteEvidence
+      ? {
+          version: context.input.styleProfile.paletteAnalysisVersion,
+          status: 'pass',
+          graphic: context.input.styleProfile.paletteEvidence.graphic,
+          photo: context.input.styleProfile.paletteEvidence.photo,
+          rejected_photo_colors: context.input.styleProfile.paletteEvidence.rejectedPhotoColors,
+          contrast: context.input.styleProfile.paletteEvidence.contrast,
+          reason_codes: context.input.styleProfile.paletteEvidence.rejectedPhotoColors.length > 0
+            ? ['photo_color_rejected_as_accent']
+            : [],
+        }
+      : {
+          version: context.input.styleProfile.paletteAnalysisVersion,
+          status: 'degraded',
+          reason_codes: ['palette_measurement_unavailable'],
+        },
+    resolved_theme: {
+      background: context.input.theme.background,
+      foreground: context.input.theme.foreground,
+      accent: context.input.theme.accent,
+      color_provenance: context.input.theme.colorProvenance,
+      heading_font: context.input.styleProfile.heading.family,
+      bundled_heading_font: Boolean(context.input.theme.headingFontDataUrl),
+      resolved_heading_font: context.input.theme.headingFontResolvedName,
+      resolved_heading_font_file: context.input.theme.headingFontResolvedFile,
+      detected_heading_font_matched: context.input.theme.headingFontMatched,
+      middle_heading_font: context.input.styleProfile.middle.headingFamily,
+      bundled_body_font: Boolean(context.input.theme.bodyFontDataUrl),
+      font_provenance: context.input.theme.fontProvenance,
+    },
+    layout_metrics: layoutMetrics,
+    research_source_count: context.researchSourceCount,
+    research_source_limit: MAX_CITED_SET_SIZE,
+    requested_image_count: context.requestedImageCount,
+    resolved_real_image_count: context.resolvedRealImageCount,
+    real_image_shortfall: Math.max(
+      0,
+      context.requestedImageCount - context.resolvedRealImageCount,
+    ),
+    image_matcher: {
+      model: context.imageMatch.model,
+      status: context.imageMatch.status,
+      error: context.imageMatch.error,
+      analyses: context.imageMatch.analyses,
+      scores: context.imageMatch.scores,
+    },
+    visual_search: {
+      provider: context.visualSearch.provider,
+      model: context.visualSearch.model,
+      status: context.visualSearch.status,
+      requested_images: context.visualSearch.requestedImages,
+      error: context.visualSearch.error,
+      candidate_pages: context.visualSearch.candidatePages.map((candidate) => ({
+        page_url: candidate.pageUrl,
+        page_title: candidate.pageTitle,
+        image_url: candidate.imageUrl,
+        status: candidate.status,
+      })),
+    },
+    asset_decisions: context.input.slides.map((slide) => ({
+      position: slide.position,
+      asset_type: slide.asset.assetType,
+      reason_code: slide.asset.reasonCode,
+      source_url: slide.asset.sourceUrl,
+      credit: slide.asset.credit,
+      candidate_id: slide.asset.candidateId,
+      match_score: slide.asset.matchScore,
+      reason_codes: slide.asset.reasonCodes,
+      rationale: slide.asset.rationale,
+      matcher_model: slide.asset.matcherModel,
+      generation_model: slide.asset.generationModel,
+      generation_prompt: slide.asset.generationPrompt,
+      fell_back_from: slide.asset.fellBackFrom,
+      style_archetype_id: slide.styleArchetypeId,
+      style_archetype_role: slide.styleArchetypeRole,
+      style_archetype_reason: slide.styleArchetypeReason,
+      reference_position: context.input.styleProfile.referenceCount === context.input.slides.length
+        ? slide.position
+        : undefined,
+      reference_archetype: context.input.styleProfile.referenceSequence.find(
+        (entry) => entry.position === slide.position,
+      )?.archetypeId,
+      media_mode: context.input.styleProfile.slideArchetypes.find(
+        (entry) => entry.id === slide.styleArchetypeId,
+      )?.mediaMode,
+      image_assigned: Boolean(slide.resolvedImageUrl),
+      image_rendered: Boolean(
+        slide.resolvedImageUrl &&
+        context.input.styleProfile.slideArchetypes.find(
+          (entry) => entry.id === slide.styleArchetypeId,
+        )?.mediaMode !== 'none'
+      ),
+      palette_source: context.input.styleProfile.slideArchetypes.find(
+        (entry) => entry.id === slide.styleArchetypeId,
+      )?.colors ? 'archetype' : 'global',
+    })),
+  }
+  const qaSnapshot = buildCarouselQaSnapshot({
+    runId: context.input.runId,
+    contentOutputId: context.input.contentOutputId,
+    phase,
+    expectedSlideCount: context.input.slides.length,
+    imageUrls: urls,
+    renderMetadata,
+  })
+  renderMetadata.qa_snapshot = qaSnapshot
+  context.carouselCopy.render_metadata = renderMetadata
+  const { error } = await serviceClient
+    .from('content_outputs')
+    .update({ generated_image_urls: urls.filter(Boolean), carousel_copy: context.carouselCopy })
+    .eq('id', context.input.contentOutputId)
+  if (error) throw new Error(`content output update failed: ${error.message}`)
+  return qaSnapshot
+}
+
+export async function renderHtmlCarouselForRun(
+  runId: string,
+  serviceClient: SupabaseClient,
+  expectedWorkspaceId?: string | null,
+): Promise<RenderHtmlCarouselResult> {
+  const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId)
+  if (!context) {
+    return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
+  }
+
+  const urls = new Array<string>(context.input.slides.length).fill('')
+  const layoutMetrics: CarouselLayoutMetric[] = []
+  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null
+  let qaSnapshot: CarouselQaSnapshot | undefined
+  try {
+    browser = await puppeteer.launch({ headless: true })
+    const page = await browser.newPage()
+    await page.setViewport({
+      width: context.input.width,
+      height: context.input.height,
+      deviceScaleFactor: 1,
+    })
+
+    for (let index = 0; index < context.input.slides.length; index++) {
+      const slide = context.input.slides[index]
+      const copySlots = resolveCarouselSlideTextSlots(context.input.styleProfile, slide)
+      const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
+      if (normalized.changed) {
+        Object.assign(slide, {
+          headline: normalized.headline,
+          body: normalized.body,
+          highlightPhrase: normalized.highlightPhrase,
+        })
+        const storedSlide = context.carouselCopy.slides?.[index]
+        if (storedSlide) {
+          storedSlide.content = {
+            ...(storedSlide.content ?? {}),
+            headline: normalized.headline,
+            body: normalized.body,
+            highlight_phrase: normalized.highlightPhrase,
+          }
+        }
+      }
+      let rewriteAttempts = 0
+      let lastReasons: CarouselCopyFitReason[] = []
+      let copyFitStatus: CarouselLayoutMetric['copyFitStatus'] = 'pass'
+      let metric: Omit<
+        CarouselLayoutMetric,
+        'position' | 'copyFitStatus' | 'copyFitReasons' | 'copyRewriteAttempts'
+      >
+
+      while (true) {
+        const html = buildCarouselSlideHtml(context.input, slide)
+        await page.setContent(html, { waitUntil: 'load' })
+        await page.waitForFunction(() => document.documentElement.dataset.renderReady === 'true')
+        metric = await page.evaluate(() => {
+          const lineCount = (selector: string): number => {
+            const element = document.querySelector(selector)
+            if (!element) return 0
+            const range = document.createRange()
+            range.selectNodeContents(element)
+            const tops: number[] = []
+            for (const rect of Array.from(range.getClientRects())) {
+              if (rect.width <= 0 || rect.height <= 0) continue
+              const top = Math.round(rect.top)
+              if (!tops.some((value) => Math.abs(value - top) <= 2)) tops.push(top)
+            }
+            return tops.length
+          }
+          let slotMetrics: CarouselLayoutMetric['slotMetrics']
+          try {
+            slotMetrics = JSON.parse(document.documentElement.dataset.slotMetrics || '{}')
+          } catch {
+            slotMetrics = undefined
+          }
+          return {
+            headingFontLoaded: document.documentElement.dataset.headingFontLoaded === 'true',
+            bodyFontLoaded: document.documentElement.dataset.bodyFontLoaded === 'true',
+            bodyBoldFontLoaded: document.documentElement.dataset.bodyBoldFontLoaded === 'true',
+            accentFontLoaded: document.documentElement.dataset.accentFontLoaded === 'true',
+            headlineSize: Number(document.documentElement.dataset.headlineSize || '0'),
+            supportingSize: Number(document.documentElement.dataset.supportingSize || '0'),
+            fitScale: Number(document.documentElement.dataset.fit || '1'),
+            headlineAnchorOffset: Number(document.documentElement.dataset.headlineAnchorOffset || '0'),
+            headlineLines: lineCount('main h1'),
+            bodyLines: lineCount('.middle-body, .cover-body, .body-card p'),
+            headlineOverflow: slotMetrics?.headline?.overflow ?? false,
+            bodyOverflow: slotMetrics?.body?.overflow ?? false,
+            slotMetrics,
+          }
+        })
+
+        const siblingSlides = context.input.slides.filter((candidate) => candidate.position !== slide.position)
+        const verdict = evaluateCarouselCopyFit(
+          slide,
+          metric,
+          context.input.styleProfile,
+          siblingSlides.map((candidate) => candidate.headline),
+        )
+        lastReasons = verdict.reasons
+        if (verdict.status === 'pass') break
+        if (rewriteAttempts >= 2) {
+          copyFitStatus = hasHardCarouselCopyFailure(verdict.reasons, metric, {
+            headlineMaxLines: copySlots.headline.maxLines,
+            bodyMaxLines: copySlots.body.maxLines,
+          })
+            ? 'blocked'
+            : 'rewrite_failed'
+          break
+        }
+        rewriteAttempts++
+        const rewritten = await rewriteCarouselCopyToFit({
+          slide,
+          metric,
+          profile: context.input.styleProfile,
+          articleTitle: context.articleTitle,
+          articleSummary: context.articleSummary,
+          reasons: verdict.reasons,
+          siblingSlides,
+        })
+        if (!rewritten) continue
+        Object.assign(slide, rewritten)
+        const storedSlide = context.carouselCopy.slides?.[index]
+        if (storedSlide) {
+          storedSlide.content = {
+            ...(storedSlide.content ?? {}),
+            headline: rewritten.headline,
+            body: rewritten.body,
+            highlight_phrase: rewritten.highlightPhrase,
+          }
+        }
+      }
+
+      const storedSlide = context.carouselCopy.slides?.[index]
+      if (storedSlide) {
+        storedSlide.copy_policy = {
+          ...(storedSlide.copy_policy ?? {}),
+          version: 1,
+          status: copyFitStatus === 'pass' ? 'pass' : copyFitStatus === 'blocked' ? 'blocked' : 'needs_review',
+          contract_source: copySlots.source,
+          archetype_id: copySlots.archetype.id,
+          archetype_role: copySlots.archetype.role,
+          reason_codes: lastReasons,
+          rewrite_attempts: rewriteAttempts,
+          headline: {
+            presence: copySlots.headline.presence,
+            text_mode: resolveCarouselTextMode('headline', copySlots.archetype.role, copySlots.headline),
+            min_words: copySlots.headline.minWords,
+            max_words: copySlots.headline.maxWords,
+            target_lines: copySlots.headline.targetLines,
+            max_lines: copySlots.headline.maxLines,
+          },
+          body: {
+            presence: copySlots.body.presence,
+            text_mode: resolveCarouselTextMode('body', copySlots.archetype.role, copySlots.body),
+            min_words: copySlots.body.minWords,
+            max_words: copySlots.body.maxWords,
+            target_lines: copySlots.body.targetLines,
+            max_lines: copySlots.body.maxLines,
+          },
+        }
+      }
+
+      layoutMetrics[index] = {
+        position: slide.position,
+        ...metric!,
+        copyFitStatus,
+        copyFitReasons: lastReasons,
+        copyRewriteAttempts: rewriteAttempts,
+      }
+      if (copyFitStatus === 'blocked') {
+        await saveSlideUrls(context, urls, serviceClient, layoutMetrics.filter(Boolean), 'rendering')
+        continue
+      }
+      const png = await page.screenshot({ type: 'png', fullPage: false })
+      const path = `Graphic/${runId}/html-slide-${index + 1}-${Date.now()}.png`
+      const { error } = await serviceClient.storage.from('A47').upload(path, png, {
+        contentType: 'image/png',
+        upsert: true,
+      })
+      if (error) throw new Error(`slide ${index + 1} upload failed: ${error.message}`)
+      urls[index] = serviceClient.storage.from('A47').getPublicUrl(path).data.publicUrl
+      await saveSlideUrls(context, urls, serviceClient, layoutMetrics.filter(Boolean), 'rendering')
+    }
+    qaSnapshot = await saveSlideUrls(
+      context,
+      urls,
+      serviceClient,
+      layoutMetrics.filter(Boolean),
+      'complete',
+    )
+  } catch (error) {
+    try {
+      await saveSlideUrls(context, urls, serviceClient, layoutMetrics.filter(Boolean), 'failed')
+    } catch (snapshotError) {
+      console.error('[html-carousel] failed to persist render failure snapshot:', snapshotError)
+    }
+    throw error
+  } finally {
+    if (browser) await browser.close()
+  }
+
+  try {
+    await onContentEdited(serviceClient, context.input.contentOutputId, null)
+  } catch (error) {
+    console.error('[html-carousel] compliance onContentEdited failed:', error)
+  }
+
+  const ok = urls.some(Boolean)
+  return {
+    ok,
+    rendered: urls.filter(Boolean).length,
+    total: urls.length,
+    // POSITION-ALIGNED, gaps included. A slide whose copy is `blocked` never sets `urls[index]`, so
+    // compacting here silently renumbered everything after it: `regenerate-slide` returns
+    // `imageUrls[slideIndex]` and the panel maps `imageUrls[index]` onto its items, so a 5-slide
+    // carousel withholding slide 2 showed slide 3's image AS slide 2 while the per-slide
+    // `content.image_url` stayed right — screen and database disagreeing.
+    //
+    // The DB column is the opposite contract on purpose: `generated_image_urls` stays COMPACTED
+    // above, because the publish surfaces iterate it to upload files and a '' would break them.
+    imageUrls: urls,
+    qa: qaSnapshot ? summarizeCarouselQa(qaSnapshot) : undefined,
+    qaSnapshot,
+    error: ok
+      ? undefined
+      : qaSnapshot?.safeSummary ?? 'No carousel slides could be rendered safely',
+    decisions: context.input.slides.map((slide) => ({
+      position: slide.position,
+      assetType: slide.asset.assetType,
+      reasonCode: slide.asset.reasonCode,
+      sourceUrl: slide.asset.sourceUrl,
+    })),
+  }
+}

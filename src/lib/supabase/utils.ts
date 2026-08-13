@@ -34,6 +34,7 @@ export interface LensWithVersions {
 export interface BrandKitRow {
   id: string
   colors: Record<string, string> | null
+  color_overrides?: Record<string, string> | null
   guidelines: string | null
   avatar_url: string | null
 }

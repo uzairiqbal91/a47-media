@@ -3,6 +3,11 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
+import {
+  carouselQaHasHardBlocker,
+  carouselRequiresQaEvidence,
+  readCarouselQaFromCarouselCopy,
+} from '@/lib/content/carousel-qa-snapshot'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -47,7 +52,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   const { data: contentOutput, error: fetchError } = await serviceClient
     .from('content_outputs')
     .select(`
-      id, review_status, client_workspace_id, content,
+      id, review_status, client_workspace_id, content, carousel_copy,
       runs!inner (publisher_id)
     `)
     .eq('id', id)
@@ -81,6 +86,33 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const run = Array.isArray(contentOutput.runs) ? contentOutput.runs[0] : contentOutput.runs
     if ((run as Record<string, unknown>)?.publisher_id !== user.id) {
       return NextResponse.json({ error: 'Not authorized' }, { status: 403 })
+    }
+  }
+
+  if (action === 'approve') {
+    const carouselCopy = contentOutput.carousel_copy
+    // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`.
+    if (carouselRequiresQaEvidence(carouselCopy)) {
+      const qa = readCarouselQaFromCarouselCopy(carouselCopy)
+      if (!qa) {
+        return NextResponse.json(
+          {
+            error: 'Render and verify every carousel slide before approval.',
+            code: 'carousel_qa_required',
+          },
+          { status: 422 },
+        )
+      }
+      if (carouselQaHasHardBlocker(qa)) {
+        return NextResponse.json(
+          {
+            error: 'This carousel has copy or render failures that must be fixed before approval.',
+            code: 'carousel_qa_blocked',
+            reasons: qa.reasonCodes,
+          },
+          { status: 422 },
+        )
+      }
     }
   }
 

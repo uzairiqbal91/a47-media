@@ -70,13 +70,13 @@ export async function loadClientImageBranding(
     // Kind is still 'image' only (logos get painted INTO the output).
     const { data: rows } = await serviceClient
       .from('brand_kit_assets')
-      .select('storage_path, ingest_run_id, is_usable, text_density')
+      .select('id, storage_path, ingest_run_id, is_usable, text_density')
       .eq('client_workspace_id', clientWorkspaceId)
       .eq('kind', 'image')
       .order('created_at', { ascending: false })
       .limit(30)
 
-    type Ref = { storage_path: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null }
+    type Ref = { id: string; storage_path: string; ingest_run_id: string | null; is_usable: boolean | null; text_density: number | null }
     // #345: EXCLUDE text-heavy refs (`is_usable === false` — a screenshot / quote-card / meme makes
     // Seedream hallucinate unreadable letterforms into the field). NULL (unscored or legacy) FAILS
     // OPEN: still usable — so a workspace with no scores yet behaves exactly as before.
@@ -90,9 +90,17 @@ export async function loadClientImageBranding(
     const NEUTRAL_DENSITY = 0.5
     const density = (r: Ref) => r.text_density ?? NEUTRAL_DENSITY
 
+    const preferredIds = new Set(vi?.style_reference_asset_ids ?? [])
+    const preferred = usable.filter((r) => preferredIds.has(r.id))
     const uploaded = usable.filter((r) => !r.ingest_run_id)
     let chosen: Ref[]
-    if (uploaded.length > 0) {
+    if (preferred.length > 0) {
+      chosen = preferred
+        .map((r, i) => ({ r, i }))
+        .sort((a, b) => density(a.r) - density(b.r) || a.i - b.i)
+        .map(({ r }) => r)
+        .slice(0, MAX_REFERENCE_IMAGES)
+    } else if (uploaded.length > 0) {
       chosen = uploaded
         .map((r, i) => ({ r, i }))
         .sort((a, b) => density(a.r) - density(b.r) || a.i - b.i)
@@ -129,7 +137,7 @@ export async function loadClientImageBranding(
     if (paths.length > 0) {
       console.log(
         `[client-image-branding] ${paths.length} reference(s) for ${clientWorkspaceId}: ` +
-          `${uploaded.length > 0 ? 'uploaded (curated)' : 'scraped (text-density ranked)'}` +
+          `${preferred.length > 0 ? 'operator-selected style' : uploaded.length > 0 ? 'uploaded (curated)' : 'scraped (text-density ranked)'}` +
           `${excludedForText > 0 ? `; ${excludedForText} text-heavy excluded (#345)` : ''}`,
       )
     }
@@ -172,7 +180,11 @@ export async function loadClientImageBranding(
     ]
 
     const refTier: ClientImageBranding['refTier'] =
-      brandUrls.length === 0 ? 'none' : uploaded.length > 0 ? 'uploaded' : 'scraped'
+      brandUrls.length === 0
+        ? 'none'
+        : preferred.length > 0
+          ? preferred.every((r) => !r.ingest_run_id) ? 'uploaded' : 'scraped'
+          : uploaded.length > 0 ? 'uploaded' : 'scraped'
     return {
       paletteDirective: buildPaletteDirective(vi),
       referenceImageUrls,

@@ -5,8 +5,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
-import { Loader2, Images, Instagram, Youtube, Upload, Trash2, Eye, EyeOff } from 'lucide-react'
+import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
+import { Loader2, Images, Instagram, Youtube, Upload, Trash2, Eye, EyeOff, ImageIcon } from 'lucide-react'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
+import { BrandFonts } from './BrandFonts'
+import { BrandColors } from './BrandColors'
 
 /**
  * Brand Sources — the operator-facing trigger for brand-image ingestion.
@@ -36,6 +39,25 @@ interface Asset {
   usable: boolean
   width: number | null
   height: number | null
+  source?: {
+    ingestRunId: string
+    postUrl: string | null
+    postKey: string
+    timestamp: string | null
+    caption: string | null
+    slideIndex: number
+    slideCount: number
+  } | null
+}
+
+interface CarouselGroup {
+  ingestRunId: string
+  postUrl: string | null
+  postKey: string
+  timestamp: string | null
+  caption: string | null
+  slideCount: number
+  slides: Asset[]
 }
 
 interface IngestRun {
@@ -45,7 +67,12 @@ interface IngestRun {
   status: string
   item_count: number | null
   failure_reason: string | null
+  image_mirrored_count?: number
+  image_reused_count?: number
+  image_skipped_count?: number
+  image_truncated_count?: number
   created_at: string
+  updated_at?: string
 }
 
 interface VisualIdentity {
@@ -55,6 +82,9 @@ interface VisualIdentity {
   mood?: string
   subjects?: string[]
   photography_style?: string
+  style_reference_asset_ids?: string[]
+  style_reference_slide_count?: number
+  style_reference_complete?: boolean
 }
 
 const SOURCES = [
@@ -62,13 +92,35 @@ const SOURCES = [
   { id: 'youtube' as const, label: 'YouTube', Icon: Youtube, placeholder: 'youtube.com/@handle (recommended)' },
 ]
 
-function runLabel(r: IngestRun): { text: string; tone: 'busy' | 'ok' | 'bad' } {
+const STALE_RUN_AFTER_MS = 6 * 60 * 1000
+
+function runLabel(r: IngestRun, now = Date.now()): { text: string; tone: 'busy' | 'ok' | 'bad' } {
   switch (r.status) {
     case 'running':
     case 'ingesting':
+      if (now - Date.parse(r.updated_at ?? r.created_at) >= STALE_RUN_AFTER_MS) {
+        return { text: `Checking final ${r.source_type} scrape status for "${r.source_ref}"…`, tone: 'busy' }
+      }
       return { text: `Scraping ${r.source_type} "${r.source_ref}"…`, tone: 'busy' }
     case 'completed':
-      return { text: `${r.source_type} "${r.source_ref}" — ${r.item_count ?? 0} items`, tone: 'ok' }
+      {
+        const savedImages = (r.image_mirrored_count ?? 0) + (r.image_reused_count ?? 0)
+        return {
+          text:
+            savedImages > 0
+              ? `${r.source_type} "${r.source_ref}" — ${savedImages} image${savedImages === 1 ? '' : 's'} saved`
+              : `${r.source_type} "${r.source_ref}" — ${r.item_count ?? 0} result${r.item_count === 1 ? '' : 's'}`,
+          tone: 'ok',
+        }
+      }
+    case 'partial':
+      return {
+        text:
+          `${r.source_type} "${r.source_ref}" — saved available images` +
+          `${r.image_skipped_count ? `, ${r.image_skipped_count} failed` : ''}` +
+          `${r.image_truncated_count ? `, ${r.image_truncated_count} older slides omitted` : ''}`,
+        tone: 'bad',
+      }
     case 'failed':
       return {
         text: `${r.source_type} "${r.source_ref}" — ${
@@ -92,26 +144,35 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
   const [sourceRef, setSourceRef] = useState('')
   const [triggering, setTriggering] = useState(false)
   const [uploading, setUploading] = useState(false)
+  const [uploadingLogo, setUploadingLogo] = useState(false)
   const [assets, setAssets] = useState<Asset[]>([])
+  const [carousels, setCarousels] = useState<CarouselGroup[]>([])
   const [runs, setRuns] = useState<IngestRun[]>([])
   const [identity, setIdentity] = useState<VisualIdentity | null>(null)
+  const [selectingStyleKey, setSelectingStyleKey] = useState<string | null>(null)
   // U6: per-tile management. `confirmingDeleteId` arms the inline delete confirm (auto-disarmed
   // after a few seconds); `busyIds` holds tiles with an in-flight toggle/delete.
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null)
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set())
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const logoInputRef = useRef<HTMLInputElement>(null)
   // Bumped on every optimistic toggle/delete. A `refresh()` that overlaps a mutation must NOT
   // overwrite `assets` with its (possibly pre-mutation) snapshot — that revert/resurrect race is
   // this counter's whole job. runs/identity aren't optimistically mutated, so they always apply.
   const mutationSeqRef = useRef(0)
+  const reconcilingRef = useRef(false)
 
   const refresh = useCallback(async () => {
     const seqAtStart = mutationSeqRef.current
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`)
       if (!res.ok) return
-      const data: { assets: Asset[]; runs: IngestRun[]; visualIdentity: VisualIdentity | null } =
-        await res.json()
+      const data: {
+        assets: Asset[]
+        carousels?: CarouselGroup[]
+        runs: IngestRun[]
+        visualIdentity: VisualIdentity | null
+      } = await res.json()
       setRuns(data.runs ?? [])
       setIdentity(data.visualIdentity ?? null)
       // Only sync assets if no optimistic toggle/delete happened while this fetch was in flight —
@@ -119,6 +180,7 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       // (non-overlapping) refresh applies the authoritative set.
       if (mutationSeqRef.current === seqAtStart) {
         setAssets(data.assets ?? [])
+        setCarousels(data.carousels ?? [])
       }
     } catch {
       /* transient — the poll will try again */
@@ -129,13 +191,31 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     refresh()
   }, [refresh])
 
-  // Poll while a scrape is in flight — the webhook completes it asynchronously.
+  const reconcileRuns = useCallback(async () => {
+    if (reconcilingRef.current) return
+    reconcilingRef.current = true
+    try {
+      await fetch(`/api/w/${workspaceId}/brand-kit/ingest-runs/reconcile`, { method: 'POST' })
+    } catch {
+      /* transient — the next poll retries */
+    } finally {
+      reconcilingRef.current = false
+    }
+  }, [workspaceId])
+
+  // Poll while a scrape is in flight. The status bridge covers local development, where Apify
+  // cannot deliver a webhook to localhost, and harmlessly races the production webhook via CAS.
   const inProgress = runs.some((r) => r.status === 'running' || r.status === 'ingesting')
   useEffect(() => {
     if (!inProgress) return
-    const t = setInterval(refresh, 8000)
+    const tick = async () => {
+      await reconcileRuns()
+      await refresh()
+    }
+    void tick()
+    const t = setInterval(tick, 8000)
     return () => clearInterval(t)
-  }, [inProgress, refresh])
+  }, [inProgress, reconcileRuns, refresh])
 
   async function ensureBrandKitId(): Promise<string | null> {
     const existing = await fetch(`/api/w/${workspaceId}/brand-kit`)
@@ -182,7 +262,28 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         toast.success('Scrape started — pulling in their imagery. This can take a minute or two.')
       }
       setSourceRef('')
-      refresh()
+      // Show the run immediately even if the first assets refresh races a replica, then explicitly
+      // reconcile once. Fast/empty actor runs can finish before the normal eight-second poll ever
+      // sees a `running` row; without this bridge localhost stays blank because Apify cannot call
+      // its webhook URL.
+      if (data.ingestRunId) {
+        const startedAt = new Date().toISOString()
+        setRuns((previous) => [
+          {
+            id: data.ingestRunId as string,
+            source_type: sourceType,
+            source_ref: ref,
+            status: 'running',
+            item_count: null,
+            failure_reason: null,
+            created_at: startedAt,
+            updated_at: startedAt,
+          },
+          ...previous.filter((run) => run.id !== data.ingestRunId),
+        ])
+      }
+      await reconcileRuns()
+      await refresh()
     } catch {
       toast.error('Could not start the scrape')
     } finally {
@@ -230,6 +331,35 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     }
   }
 
+  async function uploadPrimaryLogo(file: File | null) {
+    if (!file) return
+    setUploadingLogo(true)
+    try {
+      if (await isHeicFile(file)) {
+        toast.error("HEIC isn't supported — use a transparent PNG, WebP, or a JPEG.")
+        return
+      }
+      const form = new FormData()
+      // Unlike reference uploads, the logo is never converted to JPEG. Transparency and exact
+      // artwork are part of the brand identity and must survive unchanged.
+      form.append('file', file, file.name)
+      form.append('kind', 'logo')
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, { method: 'POST', body: form })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data.error || 'Could not upload the primary logo')
+        return
+      }
+      toast.success('Primary logo updated')
+      await refresh()
+    } catch {
+      toast.error('Could not upload the primary logo')
+    } finally {
+      setUploadingLogo(false)
+      if (logoInputRef.current) logoInputRef.current.value = ''
+    }
+  }
+
   // Auto-disarm the delete confirm so a stray arm can't be confirmed accidentally later.
   useEffect(() => {
     if (!confirmingDeleteId) return
@@ -253,6 +383,12 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
     mutationSeqRef.current++ // an in-flight refresh must not clobber this optimistic write
     setBusy(asset.id, true)
     setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: next } : a)))
+    setCarousels((prev) =>
+      prev.map((group) => ({
+        ...group,
+        slides: group.slides.map((a) => (a.id === asset.id ? { ...a, usable: next } : a)),
+      })),
+    )
     try {
       const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
         method: 'PATCH',
@@ -261,17 +397,106 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
       })
       if (!res.ok) {
         setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)))
+        setCarousels((prev) =>
+          prev.map((group) => ({
+            ...group,
+            slides: group.slides.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)),
+          })),
+        )
         const data = await res.json().catch(() => ({}))
         toast.error(data.error || 'Could not update the reference')
         return
       }
-      toast.success(next ? 'Reference back in rotation' : 'Reference off — future generations will skip it')
+      toast.success(
+        next
+          ? 'Reference enabled for future AI image generation'
+          : 'Reference off — future generations will skip it',
+      )
     } catch {
       setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)))
+      setCarousels((prev) =>
+        prev.map((group) => ({
+          ...group,
+          slides: group.slides.map((a) => (a.id === asset.id ? { ...a, usable: !next } : a)),
+        })),
+      )
       toast.error('Could not update the reference')
     } finally {
       setBusy(asset.id, false)
     }
+  }
+
+  async function saveStyleReference({
+    key,
+    ids,
+    slideCount,
+    complete,
+    successMessage,
+  }: {
+    key: string
+    ids: string[]
+    slideCount: number
+    complete: boolean
+    successMessage: (storedSlideCount: number, storedComplete: boolean) => string
+  }) {
+    if (ids.length === 0) {
+      toast.error('This reference has no images to analyze')
+      return
+    }
+    setSelectingStyleKey(key)
+    try {
+      const res = await fetch(`/api/w/${workspaceId}/brand-kit/assets`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          style_reference_asset_ids: ids,
+          style_reference_slide_count: slideCount,
+          style_reference_complete: complete,
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(data.error || 'Could not save this style')
+        return
+      }
+      setIdentity((current) => ({
+        ...(current ?? {}),
+        style_reference_asset_ids: data.style_reference_asset_ids,
+        style_reference_slide_count: data.style_reference_slide_count,
+        style_reference_complete: data.style_reference_complete,
+      }))
+      toast.success(successMessage(data.style_reference_slide_count, data.style_reference_complete))
+    } catch {
+      toast.error('Could not save this style')
+    } finally {
+      setSelectingStyleKey(null)
+    }
+  }
+
+  async function selectCarouselStyle(carousel: CarouselGroup) {
+    const ids = carouselStyleReferenceIds(carousel.slides)
+    const complete = carousel.slides.length === carousel.slideCount && ids.length === carousel.slideCount
+    await saveStyleReference({
+      key: `${carousel.ingestRunId}:${carousel.postKey}`,
+      ids,
+      slideCount: carousel.slideCount,
+      complete,
+      successMessage: (storedSlideCount, storedComplete) =>
+        storedComplete === false
+          ? `Partial style selected — ${ids.length} of ${storedSlideCount} slides are available, so future ${storedSlideCount}-slide carousels will be brand-adapted`
+          : `Style selected — exact-reference carousels will use ${storedSlideCount} slides`,
+    })
+  }
+
+  async function selectSingleImageStyle(asset: Asset) {
+    await saveStyleReference({
+      key: `single:${asset.id}`,
+      ids: [asset.id],
+      slideCount: 1,
+      complete: true,
+      successMessage: () =>
+        'Single-image style selected — future one-slide graphics will use this layout reference',
+    })
   }
 
   // U6/R16: delete behind an inline confirm. Past posts are untouched — they hold their own
@@ -292,12 +517,126 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         return
       }
       setAssets((prev) => prev.filter((a) => a.id !== asset.id))
+      setCarousels((prev) =>
+        prev
+          .map((group) => ({
+            ...group,
+            slides: group.slides.filter((a) => a.id !== asset.id),
+          }))
+          .filter((group) => group.slides.length > 0),
+      )
       toast.success('Reference deleted — past posts are unaffected')
     } catch {
       toast.error('Could not delete the reference')
     } finally {
       setBusy(asset.id, false)
     }
+  }
+
+  const carouselAssetIds = new Set(carousels.flatMap((group) => group.slides.map((slide) => slide.id)))
+  // Logos have their own explicit role and must never become a style/layout reference.
+  const ungroupedAssets = assets.filter(
+    (asset) => asset.kind !== 'logo' && !carouselAssetIds.has(asset.id),
+  )
+  const primaryLogo = assets.find((asset) => asset.kind === 'logo' && asset.usable) ?? null
+
+  function isSelectedStyle(ids: string[]) {
+    const selected = identity?.style_reference_asset_ids ?? []
+    return selected.length === ids.length && selected.every((id, index) => id === ids[index])
+  }
+
+  function renderAssetTile(asset: Asset) {
+    const href = asset.source?.postUrl ?? asset.sourceUrl ?? asset.url
+    return (
+      <div
+        key={asset.id}
+        className={`relative aspect-square rounded-md border border-border overflow-hidden bg-muted group transition-colors hover:border-foreground/30 ${
+          asset.usable ? '' : 'opacity-40'
+        }`}
+        title={asset.uploaded ? 'Uploaded' : asset.kind}
+      >
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="block h-full w-full"
+          tabIndex={-1}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={asset.url} alt={asset.kind} loading="lazy" className="h-full w-full object-cover" />
+        </a>
+        {asset.uploaded && (
+          <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] font-medium text-white">
+            Uploaded
+          </span>
+        )}
+        {!asset.usable && (
+          <span
+            className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-medium text-white"
+            title="Excluded from AI image generation; still used to learn HTML/CSS layout"
+          >
+            AI ref off
+          </span>
+        )}
+
+        {confirmingDeleteId !== asset.id && (
+          <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            <button
+              type="button"
+              disabled={busyIds.has(asset.id)}
+              onClick={() => toggleUsable(asset)}
+              title={asset.usable
+                ? 'Exclude from AI image generation; HTML/CSS style analysis still uses it'
+                : 'Allow AI image generation to use this raw image'}
+              className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-black/80 disabled:opacity-60"
+            >
+              {busyIds.has(asset.id) ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : asset.usable ? (
+                <Eye className="h-3 w-3" />
+              ) : (
+                <EyeOff className="h-3 w-3" />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={busyIds.has(asset.id)}
+              onClick={() => setConfirmingDeleteId(asset.id)}
+              title="Delete this reference"
+              className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-destructive disabled:opacity-60"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        {confirmingDeleteId === asset.id && (
+          <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
+            <p className="text-[10px] text-white leading-tight">
+              Delete? Can&apos;t be undone — past posts keep their images.
+            </p>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={busyIds.has(asset.id)}
+                onClick={() => deleteAsset(asset)}
+                className="rounded bg-destructive px-2 py-1 text-[10px] font-medium text-white hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
+              >
+                {busyIds.has(asset.id) && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+                Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmingDeleteId(null)}
+                className="rounded bg-white/15 px-2 py-1 text-[10px] font-medium text-white hover:bg-white/25"
+              >
+                Keep
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    )
   }
 
   const active = SOURCES.find((s) => s.id === sourceType) ?? SOURCES[0]
@@ -312,6 +651,53 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         Pull in a client&apos;s real imagery from their own channels. We mirror their posts into
         private storage so the agent can learn their look.
       </p>
+
+      <BrandFonts workspaceId={workspaceId} />
+      <BrandColors workspaceId={workspaceId} detectedPalette={identity?.palette} />
+
+      <div className="rounded-lg border border-border bg-card p-4 space-y-3">
+        <div className="flex items-center gap-2">
+          <ImageIcon className="h-4 w-4 text-muted-foreground" />
+          <div>
+            <Label className="font-sans text-sm text-foreground">Primary logo</Label>
+            <p className="font-sans text-xs text-muted-foreground mt-0.5">
+              Used as the exact logo layer in carousels and editable exports. Template logos are never reused.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="grid h-20 w-28 place-items-center overflow-hidden rounded-md border border-border bg-[linear-gradient(45deg,#eee_25%,transparent_25%),linear-gradient(-45deg,#eee_25%,transparent_25%),linear-gradient(45deg,transparent_75%,#eee_75%),linear-gradient(-45deg,transparent_75%,#eee_75%)] bg-[length:16px_16px] bg-[position:0_0,0_8px,8px_-8px,-8px_0px] p-2">
+            {primaryLogo ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={primaryLogo.url} alt="Primary logo" className="max-h-full max-w-full object-contain" />
+            ) : (
+              <span className="font-sans text-[11px] text-muted-foreground">No logo</span>
+            )}
+          </div>
+          <input
+            ref={logoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            hidden
+            onChange={(event) => uploadPrimaryLogo(event.target.files?.[0] ?? null)}
+          />
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={uploadingLogo}
+              onClick={() => logoInputRef.current?.click()}
+              className="text-[13px]"
+            >
+              {uploadingLogo ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Upload className="mr-1.5 h-3.5 w-3.5" />}
+              {primaryLogo ? 'Replace logo' : 'Upload logo'}
+            </Button>
+            <p className="font-sans text-[11px] text-muted-foreground mt-1">
+              Transparent PNG or WebP recommended. Original file is preserved.
+            </p>
+          </div>
+        </div>
+      </div>
 
       {/* Source type + input */}
       <div className="space-y-2">
@@ -454,102 +840,90 @@ export function BrandSources({ workspaceId }: { workspaceId: string }) {
         </div>
       ) : null}
 
-      {/* Mirrored gallery — with per-tile management (U6) */}
+      {/* Mirrored gallery — carousel membership is visible without duplicating tiles. */}
       {assets.length > 0 ? (
-        <div className="space-y-2">
+        <div className="space-y-4">
           <p className="font-sans text-xs text-muted-foreground">
             {assets.length} image{assets.length === 1 ? '' : 's'} in this client&apos;s brand kit
-            {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} off` : ''}
+            {assets.some((a) => !a.usable) ? ` · ${assets.filter((a) => !a.usable).length} AI refs off` : ''}
           </p>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-            {assets.map((a) => (
-              <div
-                key={a.id}
-                className={`relative aspect-square rounded-md border border-border overflow-hidden bg-muted group transition-colors hover:border-foreground/30 ${
-                  a.usable ? '' : 'opacity-40'
-                }`}
-                title={a.uploaded ? 'Uploaded' : a.kind}
-              >
-                <a
-                  href={a.sourceUrl ?? a.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="block h-full w-full"
-                  tabIndex={-1}
-                >
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={a.url} alt={a.kind} loading="lazy" className="h-full w-full object-cover" />
-                </a>
-                {a.uploaded && (
-                  <span className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] font-medium text-white">
-                    Uploaded
-                  </span>
-                )}
-                {!a.usable && (
-                  <span className="absolute bottom-1 left-1 rounded bg-black/70 px-1 py-0.5 text-[9px] font-medium text-white">
-                    Off
-                  </span>
-                )}
-
-                {/* Hover controls: usable toggle + delete (armed confirm) */}
-                {confirmingDeleteId !== a.id && (
-                  <div className="absolute top-1 right-1 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                    <button
-                      type="button"
-                      disabled={busyIds.has(a.id)}
-                      onClick={() => toggleUsable(a)}
-                      title={a.usable ? 'Turn off — future generations skip this image' : 'Turn on — future generations may use this image'}
-                      className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-black/80 disabled:opacity-60"
+          {carousels.map((carousel) => (
+            <div key={`${carousel.ingestRunId}:${carousel.postKey}`} className="space-y-2 rounded-md border border-border p-3">
+              <div className="flex items-center justify-between gap-3">
+                <p className="font-sans text-xs font-medium text-foreground">
+                  Instagram carousel · {carousel.slides.length} of {carousel.slideCount} slides
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant={isSelectedStyle(carouselStyleReferenceIds(carousel.slides)) ? 'secondary' : 'outline'}
+                    size="sm"
+                    disabled={selectingStyleKey !== null}
+                    onClick={() => selectCarouselStyle(carousel)}
+                    className="h-7 px-2 text-xs"
+                  >
+                    {selectingStyleKey === `${carousel.ingestRunId}:${carousel.postKey}` && (
+                      <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                    )}
+                    {isSelectedStyle(carouselStyleReferenceIds(carousel.slides))
+                      ? 'Selected style'
+                      : 'Use this style'}
+                  </Button>
+                  {carousel.postUrl && (
+                    <a
+                      href={carousel.postUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-sans text-xs text-primary hover:underline"
                     >
-                      {busyIds.has(a.id) ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : a.usable ? (
-                        <Eye className="h-3 w-3" />
-                      ) : (
-                        <EyeOff className="h-3 w-3" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyIds.has(a.id)}
-                      onClick={() => setConfirmingDeleteId(a.id)}
-                      title="Delete this reference"
-                      className="h-6 w-6 rounded bg-black/60 text-white flex items-center justify-center hover:bg-destructive disabled:opacity-60"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-
-                {/* Inline delete confirm (R16): can't be undone; past posts unaffected */}
-                {confirmingDeleteId === a.id && (
-                  <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-1.5 p-2 text-center">
-                    <p className="text-[10px] text-white leading-tight">
-                      Delete? Can&apos;t be undone — past posts keep their images.
-                    </p>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busyIds.has(a.id)}
-                        onClick={() => deleteAsset(a)}
-                        className="rounded bg-destructive px-2 py-1 text-[10px] font-medium text-white hover:opacity-90 disabled:opacity-60 flex items-center gap-1"
-                      >
-                        {busyIds.has(a.id) && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-                        Delete
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmingDeleteId(null)}
-                        className="rounded bg-white/15 px-2 py-1 text-[10px] font-medium text-white hover:bg-white/25"
-                      >
-                        Keep
-                      </button>
-                    </div>
-                  </div>
-                )}
+                      View post
+                    </a>
+                  )}
+                </div>
               </div>
-            ))}
-          </div>
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                {carousel.slides.map(renderAssetTile)}
+              </div>
+            </div>
+          ))}
+          {ungroupedAssets.length > 0 && (
+            <div className="space-y-2 rounded-md border border-border p-3">
+              <div>
+                <p className="font-sans text-xs font-medium text-foreground">
+                  Single-image styles and references
+                </p>
+                <p className="font-sans text-[11px] text-muted-foreground">
+                  Choose one image as a single-slide layout, or use the eye control to include it only as AI image inspiration.
+                </p>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                {ungroupedAssets.map((asset) => (
+                  <div key={asset.id} className="space-y-1.5">
+                    {renderAssetTile(asset)}
+                    {asset.kind === 'image' ? (
+                      <Button
+                        type="button"
+                        variant={isSelectedStyle([asset.id]) ? 'secondary' : 'outline'}
+                        size="sm"
+                        disabled={selectingStyleKey !== null}
+                        onClick={() => selectSingleImageStyle(asset)}
+                        className="h-7 w-full px-1.5 text-[11px]"
+                      >
+                        {selectingStyleKey === `single:${asset.id}` && (
+                          <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                        )}
+                        {isSelectedStyle([asset.id]) ? 'Selected style' : 'Use as style'}
+                      </Button>
+                    ) : (
+                      <p className="text-center font-sans text-[10px] text-muted-foreground">
+                        Reference only
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         // U6 empty state — the management surface reads as intended even with nothing to manage.

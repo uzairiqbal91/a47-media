@@ -21,9 +21,10 @@ import {
 } from './pipeline'
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
-import { renderNativeGraphicForRun } from '@/lib/content/render-native-graphic'
+import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
+import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import type { FormatIntent } from '@/lib/content/format-intent'
+import { readFormatIntent, type FormatIntent } from '@/lib/content/format-intent'
 
 // ─── Types ───
 
@@ -193,7 +194,7 @@ export interface RenderCarouselOperationInput extends PostContentOperationInput 
 }
 
 export type ArtifactOperationOutput =
-  | { runId: string; contentOutputId: string; artifactId: string }
+  | { runId: string; contentOutputId: string; artifactId: string; qa?: CarouselQaSummary }
   | { runId: string; contentOutputId: string; skipped: true }
 
 export interface SynthesizeAudioOperationInput extends PostContentOperationInput {
@@ -312,14 +313,20 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
     },
     async renderCarousel({ runId, client, contentOutputId, isCarousel }) {
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
-      const render = await renderNativeGraphicForRun(runId, client)
+      const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
+      const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
+      const method = intent?.carouselRenderMethod ?? 'html_css'
+      const render = await renderCarouselVariantsForRun({
+        runId,
+        client,
+        method,
+        imageModel: intent?.carouselImageModel,
+      })
       if (render.ok) {
-        console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} native carousel slides for run ${runId}`)
-        return { runId, contentOutputId, artifactId: contentOutputId }
+        console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} carousel slides with ${method} for run ${runId}`)
+        return { runId, contentOutputId, artifactId: contentOutputId, qa: render.qa }
       }
-      if (!render.skipped) {
-        console.error(`[Orchestrator] native carousel render failed for run ${runId}: ${render.error}`)
-      }
+      console.error(`[Orchestrator] carousel render failed for run ${runId}: ${render.error}`)
       return { runId, contentOutputId, skipped: true }
     },
     async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio }) {
@@ -650,7 +657,7 @@ export async function runContentPipelineOperations(input: {
     })
   } catch (renderError) {
     console.error(
-      `[Orchestrator] native carousel render threw for run ${input.runId} (non-fatal):`,
+      `[Orchestrator] HTML carousel render threw for run ${input.runId} (non-fatal):`,
       renderError instanceof Error ? renderError.message : renderError,
     )
   }

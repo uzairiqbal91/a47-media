@@ -4,6 +4,7 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   research_topic: 'Researching the topic',
   search_articles: 'Searching the library',
   generate_full_pipeline: 'Creating the content',
+  edit_carousel_image: 'Editing the carousel image',
   get_workspace_status: 'Checking status',
   review_content: 'Updating review',
   list_content_feed: 'Reading the content feed',
