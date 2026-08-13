@@ -49,7 +49,7 @@ describe('research provider verification-aware fallback', () => {
       })
 
     const budget = createByteBudget()
-    const result = await findVerifiedResearchSources('query', 'topic', budget, {
+    const result = await findVerifiedResearchSources('query', 'topic', budget, 'current_news', {
       tavily,
       grok,
       verify,
@@ -72,7 +72,7 @@ describe('research provider verification-aware fallback', () => {
       outage: false,
     })
 
-    const result = await findVerifiedResearchSources('query', 'topic', createByteBudget(), {
+    const result = await findVerifiedResearchSources('query', 'topic', createByteBudget(), 'current_news', {
       tavily,
       grok,
       verify,
@@ -97,7 +97,7 @@ describe('research provider verification-aware fallback', () => {
       outage: false,
     })
 
-    const result = await findVerifiedResearchSources('query', 'topic', createByteBudget(), {
+    const result = await findVerifiedResearchSources('query', 'topic', createByteBudget(), 'current_news', {
       tavily,
       grok,
       verify,
@@ -108,7 +108,7 @@ describe('research provider verification-aware fallback', () => {
 
   it('preserves Tavily zero-survivor evidence when the Grok call itself fails', async () => {
     const tavilyCandidate = candidate('tavily')
-    const result = await findVerifiedResearchSources('query', 'topic', createByteBudget(), {
+    const result = await findVerifiedResearchSources('query', 'topic', createByteBudget(), 'current_news', {
       tavily: vi.fn().mockResolvedValue([tavilyCandidate]),
       grok: vi.fn().mockRejectedValue(new Error('missing OPENROUTER_API_KEY')),
       verify: vi.fn().mockResolvedValue({
@@ -124,5 +124,35 @@ describe('research provider verification-aware fallback', () => {
     })
 
     expect(result).toEqual({ verified: [], hadDefinitiveVerdict: true })
+  })
+
+  // The provider-fallback refactor arrived on a branch that predated research postures and had
+  // 'news' + the score floor hardcoded. Nothing downstream would have thrown: an evergreen topic
+  // would simply have been researched as breaking news. These pin the posture to each backend.
+  it('researches an EVERGREEN topic as general, with no current-news score floor', async () => {
+    const tavily = vi.fn().mockResolvedValue([candidate('tavily')])
+    const grok = vi.fn().mockResolvedValue(null)
+    const verify = vi.fn().mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    await findVerifiedResearchSources('query', 'topic', createByteBudget(), 'evergreen', {
+      tavily, grok, verify,
+    })
+
+    expect(tavily).toHaveBeenCalledWith('query', 'general', expect.objectContaining({ includeRawContent: true }))
+    expect(tavily.mock.calls[0][2]).not.toHaveProperty('scoreFloor')
+    expect(grok).toHaveBeenCalledWith('query', expect.objectContaining({ posture: 'evergreen' }))
+  })
+
+  it('researches a CURRENT_NEWS topic as news, with the score floor and the news posture', async () => {
+    const tavily = vi.fn().mockResolvedValue([candidate('tavily')])
+    const grok = vi.fn().mockResolvedValue(null)
+    const verify = vi.fn().mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    await findVerifiedResearchSources('query', 'topic', createByteBudget(), 'current_news', {
+      tavily, grok, verify,
+    })
+
+    expect(tavily).toHaveBeenCalledWith('query', 'news', expect.objectContaining({ scoreFloor: expect.any(Number) }))
+    expect(grok).toHaveBeenCalledWith('query', expect.objectContaining({ posture: 'current_news' }))
   })
 })

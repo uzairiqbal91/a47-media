@@ -18,6 +18,12 @@ function identity(overrides: Partial<BrandIdentity>): BrandIdentity {
     referenceImageUrls: [],
     referenceTier: 'none',
     palette: [],
+    // Required on BrandIdentity since ENG-241; this fixture predates it. These match the defaults
+    // `buildBrandIdentity` uses when no master lens is referenced.
+    masterLensResult: { outcome: 'none' },
+    lensMarkdownForDisplay: null,
+    lensVoiceBrief: null,
+    editorialGuidelineResult: { outcome: 'none', guideline: null },
     video: {} as BrandIdentity['video'],
     voice: { tts: null, narrationSlug: null },
     ...overrides,

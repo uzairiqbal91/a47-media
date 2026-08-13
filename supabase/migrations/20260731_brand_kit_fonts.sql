@@ -7,36 +7,10 @@
 
 BEGIN;
 
--- Private because client-uploaded fonts may be commercially licensed and must not be exposed
--- through a public object URL. Ten MiB is intentionally generous for a single font face.
-INSERT INTO storage.buckets (
-  id,
-  name,
-  public,
-  file_size_limit,
-  allowed_mime_types
-)
-VALUES (
-  'brand-fonts',
-  'brand-fonts',
-  false,
-  10485760,
-  ARRAY[
-    'font/ttf',
-    'font/otf',
-    'font/woff',
-    'font/woff2',
-    'application/font-sfnt',
-    'application/vnd.ms-opentype',
-    'application/octet-stream'
-  ]::text[]
-)
-ON CONFLICT (id) DO UPDATE
-SET
-  public = false,
-  file_size_limit = EXCLUDED.file_size_limit,
-  allowed_mime_types = EXCLUDED.allowed_mime_types;
-
+-- The private `brand-fonts` bucket is NOT created here. Bucket DDL lives in
+-- supabase/infrastructure/20260731_ensure_brand_fonts_bucket.sql: the real-Postgres replay
+-- harness has only the public schema, so an INSERT INTO storage.buckets here fails fresh-replay.
+-- Apply that infrastructure file before this migration.
 CREATE TABLE IF NOT EXISTS public.brand_kit_fonts (
   id                  uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   brand_kit_id        uuid NOT NULL REFERENCES public.brand_kits(id) ON DELETE CASCADE,

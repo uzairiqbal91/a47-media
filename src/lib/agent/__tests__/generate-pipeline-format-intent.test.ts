@@ -78,6 +78,11 @@ describe('#369 tool schema', () => {
     expect(text.required).toContain('format_description')
     expect(text.required).toContain('text_kind')
     expect(media.required).not.toContain('text_kind')
+    // ENG-197's carousel controls sit on the shared v2 shape, so they appear on BOTH variants.
+    // Asserted on `media` because that is the branch a carousel request actually validates against.
+    expect(media.properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
+    expect(media.properties.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
+    expect(media.required).not.toContain('carousel_fidelity_mode')
   })
 
   it('requires text_kind only for newly issued text commands', () => {
@@ -90,11 +95,6 @@ describe('#369 tool schema', () => {
     expect(schema.safeParse({ ...base, modality: 'text' }).success).toBe(false)
     expect(schema.safeParse({ ...base, modality: 'text', text_kind: 'article' }).success).toBe(true)
     expect(schema.safeParse({ ...base, modality: 'image' }).success).toBe(true)
-    // ENG-197's carousel controls sit on the shared v2 shape, so they appear on BOTH variants.
-    // Asserted on `media` because that is the branch a carousel request actually validates against.
-    expect(media.properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
-    expect(media.properties.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
-    expect(media.required).not.toContain('carousel_fidelity_mode')
   })
 })
 

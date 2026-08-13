@@ -213,8 +213,6 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
   })
 })
 
-describe('U6 — the carousel seam filters before truncation, under each field’s cap', () => {
-  it('filters before the slice that enforces the field caps', () => {
 describe('U6 — the carousel seam filters before slot-aware copy fitting, under each field’s cap', () => {
   it('filters before the slot-aware fitter enforces the reference contract', () => {
     // Same defect as above and the more dangerous of the two: `firstIndex('filterFieldsAtSeam')`
