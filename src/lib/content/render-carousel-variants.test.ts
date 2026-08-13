@@ -89,6 +89,20 @@ beforeEach(() => {
 })
 
 describe('carousel render variants', () => {
+  it('an omitted method defaults to ai_reference and never touches the HTML renderer', async () => {
+    // The default is load-bearing: html_css needs a local Chrome the deployed function does not
+    // have, so an implicit render must take the AI path (Seedream 5.0 Pro downstream default).
+    const result = await renderCarouselVariantsForRun({
+      runId: 'run-1',
+      client: serviceClient(),
+      expectedWorkspaceId: 'workspace-1',
+    })
+
+    expect(result.ok).toBe(true)
+    expect(renderAiMock).toHaveBeenCalledTimes(1)
+    expect(renderHtmlMock).not.toHaveBeenCalled()
+  })
+
   it('preserves the legacy HTML renderer before the hand-run variants migration exists', async () => {
     createVariantMock.mockRejectedValue(new Error(
       'render variant attempt query failed: relation content_render_variants does not exist',

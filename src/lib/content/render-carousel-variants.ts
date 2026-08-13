@@ -82,7 +82,10 @@ export async function renderCarouselVariantsForRun(params: {
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
 }): Promise<RenderCarouselVariantsResult> {
-  const method = params.method ?? 'html_css'
+  // ai_reference (Seedream 5.0 Pro by default) is the implicit method: html_css requires a local
+  // Chrome that Vercel functions do not have (log-confirmed 2026-08-13), so HTML renders only when
+  // a caller asks for html_css/compare explicitly.
+  const method = params.method ?? 'ai_reference'
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
     throw new Error('Carousel output workspace mismatch')

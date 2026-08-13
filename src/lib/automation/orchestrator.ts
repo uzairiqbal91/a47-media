@@ -327,7 +327,12 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
       const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
       const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
-      const method = intent?.carouselRenderMethod ?? 'html_css'
+      // Default is ai_reference (Seedream 5.0 Pro) as of 2026-08-14: the html_css path launches
+      // plain Puppeteer, which cannot find Chrome on Vercel ("Could not find Chrome", log-confirmed
+      // 2026-08-13 — every production html render failed 0/N). HTML stays available as an explicit
+      // operator choice via the render-method dropdown; do not make it a silent default again until
+      // the renderer ships a serverless Chromium.
+      const method = intent?.carouselRenderMethod ?? 'ai_reference'
       const render = await renderCarouselVariantsForRun({
         runId,
         client,

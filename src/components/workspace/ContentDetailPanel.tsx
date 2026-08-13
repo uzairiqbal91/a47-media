@@ -337,7 +337,9 @@ function CarouselDetail({
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
-  const [method, setMethod] = useState<CarouselRenderMethod>('html_css')
+  // ai_reference mirrors the pipeline default (Seedream 5.0 Pro); html_css is press-only because
+  // it needs a Chrome the deployed function does not have.
+  const [method, setMethod] = useState<CarouselRenderMethod>('ai_reference')
   const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_CAROUSEL_AI_IMAGE_MODEL)
   const [typographyMode, setTypographyMode] = useState<CarouselTypographyMode>(DEFAULT_CAROUSEL_TYPOGRAPHY_MODE)
   const [variants, setVariants] = useState(renderVariants)

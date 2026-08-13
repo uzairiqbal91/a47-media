@@ -39,7 +39,9 @@ export async function POST(
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   const body = await request.json().catch(() => ({})) as { method?: unknown; imageModel?: unknown; typographyMode?: unknown }
-  const method = isCarouselRenderMethod(body.method) ? body.method : 'html_css'
+  // Omitted method matches the pipeline default: ai_reference (Seedream 5.0 Pro). html_css runs
+  // only when the caller names it — it needs a Chrome the deployed function does not have.
+  const method = isCarouselRenderMethod(body.method) ? body.method : 'ai_reference'
   if (body.imageModel !== undefined && !isCarouselAiImageModel(body.imageModel)) {
     return NextResponse.json({ error: 'Invalid carousel image model' }, { status: 400 })
   }
