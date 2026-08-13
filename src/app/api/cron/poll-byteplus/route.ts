@@ -18,6 +18,8 @@ import { refundVideoCredits } from '@/lib/credits/refund-video-credits'
 import { handleVideoCompletion } from '@/lib/storage/handle-video-completion'
 import { drainPendingJobs } from '@/lib/ai/drain-pending-jobs'
 import { syncGenerationFeedRow } from '@/lib/agent/media-bridge'
+import { reconcileSeedanceCompletion } from '@/lib/ai/seedance-reconcile'
+import { reconcileSeedance25Completion } from '@/lib/ai/seedance-2-5-reconcile'
 
 export const maxDuration = 120
 
@@ -35,7 +37,7 @@ export async function GET(request: NextRequest) {
   const cutoff = new Date(Date.now() - 30_000).toISOString()
   const { data: rows } = await client
     .from('ai_video_generations')
-    .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id')
+    .select('id, publisher_id, model, provider, status, external_task_id, account_index, credit_cost, client_workspace_id, options, billing_input_tier')
     .eq('provider', 'byteplus')
     .eq('status', 'processing')
     .not('external_task_id', 'is', null)
@@ -55,7 +57,11 @@ export async function GET(request: NextRequest) {
           .from('ai_video_generations').update({ status: 'downloading' })
           .eq('id', row.id).eq('status', 'processing').select('id').maybeSingle()
         if (!claimed) { pending++; continue }
-        await handleVideoCompletion(client, row, result.videoUrl, 'poll')
+        const completion = await handleVideoCompletion(client, row, result.videoUrl, 'poll')
+        if (completion.success) {
+          if (row.model === 'seedance-2-5') await reconcileSeedance25Completion(client, row, result.totalTokens)
+          else await reconcileSeedanceCompletion(client, row, result.completionTokens)
+        }
         completed++
       } else if (result.status === 'failed') {
         const errMsg = result.errorMessage || 'Generation failed'
@@ -63,7 +69,9 @@ export async function GET(request: NextRequest) {
           .update({ status: 'failed', error_message: errMsg })
           .eq('id', row.id).eq('status', 'processing')
           .select('id').maybeSingle()
-        await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, errMsg)
+        if (claimedFail) {
+          await refundVideoCredits(client, row.id, row.publisher_id, row.credit_cost, errMsg)
+        }
         // Reflect the failure into the workspace feed (agent single-scene generations only), but ONLY
         // when THIS handler won the processing→failed CAS — a concurrent webhook racer that lost the
         // CAS must not also backfill-create the (index-less) feed row. Else the clip sits 'processing'.
@@ -85,9 +93,35 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // A process can stop after media completion but before usage settlement. Completed 2.5 rows
+  // remain recoverable by task id until they reach a terminal reconciliation status.
+  const { data: settlementRows } = await client
+    .from('ai_video_generations')
+    .select('id, publisher_id, model, external_task_id, account_index, credit_cost, billing_input_tier')
+    .eq('model', 'seedance-2-5')
+    .eq('status', 'completed')
+    .in('usage_reconciliation_status', ['pending', 'missing-usage', 'retryable-error'])
+    .not('external_task_id', 'is', null)
+    .order('updated_at', { ascending: true })
+    .limit(25)
+
+  let reconciled = 0
+  for (const row of settlementRows ?? []) {
+    try {
+      const apiKey = getKeyForAccount((row.account_index as number | null) ?? null)
+      const result = await pollSeedanceJob(row.external_task_id as string, apiKey)
+      if (result.status === 'succeeded') {
+        const outcome = await reconcileSeedance25Completion(client, row, result.totalTokens)
+        if (outcome === 'applied' || outcome === 'no-adjustment' || outcome === 'absorbed-overage') reconciled++
+      }
+    } catch (err) {
+      console.error('[poll-byteplus] settlement recovery failed for', row.id, err instanceof Error ? err.message : err)
+    }
+  }
+
   if (completed > 0 || failed > 0) {
     drainPendingJobs(client).catch(e => console.error('[poll-byteplus] drain failed:', e))
   }
-  console.log('[poll-byteplus] done:', { polled: rows?.length ?? 0, completed, failed, pending })
-  return NextResponse.json({ success: true, polled: rows?.length ?? 0, completed, failed, pending })
+  console.log('[poll-byteplus] done:', { polled: rows?.length ?? 0, completed, failed, pending, reconciled })
+  return NextResponse.json({ success: true, polled: rows?.length ?? 0, completed, failed, pending, reconciled })
 }

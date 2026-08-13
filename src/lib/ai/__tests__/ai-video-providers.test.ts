@@ -7,7 +7,30 @@
  * boundary — suffix matching must not decay into substring matching.
  */
 import { describe, it, expect } from 'vitest'
-import { isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
+import { classifySeedance25InputTier, isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
+
+describe('Seedance 2.5 input tier classification', () => {
+  it('uses the with-video tier only for an accepted reference video', () => {
+    expect(classifySeedance25InputTier([])).toBe('without-reference-video')
+    expect(classifySeedance25InputTier([
+      { type: 'image', role: 'reference_image', url: 'https://example.test/image.png' },
+    ])).toBe('without-reference-video')
+    expect(classifySeedance25InputTier([
+      { type: 'video', role: 'reference_video', url: 'https://example.test/video.mp4' },
+    ])).toBe('with-reference-video')
+  })
+
+  it('ignores client duration metadata when choosing the tier', () => {
+    expect(classifySeedance25InputTier([
+      {
+        type: 'video',
+        role: 'reference_video',
+        url: 'https://example.test/video.mp4',
+        durationSec: 2,
+      },
+    ])).toBe('with-reference-video')
+  })
+})
 
 describe('isAllowedVideoUrl — Kling (ENG-205 U5)', () => {
   it('accepts the observed numbered-pool host and plausible siblings', () => {

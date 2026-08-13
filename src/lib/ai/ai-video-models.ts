@@ -3,6 +3,8 @@
  * Shared between frontend (form options) and backend (validation + API calls).
  */
 
+import { PRICING_TIERS } from '@/lib/credits/constants'
+
 export const AI_VIDEO_MODELS = {
   'seedance-1-5': {
     label: 'Seedance 1.5',
@@ -85,7 +87,7 @@ export const AI_VIDEO_MODELS = {
       resolution: {
         label: 'Resolution',
         type: 'pill-group' as const,
-        choices: ['720p'] as const,
+        choices: ['720p', '1080p'] as const,
         default: '720p',
       },
       quantity: {
@@ -108,7 +110,6 @@ export const AI_VIDEO_MODELS = {
   'seedance-2-0-fast': {
     label: 'Seedance 2.0 Fast',
     provider: 'byteplus' as const,
-    hidden: true as const,
     modelId: 'dreamina-seedance-2-0-fast-260128',
     description: 'BytePlus — faster generation, ~20% cheaper',
     maxPromptChars: 5000,
@@ -149,6 +150,66 @@ export const AI_VIDEO_MODELS = {
         default: 1,
         suffix: '',
       },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects, voice, and background music',
+      },
+    },
+  },
+  'seedance-2-0-mini': {
+    label: 'Seedance 2.0 Mini',
+    provider: 'byteplus' as const,
+    modelId: 'dreamina-seedance-2-0-mini-260615',
+    description: 'BytePlus — cost-efficient multimodal generation with native audio',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsMultimodalRefs: true,
+    supportsFirstLastFrame: true,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
+        default: 'adaptive',
+      },
+      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 15, step: 1, default: 5, suffix: 's' },
+      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['720p'] as const, default: '720p' },
+      quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
+      generateAudio: {
+        label: 'Output sound',
+        type: 'boolean' as const,
+        default: true,
+        help: 'AI-generated sound effects, voice, and background music',
+      },
+    },
+  },
+  'seedance-2-5': {
+    label: 'Seedance 2.5',
+    provider: 'byteplus' as const,
+    modelId: 'dreamina-seedance-2-5-260628',
+    description: 'BytePlus — multimodal references (images, video, audio), native audio',
+    maxPromptChars: 5000,
+    maxNegativePromptChars: 500,
+    requiresImage: false as const,
+    requiresReferences: false as const,
+    supportsMultimodalRefs: true,
+    supportsFirstLastFrame: true,
+    options: {
+      ratio: {
+        label: 'Aspect Ratio',
+        type: 'icon-grid' as const,
+        choices: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'adaptive'] as const,
+        labels: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'Smart'] as const,
+        default: 'adaptive',
+      },
+      duration: { label: 'Duration', type: 'range' as const, min: 4, max: 15, step: 1, default: 5, suffix: 's' },
+      resolution: { label: 'Resolution', type: 'pill-group' as const, choices: ['720p'] as const, default: '720p' },
+      quantity: { label: 'Videos', type: 'range' as const, min: 1, max: 2, step: 1, default: 1, suffix: '' },
       generateAudio: {
         label: 'Output sound',
         type: 'boolean' as const,
@@ -822,6 +883,8 @@ export const VIDEO_MODEL_PRESENTATION: Record<ModelId, VideoModelPresentation> =
   'seedance-1-5': { family: 'seedance', familyLabel: 'Seedance', version: '1.5', mode: 'multimodal', modeLabel: 'Create' },
   'seedance-2-0': { family: 'seedance', familyLabel: 'Seedance', version: '2.0', mode: 'multimodal', modeLabel: 'Create' },
   'seedance-2-0-fast': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Fast', mode: 'multimodal', modeLabel: 'Create' },
+  'seedance-2-0-mini': { family: 'seedance', familyLabel: 'Seedance', version: '2.0 Mini', mode: 'multimodal', modeLabel: 'Create' },
+  'seedance-2-5': { family: 'seedance', familyLabel: 'Seedance', version: '2.5', mode: 'multimodal', modeLabel: 'Create' },
   'gemini-omni-flash': { family: 'gemini', familyLabel: 'Gemini', version: 'Omni Flash', mode: 'multimodal', modeLabel: 'Generate / Edit' },
   'happyhorse-1.0-t2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 't2v', modeLabel: 'Text to video' },
   'happyhorse-1.0-i2v': { family: 'happyhorse', familyLabel: 'HappyHorse', version: '1.0', mode: 'i2v', modeLabel: 'Image to video' },
@@ -1035,9 +1098,17 @@ export function getModelResolutionDefault(modelId: ModelId): string {
 }
 
 export function normalizeModelResolution(modelId: ModelId, requested: unknown): string {
-  return typeof requested === 'string' && getModelResolutionChoices(modelId).includes(requested)
-    ? requested
-    : getModelResolutionDefault(modelId)
+  return resolveModelResolution(modelId, requested) ?? getModelResolutionDefault(modelId)
+}
+
+/** Resolve harmless casing differences without substituting an unsupported requested value. */
+export function resolveModelResolution(modelId: ModelId, requested: unknown): string | null {
+  if (requested === undefined || requested === null || requested === '') {
+    return getModelResolutionDefault(modelId)
+  }
+  if (typeof requested !== 'string') return null
+  const normalized = requested.toLowerCase()
+  return getModelResolutionChoices(modelId).find(choice => choice.toLowerCase() === normalized) ?? null
 }
 
 /**
@@ -1058,26 +1129,78 @@ export function getModelProvider(modelId: string): Provider | undefined {
   return undefined
 }
 
-/**
- * Calculate credit cost for a single video.
- * All models: duration × {720p:1, 1080p:2}
- * 1 credit = 1 second of 720p video, 2 credits = 1 second of 1080p video.
- */
-export function calculateVideoCreditCost(_model: string, duration: number, resolution: string): number {
+/** Calculate the whole-credit hold for one video; Seedance reference jobs include input usage. */
+const MIN_REVENUE_PER_CREDIT_USD = Math.min(...PRICING_TIERS.map(tier => tier.price / tier.credits))
+const TARGET_GROSS_MARGIN = 0.30
+const NET_PROVIDER_BUDGET_PER_CREDIT_USD = MIN_REVENUE_PER_CREDIT_USD * (1 - TARGET_GROSS_MARGIN)
+
+const SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND: Partial<Record<ModelId, Partial<Record<string, number>>>> = {
+  'seedance-2-0': { '720p': 0.09288, '1080p': 0.22842 },
+  'seedance-2-0-fast': { '720p': 0.07128 },
+  'seedance-2-0-mini': { '720p': 0.04536 },
+}
+
+export const SEEDANCE_REFERENCE_VIDEO_HOLD_SECONDS = 15
+export const SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS = 9
+
+export function calculateVideoCreditCost(
+  model: string,
+  duration: number,
+  resolution: string,
+  inputVideoDuration = 0,
+): number {
   // Resolution-only, model-agnostic: 1 cr/s @ 720p, 2 cr/s @ 1080p. Gemini Omni is 720p
   // → 1 cr/s (10 cr per 10s clip). Cost ~$0.10/s → ~59% margin at Starter ($0.25/cr).
   const is1080 = resolution === '1080P' || resolution === '1080p'
   const rate = is1080 ? 2 : 1
-  return duration * rate
+  const outputOnlyCost = duration * rate
+  if (!isSeedance2(model) || inputVideoDuration <= 0) return outputOnlyCost
+
+  const normalizedResolution = resolution.toLowerCase()
+  const providerUsdPerSecond = SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND[model as ModelId]?.[normalizedResolution]
+  if (!providerUsdPerSecond) return outputOnlyCost
+
+  const combinedSeconds = Math.max(
+    duration + inputVideoDuration,
+    SEEDANCE_WITH_VIDEO_MINIMUM_COMBINED_SECONDS,
+  )
+  return Math.max(
+    outputOnlyCost,
+    Math.ceil(combinedSeconds * providerUsdPerSecond / NET_PROVIDER_BUDGET_PER_CREDIT_USD),
+  )
+}
+
+export function calculateSeedanceCreditsFromCompletionTokens(
+  model: string,
+  resolution: string,
+  completionTokens: number,
+): number | null {
+  if (!isSeedance2(model) || !Number.isFinite(completionTokens) || completionTokens <= 0) return null
+  const providerUsdPerMillion = model === 'seedance-2-0'
+    ? (resolution.toLowerCase() === '1080p' ? 4.7 : 4.3)
+    : model === 'seedance-2-0-fast'
+      ? 3.3
+      : 2.1
+  const providerCostUsd = completionTokens * providerUsdPerMillion / 1_000_000
+  return Math.max(1, Math.ceil(providerCostUsd / NET_PROVIDER_BUDGET_PER_CREDIT_USD))
 }
 
 export function isValidModelId(id: string): id is ModelId {
   return id in AI_VIDEO_MODELS
 }
 
-/** Check if a model is Seedance 2.0 (standard or fast) */
+/** Fail-closed admission gate for registered models whose commercial contract is not ready. */
+export function isModelReadyForSubmission(modelId: ModelId): boolean {
+  const model = AI_VIDEO_MODELS[modelId]
+  return !('readiness' in model) || model.readiness !== 'pricing-pending'
+}
+
+/** Check if a model is a Seedance 2.0 variant. */
 export function isSeedance2(modelId: string): boolean {
-  return modelId === 'seedance-2-0' || modelId === 'seedance-2-0-fast'
+  return modelId === 'seedance-2-0'
+    || modelId === 'seedance-2-0-fast'
+    || modelId === 'seedance-2-0-mini'
+    || modelId === 'seedance-2-5'
 }
 
 export function getDefaultOptions(modelId: ModelId): Record<string, unknown> {
@@ -1106,6 +1229,11 @@ export interface AiVideoGeneration {
   error_message?: string | null
   credit_cost: number
   credits_refunded: boolean
+  provider_total_tokens?: number | null
+  billing_input_tier?: 'with-reference-video' | 'without-reference-video' | null
+  billing_policy_version?: string | null
+  usage_reconciliation_status?: 'pending' | 'applied' | 'no-adjustment' | 'absorbed-overage' | 'missing-usage' | 'retryable-error' | null
+  usage_reconciled_at?: string | null
   storage_provider: 'supabase' | 'tos'
   created_at: string
   updated_at: string
