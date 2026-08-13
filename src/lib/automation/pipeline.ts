@@ -55,8 +55,7 @@ import {
   withoutOpeningSummaryForRepairParity,
   type ArticleRequirementViolation,
 } from '@/lib/content/article-requirements'
-import { assessTopicAdherence, buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
-import { generatedContentTitles } from '@/lib/content/article-title'
+import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
@@ -85,7 +84,7 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
 import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
-import { blogPostOutputSchema, isBlogPostOutput } from '@/types/text-content'
+import { blogPostOutputSchema } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
 import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from '@/lib/content/slop/lens-exemptions'
@@ -142,57 +141,6 @@ function protectedTopicContext(
     posture,
     prompt: buildProtectedTopicPrompt({ protectedTopic, posture }),
   } as const
-}
-
-function contentForTopicGate(content: unknown): {
-  markdown: string
-  primaryPassages?: string[]
-  negativePassages?: string[]
-  supportingPassages?: string[]
-  supportingTags?: string[]
-} {
-  if (isBlogPostOutput(content)) {
-    const blog = content.content
-    const metaDescription = typeof blog.meta_description === 'string' ? blog.meta_description : ''
-    const tags = Array.isArray(blog.tags)
-      ? blog.tags.filter((tag): tag is string => typeof tag === 'string')
-      : []
-    const markdown = [
-      blog.introduction,
-      ...blog.sections.flatMap((section) => [`## ${section.heading}`, section.body]),
-      blog.conclusion,
-      metaDescription ? `## Meta description\n\n${metaDescription}` : '',
-      tags.length > 0 ? `## Tags\n\n${tags.map((tag) => `- ${tag}`).join('\n')}` : '',
-    ].filter((value) => typeof value === 'string' && value.trim()).join('\n\n')
-    const primaryPassages = [
-      blog.introduction,
-      ...blog.sections.map((section) => section.body),
-      blog.conclusion,
-    ].filter((value) => typeof value === 'string' && value.trim())
-    const supportingPassages = [metaDescription]
-      .filter((value) => typeof value === 'string' && value.trim())
-    return {
-      markdown,
-      primaryPassages,
-      negativePassages: blog.sections.map((section) => section.heading),
-      supportingPassages,
-      supportingTags: tags,
-    }
-  }
-  if (hasBlogPostEnvelope(content)) return { markdown: '', primaryPassages: [] }
-  const resolved = resolveArticleBody(content)
-  return { markdown: resolved?.body ?? '' }
-}
-
-function hasBlogPostEnvelope(content: unknown): boolean {
-  if (!content || typeof content !== 'object' || Array.isArray(content)) return false
-  const nested = (content as Record<string, unknown>).content
-  if (!nested || typeof nested !== 'object' || Array.isArray(nested)) return false
-  const fields = nested as Record<string, unknown>
-  return 'title' in fields
-    && 'introduction' in fields
-    && 'sections' in fields
-    && 'conclusion' in fields
 }
 
 const ARTICLE_REQUIREMENTS_REPAIR_SYSTEM = `You are a copy editor for a digital publication. Return only the complete repaired markdown article, with no commentary or code fence.`
@@ -1664,12 +1612,6 @@ Transform this storyboard into publish-ready content that matches the creator's 
           bodyForRepairParity(originalBody),
           bodyForRepairParity(repairedBody),
         )
-        const topicAdherence = assessTopicAdherence({
-          protectedTopic,
-          posture,
-          ...contentForTopicGate(repairedContent),
-          displayTitles: generatedContentTitles(repairedContent),
-        })
         const writerDiagnostics = {
           ...(writerDiagnosticsMetadata ?? {}),
           validation: {
@@ -1681,7 +1623,6 @@ Transform this storyboard into publish-ready content that matches the creator's 
               && residualRegressions.length === 0
               ? 'corrected'
               : 'failed',
-            topicAdherence: topicAdherence.ok ? 'passed' : 'failed',
           },
         }
         writerDiagnosticsMetadata = writerDiagnostics
@@ -1699,18 +1640,13 @@ Transform this storyboard into publish-ready content that matches the creator's 
               : 'Article could not be generated to the approved requirements without changing verified claims',
           )
         }
-        if (!topicAdherence.ok) {
-          await persistWriterDiagnostics(writerDiagnostics)
-          throw new Error(`Final article changed the protected subject (${topicAdherence.reason}); no content was saved.`)
-        }
         parsed = repairedContent as typeof parsed
       }
     }
 
     // The anti-slop seam and requirements repair are model-backed mutators. Re-check the complete
-    // structured payload after all of them and immediately before topic validation and the only
-    // canonical append. This also keeps an injected Sources heading from being misclassified as a
-    // subject pivot before the provenance-specific failure can be recorded.
+    // structured payload after all of them and immediately before the only canonical append, so an
+    // injected Sources heading is still rejected at the provenance boundary.
     if (hasUntrustedSourcesMarker(parsed)) {
       const writerDiagnostics = {
         ...(writerDiagnosticsMetadata ?? {}),
@@ -1722,27 +1658,6 @@ Transform this storyboard into publish-ready content that matches the creator's 
       writerDiagnosticsMetadata = writerDiagnostics
       await persistWriterDiagnostics(writerDiagnostics)
       throw new Error('Final content contained an unverified Sources block; no content was saved.')
-    }
-
-    if (isArticleTextFormat) {
-      const topicAdherence = assessTopicAdherence({
-        protectedTopic,
-        posture,
-        ...contentForTopicGate(parsed),
-        displayTitles: generatedContentTitles(parsed),
-      })
-      const writerDiagnostics = {
-        ...(writerDiagnosticsMetadata ?? {}),
-        validation: {
-          ...((writerDiagnosticsMetadata?.validation as Record<string, unknown> | undefined) ?? {}),
-          topicAdherence: topicAdherence.ok ? 'passed' : 'failed',
-        },
-      }
-      writerDiagnosticsMetadata = writerDiagnostics
-      if (!topicAdherence.ok) {
-        await persistWriterDiagnostics(writerDiagnostics)
-        throw new Error(`Final article changed the protected subject (${topicAdherence.reason}); no content was saved.`)
-      }
     }
 
     // #provenance: bake the Sources footnote INTO the text story body so it is part of the story

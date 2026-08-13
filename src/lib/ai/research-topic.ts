@@ -27,7 +27,6 @@ import {
 } from '@/lib/content/source-budget'
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { hasNonSocialSource } from '@/lib/content/content-class'
-import { assessTopicAdherence } from '@/lib/content/topic-adherence'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 
 /**
@@ -178,7 +177,6 @@ export type ResearchFailureReason =
   | 'backend_unavailable'
   | 'no_survivors'
   | 'synthesis_failed'
-  | 'topic_adherence_failed'
   | 'persist_failed'
   /**
    * ENG-176 R12 — the `topic` argument carried a URL. Refused, never searched: a URL turned into a
@@ -1060,20 +1058,6 @@ export async function researchTopicToArticle(params: {
       reason: 'synthesis_failed',
       error: 'Topic synthesis failed. Please try again.',
       status: 500,
-    }
-  }
-
-  const topicAdherence = assessTopicAdherence({
-    protectedTopic: topic,
-    posture,
-    markdown: synthesizedArticle,
-  })
-  if (!topicAdherence.ok) {
-    return {
-      ok: false,
-      reason: 'topic_adherence_failed',
-      error: `Topic synthesis changed the protected subject (${topicAdherence.reason}); no article was saved.`,
-      status: 422,
     }
   }
 

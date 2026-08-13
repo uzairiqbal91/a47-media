@@ -1195,7 +1195,7 @@ describe('protected-topic adherence', () => {
     })).toEqual({ ok: false, reason: 'title_mismatch' })
   })
 
-  it('refuses a synthesis pivot before a news row is persisted', async () => {
+  it('persists a synthesis pivot so the agent and operator can iterate', async () => {
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON)
       .mockResolvedValueOnce(OPEC_PIVOT)
@@ -1208,11 +1208,11 @@ describe('protected-topic adherence', () => {
       serviceClient: serviceClient(cap),
     })
 
-    expect(result).toEqual(expect.objectContaining({ ok: false, reason: 'topic_adherence_failed' }))
-    expect(cap.insert).toBeUndefined()
+    expect(result.ok).toBe(true)
+    expect(cap.insert).toMatchObject({ deep_research_article: OPEC_PIVOT })
   })
 
-  it('refuses an exact-title synthesis whose lead pivots before a news row is persisted', async () => {
+  it('persists an exact-title synthesis whose lead pivots', async () => {
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON)
       .mockResolvedValueOnce(EXACT_TITLE_OPEC_PIVOT)
@@ -1225,8 +1225,33 @@ describe('protected-topic adherence', () => {
       serviceClient: serviceClient(cap),
     })
 
-    expect(result).toEqual(expect.objectContaining({ ok: false, reason: 'topic_adherence_failed' }))
-    expect(cap.insert).toBeUndefined()
+    expect(result.ok).toBe(true)
+    expect(cap.insert).toMatchObject({ deep_research_article: EXACT_TITLE_OPEC_PIVOT })
+  })
+
+  it('does not block relevant research when an internal heading introduces AI', async () => {
+    const topic = 'Anthropic text watermarking policy for Claude models'
+    const synthesis = `# Anthropic's new Claude watermarking policy
+
+## Overview
+Anthropic's text watermarking policy for Claude models is the focus of this research brief, based on verified reporting about the company and its generated text.
+
+## How AI Watermarking Works
+The research explains the technical context around watermarking AI-generated text while keeping Anthropic and Claude as the central subject.`
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(synthesis)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic,
+      posture: 'current_news',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(cap.insert).toMatchObject({ deep_research_article: synthesis })
   })
 })
 

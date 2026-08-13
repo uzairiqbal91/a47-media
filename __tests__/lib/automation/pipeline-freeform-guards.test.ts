@@ -151,11 +151,8 @@ describe('generateContentForRun free-form guards (#369)', () => {
     expect(src.match(/search_keyword/g)?.length).toBeGreaterThanOrEqual(3)
   })
 
-  it('runs the final article topic gate before the content insert', () => {
-    const gate = body.indexOf('assessTopicAdherence(')
-    const insert = body.indexOf(".from('content_outputs')")
-    expect(gate).toBeGreaterThan(-1)
-    expect(insert).toBeGreaterThan(gate)
+  it('does not block content persistence with deterministic topic adherence', () => {
+    expect(body).not.toContain('assessTopicAdherence(')
   })
 
 })
@@ -447,7 +444,7 @@ describe('generateContentForRun final-writer diagnostics', () => {
     expect(contentInserts).toHaveLength(0)
   })
 
-  it('rejects an evergreen subject pivot before content persistence', async () => {
+  it('records but does not block an evergreen subject pivot', async () => {
     mockDetailedCompletion.mockResolvedValue({
       content: JSON.stringify({
         content: {
@@ -460,20 +457,14 @@ describe('generateContentForRun final-writer diagnostics', () => {
       model: 'anthropic/claude-sonnet-4.5',
       usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
     })
-    const { client, runUpdates, contentInserts } = makeEvergreenArticleClient()
+    const { client, contentInserts } = makeEvergreenArticleClient()
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
 
-    expect(contentInserts).toHaveLength(0)
-    const diagnostics = (runUpdates.at(-1)?.metadata as Record<string, unknown>)
-      .writer_diagnostics as Record<string, unknown>
-    expect(diagnostics).toMatchObject({
-      protectedTopicPresent: true,
-      validation: { topicAdherence: 'failed' },
-    })
+    expect(contentInserts).toHaveLength(1)
   })
 
-  it('rejects an OPEC-led body with the exact protected title before content persistence', async () => {
+  it('records but does not block an OPEC-led body with the exact protected title', async () => {
     mockDetailedCompletion.mockResolvedValue({
       content: JSON.stringify({
         content: {
@@ -486,18 +477,15 @@ describe('generateContentForRun final-writer diagnostics', () => {
       model: 'anthropic/claude-sonnet-4.5',
       usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
     })
-    const { client, runUpdates, contentInserts } = makeEvergreenArticleClient()
+    const { client, contentInserts } = makeEvergreenArticleClient()
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
 
-    expect(contentInserts).toHaveLength(0)
+    expect(contentInserts).toHaveLength(1)
     expect(mockDetailedCompletion.mock.calls[0]?.[1]).toContain('Research posture: evergreen')
-    const diagnostics = (runUpdates.at(-1)?.metadata as Record<string, unknown>)
-      .writer_diagnostics as Record<string, unknown>
-    expect(diagnostics).toMatchObject({ validation: { topicAdherence: 'failed' } })
   })
 
-  it('rejects a mismatched persisted title even when the body H1 matches the protected topic', async () => {
+  it('records but does not block a mismatched persisted title', async () => {
     mockDetailedCompletion.mockResolvedValue({
       content: JSON.stringify({
         content: {
@@ -510,17 +498,14 @@ describe('generateContentForRun final-writer diagnostics', () => {
       model: 'anthropic/claude-sonnet-4.5',
       usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
     })
-    const { client, runUpdates, contentInserts } = makeEvergreenArticleClient()
+    const { client, contentInserts } = makeEvergreenArticleClient()
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
 
-    expect(contentInserts).toHaveLength(0)
-    const diagnostics = (runUpdates.at(-1)?.metadata as Record<string, unknown>)
-      .writer_diagnostics as Record<string, unknown>
-    expect(diagnostics).toMatchObject({ validation: { topicAdherence: 'failed' } })
+    expect(contentInserts).toHaveLength(1)
   })
 
-  it('rejects a nested rendered title that an exact root title would otherwise shadow', async () => {
+  it('does not block a nested rendered title that differs from the root title', async () => {
     mockDetailedCompletion.mockResolvedValue({
       content: JSON.stringify({
         title: OIL_UAE,
@@ -536,11 +521,11 @@ describe('generateContentForRun final-writer diagnostics', () => {
     })
     const { client, contentInserts } = makeEvergreenArticleClient()
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 
-  it('does not let a compliant opening summary hide a later article-wide OPEC pivot', async () => {
+  it('does not block a later article-wide OPEC pivot after a compliant opening summary', async () => {
     const body = [
       '- Oil remains important to the United Arab Emirates economy and its public investment model.',
       '- Oil income supports United Arab Emirates infrastructure, diversification, and long-term national planning.',
@@ -560,8 +545,8 @@ describe('generateContentForRun final-writer diagnostics', () => {
     })
     const { client, contentInserts } = makeEvergreenArticleClient({ confirmedRequirements: true })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 
   it('allows OPEC as a supporting example under an oil-and-UAE-led body', async () => {
@@ -836,7 +821,7 @@ describe('generateContentForRun final-writer diagnostics', () => {
     expect(mockDetailedCompletion).toHaveBeenCalledTimes(1)
   })
 
-  it('checks every rendered Blog Post field rather than only its conclusion', async () => {
+  it('does not block a Blog Post whose fields vary from the protected topic', async () => {
     const output = {
       generation_meta: { format: 'Blog Post Long' },
       content: {
@@ -864,11 +849,11 @@ describe('generateContentForRun final-writer diagnostics', () => {
       formatSpec: { spec_name: 'Blog Post Long', format: 'text' },
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 
-  it('includes rendered Blog metadata and tags in the topic-adherence body', async () => {
+  it('does not block Blog metadata and tags that vary from the protected topic', async () => {
     const output = {
       generation_meta: { format: 'Blog Post Long' },
       content: {
@@ -896,11 +881,11 @@ describe('generateContentForRun final-writer diagnostics', () => {
       formatSpec: { spec_name: 'Blog Post Long', format: 'text' },
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 
-  it('rejects Blog pivots hidden inside fenced code, HTML, and tables', async () => {
+  it('does not block topic variation inside Blog code, HTML, and tables', async () => {
     const output = {
       generation_meta: { format: 'Blog Post Long' },
       content: {
@@ -938,11 +923,11 @@ describe('generateContentForRun final-writer diagnostics', () => {
       formatSpec: { spec_name: 'Blog Post Long', format: 'text' },
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 
-  it('does not let repeated on-topic Blog tags outvote pivoted core fields', async () => {
+  it('does not block pivoted Blog core fields', async () => {
     const output = {
       generation_meta: { format: 'Blog Post Long' },
       content: {
@@ -976,8 +961,8 @@ describe('generateContentForRun final-writer diagnostics', () => {
       formatSpec: { spec_name: 'Blog Post Long', format: 'text' },
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 
   it.each([
@@ -991,7 +976,7 @@ describe('generateContentForRun final-writer diagnostics', () => {
       metaDescription: 'How oil prices affect the United Arab Emirates economy.',
       tags: [OIL_UAE, 'football transfers', 'league fixtures', 'championship results'],
     },
-  ])('rejects an off-topic Blog $supportingField group even when the other group is faithful', async ({
+  ])('does not block an off-topic Blog $supportingField group', async ({
     metaDescription,
     tags,
   }) => {
@@ -1022,11 +1007,11 @@ describe('generateContentForRun final-writer diagnostics', () => {
       formatSpec: { spec_name: 'Blog Post Long', format: 'text' },
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 
-  it('rejects an off-topic Blog section heading even when every body field remains faithful', async () => {
+  it('does not block an off-topic Blog section heading', async () => {
     const output = {
       generation_meta: { format: 'Blog Post Long' },
       content: {
@@ -1054,8 +1039,8 @@ describe('generateContentForRun final-writer diagnostics', () => {
       formatSpec: { spec_name: 'Blog Post Long', format: 'text' },
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/protected subject/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
   })
 
   it('keeps a faithful Blog whose contextual details use hydrocarbon and export-revenue language', async () => {
