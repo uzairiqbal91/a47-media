@@ -182,15 +182,18 @@ async function main() {
       // The FK-hinted spelling the pipeline itself uses, and the columns written out rather than
       // interpolated from `WRITER_CONSTRAINT_SELECT`: supabase-js resolves the select at the TYPE
       // level, so a template hole makes the whole row a ParserError and `run.metadata` stops
-      // existing. `resolveWriterConstraints` still throws if any of the seven is missing, so the
-      // list below cannot silently drift into house defaults.
+      // existing. `resolveWriterConstraints` still throws if any column in
+      // `WRITER_CONSTRAINT_COLUMNS` is missing, so the list below cannot silently drift into house
+      // defaults — but it also means this literal must be extended whenever that list grows.
       .select(`
         id, metadata,
         news!runs_news_id_fkey ( title, sources ),
         lens_versions!runs_lens_version_id_fkey (
           id, version_number,
-          writer_max_sentence_words, writer_max_paragraph_sentences,
+          writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
           writer_forbid_body_questions, writer_forbid_body_exclamations,
+          writer_opening_summary_enabled, writer_opening_summary_bullet_count,
+          writer_opening_summary_max_words_per_bullet, writer_research_posture,
           writer_constraints_confirmed_at, writer_constraints_confirmed_by,
           writer_constraints_confirmed_by_name
         )

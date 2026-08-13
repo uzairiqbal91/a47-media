@@ -757,9 +757,16 @@ export async function generateContentForRun(
   const verifiedSet = buildVerifiedSet(provenanceSources as Source[], MAX_MULTI_SOURCE_BODY_LENGTH)
 
   const persistWriterDiagnostics = async (writerDiagnostics: Record<string, unknown>) => {
+    // Read `slopFilterMetadata` at CALL time. The anti-slop seam runs BEFORE the gates that call
+    // this, so merging onto the pristine `rawMetadata` would erase an ENG-269 decline record on the
+    // refusal path — the one path where that record is the only surviving evidence of the decline.
+    const base = slopFilterMetadata !== undefined ? slopFilterMetadata : rawMetadata
+    const baseRecord = base && typeof base === 'object' && !Array.isArray(base)
+      ? base as Record<string, unknown>
+      : {}
     const { error: diagnosticsError } = await client
       .from('runs')
-      .update({ metadata: { ...rawMetadata, writer_diagnostics: writerDiagnostics } })
+      .update({ metadata: { ...baseRecord, writer_diagnostics: writerDiagnostics } })
       .eq('id', runId)
     if (diagnosticsError) {
       console.warn(`[generateContentForRun] writer diagnostics not persisted: ${diagnosticsError.message}`)
