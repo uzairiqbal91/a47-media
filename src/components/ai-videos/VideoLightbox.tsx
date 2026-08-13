@@ -518,7 +518,7 @@ export function VideoLightbox({
 // ── Failed View ──────────────────────────────────────────────
 
 function FailedView({ video }: { video: AiVideoGeneration }) {
-  const { label, suggestion } = categorizeVideoError(video.error_message)
+  const { label, suggestion } = categorizeVideoError(video.error_message, video.model)
 
   return (
     <div className="w-80 bg-destructive/10 border border-destructive/20 rounded-lg flex flex-col items-center justify-center gap-3 text-center p-6">
