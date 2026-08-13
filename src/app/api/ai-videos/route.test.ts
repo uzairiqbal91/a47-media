@@ -154,4 +154,92 @@ describe('POST /api/ai-videos model media validation', () => {
     expect(response.status).toBe(400)
     expect(mockCreateServiceClient).not.toHaveBeenCalled()
   })
+
+  it.each(['480p', '1080p', '4k', 720])('rejects unsupported Mini resolution %j before credits', async (resolution) => {
+    const response = await POST(request({
+      model: 'seedance-2-0-mini',
+      options: { resolution },
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Resolution must be one of: 720p' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('rejects inconsistent Seedance reference type and role before credits', async () => {
+    const response = await POST(request({
+      model: 'seedance-2-0',
+      options: {
+        references: [{ type: 'image', role: 'reference_video', url: OWN_UPLOAD }],
+      },
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Reference type does not match its role' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('accepts harmless resolution casing for Mini', async () => {
+    mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
+
+    const response = await POST(request({
+      model: 'seedance-2-0-mini',
+      options: { resolution: '720P' },
+    }))
+
+    expect(mockCreateServiceClient).toHaveBeenCalled()
+    expect(response.status).not.toBe(400)
+  })
+
+  it('accepts 1080p for Seedance 2.0 Standard before credits', async () => {
+    mockCreateServiceClient.mockRejectedValue(new Error('SERVICE_CLIENT_REACHED'))
+
+    const response = await POST(request({
+      model: 'seedance-2-0',
+      options: { resolution: '1080P' },
+    }))
+
+    expect(mockCreateServiceClient).toHaveBeenCalled()
+    expect(response.status).not.toBe(400)
+  })
+
+  it.each([Number.NaN, -1, 1.9, 15.1, Number.POSITIVE_INFINITY, '8', null])(
+    'rejects unsafe reference-video duration metadata %j before credits',
+    async (durationSec) => {
+      const response = await POST(request({
+        model: 'seedance-2-0-mini',
+        options: {
+          references: [{ type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec }],
+        },
+      }))
+
+      expect(response.status).toBe(400)
+      expect(mockCreateServiceClient).not.toHaveBeenCalled()
+    },
+  )
+
+  it('requires duration metadata for every reference video', async () => {
+    const response = await POST(request({
+      model: 'seedance-2-0',
+      options: { references: [{ type: 'video', role: 'reference_video', url: OWN_UPLOAD }] },
+    }))
+    expect(response.status).toBe(400)
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
+
+  it('rejects reference videos whose combined duration exceeds 15 seconds', async () => {
+    const response = await POST(request({
+      model: 'seedance-2-0',
+      options: {
+        references: [
+          { type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec: 8 },
+          { type: 'video', role: 'reference_video', url: OWN_UPLOAD, durationSec: 8 },
+        ],
+      },
+    }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Combined reference video duration must not exceed 15 seconds' })
+    expect(mockCreateServiceClient).not.toHaveBeenCalled()
+  })
 })

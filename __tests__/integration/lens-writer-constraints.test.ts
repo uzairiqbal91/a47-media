@@ -166,17 +166,27 @@ async function seedLens(
 const VALUES: WriterConstraintValues = {
   maxSentenceWords: 18,
   maxParagraphSentences: 3,
+  maxParagraphWords: 45,
   forbidBodyQuestions: true,
   forbidBodyExclamations: false,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen',
 }
 
-/** Are the seven columns still all NULL on this row? The "nothing was written" assertion. */
+/** Are all constraint and attribution columns still NULL? The "nothing was written" assertion. */
 async function isUntouched(db: PoolClient, versionId: string): Promise<boolean> {
   const { rows } = await db.query<{ untouched: boolean }>(
     `SELECT (writer_max_sentence_words IS NULL
              AND writer_max_paragraph_sentences IS NULL
+             AND writer_max_paragraph_words IS NULL
              AND writer_forbid_body_questions IS NULL
              AND writer_forbid_body_exclamations IS NULL
+             AND writer_opening_summary_enabled IS NULL
+             AND writer_opening_summary_bullet_count IS NULL
+             AND writer_opening_summary_max_words_per_bullet IS NULL
+             AND writer_research_posture IS NULL
              AND writer_constraints_confirmed_at IS NULL
              AND writer_constraints_confirmed_by IS NULL
              AND writer_constraints_confirmed_by_name IS NULL) AS untouched
@@ -211,7 +221,12 @@ describe('the write persists exactly what was confirmed', () => {
       // helper's own read would prove the two agree, never that either matches the table.
       const { rows } = await db.query(
         `SELECT writer_max_sentence_words AS w, writer_max_paragraph_sentences AS s,
+                writer_max_paragraph_words AS p,
                 writer_forbid_body_questions AS q, writer_forbid_body_exclamations AS e,
+                writer_opening_summary_enabled AS opening_enabled,
+                writer_opening_summary_bullet_count AS bullet_count,
+                writer_opening_summary_max_words_per_bullet AS bullet_words,
+                writer_research_posture AS research_posture,
                 writer_constraints_confirmed_by AS "by", writer_constraints_confirmed_by_name AS name,
                 writer_constraints_confirmed_at IS NOT NULL AS stamped
            FROM lens_versions WHERE id = $1`,
@@ -224,8 +239,13 @@ describe('the write persists exactly what was confirmed', () => {
     expect(stored).toEqual({
       w: 18,
       s: 3,
+      p: 45,
       q: true,
       e: false,
+      opening_enabled: true,
+      bullet_count: 3,
+      bullet_words: 35,
+      research_posture: 'evergreen',
       by: f.ownerId,
       name: 'Andre',
       stamped: true,
@@ -249,20 +269,32 @@ describe('the write persists exactly what was confirmed', () => {
 
     expect(read.status).toBe('confirmed')
     if (read.status !== 'confirmed') return
+    expect(read.constraints.confirmationCoverage).toBe('complete')
+    if (read.constraints.confirmationCoverage !== 'complete') return
     expect({
       versionId: read.constraints.versionId,
       versionNumber: read.constraints.versionNumber,
       maxSentenceWords: read.constraints.maxSentenceWords,
       maxParagraphSentences: read.constraints.maxParagraphSentences,
+      maxParagraphWords: read.constraints.maxParagraphWords,
       forbidBodyQuestions: read.constraints.forbidBodyQuestions,
       forbidBodyExclamations: read.constraints.forbidBodyExclamations,
+      openingSummaryEnabled: read.constraints.openingSummaryEnabled,
+      openingSummaryBulletCount: read.constraints.openingSummaryBulletCount,
+      openingSummaryMaxWordsPerBullet: read.constraints.openingSummaryMaxWordsPerBullet,
+      researchPosture: read.constraints.researchPosture,
     }).toEqual({
       versionId: f.versionId,
       versionNumber: 1,
       maxSentenceWords: 18,
       maxParagraphSentences: 3,
+      maxParagraphWords: 45,
       forbidBodyQuestions: true,
       forbidBodyExclamations: false,
+      openingSummaryEnabled: true,
+      openingSummaryBulletCount: 3,
+      openingSummaryMaxWordsPerBullet: 35,
+      researchPosture: 'evergreen',
     })
   })
 

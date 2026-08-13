@@ -4,7 +4,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { fetchDatasetItems, fetchRun } from '@/lib/ingest/apify'
 import { isUsableDataset } from '@/lib/ingest/schemas'
 import { collectImagesFromDataset } from '@/lib/ingest/collect-images'
-import { mirrorAll } from '@/lib/ingest/mirror-images'
+import { mirrorAll, mirrorRunUpdate } from '@/lib/ingest/mirror-images'
 import { storeVisualIdentityFromIngest } from '@/lib/ingest/store-visual-identity'
 import { scoreIngestRunAssets } from '@/lib/ingest/score-brand-asset'
 
@@ -108,7 +108,7 @@ export async function POST(req: NextRequest) {
 
     // 4. Mirror every image, now, through the hardened fetcher.
     const images = collectImagesFromDataset(ingest.source_type, items)
-    const { mirrored, skipped } = await mirrorAll(
+    const mirrorResult = await mirrorAll(
       service,
       images.map((img) => ({
         brandKitId: ingest.brand_kit_id,
@@ -117,6 +117,12 @@ export async function POST(req: NextRequest) {
         sourceUrl: img.url,
         kind: img.kind,
         caption: img.caption,
+        sourceType: ingest.source_type as 'instagram' | 'youtube' | 'website',
+        sourcePostUrl: img.sourcePostUrl,
+        sourcePostKey: img.sourcePostKey,
+        sourceTimestamp: img.sourceTimestamp,
+        slideIndex: img.slideIndex,
+        slideCount: img.slideCount,
       })),
     )
 
@@ -130,7 +136,7 @@ export async function POST(req: NextRequest) {
     await service
       .from('brand_kit_ingest_runs')
       .update({
-        status: 'completed',
+        ...mirrorRunUpdate(mirrorResult),
         item_count: items.length,
         cost_usd: run.usageTotalUsd,
         updated_at: new Date().toISOString(),
@@ -145,10 +151,12 @@ export async function POST(req: NextRequest) {
 
     console.log(
       `[apify-webhook] ${ingest.source_type} ingest ${ingest.id}: ${items.length} items, ` +
-        `${mirrored} images mirrored, ${skipped} skipped, $${run.usageTotalUsd ?? 0}`,
+        `${mirrorResult.mirrored} new, ${mirrorResult.reused} reused, ` +
+        `${mirrorResult.skipped} skipped, ${mirrorResult.truncated} truncated, ` +
+        `$${run.usageTotalUsd ?? 0}`,
     )
 
-    return NextResponse.json({ ok: true, mirrored, skipped })
+    return NextResponse.json({ ok: true, ...mirrorResult })
   } catch (e) {
     console.error('[apify-webhook] ingest failed:', (e as Error).message)
     return await fail(service, ingest.id, 'actor_error', null)

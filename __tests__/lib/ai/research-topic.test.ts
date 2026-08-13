@@ -48,6 +48,30 @@ import { MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
 import type { VerifiedSource, VerifySourcesResult } from '@/lib/ai/verify-sources'
 import { callOpenRouter } from '@/lib/ai'
 import { freshnessLabel } from '@/components/workspace/ChatMessage'
+import { assessTopicAdherence } from '@/lib/content/topic-adherence'
+
+const OIL_UAE = 'The importance of oil for the United Arab Emirates'
+const OIL_UAE_SYNTH = `# ${OIL_UAE}
+
+## Overview
+Oil has shaped the United Arab Emirates' economy, public finances, and international role for decades. Recent OPEC decisions illustrate that continuing importance without replacing the article's subject.
+
+## Key Findings
+Hydrocarbon revenue financed infrastructure and economic diversification [Example].`
+const OPEC_PIVOT = `# The UAE's OPEC Exit Could Reshape Global Oil Markets
+
+## Overview
+The central story is a possible exit from OPEC and the consequences for production quotas.
+
+## Key Findings
+The article focuses on the organisation's response and near-term market reaction.`
+const EXACT_TITLE_OPEC_PIVOT = `# ${OIL_UAE}
+
+## Overview
+The central story is a possible UAE exit from OPEC and the consequences for production quotas.
+
+## Key Findings
+The article focuses on the organisation's response and near-term market reaction.`
 
 /** Build a VerifiedSource survivor from a candidate — mirrors what U2 returns (finalUrl + excerpt). */
 function survivor(candidate: WebSource, over: Partial<VerifiedSource> = {}): VerifiedSource {
@@ -111,6 +135,16 @@ The 2026 budget introduces sweeping housing measures and a record allocation aim
 ## Details
 Key provisions include a RM100b allocation and targeted incentives.`
 
+function currentNewsSynthesis(topic: string): string {
+  return `# ${topic}: latest developments
+
+## Overview
+${topic} remains the focus of this timely report, with new verified developments providing the immediate context.
+
+## Details
+The report keeps ${topic} as its subject while explaining what changed and why it matters now.`
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   delete process.env.TAVILY_API_KEY // default: no Tavily key → the Grok fallback path
@@ -118,6 +152,23 @@ beforeEach(() => {
 })
 
 describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
+  it('uses non-recency Grok fallback instructions for evergreen research', async () => {
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(OIL_UAE_SYNTH)
+
+    const result = await researchTopicToArticle({
+      topic: OIL_UAE,
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(vi.mocked(callOpenRouter).mock.calls[0]?.[0]).toContain('Do not prioritize recency')
+    expect(vi.mocked(callOpenRouter).mock.calls[0]?.[0]).not.toContain('last 30 days')
+  })
+
   it('web-researches, synthesizes, and persists a source article', async () => {
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON) // step 1: Grok web research (fallback)
@@ -179,6 +230,72 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
 })
 
 describe('researchTopicToArticle — Tavily primary (key set)', () => {
+  it('uses general retrieval and fixed-topic synthesis for evergreen research', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [{
+          title: 'UAE energy overview',
+          url: 'https://example.com/uae-energy',
+          content: 'Oil has shaped the UAE economy over several decades.',
+          score: 0.1,
+        }],
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(OIL_UAE_SYNTH)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic: OIL_UAE,
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(tavilyBody(fetchMock).topic).toBe('general')
+    const synthesisCall = vi.mocked(callOpenRouter).mock.calls.find((call) =>
+      String(call[0]).includes('research synthesis specialist'),
+    )
+    expect(synthesisCall?.[0]).toContain('Recent developments may illustrate the topic; never replace it')
+    expect(synthesisCall?.[0]).toContain(`exact protected topic as the H1: "${OIL_UAE}"`)
+    expect(cap.insert).toMatchObject({
+      title: OIL_UAE,
+      search_keyword: OIL_UAE,
+      research_posture: 'evergreen',
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it('keeps news retrieval and its score floor for current-news research', async () => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [{
+          title: 'Current UAE oil report',
+          url: 'https://example.com/current-uae-oil',
+          content: 'A current report about UAE oil policy.',
+          score: RESEARCH_SCORE_FLOOR + 0.1,
+        }],
+      }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(currentNewsSynthesis('Malaysia Budget 2026'))
+
+    await researchTopicToArticle({
+      topic: 'Malaysia Budget 2026',
+      posture: 'current_news',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+    })
+
+    expect(tavilyBody(fetchMock).topic).toBe('news')
+    vi.unstubAllGlobals()
+  })
+
   it('searches via Tavily and does NOT call Grok for research', async () => {
     process.env.TAVILY_API_KEY = 'tvly-test'
     const fetchMock = vi.fn(async () => ({
@@ -192,7 +309,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     }))
     vi.stubGlobal('fetch', fetchMock)
     // Synthesis is the ONLY OpenRouter call now — Tavily supplied the sources.
-    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(currentNewsSynthesis("Malaysia's economic outlook 2026"))
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
@@ -222,7 +339,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, json: async () => ({}) })))
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON) // Grok fallback kicks in
-      .mockResolvedValueOnce(SYNTH_MD)
+      .mockResolvedValueOnce(currentNewsSynthesis('Malaysia Budget 2026'))
 
     const result = await researchTopicToArticle({
       topic: 'Malaysia Budget 2026',
@@ -234,6 +351,907 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     // Grok research + synthesis = two OpenRouter calls.
     expect(callOpenRouter).toHaveBeenCalledTimes(2)
     vi.unstubAllGlobals()
+  })
+})
+
+describe('protected-topic adherence', () => {
+  it('rejects an OPEC-exit pivot for an oil/UAE evergreen explainer', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: OPEC_PIVOT,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('accepts an OPEC development as support under the exact evergreen subject', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: OIL_UAE_SYNTH,
+    })).toEqual({ ok: true })
+  })
+
+  it.each([
+    [
+      'OPEC evidence',
+      'Oil has shaped the UAE economy for decades, with OPEC production quotas influencing policy.',
+    ],
+    [
+      'ordinary GDP and IMF evidence',
+      'Oil remains central to the UAE economy and GDP, while IMF analysis helps quantify that role.',
+    ],
+  ])('accepts %s in a strongly topic-led first sentence', (_case, lead) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\n${lead}`,
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects an OPEC-led body even when the evergreen H1 is exact', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: EXACT_TITLE_OPEC_PIVOT,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not let a faithful opening summary hide an OPEC-led article body', () => {
+    const summaryMaskedPivot = [
+      `# ${OIL_UAE}`,
+      '',
+      '- Oil remains important to the United Arab Emirates economy.',
+      '- Oil revenue supports investment across the United Arab Emirates.',
+      '- Oil production informs long-term United Arab Emirates planning.',
+      '',
+      'The central story is a possible UAE exit from OPEC and its effect on production quotas.',
+      '',
+      'The organisation\'s response and the near-term market reaction dominate the analysis.',
+    ].join('\n')
+
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: summaryMaskedPivot,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects a later article-wide pivot after a faithful first prose paragraph', () => {
+    const latePivot = [
+      `# ${OIL_UAE}`,
+      '',
+      'Oil has shaped the United Arab Emirates economy for decades.',
+      '',
+      'OPEC exit negotiations are now the central issue for producers.',
+      '',
+      'The organisation faces pressure over production quotas and membership.',
+      '',
+      'Member states are preparing for the resulting market reaction.',
+    ].join('\n')
+
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: latePivot,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects an unrelated scalar H2 even when every prose paragraph remains faithful', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        '## Football transfers dominate the Premier League',
+        '',
+        'Oil revenue still supports United Arab Emirates investment and diversification.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not excuse an unrelated H2 because one incidental word appears in faithful prose', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped United Arab Emirates investment and diversification for decades.',
+        '',
+        '## Football investment strategies dominate Premier League transfers',
+        '',
+        'Oil revenue still supports the United Arab Emirates economy.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not excuse a short unrelated H2 at the incidental-token threshold', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped United Arab Emirates investment and diversification for decades.',
+        '',
+        '## Football investment outlook',
+        '',
+        'Oil revenue still supports the United Arab Emirates economy.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('accepts a faithful scalar H2 that paraphrases the protected subject', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        '## Economic transformation',
+        '',
+        'Oil revenue financed infrastructure and diversification across the United Arab Emirates.',
+      ].join('\n'),
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects a scalar paragraph whose protected-topic sentence masks an off-topic majority', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy. Football transfers now dominate the Premier League. Clubs are negotiating striker contracts. League fixtures and championship results drive the article.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not discard two long off-topic sentence units as a neutral interior bridge', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\n${[
+        'Oil matters to the United Arab Emirates.',
+        'Football transfers across Europe involve agents, clubs, expensive contracts, league rules, transfer windows, supporters, coaches, and players competing throughout an eventful season.',
+        'Championship fixtures and tournament results attract millions of viewers while broadcast rights, stadium crowds, sponsorship agreements, team tactics, and player injuries occupy weekly discussion.',
+        'Oil remains important to the United Arab Emirates.',
+      ].join(' ')}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    'Oil has shaped the United Arab Emirates economy: football transfers dominate the Premier League, clubs negotiate striker contracts, and championship fixtures drive this article.',
+    'Oil has shaped the United Arab Emirates economy… Football transfers dominate the Premier League。 Clubs negotiate striker contracts。 Championship fixtures drive this article。',
+  ])('rejects an off-topic scalar majority packed behind rendered sentence separators', (paragraph) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\n${paragraph}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    'The U.S. oil sector offers a comparison, while oil has shaped the United Arab Emirates economy.',
+    'Dr. Smith explains how oil has shaped the United Arab Emirates economy.',
+    'The U.A.E. oil policy shows how oil has shaped the United Arab Emirates economy.',
+  ])('does not split a faithful scalar lead at an abbreviation: %s', (lead) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\n${lead}\n\nOil revenue supports United Arab Emirates investment.`,
+    })).toEqual({ ok: true })
+  })
+
+  it('accepts a dotted protected acronym in a faithful scalar lead', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'UAE oil policy',
+      posture: 'evergreen',
+      markdown: '# UAE oil policy\n\nThe U.A.E. oil policy continues to shape public investment.',
+    })).toEqual({ ok: true })
+  })
+
+  it('accepts a thematic hook when the next sentence explicitly names the protected subject', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\nFew resources have changed a nation so profoundly. Oil has shaped the United Arab Emirates economy for decades.`,
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects a semantic collision that repeats a protected word with an unrelated meaning', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        'Oil painting shaped European art and museum collections.',
+        'Oil painting shaped European art and museum collections.',
+        'Oil painting shaped European art and museum collections.',
+      ].join('\n\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    {
+      topic: 'Oil prices in the United Arab Emirates',
+      lead: 'Oil prices affect the United Arab Emirates economy.',
+      pivot: 'Oil painting prices rose at European auctions.',
+      close: 'Oil prices still influence United Arab Emirates public revenue.',
+    },
+    {
+      topic: 'Malaysia Budget 2026 housing measures',
+      lead: 'Malaysia Budget 2026 introduces housing measures.',
+      pivot: 'Budget airlines expanded routes across Europe.',
+      close: 'Malaysia Budget 2026 housing measures still support first-time buyers.',
+    },
+  ])('rejects a repeated semantic collision for $topic', ({ topic, lead, pivot, close }) => {
+    expect(assessTopicAdherence({
+      protectedTopic: topic,
+      posture: 'evergreen',
+      markdown: `# ${topic}\n\n${lead}\n\n${pivot}\n\n${pivot}\n\n${close}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not combine different single-anchor collisions into trusted context', () => {
+    const topic = 'Malaysia Budget 2026 housing measures'
+    expect(assessTopicAdherence({
+      protectedTopic: topic,
+      posture: 'evergreen',
+      markdown: [
+        `# ${topic}`,
+        '',
+        'Malaysia Budget 2026 introduces housing measures for first-time buyers.',
+        '',
+        'Budget airlines expanded routes across Europe.',
+        '',
+        'Housing prices climbed in central London.',
+        '',
+        'The 2026 football season begins next month.',
+        '',
+        'Malaysia Budget 2026 housing measures still support first-time buyers.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    'For example, football transfers dominate the Premier League.',
+    'This week, football transfers dominate the Premier League.',
+    'Those football transfers dominate the Premier League.',
+  ])('does not let contextual framing launder a subject pivot: %s', (pivot) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\nOil has shaped the United Arab Emirates economy. ${pivot}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not ignore unrelated prose merely because faithful passages surround it', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        'Football transfers are the focus of every section.',
+        '',
+        'League contracts concern clubs and players.',
+        '',
+        'Oil revenue still supports United Arab Emirates investment.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not ignore a neutral off-topic majority surrounded by faithful prose', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        'Football transfers concern clubs and players.',
+        '',
+        'League contracts determine salaries and transfer fees.',
+        '',
+        'Championship fixtures attract supporters each weekend.',
+        '',
+        'Oil revenue still supports United Arab Emirates investment.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not let repeated support framing launder an off-topic scalar sentence majority', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy. Football transfers provide supporting context, not the topic. League contracts provide evidence for this subject. Championship fixtures illustrate this topic.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('accepts faithful scalar detail sentences that continue the protected subject context', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy and public investment model for decades.',
+        '',
+        'Hydrocarbon income financed infrastructure and economic diversification across the federation.',
+        '',
+        'Those export revenues underwrote roads, ports, schools, and new industries.',
+        '',
+        'Oil therefore remains important to the United Arab Emirates even as its economy diversifies.',
+      ].join('\n'),
+    })).toEqual({ ok: true })
+  })
+
+  it('accepts faithful scalar infrastructure details under a topic-linked heading', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        '## Infrastructure built with oil revenue',
+        '',
+        'Roads, ports, hospitals, and schools expanded across the federation.',
+        'These assets supported trade and public services.',
+        'Airports connected the country to global markets.',
+        'Utilities and factories enabled economic diversification.',
+        '',
+        'Oil revenue therefore remains central to the United Arab Emirates development model.',
+      ].join('\n'),
+    })).toEqual({ ok: true })
+  })
+
+  it('does not let a semantic-collision heading widen a neutral bridge', () => {
+    const topic = 'Oil prices in the United Arab Emirates'
+    expect(assessTopicAdherence({
+      protectedTopic: topic,
+      posture: 'evergreen',
+      markdown: [
+        `# ${topic}`,
+        '',
+        'Oil prices affect the United Arab Emirates economy.',
+        '',
+        '## Oil painting prices',
+        '',
+        'European galleries expanded their collections.',
+        'Auction houses promoted modern canvases.',
+        'Museum curators catalogued new acquisitions.',
+        'Collectors raised bids for abstract art.',
+        '',
+        'Oil prices still influence United Arab Emirates public revenue.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects a semantic-collision heading even when all prose is faithful', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        '## Oil painting techniques',
+        '',
+        'Oil revenue still supports United Arab Emirates investment.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not let trusted prose vocabulary mask an unrelated heading qualifier', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped United Arab Emirates investment for decades.',
+        '',
+        '## Oil painting investment',
+        '',
+        'Oil revenue still supports United Arab Emirates investment.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects an unrelated heading embedded inside a structured primary field', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}`,
+      primaryPassages: [
+        'Oil has shaped the United Arab Emirates economy.\n\n## Football transfers dominate the Premier League\n\nOil revenue still supports United Arab Emirates investment.',
+      ],
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects unrelated defence spending laundered as Malaysia Budget evidence', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'Malaysia Budget 2026 housing measures',
+      posture: 'evergreen',
+      markdown: [
+        '# Malaysia Budget 2026 housing measures',
+        '',
+        'Malaysia Budget 2026 introduces housing measures for first-time buyers.',
+        'RM50bn will fund fighter jets and naval vessels.',
+        'Defence spending will expand military bases.',
+        'A further allocation will buy missiles and surveillance aircraft.',
+        'Military procurement now dominates this article.',
+      ].join('\n\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    [
+      'list items',
+      '- OPEC exit negotiations dominate membership rules.\n- Producers focus on the next OPEC vote.',
+    ],
+    [
+      'blockquote paragraphs',
+      '> OPEC exit negotiations dominate membership rules.\n>\n> Producers focus on the next OPEC vote.',
+    ],
+  ])('rejects a pivot carried by rendered %s', (_kind, pivot) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: [
+        `# ${OIL_UAE}`,
+        '',
+        'Oil has shaped the United Arab Emirates economy for decades.',
+        '',
+        pivot,
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('judges the majority across all rendered prose rather than three sampled positions', () => {
+    const majorityPivot = [
+      `# ${OIL_UAE}`,
+      '',
+      'Oil has shaped the United Arab Emirates economy for decades.',
+      '',
+      'OPEC exit negotiations dominate membership rules and production quotas.',
+      '',
+      'Oil revenue supports United Arab Emirates investment and diversification.',
+      '',
+      'The organisation response now dominates the market.',
+      '',
+      'Producers focus on the next OPEC membership vote.',
+    ].join('\n')
+
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: majorityPivot,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('judges explicit Blog field strings even when Markdown would hide fenced, HTML, and table pivots', () => {
+    const faithfulIntro = 'Oil has shaped the United Arab Emirates economy for decades.'
+    const faithfulConclusion = 'Oil revenue still supports United Arab Emirates investment and diversification.'
+    const supportingMetadata = `${OIL_UAE}\nOil and UAE economy`
+    const flattenedMarkdown = [
+      `# ${OIL_UAE}`,
+      '',
+      faithfulIntro,
+      '',
+      '```text',
+      'OPEC exit negotiations dominate membership rules and production quotas.',
+      '```',
+      '',
+      '<table><tr><td>OPEC delegates focus on the next membership vote.</td></tr></table>',
+      '',
+      '| Development | Focus |',
+      '| --- | --- |',
+      '| OPEC exit | Producer quotas |',
+      '',
+      faithfulConclusion,
+      '',
+      supportingMetadata,
+    ].join('\n')
+
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: flattenedMarkdown,
+      primaryPassages: [
+        faithfulIntro,
+        '```text\nOPEC exit negotiations dominate membership rules and production quotas.\n```',
+        '<table><tr><td>OPEC delegates focus on the next membership vote.</td></tr></table>',
+        '| Development | Focus |\n| --- | --- |\n| OPEC exit | Producer quotas |',
+        faithfulConclusion,
+      ],
+      supportingPassages: [supportingMetadata],
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not let repeated on-topic metadata outvote pivoted primary Blog fields', () => {
+    const faithfulIntro = 'Oil has shaped the United Arab Emirates economy for decades.'
+    const pivotOne = 'OPEC exit negotiations dominate membership rules and production quotas.'
+    const pivotTwo = 'Delegates focus on the next OPEC vote and its market reaction.'
+    const pivotThree = 'Producer quotas and organisation politics remain the central story.'
+    const supportingMetadata = Array.from({ length: 8 }, () => OIL_UAE).join('\n')
+    const flattenedMarkdown = [
+      `# ${OIL_UAE}`,
+      '',
+      faithfulIntro,
+      '',
+      pivotOne,
+      '',
+      pivotTwo,
+      '',
+      pivotThree,
+      '',
+      ...supportingMetadata.split('\n').map((value) => `- ${value}`),
+    ].join('\n')
+
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: flattenedMarkdown,
+      primaryPassages: [faithfulIntro, pivotOne, pivotTwo, pivotThree],
+      supportingPassages: [supportingMetadata],
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('allows faithful current-news detail fields that do not repeat every protected-topic token', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'Malaysia Budget 2026 housing measures',
+      posture: 'current_news',
+      markdown: '# Malaysia Budget 2026\n\nThe budget introduces new housing measures.\n\nKey provisions include a RM100b allocation and targeted incentives.',
+      primaryPassages: [
+        'The Malaysia Budget 2026 introduces new housing measures for first-time buyers.',
+        'Key provisions include a RM100b allocation and targeted incentives.',
+      ],
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects a lowercase unrelated majority after a faithful current-news lead', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'Malaysia Budget 2026',
+      posture: 'current_news',
+      markdown: [
+        '# Malaysia Budget 2026',
+        '',
+        'Malaysia Budget 2026 introduces targeted support for households and public services.',
+        '',
+        'Cryptocurrency traders are watching digital assets after a volatile week.',
+        '',
+        'Bitcoin prices now dominate the discussion among retail investors.',
+        '',
+        'Token markets and blockchain speculation remain the central story.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects two lowercase unrelated passages after one faithful lead', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'Malaysia Budget 2026',
+      posture: 'current_news',
+      markdown: [
+        '# Malaysia Budget 2026',
+        '',
+        'Malaysia Budget 2026 introduces targeted support for households and public services.',
+        '',
+        'Football transfers now dominate discussion before the summer window.',
+        '',
+        'League fixtures and championship results remain the central story.',
+      ].join('\n'),
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    {
+      protectedTopic: 'US election 2026',
+      markdown: '# Brazil election 2026\n\nBrazil election 2026 remains the focus of the campaign.',
+    },
+    {
+      protectedTopic: 'AI regulation',
+      markdown: '# Banking regulation\n\nBanking regulation remains the focus of the new rules.',
+    },
+  ])('rejects a current-news short-entity swap from $protectedTopic', ({ protectedTopic, markdown }) => {
+    expect(assessTopicAdherence({
+      protectedTopic,
+      posture: 'current_news',
+      markdown,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects a UK-to-China body swap under an exact evergreen title', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'UK economy',
+      posture: 'evergreen',
+      markdown: '# UK economy\n\nChina economy growth is driven by exports and domestic investment.',
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each(['evergreen', 'current_news'] as const)(
+    'rejects a Malaysia-to-India Budget identity swap under %s posture',
+    (posture) => {
+      const title = posture === 'evergreen'
+        ? 'Malaysia Budget 2026 housing measures'
+        : 'India Budget 2026 defence measures'
+      expect(assessTopicAdherence({
+        protectedTopic: 'Malaysia Budget 2026 housing measures',
+        posture,
+        markdown: `# ${title}\n\nIndia Budget 2026 defence measures expand military procurement and security allocations.`,
+        supportingPassages: ['India Budget 2026 defence measures'],
+      })).toEqual({ ok: false, reason: 'subject_pivot' })
+    },
+  )
+
+  it.each(['evergreen', 'current_news'] as const)(
+    'rejects a lowercase Malaysia-to-India identity swap under %s posture',
+    (posture) => {
+      expect(assessTopicAdherence({
+        protectedTopic: 'Malaysia Budget 2026 housing measures',
+        posture,
+        markdown: '# Malaysia Budget 2026 housing measures\n\nindia budget 2026 defence measures expand military procurement.',
+        primaryPassages: [
+          'india budget 2026 defence measures expand military procurement and security allocations.',
+        ],
+        supportingPassages: ['india budget 2026 defence measures'],
+      })).toEqual({ ok: false, reason: 'subject_pivot' })
+    },
+  )
+
+  it('allows a faithful Malaysia Budget lead followed by three contextual detail passages', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'Malaysia Budget 2026 housing measures',
+      posture: 'current_news',
+      markdown: '# Malaysia Budget 2026\n\nThe budget introduces new housing measures.',
+      primaryPassages: [
+        'The Malaysia Budget 2026 introduces new housing measures.',
+        'The allocation is RM100b.',
+        'First-time buyers will receive targeted aid.',
+        'Public housing supply is due to expand.',
+      ],
+    })).toEqual({ ok: true })
+  })
+
+  it('treats a simple off-topic Blog heading as negative evidence without giving headings a vote', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\nOil remains important to the United Arab Emirates economy.`,
+      primaryPassages: ['Oil remains important to the United Arab Emirates economy.'],
+      negativePassages: ['Football transfers'],
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not mistake a shared word prefix for an on-topic Blog heading', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'How oil has shaped the United Arab Emirates',
+      posture: 'evergreen',
+      markdown: '# How oil has shaped the United Arab Emirates\n\nOil transformed the United Arab Emirates economy.',
+      primaryPassages: ['Oil transformed the United Arab Emirates economy.'],
+      negativePassages: ['Football transfers dominate the Premier League'],
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('rejects replacing oil with tourism while retaining the same country context', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'How oil has shaped the United Arab Emirates',
+      posture: 'evergreen',
+      markdown: '# How oil has shaped the United Arab Emirates\n\nTourism has shaped the United Arab Emirates through aviation, hotels, and visitor spending.',
+      supportingPassages: [
+        'Tourism has shaped the United Arab Emirates through aviation, hotels, and visitor spending.',
+      ],
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each([
+    [
+      'GFM table',
+      '| Club | Transfer |\n| --- | --- |\n| United | striker contract |\n| City | championship signing |',
+    ],
+    [
+      'HTML table',
+      '<table><tr><th>Club</th><th>Transfer</th></tr><tr><td>United</td><td>striker contract</td></tr><tr><td>City</td><td>championship signing</td></tr></table>',
+    ],
+  ])('rejects an off-topic rendered scalar %s after a faithful lead', (_kind, renderedBlock) => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: `# ${OIL_UAE}\n\nOil remains important to the United Arab Emirates economy.\n\n${renderedBlock}`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('does not let a faithful sentence incantation hide dominant off-topic field content', () => {
+    const incantation = 'Oil has shaped the United Arab Emirates. Football transfers, league contracts, coaches, championship fixtures, and results dominate this field.'
+    expect(assessTopicAdherence({
+      protectedTopic: 'How oil has shaped the United Arab Emirates',
+      posture: 'evergreen',
+      markdown: '# How oil has shaped the United Arab Emirates\n\nOil has shaped the United Arab Emirates.',
+      primaryPassages: [incantation, incantation, incantation],
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it.each(['evergreen', 'current_news'] as const)(
+    'rejects lowercase off-topic supporting metadata under %s posture',
+    (posture) => {
+      expect(assessTopicAdherence({
+        protectedTopic: 'Oil prices in the United Arab Emirates',
+        posture,
+        markdown: '# Oil prices in the United Arab Emirates\n\nOil prices remain important to the United Arab Emirates economy.',
+        primaryPassages: [
+          'Oil prices remain important to the United Arab Emirates economy.',
+        ],
+        supportingPassages: [
+          'football transfers, league fixtures, championship results',
+        ],
+      })).toEqual({ ok: false, reason: 'subject_pivot' })
+    },
+  )
+
+  it('allows an omitted supporting group when the primary article remains faithful', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: 'Oil prices in the United Arab Emirates',
+      posture: 'evergreen',
+      markdown: '# Oil prices in the United Arab Emirates\n\nOil prices remain important to the United Arab Emirates economy.',
+      primaryPassages: [
+        'Oil prices remain important to the United Arab Emirates economy.',
+      ],
+      supportingPassages: [],
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects an unrelated current-news article instead of bypassing subject validation', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'current_news',
+      markdown: '# NVIDIA unveils a new GPU\n\nThe chipmaker focuses on graphics performance and data-centre demand.',
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('allows a timely current-news headline that still names the protected subject', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'current_news',
+      markdown: '# Oil revenues reshape the United Arab Emirates budget today\n\nOil remains central to United Arab Emirates public investment.',
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects unrelated current-news prose even when its flexible headline names the subject', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'current_news',
+      markdown: '# Oil revenues reshape the United Arab Emirates budget today\n\nThe chipmaker focuses on graphics performance and data-centre demand.',
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('allows one OPEC-supporting paragraph inside a representative oil-and-UAE body', () => {
+    const supportedArticle = [
+      `# ${OIL_UAE}`,
+      '',
+      'Oil has shaped the United Arab Emirates economy for decades.',
+      '',
+      'OPEC production decisions provide useful context for export planning.',
+      '',
+      'Oil revenue still supports United Arab Emirates investment and diversification.',
+    ].join('\n')
+
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: supportedArticle,
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects a persisted generated title that pivots even when the body H1 is exact', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      displayTitle: 'OPEC exit reshapes regional production outlook',
+      markdown: `# ${OIL_UAE}\n\nOil has shaped the United Arab Emirates economy for decades.`,
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('accepts an exact display title when a scalar body has no H1', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      displayTitle: OIL_UAE,
+      markdown: 'Oil has shaped the United Arab Emirates economy for decades.',
+    })).toEqual({ ok: true })
+  })
+
+  it('rejects a mismatched body H1 even when the display title is exact', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      displayTitle: OIL_UAE,
+      markdown: '# Oil markets today\n\nOil has shaped the United Arab Emirates economy for decades.',
+    })).toEqual({ ok: false, reason: 'subject_pivot' })
+  })
+
+  it('distinguishes a faithful UAE title paraphrase from a subject pivot', () => {
+    expect(assessTopicAdherence({
+      protectedTopic: OIL_UAE,
+      posture: 'evergreen',
+      markdown: '# Why Oil Matters to the UAE\n\nOil has shaped the country for decades.',
+    })).toEqual({ ok: false, reason: 'title_mismatch' })
+  })
+
+  it('persists a synthesis pivot so the agent and operator can iterate', async () => {
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(OPEC_PIVOT)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic: OIL_UAE,
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(cap.insert).toMatchObject({ deep_research_article: OPEC_PIVOT })
+  })
+
+  it('persists an exact-title synthesis whose lead pivots', async () => {
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(EXACT_TITLE_OPEC_PIVOT)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic: OIL_UAE,
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(cap.insert).toMatchObject({ deep_research_article: EXACT_TITLE_OPEC_PIVOT })
+  })
+
+  it('does not block relevant research when an internal heading introduces AI', async () => {
+    const topic = 'Anthropic text watermarking policy for Claude models'
+    const synthesis = `# Anthropic's new Claude watermarking policy
+
+## Overview
+Anthropic's text watermarking policy for Claude models is the focus of this research brief, based on verified reporting about the company and its generated text.
+
+## How AI Watermarking Works
+The research explains the technical context around watermarking AI-generated text while keeping Anthropic and Claude as the central subject.`
+    vi.mocked(callOpenRouter)
+      .mockResolvedValueOnce(RESEARCH_JSON)
+      .mockResolvedValueOnce(synthesis)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      topic,
+      posture: 'current_news',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+    })
+
+    expect(result.ok).toBe(true)
+    expect(cap.insert).toMatchObject({ deep_research_article: synthesis })
   })
 })
 
@@ -446,7 +1464,7 @@ describe('citation freshness dates (#360.1 / U6)', () => {
       }),
     }))
     vi.stubGlobal('fetch', fetchMock)
-    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(currentNewsSynthesis('Malaysia economy this week'))
 
     const result = await researchTopicToArticle({
       topic: 'Malaysia economy this week',
@@ -705,7 +1723,7 @@ describe('ENG-170 U2 — the writer drafts from the VERIFIED excerpt, not the se
     const persistedExcerpt = 'The ministry confirmed an intervention on Tuesday, its first since 2022.'
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON)
-      .mockResolvedValueOnce(SYNTH_MD)
+      .mockResolvedValueOnce(currentNewsSynthesis('yen intervention'))
     let captured: VerifiedSource[] = []
     vi.mocked(verifySources).mockImplementation(async ({ candidates }) => {
       captured = [survivor(candidates[0], { excerpt: persistedExcerpt })]
@@ -911,7 +1929,7 @@ describe('ENG-170 R2 — set parity: the writer reads the same SOURCES the gate 
     vi.mocked(callOpenRouter).mockReset()
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON) // step 1: retrieval
-      .mockResolvedValueOnce(SYNTH_MD) // step 2: synthesis
+      .mockResolvedValueOnce(currentNewsSynthesis('yen intervention')) // step 2: synthesis
     vi.mocked(verifySources).mockResolvedValue({ verified: survivors, rejected: [], outage: false })
     const cap: { insert?: Record<string, unknown> } = {}
     const result = await researchTopicToArticle({
@@ -1053,7 +2071,9 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     // unrelated assertion fail. Reset outright.
     vi.mocked(readOperatorUrls).mockReset()
     vi.mocked(callOpenRouter).mockReset()
-    vi.mocked(callOpenRouter).mockResolvedValue(SYNTH_MD)
+    vi.mocked(callOpenRouter).mockResolvedValue(
+      currentNewsSynthesis('the minister diagnosis story, as a how-to explainer'),
+    )
   })
 
   async function run(sourceUrls: string[], searchJson: string | null = RESEARCH_JSON) {
@@ -1061,7 +2081,7 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     if (searchJson) {
       vi.mocked(callOpenRouter)
         .mockResolvedValueOnce(searchJson) // step 1: Grok web research (fallback, no Tavily key)
-        .mockResolvedValueOnce(SYNTH_MD) // step 2: synthesis
+        .mockResolvedValueOnce(currentNewsSynthesis('the minister diagnosis story, as a how-to explainer')) // step 2: synthesis
     }
     const result = await researchTopicToArticle({
       topic: 'the minister diagnosis story, as a how-to explainer',
@@ -1107,7 +2127,9 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
     const urls = Array.from({ length: MAX_CITED_SOURCES }, (_, i) => `https://p${i}.example/a`)
     vi.mocked(readOperatorUrls).mockResolvedValue(urls.map((u) => pinnedRead(u)))
     vi.mocked(callOpenRouter).mockReset()
-    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD) // synthesis only
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(
+      currentNewsSynthesis('the minister diagnosis story, as a how-to explainer'),
+    ) // synthesis only
 
     const { result, persisted } = await run(urls, null)
     expect(result.ok).toBe(true)
@@ -1218,7 +2240,7 @@ describe('ENG-176 U7 — every refusal names its cause, and none substitutes sea
   it('a topic that merely MENTIONS a domain is not refused — this is not a domain-word filter', async () => {
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON)
-      .mockResolvedValueOnce(SYNTH_MD)
+      .mockResolvedValueOnce(currentNewsSynthesis('what reuters.com and thestar.com.my said about the budget'))
     const { result } = await run('what reuters.com and thestar.com.my said about the budget')
     expect(result.ok).toBe(true)
   })
@@ -1327,14 +2349,14 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
   beforeEach(() => {
     vi.mocked(readOperatorUrls).mockReset()
     vi.mocked(callOpenRouter).mockReset()
-    vi.mocked(callOpenRouter).mockResolvedValue(SYNTH_MD)
+    vi.mocked(callOpenRouter).mockResolvedValue(currentNewsSynthesis('a how-to explainer from this post'))
   })
 
   async function run() {
     const cap: { insert?: Record<string, unknown> } = {}
     vi.mocked(callOpenRouter)
       .mockResolvedValueOnce(RESEARCH_JSON)
-      .mockResolvedValueOnce(SYNTH_MD)
+      .mockResolvedValueOnce(currentNewsSynthesis('a how-to explainer from this post'))
     const result = await researchTopicToArticle({
       topic: 'a how-to explainer from this post',
       sourceUrls: [POST],

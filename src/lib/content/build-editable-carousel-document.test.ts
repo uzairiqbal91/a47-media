@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest'
+import { buildEditableCarouselDocument } from './build-editable-carousel-document'
+import type { CarouselRenderInput } from './carousel-render-contract'
+
+function input(photo = 'https://assets.example/photo.webp', logo = 'https://assets.example/logo.png'): CarouselRenderInput {
+  return {
+    runId: 'run-1', contentOutputId: 'output-1', width: 1080, height: 1350,
+    theme: {
+      background: '#09080a', surface: '#111111', foreground: '#ffffff', muted: '#999999', accent: '#c33436',
+      headingFont: 'Montserrat', headingFontWeight: 700, bodyFont: 'Montserrat', accentFont: 'Montserrat',
+      brandName: 'A47', brandMarkUrl: logo,
+    },
+    styleProfile: {
+      version: 16, source: 'fallback', confidence: 1, warnings: [], referenceAssetIds: [],
+      referenceSequence: [], semanticPalette: undefined,
+      slideArchetypes: [{
+        id: 'cover', role: 'cover', confidence: 1, mediaMode: 'full_bleed',
+        slots: {
+          headline: { presence: 'required', box: { x: .08, y: .7, width: .84, height: .2 }, align: 'left', verticalAlign: 'top', targetLines: 3, minLines: 1, maxLines: 4, minWords: 1, maxWords: 20, overflow: 'rewrite', typography: { family: 'sans', sizePx: 64, weight: 700, lineHeight: 1.05, letterSpacingEm: 0 } },
+          body: { presence: 'optional', box: { x: .08, y: .9, width: .84, height: .05 }, align: 'left', verticalAlign: 'top', targetLines: 1, minLines: 0, maxLines: 2, minWords: 0, maxWords: 20, overflow: 'hide_optional' },
+        },
+      }],
+    } as unknown as CarouselRenderInput['styleProfile'],
+    slides: [{ position: 1, kind: 'cover', headline: 'After 22 Years, Loke Steps Down', highlightPhrase: 'Steps Down', resolvedImageUrl: photo, asset: { assetType: 'real_photo', reasonCode: 'operator_source_primary_image' } }],
+  }
+}
+
+const variant = { id: 'variant-1', method: 'ai_reference' as const, imageUrls: ['https://assets.example/seedream.png'] }
+
+describe('buildEditableCarouselDocument', () => {
+  it('builds a layered document from structured copy and clean brand assets', () => {
+    const document = buildEditableCarouselDocument({ input: input(), variant })
+    expect(document.classification).toBe('layered')
+    expect(document.slides[0].elements.map((element) => element.name)).toEqual([
+      'Content photo', 'Text panel', 'Headline', 'Workspace primary logo',
+    ])
+    const headline = document.slides[0].elements.find((element) => element.type === 'text')
+    expect(headline?.type === 'text' && headline.spans).toEqual([])
+    expect(document.slides[0].elements.some((element) => element.type === 'image' && element.src === variant.imageUrls[0])).toBe(false)
+    expect(document.slides[0].elements.some((element) => element.type === 'image' && element.src === 'https://assets.example/photo.webp')).toBe(true)
+    expect(document.slides[0].elements.find((element) => element.name === 'Text panel')).toMatchObject({
+      box: { y: 0.62, height: 0.38 },
+    })
+  })
+
+  it('exports the detected font instead of applying a Canva-specific remap', () => {
+    const value = input()
+    value.theme.headingFont = 'Arial Black, Impact, Arial, sans-serif'
+    value.theme.headingFontResolvedName = 'Saira SemiCondensed'
+    value.theme.headingFontMatched = false
+    const document = buildEditableCarouselDocument({ input: value, variant })
+    expect(document.classification).toBe('layered')
+    expect(document.warnings).not.toContain('heading_font_substitution')
+    expect(document.slides[0].elements.find((element) => element.name === 'Headline')).toMatchObject({
+      detectedFontFamily: 'Arial Black',
+      fontFamily: 'Arial Black',
+      fontSelection: 'exact',
+      requestedFontSizePx: 64,
+    })
+  })
+
+  it('reuses the selected AI variant typography instead of current brand setup', () => {
+    const value = input()
+    value.theme.headingFont = 'Bitcount Prop Single Cursive'
+    const document = buildEditableCarouselDocument({
+      input: value,
+      variant: {
+        ...variant,
+        renderMetadata: {
+          typography_mode: 'adapt_brand_to_reference',
+          slides: [{
+            typography_resolution: {
+              mode: 'adapt_brand_to_reference', role: 'heading',
+              detected: { familyCategory: 'condensed_sans', sizePx: 60, weight: 700, style: 'normal', lineHeight: 1.2, letterSpacingEm: 0 },
+              selected: { family: 'Saira SemiCondensed', source: 'system_catalog', weight: 700, style: 'normal' },
+              compatibility: 'exact', score: 100, enforcement: 'strong',
+            },
+          }],
+        },
+      },
+    })
+    expect(document.slides[0].elements.find((element) => element.name === 'Headline')).toMatchObject({
+      detectedFontFamily: 'condensed_sans',
+      fontFamily: 'Saira SemiCondensed',
+      requestedFontSizePx: 60,
+      fontWeight: 700,
+      lineHeight: 1.2,
+    })
+  })
+
+  it('colours a headline phrase only with explicit headline-local accent evidence', () => {
+    const value = input()
+    value.styleProfile.referenceSequence = [{
+      position: 1,
+      archetypeId: 'cover',
+      layout: {
+        source: 'reconciled_component_analysis', confidence: 1, warnings: [],
+        headlineHighlightMode: 'accent_text',
+      },
+    }]
+    const document = buildEditableCarouselDocument({ input: value, variant })
+    const headline = document.slides[0].elements.find((element) => element.name === 'Headline')
+    expect(headline?.type === 'text' && headline.spans.some((span) => span.color === '#c33436')).toBe(true)
+  })
+
+  it('reduces the selected font size when editable copy would exceed its box', () => {
+    const value = input()
+    value.slides[0].headline = 'A much longer editable headline that must remain inside a deliberately shallow text box'
+    const document = buildEditableCarouselDocument({ input: value, variant })
+    const headline = document.slides[0].elements.find((element) => element.name === 'Headline')
+    expect(headline?.type === 'text' && headline.fontSizePx).toBeLessThan(64)
+  })
+
+  it('uses flattened Seedream artwork only as a partial fallback and does not duplicate its baked logo', () => {
+    const document = buildEditableCarouselDocument({ input: input('', 'https://assets.example/logo.png'), variant })
+    expect(document.classification).toBe('partial')
+    expect(document.reasonCodes).toContain('clean_source_photo_missing')
+    expect(document.slides[0].elements[0]).toMatchObject({ name: 'Flattened AI artwork fallback', locked: false })
+    expect(document.slides[0].elements.some((element) => element.name === 'Workspace primary logo')).toBe(false)
+  })
+
+  it('blocks layered classification when the workspace logo is absent', () => {
+    const document = buildEditableCarouselDocument({ input: input('https://assets.example/photo.webp', ''), variant })
+    expect(document.classification).toBe('unavailable')
+    expect(document.reasonCodes).toContain('workspace_logo_missing')
+  })
+
+  it('preserves body, eyebrow, attribution, and source copy as editable text', () => {
+    const value = input()
+    Object.assign(value.slides[0], {
+      eyebrow: 'Leadership',
+      body: 'The party will elect a new leader.',
+      attribution: 'According to party officials',
+      sourceLine: 'Source: The Straits Times',
+    })
+    const document = buildEditableCarouselDocument({ input: value, variant })
+    expect(document.slides[0].elements.filter((element) => element.type === 'text').map((element) => element.name))
+      .toEqual(['Headline', 'Eyebrow', 'Body', 'Attribution', 'Source footer'])
+  })
+
+  it('marks a slide unavailable when neither a clean photo nor flattened fallback exists', () => {
+    const document = buildEditableCarouselDocument({
+      input: input('', 'https://assets.example/logo.png'),
+      variant: { ...variant, imageUrls: [] },
+    })
+    expect(document.classification).toBe('unavailable')
+    expect(document.reasonCodes).toContain('slide_asset_missing')
+  })
+})

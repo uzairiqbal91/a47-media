@@ -10,7 +10,6 @@ import {
   READ_IMAGE_URL_CREDIT_COST,
   WATCH_VIDEO_CREDIT_COST,
 } from '@/lib/agent/tool-costs'
-
 import type {
   AgentToolRegistration,
   RegistrationInput,
@@ -29,6 +28,74 @@ const workflowHttpUrl = (description?: string) => {
   return description ? schema.describe(description) : schema
 }
 
+const pipelineTextKind = z.enum(['article', 'non_article']).describe(
+  'Required for every new text request: article for reader-facing reported/editorial articles; non_article for scripts, captions, poems, social posts, newsletters, threads, and every other written form. Omit for non-text modalities.',
+)
+const pipelineInputShape = {
+  article_id: id('The news_id of the article to use'),
+  format_description: z.string().describe(
+    'The operator\'s desired format, in your words, as specifically as they expressed it.',
+  ),
+  target_words: z.number().optional().describe(
+    'Optional approximate length in words for text.',
+  ),
+  target_slides: z.number().optional().describe(
+    'Optional slide count for a carousel.',
+  ),
+  target_seconds: z.number().optional().describe(
+    'Optional duration in seconds for audio.',
+  ),
+  reference_images: z.array(z.string().trim().min(1).max(4_000)).max(6).optional().describe(
+    'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
+  ),
+}
+const currentPipelineInputShape = {
+  ...pipelineInputShape,
+  format_description: z.string().trim().min(1).describe(
+    'The operator\'s desired format, in your words, as specifically as they expressed it.',
+  ),
+  // ENG-197's carousel controls live on the CURRENT (v2) shape only. `legacyPipelineInputSchema`
+  // replays v1 inputs, which predate these fields and must keep validating exactly as they did.
+  target_slides: z.number().optional().describe(
+    'Optional slide count for a carousel. With a selected style, exact_reference uses the reference count even when this differs.',
+  ),
+  carousel_fidelity_mode: z.enum(['exact_reference', 'brand_adapted']).optional().describe(
+    'Selected-style count policy for carousels. exact_reference (default) preserves the selected carousel count and position mapping. brand_adapted honors target_slides by extrapolating the brand design language and is not an exact structural match.',
+  ),
+  acknowledge_style_count_mismatch: z.boolean().optional().describe(
+    'Set true only after the operator explicitly chooses brand_adapted despite being told that a different target_slides count cannot match the selected reference position-for-position.',
+  ),
+  carousel_render_method: z.enum(['html_css', 'ai_reference', 'compare']).optional().describe(
+    'How carousel pixels should be produced. html_css is deterministic and remains the default; ai_reference generates a whole slide while conditioning on the selected reference images; compare produces both and keeps HTML/CSS selected until the operator chooses otherwise.',
+  ),
+  carousel_image_model: z.enum(['auto', 'gpt-image-2', 'nano-banana-pro', 'seedream', 'seedream-pro']).optional().describe(
+    'Whole-slide AI model for ai_reference or compare. Choose seedream-pro when the operator wants the selected visual references followed closely or expects later point/bounding-box edits. If an explicit non-auto model is provided without carousel_render_method, ai_reference is implied. Explicit selections never silently fall back to another provider.',
+  ),
+}
+const legacyPipelineInputSchema = z.object({
+  ...pipelineInputShape,
+  modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
+    'Which kind of content to produce — this selects the generation machinery, not the exact format.',
+  ),
+  text_kind: pipelineTextKind.optional(),
+})
+const currentPipelineInputSchema = z.discriminatedUnion('modality', [
+  z.object({
+    ...currentPipelineInputShape,
+    modality: z.literal('text').describe(
+      'Written content. text_kind is required so article safeguards cannot be bypassed.',
+    ),
+    text_kind: pipelineTextKind,
+  }),
+  z.object({
+    ...currentPipelineInputShape,
+    modality: z.enum(['carousel', 'audio', 'image']).describe(
+      'Non-text generation machinery.',
+    ),
+    text_kind: pipelineTextKind.optional(),
+  }),
+])
+
 export function createAgentToolRegistry(
   register: (input: RegistrationInput) => AgentToolRegistration<unknown, unknown>,
 ) {
@@ -36,7 +103,7 @@ export function createAgentToolRegistry(
     register({
       name: 'research_topic',
       description:
-        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. This is your PRIMARY way to source content: it pulls current, real information from the open web (not the limited pre-indexed article library), so use it for any topic the operator names — including local, niche, or very recent stories the library would not have. Returns an article_id to pass to generate_full_pipeline.',
+        'Research a topic with LIVE WEB SEARCH and create a source article for content generation. Live research gathers verified evidence; it does not automatically turn the operator\'s subject into a breaking-news story. This is your PRIMARY way to source content for any topic the operator names, including evergreen, local, niche, or very recent subjects. Returns an article_id to pass to generate_full_pipeline.',
       inputSchema: z.object({
         topic: z.string().trim().min(3).max(200).describe(
           'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news".',
@@ -45,6 +112,9 @@ export function createAgentToolRegistry(
           .max(10)
           .optional()
           .describe('Operator-pasted source URLs that research must read and preserve as sources.'),
+        research_posture: z.enum(['evergreen', 'current_news'])
+          .optional()
+          .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',
@@ -64,29 +134,11 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'generate_full_pipeline',
+      version: 2,
+      replayInputSchemas: { 1: legacyPipelineInputSchema },
       description:
         'Generate content from an article through the full pipeline (select angle, storyboard, generate). You choose the MODALITY (which machinery runs) and describe the exact format the operator asked for. For text (modality "text") you are NOT limited to a fixed list — produce ANY written form the operator wants. Put their request verbatim in format_description. Use "carousel" for multi-slide graphics, "image" for a single graphic/infographic, "audio" for a podcast/voice piece. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
-      inputSchema: z.object({
-        article_id: id('The news_id of the article to use'),
-        modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
-          'Which kind of content to produce — this selects the generation machinery, not the exact format.',
-        ),
-        format_description: z.string().describe(
-          'The operator\'s desired format, in your words, as specifically as they expressed it.',
-        ),
-        target_words: z.number().optional().describe(
-          'Optional approximate length in words for text.',
-        ),
-        target_slides: z.number().optional().describe(
-          'Optional slide count for a carousel.',
-        ),
-        target_seconds: z.number().optional().describe(
-          'Optional duration in seconds for audio.',
-        ),
-        reference_images: z.array(z.string().trim().min(1).max(4_000)).max(6).optional().describe(
-          'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
-        ),
-      }),
+      inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: [
@@ -100,6 +152,49 @@ export function createAgentToolRegistry(
         'synthesize-audio',
         'finalize',
       ],
+    }),
+    register({
+      name: 'edit_carousel_image',
+      description:
+        'Edit one already-generated AI carousel slide with Seedream 5.0 Pro. Use a point for a precise add/replace near one location, or a bounding box to replace/remove a bounded region. Coordinates are normalized integers from 0 to 999, measured from the upper-left of the slide. This creates a new flattened review variant; it never overwrites or selects the source variant.',
+      inputSchema: z.object({
+        content_output_id: id('The carousel content output ID'),
+        variant_id: workflowUuid('The existing AI + references render variant to edit'),
+        slide_number: z.number().int().min(1).max(20).describe('One-based slide number to edit'),
+        instruction: z.string().trim().min(3).max(1_000).describe(
+          'The exact localized change. State what should change and what nearby content must remain unchanged.',
+        ),
+        selection: z.discriminatedUnion('type', [
+          z.object({
+            type: z.literal('point'),
+            x: z.number().int().min(0).max(999),
+            y: z.number().int().min(0).max(999),
+          }).strict(),
+          z.object({
+            type: z.literal('bbox'),
+            x1: z.number().int().min(0).max(999),
+            y1: z.number().int().min(0).max(999),
+            x2: z.number().int().min(0).max(999),
+            y2: z.number().int().min(0).max(999),
+          }).strict().refine(
+            (value) => value.x1 < value.x2 && value.y1 < value.y2,
+            'Bounding box must have positive width and height.',
+          ),
+        ]).describe('Normalized edit target. The upper-left is 0,0 and the lower-right is 999,999.'),
+        protected_areas: z.array(z.object({
+          type: z.literal('bbox'),
+          x1: z.number().int().min(0).max(999),
+          y1: z.number().int().min(0).max(999),
+          x2: z.number().int().min(0).max(999),
+          y2: z.number().int().min(0).max(999),
+        }).strict().refine(
+          (value) => value.x1 < value.x2 && value.y1 < value.y2,
+          'Protected bounding box must have positive width and height.',
+        )).max(5).optional().describe('Optional regions that must not change.'),
+      }),
+      executionClass: 'external_effect', approval: 'never', availability: 'default',
+      maxCredits: 1, timeoutMs: 300_000, retry: 'proven_pre_submit_only',
+      operationKeys: ['edit_image'],
     }),
     register({
       name: 'get_workspace_status',

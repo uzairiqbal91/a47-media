@@ -36,6 +36,7 @@ const SHA1 = createHash('sha1').update(IMAGE_BYTES).digest('hex')
 function makeClient(opts: { existingAsset?: boolean; downloadFails?: boolean }) {
   const uploads: Array<{ bucket: string; path: string }> = []
   const inserts: Array<Record<string, unknown>> = []
+  const upserts: Array<{ table: string; row: Record<string, unknown> }> = []
   const b: Record<string, unknown> = {}
   let table = ''
   b.from = (t: string) => { table = t; return b }
@@ -45,8 +46,18 @@ function makeClient(opts: { existingAsset?: boolean; downloadFails?: boolean }) 
   b.single = async () =>
     table === 'client_workspaces' ? { data: { brand_kit_id: KIT }, error: null } : { data: null, error: null }
   b.maybeSingle = async () => ({ data: opts.existingAsset ? { id: 'asset-1' } : null, error: null })
+  // ENG-197 made `persistAsset` read the new row's id back (`.insert().select('id').maybeSingle()`)
+  // so it can attach a `brand_kit_asset_sources` provenance row. The mock has to offer that chain,
+  // or every caller of persistAsset 500s here while working fine against real PostgREST.
   b.insert = (row: Record<string, unknown>) => {
     inserts.push(row)
+    return {
+      error: null,
+      select: () => ({ maybeSingle: async () => ({ data: { id: 'asset-new' }, error: null }) }),
+    }
+  }
+  b.upsert = (row: Record<string, unknown>) => {
+    upserts.push({ table, row })
     return { error: null }
   }
   const client = {
@@ -66,7 +77,7 @@ function makeClient(opts: { existingAsset?: boolean; downloadFails?: boolean }) 
       }),
     },
   }
-  return { client, uploads, inserts }
+  return { client, uploads, inserts, upserts }
 }
 
 let uploads: Array<{ bucket: string; path: string }>

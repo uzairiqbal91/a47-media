@@ -310,6 +310,7 @@ export interface NewsArticle {
   source_type?: 'editorial' | 'user_search' | 'user_topic'
   publisher_id?: string
   search_keyword?: string
+  research_posture?: 'evergreen' | 'current_news' | null
   original_url?: string
   topic_tags?: string[] | null
 }
@@ -3608,6 +3609,18 @@ export type Database = {
           client_confirmation_recorded_by: string | null
           client_confirmation_recorded_by_name: string | null
           client_confirmation_note: string | null
+          writer_max_sentence_words: number | null
+          writer_max_paragraph_sentences: number | null
+          writer_max_paragraph_words: number | null
+          writer_forbid_body_questions: boolean | null
+          writer_forbid_body_exclamations: boolean | null
+          writer_opening_summary_enabled: boolean | null
+          writer_opening_summary_bullet_count: number | null
+          writer_opening_summary_max_words_per_bullet: number | null
+          writer_research_posture: string | null
+          writer_constraints_confirmed_at: string | null
+          writer_constraints_confirmed_by: string | null
+          writer_constraints_confirmed_by_name: string | null
           json_payload: Json | null
           lens_id: string
           lens_type: string
@@ -3624,6 +3637,18 @@ export type Database = {
           client_confirmation_recorded_by?: string | null
           client_confirmation_recorded_by_name?: string | null
           client_confirmation_note?: string | null
+          writer_max_sentence_words?: number | null
+          writer_max_paragraph_sentences?: number | null
+          writer_max_paragraph_words?: number | null
+          writer_forbid_body_questions?: boolean | null
+          writer_forbid_body_exclamations?: boolean | null
+          writer_opening_summary_enabled?: boolean | null
+          writer_opening_summary_bullet_count?: number | null
+          writer_opening_summary_max_words_per_bullet?: number | null
+          writer_research_posture?: string | null
+          writer_constraints_confirmed_at?: string | null
+          writer_constraints_confirmed_by?: string | null
+          writer_constraints_confirmed_by_name?: string | null
           json_payload?: Json | null
           lens_id: string
           lens_type?: string
@@ -3640,6 +3665,18 @@ export type Database = {
           client_confirmation_recorded_by?: string | null
           client_confirmation_recorded_by_name?: string | null
           client_confirmation_note?: string | null
+          writer_max_sentence_words?: number | null
+          writer_max_paragraph_sentences?: number | null
+          writer_max_paragraph_words?: number | null
+          writer_forbid_body_questions?: boolean | null
+          writer_forbid_body_exclamations?: boolean | null
+          writer_opening_summary_enabled?: boolean | null
+          writer_opening_summary_bullet_count?: number | null
+          writer_opening_summary_max_words_per_bullet?: number | null
+          writer_research_posture?: string | null
+          writer_constraints_confirmed_at?: string | null
+          writer_constraints_confirmed_by?: string | null
+          writer_constraints_confirmed_by_name?: string | null
           json_payload?: Json | null
           lens_id?: string
           lens_type?: string
@@ -3723,6 +3760,7 @@ export type Database = {
           original_url: string | null
           podcast_text: string | null
           publisher_id: string | null
+          research_posture: string | null
           search_keyword: string | null
           search_tsv: unknown
           signal: string | null
@@ -3756,6 +3794,7 @@ export type Database = {
           original_url?: string | null
           podcast_text?: string | null
           publisher_id?: string | null
+          research_posture?: string | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null
@@ -3789,6 +3828,7 @@ export type Database = {
           original_url?: string | null
           podcast_text?: string | null
           publisher_id?: string | null
+          research_posture?: string | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null
@@ -5851,6 +5891,15 @@ export type Database = {
           p_description?: string
           p_publisher_id: string
           p_related_id?: string
+        }
+        Returns: number
+      }
+      adjust_ai_video_credits: {
+        Args: {
+          p_amount: number
+          p_description?: string
+          p_publisher_id: string
+          p_video_gen_id: string
         }
         Returns: number
       }

@@ -1,0 +1,17 @@
+{
+  "username": "fixture_brand",
+  "fullName": "Fixture Brand",
+  "biography": "Sanitized public-profile fixture",
+  "profilePicUrlHD": "https://scontent.cdninstagram.com/v/avatar.jpg",
+  "latestPosts": [
+    {
+      "displayUrl": "https://scontent.cdninstagram.com/v/single-cover.jpg",
+      "images": [
+        "https://scontent.cdninstagram.com/v/single-cover.jpg"
+      ],
+      "caption": "A single-image post",
+      "timestamp": "2026-07-26T10:00:00.000Z",
+      "url": "https://www.instagram.com/p/SINGLE001/"
+    }
+  ]
+}

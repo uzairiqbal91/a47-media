@@ -14,6 +14,28 @@ const sourceOutputSchema = z.looseObject({
 })
 const statusValue = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const looseStatusObject = z.record(z.string(), statusValue)
+const carouselStyleContractOutputSchema = z.object({
+  slideCount: z.number().int().min(1).max(20),
+  requestedSlideCount: z.number().int().min(1).max(20),
+  requestedSlideCountSource: z.enum(['operator_request', 'format_preset', 'system_default']),
+  selectedReferenceCount: z.number().int().min(0).max(20),
+  referenceSlideCount: z.number().int().min(0).max(100),
+  referenceComplete: z.boolean().nullable(),
+  source: z.enum(['selected_style', 'request_or_preset']),
+  fidelityMode: z.enum(['exact_reference', 'brand_adapted']),
+  countMismatch: z.boolean(),
+  exactPositionMapping: z.boolean(),
+  reasonCode: z.enum([
+    'selected_style_slide_count_enforced',
+    'selected_style_count_defaulted',
+    'selected_style_count_matches',
+    'selected_style_count_override_confirmed',
+    'brand_adapted_acknowledgement_missing',
+    'partial_style_reference_adapted',
+    'no_selected_style_count',
+  ]),
+  warning: z.string().max(1_000).nullable(),
+})
 
 function outputSchema<D extends z.ZodTypeAny>(
   data: D,
@@ -60,6 +82,16 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     queuedWork: z.literal('graphic_image').optional(),
     status: z.literal('queued').optional(),
     note: z.string().max(8_000).optional(),
+    carouselStyleContract: carouselStyleContractOutputSchema.optional(),
+  })),
+  edit_carousel_image: outputSchema(z.object({
+    contentOutputId: z.string(),
+    sourceVariantId: z.string(),
+    variantId: z.string(),
+    slideNumber: z.number().int().min(1).max(20),
+    status: z.literal('needs_review'),
+    selected: z.literal(false),
+    model: z.literal('seedream-pro'),
   })),
   get_workspace_status: outputSchema(z.object({
     stats: looseStatusObject,
@@ -415,6 +447,29 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     queuedWork: safeOptional(safeValue(z.literal('graphic_image'))),
     status: safeOptional(safeValue(z.literal('queued'))),
     note: safeOptional(safeText),
+    carouselStyleContract: safeOptional(safeObject({
+      slideCount: safeCount,
+      requestedSlideCount: safeCount,
+      requestedSlideCountSource: safeStatus,
+      selectedReferenceCount: safeCount,
+      referenceSlideCount: safeCount,
+      referenceComplete: safeNullable(safeBoolean),
+      source: safeStatus,
+      fidelityMode: safeStatus,
+      countMismatch: safeBoolean,
+      exactPositionMapping: safeBoolean,
+      reasonCode: safeStatus,
+      warning: safeNullable(safeString(1_000)),
+    })),
+  })),
+  edit_carousel_image: safeOutputContract(safeObject({
+    contentOutputId: safeId,
+    sourceVariantId: safeId,
+    variantId: safeId,
+    slideNumber: safeValue(z.number().int().min(1).max(20)),
+    status: safeValue(z.literal('needs_review')),
+    selected: safeValue(z.literal(false)),
+    model: safeValue(z.literal('seedream-pro')),
   })),
   get_workspace_status: safeOutputContract(safeObject({
     stats: safeObject({

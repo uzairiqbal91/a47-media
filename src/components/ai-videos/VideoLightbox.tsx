@@ -430,6 +430,10 @@ export function VideoLightbox({
               <span>{timestamp}</span>
               <span>&middot;</span>
               <span>{index + 1} / {videos.length}</span>
+              <span>&middot;</span>
+              <span>
+                {video.credit_cost} {video.credit_cost === 1 ? 'credit' : 'credits'} {video.credits_refunded ? 'refunded' : 'charged'}
+              </span>
             </div>
 
             {/* Action bar */}
@@ -514,7 +518,7 @@ export function VideoLightbox({
 // ── Failed View ──────────────────────────────────────────────
 
 function FailedView({ video }: { video: AiVideoGeneration }) {
-  const { label, suggestion } = categorizeVideoError(video.error_message)
+  const { label, suggestion } = categorizeVideoError(video.error_message, video.model)
 
   return (
     <div className="w-80 bg-destructive/10 border border-destructive/20 rounded-lg flex flex-col items-center justify-center gap-3 text-center p-6">

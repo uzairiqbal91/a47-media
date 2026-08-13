@@ -1,6 +1,6 @@
 /**
  * GPT Image 2 provider wrapper.
- * Calls OpenRouter's openai/gpt-5.4-image-2 and normalises the response
+ * Calls OpenRouter's openai/gpt-image-2 through the dedicated Images API and normalises the response
  * to { buffer, contentType } for upload via image-storage.ts.
  */
 

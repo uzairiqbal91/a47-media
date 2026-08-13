@@ -144,6 +144,28 @@ describe('POST /api/ai-videos persisted options', () => {
       .toBe('https://app.test/api/webhook/byteplus-video?token=byteplus-shared-secret')
   })
 
+  it('persists validated reference-video duration as estimate metadata', async () => {
+    const options = await storedOptions({
+      model: 'seedance-2-0-mini',
+      options: {
+        resolution: '720p',
+        references: [{
+          type: 'video',
+          role: 'reference_video',
+          url: OWN('reference.mp4'),
+          durationSec: 8.25,
+        }],
+      },
+    })
+
+    expect(options.references).toEqual([{
+      type: 'video',
+      role: 'reference_video',
+      url: OWN('reference.mp4'),
+      durationSec: 8.25,
+    }])
+  })
+
   it('persists every Gemini media input the dispatch reads', async () => {
     const options = await storedOptions({
       model: 'gemini-omni-flash',

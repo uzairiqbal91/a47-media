@@ -6,9 +6,12 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { createHash } from 'node:crypto'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
-import { NO_LENS_SENTINEL } from '@/lib/lens/writer-constraints'
+import { NO_LENS_SENTINEL, type ResearchPosture } from '@/lib/lens/writer-constraints'
+import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { selectArticle } from './article-selector'
 import {
   generateAnglesForRun,
@@ -18,9 +21,10 @@ import {
 } from './pipeline'
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
-import { renderNativeGraphicForRun } from '@/lib/content/render-native-graphic'
+import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
+import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import type { FormatIntent } from '@/lib/content/format-intent'
+import { readFormatIntent, type FormatIntent } from '@/lib/content/format-intent'
 
 // ─── Types ───
 
@@ -55,6 +59,28 @@ export interface PrepareRunInput {
    * `runs.metadata` is client-writable under `runs_update_own` RLS.
    */
   adHocReferences?: string[]
+}
+
+export interface RunGenerationContext {
+  protectedTopic: string
+  researchPosture: ResearchPosture
+  editorialGuideline: { versionId: string; sha256: string; markdown: string } | null
+}
+
+/**
+ * A pre-insert database read failed, so the caller could not distinguish the requested resource
+ * from an unavailable database. The effect-handler boundary maps this dependency-neutral error to
+ * retryable `DATABASE_UNAVAILABLE`; ordinary absence remains a normal `Error` and is terminal.
+ */
+export class PrepareRunReadError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PrepareRunReadError'
+  }
+}
+
+function isNoRowsError(error: unknown): boolean {
+  return (error as { code?: unknown } | null)?.code === 'PGRST116'
 }
 
 export interface PrepareRunResult {
@@ -168,7 +194,7 @@ export interface RenderCarouselOperationInput extends PostContentOperationInput 
 }
 
 export type ArtifactOperationOutput =
-  | { runId: string; contentOutputId: string; artifactId: string }
+  | { runId: string; contentOutputId: string; artifactId: string; qa?: CarouselQaSummary }
   | { runId: string; contentOutputId: string; skipped: true }
 
 export interface SynthesizeAudioOperationInput extends PostContentOperationInput {
@@ -287,14 +313,20 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
     },
     async renderCarousel({ runId, client, contentOutputId, isCarousel }) {
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
-      const render = await renderNativeGraphicForRun(runId, client)
+      const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
+      const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
+      const method = intent?.carouselRenderMethod ?? 'html_css'
+      const render = await renderCarouselVariantsForRun({
+        runId,
+        client,
+        method,
+        imageModel: intent?.carouselImageModel,
+      })
       if (render.ok) {
-        console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} native carousel slides for run ${runId}`)
-        return { runId, contentOutputId, artifactId: contentOutputId }
+        console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} carousel slides with ${method} for run ${runId}`)
+        return { runId, contentOutputId, artifactId: contentOutputId, qa: render.qa }
       }
-      if (!render.skipped) {
-        console.error(`[Orchestrator] native carousel render failed for run ${runId}: ${render.error}`)
-      }
+      console.error(`[Orchestrator] carousel render failed for run ${runId}: ${render.error}`)
       return { runId, contentOutputId, skipped: true }
     },
     async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio }) {
@@ -374,7 +406,10 @@ export async function prepareRun(
     .is('archived_at', null)
     .single()
 
-  if (lensError || !lensData) {
+  if (lensError && !isNoRowsError(lensError)) {
+    throw new PrepareRunReadError('House Lens could not be read; retry the run')
+  }
+  if (!lensData) {
     throw new Error('House Lens not found or archived')
   }
 
@@ -390,7 +425,9 @@ export async function prepareRun(
     // deleted lens that is sitting right there, and retrying is the correct response to exactly
     // one of the two.
     if (resolved.outcome === 'error') {
-      throw new Error('House Lens could not be read — the lens version lookup failed; retry')
+      throw new PrepareRunReadError(
+        'House Lens could not be read — the lens version lookup failed; retry',
+      )
     }
     throw new Error(
       resolved.outcome === 'awaiting_promotion'
@@ -405,16 +442,25 @@ export async function prepareRun(
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
   // Select or validate article
-  let article: { news_id: string; title: string; summary?: string }
+  let article: {
+    news_id: string
+    title: string
+    summary?: string
+    search_keyword?: string | null
+    research_posture?: string | null
+  }
 
   if (articleNewsId) {
     // Pre-selected article — validate it exists
-    const { data: existingArticle } = await client
+    const { data: existingArticle, error: articleError } = await client
       .from('news')
-      .select('news_id, title, summary')
+      .select('news_id, title, summary, search_keyword, research_posture')
       .eq('news_id', articleNewsId)
       .single()
 
+    if (articleError && !isNoRowsError(articleError)) {
+      throw new PrepareRunReadError('Article could not be read; retry the run')
+    }
     if (!existingArticle) {
       throw new Error(`Article not found: ${articleNewsId}`)
     }
@@ -446,12 +492,48 @@ export async function prepareRun(
     }
   }
 
+  const guidelineResult = clientWorkspaceId
+    ? await loadApprovedEditorialGuideline(clientWorkspaceId, client)
+    : { outcome: 'none' as const, guideline: null }
+  if (guidelineResult.outcome === 'error') {
+    throw new PrepareRunReadError('Approved editorial guideline could not be read; retry the run')
+  }
+
+  const protectedTopic = inputArticleTitle?.trim() || article.search_keyword?.trim() || article.title.trim()
+  if (!protectedTopic) throw new Error('The run requires a protected topic')
+
+  // Pin the confirmed research posture alongside the protected topic so every generation stage
+  // receives one immutable framing decision; unconfirmed workspaces retain the legacy news mode.
+  const boundResearchPosture = article.research_posture === 'evergreen'
+    || article.research_posture === 'current_news'
+    ? article.research_posture
+    : null
+  const researchPosture: ResearchPosture = boundResearchPosture
+    ?? resolveWriterConstraints(lensVersion).researchPosture
+    ?? 'current_news'
+  const editorialGuideline = guidelineResult.guideline
+    ? {
+        versionId: guidelineResult.guideline.versionId,
+        sha256: createHash('sha256').update(guidelineResult.guideline.markdown).digest('hex'),
+        markdown: guidelineResult.guideline.markdown,
+      }
+    : null
+  const generationContext: RunGenerationContext = {
+    protectedTopic,
+    researchPosture,
+    editorialGuideline,
+  }
+  const brandContext = editorialGuideline
+    ? `## APPROVED EDITORIAL GUIDELINE\n\n${editorialGuideline.markdown}`
+    : ''
+
   const runInsert: Record<string, unknown> = {
     publisher_id: publisherId,
     news_id: article.news_id,
     lens_version_id: lensVersion.id,
     format_spec_id: formatSpecId,
     status: 'generating',
+    brand_context_cache: brandContext,
   }
 
   if (automationId) runInsert.automation_id = automationId
@@ -463,10 +545,10 @@ export async function prepareRun(
   // default, which is exactly what keeps their generation path unchanged.
   // Plan 2026-07-22-004: the ad-hoc reference rides the same metadata seam (KTD2) — the render
   // context is rebuilt from the run by runId, so an in-memory param would not survive.
-  const metadata: Record<string, unknown> = {}
+  const metadata: Record<string, unknown> = { generation_context: generationContext }
   if (formatIntent) metadata.format_intent = formatIntent
   if (adHocReferences && adHocReferences.length > 0) metadata.ad_hoc_references = adHocReferences
-  if (Object.keys(metadata).length > 0) runInsert.metadata = metadata
+  runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client
     .from('runs')
@@ -477,12 +559,6 @@ export async function prepareRun(
   if (runError || !run) {
     throw new Error(`Failed to create run: ${runError?.message}`)
   }
-
-  // Brand RAG is gone — its index pooled a PUBLISHER's documents across every client they
-  // worked on, and any staff member can now act in any client workspace. `runs
-  // .brand_context_cache` is left in place, unwritten: it is the seam the Editorial
-  // Guideline refills, per client, once the brand kit lands.
-  const brandContext = ''
 
   return {
     runId: run.id,
@@ -581,7 +657,7 @@ export async function runContentPipelineOperations(input: {
     })
   } catch (renderError) {
     console.error(
-      `[Orchestrator] native carousel render threw for run ${input.runId} (non-fatal):`,
+      `[Orchestrator] HTML carousel render threw for run ${input.runId} (non-fatal):`,
       renderError instanceof Error ? renderError.message : renderError,
     )
   }

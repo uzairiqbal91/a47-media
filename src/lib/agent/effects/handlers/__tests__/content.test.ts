@@ -3,12 +3,16 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   CONTENT_PIPELINE_OPERATIONS,
   createContentEffectHandlers,
+  resolveGenerationLensId,
+  resolveResearchPosture,
   type ContentEffectCapabilities,
 } from '../content'
-import type {
-  AgentEffectHandlerContext,
-  AgentEffectHandlerEffects,
+import {
+  AgentEffectExecutorError,
+  type AgentEffectHandlerContext,
+  type AgentEffectHandlerEffects,
 } from '../../executor'
+import { PrepareRunReadError } from '@/lib/automation/orchestrator'
 
 const TASK_ID = '10000000-0000-4000-8000-000000000001'
 const EFFECT_ID = '20000000-0000-4000-8000-000000000002'
@@ -34,7 +38,7 @@ function effects(
 }
 
 function context(
-  toolName: 'generate_full_pipeline' | 'research_topic' | 'review_content',
+  toolName: 'generate_full_pipeline' | 'edit_carousel_image' | 'research_topic' | 'review_content',
   operationKey: string,
   args: Record<string, unknown>,
   effectApi: AgentEffectHandlerEffects,
@@ -111,12 +115,33 @@ function capabilities(): ContentEffectCapabilities {
         },
       },
     })),
+    editCarouselImage: vi.fn(async () => ({
+      checkpoint: {
+        contentOutputId: OUTPUT_ID,
+        sourceVariantId: '90000000-0000-4000-8000-000000000009',
+        variantId: '90000000-0000-4000-8000-000000000010',
+        slideNumber: 1,
+      },
+      result: {
+        success: true as const,
+        data: {
+          contentOutputId: OUTPUT_ID,
+          sourceVariantId: '90000000-0000-4000-8000-000000000009',
+          variantId: '90000000-0000-4000-8000-000000000010',
+          slideNumber: 1,
+          status: 'needs_review' as const,
+          selected: false as const,
+          model: 'seedream-pro' as const,
+        },
+      },
+    })),
     research: vi.fn(async () => ({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
+      researchPosture: 'current_news' as const,
     })),
-    persistArticle: vi.fn(async () => ({
-      checkpoint: { articleId: 'article-1' },
+    persistArticle: vi.fn(async (input) => ({
+      checkpoint: { articleId: 'article-1', researchPosture: input.researchPosture },
       result: {
         success: true as const,
         data: {
@@ -144,6 +169,226 @@ function capabilities(): ContentEffectCapabilities {
 }
 
 describe('content effect handlers', () => {
+  it('uses the canonical Master Lens instead of a divergent workspace pointer', async () => {
+    let table = ''
+    const from = vi.fn((nextTable: string) => {
+      table = nextTable
+      const builder: Record<string, unknown> = {}
+      builder.select = () => builder
+      builder.eq = () => builder
+      builder.is = () => builder
+      builder.single = async () => ({
+        data: { lens_id: 'pointer-lens', is_personal: false },
+        error: null,
+      })
+      builder.maybeSingle = async () => table === 'lenses'
+        ? { data: { id: 'canonical-master' }, error: null }
+        : { data: null, error: null }
+      return builder
+    })
+
+    await expect(resolveGenerationLensId({ from } as never, 'workspace-1'))
+      .resolves.toBe('canonical-master')
+  })
+
+  it('does not fall back to a denormalized workspace pointer when no canonical Master exists', async () => {
+    const from = vi.fn(() => {
+      const builder: Record<string, unknown> = {}
+      builder.select = () => builder
+      builder.eq = () => builder
+      builder.is = () => builder
+      builder.maybeSingle = async () => ({ data: null, error: null })
+      return builder
+    })
+
+    await expect(resolveGenerationLensId({ from } as never, 'workspace-1'))
+      .resolves.toBe('')
+    expect(from).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not fall back to a stale lens pointer when canonical Master lookup fails', async () => {
+    let table = ''
+    const builder: Record<string, unknown> = {}
+    builder.select = () => builder
+    builder.eq = () => builder
+    builder.is = () => builder
+    builder.single = async () => ({
+      data: { lens_id: 'stale-pointer', is_personal: false },
+      error: null,
+    })
+    builder.maybeSingle = async () => table === 'lenses'
+      ? { data: null, error: { message: 'database offline' } }
+      : { data: null, error: null }
+    const client = {
+      from(nextTable: string) {
+        table = nextTable
+        return builder
+      },
+    }
+
+    await expect(resolveGenerationLensId(client as never, 'workspace-1'))
+      .rejects.toMatchObject({ name: 'PrepareRunReadError' })
+  })
+
+  it('carries structured text kind through the durable prepare operation', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        format_description: 'An article about the Python script behind the outage',
+        text_kind: 'article',
+      },
+      api,
+    ))
+
+    const input = vi.mocked(caps.prepare).mock.calls[0][0]
+    expect(input.formatIntent).toEqual({
+      modality: 'text',
+      description: 'An article about the Python script behind the outage',
+      textKind: 'article',
+    })
+  })
+
+  it('ignores text_kind on non-text durable requests', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'carousel-id',
+        modality: 'carousel',
+        format_description: 'An article carousel',
+        text_kind: 'article',
+      },
+      api,
+    ))
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).not.toHaveProperty('textKind')
+  })
+
+  it('lets an explicit posture win without reading workspace defaults', async () => {
+    const from = vi.fn(() => { throw new Error('workspace defaults must not be read') })
+    await expect(resolveResearchPosture(
+      { from } as never,
+      'workspace-1',
+      'evergreen',
+    )).resolves.toBe('evergreen')
+    expect(from).not.toHaveBeenCalled()
+  })
+
+  it('uses the confirmed approved workspace posture when no argument is explicit', async () => {
+    let table = ''
+    const builder: Record<string, unknown> = {}
+    builder.select = () => builder
+    builder.eq = () => builder
+    builder.is = () => builder
+    builder.maybeSingle = async () => {
+      if (table === 'lenses') return { data: { id: 'lens-1' }, error: null }
+      if (table === 'lens_versions') {
+        return {
+          data: {
+            id: 'lv-1',
+            version_number: 1,
+            is_definitive: true,
+            lens_type: 'master',
+            json_payload: null,
+            created_at: null,
+            writer_max_sentence_words: 20,
+            writer_max_paragraph_sentences: 4,
+            writer_max_paragraph_words: 45,
+            writer_forbid_body_questions: true,
+            writer_forbid_body_exclamations: true,
+            writer_opening_summary_enabled: true,
+            writer_opening_summary_bullet_count: 3,
+            writer_opening_summary_max_words_per_bullet: 35,
+            writer_research_posture: 'evergreen',
+            writer_constraints_confirmed_at: '2026-08-11T00:00:00.000Z',
+            writer_constraints_confirmed_by: 'staff-1',
+            writer_constraints_confirmed_by_name: 'Editor',
+          },
+          error: null,
+        }
+      }
+      return { data: null, error: null }
+    }
+    const client = {
+      from(nextTable: string) {
+        table = nextTable
+        return builder
+      },
+    }
+
+    await expect(resolveResearchPosture(client as never, 'workspace-1')).resolves.toBe('evergreen')
+  })
+
+  it('makes a failed workspace master-lens lookup retryable instead of selecting news posture', async () => {
+    const builder: Record<string, unknown> = {}
+    builder.select = () => builder
+    builder.eq = () => builder
+    builder.is = () => builder
+    builder.maybeSingle = async () => ({ data: null, error: { message: 'database offline' } })
+    const client = { from: () => builder }
+
+    const result = resolveResearchPosture(client as never, 'workspace-1')
+    await expect(result).rejects.toMatchObject({
+      code: 'DATABASE_UNAVAILABLE',
+      status: 503,
+    })
+  })
+
+  it('makes an approved-lens resolution error retryable instead of selecting news posture', async () => {
+    let table = ''
+    const builder: Record<string, unknown> = {}
+    builder.select = () => builder
+    builder.eq = () => builder
+    builder.is = () => builder
+    builder.order = () => builder
+    builder.limit = () => builder
+    builder.maybeSingle = async () => table === 'lenses'
+      ? { data: { id: 'lens-1' }, error: null }
+      : { data: null, error: { message: 'lens versions unavailable' } }
+    const client = { from: (nextTable: string) => { table = nextTable; return builder } }
+
+    const result = resolveResearchPosture(client as never, 'workspace-1')
+    await expect(result).rejects.toMatchObject({
+      code: 'DATABASE_UNAVAILABLE',
+      status: 503,
+    })
+  })
+
+  it('passes a retryable posture lookup failure through handler settlement', async () => {
+    const caps = capabilities()
+    const unavailable = new AgentEffectExecutorError(
+      'DATABASE_UNAVAILABLE',
+      503,
+      undefined,
+      'Workspace research posture could not be read; retry.',
+    )
+    vi.mocked(caps.research).mockRejectedValueOnce(unavailable)
+    const api = effects({})
+
+    await expect(createContentEffectHandlers(caps).research_topic!(context(
+      'research_topic',
+      'research',
+      { topic: 'Oil and the UAE' },
+      api,
+    ))).rejects.toBe(unavailable)
+
+    expect(api.markFailed).toHaveBeenCalledWith(unavailable)
+    expect(api.markSucceeded).not.toHaveBeenCalled()
+  })
+
   it('keeps the registered nine-operation pipeline order stable', () => {
     expect(CONTENT_PIPELINE_OPERATIONS).toEqual([
       'prepare',
@@ -156,6 +401,33 @@ describe('content effect handlers', () => {
       'synthesize-audio',
       'finalize',
     ])
+  })
+
+  it('normalizes a prepare database read failure before durable settlement', async () => {
+    const caps = capabilities()
+    vi.mocked(caps.prepare).mockRejectedValueOnce(
+      new PrepareRunReadError('Article could not be read; retry the run'),
+    )
+    const api = effects({})
+
+    await expect(createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        modality: 'text',
+        format_description: 'A concise article',
+      },
+      api,
+    ))).rejects.toMatchObject({
+      code: 'DATABASE_UNAVAILABLE',
+      status: 503,
+    })
+
+    expect(api.markFailed).toHaveBeenCalledWith(expect.objectContaining({
+      code: 'DATABASE_UNAVAILABLE',
+      status: 503,
+    }))
   })
 
   it('reads the canonical run from prior checkpoints and fences every paid phase', async () => {
@@ -212,6 +484,82 @@ describe('content effect handlers', () => {
     expect(api.markSucceeded).not.toHaveBeenCalled()
   })
 
+  it('refuses an unacknowledged brand-adapted carousel before preparing a run', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await expect(createContentEffectHandlers(caps).generate_full_pipeline!(
+      context('generate_full_pipeline', 'prepare', {
+        article_id: 'article-1',
+        modality: 'carousel',
+        format_spec_id: 'carousel-spec-1',
+        format_description: 'Five-slide carousel',
+        target_slides: 5,
+        carousel_fidelity_mode: 'brand_adapted',
+      }, api),
+    )).rejects.toThrow(/explicit operator acknowledgement/i)
+
+    expect(caps.prepare).not.toHaveBeenCalled()
+    expect(api.markFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes an acknowledged brand-adapted carousel contract into durable run preparation', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(
+      context('generate_full_pipeline', 'prepare', {
+        article_id: 'article-1',
+        modality: 'carousel',
+        format_spec_id: 'carousel-spec-1',
+        format_description: 'Five-slide carousel',
+        target_slides: 5,
+        carousel_fidelity_mode: 'brand_adapted',
+        acknowledge_style_count_mismatch: true,
+      }, api),
+    )
+
+    expect(caps.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      formatIntent: expect.objectContaining({
+        modality: 'carousel',
+        slides: 5,
+        carouselFidelityMode: 'brand_adapted',
+        carouselStyleMismatchAcknowledged: true,
+      }),
+    }))
+  })
+
+  it('executes a bounded Seedream edit as a new unselected review variant', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handler = createContentEffectHandlers(caps).edit_carousel_image!
+
+    await handler(context('edit_carousel_image', 'edit_image', {
+      content_output_id: OUTPUT_ID,
+      variant_id: '90000000-0000-4000-8000-000000000009',
+      slide_number: 1,
+      instruction: 'Replace the item inside the selected box with a red notebook.',
+      selection: { type: 'bbox', x1: 100, y1: 200, x2: 600, y2: 750 },
+      protected_areas: [{ type: 'bbox', x1: 700, y1: 20, x2: 980, y2: 160 }],
+    }, api))
+
+    expect(api.beginSubmission).toHaveBeenCalledTimes(1)
+    expect(caps.editCarouselImage).toHaveBeenCalledWith(expect.objectContaining({
+      contentOutputId: OUTPUT_ID,
+      sourceVariantId: '90000000-0000-4000-8000-000000000009',
+      slideNumber: 1,
+      selection: { type: 'bbox', x1: 100, y1: 200, x2: 600, y2: 750 },
+    }))
+    expect(api.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
+      sourceVariantId: '90000000-0000-4000-8000-000000000009',
+      variantId: '90000000-0000-4000-8000-000000000010',
+    }))
+    expect(api.finalize).toHaveBeenCalledWith(expect.objectContaining({
+      success: true,
+      data: expect.objectContaining({ selected: false, model: 'seedream-pro' }),
+    }))
+  })
+
   it('persists research as two replayable operations and returns refusals as normal results', async () => {
     const caps = capabilities()
     const handlers = createContentEffectHandlers(caps)
@@ -226,6 +574,7 @@ describe('content effect handlers', () => {
     expect(researchApi.markSucceeded).toHaveBeenCalledWith({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
+      researchPosture: 'current_news',
     })
 
     vi.mocked(caps.review).mockResolvedValueOnce({
@@ -243,6 +592,77 @@ describe('content effect handlers', () => {
     expect(reviewApi.finalize).toHaveBeenCalledWith({
       success: false,
       error: 'Independent human approval is required.',
+    })
+  })
+
+  it('resumes a legacy v1 research checkpoint with the pre-posture current-news default', async () => {
+    const caps = capabilities()
+    const handlers = createContentEffectHandlers(caps)
+    const persistApi = effects({
+      research: {
+        articleId: 'article-1',
+        sourceIds: ['https://example.com/source'],
+      },
+    })
+    await handlers.research_topic!(context(
+      'research_topic',
+      'persist_article',
+      { topic: 'Oil and the UAE', research_posture: 'evergreen' },
+      persistApi,
+    ))
+
+    expect(caps.persistArticle).toHaveBeenCalledWith(expect.objectContaining({
+      articleId: 'article-1',
+      sourceIds: ['https://example.com/source'],
+      researchPosture: 'current_news',
+    }))
+    expect(persistApi.markSucceeded).toHaveBeenCalledWith({
+      articleId: 'article-1',
+      researchPosture: 'current_news',
+    })
+  })
+
+  it('carries a new evergreen posture through both durable checkpoints', async () => {
+    const caps = capabilities()
+    vi.mocked(caps.research).mockResolvedValueOnce({
+      articleId: 'article-1',
+      sourceIds: ['https://example.com/source'],
+      researchPosture: 'evergreen',
+    })
+    const handlers = createContentEffectHandlers(caps)
+    const researchApi = effects({})
+
+    await handlers.research_topic!(context(
+      'research_topic',
+      'research',
+      { topic: 'Oil and the UAE', research_posture: 'evergreen' },
+      researchApi,
+    ))
+    expect(researchApi.markSucceeded).toHaveBeenCalledWith({
+      articleId: 'article-1',
+      sourceIds: ['https://example.com/source'],
+      researchPosture: 'evergreen',
+    })
+
+    const persistApi = effects({
+      research: {
+        articleId: 'article-1',
+        sourceIds: ['https://example.com/source'],
+        researchPosture: 'evergreen',
+      },
+    })
+    await handlers.research_topic!(context(
+      'research_topic',
+      'persist_article',
+      { topic: 'Oil and the UAE', research_posture: 'evergreen' },
+      persistApi,
+    ))
+    expect(caps.persistArticle).toHaveBeenCalledWith(expect.objectContaining({
+      researchPosture: 'evergreen',
+    }))
+    expect(persistApi.markSucceeded).toHaveBeenCalledWith({
+      articleId: 'article-1',
+      researchPosture: 'evergreen',
     })
   })
 })

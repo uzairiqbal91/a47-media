@@ -35,7 +35,10 @@ export function serializeContentToText(content: any): string {
       return c.full_text
     }
     if (c.tweets) {
-      return c.tweets.map((t: any) => t.text).join('\n\n')
+      return [
+        c.tweets.map((t: any) => t.text).join('\n\n'),
+        typeof c.sources_footer === 'string' ? c.sources_footer.trim() : '',
+      ].filter(Boolean).join('\n\n')
     }
     if (c.subject_line) {
       const parts = [
@@ -45,6 +48,7 @@ export function serializeContentToText(content: any): string {
           `## ${s.heading}`, s.body, s.key_takeaway ? `> ${s.key_takeaway}` : '', '',
         ]),
         c.cta?.text, c.sign_off,
+        typeof c.sources_footer === 'string' ? c.sources_footer.trim() : '',
       ]
       return parts.filter(Boolean).join('\n')
     }

@@ -22,7 +22,7 @@ const generateAnglesMock = vi.fn()
 const generateStoryboardMock = vi.fn()
 const generateContentMock = vi.fn()
 const synthesizeAudioMock = vi.fn()
-const renderNativeMock = vi.fn()
+const renderCarouselMock = vi.fn()
 
 vi.mock('@/lib/automation/pipeline', () => ({
   generateAnglesForRun: (...a: unknown[]) => generateAnglesMock(...a),
@@ -31,8 +31,8 @@ vi.mock('@/lib/automation/pipeline', () => ({
   synthesizeAudioForRun: (...a: unknown[]) => synthesizeAudioMock(...a),
 }))
 
-vi.mock('@/lib/content/render-native-graphic', () => ({
-  renderNativeGraphicForRun: (...a: unknown[]) => renderNativeMock(...a),
+vi.mock('@/lib/content/render-carousel-variants', () => ({
+  renderCarouselVariantsForRun: (...a: unknown[]) => renderCarouselMock(...a),
 }))
 
 vi.mock('@/lib/automation/angle-selector', () => ({
@@ -127,7 +127,7 @@ describe('routeByFormat → compliance intake (U2)', () => {
   })
 
   it('binds intake before the native carousel render, so a render failure cannot skip the gate', async () => {
-    // #374 replaced the throwing n8n trigger with renderNativeGraphicForRun, which
+    // The carousel stage is non-fatal because copy and storyboard are already saved.
     // routeByFormat deliberately treats as NON-fatal (copy + storyboard are already
     // saved). The invariant that matters for the gate is ordering + resilience:
     // intake binds before the render, and a render blow-up neither skips the gate
@@ -139,14 +139,14 @@ describe('routeByFormat → compliance intake (U2)', () => {
       isAudio: false,
       data: { carousel_structure: { slides: [] } },
     })
-    renderNativeMock.mockRejectedValue(new Error('render down'))
+    renderCarouselMock.mockRejectedValue(new Error('render down'))
 
     const result = await routeByFormat(RUN_ID, '', LENS_VERSION, PUBLISHER_ID, makeClient())
 
     expect(bindMock).toHaveBeenCalledTimes(1)
-    expect(renderNativeMock).toHaveBeenCalledTimes(1)
+    expect(renderCarouselMock).toHaveBeenCalledTimes(1)
     expect(bindMock.mock.invocationCallOrder[0]).toBeLessThan(
-      renderNativeMock.mock.invocationCallOrder[0],
+      renderCarouselMock.mock.invocationCallOrder[0],
     )
     expect(result.gatedForApproval).toBe(true)
   })

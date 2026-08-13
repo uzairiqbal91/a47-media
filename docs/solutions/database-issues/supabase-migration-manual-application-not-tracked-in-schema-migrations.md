@@ -168,7 +168,7 @@ VALUES ('Liam', 'liam', 'TX3LPaxmHKxFdv7VOQHJ', ...)
 ON CONFLICT (slug) DO NOTHING;
 ```
 
-Full file: [`supabase/migrations/20260420_presenter_voice_registry.sql`](../../../supabase/migrations/20260420_presenter_voice_registry.sql).
+Full file: [`supabase/migrations-archive/20260420_presenter_voice_registry.sql`](../../../supabase/migrations-archive/20260420_presenter_voice_registry.sql) (moved out of `supabase/migrations/` by #315 — it predates the 2026-07-14 baseline, so it is preserved as history and never replayed).
 
 ## Prevention
 

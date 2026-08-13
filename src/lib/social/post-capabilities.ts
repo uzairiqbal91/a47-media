@@ -80,6 +80,7 @@ export function extractBestText(details: ContentOutputDetailsLike | null | undef
         content.content.introduction,
         ...content.content.sections.map((s) => `${s.heading}\n${s.body}`),
         content.content.sign_off,
+        content.content.sources_footer?.trim(),
       ].join('\n\n')
     }
 
@@ -87,6 +88,7 @@ export function extractBestText(details: ContentOutputDetailsLike | null | undef
       return Array.from(content.content.tweets)
         .sort((a, b) => a.position - b.position)
         .map((t) => t.text)
+        .concat(content.content.sources_footer?.trim() || [])
         .join('\n\n')
     }
 

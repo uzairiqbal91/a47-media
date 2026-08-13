@@ -86,7 +86,7 @@ ALTER TABLE ai_video_generations
   CHECK (status IN ('pending', 'processing', 'completing', 'downloading', 'completed', 'failed', 'cancelled'));
 ```
 
-Migration file created at `supabase/migrations/20260313_ai_video_add_downloading_status.sql`.
+Migration file created at `supabase/migrations/20260313_ai_video_add_downloading_status.sql` (now archived at `supabase/migrations-archive/20260313_ai_video_add_downloading_status.sql` — the 2026-07-14 baseline recapture absorbed it).
 
 ## Verification
 
@@ -117,7 +117,7 @@ All 5 webhook log points confirmed:
 | File | Change |
 |------|--------|
 | Supabase SQL editor | Added `downloading` to CHECK constraint |
-| `supabase/migrations/20260313_ai_video_add_downloading_status.sql` | Migration file for the constraint change |
+| `supabase/migrations-archive/20260313_ai_video_add_downloading_status.sql` | Migration file for the constraint change (pre-baseline; archived 2026-07-14) |
 
 ## Key Pattern: Schema-First Development for Status Machines
 
@@ -126,7 +126,7 @@ When adding new statuses to a state machine backed by a database CHECK constrain
 ```
 1. Update the CHECK constraint FIRST (migration)
 2. Then update application code (types, handlers, UI)
-3. Deploy migration before or with the code change
+3. Apply the migration to prod BEFORE the code merges
 ```
 
 The reverse order (code first, DB later) creates a window where the application tries to write values the database rejects.
@@ -137,7 +137,7 @@ The reverse order (code first, DB later) creates a window where the application 
 - [ ] TypeScript type union updated
 - [ ] UI components handle new status (spinner, labels, etc.)
 - [ ] All handlers that write the new status are covered
-- [ ] Migration deployed before or simultaneously with code
+- [ ] Migration applied to prod BEFORE the code merges — not "simultaneously". On this repo the two are structurally decoupled: migrations are hand-run in the Supabase SQL Editor / via `psql "$SUPABASE_DB_URL"`, while pushing to `main` auto-deploys the code. Nothing lands them together, so "simultaneously" is the code-first race wearing a safer name.
 
 ## Prevention Strategies
 

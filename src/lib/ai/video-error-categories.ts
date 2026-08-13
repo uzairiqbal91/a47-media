@@ -1,5 +1,7 @@
 /** Maps raw error_message strings to user-friendly labels + actionable suggestions */
 
+import { AI_VIDEO_MODELS, isValidModelId } from '@/lib/ai/ai-video-models'
+
 export interface VideoError {
   label: string
   suggestion: string
@@ -10,7 +12,7 @@ const ERROR_PATTERNS: Array<{ patterns: string[]; label: string; suggestion: str
   {
     patterns: ['sensitivecontent', 'sensitive content detected', 'privacyinformation', 'real person face', 'face detected'],
     label: 'Real faces not supported',
-    suggestion: 'Seedance 2.0 does not allow real human faces in reference uploads. Use illustrated, cartoon, or non-photorealistic images instead.',
+    suggestion: 'This model does not allow real human faces in reference uploads. Use illustrated, cartoon, or non-photorealistic images instead.',
   },
   {
     patterns: ['content policy', 'moderation', 'safety', 'prohibited', 'nsfw', 'violat', 'datainspectionfailed', 'ip infringement'],
@@ -69,12 +71,19 @@ const DEFAULT_ERROR: VideoError = {
   suggestion: 'Something went wrong. Check the technical details below, or try a different prompt/model.',
 }
 
-export function categorizeVideoError(errorMessage: string | null | undefined): VideoError {
+export function categorizeVideoError(errorMessage: string | null | undefined, model?: string): VideoError {
   if (!errorMessage) return DEFAULT_ERROR
 
   const lower = errorMessage.toLowerCase()
   for (const { patterns, label, suggestion } of ERROR_PATTERNS) {
     if (patterns.some(p => lower.includes(p))) {
+      if (label === 'Real faces not supported') {
+        const modelLabel = model && isValidModelId(model) ? AI_VIDEO_MODELS[model].label : 'This model'
+        return {
+          label,
+          suggestion: `${modelLabel} does not allow real human faces in reference uploads. Use illustrated, cartoon, or non-photorealistic images instead.`,
+        }
+      }
       return { label, suggestion }
     }
   }

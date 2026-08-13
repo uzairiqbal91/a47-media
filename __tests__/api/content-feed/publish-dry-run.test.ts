@@ -42,7 +42,7 @@ const getUser = vi.fn()
 // Records every table written to, so the test can prove content_output_posts is NEVER touched.
 const writes: Array<{ table: string; op: string; payload?: unknown }> = []
 
-function serviceDouble(reviewStatus: string, workspaceId: string | null) {
+function serviceDouble(reviewStatus: string, workspaceId: string | null, carouselCopy?: unknown) {
   return {
     from(table: string) {
       const b: Record<string, unknown> = {}
@@ -66,6 +66,7 @@ function serviceDouble(reviewStatus: string, workspaceId: string | null) {
               sources: [],
               research_derived: false,
               content: null,
+              carousel_copy: carouselCopy,
             },
             error: null,
           })
@@ -161,5 +162,30 @@ describe('publish dry run', () => {
     // is that it is refused and the piece is NOT marked published.
     expect(res.status).toBe(409)
     expect(writes.some((w) => w.op === 'update')).toBe(false)
+  })
+
+  it('refuses to publish a THIS-PIPELINE carousel without versioned QA evidence', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS, {
+      slides: [{ content: { headline: 'Unverified slide' } }],
+      // The renderer key is what puts a carousel under the gate at all.
+      render_metadata: { renderer: 'html_css', version: 2 },
+    }) as never)
+
+    const res = await POST(req(), { params })
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'carousel_qa_required' })
+    expect(writes.length).toBe(0)
+  })
+
+  it('GRANDFATHERS a pre-ENG-197 carousel — no renderer key, no snapshot, still publishable', async () => {
+    // 979 live carousels look exactly like this. Gating them made 2 approved pieces unpublishable
+    // with no remedy but a re-render, which itself resets the piece to `draft`.
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS, {
+      slides: [{ content: { headline: 'Made before this feature existed' } }],
+    }) as never)
+
+    const res = await POST(req(), { params })
+    expect(res.status).not.toBe(422)
+    expect(writes.length).toBeGreaterThan(0)
   })
 })

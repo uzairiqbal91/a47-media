@@ -125,8 +125,12 @@ expect(at).toBeLessThan(out.indexOf('## Tone & Style'))
 suite.** Deriving needles removes staleness by removing the suite's independent knowledge of the
 string. When the wording itself is load-bearing, that independent knowledge is the thing you
 actually wanted. Here the heading's wording came from a measurement arm — it is not cosmetic — so
-exactly **one** test keeps the literal, deliberately, and says why. Reproduced verbatim, including the
-off-by-one it contains — see [What the in-tree narrative gets wrong](#what-the-in-tree-narrative-gets-wrong):
+exactly **one** test keeps the literal, deliberately, and says why. Reproduced verbatim **as of the
+basis commit `481cc458`**; PR #529 (`c14cef65`) later added a second load-bearing heading,
+`CONFIRMED_HEADING`, and that same test now pins both — `it('both headings are the MEASURED wording,
+byte-for-byte', …)`. The shape is unchanged: one deliberate literal *per load-bearing wording*,
+everything else derived. Reproduced below including the off-by-one it contains — see
+[What the in-tree narrative gets wrong](#what-the-in-tree-narrative-gets-wrong):
 
 ```ts
 it('the heading is the MEASURED wording, byte-for-byte', () => {
@@ -147,13 +151,18 @@ it('the heading is the MEASURED wording, byte-for-byte', () => {
 ```
 
 One nuance the phrase "exactly one literal" flattens: one literal spelling of the **whole heading**
-survives, but two hand-spelled *fragments* of it remain as live needles elsewhere in the suite, both
-positive `toContain` assertions on the phrase "apply to every publication". Both are loud, so they do
-not reopen the silent class — but a rename that happened to preserve that phrase would leave them
-stale and still passing. Fragments of a derived needle are needles too.
+survives, but hand-spelled *fragments* of it remain as live needles elsewhere in the suite — the
+phrase "apply to every publication". At the basis commit there were two, both positive `toContain`,
+so they were loud. **That is no longer true.** The suite now spells that fragment at four sites, and
+one of them is a negative: `__tests__/lib/lens/writer-constraints.test.ts:284`,
+`expect(block).not.toContain('apply to every publication')`. By Rule 2's own table that assertion is
+**silent** — a rename that drops the phrase makes it hold for every possible output. The class this
+paragraph once declared closed is open again, on a fragment, which is exactly how fragments defeat a
+derived needle. Fragments of a derived needle are needles too, and the pre-commit grep in
+[Example 5](#5-the-pre-commit-grep) has to be run on fragments, not just whole needles.
 
-The shape to copy: **N-1 needles derived, exactly one literal, and the literal carries a comment
-naming what it pins.** A rename then produces exactly one failure, in the one place where a human
+The shape to copy: **N-1 needles derived, one deliberate literal per load-bearing wording, and each
+literal carries a comment naming what it pins.** A rename then produces exactly one failure, in the one place where a human
 has to argue with the reason the wording was chosen.
 
 This refines — it does not duplicate —

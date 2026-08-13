@@ -213,13 +213,13 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
   })
 })
 
-describe('U6 — the carousel seam filters before truncation, under each field’s cap', () => {
-  it('filters before the slice that enforces the field caps', () => {
+describe('U6 — the carousel seam filters before slot-aware copy fitting, under each field’s cap', () => {
+  it('filters before the slot-aware fitter enforces the reference contract', () => {
     // Same defect as above and the more dangerous of the two: `firstIndex('filterFieldsAtSeam')`
     // resolved to the import statement, so truncating the carousel fields BEFORE the filter — the
     // exact ordering this test names — was green.
     expect(firstIndex('await filterFieldsAtSeam(carouselFields')).toBeLessThan(
-      firstIndex('slice(0, CAROUSEL_HEADLINE_CAP)'),
+      firstIndex('await prepareCarouselCopyForSlots({'),
     )
   })
 
@@ -247,9 +247,10 @@ describe('U6 — the carousel seam filters before truncation, under each field�
     expect(region).toContain('charCap: CAROUSEL_CAPTION_CAP')
   })
 
-  it('still applies the caps after filtering, so a field cannot exceed its ceiling either way', () => {
-    expect(PIPELINE).toContain('.slice(0, CAROUSEL_HEADLINE_CAP)')
-    expect(PIPELINE).toContain('.slice(0, CAROUSEL_BODY_CAP)')
+  it('passes filtered copy through the slot-aware fitter and still caps the caption', () => {
+    expect(PIPELINE).toContain('const prepared = await prepareCarouselCopyForSlots({')
+    expect(PIPELINE).toContain("headline: String(carouselFiltered.values[index * 2] ?? '').trim()")
+    expect(PIPELINE).toContain("body: String(carouselFiltered.values[index * 2 + 1] ?? '').trim()")
     expect(PIPELINE).toContain('CAROUSEL_CAPTION_CAP,\n      )')
   })
 
@@ -281,14 +282,17 @@ describe('U9 — every marker write happens AFTER the artifact it certifies', ()
   // graphic-storyboard seam. The old assertion counted `slopFilterMetadata = ` occurrences, which
   // the storyboard writer never used — so it reported "exactly one place" while a second writer
   // existed AND wrote its marker BEFORE the artifacts insert, permanently exempting a re-drive.
-  it('has exactly the two known runs.metadata writers — a third cannot appear unnoticed', () => {
-    expect(indexOfAll('.update({ metadata')).toHaveLength(2)
-    expect(indexOfAll('slop filter record not persisted')).toHaveLength(2)
+  it('has exactly the three known runs.metadata writers — a fourth cannot appear unnoticed', () => {
+    // Storyboard filter, rejected final-writer diagnostics, and the post-content metadata funnel.
+    expect(indexOfAll('.update({ metadata')).toHaveLength(3)
+    expect(indexOfAll('writer diagnostics not persisted')).toHaveLength(1)
+    expect(indexOfAll('run metadata not persisted')).toHaveLength(1)
+    expect(indexOfAll('slop filter record not persisted')).toHaveLength(1)
   })
 
   it('the content funnel persists AFTER the content_outputs insert', () => {
     expect(firstIndex(".from('content_outputs')")).toBeLessThan(
-      firstIndex('[generateContentForRun] slop filter record not persisted'),
+      firstIndex('[generateContentForRun] run metadata not persisted'),
     )
   })
 
@@ -309,7 +313,7 @@ describe('U9 — every marker write happens AFTER the artifact it certifies', ()
 
   it('neither write fails the run', () => {
     for (const needle of [
-      '[generateContentForRun] slop filter record not persisted',
+      '[generateContentForRun] run metadata not persisted',
       '[generateStoryboardForRun] slop filter record not persisted',
     ]) {
       const at = firstIndex(needle)

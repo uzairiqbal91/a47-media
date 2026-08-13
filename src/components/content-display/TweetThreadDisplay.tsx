@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { TweetThreadOutput } from '@/types/text-content'
+import { RichText } from './RichText'
 
 interface TweetThreadDisplayProps {
   data: TweetThreadOutput
@@ -32,7 +33,10 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
   }
 
   const handleCopyAll = async () => {
-    const allText = tweets.map(t => t.text).join('\n\n')
+    const allText = [
+      tweets.map(t => t.text).join('\n\n'),
+      data.content.sources_footer?.trim(),
+    ].filter(Boolean).join('\n\n')
     await navigator.clipboard.writeText(allText)
     setCopiedIndex(-1)
     setTimeout(() => setCopiedIndex(null), 2000)
@@ -123,6 +127,12 @@ export function TweetThreadDisplay({ data }: TweetThreadDisplayProps) {
           )
         })}
       </div>
+
+      {data.content.sources_footer && (
+        <div className="mt-4 rounded-xl border border px-4 py-3 text-sm text-muted-foreground">
+          <RichText>{data.content.sources_footer.trim()}</RichText>
+        </div>
+      )}
     </div>
   )
 }

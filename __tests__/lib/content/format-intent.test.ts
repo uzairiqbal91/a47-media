@@ -83,11 +83,47 @@ describe('format-intent (#369)', () => {
 
   it('readFormatIntent: valid intent passes through with clamped numbers', () => {
     expect(
-      readFormatIntent({ format_intent: { modality: 'text', description: '  a sonnet  ', words: 120 } }),
-    ).toEqual({ modality: 'text', description: 'a sonnet', words: 120 })
+      readFormatIntent({
+        format_intent: {
+          modality: 'text',
+          description: '  an article about Python scripts  ',
+          textKind: 'article',
+          words: 120,
+        },
+      }),
+    ).toEqual({
+      modality: 'text',
+      description: 'an article about Python scripts',
+      textKind: 'article',
+      words: 120,
+    })
     expect(
       readFormatIntent({ format_intent: { modality: 'carousel', description: 'bold', slides: 99 } }),
     ).toEqual({ modality: 'carousel', description: 'bold', slides: INTENT_BOUNDS.maxSlides })
+  })
+
+  it('readFormatIntent: preserves only supported text kinds for text modality', () => {
+    expect(readFormatIntent({
+      format_intent: {
+        modality: 'text',
+        description: 'a video script',
+        textKind: 'non_article',
+      },
+    })).toMatchObject({ textKind: 'non_article' })
+    expect(readFormatIntent({
+      format_intent: {
+        modality: 'text',
+        description: 'an essay',
+        textKind: 'essay',
+      },
+    })).not.toHaveProperty('textKind')
+    expect(readFormatIntent({
+      format_intent: {
+        modality: 'carousel',
+        description: 'a graphic',
+        textKind: 'article',
+      },
+    })).not.toHaveProperty('textKind')
   })
 
   it('readFormatIntent: malformed or tampered metadata degrades to undefined, never into prompts', () => {

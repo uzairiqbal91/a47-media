@@ -51,7 +51,7 @@ A fresh-DB `supabase db push` (or `db reset`) on a clean Postgres fails with `re
 
 Defer the FK to a new, later-dated migration. Three parts:
 
-**Part 1 — strip the inline FK from the child-table migration.** Edit `supabase/migrations/20260511_create_editorial_guideline_versions.sql`:
+**Part 1 — strip the inline FK from the child-table migration.** Edit `20260511_create_editorial_guideline_versions.sql` (since #315 it lives in `supabase/migrations-archive/`, which is never replayed — the fix and its header comment are preserved there):
 
 ```sql
 -- Before:
@@ -62,7 +62,7 @@ editorial_guideline_id uuid NOT NULL,
 
 Add a header comment pointing at `20260513_add_editorial_guideline_versions_fk.sql` so the missing FK isn't confusing on a future read.
 
-**Part 2 — add a new migration that installs the FK idempotently.** Create `supabase/migrations/20260513_add_editorial_guideline_versions_fk.sql`:
+**Part 2 — add a new migration that installs the FK idempotently.** Create `20260513_add_editorial_guideline_versions_fk.sql` (now also in `supabase/migrations-archive/`):
 
 ```sql
 DO $$
@@ -124,7 +124,7 @@ This pre-empts the lex trap entirely. Use generously (010, 020, 030…) to leave
 
 **Rule 3 — default to deferring cross-table FKs to a later migration.** When in doubt, write the table-creation migration without the inline `REFERENCES`, then install the FK in a sibling migration that's clearly later in lex order. Slightly more verbose, but explicit ordering beats emergent ordering.
 
-**Rule 4 — add a fresh-DB bootstrap step to CI.** Every PR touching `supabase/migrations/` should trigger a `supabase db reset` (or equivalent `supabase db push` against a clean Postgres container) in CI. This is the test that would have caught dm-1 immediately — the reviewer flagged its absence as the root testing gap. For large schemas this can be expensive; consider running it only on PRs that modify `supabase/migrations/**`.
+**Rule 4 — add a fresh-DB bootstrap step to CI. ✅ DELIVERED (#315).** This was the test that would have caught dm-1 immediately, and the reviewer flagged its absence as the root testing gap. It now exists as `.github/workflows/migrations-fresh-replay.yml`, path-filtered to `supabase/**` — it seeds `supabase/baseline/` and replays every file in `supabase/migrations/` in `LC_ALL=C` filename order. `__tests__/integration/global-setup.ts` does the same for `npm run test:integration`. **So filename order is now load-bearing in two live harnesses**, which makes Rules 1–3 below more binding than when this was written, not less. Note the limit: fresh-replay certifies the *files*, never production's actual state.
 
 **Rule 5 — make idempotent patterns the default.** `CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, and DO-block `IF NOT EXISTS` constraint installs via `pg_constraint` lookup. When every migration is replay-safe, deferred-fix migrations like Part 2 above are routine rather than one-off operations, and disaster recovery is a single `supabase db push` away.
 
@@ -136,5 +136,5 @@ This pre-empts the lex trap entirely. Use generously (010, 020, 030…) to leave
 - [`docs/solutions/integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md`](../integration-issues/supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md) — Companion finding from the same PR #222 multi-agent review session. Different topic (PostgREST advisory-lock leak vs migration lex order), same theme: a production-only verification path (mocks, MCP-applied migrations, dev reusing existing DBs) hid the failure; the bug only surfaced under a replay path nobody had exercised. Both findings argue for routine fresh-replay testing.
 - [`docs/solutions/security-issues/security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md`](../security-issues/security-definer-rpc-granted-to-authenticated-bypasses-staff-gate-2026-05-12.md) — Third post-merge finding from the same PR #222 review pass. Completes the trilogy of "shipped green, broken in a specific replay path" — there, the gap was that the autofix review read function bodies but not GRANT blocks; here, the gap is that prod-MCP migrations don't exercise the lex-order replay.
 - [`docs/solutions/database-issues/supabase-check-constraint-missing-cas-status.md`](./supabase-check-constraint-missing-cas-status.md) — Adjacent. Same family of "migration introduces a value/constraint that fails silently because a sibling artifact wasn't updated in lockstep." There the lockstep was a CHECK constraint value vs a TS union; here it's filename ordering vs FK declaration. Both reward idempotent migration patterns and lockstep review.
-- [`CLAUDE.md`](../../../CLAUDE.md) — The "Database" gotchas section already lists migration warnings (e.g. legacy `ai_video_generations_size_check` values). Rule 4 above ("add a fresh-DB bootstrap step to CI") is a candidate addition to the Active Issues section.
+- [`CLAUDE.md`](../../../CLAUDE.md) — The "Database" gotchas section already lists migration warnings (e.g. legacy `ai_video_generations_size_check` values). Rule 4 above ("add a fresh-DB bootstrap step to CI") was subsequently delivered by #315.
 - PR #222 (merged commit `27dc5d8a`): original migration pair landed with the inline FK. B9 commit `b114556d` shipped the deferred-FK fix (`20260513_add_editorial_guideline_versions_fk.sql` + edit to `20260511_create_editorial_guideline_versions.sql`).

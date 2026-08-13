@@ -175,10 +175,14 @@ async function main() {
     // The lens row this run was pinned to — the constraints the loop must use.
     const { data: runRow } = await sb
       .from('runs')
+      // Must name every column in `WRITER_CONSTRAINT_COLUMNS`; `resolveWriterConstraints` throws on
+      // a row missing any of them rather than falling through to house defaults.
       .select(`lens_versions!runs_lens_version_id_fkey (
         id, version_number,
-        writer_max_sentence_words, writer_max_paragraph_sentences,
+        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations,
+        writer_opening_summary_enabled, writer_opening_summary_bullet_count,
+        writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
         writer_constraints_confirmed_by_name
       )`)

@@ -19,7 +19,10 @@
  */
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { CONSTRAINTS_FOLLOW_UP } from '@/lib/clients/onboarding-copy'
+import {
+  CONSTRAINTS_FOLLOW_UP,
+  LEGACY_CONSTRAINTS_FOLLOW_UP,
+} from '@/lib/clients/onboarding-copy'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('next/navigation', () => ({
@@ -32,7 +35,9 @@ import {
 } from '@/components/clients/WorkspaceCompletionBanner'
 
 const CURRENT = 'version-1'
-const UNCONFIRMED = { versionId: CURRENT, confirmed: false }
+const UNCONFIRMED = { versionId: CURRENT, confirmationCoverage: null }
+const COMPLETE = { versionId: CURRENT, confirmationCoverage: 'complete' as const }
+const LEGACY = { versionId: CURRENT, confirmationCoverage: 'legacy' as const }
 
 function renderBanner(
   overrides: Partial<React.ComponentProps<typeof WorkspaceCompletionBanner>> = {},
@@ -64,8 +69,17 @@ describe('shouldOfferConstraintsFollowUp — the conjunction, one fixture per co
 
   it('not when the promoted version already carries a confirmation', () => {
     expect(
-      shouldOfferConstraintsFollowUp('live', { versionId: CURRENT, confirmed: true }, CURRENT),
+      shouldOfferConstraintsFollowUp(
+        'live',
+        { versionId: CURRENT, confirmationCoverage: 'complete' },
+        CURRENT,
+      ),
     ).toBe(false)
+  })
+
+  it('distinguishes a complete confirmation from a legacy one that still needs review', () => {
+    expect(shouldOfferConstraintsFollowUp('live', COMPLETE, CURRENT)).toBe(false)
+    expect(shouldOfferConstraintsFollowUp('live', LEGACY, CURRENT)).toBe(true)
   })
 
   it('not when the approved-version read failed — no claim on a failed read', () => {
@@ -75,14 +89,18 @@ describe('shouldOfferConstraintsFollowUp — the conjunction, one fixture per co
 
   it('not when nothing is promoted — "runs on house limits" would be false there', () => {
     expect(
-      shouldOfferConstraintsFollowUp('live', { versionId: null, confirmed: false }, CURRENT),
+      shouldOfferConstraintsFollowUp('live', { versionId: null, confirmationCoverage: null }, CURRENT),
     ).toBe(false)
   })
 
   it('not when the promoted version is NOT the current draft — confirming would not reach the writer', () => {
     // Post-regenerate: card pins the new draft, writer reads the older promoted row.
     expect(
-      shouldOfferConstraintsFollowUp('live', { versionId: 'version-old', confirmed: false }, CURRENT),
+      shouldOfferConstraintsFollowUp(
+        'live',
+        { versionId: 'version-old', confirmationCoverage: null },
+        CURRENT,
+      ),
     ).toBe(false)
     // The saver's stranding window: promoted version exists, no current row at all.
     expect(shouldOfferConstraintsFollowUp('live', UNCONFIRMED, null)).toBe(false)
@@ -102,10 +120,22 @@ describe('the rendered banner', () => {
   })
 
   it('live + confirmed → no CTA', () => {
-    renderBanner({ constraintsApplied: { versionId: CURRENT, confirmed: true } })
+    renderBanner({
+      constraintsApplied: { versionId: CURRENT, confirmationCoverage: 'complete' },
+    })
     expect(screen.queryByText(CONSTRAINTS_FOLLOW_UP)).not.toBeInTheDocument()
     // The live banner itself still renders — only the ask is absent.
     expect(screen.getByText(/this workspace is live/i)).toBeInTheDocument()
+  })
+
+  it('live + legacy confirmation → keeps the review CTA visible', () => {
+    renderBanner({ constraintsApplied: LEGACY })
+    const cta = screen.getByRole('link', { name: LEGACY_CONSTRAINTS_FOLLOW_UP })
+    expect(cta).toHaveAttribute(
+      'href',
+      '#writer-constraints',
+    )
+    expect(cta).not.toHaveTextContent(/runs on house limits/i)
   })
 
   it('live + failed read (null) → no CTA', () => {
@@ -114,12 +144,14 @@ describe('the rendered banner', () => {
   })
 
   it('live + nothing promoted → no CTA', () => {
-    renderBanner({ constraintsApplied: { versionId: null, confirmed: false } })
+    renderBanner({ constraintsApplied: { versionId: null, confirmationCoverage: null } })
     expect(screen.queryByText(CONSTRAINTS_FOLLOW_UP)).not.toBeInTheDocument()
   })
 
   it('live + promoted ≠ current (post-regenerate) → no CTA — the render consults the version conjunct', () => {
-    renderBanner({ constraintsApplied: { versionId: 'version-old', confirmed: false } })
+    renderBanner({
+      constraintsApplied: { versionId: 'version-old', confirmationCoverage: null },
+    })
     expect(screen.queryByText(CONSTRAINTS_FOLLOW_UP)).not.toBeInTheDocument()
   })
 })

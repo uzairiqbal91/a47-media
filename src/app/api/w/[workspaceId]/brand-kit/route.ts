@@ -5,6 +5,7 @@ import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
 import { resolveVideoConfig, serializeVideoConfig } from '@/lib/brand/video-config'
 import { serializeWatermarkSettings } from '@/lib/brand/watermark-settings'
+import { parseBrandColorOverrides } from '@/lib/brand/brand-color-overrides'
 
 export const maxDuration = 30
 
@@ -80,6 +81,15 @@ export async function POST(
     if (!actor.ok) return workspaceActorErrorResponse(actor)
     const { client } = actor
     const body: BrandKitUpdateRequest = await request.json()
+    const colorOverridesProvided = Object.prototype.hasOwnProperty.call(body, 'color_overrides')
+    let colorOverridesStored: ReturnType<typeof parseBrandColorOverrides> | undefined
+    if (colorOverridesProvided) {
+      try {
+        colorOverridesStored = parseBrandColorOverrides(body.color_overrides)
+      } catch (error) {
+        return NextResponse.json({ error: (error as Error).message }, { status: 400 })
+      }
+    }
 
     // Video config (agent-native video defaults). Canonicalize through resolve→serialize so a
     // malformed field is dropped to its native default rather than persisted (and no raw voice id
@@ -189,6 +199,7 @@ export async function POST(
         .from('brand_kits')
         .update({
           ...(body.colors && { colors: body.colors }),
+          ...(colorOverridesProvided && { color_overrides: colorOverridesStored ?? {} }),
           ...(body.templates !== undefined && { templates: body.templates }),
           ...(body.guidelines !== undefined && { guidelines: body.guidelines }),
           ...(body.avatar_url !== undefined && { avatar_url: body.avatar_url }),
@@ -221,6 +232,7 @@ export async function POST(
         .insert({
           client_workspace_id: workspaceId,
           colors: body.colors || DEFAULT_BRAND_COLORS,
+          ...(colorOverridesProvided && { color_overrides: colorOverridesStored ?? {} }),
           templates: body.templates || [],
           guidelines: body.guidelines || null,
           avatar_url: body.avatar_url || null,

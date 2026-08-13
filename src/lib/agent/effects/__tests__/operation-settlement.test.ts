@@ -3,8 +3,11 @@ import path from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { createHandlerEffects } from '../executor'
-import type { AgentEffectHandlerEffects } from '../executor'
+import {
+  AgentEffectExecutorError,
+  createHandlerEffects,
+  type AgentEffectHandlerEffects,
+} from '../executor'
 import type {
   AgentEffectLedger,
   ClaimedAgentEffect,
@@ -98,12 +101,11 @@ function ledgerEnforcingSqlRules(row: OperationRow): AgentEffectLedger {
   } as unknown as AgentEffectLedger
 }
 
-function settlement(options: { finalOperation?: boolean } = {}): {
-  row: OperationRow
-  effects: AgentEffectHandlerEffects
-} {
-  const row: OperationRow = { state: 'claimed', submissionStartedAt: null }
-  const effects = createHandlerEffects({
+function effectsForRow(
+  row: OperationRow,
+  options: { finalOperation?: boolean } = {},
+): AgentEffectHandlerEffects {
+  return createHandlerEffects({
     ledger: ledgerEnforcingSqlRules(row),
     effect: { id: EFFECT_ID, claimToken: PARENT_TOKEN } as unknown as ClaimedAgentEffect,
     operation: {
@@ -117,6 +119,14 @@ function settlement(options: { finalOperation?: boolean } = {}): {
     projectFinal: (value) => value as Record<string, unknown>,
     getPriorCheckpoint: async () => ({}),
   })
+}
+
+function settlement(options: { finalOperation?: boolean } = {}): {
+  row: OperationRow
+  effects: AgentEffectHandlerEffects
+} {
+  const row: OperationRow = { state: 'claimed', submissionStartedAt: null }
+  const effects = effectsForRow(row, options)
   return { row, effects }
 }
 
@@ -150,6 +160,19 @@ describe('effect operation settlement against the real transition rules', () => 
     const { row, effects } = settlement()
     await effects.markFailed(new Error('bad arguments'))
     expect(row.state).toBe('failed')
+  })
+
+  it('releases a retryable pre-contact database failure so the same operation can be reclaimed', async () => {
+    const { row, effects } = settlement()
+
+    await effects.markFailed(new AgentEffectExecutorError('DATABASE_UNAVAILABLE', 503))
+    expect(row.state).toBe('pending')
+
+    // Models the claim RPC acquiring the same pending operation row on the next workflow attempt.
+    row.state = 'claimed'
+    const retryEffects = effectsForRow(row)
+    await retryEffects.markSucceeded({ runId: 'run-after-retry' })
+    expect(row.state).toBe('succeeded')
   })
 
   it('hands a fenced operation over to reconciliation once it has an external id', async () => {

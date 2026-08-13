@@ -20,6 +20,12 @@ vi.mock('@/lib/ai', async (importOriginal) => ({
     throw new Error('the queued-graphic path must not call a model')
   }),
 }))
+vi.mock('@/lib/ai/openrouter', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/openrouter')>()),
+  callOpenRouterWithFinishReason: vi.fn(async () => {
+    throw new Error('the queued-graphic path must not call a model')
+  }),
+}))
 vi.mock('@/lib/content/infographic-image', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/content/infographic-image')>()
   return {
@@ -29,8 +35,18 @@ vi.mock('@/lib/content/infographic-image', async (importOriginal) => {
     }),
   }
 })
+vi.mock('@/lib/content/slop/seam', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/content/slop/seam')>()),
+  filterFieldsAtSeam: vi.fn(async (fields: Array<{ value: string }>, context: { metadata: unknown }) => ({
+    values: fields.map((field) => field.value),
+    metadata: context.metadata,
+    records: [],
+    skipped: null,
+  })),
+}))
 
-import { generateContentForRun } from '@/lib/automation/pipeline'
+import { callOpenRouter } from '@/lib/ai'
+import { generateContentForRun, generateStoryboardForRun } from '@/lib/automation/pipeline'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 
 const RUN_ID = '11111111-1111-4111-8111-111111111111'
@@ -80,8 +96,13 @@ function makeClient(opts: {
       lens_type: 'master',
       writer_max_sentence_words: null,
       writer_max_paragraph_sentences: null,
+      writer_max_paragraph_words: null,
       writer_forbid_body_questions: null,
       writer_forbid_body_exclamations: null,
+      writer_opening_summary_enabled: null,
+      writer_opening_summary_bullet_count: null,
+      writer_opening_summary_max_words_per_bullet: null,
+      writer_research_posture: null,
       writer_constraints_confirmed_at: null,
       writer_constraints_confirmed_by: null,
       writer_constraints_confirmed_by_name: null,
@@ -150,6 +171,80 @@ function makeClient(opts: {
   }
 
   return { client, recorded }
+}
+
+function makeStoryboardClient(): { client: any; artifactInserts: Record<string, unknown>[] } {
+  const artifactInserts: Record<string, unknown>[] = []
+  const run = {
+    id: RUN_ID,
+    metadata: {},
+    client_workspace_id: '22222222-2222-4222-8222-222222222222',
+    selected_angle_index: 0,
+    brand_context_cache: '',
+    lens_versions: {
+      id: 'lv1',
+      version_number: 1,
+      json_payload: null,
+      lens_type: 'master',
+      writer_max_sentence_words: null,
+      writer_max_paragraph_sentences: null,
+      writer_max_paragraph_words: null,
+      writer_forbid_body_questions: null,
+      writer_forbid_body_exclamations: null,
+      writer_opening_summary_enabled: null,
+      writer_opening_summary_bullet_count: null,
+      writer_opening_summary_max_words_per_bullet: null,
+      writer_research_posture: null,
+      writer_constraints_confirmed_at: null,
+      writer_constraints_confirmed_by: null,
+      writer_constraints_confirmed_by_name: null,
+      lenses: { id: 'l1', name: 'House' },
+    },
+    format_specs: { id: 'fs1', spec_name: 'Infographic', format: 'graphic', spec_details: {} },
+    news: {
+      news_id: 'news-1',
+      title: 'Port fees reshape Gulf shipping',
+      search_keyword: 'Port fees reshape Gulf shipping',
+      deep_research_article: 'Port fees increased next quarter.',
+      sources: [],
+      date: '2026-08-12T00:00:00.000Z',
+    },
+  }
+
+  const client: any = {
+    from(table: string) {
+      if (table === 'runs') {
+        return {
+          select: () => ({ eq: () => ({ single: async () => ({ data: run, error: null }) }) }),
+          update: () => ({ eq: async () => ({ error: null }) }),
+        }
+      }
+      if (table === 'artifacts') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: () => ({
+                  limit: () => ({
+                    single: async () => ({
+                      data: { content: { angle_menu: [{ angle_title: 'Costs rise' }] } },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          }),
+          insert: async (payload: Record<string, unknown>) => {
+            artifactInserts.push(payload)
+            return { error: null }
+          },
+        }
+      }
+      throw new Error(`unexpected table ${table}`)
+    },
+  }
+  return { client, artifactInserts }
 }
 
 const STORYBOARD_WITH_CAPTION = {
@@ -243,6 +338,39 @@ describe('ENG-179 U1 — the graphic row lands before the image', () => {
     expect(graphic.caption as string).toContain('Fees jump 40%')
   })
 
+  it('rejects a model-authored Sources heading in infographic copy before the content output insert', async () => {
+    const { client, recorded } = makeClient({
+      storyboard: {
+        graphic_structure: {
+          caption: 'Gulf ports just repriced the whole route.',
+          slides_or_sections: [
+            { section_name: 'Hook', headline: 'Fees jump 40%', body_text: 'Effective next quarter.' },
+            { section_name: 'Evidence', headline: 'What changed', body_text: '### **Sources**:' },
+          ],
+        },
+      },
+    })
+
+    await expect(generateContentForRun(RUN_ID, client)).rejects.toThrow(/unverified Sources/i)
+    expect(recorded.contentInserts).toHaveLength(0)
+  })
+
+  it('rejects a Sources marker in the root storyboard caption selected for infographic persistence', async () => {
+    const { client, recorded } = makeClient({
+      storyboard: {
+        caption: '## Sources',
+        graphic_structure: {
+          slides_or_sections: [
+            { section_name: 'Hook', headline: 'Fees jump 40%', body_text: 'Effective next quarter.' },
+          ],
+        },
+      },
+    })
+
+    await expect(generateContentForRun(RUN_ID, client)).rejects.toThrow(/unverified Sources/i)
+    expect(recorded.contentInserts).toHaveLength(0)
+  })
+
   it('a NON-graphic format is untouched: no queued status, no deferred render, no graphic jsonb', async () => {
     const { client, recorded } = makeClient({
       storyboard: { text_structure: { sections: [] } },
@@ -256,5 +384,24 @@ describe('ENG-179 U1 — the graphic row lands before the image', () => {
     await expect(generateContentForRun(RUN_ID, client)).rejects.toThrow('must not call a model')
     expect(recorded.runUpdates.some((u) => u.status === RUN_STATUS_AWAITING_IMAGE)).toBe(false)
     expect(recorded.contentInserts).toHaveLength(0)
+  })
+})
+
+describe('infographic storyboard source integrity', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('rejects a model-authored Sources label before the storyboard artifact insert', async () => {
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(JSON.stringify({
+      graphic_structure: {
+        caption: '### Sources',
+        slides_or_sections: [
+          { section_name: 'Hook', headline: 'Fees jump 40%', body_text: 'Effective next quarter.' },
+        ],
+      },
+    }))
+    const { client, artifactInserts } = makeStoryboardClient()
+
+    await expect(generateStoryboardForRun(RUN_ID, client)).rejects.toThrow(/unverified Sources/i)
+    expect(artifactInserts).toHaveLength(0)
   })
 })

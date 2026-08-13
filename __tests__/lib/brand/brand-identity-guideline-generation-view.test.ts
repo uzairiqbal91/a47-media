@@ -28,6 +28,7 @@ const WORKSPACE = {
 }
 
 interface GuidelineVersionRow {
+  id?: string
   rendered_markdown: string | null
   rendered_generation_markdown: string | null
 }
@@ -55,7 +56,7 @@ function makeClient(
               : table === 'editorial_guidelines'
                 ? { id: 'eg-1' }
                 : table === 'editorial_guideline_versions'
-                  ? versionRow
+                  ? versionRow && { id: versionRow.id ?? 'egv-1', ...versionRow }
                   : null,
           error: null,
         })
@@ -78,6 +79,10 @@ describe('loadBrandIdentity — editorial guideline generation view (U16)', () =
     )
     expect(id.editorialGuideline).toBe(VIEW.trim())
     expect(id.editorialGuideline).not.toContain('Max sentence length')
+    expect(id.editorialGuidelineResult).toEqual({
+      outcome: 'approved',
+      guideline: { versionId: 'egv-1', markdown: VIEW.trim() },
+    })
   })
 
   it('a pre-existing approval (NULL view) falls back to rendered_markdown', async () => {
@@ -108,7 +113,7 @@ describe('loadBrandIdentity — editorial guideline generation view (U16)', () =
       'ws-1',
       makeClient({ rendered_markdown: FULL, rendered_generation_markdown: VIEW }, captured),
     )
-    expect(captured.versionSelect).toBe('rendered_markdown, rendered_generation_markdown')
+    expect(captured.versionSelect).toBe('id, rendered_markdown, rendered_generation_markdown')
   })
 
   it('U16 review finding 2: a version-read FAILURE returns null AND raises the brand-voice ops alert — never a silent "no guideline"', async () => {
@@ -151,6 +156,7 @@ describe('loadBrandIdentity — editorial guideline generation view (U16)', () =
 
     // The identity itself stays never-throwing and guideline-less...
     expect(id.editorialGuideline).toBeNull()
+    expect(id.editorialGuidelineResult).toEqual({ outcome: 'error', guideline: null })
     // ...but the outage left a loud trace: one deduplicated ops_alerts row, on a dedupe key
     // distinct from the workspace-level one so it cannot suppress a later whole-identity alert.
     expect(alertInserts).toHaveLength(1)

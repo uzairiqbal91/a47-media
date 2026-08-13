@@ -27,7 +27,12 @@ const mockCall = vi.mocked(callOpenRouterWithFinishReason)
  * termination signal reaches the diagnostic log. Every existing expectation is about the CONTENT,
  * so they pass through this helper unchanged and default to a normal 'stop' termination.
  */
-const completion = (content: string, finishReason: string | null = 'stop') => ({ content, finishReason })
+const completion = (content: string, finishReason: string | null = 'stop') => ({
+  content,
+  finishReason,
+  model: null,
+  usage: null,
+})
 
 const SCHEMA: VerdictSchema = {
   verdicts: ['supports', 'does_not_support', 'unclear'],

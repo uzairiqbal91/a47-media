@@ -118,6 +118,29 @@ describe('the writer-constraints state line (U15 · R45, KD18)', () => {
     expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
   })
 
+  it('a legacy confirmation asks staff to review the newly added requirements', () => {
+    render(
+      <ClientRoster
+        roster={[
+          makeClient({
+            writerConstraints: {
+              status: 'legacy',
+              confirmedAt: '2026-08-01T20:00:00Z',
+            },
+          }),
+        ]}
+      />,
+    )
+
+    expect(screen.getByText(/earlier constraints confirmed/i)).toHaveTextContent('Aug 1, 2026')
+    expect(screen.getByRole('link', { name: /review new requirements/i })).toHaveAttribute(
+      'href',
+      '/mission-control/onboard/ws-live-1#writer-constraints',
+    )
+    expect(screen.queryByText(/^Constraints confirmed/)).not.toBeInTheDocument()
+    expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
+  })
+
   it('an unconfirmed live row shows house defaults with a nudge into the confirmation card — and NOT confirmed', () => {
     render(
       <ClientRoster

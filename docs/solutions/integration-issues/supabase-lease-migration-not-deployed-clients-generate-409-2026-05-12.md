@@ -6,7 +6,7 @@ module: src/lib/api/advisory-lock.ts
 problem_type: integration_issue
 component:
   - src/lib/api/advisory-lock.ts
-  - supabase/migrations/20260513_replace_advisory_lock_with_lease.sql
+  - supabase/migrations-archive/20260513_replace_advisory_lock_with_lease.sql
   - Clients section (sample-lens, master-lens, editorial-guideline generate routes)
 related_features:
   - clients-section
@@ -43,7 +43,7 @@ tags:
 - 409 on first click, no concurrent activity. Frequency = 100% of attempts, on every workspace.
 - Production runtime log line: `[advisory-lock] try_acquire_api_lease RPC failed; treating as not-acquired` followed immediately by the route's 409 response.
 - Vercel deployment is green; the TS code references `try_acquire_api_lease` with no compilation issue (it's a `.rpc()` string).
-- The migration file `supabase/migrations/20260513_replace_advisory_lock_with_lease.sql` exists in the repo and was committed weeks ago, but `mcp__supabase__list_migrations` shows the most recent applied migration is the prior one (`20260511174921_create_advisory_lock_rpcs`).
+- The migration file `supabase/migrations/20260513_replace_advisory_lock_with_lease.sql` exists in the repo and was committed weeks ago, but `mcp__supabase__list_migrations` shows the most recent applied migration is the prior one (`20260511174921_create_advisory_lock_rpcs`). (It now lives at `supabase/migrations-archive/20260513_replace_advisory_lock_with_lease.sql` — the 2026-07-14 baseline recapture absorbed it.)
 - Service-role probe via curl confirms: `api_lease_locks` table missing (PGRST205), `try_acquire_api_lease` RPC missing (PGRST202), legacy `try_advisory_lock(bigint)` still present.
 
 ## What Didn't Work
@@ -76,7 +76,7 @@ SELECT
   public.release_api_lease('verify-probe-zzz')                          AS release_ok;
 ```
 
-All six columns must return `true`. The acquire/release round-trip in the same statement is important — it confirms PostgREST routing isn't the problem (the original motivation for the row-lease design — see the sibling doc on the PgBouncer leak).
+All six columns must return `true`. The acquire/release round-trip in the same statement proves the *lease logic* works end to end (the original motivation for the row-lease design — see the sibling doc on the PgBouncer leak). It does **not** prove PostgREST can route to the function: this statement runs inside a SQL session and never touches PostgREST's schema cache, which is maintained separately and can lag the catalog. Only a REST round-trip settles that — see the curl probe under Diagnostic Technique.
 
 ## Why This Works
 
@@ -100,7 +100,7 @@ Better to return 409 than to run unprotected. That defensive policy is correct *
 
 ## Prevention
 
-- **Verify migration deployment after merging schema changes.** After pushing any PR that adds `src/lib/.../*.ts` references to a new Supabase RPC, run a one-liner curl probe against `${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/rpc/${rpc_name}` with the service-role key. PGRST202 means the migration isn't live yet, regardless of what `git log` or the merged PR says.
+- **Verify migration deployment BEFORE merging schema changes.** Push to `main` auto-deploys to Vercel, so verifying after the merge means verifying after the outage has started — which is how this very incident happened. Before merging any PR that adds `src/lib/.../*.ts` references to a new Supabase RPC, table or column, run a one-liner curl probe against `${NEXT_PUBLIC_SUPABASE_URL}/rest/v1/rpc/${rpc_name}` (or `/rest/v1/<table>?select=<new_column>&limit=1`) and read the status code. PGRST202 / a 400 means the migration isn't live yet, regardless of what `git log` or the merged PR says.
 - **Treat `migration-file-in-repo` and `migration-applied-to-prod` as separate facts.** This codebase has no CI hook that auto-applies Supabase migrations on merge to `main`. Vercel deploys the app; nothing deploys the schema. Reading the migration file confirms intent, not state.
 - **Add a verification step to the row-lease helper's PR description checklist.** The sibling doc `supabase-advisory-lock-leak-postgrest-pgbouncer-row-lease-2026-05-12.md` covers the design; it should reference this doc under Prevention so future contributors don't ship the helper rewrite without confirming the migration ran. (Added 2026-05-12.)
 - **Make the diagnostic technique automatic.** A 10-line health endpoint that probes each critical RPC at boot would convert this class of bug from "user files a ticket" to "Vercel health check fails." Worth doing if more RPC-dependent helpers land.
@@ -117,7 +117,7 @@ For any "TS code references a Supabase RPC, prod errors with vague 'failed'" sym
      -H "Content-Type: application/json" \
      -d '{"<param>":"<value>"}'
    ```
-   PGRST202 = function missing. PGRST205 = table missing. 200 with `false` = function exists but logic returned false (real conflict, not deploy gap).
+   PGRST202 = function missing. PGRST205 = table missing. **HTTP 400 on a `?select=` naming a new column = that column is not in PostgREST's schema cache** — the whole read fails, wholesale; you do not get the other columns back with the missing one as `null`. 200 with `false` = function exists but logic returned false (real conflict, not deploy gap).
 
 2. **Cross-check `mcp__supabase__list_migrations`** against the repo's `supabase/migrations/` directory. Any file in the repo whose version isn't in the list never ran.
 

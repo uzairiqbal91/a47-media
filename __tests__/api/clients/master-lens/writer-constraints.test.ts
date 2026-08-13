@@ -54,8 +54,13 @@ const STORED = {
   versionNumber: 2,
   maxSentenceWords: 18,
   maxParagraphSentences: 3,
+  maxParagraphWords: 45,
   forbidBodyQuestions: true,
   forbidBodyExclamations: false,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen',
   confirmedAt: '2026-08-07T00:00:00Z',
   confirmedByName: 'Andre',
 }
@@ -86,8 +91,13 @@ const VALID = {
   version_id: VERSION,
   max_sentence_words: 18,
   max_paragraph_sentences: 3,
+  max_paragraph_words: 45,
   forbid_body_questions: true,
   forbid_body_exclamations: false,
+  opening_summary_enabled: true,
+  opening_summary_bullet_count: 3,
+  opening_summary_max_words_per_bullet: 35,
+  research_posture: 'evergreen',
 }
 
 beforeEach(() => {
@@ -196,8 +206,13 @@ describe('body validation', () => {
   it.each([
     ['max_sentence_words', 'max_sentence_words'],
     ['max_paragraph_sentences', 'max_paragraph_sentences'],
+    ['max_paragraph_words', 'max_paragraph_words'],
     ['forbid_body_questions', 'forbid_body_questions'],
     ['forbid_body_exclamations', 'forbid_body_exclamations'],
+    ['opening_summary_enabled', 'opening_summary_enabled'],
+    ['opening_summary_bullet_count', 'opening_summary_bullet_count'],
+    ['opening_summary_max_words_per_bullet', 'opening_summary_max_words_per_bullet'],
+    ['research_posture', 'research_posture'],
   ])('400 when %s is missing, and writes nothing', async (_label, key) => {
     // A partial confirmation must not be storable: the resolver requires all four, so a row missing
     // one reads as unconfirmed forever while the operator is told it saved.
@@ -235,6 +250,13 @@ describe('body validation', () => {
     expect(recordConfirmedConstraints).not.toHaveBeenCalled()
   })
 
+  it('400 on an unsupported research posture, and writes nothing', async () => {
+    const res = await post({ ...VALID, research_posture: 'breaking_news' })
+    expect(res.status).toBe(400)
+    expect(recordConfirmedConstraints).not.toHaveBeenCalled()
+    expect(await res.json()).toEqual({ error: 'researchPosture must be evergreen or current_news' })
+  })
+
   it('accepts the exact band edges', async () => {
     const res = await post({
       ...VALID,
@@ -262,7 +284,7 @@ describe('attribution is server-derived', () => {
     expect(JSON.stringify(args)).not.toContain('Someone Else')
   })
 
-  it('passes exactly the four values through, and nothing else', async () => {
+  it('passes exactly the confirmed values through, and nothing else', async () => {
     // The card posts four values and nothing derived client-side. A body carrying extra keys must
     // not smuggle them into the write.
     await post({ ...VALID, derived_fields: ['max_sentence_words'], provenance: 'confirmed' })
@@ -271,8 +293,13 @@ describe('attribution is server-derived', () => {
     expect(args.values).toEqual({
       maxSentenceWords: 18,
       maxParagraphSentences: 3,
+      maxParagraphWords: 45,
       forbidBodyQuestions: true,
       forbidBodyExclamations: false,
+      openingSummaryEnabled: true,
+      openingSummaryBulletCount: 3,
+      openingSummaryMaxWordsPerBullet: 35,
+      researchPosture: 'evergreen',
     })
     expect(JSON.stringify(args)).not.toContain('derived_fields')
     expect(JSON.stringify(args)).not.toContain('provenance')

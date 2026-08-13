@@ -38,7 +38,7 @@ A `DROP CONSTRAINT` / `ADD CONSTRAINT` migration on `public.agent_tasks_status_c
 
 ## Solution
 
-Probe the live constraint definition first, then write a constraint that is a TRUE superset (union of the live set and the branch's writes), inside one atomic block. (Verified live via prod probe during PR #433 review; the fix shipped in PR #433, merged to main.)
+Probe the live constraint definition first, then write a constraint that is a TRUE superset (union of the live set and the branch's writes), inside one atomic block. (Verified live via prod probe during PR #433 review; the fix shipped in PR #433, merged to main, as `supabase/migrations/20260723_fix_agent_tasks_status_check.sql` — whose header records the 13-vs-16 narrowing inline, so the next editor hits the reasoning before the list.)
 
 ```sql
 -- PROBE FIRST (against prod) — do not guess the allowed-set:
@@ -83,6 +83,8 @@ Wrapping the `DROP` + `ADD` in a single `DO $$ … $$` block makes them execute 
 ## Related Issues
 
 - **PR #433** — the multi-agent review caught the narrowing before it shipped; fix merged to main.
+- **It recurred the next day, on the same constraint.** `supabase/migrations/20260724021800_fix_agent_tasks_workflow_status_constraint.sql` had to re-assert the same 16-value union because *"the live constraint drifted after the WorkflowAgent migration and rejected the `acquire_agent_compute_slot` transition from `dispatching` -> `running`"*. Probing once does not immunise a constraint another system's DDL also touches — re-probe on every change, not once per lesson.
+- [`../conventions/a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md`](../conventions/a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md) — generalises this beyond CHECKs to any "it only widens" claim (including a `CREATE OR REPLACE` trigger's guarded column set): read the probe as a **set comparison, not a count**, because a set that changed rather than grew is a narrowing wearing a bigger number.
 - [supabase-check-constraint-missing-cas-status.md](./supabase-check-constraint-missing-cas-status.md) — sibling class: a CHECK constraint *missing* a needed status → 23514 (there the status was never added; here live-allowed values were actively dropped).
 - [supabase-migration-manual-application-not-tracked-in-schema-migrations.md](./supabase-migration-manual-application-not-tracked-in-schema-migrations.md) — why the live constraint drifts from the repo: DDL is applied manually and not tracked in migration history.
 - [prepared-migration-partial-apply-prod-divergence.md](./prepared-migration-partial-apply-prod-divergence.md) — the broader prod-divergence hazard this is one instance of.

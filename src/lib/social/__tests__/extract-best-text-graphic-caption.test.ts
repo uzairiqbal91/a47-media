@@ -92,4 +92,46 @@ describe('extractBestText — a graphic posts its caption, never its format mark
     })
     expect(text).toContain('A real article body.')
   })
+
+  it('includes a Newsletter canonical sources footer in composer text', () => {
+    const text = extractBestText({
+      content: {
+        generation_meta: { format: 'Newsletter' },
+        content: {
+          subject_line: 'Weekly', preview_text: 'Preview', greeting: 'Hello', introduction: 'Intro',
+          sections: [], cta: { text: 'Read', button_text: 'Open' }, sign_off: 'Bye',
+          sources_footer: '\n\n---\nSources:\n1. Reuters — https://reuters.com/a',
+        },
+        quality_checks: {},
+      },
+      infographic_image: null,
+      carousel_copy: null,
+      video_status: null,
+      video_url: null,
+      generated_image_urls: null,
+    })
+
+    expect(text).toContain('1. Reuters — https://reuters.com/a')
+  })
+
+  it('includes a Tweet Thread canonical footer after the tweet text', () => {
+    const text = extractBestText({
+      content: {
+        generation_meta: { format: 'Tweet Thread 5' },
+        content: {
+          thread_hook: 'Thread',
+          tweets: [{ position: 1, text: 'Tweet one', character_count: 9, tweet_type: 'hook', has_media_hook: false }],
+          sources_footer: '\n\n---\nSources:\n1. Reuters — https://reuters.com/a',
+        },
+        quality_checks: {},
+      },
+      infographic_image: null,
+      carousel_copy: null,
+      video_status: null,
+      video_url: null,
+      generated_image_urls: null,
+    })
+
+    expect(text).toBe('Tweet one\n\n---\nSources:\n1. Reuters — https://reuters.com/a')
+  })
 })

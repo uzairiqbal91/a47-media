@@ -1,203 +1,157 @@
 ---
-title: "Adding HappyHorse 1.0 Video Models to Multi-Provider AI Video Pipeline"
+title: "Adding a video model to the AI Videos pipeline — the registry-first checklist (HappyHorse 1.0 origin)"
 date: 2026-04-29
+last_updated: 2026-08-13
 category: integration-issues
+module: AI Videos model registry (`AI_VIDEO_MODELS`) and the submit route
+problem_type: integration_issue
+component: service_object
 severity: medium
-status: resolved
+symptoms:
+  - "POST /api/ai-videos returns 500 on the new model — the ai_video_generations_model_check CHECK constraint has no entry for its id"
+  - "npx tsc --noEmit fails with a missing property on VIDEO_MODEL_PRESENTATION, naming the new model id"
+  - "Three unit assertions go red at once — the registry-coverage table, the family-label list, and the Seedance version list"
+  - "The model is registered and type-checks but never appears in the picker"
+  - "A token-metered Seedance variant is charged the flat resolution-only rate because no per-model USD row exists"
+root_cause: missing_workflow_step
+resolution_type: code_fix
+related_components:
+  - "src/lib/ai/ai-video-models.ts"
+  - "src/lib/ai/dashscope-video-provider.ts"
+  - "src/lib/ai/ai-video-providers.ts"
+  - "src/app/api/ai-videos/route.ts"
+  - "src/components/ai-videos/VideoGeneratorForm.tsx"
+  - "src/components/ai-videos/ModelTabSelector.tsx"
+  - "supabase/migrations/20260811_add_seedance_2_5_billing_state.sql"
+  - database
+lessons_learned:
+  - Config-driven capability flags are the sole source of truth for MODE branching — never
+    compare model ID strings to decide what a model can do
+  - A DB CHECK constraint on the model column must be re-stated by migration for every new
+    model, or INSERTs fail with a 500 that names nothing
+  - An exhaustive `Record<ModelId, …>` turns a registration step into a compile error; every
+    hand-maintained parallel list that could be one instead rots silently
+  - Adding a model changes rendered UI, so it breaks tests that pin picker labels — that is the
+    guard working, and the fix is to re-state the list, not to derive it
 tags:
   - ai-video
+  - model-registry
   - dashscope
   - happyhorse
-  - multi-model
-  - refactoring
-  - hardcoded-checks
-affected_files:
-  - src/lib/ai/ai-video-models.ts
-  - src/lib/ai/dashscope-video-provider.ts
-  - src/components/ai-videos/VideoGeneratorForm.tsx
-  - src/components/ai-videos/ModelTabSelector.tsx
-  - src/app/api/ai-videos/route.ts
-  - supabase/migrations/20260429_add_happyhorse_models.sql
-root_cause: >
-  Hardcoded model ID string comparisons scattered across form logic, API route,
-  and provider client made adding new DashScope-compatible models require
-  touching every call site instead of leveraging existing config flags
-  (requiresImage, requiresReferences, supportsAudio).
-resolution: >
-  Added 4 HappyHorse 1.0 model configs (T2V, I2V, R2V active; video-edit
-  hidden), extended WanModel union type, refactored buildWanInput and 6
-  hardcoded checks in VideoGeneratorForm.tsx to use config-driven flags,
-  updated MODEL_ORDER array, and created DB migration for CHECK constraint.
-  Two hardcoded checks in route.ts identified but deferred.
-lessons_learned:
-  - Config-driven model flags (requiresImage, supportsAudio, etc.) should be
-    the sole source of truth for mode branching — never compare model ID strings
-  - DB CHECK constraints on model columns must be updated via migration whenever
-    new models are added, or INSERTs silently fail with 500
-  - ModelTabSelector MODEL_ORDER array is a manual bottleneck — consider
-    deriving order from AI_VIDEO_MODELS config
-  - When multiple providers share the same async API pattern (DashScope), the
-    provider client should branch on capabilities not identity
+  - check-constraint
+  - config-driven-flags
+  - credits
+  - model-picker
 ---
 
-# Adding HappyHorse 1.0 Video Models to Multi-Provider AI Video Pipeline
+# Adding a video model to the AI Videos pipeline — the registry-first checklist (HappyHorse 1.0 origin)
+
+> **This doc is retrieved for the checklist. It is under [Prevention](#prevention).** `docs/AI-VIDEOS.md:288` delegates "how to add a video model" here.
+>
+> **Three steps that earlier versions of this checklist listed no longer exist. If you are working from memory, stop and re-read:**
+>
+> | Old step | Status today |
+> |---|---|
+> | Add the id to `MODEL_ORDER` in `ModelTabSelector.tsx` | **Deleted.** `ModelTabSelector.tsx:20` is `const MODEL_GROUPS = getVisibleModelGroups()`. The only `MODEL_ORDER` left in the tree is an unrelated *image* one at `src/components/ai-images/ImageModelSelector.tsx:12`. |
+> | Add the id to `MODEL_LABELS` | **Inverted.** `ai-video-models.ts:1047-1048` spreads every registry label in automatically. A *new* model needs no entry; a **retired** one does (`:1049-1050` scopes the hand-written half to "Legacy model IDs that may appear in historical rows but no longer exist in `AI_VIDEO_MODELS`"). |
+> | Extend the `WanModel` union in `dashscope-video-provider.ts` | **Deleted.** `:34-36` is a mapped type over `AI_VIDEO_MODELS`, filtered to `provider extends 'dashscope'`, with the comment at `:33` — "Derived from AI_VIDEO_MODELS keys to prevent drift". |
+>
+> One step replaced all three: **`VIDEO_MODEL_PRESENTATION`** (`ai-video-models.ts:882-902`). It arrived with the family/version/mode picker restructure in PR #543 (ENG-224).
 
 ## Problem
 
-HappyHorse 1.0 became available via DashScope's international API on April 27, 2026 — ranked #1 on AI video leaderboards. It has 4 variants (T2V, I2V, R2V, video-edit) that use the **exact same endpoint, async task pattern, and `media[]` input format** as the existing Wan 2.7 models.
+HappyHorse 1.0 landed on DashScope's international API on 2026-04-27 with four variants (T2V, I2V, R2V, video-edit) using the **exact same endpoint, async task pattern and `media[]` input format** as Wan 2.7. Despite that compatibility, adding them took changes in five files, because the config flags that already existed on each registry entry (`requiresImage`, `requiresReferences`, `supportsAudio`) were bypassed by direct string checks like `model === 'wan2.7-i2v'` in the form, the API route and the provider client.
 
-Despite this compatibility, adding the models required changes in 5 files due to **hardcoded model ID string comparisons** scattered across the codebase. The config flags (`requiresImage`, `requiresReferences`, `supportsAudio`) already existed on the model config object but were bypassed by direct string checks like `model === 'wan2.7-i2v'`.
+That refactor is done. What remains — and what this doc is now for — is the durable shape of the job: **the registry entry is the single source of truth, and everything else either derives from it or must be re-stated by hand.** Getting a model live means finding every "must be re-stated by hand" site, because only some of them are compile-enforced.
 
-### Symptoms
+All four original HappyHorse 1.0 variants are still traceable in the tree, and the two ways they were retired are the two shapes retirement takes: T2V, I2V and R2V remain registered but carry `hidden: true` (`ai-video-models.ts:269, :312, :340`) since HappyHorse 1.1 superseded them, while `happyhorse-1.0-video-edit` was dropped from the registry entirely and remains only in the DB allowlist (`20260811_add_seedance_2_5_billing_state.sql:103`). The registry holds 19 model ids; the DB CHECK allows 21. The extras are that retired video-edit id and the legacy `wan-2-6-t2v`. **The DB list is deliberately a superset — it must keep accepting ids that only exist in historical rows.**
 
-1. HappyHorse models not appearing in the model dropdown (missing from `MODEL_ORDER`)
-2. `POST /api/ai-videos` returning 500 when submitting a HappyHorse video — DB CHECK constraint violation with no user-facing error
-3. I2V image upload zone not appearing for `happyhorse-1.0-i2v` (hardcoded to `wan2.7-i2v` only)
+## Symptoms
 
-## Root Cause
+Each is a distinct missed step, and they surface at different times.
 
-Three categories of hardcoded checks:
+- **500 from `POST /api/ai-videos`, no user-facing detail.** The `ai_video_generations_model_check` CHECK constraint rejects the INSERT (Postgres `23514`). This is still exactly what the original 2026-04-29 writeup described, and it is still the failure mode that costs the most time, because nothing in the error names the constraint.
+- **`npx tsc --noEmit` fails on `VIDEO_MODEL_PRESENTATION`.** This one is *good news* — it is the compile-enforced gate firing before anything ships.
+- **Three unit assertions go red at once.** `src/lib/ai/__tests__/ai-video-models.test.ts:360-362` ("covers every model in the registry — a new model must be added to this table deliberately"), the family-label list at `:38`, and — for a Seedance variant — `__tests__/components/ai-videos/ModelTabSelector.test.tsx:121-122` (`.toEqual(['2.0', '2.0 Fast', '2.0 Mini', '2.5'])`).
+- **Registered, type-checks, invisible.** `getVisibleModelGroups()` skips any entry flagged `hidden` (`ai-video-models.ts:927`), and `resolveVideoModelId()` skips them too (`:952-966`), so a hidden model is unreachable from the picker even though it is a valid id everywhere else.
+- **Wrong credit charge on a token-metered Seedance variant.** `calculateVideoCreditCost` falls back to the flat resolution-only rate when the model has no row in `SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND` (`:1160-1161`).
 
-| Location | Hardcoded pattern | Count |
-|----------|------------------|-------|
-| `VideoGeneratorForm.tsx` | `selectedModelId === 'wan2.7-i2v'` etc. | 6 checks |
-| `dashscope-video-provider.ts` `buildWanInput` | `model === 'wan2.7-i2v'` etc. | 3 checks |
-| `route.ts` | `model !== 'wan2.7-i2v'`, audio URL validation | 2 checks (deferred) |
-| DB constraint | `ai_video_generations_model_check` missing new IDs | 1 constraint |
-| `ModelTabSelector.tsx` | Manual `MODEL_ORDER` array | 1 array |
+## What Didn't Work
 
-## Solution — 5 Files Changed
+- **Following this doc's own pre-#543 checklist.** Two of its steps target symbols that no longer exist (`MODEL_ORDER`, the `WanModel` union) and a third is inverted (`MODEL_LABELS`). A maintainer who followed it from memory would spend the time on three no-ops and still miss `VIDEO_MODEL_PRESENTATION`.
+- **`npx tsc --noEmit` as the completeness check.** It catches exactly two of the steps below — the presentation entry and, for a new *provider*, `PROVIDER_LABELS` (`:1034-1039`). It cannot see the DB constraint, the credit rows, or any test assertion.
+- **A path-scoped test run over the files you touched.** The assertion most likely to break lives in `__tests__/components/ai-videos/ModelTabSelector.test.tsx`, which a registry-only diff never names — and this repo carries a *second* file with that same basename colocated at `src/components/ai-videos/`, so a path-scoped selection can run the wrong one and report green. See [`focused-runs-miss-a-count-assertion-a-stacked-unit-grew.md`](../test-failures/focused-runs-miss-a-count-assertion-a-stacked-unit-grew.md) for the full mechanism; do not re-derive it.
+- **Trusting "credit calculation is resolution-based, model-agnostic".** That was true in April 2026 and is now only half true. The comment at `:1152` still says model-agnostic and the first branch still is (1 cr/s at 720p, 2 cr/s at 1080p), but `:1157` diverts every Seedance 2.x model with an input video into per-model USD rates, and `calculateSeedanceCreditsFromCompletionTokens` (`:1173-1186`) prices completion tokens off a per-model ternary at `:1179-1183`.
 
-### 1. `ai-video-models.ts` — 4 Model Config Entries + MODEL_LABELS
+## Solution
 
-Added 4 entries following the Wan 2.7 pattern. Key capability flags:
+The registry entry is written once; everything downstream falls into one of three buckets.
 
-- `happyhorse-1.0-t2v`: `requiresImage: false`, `requiresReferences: false` — T2V, 720P only
-- `happyhorse-1.0-i2v`: `requiresImage: true` — triggers I2V upload UI and `first_frame` media, no ratio (derived from image)
-- `happyhorse-1.0-r2v`: `requiresReferences: true` — triggers multi-reference upload and `reference_image` media
-- `happyhorse-1.0-video-edit`: `hidden: true` — placeholder, resolution only, no ratio/duration
+**Bucket 1 — derives automatically. Do nothing.**
 
-No `promptExtend` option on any HappyHorse model (not supported by the API).
-No `supportsAudio` flag (HappyHorse generates audio natively with no API toggle).
+| Derived thing | Where |
+|---|---|
+| `ModelId` / `Provider` unions | `ai-video-models.ts:863-864` |
+| DashScope `WanModel` union | `dashscope-video-provider.ts:34-36` (mapped type, filtered on `provider extends 'dashscope'`) |
+| Video-card display label | `MODEL_LABELS` `:1047-1048` |
+| Picker family/version/mode rows | `getVisibleModelGroups()` `:923-943`, consumed at `ModelTabSelector.tsx:20` |
+| Duration clamps, resolution choices/default, audio default | `:1084-1122` — the accessors the submit route uses instead of `if (provider === …)` chains |
+| Media-shape validation (image vs references) | `validateVideoModelMediaShape` `:984-1010`, called at `route.ts:219` |
+| Form UI zones and submit guards | `VideoGeneratorForm.tsx:161-171` reads the flags; no new branch needed |
 
-### 2. `dashscope-video-provider.ts` — Type Extension + `buildWanInput` Refactor
+**Bucket 2 — compile-enforced. TypeScript will not let you forget.**
 
-Extended the `WanModel` union type and refactored `buildWanInput` from hardcoded model IDs to config flag reads:
+- **`VIDEO_MODEL_PRESENTATION`** (`:882-902`) — `Record<ModelId, VideoModelPresentation>`, exhaustive by type. Its own comment at `:876-881`: *"Keeping this exhaustive makes a newly registered model fail type-check until its picker placement and mode are intentional."* Pick `family`, `familyLabel`, `version`, `mode`, `modeLabel`. Reusing an existing `family` + `version` adds a mode button to that variant; a new `version` adds a version button.
+- **`PROVIDER_LABELS`** (`:1034-1039`) — only if the model brings a new provider. `Record<Provider, string>`, so an unnamed provider is a compile error rather than a blank badge.
 
-```typescript
-// BEFORE (hardcoded):
-const audioUrl = (model === 'wan2.7-t2v' || model === 'wan2.7-i2v') && ...
-if (model === 'wan2.7-i2v' && typeof safeOpts.imgUrl === 'string') { ... }
-if (model === 'wan2.7-r2v' && Array.isArray(safeOpts.media)) { ... }
+**Bucket 3 — silent until runtime or CI. This is the real checklist.** Everything in [Prevention](#prevention).
 
-// AFTER (config-driven):
-const modelConfig = model in AI_VIDEO_MODELS ? AI_VIDEO_MODELS[model as keyof typeof AI_VIDEO_MODELS] : null
-const hasAudioSupport = modelConfig && 'supportsAudio' in modelConfig && modelConfig.supportsAudio === true
-if (modelConfig && 'requiresImage' in modelConfig && modelConfig.requiresImage && ...) { ... }
-if (modelConfig && 'requiresReferences' in modelConfig && modelConfig.requiresReferences && ...) { ... }
-```
+The DB migration is the highest-cost miss and has not changed since 2026-04-29. The current constraint is re-added by `supabase/migrations/20260811_add_seedance_2_5_billing_state.sql:95-111`: `DROP CONSTRAINT IF EXISTS` → `ADD CONSTRAINT … NOT VALID` over the full 21-id list (`:100-107`) → `VALIDATE CONSTRAINT`. Note the shape: each migration **re-states the whole list**, it does not append. Copy the previous list forward and add to it.
 
-Added `import { AI_VIDEO_MODELS } from './ai-video-models'` — no circular dependency (verified: `ai-video-models.ts` does not import from the provider).
+## Why This Works
 
-### 3. `VideoGeneratorForm.tsx` — 6 Hardcoded Checks Refactored
+**An exhaustive `Record<ModelId, …>` converts a checklist item into a build failure.** The three deleted steps were parallel lists keyed on the same ids as the registry, maintained by discipline. Every one of them drifted at least once. `VIDEO_MODEL_PRESENTATION` is the same idea as the old `MODEL_ORDER` — "where does this model sit in the picker" — but expressed as a total function from `ModelId`, so the compiler asks the question. `PROVIDER_LABELS` does the same for providers. Any future per-model list should be built this way or derived; a bare array keyed on ids is the pattern that failed here.
 
-```typescript
-// BEFORE:
-const isI2V = selectedModelId === 'wan2.7-i2v'
-const isR2V = selectedModelId === 'wan2.7-r2v'
+**Deriving is right for labels and wrong for tests.** `MODEL_LABELS` derives because the registry is genuinely authoritative about a model's own display name — there is nothing to independently check. The picker assertions are the opposite case: `ModelTabSelector.tsx:20` reads the *same* `getVisibleModelGroups()` the test would derive from, so a derived expectation compares the registry against itself and passes for any content — including a paid variant silently dropping out of the picker when someone flips `hidden`. That is why `ModelTabSelector.test.tsx:121-122` hand-states its version list and why the registry-coverage table at `ai-video-models.test.ts:338-358` is hand-written. Both are *supposed* to go red when you add a model; re-state them, do not derive them.
 
-// AFTER:
-const isI2V = 'requiresImage' in modelConfig && modelConfig.requiresImage === true
-const isR2V = 'requiresReferences' in modelConfig && modelConfig.requiresReferences === true
-```
+**The DB constraint cannot derive from the registry, and must not.** It lives in Postgres, and it deliberately allows ids the registry has dropped (`wan-2-6-t2v`, `happyhorse-1.0-video-edit`) so historical rows still read back. A generated list would delete those and break old rows. The cost of that independence is that the constraint is the one step nothing in the TypeScript build can catch.
 
-All downstream usage (`submit guards`, `options builder`, `UI conditionals`, `audio gating`) now references `isI2V`, `isR2V`, and `supportsAudio` — no model ID strings.
+**Capability flags branch on what a model *can do*; ids identify *which* model it is.** The refactor removed the first kind of ID comparison and kept the second. `route.ts:764` gates the DashScope ratio on `!modelConfig.requiresImage` (I2V derives ratio from the image) and `:780` gates the audio URL on `supportsAudio` — both hardcoded model ids in April 2026, both flag-driven now. But `isSeedance2()` (`:1199-1204`) and `VideoGeneratorForm.tsx:159` still compare ids exactly, because "is this the Seedance 2.x pricing family" is a question about identity and commercial contract, not capability, and there is no flag that could answer it. Keep that line: a *behavioural* branch reads a flag; an *identity* branch may name ids, and belongs in the registry module next to the ids it names.
 
-### 4. `ModelTabSelector.tsx` — MODEL_ORDER Updated
+## Prevention
 
-Added 3 active HappyHorse models before Wan 2.7 entries. `happyhorse-1.0-video-edit` is omitted from the array (and would be auto-filtered by `hidden: true`).
+### Checklist — adding a video model
 
-### 5. DB Migration — CHECK Constraint
+Ordered by cost of missing it. The right-hand column is what catches you.
 
-`supabase/migrations/20260429_add_happyhorse_models.sql` — DROP + ADD constraint with all 11 model IDs. Purely additive, zero downtime, no table rewrite.
+- [ ] **1. Add the entry to `AI_VIDEO_MODELS`** (`ai-video-models.ts:8-861`) — `label`, `provider`, `modelId` (the wire value; it is *not* the registry key for Kling, see `:618-620`), `description` (the picker renders it, `ModelTabSelector.tsx:236-240`), `maxPromptChars`, `maxNegativePromptChars`, `requiresImage`, `requiresReferences`, and `options`. — *caught by: nothing; this is the source*
+- [ ] **2. Set the capability flags the routes read.** `supportsAudio` (`route.ts:241`, `:780`); `supportsFirstLastFrame` (`:462`); `supportsReferenceImages` + `maxReferenceImages` (`:466`, `:470`); `motionControl` (`:421`); `supportsMultimodalRefs`; `hidden: true` to register without exposing; `readiness: 'pricing-pending'` to register a model the submit route must refuse until pricing is agreed (`isModelReadyForSubmission`, `:1193-1196` — **no entry currently sets this flag**, so it is available rather than in use). — *caught by: nothing — a missing flag reads as "not supported"*
+- [ ] **3. Add the `VIDEO_MODEL_PRESENTATION` row** (`:882-902`). — *caught by: `npx tsc --noEmit`*
+- [ ] **4. New provider only — add it to `PROVIDER_LABELS`** (`:1034-1039`), plus the SSRF allowlist (`ai-video-providers.ts:16-39`) and **both** `media-src` and `connect-src` in `next.config.js` (per `docs/AI-VIDEOS.md:286`; missing any one fails silently). — *caught by: tsc for the label only*
+- [ ] **5. Write the DB migration re-stating `ai_video_generations_model_check` in full.** Pattern: `20260811_add_seedance_2_5_billing_state.sql:95-111`. Keep every legacy id already in the list. — *caught by: a 500 in production*
+- [ ] **6. Apply the migration to the live database, not only the repo.** Treat committing the file as insufficient. **This is standing practice rather than a repo-verified fact** — nothing in the tree proves how production DDL is applied, and the migration files hedge the same way: `:93-94` reads *"STOP before this statement if the preflight definition contains a value absent below. Preserve any live-only value before applying; production SQL may have been applied manually."* Probe the live constraint first (the read-only verification query at `:115-119`), then apply. — *caught by: a 500 in production*
+- [ ] **7. Add credit pricing if the model is token-metered.** For a Seedance 2.x variant: a row in `SEEDANCE_WITH_VIDEO_PROVIDER_USD_PER_COMBINED_SECOND` (`:1137-1141`), a rate arm in `calculateSeedanceCreditsFromCompletionTokens` (`:1179-1183` — note the final `else` is a fall-through, so a new variant silently inherits the last rate), and membership in `isSeedance2()` (`:1199-1204`). Flat resolution-only models need none of this. — *caught by: nothing; the charge is just wrong*
+- [ ] **8. Update the three hand-stated test assertions.** `ai-video-models.test.ts:338-358` (the bounds table — the coverage assertion at `:360-362` fails until the row exists), `:38` (family labels, currently `['Seedance', 'Gemini', 'HappyHorse', 'Wan', 'Kling']`), and `ModelTabSelector.test.tsx:121-122` (Seedance version labels). Re-state them; do not rewrite them to derive from the registry. — *caught by: a full `npx vitest run`*
+- [ ] **9. Run the WHOLE suite, not a path-scoped selection** — `npx vitest run` with no path argument. See [`focused-runs-miss-a-count-assertion-a-stacked-unit-grew.md`](../test-failures/focused-runs-miss-a-count-assertion-a-stacked-unit-grew.md).
+- [ ] **10. Grep for the new model id outside `ai-video-models.ts`.** Should be zero hits beyond the presentation map, the migration and the tests. A hit anywhere else is a capability branch wearing an id.
+- [ ] **11. Test end to end: submit → poll → complete → display**, and confirm the credit charge on the row matches the quote the form showed.
 
-**Critical:** Must also run directly on Supabase SQL Editor — migrations only apply on fresh DB provisioning.
-
-## What Required Zero Changes
-
-These files worked automatically because they read from model config or are model-agnostic:
-
-- `submitWanJob()` — passes `model` string directly to DashScope
-- `pollWanJob()` — polls by `task_id`, model-agnostic
-- `buildWanOptions()` — generic options builder
-- `drain-pending-jobs.ts` — routes by `provider === 'dashscope'`
-- Credit calculation — resolution-based, model-agnostic
-- SSRF allowlist — DashScope CDN already allowlisted
-- CSP headers — DashScope CDN already in `media-src` and `connect-src`
-- Upload endpoints — model-agnostic (`upload-frame`, `upload-video`, `upload-audio`)
-
-## Remaining Hardcoded Checks (Deferred)
-
-Two checks in `route.ts` still use hardcoded Wan model IDs:
-
-| Line | Current code | Fix needed |
-|------|-------------|-----------|
-| ~470 | `if (model !== 'wan2.7-i2v')` for ratio skip | Use `modelConfig.requiresImage` — I2V models derive ratio from image |
-| ~483 | `if (model === 'wan2.7-t2v' \|\| model === 'wan2.7-i2v')` for audio URL | Use `modelConfig.supportsAudio` — flag already exists |
-
-These don't cause failures for HappyHorse (ratio is set but harmless; audio URL not sent since form gates on `supportsAudio`), but should be fixed for consistency.
-
-## Verification
-
-```bash
-npx tsc --noEmit              # TypeScript compiles cleanly
-npx tsx -e "..."              # buildWanInput produces correct output for both HappyHorse and Wan
-# DB constraint test: INSERT with happyhorse-1.0-t2v accepted after migration
-# E2E: HappyHorse T2V submitted and processing via DashScope
-```
-
-## DashScope Request Body Comparison
-
-Our wired output matches the official curl example exactly:
-
-```json
-{
-  "model": "happyhorse-1.0-t2v",
-  "input": { "prompt": "..." },
-  "parameters": { "duration": 5, "resolution": "720P", "ratio": "16:9", "watermark": false }
-}
-```
-
-Same `DASHSCOPE_API_KEY` env var — no new credentials needed.
-
-## Prevention: New Model Checklist
-
-When adding a new DashScope model:
-
-- [ ] Add config entry to `AI_VIDEO_MODELS` with capability flags (`requiresImage`, `requiresReferences`, `supportsAudio`)
-- [ ] Add to `MODEL_LABELS` for historical video card display
-- [ ] Extend `WanModel` union type in `dashscope-video-provider.ts`
-- [ ] Add to `MODEL_ORDER` in `ModelTabSelector.tsx`
-- [ ] Create DB migration to update `ai_video_generations_model_check` constraint
-- [ ] Run migration on Supabase SQL Editor (not just local)
-- [ ] Grep for hardcoded model ID strings outside `ai-video-models.ts` — should find zero new ones
-- [ ] Verify no circular imports in the provider file
-- [ ] Test E2E: submit, poll, complete, display
-
-### Anti-Pattern to Avoid
+### Anti-pattern — never branch on a model ID for behaviour
 
 ```typescript
-// NEVER: hardcode model ID strings for behavioral branching
-if (model === 'wan2.7-i2v' || model === 'happyhorse-1.0-i2v') { ... }
+// NEVER: hardcode model ID strings for behavioural branching
+if (model === 'wan2.7-i2v' || model === 'happyhorse-1.1-i2v') { … }
 
-// ALWAYS: read from config flags
+// ALWAYS: read the capability off the registry entry
 const config = AI_VIDEO_MODELS[model]
-if (config.requiresImage) { ... }
+if (config.requiresImage) { … }
 ```
 
-### Making DB Constraint Failures Visible
+The tree is clean of `wan2.7-*` string comparisons in `route.ts` and `VideoGeneratorForm.tsx`. The surviving id comparisons — `isSeedance2()` and `VideoGeneratorForm.tsx:159` — are identity questions about a pricing family, and they live next to the ids they name. Do not use them as licence to add a capability branch.
 
-The current error path returns a generic "Failed to create job" (500). Consider detecting constraint violation code `23514`:
+### Make DB constraint failures name themselves
+
+Still unimplemented, still worth doing. The insert path returns a generic 500; detecting Postgres `23514` would turn the single most expensive miss on this list into a self-describing error:
 
 ```typescript
 if (insertError?.code === '23514') {
@@ -208,11 +162,14 @@ if (insertError?.code === '23514') {
 }
 ```
 
-## Related Documentation
+## Related Issues
 
-- Brainstorm: [docs/brainstorms/2026-04-29-happyhorse-1-0-video-models-brainstorm.md](../brainstorms/../../brainstorms/2026-04-29-happyhorse-1-0-video-models-brainstorm.md)
-- Plan: [docs/plans/2026-04-29-feat-add-happyhorse-1-0-video-models-plan.md](../plans/../../plans/2026-04-29-feat-add-happyhorse-1-0-video-models-plan.md)
-- Prior constraint migration: [seedance-2-0-model-constraint-and-multimodal-integration.md](seedance-2-0-model-constraint-and-multimodal-integration.md)
-- Wan 2.7 hardening review: [wan27-multi-provider-hardening-14-review-issues-2026-04-06.md](wan27-multi-provider-hardening-14-review-issues-2026-04-06.md)
-- DashScope SSRF/CSP: [dashscope-video-url-ssrf-csp-dual-allowlist.md](dashscope-video-url-ssrf-csp-dual-allowlist.md)
-- Prompt enhancement gating: [dual-prompt-enhancement-seedance-wan-gating.md](dual-prompt-enhancement-seedance-wan-gating.md)
+- [`docs/AI-VIDEOS.md`](../../AI-VIDEOS.md) — line 288 delegates the config-driven-flags rule here; line 287 states the DB CHECK trap; line 286 the SSRF/CSP triple.
+- [`focused-runs-miss-a-count-assertion-a-stacked-unit-grew.md`](../test-failures/focused-runs-miss-a-count-assertion-a-stacked-unit-grew.md) — the test-side companion: which assertions a new variant invalidates, why a focused run misses them, and why the expectation is hand-stated. Read it with this doc, not instead of it.
+- [`seedance-2-0-model-constraint-and-multimodal-integration.md`](seedance-2-0-model-constraint-and-multimodal-integration.md) — the prior model-constraint migration.
+- [`wan27-multi-provider-hardening-14-review-issues-2026-04-06.md`](wan27-multi-provider-hardening-14-review-issues-2026-04-06.md) — the DashScope hardening pass this integration built on.
+- [`dashscope-video-url-ssrf-csp-dual-allowlist.md`](dashscope-video-url-ssrf-csp-dual-allowlist.md) — the SSRF + CSP pair a new provider must widen.
+- [`dual-prompt-enhancement-seedance-wan-gating.md`](dual-prompt-enhancement-seedance-wan-gating.md) — prompt-enhancement gating across providers.
+- Origin brainstorm: [`docs/brainstorms/2026-04-29-happyhorse-1-0-video-models-brainstorm.md`](../../brainstorms/2026-04-29-happyhorse-1-0-video-models-brainstorm.md)
+- Origin plan: [`docs/plans/2026-04-29-feat-add-happyhorse-1-0-video-models-plan.md`](../../plans/2026-04-29-feat-add-happyhorse-1-0-video-models-plan.md)
+- The original HappyHorse 1.0 migration now lives at `supabase/migrations-archive/20260429_add_happyhorse_models.sql` — historical reference only; its 11-id list has been superseded four times over.

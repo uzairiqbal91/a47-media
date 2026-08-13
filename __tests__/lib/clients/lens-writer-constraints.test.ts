@@ -101,9 +101,26 @@ const LENS_OK: Result = {
 const VALUES: WriterConstraintValues = {
   maxSentenceWords: 18,
   maxParagraphSentences: 3,
+  maxParagraphWords: 45,
   forbidBodyQuestions: true,
   forbidBodyExclamations: false,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen',
 }
+
+const DAMAN_ARTICLE_REQUIREMENTS = {
+  maxSentenceWords: 20,
+  maxParagraphSentences: 4,
+  maxParagraphWords: 45,
+  forbidBodyQuestions: true,
+  forbidBodyExclamations: true,
+  openingSummaryEnabled: true,
+  openingSummaryBulletCount: 3,
+  openingSummaryMaxWordsPerBullet: 35,
+  researchPosture: 'evergreen',
+} satisfies WriterConstraintValues
 
 /** A `lens_versions` row carrying a complete confirmation. */
 function confirmedRow(overrides: Record<string, unknown> = {}) {
@@ -112,13 +129,30 @@ function confirmedRow(overrides: Record<string, unknown> = {}) {
     version_number: 2,
     writer_max_sentence_words: 18,
     writer_max_paragraph_sentences: 3,
+    writer_max_paragraph_words: 45,
     writer_forbid_body_questions: true,
     writer_forbid_body_exclamations: false,
+    writer_opening_summary_enabled: true,
+    writer_opening_summary_bullet_count: 3,
+    writer_opening_summary_max_words_per_bullet: 35,
+    writer_research_posture: 'evergreen',
     writer_constraints_confirmed_at: '2026-08-07T09:00:00.000Z',
     writer_constraints_confirmed_by: STAFF,
     writer_constraints_confirmed_by_name: 'Andre',
     ...overrides,
   }
+}
+
+/** A confirmation written before the article-requirement columns existed. */
+function legacyConfirmedRow(overrides: Record<string, unknown> = {}) {
+  return confirmedRow({
+    writer_max_paragraph_words: null,
+    writer_opening_summary_enabled: null,
+    writer_opening_summary_bullet_count: null,
+    writer_opening_summary_max_words_per_bullet: null,
+    writer_research_posture: null,
+    ...overrides,
+  })
 }
 
 /** A `lens_versions` row that was selected correctly and holds no confirmation. */
@@ -128,8 +162,13 @@ function unconfirmedRow(id = VERSION) {
     version_number: 3,
     writer_max_sentence_words: null,
     writer_max_paragraph_sentences: null,
+    writer_max_paragraph_words: null,
     writer_forbid_body_questions: null,
     writer_forbid_body_exclamations: null,
+    writer_opening_summary_enabled: null,
+    writer_opening_summary_bullet_count: null,
+    writer_opening_summary_max_words_per_bullet: null,
+    writer_research_posture: null,
     writer_constraints_confirmed_at: null,
     writer_constraints_confirmed_by: null,
     writer_constraints_confirmed_by_name: null,
@@ -160,16 +199,26 @@ describe('the write is scoped, and its attribution is server-derived', () => {
       versionNumber: result.constraints.versionNumber,
       maxSentenceWords: result.constraints.maxSentenceWords,
       maxParagraphSentences: result.constraints.maxParagraphSentences,
+      maxParagraphWords: result.constraints.maxParagraphWords,
       forbidBodyQuestions: result.constraints.forbidBodyQuestions,
       forbidBodyExclamations: result.constraints.forbidBodyExclamations,
+      openingSummaryEnabled: result.constraints.openingSummaryEnabled,
+      openingSummaryBulletCount: result.constraints.openingSummaryBulletCount,
+      openingSummaryMaxWordsPerBullet: result.constraints.openingSummaryMaxWordsPerBullet,
+      researchPosture: result.constraints.researchPosture,
       confirmedByName: result.constraints.confirmedByName,
     }).toEqual({
       versionId: VERSION,
       versionNumber: 2,
       maxSentenceWords: 18,
       maxParagraphSentences: 3,
+      maxParagraphWords: 45,
       forbidBodyQuestions: true,
       forbidBodyExclamations: false,
+      openingSummaryEnabled: true,
+      openingSummaryBulletCount: 3,
+      openingSummaryMaxWordsPerBullet: 35,
+      researchPosture: 'evergreen',
       confirmedByName: 'Andre',
     })
 
@@ -309,6 +358,27 @@ describe('the read is version-pinned and three-way (KTD5, KTD7)', () => {
     expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('unconfirmed')
   })
 
+  it('keeps a pre-migration confirmation explicit instead of replacing it with house defaults', async () => {
+    const { client } = makeClient([{ data: legacyConfirmedRow(), error: null }])
+
+    const result = await loadConfirmedConstraints(client, VERSION)
+
+    expect(result.status).toBe('confirmed')
+    if (result.status !== 'confirmed') return
+    expect(result.constraints.confirmationCoverage).toBe('legacy')
+    expect(result.constraints.maxSentenceWords).toBe(18)
+    expect(result.constraints.maxParagraphSentences).toBe(3)
+  })
+
+  it('refuses a mixed migrated-field group instead of mistaking it for legacy or unconfirmed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const row = legacyConfirmedRow({ writer_max_paragraph_words: 45 })
+    const { client } = makeClient([{ data: row, error: null }])
+
+    expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('read_failed')
+    expect(() => resolveWriterConstraints(row)).toThrow(/migrated writer-constraint fields/i)
+  })
+
   it('returns read_failed on a query error — asserted on the discriminant, not the values', async () => {
     const { client } = makeClient([{ data: null, error: { message: 'connection reset' } }])
 
@@ -416,6 +486,7 @@ describe('the resolver hands both consumers the same answer (KTD4)', () => {
     const resolved = resolveWriterConstraints(confirmedRow())
 
     expect(resolved.provenance).toBe('confirmed')
+    expect(resolved.confirmationCoverage).toBe('complete')
     expect(resolved.confirmedForVersionId).toBe(VERSION)
     expect(resolved.constraints.maxSentenceWords).toBe(18)
     expect(resolved.constraints.maxParagraphSentences).toBe(3)
@@ -430,6 +501,22 @@ describe('the resolver hands both consumers the same answer (KTD4)', () => {
     expect(resolved.confirmedForVersionId).toBeNull()
     expect(resolved.constraints.maxSentenceWords).toBe(HOUSE_DEFAULTS.maxSentenceWords)
     expect(resolved.constraints.maxParagraphSentences).toBe(HOUSE_DEFAULTS.maxParagraphSentences)
+  })
+
+  it('preserves only the four approved legacy values and invents no new approvals', () => {
+    const resolved = resolveWriterConstraints(legacyConfirmedRow())
+
+    expect(resolved.provenance).toBe('confirmed')
+    expect(resolved.confirmationCoverage).toBe('legacy')
+    expect(resolved.confirmedForVersionId).toBe(VERSION)
+    expect(resolved.constraints).toMatchObject({
+      maxSentenceWords: 18,
+      maxParagraphSentences: 3,
+      forbidBodyQuestions: true,
+      forbidBodyExclamations: false,
+    })
+    expect(resolved.articleRequirements).toBeUndefined()
+    expect(resolved.researchPosture).toBeUndefined()
   })
 
   it('resolves a run with no lens version at all to house defaults', () => {
@@ -501,8 +588,13 @@ describe('out-of-band values are refused, not stored and clamped', () => {
   const base = {
     maxSentenceWords: 18,
     maxParagraphSentences: 3,
+    maxParagraphWords: 45,
     forbidBodyQuestions: true,
     forbidBodyExclamations: false,
+    openingSummaryEnabled: true,
+    openingSummaryBulletCount: 3,
+    openingSummaryMaxWordsPerBullet: 35,
+    researchPosture: 'evergreen',
   }
 
   it('accepts a plausible set', () => {
@@ -553,6 +645,40 @@ describe('out-of-band values are refused, not stored and clamped', () => {
   })
 })
 
+describe('confirmed article requirements stay version-bound with the writing constraints', () => {
+  it('maps confirmed Daman article requirements to columns', () => {
+    const result = validateWriterConstraintValues(DAMAN_ARTICLE_REQUIREMENTS)
+
+    expect(result).toEqual({
+      ok: true,
+      values: expect.objectContaining({ maxParagraphWords: 45 }),
+    })
+    if (!result.ok) return
+    expect(
+      buildConfirmationPatch(result.values, { confirmedByUserId: STAFF, confirmedByName: 'Andre' }),
+    ).toMatchObject({
+      writer_max_paragraph_words: 45,
+      writer_opening_summary_enabled: true,
+      writer_opening_summary_bullet_count: 3,
+      writer_opening_summary_max_words_per_bullet: 35,
+      writer_research_posture: 'evergreen',
+    })
+  })
+
+  it.each([
+    [{ maxParagraphWords: 19 }, 'maxParagraphWords'],
+    [{ maxParagraphWords: 201 }, 'maxParagraphWords'],
+    [{ openingSummaryEnabled: true, openingSummaryBulletCount: 2 }, 'openingSummaryBulletCount'],
+    [{ openingSummaryEnabled: true, openingSummaryBulletCount: 4 }, 'openingSummaryBulletCount'],
+    [{ openingSummaryMaxWordsPerBullet: 9 }, 'openingSummaryMaxWordsPerBullet'],
+    [{ openingSummaryMaxWordsPerBullet: 81 }, 'openingSummaryMaxWordsPerBullet'],
+  ])('rejects invalid bounded requirement %o', (override, key) => {
+    expect(
+      validateWriterConstraintValues({ ...DAMAN_ARTICLE_REQUIREMENTS, ...override }),
+    ).toEqual({ ok: false, error: expect.stringContaining(key) })
+  })
+})
+
 describe('extraction pre-fills the operator and reaches nothing else (R5)', () => {
   it('seeds the card from what the lens states', () => {
     const extracted = deriveConstraintsFromLens(
@@ -561,8 +687,13 @@ describe('extraction pre-fills the operator and reaches nothing else (R5)', () =
     expect(prefillFromExtraction(extracted)).toEqual({
       maxSentenceWords: 20,
       maxParagraphSentences: 4,
+      maxParagraphWords: 100,
       forbidBodyQuestions: false,
       forbidBodyExclamations: false,
+      openingSummaryEnabled: false,
+      openingSummaryBulletCount: 3,
+      openingSummaryMaxWordsPerBullet: 35,
+      researchPosture: 'evergreen',
     })
   })
 
@@ -570,8 +701,13 @@ describe('extraction pre-fills the operator and reaches nothing else (R5)', () =
     expect(prefillFromExtraction(null)).toEqual({
       maxSentenceWords: HOUSE_DEFAULTS.maxSentenceWords,
       maxParagraphSentences: HOUSE_DEFAULTS.maxParagraphSentences,
+      maxParagraphWords: 100,
       forbidBodyQuestions: false,
       forbidBodyExclamations: false,
+      openingSummaryEnabled: false,
+      openingSummaryBulletCount: 3,
+      openingSummaryMaxWordsPerBullet: 35,
+      researchPosture: 'evergreen',
     })
   })
 

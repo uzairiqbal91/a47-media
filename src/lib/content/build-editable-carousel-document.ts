@@ -1,0 +1,287 @@
+import type { CarouselRenderInput } from './carousel-render-contract'
+import type { CarouselRenderVariant } from './carousel-render-variants'
+import type { CarouselTypographyResolution } from './carousel-typography-resolution'
+import { resolveCarouselSlideTextSlots } from './carousel-style-profile'
+import {
+  parseEditableCarouselDocument,
+  type EditableCarouselDocument,
+  type EditableCarouselElement,
+} from './editable-carousel-manifest'
+
+const DEFAULT_MEDIA_BOX = { x: 0, y: 0, width: 1, height: 0.67 }
+const DEFAULT_PANEL_BOX = { x: 0, y: 0.62, width: 1, height: 0.38 }
+
+function highlightSpans(text: string, phrase: string | undefined, accent: string) {
+  if (!phrase) return []
+  const at = text.toLocaleLowerCase().indexOf(phrase.toLocaleLowerCase())
+  if (at < 0) return []
+  return [
+    { text: text.slice(0, at) },
+    { text: text.slice(at, at + phrase.length), color: accent },
+    { text: text.slice(at + phrase.length) },
+  ].filter((span) => span.text.length > 0)
+}
+
+function selectedReferenceLayout(input: CarouselRenderInput, position: number) {
+  return input.styleProfile.referenceSequence.find((entry) => entry.position === position)?.layout
+}
+
+function primaryFontFamily(value: string): string {
+  return value.split(',')[0]?.trim().replace(/^['"]|['"]$/g, '') || value
+}
+
+function fontWidthFactor(fontFamily: string, fontWeight: number): number {
+  const normalized = fontFamily.toLocaleLowerCase()
+  const base = normalized.includes('condensed') || normalized.includes('bebas')
+    ? 0.46
+    : normalized.includes('serif') || normalized.includes('newsreader')
+      ? 0.53
+      : 0.56
+  return base + (fontWeight >= 700 ? 0.02 : 0)
+}
+
+/** Conservatively refit editable copy using the font that the PPTX actually requests. */
+export function fitEditableTextSize(params: {
+  text: string
+  fontFamily: string
+  fontWeight: number
+  requestedSizePx: number
+  lineHeight: number
+  maxLines?: number
+  box: { width: number; height: number }
+  canvas: { width: number; height: number }
+}): number {
+  const widthPx = params.box.width * params.canvas.width
+  const heightPx = params.box.height * params.canvas.height
+  const words = params.text.trim().split(/\s+/).filter(Boolean)
+  const factor = fontWidthFactor(params.fontFamily, params.fontWeight)
+  const minimum = Math.min(params.requestedSizePx, 12)
+
+  for (let size = params.requestedSizePx; size >= minimum; size -= 1) {
+    let lines = 1
+    let lineWidth = 0
+    for (const word of words) {
+      const wordWidth = word.length * size * factor
+      const spaceWidth = lineWidth > 0 ? size * factor : 0
+      if (lineWidth > 0 && lineWidth + spaceWidth + wordWidth > widthPx) {
+        lines += 1
+        lineWidth = wordWidth
+      } else {
+        lineWidth += spaceWidth + wordWidth
+      }
+    }
+    if ((!params.maxLines || lines <= params.maxLines) && lines * size * params.lineHeight <= heightPx) {
+      return size
+    }
+  }
+  return minimum
+}
+
+export function buildEditableCarouselDocument(params: {
+  input: CarouselRenderInput
+  variant: Pick<CarouselRenderVariant, 'id' | 'method' | 'imageUrls'> & { renderMetadata?: Record<string, unknown> }
+}): EditableCarouselDocument {
+  const { input, variant } = params
+  const reasonCodes = new Set<string>()
+  const warnings = new Set<string>()
+  const slides = input.slides.map((slide, index) => {
+    const layout = selectedReferenceLayout(input, slide.position)
+    const { headline, body } = resolveCarouselSlideTextSlots(input.styleProfile, slide)
+    const variantSlides = Array.isArray(variant.renderMetadata?.slides) ? variant.renderMetadata.slides : []
+    const storedSlide = variantSlides[index] && typeof variantSlides[index] === 'object'
+      ? variantSlides[index] as Record<string, unknown>
+      : undefined
+    const storedTypography = storedSlide?.typography_resolution as CarouselTypographyResolution | undefined
+    const detectedHeadingFont = storedTypography?.detected.familyCategory ?? primaryFontFamily(input.theme.headingFont)
+    // New variants export the same resolved family used by generation. Legacy variants preserve
+    // their previous raw-family behavior so existing selected outputs remain exportable.
+    const selectedHeadingFont = storedTypography?.selected.family ?? primaryFontFamily(input.theme.headingFont)
+    const headingSubstituted = storedTypography
+      ? storedTypography.compatibility !== 'exact'
+      : detectedHeadingFont.toLocaleLowerCase() !== selectedHeadingFont.toLocaleLowerCase()
+    if (headingSubstituted) warnings.add('heading_font_substitution')
+    const cleanPhoto = slide.resolvedImageUrl?.trim()
+    const selectedAiArtwork = variant.method === 'ai_reference' ? variant.imageUrls[index]?.trim() : undefined
+    const useFlattenedFallback = !cleanPhoto && Boolean(selectedAiArtwork)
+    if (!cleanPhoto) reasonCodes.add('clean_source_photo_missing')
+    if (useFlattenedFallback) warnings.add('flattened_ai_artwork_used_as_export_fallback')
+    if (!input.theme.brandMarkUrl?.trim()) reasonCodes.add('workspace_logo_missing')
+    if (layout && layout.confidence < 0.7) reasonCodes.add('layout_confidence_low')
+    for (const warning of layout?.warnings ?? []) warnings.add(warning)
+
+    const mediaBox = layout?.mediaBox ?? DEFAULT_MEDIA_BOX
+    const detectedPanel = layout?.backgroundTreatment?.box
+      ? { box: layout.backgroundTreatment.box, fill: layout.backgroundTreatment.color ?? input.theme.background }
+      : { box: DEFAULT_PANEL_BOX, fill: input.theme.background }
+    // A selected AI slide is flattened and can contain baked date/logo/text near the photo-panel
+    // boundary. Extend the opaque editable panel slightly upward so those pixels cannot duplicate
+    // the clean editable layers placed above it.
+    const artworkMaskStart = Number(Math.max(
+      0,
+      Math.min(detectedPanel.box.y, layout?.dateBadge?.box.y ?? detectedPanel.box.y) - 0.04,
+    ).toFixed(6))
+    const panel = useFlattenedFallback
+      ? {
+          ...detectedPanel,
+          box: {
+            ...detectedPanel.box,
+            y: artworkMaskStart,
+            height: Number((1 - artworkMaskStart).toFixed(6)),
+          },
+        }
+      : detectedPanel
+    const elements: EditableCarouselElement[] = []
+
+    if (cleanPhoto) {
+      elements.push({
+        id: `slide-${slide.position}-photo`, name: 'Content photo', type: 'image', src: cleanPhoto,
+        box: mediaBox, zIndex: 0, locked: false, origin: 'operator', warnings: [],
+        fit: 'cover', objectPosition: '50% 50%', alt: slide.headline,
+      })
+    } else if (selectedAiArtwork) {
+      elements.push({
+        id: `slide-${slide.position}-selected-artwork`, name: 'Flattened AI artwork fallback', type: 'image',
+        src: selectedAiArtwork, box: { x: 0, y: 0, width: 1, height: 1 }, zIndex: 0,
+        locked: false, origin: 'operator',
+        warnings: ['The clean source photo is unavailable. The flattened AI artwork remains and its baked logo is not duplicated with another overlay.'],
+        fit: 'fill', objectPosition: '50% 50%', alt: slide.headline,
+      })
+    } else {
+      reasonCodes.add('slide_asset_missing')
+    }
+
+    elements.push({
+      id: `slide-${slide.position}-panel`, name: 'Text panel', type: 'rectangle',
+      box: panel.box, zIndex: 10, locked: false, origin: layout ? 'detected' : 'inferred',
+      confidence: layout?.confidence, warnings: layout?.warnings ?? [], fill: panel.fill,
+      borderRadiusPx: 0,
+    })
+
+    const badge = layout?.dateBadge
+    if (slide.dateLabel && badge) {
+      const badgeFont = input.theme.accentFont ?? input.theme.bodyFont
+      const badgeRequestedSize = badge.typography?.sizePx ?? 24
+      const badgeLineHeight = badge.typography?.lineHeight ?? 1
+      elements.push({
+        id: `slide-${slide.position}-date-shape`, name: 'Date badge shape', type: 'rectangle',
+        box: badge.box, zIndex: 20, locked: false, origin: 'detected', confidence: badge.confidence,
+        warnings: [], fill: badge.fillColor, borderRadiusPx: badge.cornerRadiusPx,
+      })
+      elements.push({
+        id: `slide-${slide.position}-date-text`, name: 'Date badge text', type: 'text',
+        box: badge.box, zIndex: 21, locked: false, origin: 'operator', warnings: [],
+        text: slide.dateLabel, spans: [], color: badge.textColor,
+        fontFamily: badgeFont, requestedFontSizePx: badgeRequestedSize,
+        fontSizePx: fitEditableTextSize({ text: slide.dateLabel, fontFamily: badgeFont,
+          fontWeight: badge.typography?.weight ?? 700, requestedSizePx: badgeRequestedSize,
+          lineHeight: badgeLineHeight, maxLines: 1, box: badge.box, canvas: input }),
+        fontWeight: badge.typography?.weight ?? 700,
+        lineHeight: badgeLineHeight,
+        align: badge.align, paddingPx: 4, borderRadiusPx: badge.cornerRadiusPx, maxLines: 1,
+      })
+    }
+
+    const headlineRequestedSize = storedTypography?.detected.sizePx ?? headline.typography?.sizePx ?? 64
+    const headlineWeight = storedTypography?.selected.weight ?? headline.typography?.weight ?? input.theme.headingFontWeight ?? 700
+    const headlineLineHeight = storedTypography?.detected.lineHeight ?? headline.typography?.lineHeight ?? 1.05
+    const headlineSize = fitEditableTextSize({
+      text: slide.headline, fontFamily: selectedHeadingFont, fontWeight: headlineWeight,
+      requestedSizePx: headlineRequestedSize, lineHeight: headlineLineHeight,
+      maxLines: headline.maxLines, box: headline.box, canvas: input,
+    })
+    elements.push({
+      id: `slide-${slide.position}-headline`, name: 'Headline', type: 'text',
+      box: headline.box, zIndex: 30, locked: false, origin: 'operator', warnings: [],
+      text: slide.headline,
+      spans: layout?.headlineHighlightMode && layout.headlineHighlightMode !== 'none'
+        ? highlightSpans(slide.headline, slide.highlightPhrase, input.theme.accent)
+        : [],
+      color: headline.typography?.color ?? input.theme.foreground,
+      fontFamily: selectedHeadingFont, detectedFontFamily: detectedHeadingFont,
+      fontSelection: headingSubstituted ? 'substituted' : 'exact',
+      requestedFontSizePx: headlineRequestedSize, fontSizePx: headlineSize,
+      fontWeight: headlineWeight, lineHeight: headlineLineHeight,
+      align: headline.align, paddingPx: 0, borderRadiusPx: 0, maxLines: headline.maxLines,
+    })
+
+    if (slide.eyebrow) {
+      elements.push({
+        id: `slide-${slide.position}-eyebrow`, name: 'Eyebrow', type: 'text',
+        box: { x: headline.box.x, y: Math.max(0, headline.box.y - 0.05), width: headline.box.width, height: 0.04 },
+        zIndex: 29, locked: false, origin: 'inferred', warnings: [], text: slide.eyebrow,
+        spans: [], color: input.theme.accent, fontFamily: input.theme.accentFont ?? input.theme.bodyFont,
+        fontSizePx: 23, fontWeight: input.theme.accentFontWeight ?? 700, lineHeight: 1,
+        align: headline.align, paddingPx: 0, borderRadiusPx: 0, maxLines: 1,
+      })
+    }
+
+    if (slide.body && body.presence !== 'forbidden') {
+      elements.push({
+        id: `slide-${slide.position}-body`, name: 'Body', type: 'text', box: body.box,
+        zIndex: 31, locked: false, origin: 'operator', warnings: [], text: slide.body, spans: [],
+        color: body.typography?.color ?? input.theme.foreground, fontFamily: input.theme.bodyFont,
+        fontSizePx: body.typography?.sizePx ?? 32,
+        fontWeight: body.typography?.weight ?? input.theme.bodyFontWeight ?? 500,
+        lineHeight: body.typography?.lineHeight ?? 1.25, align: body.align, paddingPx: 0,
+        borderRadiusPx: 0, maxLines: body.maxLines,
+      })
+    }
+
+    if (slide.attribution) {
+      elements.push({
+        id: `slide-${slide.position}-attribution`, name: 'Attribution', type: 'text',
+        box: { x: body.box.x, y: Math.min(0.92, body.box.y + body.box.height), width: body.box.width, height: 0.05 },
+        zIndex: 32, locked: false, origin: 'inferred', warnings: [], text: slide.attribution,
+        spans: [], color: input.theme.muted, fontFamily: input.theme.bodyFont, fontSizePx: 26,
+        fontWeight: 600, lineHeight: 1.2, align: body.align, paddingPx: 0, borderRadiusPx: 0, maxLines: 2,
+      })
+    }
+
+    if (slide.sourceLine) {
+      const footer = layout?.sourceFooter
+      elements.push({
+        id: `slide-${slide.position}-source`, name: 'Source footer', type: 'text',
+        box: footer?.box ?? { x: 0.07, y: 0.95, width: 0.86, height: 0.03 },
+        zIndex: 33, locked: false, origin: footer ? 'detected' : 'inferred',
+        confidence: footer?.confidence, warnings: [], text: slide.sourceLine, spans: [],
+        color: footer?.typography?.color ?? input.theme.muted, fontFamily: input.theme.bodyFont,
+        fontSizePx: footer?.typography?.sizePx ?? 18, fontWeight: footer?.typography?.weight ?? 400,
+        lineHeight: footer?.typography?.lineHeight ?? 1.2, align: footer?.align ?? 'left',
+        paddingPx: 0, borderRadiusPx: 0, maxLines: 1,
+      })
+    }
+
+    if (input.theme.brandMarkUrl?.trim() && !useFlattenedFallback) {
+      const logoBox = layout?.logoSlot?.box ?? { x: 0.82, y: 0.04, width: 0.14, height: 0.12 }
+      elements.push({
+        id: `slide-${slide.position}-logo`, name: 'Workspace primary logo', type: 'image',
+        src: input.theme.brandMarkUrl, box: logoBox,
+        zIndex: 40, locked: false, origin: layout?.logoSlot ? 'detected' : 'inferred',
+        confidence: layout?.logoSlot?.confidence, warnings: [], fit: 'contain',
+        objectPosition: '50% 50%', alt: `${input.theme.brandName} logo`,
+      })
+    }
+
+    return {
+      manifestVersion: 1 as const,
+      revision: 1,
+      canvas: { width: input.width, height: input.height, background: input.theme.background },
+      provenance: { fixture: 'production', sourceVariantId: variant.id, sourceMethod: variant.method },
+      elements,
+    }
+  })
+
+  const unavailableReasons = [...reasonCodes].some((reason) => reason !== 'clean_source_photo_missing')
+  const classification = unavailableReasons
+    ? 'unavailable' as const
+    : reasonCodes.has('clean_source_photo_missing')
+      ? 'partial' as const
+      : 'layered' as const
+  return parseEditableCarouselDocument({
+    documentVersion: 1,
+    classification,
+    reasonCodes: [...reasonCodes],
+    warnings: [...warnings],
+    slides,
+  })
+}

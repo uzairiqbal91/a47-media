@@ -22,14 +22,22 @@ type DocxRun = InstanceType<DocxModule['TextRun'] | DocxModule['ExternalHyperlin
 export const DOCX_MIME_TYPE =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
+const DOCX_EXTENSION = '.docx'
+const MAX_DOCX_FILENAME_CHARS = 240
+
 /** `My Article: Q3!` → `my-article-q3.docx`; untitled/empty → `article.docx`. */
 export function articleDocxFilename(title?: string): string {
-  const slug = (title ?? '')
+  const slug = normaliseTitle(title)
+    .slice(0, MAX_DOCX_FILENAME_CHARS - DOCX_EXTENSION.length)
+    .replace(/-+$/g, '') || 'article'
+  return `${slug}${DOCX_EXTENSION}`
+}
+
+function normaliseTitle(title?: string): string {
+  return (title ?? '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 60)
-  return `${slug || 'article'}.docx`
 }
 
 interface RunFlags {
@@ -316,17 +324,30 @@ function blockChildren(docx: DocxModule, tokens: BlockToken[], ctx: BlockContext
  * Build the Word document children for a markdown body. Exported for tests: asserting on the
  * packed document.xml proves the model is real Word structure (heading styles, numPr, w:tbl).
  */
-export function buildArticleDocumentChildren(markdown: string, docx: DocxModule): (DocxParagraph | DocxTable)[] {
+export function buildArticleDocumentChildren(
+  markdown: string,
+  docx: DocxModule,
+  title?: string,
+): (DocxParagraph | DocxTable)[] {
   const tokens = marked.lexer(markdown, { gfm: true }) as BlockToken[]
   const children = blockChildren(docx, tokens)
+  const cleanTitle = title?.trim()
+  if (cleanTitle) {
+    children.unshift(
+      new docx.Paragraph({
+        heading: docx.HeadingLevel.HEADING_1,
+        children: [new docx.TextRun({ text: cleanTitle })],
+      }),
+    )
+  }
   // Word opens an empty-bodied document fine, but the docx model wants at least one child.
   return children.length > 0 ? children : [new docx.Paragraph({})]
 }
 
 /** Build a .docx Blob for an article markdown body in the browser. */
-export async function buildArticleDocx(markdown: string): Promise<Blob> {
+export async function buildArticleDocx(markdown: string, title?: string): Promise<Blob> {
   const docx = await import('docx')
-  const children = buildArticleDocumentChildren(markdown, docx)
+  const children = buildArticleDocumentChildren(markdown, docx, title)
   const doc = new docx.Document({
     numbering: {
       config: [
