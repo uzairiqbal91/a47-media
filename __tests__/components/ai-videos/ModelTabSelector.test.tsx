@@ -110,12 +110,16 @@ describe('ModelTabSelector', () => {
     expect(onSelect).toHaveBeenCalledWith('seedance-2-0')
   })
 
-  it('switches between visible Seedance 2.0 variants', () => {
+  it('switches between visible Seedance variants', () => {
     const onSelect = vi.fn()
     render(<ModelTabSelector selectedModel="seedance-2-0" onSelect={onSelect} />)
 
+    // Spelled out rather than derived from the registry: the component reads the same registry,
+    // so a derived expectation would still pass if a paid variant silently vanished from the
+    // picker. Adding or retiring a Seedance variant is meant to fail here and be re-stated.
     const versions = screen.getByLabelText('Video model version')
-    expect(within(versions).getAllByRole('button')).toHaveLength(3)
+    expect(within(versions).getAllByRole('button').map(b => b.textContent))
+      .toEqual(['2.0', '2.0 Fast', '2.0 Mini', '2.5'])
     fireEvent.click(within(versions).getByRole('button', { name: '2.0 Mini' }))
 
     expect(onSelect).toHaveBeenCalledWith('seedance-2-0-mini')
