@@ -430,6 +430,10 @@ export function VideoLightbox({
               <span>{timestamp}</span>
               <span>&middot;</span>
               <span>{index + 1} / {videos.length}</span>
+              <span>&middot;</span>
+              <span>
+                {video.credit_cost} {video.credit_cost === 1 ? 'credit' : 'credits'} {video.credits_refunded ? 'refunded' : 'charged'}
+              </span>
             </div>
 
             {/* Action bar */}
