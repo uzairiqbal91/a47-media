@@ -36,6 +36,7 @@ function makeDeps(tasks: ReconciliationTask[]): ReconcilerDeps & {
   settleCancellation: ReturnType<typeof vi.fn>
   releaseCapacity: ReturnType<typeof vi.fn>
   escalate: ReturnType<typeof vi.fn>
+  markReconciliationAttempted: ReturnType<typeof vi.fn>
   reportAlert: ReturnType<typeof vi.fn>
 } {
   return {
@@ -52,6 +53,7 @@ function makeDeps(tasks: ReconciliationTask[]): ReconcilerDeps & {
     settleCancellation: vi.fn(async () => ({ status: 'cancelled' as const, refundedCredits: 0 })),
     releaseCapacity: vi.fn(async () => undefined),
     escalate: vi.fn(async () => 'err-1'),
+    markReconciliationAttempted: vi.fn(async () => undefined),
     reportAlert: vi.fn(async () => undefined),
   }
 }
@@ -146,5 +148,35 @@ describe('reconcileAgentTasks', () => {
       { taskId: 'task-1', action: 'escalate', outcome: 'escalated', errorId: 'err-escalated' },
       { taskId: 'task-2', action: 'dispatch_task', outcome: 'repaired' },
     ])
+  })
+
+  /**
+   * ENG-296 — an escalation has to MOVE the task, or the queue never gets past it.
+   *
+   * `reportAlert` writes to the ops-alert table; nothing there touches `agent_tasks`. Candidates
+   * are loaded `ORDER BY updated_at ASC`, so a task that can only ever throw kept its original
+   * timestamp, led the next batch, and threw again. Five tasks sat at the head of that queue for
+   * up to 17 days that way. Alerting is not the same as advancing.
+   */
+  it('stamps an attempt when a task throws, so it cannot re-lead the candidate queue', async () => {
+    const deps = makeDeps([{ ...baseTask, status: 'running', externalRunId: 'run-1' }])
+    deps.getWorkflowRunStatus.mockRejectedValueOnce(new Error('boom'))
+
+    const results = await reconcileAgentTasks({ deps })
+
+    expect(results[0]).toMatchObject({ action: 'escalate', outcome: 'escalated' })
+    expect(deps.markReconciliationAttempted).toHaveBeenCalledWith('task-1', expect.any(String))
+  })
+
+  it('still returns the batch when the attempt stamp itself fails', async () => {
+    // The stamp is best-effort: a task must never be lost because the bookkeeping write failed.
+    const deps = makeDeps([{ ...baseTask, status: 'running', externalRunId: 'run-1' }])
+    deps.getWorkflowRunStatus.mockRejectedValueOnce(new Error('boom'))
+    deps.markReconciliationAttempted.mockRejectedValueOnce(new Error('write failed'))
+
+    const results = await reconcileAgentTasks({ deps })
+
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({ action: 'escalate', outcome: 'escalated' })
   })
 })
