@@ -42,7 +42,7 @@ const getUser = vi.fn()
 // Records every table written to, so the test can prove content_output_posts is NEVER touched.
 const writes: Array<{ table: string; op: string; payload?: unknown }> = []
 
-function serviceDouble(reviewStatus: string, workspaceId: string | null) {
+function serviceDouble(reviewStatus: string, workspaceId: string | null, carouselCopy?: unknown) {
   return {
     from(table: string) {
       const b: Record<string, unknown> = {}
@@ -66,6 +66,7 @@ function serviceDouble(reviewStatus: string, workspaceId: string | null) {
               sources: [],
               research_derived: false,
               content: null,
+              carousel_copy: carouselCopy,
             },
             error: null,
           })
@@ -161,5 +162,16 @@ describe('publish dry run', () => {
     // is that it is refused and the piece is NOT marked published.
     expect(res.status).toBe(409)
     expect(writes.some((w) => w.op === 'update')).toBe(false)
+  })
+
+  it('refuses to publish a carousel without versioned QA evidence', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS, {
+      slides: [{ content: { headline: 'Unverified slide' } }],
+    }) as never)
+
+    const res = await POST(req(), { params })
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'carousel_qa_required' })
+    expect(writes.length).toBe(0)
   })
 })

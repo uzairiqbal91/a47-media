@@ -39,7 +39,10 @@ export async function buildBrandResearchForWorkspace(
     .from('brand_kit_ingest_runs')
     .select('source_type, source_ref, created_at')
     .eq('client_workspace_id', workspaceId)
-    .eq('status', 'completed')
+    // ENG-197 added `partial` as a TERMINAL status: a run that mirrored some slides but not all.
+    // Its assets and visual identity are valid — only the missing slides are absent — so excluding
+    // it here would erase honest provenance for everything the run did retain.
+    .in('status', ['completed', 'partial'])
     .order('created_at', { ascending: false })
     .limit(10)
 

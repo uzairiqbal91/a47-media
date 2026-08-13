@@ -1,3 +1,8 @@
+import {
+  isCarouselAiImageModel,
+  type CarouselAiImageModel,
+} from '@/lib/content/carousel-ai-models'
+
 /**
  * Free-form content format (#369).
  *
@@ -32,6 +37,38 @@ export type ContentModality = 'text' | 'carousel' | 'video' | 'audio' | 'image'
 
 /** Article-only hard gates may run only when this structured signal is explicit. */
 export type TextKind = 'article' | 'non_article'
+/**
+ * How a generated carousel should use the operator-selected Instagram style.
+ *
+ * `exact_reference` is deliberately the default: when the selected reference
+ * has two slides, the generated carousel also has two slides so every output
+ * position has a real structural reference. `brand_adapted` is an explicit
+ * operator override that may extrapolate the selected design language to a
+ * different requested count.
+ */
+export type CarouselFidelityMode = 'exact_reference' | 'brand_adapted'
+export type CarouselRenderMethod = 'html_css' | 'ai_reference' | 'compare'
+
+export function isCarouselFidelityMode(value: unknown): value is CarouselFidelityMode {
+  return value === 'exact_reference' || value === 'brand_adapted'
+}
+
+export function isCarouselRenderMethod(value: unknown): value is CarouselRenderMethod {
+  return value === 'html_css' || value === 'ai_reference' || value === 'compare'
+}
+
+/**
+ * An explicitly selected AI model is an instruction to render AI pixels, not
+ * merely a provider preference. Keep legacy/`auto` requests on the existing
+ * HTML/CSS default, while making an omitted method safe for explicit models.
+ */
+export function resolveCarouselRenderMethod(
+  method: unknown,
+  imageModel: CarouselAiImageModel | undefined,
+): CarouselRenderMethod | undefined {
+  if (isCarouselRenderMethod(method)) return method
+  return imageModel && imageModel !== 'auto' ? 'ai_reference' : undefined
+}
 
 export const CONTENT_MODALITIES: ContentModality[] = [
   'text',
@@ -64,6 +101,18 @@ export interface FormatIntent {
   words?: number
   /** Optional carousel slide target (Stage 2). */
   slides?: number
+  /** Selected-style count policy. Omitted means the safe exact-reference default. */
+  carouselFidelityMode?: CarouselFidelityMode
+  /**
+   * Required for a brand-adapted count override. This is persisted so the
+   * renderer and QA surfaces can distinguish an intentional extrapolation
+   * from an accidental count mismatch.
+   */
+  carouselStyleMismatchAcknowledged?: boolean
+  /** Pixel-production strategy. Omitted preserves the existing deterministic HTML/CSS path. */
+  carouselRenderMethod?: CarouselRenderMethod
+  /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
+  carouselImageModel?: CarouselAiImageModel
   /** Optional video/audio duration target in seconds (Stage 2). */
   seconds?: number
 }
@@ -168,12 +217,29 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   const textKind = raw.modality === 'text' && isTextKind(raw.textKind)
     ? raw.textKind
     : undefined
+  const carouselFidelityMode = isCarouselFidelityMode(raw.carouselFidelityMode)
+    ? raw.carouselFidelityMode
+    : undefined
+  const carouselStyleMismatchAcknowledged = raw.carouselStyleMismatchAcknowledged === true
+  const carouselImageModel = isCarouselAiImageModel(raw.carouselImageModel)
+    ? raw.carouselImageModel
+    : undefined
+  const carouselRenderMethod = resolveCarouselRenderMethod(
+    raw.carouselRenderMethod,
+    carouselImageModel,
+  )
   return {
     modality: raw.modality,
     description,
     ...(textKind ? { textKind } : {}),
     ...(words ? { words } : {}),
     ...(slides ? { slides } : {}),
+    ...(raw.modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
+    ...(raw.modality === 'carousel' && carouselStyleMismatchAcknowledged
+      ? { carouselStyleMismatchAcknowledged: true }
+      : {}),
+    ...(raw.modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
+    ...(raw.modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
     ...(seconds ? { seconds } : {}),
   }
 }

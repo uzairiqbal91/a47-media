@@ -48,10 +48,12 @@ export async function GET(
       .select('id, storage_path, kind, source_url, ingest_run_id, width, height, is_usable, created_at')
       .eq('client_workspace_id', workspaceId)
       .order('created_at', { ascending: false })
-      .limit(40),
+      .limit(120),
     client
       .from('brand_kit_ingest_runs')
-      .select('id, source_type, source_ref, status, item_count, failure_reason, created_at')
+      .select(
+        'id, source_type, source_ref, status, item_count, failure_reason, image_attempted_count, image_mirrored_count, image_reused_count, image_skipped_count, image_truncated_count, created_at, updated_at',
+      )
       .eq('client_workspace_id', workspaceId)
       .order('created_at', { ascending: false })
       .limit(10),
@@ -83,6 +85,34 @@ export async function GET(
     width: number | null
     height: number | null
   }>
+  const assetIds = assets.map((asset) => asset.id)
+  const { data: sourceRows } =
+    assetIds.length === 0
+      ? { data: [] }
+      : await client
+          .from('brand_kit_asset_sources')
+          .select(
+            'asset_id, ingest_run_id, source_post_url, source_post_key, source_timestamp, caption, slide_index, slide_count',
+          )
+          .in('asset_id', assetIds)
+          .order('source_timestamp', { ascending: false, nullsFirst: false })
+          .order('slide_index', { ascending: true })
+          .limit(500)
+
+  const sources = (sourceRows ?? []) as Array<{
+    asset_id: string
+    ingest_run_id: string
+    source_post_url: string | null
+    source_post_key: string
+    source_timestamp: string | null
+    caption: string | null
+    slide_index: number
+    slide_count: number
+  }>
+  const latestSourceByAsset = new Map<string, (typeof sources)[number]>()
+  for (const source of sources) {
+    if (!latestSourceByAsset.has(source.asset_id)) latestSourceByAsset.set(source.asset_id, source)
+  }
 
   // Sign every path in one batch (up to 40) rather than N round-trips. `createSignedUrls` returns
   // one entry per input path; a path that fails to sign is dropped rather than shown broken.
@@ -95,6 +125,15 @@ export async function GET(
     usable: boolean
     width: number | null
     height: number | null
+    source: {
+      ingestRunId: string
+      postUrl: string | null
+      postKey: string
+      timestamp: string | null
+      caption: string | null
+      slideIndex: number
+      slideCount: number
+    } | null
   }> = []
   if (assets.length > 0) {
     const { data: signedList, error: signingError } = await client.storage
@@ -118,6 +157,22 @@ export async function GET(
     )
     signed = assets
       .map((a) => ({
+        ...(() => {
+          const source = latestSourceByAsset.get(a.id)
+          return {
+            source: source
+              ? {
+                  ingestRunId: source.ingest_run_id,
+                  postUrl: source.source_post_url,
+                  postKey: source.source_post_key,
+                  timestamp: source.source_timestamp,
+                  caption: source.caption,
+                  slideIndex: source.slide_index,
+                  slideCount: source.slide_count,
+                }
+              : null,
+          }
+        })(),
         id: a.id,
         url: urlByPath.get(a.storage_path) ?? '',
         kind: a.kind,
@@ -132,10 +187,63 @@ export async function GET(
       .filter((a) => a.url)
   }
 
+  const signedById = new Map(signed.map((asset) => [asset.id, asset]))
+  const carouselGroups = new Map<
+    string,
+    {
+      ingestRunId: string
+      postUrl: string | null
+      postKey: string
+      timestamp: string | null
+      caption: string | null
+      slideCount: number
+      slides: typeof signed
+    }
+  >()
+  for (const source of sources) {
+    if (source.slide_count <= 1) continue
+    const asset = signedById.get(source.asset_id)
+    if (!asset) continue
+    const occurrenceAsset = {
+      ...asset,
+      // A SHA-1-deduplicated asset may occur in multiple posts at different positions. The flat
+      // asset carries its latest source for compatibility; each group must carry THIS occurrence.
+      source: {
+        ingestRunId: source.ingest_run_id,
+        postUrl: source.source_post_url,
+        postKey: source.source_post_key,
+        timestamp: source.source_timestamp,
+        caption: source.caption,
+        slideIndex: source.slide_index,
+        slideCount: source.slide_count,
+      },
+    }
+    const key = `${source.ingest_run_id}:${source.source_post_key}`
+    const group = carouselGroups.get(key) ?? {
+      ingestRunId: source.ingest_run_id,
+      postUrl: source.source_post_url,
+      postKey: source.source_post_key,
+      timestamp: source.source_timestamp,
+      caption: source.caption,
+      slideCount: source.slide_count,
+      slides: [],
+    }
+    group.slides.push(occurrenceAsset)
+    carouselGroups.set(key, group)
+  }
+  const carousels = Array.from(carouselGroups.values())
+    .map((group) => ({
+      ...group,
+      slides: group.slides.sort(
+        (a, b) => (a.source?.slideIndex ?? 0) - (b.source?.slideIndex ?? 0),
+      ),
+    }))
+    .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
+
   const visualIdentity =
     (kitRow as { visual_identity?: unknown } | null)?.visual_identity ?? null
 
-  return NextResponse.json({ assets: signed, runs: runRows ?? [], visualIdentity })
+  return NextResponse.json({ assets: signed, carousels, runs: runRows ?? [], visualIdentity })
 }
 
 const EXT_BY_TYPE: Record<string, string> = {
@@ -176,6 +284,8 @@ export async function POST(
 
     const formData = await request.formData()
     const file = formData.get('file') as File | null
+    const requestedKind = formData.get('kind')
+    const kind = requestedKind === 'logo' ? 'logo' : 'image'
     if (!file) return NextResponse.json({ error: 'No file provided' }, { status: 400 })
 
     if (file.size > MAX_AVATAR_SIZE) {
@@ -244,18 +354,36 @@ export async function POST(
     // One write path into brand_kit_assets — reuse the scrape's persister (sha1-dup `23505` swallow +
     // the CDN-signature guard). `ingestRunId: null` + empty sourceUrl mark it as an upload.
     try {
-      await persistAsset(
+      // A workspace has one active primary logo. Archive previous logos instead of turning them
+      // into generic image references; an old publisher mark must never leak into Seedream style
+      // conditioning after a replacement.
+      if (kind === 'logo') {
+        await client
+          .from('brand_kit_assets')
+          .update({ is_usable: false })
+          .eq('client_workspace_id', workspaceId)
+          .eq('kind', 'logo')
+      }
+      const persisted = await persistAsset(
         client,
         {
           brandKitId,
           clientWorkspaceId: workspaceId,
           ingestRunId: null,
           sourceUrl: '',
-          kind: 'image',
+          kind,
           caption: null,
         },
         { storagePath, sha1, sourceUrl: '' },
       )
+      // Content-addressed dedupe may resolve an asset previously uploaded as a generic image.
+      // Explicitly promote that row so the carousel renderer's `kind = logo` lookup can find it.
+      if (kind === 'logo') {
+        await client
+          .from('brand_kit_assets')
+          .update({ kind: 'logo', is_usable: true })
+          .eq('id', persisted.id)
+      }
     } catch (persistError) {
       console.error('[brand-kit/assets] persist failed:', (persistError as Error).message)
       const { error: cleanupError } = await client.storage
@@ -273,9 +401,9 @@ export async function POST(
     // #345: score this reference for text density (best-effort) so a text-heavy upload is kept out
     // of Seedream conditioning. Resolved by content address (brand kit + sha1) since persist has no
     // return. Never blocks the upload — an unscored asset fails open (still usable).
-    await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
+    if (kind === 'image') await scoreUploadedBrandAsset(client, { brandKitId, sha1 })
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true, kind })
   } catch (error) {
     console.error('Error in POST /api/w/[workspaceId]/brand-kit/assets:', error)
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -375,6 +503,102 @@ export async function PATCH(
     const { client } = actor
 
     const body = await request.json().catch(() => ({}))
+    if (Array.isArray(body?.style_reference_asset_ids)) {
+      const requestedIds: string[] = Array.from(
+        new Set<string>(
+          body.style_reference_asset_ids.filter(
+            (id: unknown): id is string => typeof id === 'string',
+          ),
+        ),
+      )
+      // Older callers only sent IDs. Preserve that contract as a complete reference whose
+      // declared count equals the stored count; Brand Sources now supplies real completeness so a
+      // partial ingest cannot masquerade as an exact position-by-position reference.
+      const sourceSlideCount = body?.style_reference_slide_count == null
+        ? requestedIds.length
+        : Number(body.style_reference_slide_count)
+      const referenceComplete = typeof body?.style_reference_complete === 'boolean'
+        ? body.style_reference_complete
+        : sourceSlideCount === requestedIds.length
+      if (
+        requestedIds.length === 0 ||
+        requestedIds.length > 20 ||
+        requestedIds.some(
+          (id) =>
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+              id,
+            ),
+        )
+      ) {
+        return NextResponse.json(
+          { error: '1-20 valid style reference asset IDs are required' },
+          { status: 400 },
+        )
+      }
+      if (
+        !Number.isInteger(sourceSlideCount)
+        || sourceSlideCount < requestedIds.length
+        || sourceSlideCount > 100
+        || typeof referenceComplete !== 'boolean'
+      ) {
+        return NextResponse.json(
+          { error: 'A valid source slide count and completeness flag are required' },
+          { status: 400 },
+        )
+      }
+
+      const { data: ownedAssets, error: assetError } = await client
+        .from('brand_kit_assets')
+        .select('id')
+        .eq('client_workspace_id', workspaceId)
+        .eq('kind', 'image')
+        .in('id', requestedIds)
+      if (assetError) {
+        return NextResponse.json({ error: 'Failed to validate style references' }, { status: 500 })
+      }
+      if ((ownedAssets ?? []).length !== requestedIds.length) {
+        return NextResponse.json(
+          { error: 'One or more style references were not found' },
+          { status: 404 },
+        )
+      }
+
+      const { data: kit, error: kitError } = await client
+        .from('brand_kits')
+        .select('id, visual_identity')
+        .eq('client_workspace_id', workspaceId)
+        .maybeSingle()
+      if (kitError || !kit) {
+        return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
+      }
+      const currentIdentity =
+        (kit as { visual_identity?: Record<string, unknown> | null }).visual_identity ?? {}
+      // A profile describes ONE selected carousel. Never carry its geometry across a new selection;
+      // the next render will analyze and cache the newly selected references.
+      const { carousel_style_profile: _staleProfile, ...identityWithoutProfile } = currentIdentity
+      const { error: updateError } = await client
+        .from('brand_kits')
+        .update({
+          visual_identity: {
+            ...identityWithoutProfile,
+            style_reference_asset_ids: requestedIds,
+            style_reference_slide_count: sourceSlideCount,
+            style_reference_complete: referenceComplete,
+          },
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', (kit as { id: string }).id)
+      if (updateError) {
+        return NextResponse.json({ error: 'Failed to save style references' }, { status: 500 })
+      }
+      return NextResponse.json({
+        success: true,
+        style_reference_asset_ids: requestedIds,
+        style_reference_slide_count: sourceSlideCount,
+        style_reference_complete: referenceComplete,
+      })
+    }
+
     const id = typeof body?.id === 'string' ? body.id : ''
     const usable = body?.is_usable
     if (!id || typeof usable !== 'boolean') {

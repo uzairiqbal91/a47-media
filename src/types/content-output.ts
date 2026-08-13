@@ -1,4 +1,7 @@
 import type { ContentClass } from '@/lib/content/content-class'
+import type { CarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
+import type { CarouselStyleContract } from '@/lib/content/carousel-style-contract'
+import type { CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 
 /**
  * Canonical shape for a content_output row used across social posting,
@@ -13,7 +16,16 @@ export interface ContentOutputDetails {
   video_url?: string | null
   video_status?: "processing" | "completed" | "failed" | null
   content?: unknown
-  carousel_copy?: { slides?: Array<{ content?: Record<string, unknown> }>; caption?: string } | null
+  carousel_copy?: {
+    slides?: Array<{
+      content?: Record<string, unknown>
+      source_content?: Record<string, unknown>
+      copy_policy?: Record<string, unknown>
+    }>
+    caption?: string
+    style_contract?: CarouselStyleContract
+    render_metadata?: ({ qa_snapshot?: CarouselQaSnapshot } & Record<string, unknown>)
+  } | null
   carousel_structure?: Record<string, unknown> | null
   /** `caption` is the graphic's post text (ENG-179 R9) — `extractBestText` reads it, because
    *  `content` is only the `'INFOGRAPHIC_FORMAT'` discriminator. Deliberately a narrow structural
@@ -22,6 +34,7 @@ export interface ContentOutputDetails {
    *  caller and fixture to supply fields none of them read. */
   infographic_image?: { image_url?: string; caption?: string | null } | null
   generated_image_urls?: string[] | null
+  render_variants?: CarouselRenderVariant[]
   hero_image?: { status?: string; image_url?: string } | null
   audio_file?: { file_url?: string; storage_path?: string; mime_type?: string } | null
   /** Research provenance (#provenance): sources copied from the backing article at generation. */

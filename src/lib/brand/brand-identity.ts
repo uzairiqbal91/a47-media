@@ -39,6 +39,10 @@ import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
+import {
+  parseBrandColorOverrides,
+  type BrandColorOverrides,
+} from './brand-color-overrides'
 
 /**
  * The client's voice, both provider families in one resolved shape (#343 KTD2):
@@ -93,6 +97,8 @@ export interface BrandIdentity {
   hasBrandKit: boolean
   visualIdentity: VisualIdentity | null
   colors: Record<string, string> | null
+  /** Explicit workspace operator corrections; detected visual evidence remains in visualIdentity. */
+  colorOverrides?: BrandColorOverrides | null
   guidelines: string | null
   /** The CURRENT + APPROVED editorial guideline markdown, or null. */
   editorialGuideline: string | null
@@ -130,6 +136,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     hasBrandKit: false,
     visualIdentity: null,
     colors: null,
+    colorOverrides: null,
     guidelines: null,
     editorialGuideline: null,
     editorialGuidelineResult: { outcome: 'none', guideline: null },
@@ -403,7 +410,7 @@ export async function loadBrandIdentity(
             id, name
           ),
           brand_kits!client_workspaces_brand_kit_id_fkey (
-            id, colors, guidelines, avatar_url, visual_identity, video_config, cloned_voice_id
+            id, colors, color_overrides, guidelines, avatar_url, visual_identity, video_config, cloned_voice_id
           )
         `)
         .eq('id', workspaceId)
@@ -472,6 +479,12 @@ export async function loadBrandIdentity(
     )
     const visualIdentity = kit?.visual_identity ?? null
     const palette = (visualIdentity?.palette ?? []).filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+    let colorOverrides: BrandColorOverrides | null = null
+    try {
+      colorOverrides = parseBrandColorOverrides(kit?.color_overrides)
+    } catch {
+      // Invalid historical JSON must not break brand resolution. Ignore it and preserve evidence.
+    }
 
     const video = resolveVideoConfig(kit?.video_config)
     // Voice, both families, keyed on THIS workspace's kit (#343). The tts read is the only extra query
@@ -502,6 +515,7 @@ export async function loadBrandIdentity(
       hasBrandKit: Boolean(kit),
       visualIdentity,
       colors: kit?.colors ?? null,
+      colorOverrides,
       guidelines: kit?.guidelines ?? null,
       editorialGuideline: editorialGuidelineResult.guideline?.markdown ?? null,
       editorialGuidelineResult,

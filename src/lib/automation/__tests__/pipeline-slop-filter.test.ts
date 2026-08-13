@@ -215,11 +215,13 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
 
 describe('U6 — the carousel seam filters before truncation, under each field’s cap', () => {
   it('filters before the slice that enforces the field caps', () => {
+describe('U6 — the carousel seam filters before slot-aware copy fitting, under each field’s cap', () => {
+  it('filters before the slot-aware fitter enforces the reference contract', () => {
     // Same defect as above and the more dangerous of the two: `firstIndex('filterFieldsAtSeam')`
     // resolved to the import statement, so truncating the carousel fields BEFORE the filter — the
     // exact ordering this test names — was green.
     expect(firstIndex('await filterFieldsAtSeam(carouselFields')).toBeLessThan(
-      firstIndex('slice(0, CAROUSEL_HEADLINE_CAP)'),
+      firstIndex('await prepareCarouselCopyForSlots({'),
     )
   })
 
@@ -247,9 +249,10 @@ describe('U6 — the carousel seam filters before truncation, under each field�
     expect(region).toContain('charCap: CAROUSEL_CAPTION_CAP')
   })
 
-  it('still applies the caps after filtering, so a field cannot exceed its ceiling either way', () => {
-    expect(PIPELINE).toContain('.slice(0, CAROUSEL_HEADLINE_CAP)')
-    expect(PIPELINE).toContain('.slice(0, CAROUSEL_BODY_CAP)')
+  it('passes filtered copy through the slot-aware fitter and still caps the caption', () => {
+    expect(PIPELINE).toContain('const prepared = await prepareCarouselCopyForSlots({')
+    expect(PIPELINE).toContain("headline: String(carouselFiltered.values[index * 2] ?? '').trim()")
+    expect(PIPELINE).toContain("body: String(carouselFiltered.values[index * 2 + 1] ?? '').trim()")
     expect(PIPELINE).toContain('CAROUSEL_CAPTION_CAP,\n      )')
   })
 

@@ -13,6 +13,14 @@ A47 now ships **one design system** — the **Editorial system** set on the live
 
 The two surfaces differ in **density and posture**, never in palette or type:
 
+### Generated client carousel contract
+
+Client carousel exports are governed by the selected client reference carousel, not the A47 product
+palette above. Preserve one shared system (palette, typography, spacing, mark/divider, progress), but
+extract distinct positional archetypes from the reference slides. A cover, image-plus-explanation
+middle slide, evidence/receipt slide, and close may use different geometry while remaining visibly
+one carousel. Never force every image-bearing slide through the cover layout.
+
 | You are building… | Surface | Posture | Governing sections |
 |---|---|---|---|
 | Every route under `src/app/(marketing)/` (`/`, `/how-it-works`, `/solutions/*`, `/customers`, `/company`, `/contact`, `/investors`) | **Marketing** | Magazine: design *is* the product. Big type, generous air, one signature motion per section. | §3, §4.3, §5, §6.1, §7.1, §8 |

@@ -99,11 +99,11 @@ describe('renderImageModels — surface-scoped', () => {
     }
   })
 
-  it('the pipeline surface excludes Seedream 5.0 Pro — pipelines stay on Lite', () => {
+  it('the pipeline surface lists Seedream 5.0 Pro for explicit reference-guided selection', () => {
     const out = renderImageModels('pipeline')
     expect(out).toContain(AI_IMAGE_MODELS['seedream'].label)
     expect(out).toContain(AI_IMAGE_MODELS['gpt-image-2'].label)
-    expect(out).not.toContain(AI_IMAGE_MODELS['seedream-pro'].label)
+    expect(out).toContain(AI_IMAGE_MODELS['seedream-pro'].label)
   })
 
   it('states the per-image cost and batch cap from their constants', () => {

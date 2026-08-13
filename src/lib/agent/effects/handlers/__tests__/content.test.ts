@@ -38,7 +38,7 @@ function effects(
 }
 
 function context(
-  toolName: 'generate_full_pipeline' | 'research_topic' | 'review_content',
+  toolName: 'generate_full_pipeline' | 'edit_carousel_image' | 'research_topic' | 'review_content',
   operationKey: string,
   args: Record<string, unknown>,
   effectApi: AgentEffectHandlerEffects,
@@ -112,6 +112,26 @@ function capabilities(): ContentEffectCapabilities {
           confidenceScore: 88,
           article: 'Article',
           gatedForApproval: false,
+        },
+      },
+    })),
+    editCarouselImage: vi.fn(async () => ({
+      checkpoint: {
+        contentOutputId: OUTPUT_ID,
+        sourceVariantId: '90000000-0000-4000-8000-000000000009',
+        variantId: '90000000-0000-4000-8000-000000000010',
+        slideNumber: 1,
+      },
+      result: {
+        success: true as const,
+        data: {
+          contentOutputId: OUTPUT_ID,
+          sourceVariantId: '90000000-0000-4000-8000-000000000009',
+          variantId: '90000000-0000-4000-8000-000000000010',
+          slideNumber: 1,
+          status: 'needs_review' as const,
+          selected: false as const,
+          model: 'seedream-pro' as const,
         },
       },
     })),
@@ -462,6 +482,82 @@ describe('content effect handlers', () => {
     expect(api.beginSubmission).toHaveBeenCalledTimes(1)
     expect(api.markFailed).toHaveBeenCalledTimes(1)
     expect(api.markSucceeded).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unacknowledged brand-adapted carousel before preparing a run', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await expect(createContentEffectHandlers(caps).generate_full_pipeline!(
+      context('generate_full_pipeline', 'prepare', {
+        article_id: 'article-1',
+        modality: 'carousel',
+        format_spec_id: 'carousel-spec-1',
+        format_description: 'Five-slide carousel',
+        target_slides: 5,
+        carousel_fidelity_mode: 'brand_adapted',
+      }, api),
+    )).rejects.toThrow(/explicit operator acknowledgement/i)
+
+    expect(caps.prepare).not.toHaveBeenCalled()
+    expect(api.markFailed).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes an acknowledged brand-adapted carousel contract into durable run preparation', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(
+      context('generate_full_pipeline', 'prepare', {
+        article_id: 'article-1',
+        modality: 'carousel',
+        format_spec_id: 'carousel-spec-1',
+        format_description: 'Five-slide carousel',
+        target_slides: 5,
+        carousel_fidelity_mode: 'brand_adapted',
+        acknowledge_style_count_mismatch: true,
+      }, api),
+    )
+
+    expect(caps.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      formatIntent: expect.objectContaining({
+        modality: 'carousel',
+        slides: 5,
+        carouselFidelityMode: 'brand_adapted',
+        carouselStyleMismatchAcknowledged: true,
+      }),
+    }))
+  })
+
+  it('executes a bounded Seedream edit as a new unselected review variant', async () => {
+    const caps = capabilities()
+    const api = effects({})
+    const handler = createContentEffectHandlers(caps).edit_carousel_image!
+
+    await handler(context('edit_carousel_image', 'edit_image', {
+      content_output_id: OUTPUT_ID,
+      variant_id: '90000000-0000-4000-8000-000000000009',
+      slide_number: 1,
+      instruction: 'Replace the item inside the selected box with a red notebook.',
+      selection: { type: 'bbox', x1: 100, y1: 200, x2: 600, y2: 750 },
+      protected_areas: [{ type: 'bbox', x1: 700, y1: 20, x2: 980, y2: 160 }],
+    }, api))
+
+    expect(api.beginSubmission).toHaveBeenCalledTimes(1)
+    expect(caps.editCarouselImage).toHaveBeenCalledWith(expect.objectContaining({
+      contentOutputId: OUTPUT_ID,
+      sourceVariantId: '90000000-0000-4000-8000-000000000009',
+      slideNumber: 1,
+      selection: { type: 'bbox', x1: 100, y1: 200, x2: 600, y2: 750 },
+    }))
+    expect(api.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
+      sourceVariantId: '90000000-0000-4000-8000-000000000009',
+      variantId: '90000000-0000-4000-8000-000000000010',
+    }))
+    expect(api.finalize).toHaveBeenCalledWith(expect.objectContaining({
+      success: true,
+      data: expect.objectContaining({ selected: false, model: 'seedream-pro' }),
+    }))
   })
 
   it('persists research as two replayable operations and returns refusals as normal results', async () => {

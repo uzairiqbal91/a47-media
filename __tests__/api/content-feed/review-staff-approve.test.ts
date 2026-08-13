@@ -50,7 +50,7 @@ const PARAMS = { params: Promise.resolve({ id: CO }) }
 
 /** Service client: content_outputs select→single, compliance_workspace_config→maybeSingle (regulated
  *  or not), content_outputs update→single. Captures whether update ran. */
-function makeService(cfg: { regulated: boolean; onUpdate?: () => void }) {
+function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselCopy?: unknown }) {
   let table = ''
   let op: 'select' | 'update' = 'select'
   const b: Record<string, unknown> = {}
@@ -76,6 +76,7 @@ function makeService(cfg: { regulated: boolean; onUpdate?: () => void }) {
           review_status: 'pending_review',
           client_workspace_id: WS,
           content: { body: 'sample' },
+          carousel_copy: cfg.carouselCopy,
           runs: { publisher_id: CLIENT },
         },
         error: null,
@@ -184,5 +185,19 @@ describe('content-feed review route (U13)', () => {
         rejectionReason: 'off-brand tone',
       }),
     )
+  })
+
+  it('refuses carousel approval until a QA snapshot exists', async () => {
+    const onUpdate = vi.fn()
+    vi.mocked(createServiceClient).mockResolvedValue(makeService({
+      regulated: false,
+      onUpdate,
+      carouselCopy: { slides: [{ content: { headline: 'Incomplete render' } }] },
+    }) as never)
+
+    const res = await POST(req({ action: 'approve' }), PARAMS)
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'carousel_qa_required' })
+    expect(onUpdate).not.toHaveBeenCalled()
   })
 })

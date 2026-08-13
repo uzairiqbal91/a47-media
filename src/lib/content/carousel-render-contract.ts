@@ -1,0 +1,138 @@
+export const CAROUSEL_RENDER_WIDTH = 1080 as const
+export const CAROUSEL_RENDER_HEIGHT = 1350 as const
+
+export type CarouselSlideKind = 'cover' | 'news' | 'receipt' | 'decode' | 'close'
+export type CarouselAssetType = 'real_photo' | 'ai_fallback' | 'typographic_fallback'
+
+export interface CarouselSlideAssetDecision {
+  assetType: CarouselAssetType
+  reasonCode:
+    | 'operator_source_primary_image'
+    | 'verified_source_relevant_image'
+    | 'operator_upload_selected'
+    | 'no_eligible_real_image'
+    | 'no_semantic_image_match'
+    | 'vision_matcher_unavailable'
+    | 'research_source_limit_exhausted'
+    | 'real_image_fetch_failed'
+    | 'rights_review_required'
+    | 'ai_generation_failed'
+  sourceUrl?: string
+  credit?: string
+  candidateId?: string
+  matchScore?: number
+  reasonCodes?: string[]
+  rationale?: string
+  matcherModel?: string
+  generationModel?: string
+  generationPrompt?: string
+  fellBackFrom?: Array<{ model: string; error: string }>
+}
+
+export interface CarouselRenderTheme {
+  background: string
+  surface: string
+  foreground: string
+  muted: string
+  accent: string
+  /** Winning source for each semantic role, exposed in render details for debugging. */
+  colorProvenance?: Partial<Record<
+    import('@/lib/brand/brand-color-overrides').BrandColorRole,
+    import('@/lib/brand/brand-color-overrides').BrandColorSource
+  >>
+  headingFont: string
+  headingFontCategory?: 'sans' | 'condensed_sans' | 'serif' | 'monospace'
+  headingFontDataUrl?: string
+  headingFontResolvedName?: string
+  headingFontResolvedFile?: string
+  headingFontMatched?: boolean
+  headingFontWeight?: number
+  headingFontVariable?: boolean
+  bodyFont: string
+  bodyFontDataUrl?: string
+  bodyFontWeight?: number
+  bodyFontVariable?: boolean
+  bodyBoldFontDataUrl?: string
+  bodyBoldFontWeight?: number
+  bodyBoldFontVariable?: boolean
+  accentFont?: string
+  accentFontDataUrl?: string
+  accentFontWeight?: number
+  accentFontVariable?: boolean
+  fontProvenance?: Partial<Record<'heading' | 'body' | 'bodyBold' | 'accent', CarouselFontProvenance>>
+  brandName: string
+  brandMarkUrl?: string
+}
+
+export interface CarouselFontProvenance {
+  family: string
+  file: string
+  weight: number
+  style: string
+  source: 'workspace_upload' | 'system_catalog' | 'bundled'
+  selectionSource: 'manual' | 'detector' | 'fallback' | 'uploaded_match' | 'bundled_fallback'
+  confidence: number | null
+  exact: boolean
+  fallbackReason?: string
+  variable?: boolean
+}
+
+export interface CarouselRenderSlide {
+  position: number
+  kind: CarouselSlideKind
+  eyebrow?: string
+  dateLabel?: string
+  headline: string
+  highlightPhrase?: string
+  body?: string
+  attribution?: string
+  sourceLine?: string
+  resolvedImageUrl?: string
+  styleArchetypeId?: string
+  styleArchetypeRole?: import('@/lib/content/carousel-style-profile').CarouselArchetypeRole
+  styleArchetypeReason?: string
+  asset: CarouselSlideAssetDecision
+}
+
+export interface CarouselRenderInput {
+  runId: string
+  contentOutputId: string
+  width: typeof CAROUSEL_RENDER_WIDTH
+  height: typeof CAROUSEL_RENDER_HEIGHT
+  theme: CarouselRenderTheme
+  styleProfile: CarouselStyleProfile
+  slides: CarouselRenderSlide[]
+}
+
+export interface RenderedCarouselSlide {
+  position: number
+  htmlPath: string
+  pngPath: string
+  fitScale: number
+  headingFontLoaded?: boolean
+  bodyFontLoaded?: boolean
+  bodyBoldFontLoaded?: boolean
+  accentFontLoaded?: boolean
+  renderReady?: boolean
+  width?: number
+  height?: number
+  contentBottom?: number
+  contentOverflow?: boolean
+  imageAssigned?: boolean
+  imageRendered?: boolean
+  styleArchetypeId?: string
+  styleArchetypeRole?: string
+  slotMetrics?: Record<string, {
+    x: number
+    y: number
+    width: number
+    height: number
+    lines: number
+    overflow: boolean
+    initialFontSizePx?: number
+    finalFontSizePx?: number
+    minimumFontSizePx?: number
+    computedFontFamily?: string
+  }>
+}
+import type { CarouselStyleProfile } from '@/lib/content/carousel-style-profile'

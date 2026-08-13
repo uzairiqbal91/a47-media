@@ -101,6 +101,14 @@ import {
   writeSpokenScriptField,
   writeStoryboardField,
 } from '@/lib/content/slop/seam-fields'
+import { resolveCarouselStyleContract } from '@/lib/content/carousel-style-contract'
+import { resolveCarouselStyleProfile } from '@/lib/content/carousel-style-profile'
+import type { CarouselSlideKind } from '@/lib/content/carousel-render-contract'
+import {
+  compileCarouselGenerationCopyContracts,
+  formatCarouselGenerationCopyContracts,
+  prepareCarouselCopyForSlots,
+} from '@/lib/content/carousel-copy-fit'
 
 // How many slides each carousel spec produces (native path — no templates to count).
 const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
@@ -848,15 +856,47 @@ export async function generateContentForRun(
   } else if (isCarouselFormat) {
     // CAROUSEL (native): one copy pass — headline + body per slide + a post caption. NO Figma
     // templates: renderNativeGraphicForRun (routeByFormat Step 5) generates each slide's imagery
-    // natively from the client's brand references, so there is no template selection or per-template
-    // word-limit machinery here.
+    // natively from the client's brand references. The selected Instagram style is also a copy
+    // contract: generation receives its exact position-specific slot capacities before rendering.
     // #369: a free-form carousel run can request an exact slide count; else the
     // preset's count (or 7). Clamp so a wild number can't blow up the render.
-    const slideCount = clampSlideCount(intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7)
+    const requestedSlideCount = clampSlideCount(
+      intent?.slides ?? CAROUSEL_SLIDE_COUNTS[format.spec_name] ?? 7,
+    )
+    const carouselBrand = await loadBrandIdentity(run.client_workspace_id, client)
+    const styleContract = resolveCarouselStyleContract({
+      selectedReferenceAssetIds:
+        carouselBrand?.visualIdentity?.style_reference_asset_ids,
+      selectedReferenceSlideCount:
+        carouselBrand?.visualIdentity?.style_reference_slide_count,
+      selectedReferenceComplete:
+        carouselBrand?.visualIdentity?.style_reference_complete,
+      requestedSlideCount,
+      requestedSlideCountSource: intent?.slides
+        ? 'operator_request'
+        : CAROUSEL_SLIDE_COUNTS[format.spec_name]
+          ? 'format_preset'
+          : 'system_default',
+      fidelityMode: intent?.carouselFidelityMode,
+      mismatchAcknowledged: intent?.carouselStyleMismatchAcknowledged,
+    })
+    const slideCount = styleContract.slideCount
+    const styleProfile = await resolveCarouselStyleProfile(carouselBrand, client)
+    const generationCopyContracts = compileCarouselGenerationCopyContracts(styleProfile, slideCount)
+    const generationCopyContractPrompt = formatCarouselGenerationCopyContracts(
+      generationCopyContracts,
+    )
     // #369: the operator's free-form request, folded in as extra guidance on top
     // of the fixed carousel schema (the schema is non-negotiable — the native
     // renderer needs headline+body per slide).
     const carouselFormatGuidance = intent ? `## REQUESTED STYLE\n${intent.description}\n\n` : ''
+    const selectedStyleRule = styleContract.source === 'selected_style'
+      ? styleContract.reasonCode === 'partial_style_reference_adapted'
+        ? `- The selected carousel reference is partial (${styleContract.selectedReferenceCount} of ${styleContract.referenceSlideCount} positions available). Use the available palette, typography, spacing, and semantic role evidence, and extrapolate missing positions. Do not claim exact position mapping.`
+        : styleContract.fidelityMode === 'brand_adapted'
+        ? `- The selected carousel has ${styleContract.selectedReferenceCount} reference slide(s), while this confirmed brand-adapted output has ${slideCount}. Preserve its palette, typography, spacing, and role language, then extrapolate unmatched positions by semantic role. Do not claim or assume exact position mapping for extrapolated slides.`
+        : '- The selected carousel style is an exact structural contract: preserve its slide count and position-specific roles rather than inventing additional slides.'
+      : '- No selected carousel supplies an exact position-by-position structure; use the approved brand guidance and storyboard.'
 
     const copyPrompt = `
 Write a ${slideCount}-slide Instagram news carousel from this article.
@@ -876,13 +916,24 @@ ${lensPromptWithoutConstraints(lensMarkdown)}
 ${brandContext ? `\n${brandContext}\n` : ''}
 ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 {
-  "slides": [ { "headline": "3-8 word scannable hook", "body": "1-2 factual sentences, <= 160 chars" } ],
+  "slides": [ {
+    "headline": "copy that follows this position's exact headline contract",
+    "highlight_phrase": "an exact 1-4 word substring of headline to render in the brand accent",
+    "body": "copy that follows this position's exact body contract"
+  } ],
   "caption": "post caption: a hook line, then 3-6 relevant hashtags"
 }
 
+## POSITION-SPECIFIC COPY CONTRACTS
+${generationCopyContractPrompt}
+
 Rules:
-- EXACTLY ${slideCount} slide(s). Slide 1 is the hook; the final slide is a takeaway or call to action.
+- EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story; only make it a call to action when the selected reference style actually contains a CTA/outro.
+${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
+- Every highlight_phrase must occur verbatim inside its headline and identify the phrase carrying the hook.
+- Follow every position's required, optional, and forbidden slots and word limits exactly.
+- Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
 - Match the creator lens voice. Ground every claim in the article.
 `.trim()
 
@@ -899,6 +950,11 @@ Rules:
     const parsed = parseAIResponse(copyResponse)
     if (!parsed || !Array.isArray(parsed.slides)) {
       throw new Error('Failed to parse carousel copy: AI returned invalid JSON')
+    }
+    if (parsed.slides.length !== slideCount) {
+      throw new Error(
+        `Failed to generate carousel copy: expected ${slideCount} slides, received ${parsed.slides.length}`,
+      )
     }
 
     // ENG-126 U6 — filter each slide field and the caption BEFORE the truncation below, passing
@@ -927,13 +983,74 @@ Rules:
     })
     slopFilterMetadata = carouselFiltered.metadata
 
-    const slides = rawSlides.map((_s: any, i: number) => ({
-      position: i + 1,
-      content: {
-        headline: String(carouselFiltered.values[i * 2] ?? '').slice(0, CAROUSEL_HEADLINE_CAP),
-        body: String(carouselFiltered.values[i * 2 + 1] ?? '').slice(0, CAROUSEL_BODY_CAP),
-      },
-    }))
+    const slides: Array<Record<string, unknown>> = []
+    const preparedSiblings: Array<{
+      position: number
+      kind: CarouselSlideKind
+      headline: string
+      body?: string
+    }> = []
+    for (let index = 0; index < slideCount; index++) {
+      const generated = parsed.slides[index] as Record<string, unknown>
+      const source = {
+        headline: String(carouselFiltered.values[index * 2] ?? '').trim(),
+        highlightPhrase: String(generated.highlight_phrase ?? '').trim() || undefined,
+        body: String(carouselFiltered.values[index * 2 + 1] ?? '').trim(),
+      }
+      const prepared = await prepareCarouselCopyForSlots({
+        source,
+        position: index + 1,
+        totalSlides: slideCount,
+        profile: styleProfile,
+        articleTitle: news?.title || 'Untitled Article',
+        articleSummary: news?.deep_research_article || news?.summary || '',
+        siblingSlides: preparedSiblings,
+      })
+      slides.push({
+        position: index + 1,
+        source_content: {
+          headline: prepared.source.headline,
+          highlight_phrase: prepared.source.highlightPhrase,
+          body: prepared.source.body,
+        },
+        content: {
+          headline: prepared.fitted.headline,
+          highlight_phrase: prepared.fitted.highlightPhrase,
+          body: prepared.fitted.body,
+        },
+        copy_policy: {
+          version: 1,
+          status: prepared.status,
+          contract_source: prepared.contract.source,
+          archetype_id: prepared.contract.archetypeId,
+          archetype_role: prepared.contract.archetypeRole,
+          reason_codes: prepared.reasons,
+          rewrite_attempts: prepared.rewriteAttempts,
+          headline: {
+            presence: prepared.contract.headline.presence,
+            text_mode: prepared.contract.headline.textMode,
+            min_words: prepared.contract.headline.minWords,
+            max_words: prepared.contract.headline.maxWords,
+            target_lines: prepared.contract.headline.targetLines,
+            max_lines: prepared.contract.headline.maxLines,
+          },
+          body: {
+            presence: prepared.contract.body.presence,
+            text_mode: prepared.contract.body.textMode,
+            min_words: prepared.contract.body.minWords,
+            max_words: prepared.contract.body.maxWords,
+            target_lines: prepared.contract.body.targetLines,
+            max_lines: prepared.contract.body.maxLines,
+          },
+        },
+      })
+      preparedSiblings.push({
+        position: index + 1,
+        kind: prepared.contract.kind,
+        headline: prepared.fitted.headline,
+        body: prepared.fitted.body,
+      })
+    }
 
     // `figma_template_mode: false` marks this as a native carousel — display/editor components must
     // NOT assume template composition. The imagery lands in generated_image_urls at Step 5.
@@ -946,6 +1063,7 @@ Rules:
       ),
       news_id: news.id,
       artifact_id: storyboardArtifact.id,
+      style_contract: styleContract,
     }
     nonCanonicalGeneratedPayload = carouselCopy
     const carouselStructure = {
@@ -953,6 +1071,7 @@ Rules:
       figma_template_mode: false,
       news_id: news.id,
       artifact_id: storyboardArtifact.id,
+      style_contract: styleContract,
     }
 
     contentData = { carousel_structure: carouselStructure, carousel_copy: carouselCopy }
