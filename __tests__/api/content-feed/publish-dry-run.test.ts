@@ -164,14 +164,28 @@ describe('publish dry run', () => {
     expect(writes.some((w) => w.op === 'update')).toBe(false)
   })
 
-  it('refuses to publish a carousel without versioned QA evidence', async () => {
+  it('refuses to publish a THIS-PIPELINE carousel without versioned QA evidence', async () => {
     vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS, {
       slides: [{ content: { headline: 'Unverified slide' } }],
+      // The renderer key is what puts a carousel under the gate at all.
+      render_metadata: { renderer: 'html_css', version: 2 },
     }) as never)
 
     const res = await POST(req(), { params })
     expect(res.status).toBe(422)
     expect(await res.json()).toMatchObject({ code: 'carousel_qa_required' })
     expect(writes.length).toBe(0)
+  })
+
+  it('GRANDFATHERS a pre-ENG-197 carousel — no renderer key, no snapshot, still publishable', async () => {
+    // 979 live carousels look exactly like this. Gating them made 2 approved pieces unpublishable
+    // with no remedy but a re-render, which itself resets the piece to `draft`.
+    vi.mocked(createServiceClient).mockResolvedValue(serviceDouble('approved', WS, {
+      slides: [{ content: { headline: 'Made before this feature existed' } }],
+    }) as never)
+
+    const res = await POST(req(), { params })
+    expect(res.status).not.toBe(422)
+    expect(writes.length).toBeGreaterThan(0)
   })
 })

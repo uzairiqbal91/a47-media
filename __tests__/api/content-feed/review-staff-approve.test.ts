@@ -187,17 +187,35 @@ describe('content-feed review route (U13)', () => {
     )
   })
 
-  it('refuses carousel approval until a QA snapshot exists', async () => {
+  it('refuses approval of a THIS-PIPELINE carousel until a QA snapshot exists', async () => {
     const onUpdate = vi.fn()
     vi.mocked(createServiceClient).mockResolvedValue(makeService({
       regulated: false,
       onUpdate,
-      carouselCopy: { slides: [{ content: { headline: 'Incomplete render' } }] },
+      carouselCopy: {
+        slides: [{ content: { headline: 'Incomplete render' } }],
+        // The renderer key is what puts a carousel under the gate at all.
+        render_metadata: { renderer: 'html_css', version: 2 },
+      },
     }) as never)
 
     const res = await POST(req({ action: 'approve' }), PARAMS)
     expect(res.status).toBe(422)
     expect(await res.json()).toMatchObject({ code: 'carousel_qa_required' })
     expect(onUpdate).not.toHaveBeenCalled()
+  })
+
+  it('GRANDFATHERS a pre-ENG-197 carousel — no renderer key, approval proceeds', async () => {
+    // 979 live carousels look exactly like this; 35 were awaiting review when this was measured.
+    const onUpdate = vi.fn()
+    vi.mocked(createServiceClient).mockResolvedValue(makeService({
+      regulated: false,
+      onUpdate,
+      carouselCopy: { slides: [{ content: { headline: 'Made before this feature existed' } }] },
+    }) as never)
+
+    const res = await POST(req({ action: 'approve' }), PARAMS)
+    expect(res.status).not.toBe(422)
+    expect(onUpdate).toHaveBeenCalled()
   })
 })

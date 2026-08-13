@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildCarouselQaSnapshot,
   carouselQaHasHardBlocker,
+  carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
   summarizeCarouselQa,
 } from './carousel-qa-snapshot'
@@ -177,5 +178,39 @@ describe('carousel QA snapshot', () => {
       'missing_rendered_slide',
     ]))
     expect(carouselQaHasHardBlocker(snapshot)).toBe(true)
+  })
+})
+
+describe('carouselRequiresQaEvidence — who the ENG-197 gate binds', () => {
+  const slides = [{ content: { headline: 'one' } }, { content: { headline: 'two' } }]
+
+  it('GRANDFATHERS a carousel with no renderer key — the 979 on production', () => {
+    // Measured 2026-08-13: 979 live carousels carry slides and no `render_metadata.renderer`.
+    // The first spelling of this gate demanded a snapshot from all of them, which none could ever
+    // produce without a re-render that itself resets the piece to `draft`. 35 awaiting review and
+    // 2 approved would have become permanently un-approvable.
+    expect(carouselRequiresQaEvidence({ slides })).toBe(false)
+    expect(carouselRequiresQaEvidence({ slides, render_metadata: {} })).toBe(false)
+    expect(carouselRequiresQaEvidence({ slides, render_metadata: { version: 2 } })).toBe(false)
+  })
+
+  it('BINDS anything this pipeline rendered, snapshot present or not', () => {
+    expect(carouselRequiresQaEvidence({ slides, render_metadata: { renderer: 'html_css' } })).toBe(true)
+    expect(carouselRequiresQaEvidence({ slides, render_metadata: { renderer: 'ai_reference' } })).toBe(true)
+    // A renderer that did not finish verifying stays gated on purpose — re-render is the remedy.
+    expect(
+      carouselRequiresQaEvidence({ slides, render_metadata: { renderer: 'html_css', qa_snapshot: null } }),
+    ).toBe(true)
+  })
+
+  it('is not fooled by a blank or non-string renderer', () => {
+    expect(carouselRequiresQaEvidence({ slides, render_metadata: { renderer: '   ' } })).toBe(false)
+    expect(carouselRequiresQaEvidence({ slides, render_metadata: { renderer: 7 } })).toBe(false)
+  })
+
+  it('never fires on a non-carousel', () => {
+    expect(carouselRequiresQaEvidence({ render_metadata: { renderer: 'html_css' } })).toBe(false)
+    expect(carouselRequiresQaEvidence({ slides: [], render_metadata: { renderer: 'html_css' } })).toBe(false)
+    expect(carouselRequiresQaEvidence(null)).toBe(false)
   })
 })

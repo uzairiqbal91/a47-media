@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   buildAiImagePrompt,
@@ -111,5 +113,39 @@ describe('selectCarouselSlideArchetype', () => {
       headline: 'Government wins reprieve',
       resolvedImageUrl: 'https://example.com/court.jpg',
     }, 2).role).toBe('photo_explainer')
+  })
+})
+
+/**
+ * The two url arrays have OPPOSITE contracts, and the bug was that both were compacted.
+ *
+ * `renderHtmlCarouselForRun` needs a browser, a run row, a style profile and a live Supabase
+ * client, so its return value is not reachable from a unit test without mocking the very thing
+ * under test. What IS checkable, and is the whole defect, is which of the two writes compacts.
+ *
+ * WHAT WENT WRONG. `urls` is `new Array(slides.length).fill('')` and a slide whose copy is
+ * `blocked` never assigns `urls[index]`. Returning `urls.filter(Boolean)` closed that hole, so
+ * every later slide shifted down one: `regenerate-slide` returns `imageUrls[slideIndex]` and the
+ * panel maps `imageUrls[index]` onto its items, while the per-slide `content.image_url` stayed
+ * correct — the screen and the database disagreeing about which picture is slide 3.
+ *
+ * WHY THE DB COLUMN STAYS COMPACTED. `generated_image_urls` is iterated by the publish surfaces to
+ * upload files; an '' there is a broken upload, not a gap. `render-native-graphic.ts` documents the
+ * same split.
+ */
+describe('slide url contracts — position-aligned out, compacted to the DB', () => {
+  const SOURCE = readFileSync(resolve(__dirname, './render-html-carousel.ts'), 'utf8')
+
+  it('the RETURNED imageUrls is position-aligned, never compacted', () => {
+    expect(SOURCE).toContain('imageUrls: urls,')
+    expect(SOURCE).not.toContain('imageUrls: urls.filter(Boolean)')
+  })
+
+  it('the DB column generated_image_urls IS compacted', () => {
+    expect(SOURCE).toContain('generated_image_urls: urls.filter(Boolean)')
+  })
+
+  it('the array is allocated per slide, so an index means a position', () => {
+    expect(SOURCE).toContain("new Array<string>(context.input.slides.length).fill('')")
   })
 })

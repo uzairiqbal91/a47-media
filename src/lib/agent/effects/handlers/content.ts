@@ -35,6 +35,7 @@ import {
 } from '@/lib/agent/graphic-queued-honesty'
 import {
   carouselQaHasHardBlocker,
+  carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
   summarizeCarouselQa,
   type CarouselQaSummary,
@@ -949,10 +950,9 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           .single()
         if (error) throw new Error(`Could not verify carousel QA before approval: ${error.message}`)
         const carouselCopy = output?.carousel_copy
-        const slides = carouselCopy && typeof carouselCopy === 'object' && !Array.isArray(carouselCopy)
-          ? (carouselCopy as Record<string, unknown>).slides
-          : undefined
-        if (Array.isArray(slides) && slides.length > 0) {
+        // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. The agent
+        // must refuse on exactly the same population as the two HTTP gates, never a wider one.
+        if (carouselRequiresQaEvidence(carouselCopy)) {
           const qa = readCarouselQaFromCarouselCopy(carouselCopy)
           if (!qa) throw new Error('Render and verify every carousel slide before approval.')
           if (carouselQaHasHardBlocker(qa)) {

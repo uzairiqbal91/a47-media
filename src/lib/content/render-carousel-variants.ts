@@ -91,6 +91,39 @@ export async function renderCarouselVariantsForRun(params: {
   let html: Awaited<ReturnType<typeof renderHtmlVariant>> | null = null
   let ai: Awaited<ReturnType<typeof renderAiReferenceCarouselForRun>> | null = null
 
+  /**
+   * Auto-selection is a CONVENIENCE, never a precondition for the render succeeding.
+   *
+   * `select_content_render_variant` deliberately refuses any variant with a gap (a slide whose copy
+   * was withheld renders no image). That refusal is correct — you cannot publish a carousel that is
+   * missing a slide — but propagating it turned a partial render into a 500 on a route that had
+   * already rendered and SAVED the slides it could. The operator saw a server error and no output,
+   * with the work sitting in the database.
+   *
+   * So: only attempt selection when every position rendered, and treat a refusal as "rendered, not
+   * selected" — the variant is listed, the operator picks it up in the panel.
+   */
+  const autoSelect = async (
+    variantId: string,
+    result: { ok: boolean; rendered: number; total: number },
+  ) => {
+    if (!result.ok || result.rendered !== result.total) return
+    try {
+      await selectCarouselRenderVariant({
+        client: params.client,
+        variantId,
+        contentOutputId: output.id,
+        actorUserId: params.actorUserId ?? null,
+      })
+    } catch (error) {
+      console.warn('[carousel-variants] auto-select declined; leaving variant unselected', {
+        variantId,
+        contentOutputId: output.id,
+        error: error instanceof Error ? error.message : 'unknown_error',
+      })
+    }
+  }
+
   if (method === 'html_css' || method === 'compare') {
     html = await renderHtmlVariant({
       runId: params.runId,
@@ -98,14 +131,7 @@ export async function renderCarouselVariantsForRun(params: {
       contentOutputId: output.id,
       workspaceId: output.workspaceId,
     })
-    if (html.result.ok && html.variant) {
-      await selectCarouselRenderVariant({
-        client: params.client,
-        variantId: html.variant.id,
-        contentOutputId: output.id,
-        actorUserId: params.actorUserId ?? null,
-      })
-    }
+    if (html.variant) await autoSelect(html.variant.id, html.result)
   }
 
   if (method === 'ai_reference' || method === 'compare') {
@@ -116,13 +142,8 @@ export async function renderCarouselVariantsForRun(params: {
       imageModel: params.imageModel,
       typographyMode: params.typographyMode,
     })
-    if (method === 'ai_reference' && ai.ok && ai.variant) {
-      await selectCarouselRenderVariant({
-        client: params.client,
-        variantId: ai.variant.id,
-        contentOutputId: output.id,
-        actorUserId: params.actorUserId ?? null,
-      })
+    if (method === 'ai_reference' && ai.variant) {
+      await autoSelect(ai.variant.id, ai)
     }
   }
 

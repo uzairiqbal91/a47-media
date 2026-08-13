@@ -8,6 +8,7 @@ import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/cla
 import { resolveArticleBody } from '@/lib/content/article-body'
 import {
   carouselQaHasHardBlocker,
+  carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 
@@ -116,10 +117,9 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     )
   }
 
-  const carouselSlides = co.carousel_copy && typeof co.carousel_copy === 'object' && !Array.isArray(co.carousel_copy)
-    ? (co.carousel_copy as Record<string, unknown>).slides
-    : undefined
-  if (Array.isArray(carouselSlides) && carouselSlides.length > 0) {
+  // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`. Spelling the
+  // condition out at each site is what let this one and the review route diverge in the first place.
+  if (carouselRequiresQaEvidence(co.carousel_copy)) {
     const qa = readCarouselQaFromCarouselCopy(co.carousel_copy)
     if (!qa || carouselQaHasHardBlocker(qa)) {
       return NextResponse.json(

@@ -5,6 +5,7 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import {
   carouselQaHasHardBlocker,
+  carouselRequiresQaEvidence,
   readCarouselQaFromCarouselCopy,
 } from '@/lib/content/carousel-qa-snapshot'
 
@@ -90,10 +91,8 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
   if (action === 'approve') {
     const carouselCopy = contentOutput.carousel_copy
-    const slides = carouselCopy && typeof carouselCopy === 'object' && !Array.isArray(carouselCopy)
-      ? (carouselCopy as Record<string, unknown>).slides
-      : undefined
-    if (Array.isArray(slides) && slides.length > 0) {
+    // Gated on the RENDERER, not on "has slides" — see `carouselRequiresQaEvidence`.
+    if (carouselRequiresQaEvidence(carouselCopy)) {
       const qa = readCarouselQaFromCarouselCopy(carouselCopy)
       if (!qa) {
         return NextResponse.json(
