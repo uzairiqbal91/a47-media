@@ -169,7 +169,7 @@ export const CONSTRAINT_ENFORCEMENT_KEY = 'constraint_enforcement'
  * therefore averages two gates, which is exactly the comparison this field exists to prevent —
  * and unlike a results file, a production record carries no loop fingerprint to separate them by.
  */
-export const CONSTRAINT_ENFORCEMENT_VERSION = 3
+export const CONSTRAINT_ENFORCEMENT_VERSION = 4
 
 /**
  * Kill switch — DEFAULT OFF: only the exact string 'true' enables (#542 review F13).
@@ -370,6 +370,32 @@ export interface ConstraintEnforcementRecord {
   readonly bestAchieved: number | null
   /** FULL-scan violations in the text actually returned (closing-block flags included). */
   readonly violationsShipped: number | null
+  /**
+   * The writer's text as it stood BEFORE the loop edited it — populated only when the loop actually
+   * shipped a different string, `null` otherwise (ENG-272).
+   *
+   * WHY IT EXISTS. Enforcement now rewrites real client articles on every workspace, and until this
+   * field the pre-edit original was **destroyed on every edit**: the record kept counts, and
+   * `content_outputs` kept the *edited* body. So the one population worth studying — the pieces the
+   * rewriter actually changed — was the one population with nothing to compare against. ENG-270's
+   * replay only worked because every run in that corpus was `original-kept`, i.e. the case where
+   * nothing changed.
+   *
+   * That makes voice fidelity unmeasurable after the fact. The ENG-255 baseline (p₁ 75% / p₂ 70%)
+   * describes prose no rewriter had touched, and KD16 warned the un-edited baseline is spent the
+   * moment one does. With this field the paired corpus accumulates by itself and every future
+   * change to the rewriter is measurable retrospectively.
+   *
+   * ONLY WHEN CHANGED, deliberately. For `original-kept` / `clean` / every no-op outcome, the body
+   * on `content_outputs` **is** the original, so storing it here would duplicate a few KB per run to
+   * say nothing.
+   *
+   * NOT TRUNCATED, deliberately. A clipped original cannot be paired against the shipped text but
+   * still looks usable, which is worse than absent — the failure would surface as a quiet
+   * fidelity-score artefact rather than a missing field. The input is already bounded by the seam's
+   * own limits; measured max on prod is ~6 KB.
+   */
+  readonly originalText: string | null
 }
 
 export interface EnforceConstraintsInput {
@@ -391,7 +417,8 @@ export interface EnforceConstraintsInput {
   readonly workspaceId: string | null
   /**
    * ENG-269 — is this text-modality body an ARTICLE (illustratable prose), or one of the other
-   * written forms the same modality carries? `isArticleTextRequest(format_intent.description)`.
+   * written forms the same modality carries? The caller derives this from sanitized structured
+   * format intent plus the fixed format-spec allowlist (`isArticleTextRequest`).
    *
    * REQUIRED, for `workspaceId`'s reason and not a weaker one. The call site used to make this
    * decision itself and simply not call the loop when the answer was false, which is why a correct
@@ -972,6 +999,11 @@ export async function enforceConstraints(
       outcome,
       bestAchieved,
       violationsShipped: scanned === null ? null : scanned.all.length,
+      // ENG-272 — every outcome routed through here returns the writer's text UNCHANGED, so the
+      // body persisted on `content_outputs` already IS the original. Storing a second copy would
+      // duplicate kilobytes per run to say nothing. Explicitly null rather than optional so a new
+      // outcome has to state which case it is.
+      originalText: null,
     },
   })
 
@@ -1321,6 +1353,10 @@ export async function enforceConstraints(
         // FULL scan of the shipped text: closing-block flags that were recorded-not-repaired
         // remain visible here rather than being zeroed by definition.
         violationsShipped: scan(bestCandidate.text).all.length,
+        // ENG-272 — the only branch that replaces the writer's text, so the only branch where the
+        // original would otherwise be lost. Keyed off the same comparison as `changed` rather than
+        // off the outcome, so the field means exactly "the shipped text is not this".
+        originalText: bestCandidate.text !== input.text ? input.text : null,
       },
     }
   }

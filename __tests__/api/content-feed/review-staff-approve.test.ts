@@ -50,7 +50,7 @@ const PARAMS = { params: Promise.resolve({ id: CO }) }
 
 /** Service client: content_outputs select→single, compliance_workspace_config→maybeSingle (regulated
  *  or not), content_outputs update→single. Captures whether update ran. */
-function makeService(cfg: { regulated: boolean; onUpdate?: () => void }) {
+function makeService(cfg: { regulated: boolean; onUpdate?: () => void; carouselCopy?: unknown }) {
   let table = ''
   let op: 'select' | 'update' = 'select'
   const b: Record<string, unknown> = {}
@@ -76,6 +76,7 @@ function makeService(cfg: { regulated: boolean; onUpdate?: () => void }) {
           review_status: 'pending_review',
           client_workspace_id: WS,
           content: { body: 'sample' },
+          carousel_copy: cfg.carouselCopy,
           runs: { publisher_id: CLIENT },
         },
         error: null,
@@ -184,5 +185,37 @@ describe('content-feed review route (U13)', () => {
         rejectionReason: 'off-brand tone',
       }),
     )
+  })
+
+  it('refuses approval of a THIS-PIPELINE carousel until a QA snapshot exists', async () => {
+    const onUpdate = vi.fn()
+    vi.mocked(createServiceClient).mockResolvedValue(makeService({
+      regulated: false,
+      onUpdate,
+      carouselCopy: {
+        slides: [{ content: { headline: 'Incomplete render' } }],
+        // The renderer key is what puts a carousel under the gate at all.
+        render_metadata: { renderer: 'html_css', version: 2 },
+      },
+    }) as never)
+
+    const res = await POST(req({ action: 'approve' }), PARAMS)
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'carousel_qa_required' })
+    expect(onUpdate).not.toHaveBeenCalled()
+  })
+
+  it('GRANDFATHERS a pre-ENG-197 carousel — no renderer key, approval proceeds', async () => {
+    // 979 live carousels look exactly like this; 35 were awaiting review when this was measured.
+    const onUpdate = vi.fn()
+    vi.mocked(createServiceClient).mockResolvedValue(makeService({
+      regulated: false,
+      onUpdate,
+      carouselCopy: { slides: [{ content: { headline: 'Made before this feature existed' } }] },
+    }) as never)
+
+    const res = await POST(req({ action: 'approve' }), PARAMS)
+    expect(res.status).not.toBe(422)
+    expect(onUpdate).toHaveBeenCalled()
   })
 })

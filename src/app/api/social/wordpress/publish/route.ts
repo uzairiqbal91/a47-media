@@ -5,10 +5,13 @@ import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connec
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
-import { blockedByApprovalGate } from '@/lib/social/verify-ownership'
+import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate } from '@/lib/social/verify-ownership'
+import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
+import { beginPublishing } from '@/lib/compliance/publish-state'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { checkClaims } from '@/lib/content/claim-check'
 import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
-import { formatSourceFootnote, normalizeSources, STRUCTURAL_SOURCES_MARKER } from '@/lib/content/sources'
+import { formatSourceFootnote, normalizeSources } from '@/lib/content/sources'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import type { ContentOutputDetails } from '@/types/content-output'
@@ -158,12 +161,15 @@ export async function POST(req: NextRequest) {
     // live site, from the same PublishDialog that offers the social buttons — so of
     // all the publishing surfaces it is the one that most needs the check.
     //
-    // No regulated exemption here, unlike the social routes: this route has no
-    // compliance chokepoint (`assertPublishAllowed` is never called), so exempting a
-    // regulated workspace would leave the piece governed by nothing at all. Requiring
-    // approval is the safe direction; wiring the compliance gate here is the follow-up
-    // that would let regulated clients publish to WordPress.
-    const approval = await blockedByApprovalGate(details, async () => false)
+    // ENG-172: the regulated exemption is now a REAL lookup, restored together with the compliance
+    // chokepoint below. Until that landed this passed `async () => false`, which was described in
+    // this comment as refusing regulated clients — it does not. `blockedByApprovalGate` checks
+    // `review_status` FIRST and unconditionally, so an editorially-approved regulated piece passed
+    // straight through and shipped the full body to the client's live site with no compliance
+    // governance at all: no compliance approval, no separation of duties, no artifact-hash binding,
+    // no disclaimer scan. Editorial approval and compliance approval are different records, and
+    // clearing the first says nothing about the second.
+    const approval = await blockedByApprovalGate(details, (wsId) => isRegulatedWorkspace(service, wsId))
     if (approval.blocked) {
       return NextResponse.json({ error: approval.blocked }, { status: 400 })
     }
@@ -229,15 +235,56 @@ export async function POST(req: NextRequest) {
       }
     }
     // A research_derived body ALWAYS gets the verified footnote — the gate above already guaranteed
-    // real sources exist (empty → 422). Dedupe ONLY against the formatter's OWN structural marker
-    // (`STRUCTURAL_SOURCES_MARKER` = the `---\nSources:` rule it emits), NOT a bare `Sources:`
-    // substring: a generated body that fabricates the word "Sources:" must not satisfy the check and
-    // silently drop the real, verified citations. The marker is shared from `@/lib/content/sources`
-    // and `applyCaptionSources` (the X/LinkedIn caption path) now dedupes structurally too.
+    // real sources exist (empty → 422). Dedupe only the exact canonical block derived from the
+    // persisted verified set. A generated body can spoof both `Sources:` and the `---\nSources:`
+    // structural marker, but it cannot make either stand in for the canonical URLs.
+    const verifiedFootnote = formatSourceFootnote(normalizeSources(details.sources))
     const contentMarkdown =
-      details.research_derived && !wpContent.markdown.includes(STRUCTURAL_SOURCES_MARKER)
-        ? wpContent.markdown + formatSourceFootnote(normalizeSources(details.sources))
+      details.research_derived && verifiedFootnote && !wpContent.markdown.includes(verifiedFootnote)
+        ? wpContent.markdown + verifiedFootnote
         : wpContent.markdown
+
+    // ─── The compliance chokepoint (ENG-172) ───
+    //
+    // The sixth publish surface finally calls it. Until this landed, a regulated piece could reach a
+    // CMA-supervised client's live site governed only by the editorial approval gate.
+    //
+    // ORDER — BELOW the claim check, deliberately, and NOT where ENG-172's own scope said to put it.
+    // `beginPublishing` moves the piece into the `publishing` state, and the social routes document
+    // the invariant: "a refusal after `beginPublishing` strands a regulated piece in the `publishing`
+    // state with no automatic exit". The claim check REFUSES — it is the reason 46% of live articles
+    // are blocked — so putting the chokepoint above it would strand a regulated piece on every
+    // claim-check block. `content-feed/[id]/publish`, the only other surface carrying both gates, has
+    // the same order (source gate → claim check → assertPublishAllowed). Every refusal sits above
+    // `beginPublishing`; nothing below it can say no.
+    //
+    // THE TEXT SCREENED IS `contentMarkdown`, the exact string that ships, footnote included — not
+    // `wpContent.markdown`, which is what the claim check judges. The two differ by the appended
+    // source list, and they differ for a reason: the claim check must not judge a citation block
+    // derived from the sources it is judging against, while a disclaimer or prohibited-phrase screen
+    // must see everything the reader will see.
+    let clearance
+    try {
+      clearance = await assertPublishAllowed(service, contentOutputId, user.id, contentMarkdown)
+      if (clearance.regulated) await beginPublishing(service, contentOutputId, user.id)
+    } catch (e) {
+      const mapped = publishBlockedToHttp(e)
+      if (mapped) return NextResponse.json(mapped.body, { status: mapped.status })
+      throw e
+    }
+
+    // Fail closed on divergence: the approval gate resolved "regulated" from the workspace while the
+    // compliance guard resolves it from the piece (and keeps enforcing once a piece exists even if the
+    // workspace's jurisdiction is later cleared). If the first exempted this piece and the second does
+    // not treat it as regulated, NEITHER gate approved it — publishing then would be the fail-open
+    // this whole route was one connector away from.
+    if (approval.exemptedAsRegulated && !clearance.regulated) {
+      console.error('[wordpress-publish] approval gate exempted a piece the compliance guard does not treat as regulated', {
+        contentOutputId,
+        workspaceId,
+      })
+      return NextResponse.json({ error: APPROVAL_REQUIRED_MESSAGE }, { status: 400 })
+    }
 
     const postStatus = postStatusOverride ?? creds.config.postStatus ?? 'draft'
     const category = categoryOverride ?? creds.config.category

@@ -16,7 +16,7 @@ component:
   - src/lib/ai/gpt-image.ts
   - src/app/api/ai-images/route.ts
   - src/components/ai-images/AiImageStudio.tsx
-  - supabase/migrations/20260428_gpt_image_aspect_ratio_sizes.sql
+  - supabase/migrations-archive/20260428_gpt_image_aspect_ratio_sizes.sql
 symptoms:
   - "All GPT Image 2 generations returned 1024x1024 squares regardless of user-selected size"
   - "No error thrown — size parameter silently dropped by OpenRouter proxy layer"
@@ -166,7 +166,9 @@ if (!isGpt && effectiveSize !== '2K') {
 const [gptSize, setGptSize] = useState<GptImage2Size>('1:1')  // was '1024x1024'
 ```
 
-### 6. DB Migration — `supabase/migrations/20260428_gpt_image_aspect_ratio_sizes.sql`
+### 6. DB Migration — `supabase/migrations-archive/20260428_gpt_image_aspect_ratio_sizes.sql`
+
+*(Applied, then rotated into `supabase/migrations-archive/` by the pre-baseline restructure in #315. `supabase/migrations/` holds post-baseline deltas only; the live nine-value constraint is in `supabase/baseline/0001_public_schema.sql:1554`.)*
 
 **Critical**: Query live data BEFORE writing the migration to catch undocumented legacy values:
 

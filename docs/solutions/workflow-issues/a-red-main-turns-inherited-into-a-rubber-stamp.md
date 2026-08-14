@@ -12,6 +12,7 @@ applies_when:
   - "adding a path filter to a CI workflow, or relying on one that already exists"
   - "merging a long-lived branch that absorbed several `Merge origin/main` commits"
   - "two branches change the producer and the validator of the same payload"
+  - "one branch carries two stacked units, and each was verified with its own focused test selection"
 symptoms:
   - "Every PR shows the same red checks, and each PR's author verifies they are 'identical to main' and merges"
   - "A test has been red so long that nobody remembers what it was guarding"
@@ -95,7 +96,7 @@ reversal condition verbatim:
 > *"It imports nothing from `src/` … If this suite ever grows an import from `src/`, add
 > `src/**` here in the same commit."*
 
-That invariant is now violated by two files — `agent-tool-parity.test.ts` and
+At the time of writing that invariant was violated by two files — `agent-tool-parity.test.ts` and
 `agent-workflow-e2e.test.ts` both import modules under `src/` (via the repo's path alias). And
 `vitest.config.ts` excludes
 `__tests__/integration/**` from the unit suite. Net effect:
@@ -103,6 +104,12 @@ That invariant is now violated by two files — `agent-tool-parity.test.ts` and
 **A PR that adds an agent tool runs no workflow that executes the test guarding the tool
 contract.** All three new tools landed green. The header's own warning — *"a filter that is too
 narrow turns a gate into a silent skip"* — materialised as written.
+
+> **Closed since (ENG-222, `c18c53e6`).** Both files were moved out of `__tests__/integration/`
+> into `__tests__/agent/`, which `unit.yml`'s `__tests__/**` filter covers and `vitest.config.ts`
+> no longer excludes, so a tool-registry PR is gated again. `.github/workflows/integration.yml`
+> now records that second remedy in its own header. The *mechanism* — a path filter narrower than
+> the code it gates is a silent skip — is the durable part; this instance is fixed.
 
 ### 3. A long-lived branch whose tests and code drifted apart internally
 
@@ -145,6 +152,13 @@ has none by default.
    found" is environmental; `steps>0` + assertion text is real.
 4. **A guard that has been red longer than a sprint is not a guard.** Either fix it, delete it, or
    file it. Carrying it forward is choosing the third option without writing it down.
+5. **Rules 1–4 all start after a red exists — also ask whether your own branch can make one nobody
+   will run.** The `EXPECTED_AGENT_TOOLS` 17→20 detail above is filed here as a property of a
+   long-lived branch, and it is not: it recurred on a *short* branch off a *green* main in PR #565,
+   where two stacked units each ran a focused selection that excluded the other's assertions. When
+   a branch carries more than one unit, run `npx vitest run` with no path filter on the merged tip
+   before merging, and read "N focused tests passed" as a claim about a subset. Canonical writeup:
+   [`../test-failures/focused-runs-miss-a-count-assertion-a-stacked-unit-grew.md`](../test-failures/focused-runs-miss-a-count-assertion-a-stacked-unit-grew.md).
 
 ## Related
 

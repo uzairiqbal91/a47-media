@@ -23,6 +23,7 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
+import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import {
   isContentModality,
   presetSpecNameForMediaModality,
@@ -30,14 +31,22 @@ import {
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
   clampIntentInt,
+  isTextKind,
+  isCarouselFidelityMode,
+  resolveCarouselRenderMethod,
   type FormatIntent,
 } from '@/lib/content/format-intent'
+import { isCarouselAiImageModel } from '@/lib/content/carousel-ai-models'
+import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
+import type {
+  SeedreamBoundingBoxSelection,
+  SeedreamEditSelection,
+} from '@/lib/content/carousel-seedream-edit'
 import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/lib/ai/research-topic'
 import { normalizeSources, type Source } from '@/lib/content/sources'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
-import { scoreContent, determineReviewStatus } from './confidence-scorer'
+import { scoreContent } from './confidence-scorer'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
-import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { checkClaims } from '@/lib/content/claim-check'
@@ -48,6 +57,7 @@ import { refundAvatarCredits } from '@/lib/credits/refund-avatar-credits'
 import { recordRejectionLearning } from '@/lib/learning/record-rejection'
 import { linkGenerationToWorkspace, createStoryboardFeedItem, AGENT_VIDEO_STORYBOARD_KIND } from './media-bridge'
 import { loadBrandIdentity, resolveWorkspaceVoiceSlug } from '@/lib/brand/brand-identity'
+import { readCarouselStyleContractFromCopy } from '@/lib/content/carousel-style-contract'
 import { resolveWorkspaceReferences, TRANSIENT_ATTACHMENT_BUCKET } from '@/lib/workspace/workspace-references'
 import { resolveSocialPostMedia, isResolvableSocialPost } from '@/lib/ingest/social-post-media'
 import {
@@ -510,6 +520,7 @@ function claimCheckOverrideRefusal(args: Record<string, unknown>): string | null
 }
 
 const EFFECT_TOOL_NAMES = new Set<AgentToolName>([
+  'edit_carousel_image',
   'publish_content',
   'render_video',
   'generate_video',
@@ -694,6 +705,7 @@ export async function executeAgentTool(
 }
 
 export type AgentEffectToolName =
+  | 'edit_carousel_image'
   | 'publish_content'
   | 'render_video'
   | 'generate_video'
@@ -759,6 +771,9 @@ export async function executeAgentEffectTool(
 
     let result: ToolExecutionResult
     switch (toolName) {
+      case 'edit_carousel_image':
+        result = await executeEditCarouselImage(validatedArgs, actor, serviceClient)
+        break
       case 'publish_content':
         result = await executePublishContent(validatedArgs, userId, actor, serviceClient)
         break
@@ -841,6 +856,9 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
     if (!String(args.format_description ?? '').trim()) {
       return 'format_description is required — describe the format the operator asked for.'
     }
+    if (modality === 'text' && !isTextKind(args.text_kind)) {
+      return 'text_kind is required for text: use "article" for reader-facing editorial work or "non_article" for every other written form.'
+    }
     return `Invalid modality "${modality}". Must be one of: text, carousel, audio, image.`
   }
   if (toolName === 'generate_avatar' && args.avatar_source !== 'preset' && args.avatar_source !== 'generated') {
@@ -914,7 +932,18 @@ async function executeResearchTopic(
     }
   }
 
-  const result = await researchTopicToArticle({ topic, sourceUrls, userId, serviceClient })
+  const researchPosture = args.research_posture === 'evergreen'
+    ? 'evergreen'
+    : args.research_posture === 'current_news'
+      ? 'current_news'
+      : undefined
+  const result = await researchTopicToArticle({
+    topic,
+    sourceUrls,
+    userId,
+    serviceClient,
+    posture: researchPosture,
+  })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
     // drafting tool can run afterwards. Recorded from THIS call's server-side result; the model
@@ -1102,6 +1131,30 @@ async function executeGenerateFullPipeline(
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
+  const textKind = isTextKind(args.text_kind) ? args.text_kind : undefined
+  const carouselFidelityMode = isCarouselFidelityMode(args.carousel_fidelity_mode)
+    ? args.carousel_fidelity_mode
+    : undefined
+  const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
+  const carouselImageModel = isCarouselAiImageModel(args.carousel_image_model)
+    ? args.carousel_image_model
+    : undefined
+  const carouselRenderMethod = resolveCarouselRenderMethod(
+    args.carousel_render_method,
+    carouselImageModel,
+  )
+
+  if (
+    modality === 'carousel'
+    && carouselFidelityMode === 'brand_adapted'
+    && !carouselStyleMismatchAcknowledged
+  ) {
+    return {
+      success: false,
+      error:
+        'Brand-adapted carousel counts require explicit operator acknowledgement. Explain that slides beyond the selected reference are extrapolated and will not match it position-for-position, then retry with acknowledge_style_count_mismatch: true only if the operator agrees.',
+    }
+  }
 
   // Plan 2026-07-22-004 (R10/U2): optional ad-hoc reference images — chat attachments or a
   // re-hosted URL from read_image_url. Validate against the ACTING workspace's own-storage
@@ -1157,6 +1210,7 @@ async function executeGenerateFullPipeline(
     formatIntent = {
       modality,
       description: formatDescription,
+      ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
     }
   } else {
@@ -1197,18 +1251,23 @@ async function executeGenerateFullPipeline(
       modality,
       description: formatDescription,
       ...(targetSlides ? { slides: targetSlides } : {}),
+      ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
+      ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
+        ? { carouselStyleMismatchAcknowledged: true }
+        : {}),
+      ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
+      ...(modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
 
-  // Get workspace lens
-  const { data: workspace } = await serviceClient
-    .from('client_workspaces')
-    .select('lens_id, agent_config')
-    .eq('id', workspaceId)
-    .single()
-
-  if (!workspace?.lens_id) {
+  // The denormalized `client_workspaces.lens_id` pointer can disagree with the workspace's real
+  // Master Lens row. Research posture and generation must bind to the same canonical row.
+  const masterLens = await findWorkspaceMasterLensId(serviceClient, workspaceId)
+  if (!masterLens.ok) {
+    return { success: false, error: 'Workspace Master Lens could not be read; retry generation.' }
+  }
+  if (!masterLens.lensId) {
     return { success: false, error: 'No House Lens configured for this workspace' }
   }
 
@@ -1216,7 +1275,7 @@ async function executeGenerateFullPipeline(
   const prepResult = await prepareRun(
     {
       publisherId: userId,
-      lensId: workspace.lens_id,
+      lensId: masterLens.lensId,
       formatSpecId,
       formatIntent,
       articleNewsId: articleId,
@@ -1252,19 +1311,14 @@ async function executeGenerateFullPipeline(
     formatSpecName: contentResult.format,
   })
 
-  const agentConfig = agentConfigSchema.safeParse(workspace.agent_config)
-  const config = agentConfig.success ? agentConfig.data : { autoApproveEnabled: false, autoApproveThreshold: 90 }
-  const reviewStatus = determineReviewStatus(
-    scoring.score,
-    config.autoApproveEnabled,
-    config.autoApproveThreshold
-  )
-
-  // Update content output with review status
+  // ENG-267 — ALWAYS `pending_review`. This used to route through `determineReviewStatus`, which
+  // could return `'approved'` and thereby satisfy `blockedByApprovalGate` on all six publish
+  // surfaces without a human. A machine-produced output waits for a person, with no configuration
+  // that changes it. `confidence_score` is kept as a DISPLAY signal only — see the scorer's note.
   await serviceClient
     .from('content_outputs')
     .update({
-      review_status: reviewStatus,
+      review_status: 'pending_review',
       confidence_score: scoring.score,
     })
     .eq('run_id', prepResult.runId)
@@ -1275,13 +1329,20 @@ async function executeGenerateFullPipeline(
     data: {
       runId: prepResult.runId,
       format: contentResult.format,
-      reviewStatus,
+      // ENG-267 — a constant now, not a decision. Kept in the payload because the tool output
+      // contract declares it and the agent tells the operator their piece is awaiting review.
+      reviewStatus: 'pending_review' as const,
       confidenceScore: scoring.score,
       article: prepResult.article.title,
       // Compliance intake now happens inside routeByFormat, so the automation cron and the
       // agent enter the gate through one code path. Calling it again here would return
       // `already_bound` and tell the agent its regulated piece was NOT gated when it was.
       gatedForApproval: contentResult.gatedForApproval,
+      ...(() => {
+        const carouselCopy = contentResult.contentData?.carousel_copy
+        const carouselStyleContract = readCarouselStyleContractFromCopy(carouselCopy)
+        return carouselStyleContract ? { carouselStyleContract } : {}
+      })(),
       // ENG-179 (R6): a graphic's PICTURE is rendered off the request by the graphics queue, so the
       // turn ends here with the copy and caption saved and the image outstanding.
       //
@@ -1386,6 +1447,45 @@ async function executeGetWorkspaceStatus(
 }
 
 // ─── New Tool Executors (Phase 1: review loop) ───
+
+async function executeEditCarouselImage(
+  args: Record<string, unknown>,
+  scoped: WorkspaceActorSession,
+  _serviceClient: SupabaseClient,
+): Promise<ToolExecutionResult> {
+  const contentOutputId = String(args.content_output_id ?? '')
+  const sourceVariantId = String(args.variant_id ?? '')
+  const slideNumber = Number(args.slide_number)
+  const instruction = String(args.instruction ?? '')
+  const selection = args.selection as SeedreamEditSelection
+  const protectedAreas = Array.isArray(args.protected_areas)
+    ? args.protected_areas as SeedreamBoundingBoxSelection[]
+    : undefined
+
+  const variant = await editSeedreamCarouselVariant({
+    client: scoped.client,
+    workspaceId: scoped.workspaceId,
+    contentOutputId,
+    sourceVariantId,
+    slideIndex: slideNumber - 1,
+    instruction,
+    selection,
+    protectedAreas,
+  })
+
+  return {
+    success: true,
+    data: {
+      contentOutputId,
+      sourceVariantId,
+      variantId: variant.id,
+      slideNumber,
+      status: 'needs_review',
+      selected: false,
+      model: 'seedream-pro',
+    },
+  }
+}
 
 async function executeReviewContent(
   args: Record<string, unknown>,

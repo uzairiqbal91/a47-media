@@ -347,11 +347,92 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // × 3 trials detects a GROSS move only. It is not a re-run of ENG-171's 218-judgement
     // calibration and does not update the 6% / 100% figures. The rule stands for the next change —
     // bumping this literal is not the fix.
-    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(3)
+    //
+    // ── ENG-272 moved this to 4, and it is the first bump that owes NOTHING ──────────────────────
+    //
+    // The literal tracks two different triggers with two different obligations, and the paragraphs
+    // above run them together. Separating them, because the next person needs the distinction:
+    //
+    //   THE SHIP RULE moved  → which pieces get rewritten, or which text ships, is different.
+    //                          That is a new claim-check exposure and owes a re-measurement.
+    //                          ENG-268 and ENG-270 were both this. Both paid.
+    //
+    //   THE RECORD SHAPE moved → a telemetry field was added or renamed. Consumers that parse the
+    //                          record must know, which is why the literal still moves. But not one
+    //                          byte of shipped text changes, so there is no new exposure and no
+    //                          re-measurement is owed.
+    //
+    // ENG-272 is the second kind: it adds `originalText`, populated only where the loop already
+    // replaced the writer's text, so the pre-edit original stops being destroyed on every edit.
+    // `detectOnly`, `SEAM_EDITABLE_PATTERN_IDS`, the ship rule and the three replacing outcomes are
+    // all untouched — the assertions immediately below this one still hold unchanged, which is the
+    // structural proof of that claim rather than a promise.
+    //
+    // Incidentally the debt would already be paid: ENG-273 re-measured the CURRENT shipping
+    // behaviour at full power on 2026-08-09 — 8 pairs × 3 trials, 48 judgements, ZERO judge
+    // outages, 0 pairs moved, both arms refusing 11 of 24
+    // (`docs/analysis/2026-08-09-eng273-claim-check-remeasurement-full-power.md`). That run also
+    // retired the caveat the paragraph above records: it is no longer measured through the 35%
+    // judge outage of ENG-271.
+    //
+    // The rule for a SHIP-RULE change stands undiminished: bumping this literal is not the fix.
+    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(4)
     // The outcomes that REPLACE the writer's text. Adding a third is the same exposure as
     // narrowing `detectOnly`: more pieces reach the claim check having been rewritten.
-    const shippingOutcomes: EnforcementOutcome[] = ['enforced', 'improved']
-    expect(shippingOutcomes).toEqual(['enforced', 'improved'])
+    //
+    // ENG-272 REWROTE THIS ASSERTION, because the previous one could not fail. It read:
+    //
+    //     const shippingOutcomes: EnforcementOutcome[] = ['enforced', 'improved']
+    //     expect(shippingOutcomes).toEqual(['enforced', 'improved'])
+    //
+    // — a locally-declared literal asserted against itself. It read nothing from production, so a
+    // third replacing outcome would have sailed straight past the guard whose entire job is to stop
+    // exactly that. Found while relying on it: ENG-272 argued that a record-shape bump owes no
+    // re-measurement *because* these assertions still pin the ship rule, which was not true of this
+    // one.
+    //
+    // The replacement is a total map over the real union. TypeScript requires every member to be
+    // present, so adding an outcome to `EnforcementOutcome` FAILS THE BUILD until someone states
+    // whether it replaces the writer's text — and if they say it does, the expectation below goes
+    // red and asks for the re-measurement. The guard now lives in the type system, where it cannot
+    // be satisfied by restating it.
+    const replacesWriterText: Record<EnforcementOutcome, boolean> = {
+      clean: false,
+      enforced: true,
+      improved: true,
+      'original-kept': false,
+      disabled: false,
+      'not-allowlisted': false,
+      'workspace-disabled': false,
+      'seam-not-enforceable': false,
+      'not-article-text': false,
+      'declaration-load-failed': false,
+    }
+
+    // TWO assertions, and they catch DIFFERENT halves — neither is redundant, and neither alone is
+    // enough. `tsc` catches the union gaining a member while this map does not (the map stops
+    // being total). The runtime key-set below catches the map gaining a member while this list
+    // does not — i.e. the moment someone satisfies `tsc` by pasting an entry in without reading
+    // what the guard is for. Primary is `tsc`, which is NOT part of the vitest job, so the runtime
+    // half is what keeps a CI that only runs vitest from going green on a half-done edit.
+    expect(Object.keys(replacesWriterText).sort()).toEqual([
+      'clean',
+      'declaration-load-failed',
+      'disabled',
+      'enforced',
+      'improved',
+      'not-allowlisted',
+      'not-article-text',
+      'original-kept',
+      'seam-not-enforceable',
+      'workspace-disabled',
+    ])
+
+    const shipping = Object.entries(replacesWriterText)
+      .filter(([, replaces]) => replaces)
+      .map(([outcome]) => outcome)
+      .sort()
+    expect(shipping).toEqual(['enforced', 'improved'])
   })
 
   it('the lens rules DO fire — so byte-identity above is detect-only holding, not an empty scan', () => {

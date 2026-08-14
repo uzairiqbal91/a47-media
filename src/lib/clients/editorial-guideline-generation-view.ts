@@ -1,18 +1,27 @@
 /**
  * The editorial guideline's GENERATION VIEW (U16 · ENG-258 · R46, KD19, KTD19).
  *
- * The chat agent's brand document is the only generation surface the guideline reaches, via the
- * approval-time snapshot. Rendering ALL ~117 fields there put §6 voice/style entries (e.g.
+ * The chat agent's brand document is the only generation surface the guideline reaches AS PROSE,
+ * via the approval-time snapshot. Rendering ALL ~117 fields there put §6 voice/style entries (e.g.
  * `max_sentence_length`, default 30) into the same system prompt as the lens constraints block
  * (house default 20 words) — two contradictory instructions about one dimension of voice. Voice
  * guidance must reach the agent through the LENS only; what the guideline legitimately contributes
- * to generation is its twelve asserted business rules.
+ * to generation is its asserted business rules.
  *
  * This module is the ONE source of truth for which fields those are. The approve path renders a
  * second snapshot (`rendered_generation_markdown`) from this list, and
- * `loadApprovedEditorialGuideline` prefers that snapshot. The schema, the editor, the research
- * panel, and stored payloads are all untouched — this is a render-for-generation change, not a
- * schema reduction (that follow-up is deferred until rejection-harvesting exists; see the v2 plan).
+ * `loadApprovedEditorialGuideline` prefers that snapshot.
+ *
+ * THIS LIST IS NOW THE WHOLE SPEC (ENG-241, revised 2026-08-10)
+ * -------------------------------------------------------------
+ * ENG-241 deleted every guideline field nothing reads. Andre then tightened the rule: a field
+ * survives only if the AGENT reads it. So the spec and this list carry the same keys, and
+ * `buildGenerationViewSpec` currently filters nothing.
+ *
+ * Keeping the filter anyway is deliberate. It is the only thing that could hold back a field that
+ * must not reach the agent — §6's `max_sentence_length` was exactly that, contradicting the lens
+ * constraints block inside one prompt. The mechanism stays; the schema test pins the two lists
+ * equal so an exception has to be written on purpose.
  *
  * Every key below is verified against `EDITORIAL_GUIDELINE_SECTION_SPEC` by
  * `__tests__/lib/clients/editorial-guideline-generation-view.test.ts`, which also pins the list
@@ -24,12 +33,23 @@ import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer
 import type { EditorialGuidelinePayload } from './editorial-guideline-types'
 
 /**
- * The twelve asserted business rules (the v1 R1 twelve). Grouped by section:
- * §3 beats, §4 geography, §9 sourcing, §10 guardrails, §14 review, §15 red lines, §17 competitors.
+ * Every field the guideline contributes to the writer agent's context. Grouped by section:
+ * §3 beats, §4 geography, §9 sourcing, §10 guardrails, §14 review, §15 standing guidance (ALL
+ * four fields), §17 competitors.
  *
- * Deliberately EXCLUDED: everything in §6 (voice operational constraints — the lens owns voice),
- * §2 (lens audit trail), §5/§7/§8 (format/cadence/breaking ops), §11/§16 (visual), §12
- * (translation), §13 (NEEDS_TECH), §18/§19 (research), and the appendices.
+ * As of 2026-08-10 this is the WHOLE spec — a guideline field survives only if the agent reads it,
+ * so `editorial-guideline-schema.test.ts` pins this list equal to `EDITORIAL_GUIDELINE_SECTION_SPEC`.
+ * The list stays separate from the spec (rather than derived) so that a future field which must NOT
+ * reach the agent is still expressible; it just can never happen by accident.
+ *
+ * Nothing is excluded any more. Every section ENG-258 held back here (§2, §5, §6, §7, §8, §11,
+ * §12, §13, §16, §18, §19, appendices) was deleted outright by ENG-241 — the exclusion list and
+ * the deletion list agreed, which is what made the cut safe.
+ *
+ * §15 is the one that came BACK. It was cut to `red_lines` alone, then restored in full when a
+ * smoke test found `things_we_always_do` carrying real production standards (Daman Markets'
+ * citation format, Myco's FAQ close, A47's source allowlist) that had never reached the writer.
+ * It is operations, not voice, so it cannot contradict the lens — see §15's comment in the schema.
  */
 export const GENERATION_VIEW_FIELD_KEYS: ReadonlyArray<string> = [
   'section_3.banned_beats',
@@ -42,6 +62,9 @@ export const GENERATION_VIEW_FIELD_KEYS: ReadonlyArray<string> = [
   'section_10.coi_disclosures',
   'section_14.review_named_entities',
   'section_14.review_keywords',
+  'section_15.things_we_always_do',
+  'section_15.things_we_never_do',
+  'section_15.recurring_operational_rules',
   'section_15.red_lines',
   'section_17.competitors',
 ]
@@ -67,7 +90,7 @@ export function buildGenerationViewSpec(
 
 /**
  * Render the generation view for a payload — the exact string the approve path persists to
- * `rendered_generation_markdown`. Same renderer, filtered spec: the twelve fields keep the byte
+ * `rendered_generation_markdown`. Same renderer, filtered spec: the kept fields keep the byte
  * formatting the full render gives them, so a diff between the two documents is purely subtractive.
  */
 export function renderGuidelineGenerationMarkdown(

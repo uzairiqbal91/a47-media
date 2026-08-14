@@ -977,7 +977,9 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 ## Reference Documents
 
 - [WORKSPACE-MODEL.md](./WORKSPACE-MODEL.md) — workspaces, authorization, onboarding gate
-- [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) — agent loop, tools, streaming
+- [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) — agent loop, tools, streaming, ENG-186 routing
+- [SOURCE-FIDELITY.md](./SOURCE-FIDELITY.md) — source verification + publish gates (ENG-90/170/171/176)
+- [CONSTRAINT-ENFORCEMENT.md](./CONSTRAINT-ENFORCEMENT.md) — the four lens rules (ENG-250/268/269/270)
 - [AI-VIDEOS.md](./AI-VIDEOS.md) — AI video providers, credits, CAS claims
 - [STORY-STUDIO.md](./STORY-STUDIO.md) — Story Studio pipeline
 - [UGC-REELS.md](./UGC-REELS.md) — reels + paper-explainer
@@ -1084,3 +1086,125 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 - `/src/lib/automation/scheduler.ts` — `getDueAutomations()` for the cron runner
 - `/src/lib/automation/authorize-automation.ts` / `notify.ts` / `article-selector.ts` / `angle-selector.ts` — authz, notifications, selection
 - `/src/app/api/cron/automation/` — scheduled runner (CAS claim + budget guard since #416)
+
+---
+
+## Resolved Visual System (ENG-194 — extracted from CLAUDE.md, Aug 2026)
+
+> **⚠️ SUPERSEDED BY ENG-241 (2026-08-10). Do not wire `loadResolvedVisualSystem()` as written.**
+> It resolves the guideline's §16, and ENG-241 deleted §16 — so `resolveApprovedVisualSystem`
+> throws for every guideline written from now on. The cluster never had a production caller (that
+> is why §16 was cut), so nothing broke; but the rule below still reads as an instruction, and
+> following it today would fail on first call. Its own unit tests stay green because they build
+> §16 payloads by hand rather than from the shipped spec — a read site is not a call path.
+>
+> **The live source of brand visual identity is `brand_kits.visual_identity`** — written by
+> `store-visual-identity.ts`, read by `client-image-branding.ts` and `brand-brief.ts`. Whoever
+> finishes ENG-194 should point it there. The section below now separates what generation actually
+> does from the ENG-194 design intent, which is retained for its provenance and confidence model.
+
+### What generation actually does today
+
+Generation code reads brand visual identity from **`brand_kits.visual_identity`** rather than
+independently guessing colours or fonts. It is written by `store-visual-identity.ts` from a vision
+pass over the client's own mirrored imagery, and read by `client-image-branding.ts` (the palette
+directive folded into image prompts) and `brand-brief.ts` (the visual brief). That is the whole live
+path; there is no approval step and no per-token provenance on it.
+
+**Its one known weakness**: `storeVisualIdentityFromIngest` replaces the whole `visual_identity`
+object on every ingest, so a hand-corrected value is silently overwritten by the next re-scrape.
+Nothing records that a human chose a value. Design around this rather than assuming a correction
+sticks.
+
+The client's mirrored reference imagery lives alongside it and IS live:
+
+- The `brand-kit-assets` bucket is **private**: access files through **signed URLs** after
+  `resolveWorkspaceActor`.
+- Keep its reproducible definition in
+  `supabase/infrastructure/20260728_ensure_brand_kit_assets_bucket.sql` — **not** in
+  integration migrations, whose replay environment has no `storage` schema.
+
+### The ENG-194 design intent (built, never wired)
+
+Retained because the goals below are still worth having — they are what a successor should deliver,
+not instructions to follow now.
+
+`loadResolvedVisualSystem()` was designed to resolve the **current approved guideline** plus
+workspace-scoped `brand_kit_assets` and **verified website evidence**, keeping **per-token
+provenance and confidence** and **rejecting draft guidance**. The guideline half of that input is
+gone: it read §16, ENG-241 deleted §16, and the resolver throws on any guideline written since.
+Whoever finishes this should keep the provenance and confidence model and re-source it from
+`brand_kits.visual_identity` plus the website/pixel evidence the loader already gathers — **not**
+restore a §16 (`editorial-guideline-schema.test.ts` pins the field list and would need a deliberate
+edit naming a live reader).
+
+Why this sat undetected is itself documented:
+[`docs/solutions/conventions/a-read-site-is-not-a-live-caller.md`](solutions/conventions/a-read-site-is-not-a-live-caller.md).
+
+
+---
+
+## AI Voice (`/dashboard/ai-voice` — ILMU TTS, Aug 2026, extracted from CLAUDE.md)
+
+Studio for Malaysian BM / Manglish text-to-speech. Plan:
+[`docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md`](plans/2026-08-03-001-feat-ai-voice-studio-plan.md).
+
+### Billed per WORD, not per second
+
+`calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` — **1 credit / 150 words**
+(≈1 credit/min), floor 1. The rate is **PER-MODEL config** (`wordsPerCredit`), never a
+platform constant.
+
+Count **SERVER-side** via **`billableWords`**:
+
+```
+billableWords = max(whitespace words, chars / MIN_CHARS_PER_BILLABLE_WORD)
+```
+
+Never `countWords` alone — a spaceless or CJK script is **one whitespace word**, and
+charging it 1 credit for a full-length synthesis let one caller drain the shared prepaid
+pool.
+
+### `maxCharsFor` is DERIVED from the time budget, not ILMU's 10k limit
+
+≈**6,077 chars**. Deducting before a synthesis that cannot finish inside
+`SYNTHESIS_BUDGET_MS` means **the advertised maximum always charges and always fails**.
+
+Raise `SYNTHESIS_BUDGET_MS` / `maxDuration` and the cap follows. `providerMaxChars` is the
+vendor ceiling only.
+
+> Guard it **by mutation**, never by asserting the cap fits the budget — that assertion is
+> its own inverse and cannot fail.
+> [Writeup](solutions/best-practices/deriving-from-a-constant-proves-provenance-not-truth.md)
+
+### `ai_voice_generations.model` has NO CHECK constraint BY DESIGN
+
+Unlike `ai_videos` / `ai_images`, whose CHECKs each produced a forgotten-widening 500.
+`ai-voice-models.ts` is the allowlist and the route validates before insert.
+**Don't "harden" it back.**
+
+### Refunds use the `refund_voice_credits` RPC
+
+Parameter `p_voice_gen_id`. `refund_credits` and `refund_avatar_credits` each hardcode a
+**DIFFERENT table** in their idempotency guard — reuse silently **skips the refund**.
+Refund the **stored `credits_charged`**, never a recomputed value.
+
+### New dashboard section = TWO files
+
+1. `src/lib/dashboard/nav-items.ts`
+2. `ALLOWED_ROUTES_FOR_GATED_USERS` in `src/lib/constants/feature-gating.ts`
+
+Nav alone renders the link while the client guard bounces gated users
+(`full_platform_access = false`, the default) to `/ai-videos`.
+
+### Provider
+
+ILMU (`api.ilmu.ai`, `ILMU_API_KEY`) is **PREPAID org-wide RM credit** — an empty pool fails
+**ALL users at once**. Quota-classified failures raise ONE provider-deduped `ops_alerts` row
+(`report-provider-quota.ts`).
+
+Failed ILMU requests are never billed by the provider → our refund is a clean full reversal.
+
+Synchronous generate (no webhook/poll). Output MP3 → **private `ai-voice` bucket**, signed
+URLs only. Voice previews reuse `voice_samples` (+3 `provider='ilmu'` rows; `voice_id` /
+`slug` are **GLOBALLY unique**).

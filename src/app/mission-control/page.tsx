@@ -4,6 +4,7 @@ import { MissionControlDashboard } from '@/components/mission-control/MissionCon
 import { getDefinitiveLensIds } from '@/lib/clients/staff-client-list'
 import { listExceptions } from '@/lib/mission-control/exceptions'
 import { listOpsAlerts } from '@/lib/mission-control/ops-alerts'
+import { loadRosterComplianceStates } from '@/lib/mission-control/roster-compliance'
 import { loadRosterWriterConstraintStates } from '@/lib/mission-control/roster-writer-constraints'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
@@ -128,10 +129,13 @@ export default async function MissionControlPage() {
   // needs a human right now". A client mid-onboarding whose run just failed still needs one.
   // The exception stream, the U14 ops-alerts panel and the constraints read are independent —
   // load them together.
-  const [queue, opsAlerts, constraintStates] = await Promise.all([
+  const [queue, opsAlerts, constraintStates, complianceStates] = await Promise.all([
     listExceptions(user.id),
     listOpsAlerts(user.id),
     loadRosterWriterConstraintStates(service, liveWorkspaceRefs),
+    // ENG-288 — for EVERY row, not just live ones: a workspace can be marked regulated during
+    // onboarding, which is exactly how Daman Markets acquired a jurisdiction and no approvers.
+    loadRosterComplianceStates(service, rosterBase.map((r) => r.id)),
   ])
 
   const roster = rosterBase.map((r) => ({
@@ -146,6 +150,9 @@ export default async function MissionControlPage() {
       r.onboardingStatus === 'onboarded'
         ? constraintStates.get(r.id) ?? { status: 'unknown' as const }
         : null,
+    // A row the loader returned nothing for degrades to `unknown`, never to "not regulated" — the
+    // absence of an answer is not an answer that the compliance gate is inactive.
+    compliance: complianceStates.get(r.id) ?? { status: 'unknown' as const },
   }))
 
   return <MissionControlDashboard workspaces={filtered} queue={queue} roster={roster} opsAlerts={opsAlerts} />

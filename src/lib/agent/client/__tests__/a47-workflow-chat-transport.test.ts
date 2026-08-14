@@ -40,6 +40,17 @@ describe('A47 WorkflowChatTransport wrapper', () => {
     vi.clearAllMocks()
   })
 
+  it('can be constructed during server rendering without sessionStorage', () => {
+    const originalWindow = globalThis.window
+    // @ts-expect-error Exercise the server-rendering environment deliberately.
+    delete globalThis.window
+    try {
+      expect(() => createA47WorkflowChatTransport({ workspaceId })).not.toThrow()
+    } finally {
+      globalThis.window = originalWindow
+    }
+  })
+
   it('captures the A47 task id from start headers and never stores a vendor workflow run id', async () => {
     const fetchImpl = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(
       sseStream([{ type: 'finish', finishReason: 'stop' }]),

@@ -27,6 +27,8 @@ import {
   RUN_TIMEOUT_SECS,
   fetchRun,
   isApifyConfigured,
+  normalizeInstagramProfileUrl,
+  normalizeInstagramUsername,
   startIngest,
 } from '../apify'
 import { instagramProfileSchema, isUsableDataset } from '../schemas'
@@ -39,6 +41,7 @@ const WEBHOOK = {
 beforeEach(() => {
   vi.clearAllMocks()
   process.env.APIFY_TOKEN = 'test-token'
+  delete process.env.APIFY_API_KEY
   startMock.mockResolvedValue({ id: 'run-1' })
 })
 
@@ -88,13 +91,45 @@ describe('startIngest', () => {
   })
 
   it('normalises an Instagram handle however the operator pasted it', async () => {
-    for (const input of ['@purehealthae', 'purehealthae', 'https://instagram.com/purehealthae/', 'https://www.instagram.com/purehealthae']) {
+    for (const input of [
+      '@purehealthae',
+      'purehealthae',
+      'https://instagram.com/purehealthae/',
+      'https://www.instagram.com/purehealthae',
+      'https://www.instagram.com/purehealthae/?hl=en',
+      'instagram.com/purehealthae?igsh=abc123',
+    ]) {
       startMock.mockClear()
       await startIngest({ sourceType: 'instagram', sourceRef: input, ...WEBHOOK })
 
       const [actorInput] = startMock.mock.calls[0]
-      expect(actorInput.usernames).toEqual(['purehealthae'])
+      expect(actorInput).toEqual({
+        directUrls: ['https://www.instagram.com/purehealthae/'],
+        resultsType: 'posts',
+        resultsLimit: 30,
+        addParentData: false,
+      })
     }
+  })
+
+  it('canonicalises profile URLs and removes locale/tracking parameters', () => {
+    expect(normalizeInstagramProfileUrl('https://instagram.com/purehealthae/?hl=en')).toBe(
+      'https://www.instagram.com/purehealthae/',
+    )
+  })
+
+  it('rejects Instagram content URLs because a brand source must be a profile feed', () => {
+    for (const input of [
+      'https://instagram.com/p/ABC123/',
+      'https://instagram.com/reel/ABC123/',
+      'https://instagram.com/stories/purehealthae/123/',
+    ]) {
+      expect(() => normalizeInstagramUsername(input)).toThrow(/profile URL|@handle/)
+    }
+  })
+
+  it('rejects non-Instagram URLs instead of billing an actor for an invalid username', () => {
+    expect(() => normalizeInstagramUsername('https://example.com/purehealthae')).toThrow(/valid Instagram/)
   })
 
   it('refuses to run without a token rather than failing somewhere further in', async () => {
@@ -105,6 +140,16 @@ describe('startIngest', () => {
     await expect(startIngest({ sourceType: 'instagram', sourceRef: 'x', ...WEBHOOK })).rejects.toThrow(
       /APIFY_TOKEN/,
     )
+  })
+
+  it('falls back to APIFY_API_KEY when APIFY_TOKEN is blank', async () => {
+    process.env.APIFY_TOKEN = '  '
+    process.env.APIFY_API_KEY = 'legacy-token'
+
+    expect(isApifyConfigured()).toBe(true)
+    await startIngest({ sourceType: 'instagram', sourceRef: 'x', ...WEBHOOK })
+
+    expect(actorMock).toHaveBeenCalledWith(ACTORS.instagram)
   })
 })
 

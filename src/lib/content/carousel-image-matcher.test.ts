@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import {
+  assignCarouselImages,
+  calculateImageMatchScore,
+  type CarouselImageCandidate,
+  type CarouselSlideImageScore,
+} from './carousel-image-matcher'
+
+const candidates: CarouselImageCandidate[] = [
+  { id: 'court', imageUrl: 'https://cdn/court.jpg', sourceUrl: 'https://news/court' },
+  { id: 'protest', imageUrl: 'https://cdn/protest.jpg', sourceUrl: 'https://news/protest' },
+]
+
+const score = (
+  slidePosition: number,
+  candidateId: string,
+  totalScore: number,
+): CarouselSlideImageScore => ({
+  slidePosition,
+  candidateId,
+  semanticRelevance: totalScore,
+  entityMatch: 0,
+  sameEvent: false,
+  totalScore,
+  rationale: 'fixture',
+  reasonCodes: [],
+})
+
+describe('calculateImageMatchScore', () => {
+  it('rewards exact-event editorial photos and penalizes text-heavy non-photos', () => {
+    const strong = calculateImageMatchScore({
+      semanticRelevance: 0.9,
+      entityMatch: 0.8,
+      sameEvent: true,
+      editorialPhoto: true,
+      cropSuitability: 0.9,
+      textDensity: 0,
+      isCover: true,
+    })
+    const weak = calculateImageMatchScore({
+      semanticRelevance: 0.6,
+      entityMatch: 0.2,
+      sameEvent: false,
+      editorialPhoto: false,
+      cropSuitability: 0.4,
+      textDensity: 0.7,
+      isCover: false,
+    })
+    expect(strong).toBeGreaterThan(0.9)
+    expect(weak).toBeLessThan(0.2)
+  })
+})
+
+describe('assignCarouselImages', () => {
+  it('finds the strongest global one-to-one assignment rather than greedily reusing an image', () => {
+    const assignments = assignCarouselImages(
+      [
+        { position: 1, headline: 'Court ruling' },
+        { position: 2, headline: 'Activists arrested' },
+      ],
+      candidates,
+      [
+        score(1, 'court', 0.9),
+        score(1, 'protest', 0.8),
+        score(2, 'court', 0.89),
+        score(2, 'protest', 0.6),
+      ],
+      0.5,
+    )
+
+    expect(assignments.map((item) => [item.slidePosition, item.candidateId])).toEqual([
+      [1, 'protest'],
+      [2, 'court'],
+    ])
+  })
+
+  it('leaves below-threshold slides unmatched', () => {
+    const assignments = assignCarouselImages(
+      [{ position: 1, headline: 'Court ruling' }],
+      candidates,
+      [score(1, 'court', 0.4), score(1, 'protest', 0.3)],
+      0.58,
+    )
+    expect(assignments).toEqual([])
+  })
+})

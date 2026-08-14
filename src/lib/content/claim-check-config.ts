@@ -45,8 +45,39 @@
  */
 export type UnclearPolicy = 'block' | 'pass'
 
+/**
+ * How a COMPLETED `unsupported_minor` verdict is treated (ENG-278).
+ *
+ *   'block' — the DEFAULT, and what every configuration that omits the field gets. An immaterial
+ *             unsupported claim blocks, exactly as `unsupported` does today.
+ *   'pass'  — an immaterial unsupported claim publishes; only a MATERIAL one blocks.
+ *
+ * WHY THIS IS A VERDICT AND NOT A SCORE THRESHOLD. The obvious design was to define the existing
+ * 0–10 `score` as severity and block above a bar. Two things kill it:
+ *
+ *   1. **Measured dead.** ENG-278 U1 compared the score the judge already returns against 15
+ *      human-labelled articles: PUBLISH scored 2,2,3,3,4,4,6,7,7,8 and BLOCK scored 2,2,3,8,8. The
+ *      distributions overlap completely and the best threshold is "never block". The score tracks the
+ *      judge's confidence in its own verdict, not severity.
+ *   2. **It would fail OPEN.** `runJudgeTrials` reports `Math.min` of the winning votes' scores —
+ *      conservative when the score means "how supported", but the LEAST severe when it means "how
+ *      bad". A 3-vote materiality config would publish on its most permissive vote. And the schema's
+ *      `closedScore` is 0, so a judge outage would land on "least severe" and publish.
+ *
+ * As a fourth ENUM value both problems vanish: the score keeps its meaning and its conservative
+ * aggregation, and `closedVerdict` stays `unsupported`, so an outage still blocks. The gate's own
+ * rule — "anything not `supported` is adverse EXCEPT a configured exception" — then makes this
+ * opt-in per configuration, with blocking as the default.
+ */
+export type ImmaterialPolicy = 'block' | 'pass'
+
 /** Names of the instruction variants below. Adding one here is the whole of lever 1. */
-export type InstructionVariantName = 'shipped' | 'narrow-checkable' | 'citation-strict' | 'balanced'
+export type InstructionVariantName =
+  | 'shipped'
+  | 'narrow-checkable'
+  | 'citation-strict'
+  | 'balanced'
+  | 'materiality'
 
 export interface ClaimCheckConfig {
   /** The recorded name. A sweep row is reproducible from this alone. */
@@ -59,6 +90,13 @@ export interface ClaimCheckConfig {
    */
   judgeTrials: number
   unclear: UnclearPolicy
+  /**
+   * ENG-278. OMITTED → `'block'`, so every existing configuration is byte-unchanged in behaviour and
+   * a configuration that forgets the field fails CLOSED. Only meaningful with
+   * `instruction: 'materiality'`, which is the only variant that offers the judge the fourth verdict;
+   * set it on any other variant and the judge will simply never return the value.
+   */
+  immaterial?: ImmaterialPolicy
   /** The judge model (lever 4). */
   model: string
   /**
@@ -230,6 +268,80 @@ function balancedInstruction(): string {
   return [base[0], '', ...CITATION_RULE, '', 'Answer:' + base[1]].join('\n')
 }
 
+/**
+ * ENG-278 — the MATERIALITY rule and the fourth verdict.
+ *
+ * WHY A NEW VERDICT RATHER THAN NEW WORDING. `narrowCheckableInstruction()` — which `balanced`, the
+ * shipped variant, inherits — ALREADY ends with *"Judge the text as a WHOLE. One sentence you are
+ * unsure about, in a piece whose factual spine is otherwise excerpt-backed, is not grounds to reject
+ * the piece."* That clause is in production and is not obeyed, and the reason is structural: the
+ * Answer block is absolute (*"ONLY if EVERY … if the text asserts ANY fact"*), so a judge that finds
+ * one unsupported sentence has no truthful answer other than `unsupported`. The advisory sentence asks
+ * it to answer untruthfully. **A prompt cannot express a distinction its answer format cannot carry.**
+ *
+ * So this variant gives the format the missing word, and moves the editorial bar OUT of the judge:
+ * the judge reports whether the worst unsupported claim is material, and the GATE decides what to do
+ * with that (`config.immaterial`). The judge keeps answering a factual question it answers reliably
+ * and stops being asked an editorial one it has no standing to answer.
+ *
+ * WHERE THE TEST COMES FROM. Not from theory — from ENG-274's blind read
+ * (`docs/analysis/2026-08-09-eng274-blind-read-result.md`). A human editor read 18 production articles
+ * blind to the gate's verdict and marked 50 claims. Of the 7 articles carrying a confirmed unsupported
+ * claim, the split below reproduces all 7 of the editor's publish/block calls with no second
+ * dimension: precise-and-dated blocked (an AED 50,000 renovation, a named institution's July 2026
+ * guidelines, dated index moves, `$47 billion as of October 2025`), hedged magnitudes published (`more
+ * than five percent` with no session named, `swung between $72 and $115` with no window).
+ *
+ * NOT YET VALIDATED: those 7 articles are the ones the test was written from. U3 measures it against
+ * the same corpus reporting false flags AND misses — ENG-171 recorded that every instruction which
+ * lowered false flags raised misses — and U4 promotes only if misses do not rise.
+ */
+const MATERIALITY_RULE = [
+  'Not every unsupported claim is worth withholding a piece for. When you find unsupported claims,',
+  'sort them and report the WORST one:',
+  '',
+  '  · MATERIAL — a PRECISE figure, or a named actor\'s dated action, tied to a specific entity and',
+  '    time. Shapes that qualify: an exact price, level or percentage attributed to a named instrument',
+  '    or index; a named institution publishing, ruling or deciding something on a stated date; a money',
+  '    amount stated as fact; a statistic carried with an "as of" date; a per-entity figure carrying a',
+  '    causal reason.',
+  '',
+  '  · IMMATERIAL — a HEDGED or IMPRECISE magnitude used to CHARACTERISE rather than to assert. Shapes',
+  '    that qualify: "more than five percent" with no specific session named; a range standing in for',
+  '    volatility over an unstated window; "thousands" or "tens of thousands"; a rough order of',
+  '    magnitude offered as colour.',
+  '',
+  'A WRONG OUTLET ATTRIBUTION IS ALWAYS MATERIAL, whatever the claim\'s precision — crediting a',
+  'statement to an outlet whose excerpt does not support it is a defect in its own right.',
+]
+
+/**
+ * The four-verdict Answer block. Replaces the inherited three-verdict one rather than being appended,
+ * so the judge is never shown two decision rules.
+ */
+const MATERIALITY_ANSWER = [
+  'Answer:',
+  '  "supported"         — ONLY if every factual assertion is substantiated by at least one excerpt',
+  '                        AND every attribution of a statement to a named outlet matches an outlet',
+  '                        present in the verified set whose excerpt supports that statement.',
+  // The wrong-outlet clause is carried through VERBATIM from the inherited Answer block, not
+  // paraphrased. KTD1 lets a variant widen what counts as supported and forbids weakening AE7, and
+  // `claim-check-config.test.ts` asserts the phrase on every variant — it caught this line dropping it.
+  '  "unsupported"       — at least one MATERIAL unsupported claim: the text asserts a material fact no',
+  '                        excerpt contains, or attributes a claim to an outlet not in the verified set',
+  '                        (or to an outlet whose excerpt does not support the attributed claim).',
+  '  "unsupported_minor" — there IS at least one unsupported claim and EVERY one of them is immaterial',
+  '                        by the test above. Never use this when a material claim is unsupported or',
+  '                        when an outlet attribution is wrong.',
+  '  "unclear"           — if you genuinely cannot tell.',
+]
+
+/** Lever 1, ENG-278: the balanced wording plus the materiality split and the fourth verdict. */
+function materialityInstruction(): string {
+  const prose = balancedInstruction().split('\nAnswer:')[0]
+  return [prose, '', ...MATERIALITY_RULE, '', ...MATERIALITY_ANSWER].join('\n')
+}
+
 /** The shipped wording plus the citation rule only — isolates the detection fix. */
 function citationStrictInstruction(): string {
   const base = shippedInstruction().split('\nAnswer:')
@@ -241,6 +353,27 @@ const INSTRUCTION_VARIANTS: Record<InstructionVariantName, () => string> = {
   'narrow-checkable': narrowCheckableInstruction,
   'citation-strict': citationStrictInstruction,
   balanced: balancedInstruction,
+  materiality: materialityInstruction,
+}
+
+/**
+ * The verdict vocabulary a configuration's judge answers against (ENG-278).
+ *
+ * `closedVerdict` stays `unsupported` in BOTH shapes, which is the whole safety story: a judge failure
+ * resolves to a blocking value, never to the new permissive one. Adding the fourth verdict widens what
+ * the judge MAY say; it does not widen what a failure says.
+ */
+export function claimVerdictSchema(config: ClaimCheckConfig): {
+  verdicts: string[]
+  closedVerdict: string
+  minScore: number
+  maxScore: number
+  closedScore: number
+} {
+  const base = { closedVerdict: 'unsupported', minScore: 0, maxScore: 10, closedScore: 0 }
+  return config.instruction === 'materiality'
+    ? { ...base, verdicts: ['supported', 'unsupported', 'unsupported_minor', 'unclear'] }
+    : { ...base, verdicts: ['supported', 'unsupported', 'unclear'] }
 }
 
 /**
@@ -415,6 +548,39 @@ export const CLAIM_CHECK_CONFIGS: Record<string, ClaimCheckConfig> = {
     timeoutMs: CLAIM_CHECK_TIMEOUT_MS,
   },
 
+  // ── ENG-278: block on MATERIAL unsupported claims only ──
+  //
+  //    The shipped configuration one field at a time: same instruction lineage, same trials, same
+  //    unclear policy, same model, same timeout — plus the materiality split and `immaterial: 'pass'`.
+  //    So a difference measured against `shipped` is attributable to this change and nothing else.
+  //
+  //    NOT SHIPPED. ENG-274's blind read is the reason to try it (75% of refusals wrong, agreement with
+  //    the editor indistinguishable from chance), and U3 is the reason it may not survive: ENG-171
+  //    recorded that every instruction which lowered false flags raised misses, so this is promoted
+  //    only if false flags fall AND misses do not rise, measured on the 18-article HUMAN corpus.
+  materiality: {
+    name: 'materiality',
+    instruction: 'materiality',
+    judgeTrials: 1,
+    unclear: 'block',
+    immaterial: 'pass',
+    model: 'anthropic/claude-opus-5',
+    timeoutMs: CLAIM_CHECK_TIMEOUT_MS,
+  },
+
+  //    The control arm for the above. Identical, except an immaterial verdict still BLOCKS — so U3 can
+  //    separate "the judge now SEES materiality" from "the gate now ACTS on it". Without this row a
+  //    change in the numbers cannot be attributed to either half.
+  'materiality-detect-only': {
+    name: 'materiality-detect-only',
+    instruction: 'materiality',
+    judgeTrials: 1,
+    unclear: 'block',
+    immaterial: 'block',
+    model: 'anthropic/claude-opus-5',
+    timeoutMs: CLAIM_CHECK_TIMEOUT_MS,
+  },
+
   // ── lever 4 (downward): is Sonnet's extra strength over Haiku load-bearing at this bar?
   //    The comparison the plan names is U2's Haiku (ENG-90 KTD10 chose Sonnet over exactly this).
   //
@@ -509,4 +675,14 @@ export function assertConfigSane(config: ClaimCheckConfig): void {
     throw new Error(`claim-check config ${config.name}: unknown instruction variant ${config.instruction}`)
   }
   if (!config.model) throw new Error(`claim-check config ${config.name}: model is required`)
+  // ENG-278 — a SILENTLY INERT lever is the failure mode this repo keeps paying for: only the
+  // `materiality` instruction offers the judge `unsupported_minor`, so `immaterial: 'pass'` on any
+  // other variant claims a behaviour the configuration cannot have, and a sweep row would report
+  // "the lever did nothing" when the lever was never reachable. Throw instead.
+  if (config.immaterial === 'pass' && config.instruction !== 'materiality') {
+    throw new Error(
+      `claim-check config ${config.name}: immaterial:'pass' requires instruction:'materiality' — ` +
+        `no other variant offers the judge "unsupported_minor", so this would be silently inert`,
+    )
+  }
 }

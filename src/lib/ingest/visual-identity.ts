@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
+import { carouselStyleProfileSchema } from '@/lib/content/carousel-style-profile'
 
 /**
  * Reference images → a visual identity an operator can read, correct, and generate from.
@@ -64,6 +65,14 @@ const visualIdentitySchema = z.object({
   mood: z.string().default(''),
   subjects: z.array(z.string()).default([]),
   photography_style: z.string().default(''),
+  /** Operator-selected brand-kit assets to prioritize as generation style references. */
+  style_reference_asset_ids: z.array(z.string().uuid()).max(20).optional(),
+  /** Source post's declared slide count; may exceed stored refs when ingestion was partial/capped. */
+  style_reference_slide_count: z.number().int().min(1).max(100).optional(),
+  /** Whether every declared source position was available when the style was selected. */
+  style_reference_complete: z.boolean().optional(),
+  /** Cached layout analysis for the selected carousel. Cleared when the operator changes style. */
+  carousel_style_profile: carouselStyleProfileSchema.optional(),
 })
 
 export type VisualIdentity = z.infer<typeof visualIdentitySchema>
@@ -150,6 +159,10 @@ function sanitizeIdentity(identity: VisualIdentity, input: ExtractVisualIdentity
     mood: scrubText(identity.mood),
     subjects: identity.subjects.map(scrubText).filter(Boolean).slice(0, 8),
     photography_style: scrubText(identity.photography_style),
+    style_reference_asset_ids: identity.style_reference_asset_ids,
+    style_reference_slide_count: identity.style_reference_slide_count,
+    style_reference_complete: identity.style_reference_complete,
+    carousel_style_profile: identity.carousel_style_profile,
   }
 }
 

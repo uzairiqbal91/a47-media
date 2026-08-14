@@ -33,6 +33,18 @@
  *
  * All run state lives under /tmp/enforce-recheck/ and never enters the repo (production client
  * material — the same rule both spikes followed).
+ *
+ * ⚠️ ENG-275 — THIS HARNESS NO LONGER MATCHES PRODUCTION'S WRITER PROMPT.
+ *
+ * It assembles its own user prompt around `GENERATE_FREEFORM_TEXT`. Production
+ * (`pipeline.ts`, free-form text branch) now ALSO puts the verified source excerpts —
+ * `buildVerifiedSet(provenanceSources, MAX_MULTI_SOURCE_BODY_LENGTH)`, the judge's own block —
+ * into that prompt, because the writer drafting blind to the evidence it is judged against was the
+ * cause of the fabrication ENG-274 found.
+ *
+ * So a run of this script measures a writer that production does not have: same system prompt,
+ * strictly less evidence. Whatever it reports about grounding, fabrication or fidelity is a
+ * measurement of the OLD seam. Mirror the evidence block here before drawing any such conclusion.
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'

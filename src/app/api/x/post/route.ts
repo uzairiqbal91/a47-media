@@ -146,8 +146,10 @@ export async function POST(req: NextRequest) {
       )
     }
     const sourcedTweet = sourced.caption
-    // The portion applyCaptionSources appended (empty for non-research or already-blocked content).
-    const sourcesTail = sourcedTweet.slice(baseTweet.length)
+    // Structured thread publishing ignores `tweet_text`, so carry the gate's canonical verified
+    // block explicitly. Inferring it from the appended string loses citations when the client text
+    // already contains that exact block (the append is idempotent, making the old string tail empty).
+    const sourcesTail = sourced.sourceBlock ?? sourcedTweet.slice(baseTweet.length)
 
     // Compliance chokepoint (U6/KTD7): no regulated publish without a valid approval. No-op otherwise.
     // Pre-screens the sourced caption that will actually ship.

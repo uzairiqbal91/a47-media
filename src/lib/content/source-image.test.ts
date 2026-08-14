@@ -8,7 +8,13 @@ vi.mock('@/lib/content/source-photo-validation', () => ({ isUsableSourcePhoto: v
 
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { isUsableSourcePhoto } from '@/lib/content/source-photo-validation'
-import { parseOgImage, extractSourceImageUrl, resolveSourceImageUrl, looksLikeLogoUrl } from './source-image'
+import {
+  parseOgImage,
+  extractSourceImageUrl,
+  resolveSourceImageUrl,
+  resolveSourceImageUrls,
+  looksLikeLogoUrl,
+} from './source-image'
 import type { Source } from './sources'
 
 const mockedFetch = vi.mocked(safeFetch)
@@ -191,5 +197,48 @@ describe('resolveSourceImageUrl cascade', () => {
   it('returns null for an empty source list', async () => {
     expect(await resolveSourceImageUrl([])).toBeNull()
     expect(mockedFetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('resolveSourceImageUrls carousel set', () => {
+  it('returns ordered, distinct usable images up to the requested slide count', async () => {
+    mockedFetch
+      .mockResolvedValueOnce(htmlResponse('<meta property="og:image" content="https://cdn/one.jpg">'))
+      .mockResolvedValueOnce(htmlResponse('<meta property="og:image" content="https://cdn/two.jpg">'))
+      .mockResolvedValueOnce(htmlResponse('<meta property="og:image" content="https://cdn/three.jpg">'))
+      .mockResolvedValueOnce(htmlResponse('<meta property="og:image" content="https://cdn/four.jpg">'))
+
+    const result = await resolveSourceImageUrls([
+      { url: 'https://one.com', source_name: 'One' },
+      { url: 'https://two.com', source_name: 'Two' },
+      { url: 'https://three.com', source_name: 'Three' },
+      { url: 'https://four.com', source_name: 'Four' },
+    ], 3)
+
+    expect(result).toEqual([
+      { imageUrl: 'https://cdn/one.jpg', sourceUrl: 'https://one.com', sourceName: 'One' },
+      { imageUrl: 'https://cdn/two.jpg', sourceUrl: 'https://two.com', sourceName: 'Two' },
+      { imageUrl: 'https://cdn/three.jpg', sourceUrl: 'https://three.com', sourceName: 'Three' },
+    ])
+  })
+
+  it('drops failed and duplicate photos without changing source order', async () => {
+    mockedFetch
+      .mockResolvedValueOnce(htmlResponse('<meta property="og:image" content="https://cdn/shared.jpg">'))
+      .mockResolvedValueOnce(htmlResponse('', { status: 403 }))
+      .mockResolvedValueOnce(htmlResponse('<meta property="og:image" content="https://cdn/shared.jpg">'))
+      .mockResolvedValueOnce(htmlResponse('<meta property="og:image" content="https://cdn/last.jpg">'))
+
+    const result = await resolveSourceImageUrls([
+      src('https://one.com'),
+      src('https://blocked.com'),
+      src('https://duplicate.com'),
+      src('https://last.com'),
+    ], 3)
+
+    expect(result.map((item) => item.imageUrl)).toEqual([
+      'https://cdn/shared.jpg',
+      'https://cdn/last.jpg',
+    ])
   })
 })

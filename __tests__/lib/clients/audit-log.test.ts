@@ -139,16 +139,36 @@ describe('writePatchAuditEntries', () => {
     )
   })
 
+  it('writes a row for a RENAME — ENG-266 added `name` to the protected set', async () => {
+    // Renames were unlogged for as long as the column existed, which cost nothing while no UI could
+    // perform one. Requires 20260809_extend_audit_log_for_workspace_rename.sql: this emitter is
+    // best-effort, so without the widened CHECK the rename succeeds and its record is dropped.
+    const { client, spies } = makeAuditMock()
+
+    const result = await writePatchAuditEntries(client as never, {
+      workspaceId: WORKSPACE_ID,
+      oldRow: { name: 'Acme' },
+      newRow: { name: 'Acme Media' },
+      changedByUserId: STAFF_USER_ID,
+    })
+
+    expect(result).toEqual({ written: 1 })
+    expect(spies.insert).toHaveBeenCalledTimes(1)
+    expect(spies.insert.mock.calls[0][0]).toMatchObject([
+      { field: 'name', old_value: 'Acme', new_value: 'Acme Media' },
+    ])
+  })
+
   it('does NOT write rows for changes to non-protected fields', async () => {
     const { client, spies } = makeAuditMock()
 
     const result = await writePatchAuditEntries(client as never, {
       workspaceId: WORKSPACE_ID,
-      // Both rows include a `name` change but no protected-field change.
-      // The helper's PatchableRow type doesn't even include `name` — we add
-      // it via cast to prove the helper ignores unknown fields.
-      oldRow: { am_user_id: STAFF_A, ...(({ name: 'Old' }) as object) } as never,
-      newRow: { am_user_id: STAFF_A, ...(({ name: 'New' }) as object) } as never,
+      // ENG-266 moved `name` INTO the protected set, so this case now uses `slug` — a real column
+      // that is deliberately not audited (it is pinned at creation and nothing routes on it). Added
+      // via cast, as `name` was, to prove the helper ignores fields outside PatchableRow.
+      oldRow: { am_user_id: STAFF_A, ...(({ slug: 'old-slug' }) as object) } as never,
+      newRow: { am_user_id: STAFF_A, ...(({ slug: 'new-slug' }) as object) } as never,
       changedByUserId: STAFF_USER_ID,
     })
 

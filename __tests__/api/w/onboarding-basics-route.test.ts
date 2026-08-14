@@ -84,6 +84,16 @@ describe('POST /api/w/[workspaceId]/onboarding-basics', () => {
     )
   })
 
+  it('flags needsApprovers when it marks a client regulated with NO approvers (ENG-288)', async () => {
+    // This step is how Daman Markets became regulated with zero approvers on 2026-08-04: it preserves
+    // `existing.approvers` (`[]` for a new client) and, unlike the compliance-config route, cannot
+    // refuse the combination — approvers are appointed on another page. So it must SAY so. 19 articles
+    // were generated over the following 5 days, correctly and invisibly unpublishable.
+    const res = await POST(req({ content_language: 'en', regulated: true, jurisdiction: 'UAE', regulator: 'CMA' }), PARAMS)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ ok: true, regulated: true, needsApprovers: true })
+  })
+
   it('regulated=true without jurisdiction+regulator → 400', async () => {
     const res = await POST(req({ regulated: true }), PARAMS)
     expect(res.status).toBe(400)

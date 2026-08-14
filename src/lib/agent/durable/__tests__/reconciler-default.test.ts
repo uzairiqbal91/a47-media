@@ -63,6 +63,69 @@ describe('default agent reconciler persistence', () => {
     mocks.getRun.mockReturnValue({ status: Promise.resolve('failed') })
   })
 
+  /**
+   * ENG-296 — a run the Workflow store has pruned must SETTLE the task, not wedge it.
+   *
+   * These construct `status` as a GETTER, which is what @workflow/core actually exposes
+   * (`Run.status` is `get status(): Promise<WorkflowRunStatus>`). The pre-existing test above
+   * sets it to a plain resolved promise, and that difference is the entire defect: reading a
+   * plain property twice is harmless, reading a getter twice mints two promises. The old code
+   * read it twice — `typeof run.status === 'function' ? run.status() : run.status` — so the
+   * first promise was orphaned and its rejection took down the whole serverless invocation,
+   * every minute for 17 days, while the second was caught and escalated as if all was well.
+   *
+   * A mock with a plain property cannot reproduce that. That is why it shipped.
+   */
+  function pruneRunMock() {
+    let accessCount = 0
+    const notFound = Object.assign(
+      new Error('Workflow run "vendor-run-1" not found'),
+      { name: 'WorkflowRunNotFoundError' },
+    )
+    const run = {
+      get status() {
+        accessCount += 1
+        return Promise.reject(notFound)
+      },
+    }
+    return { run, accesses: () => accessCount }
+  }
+
+  it('settles a task whose workflow run no longer exists, instead of retrying it forever', async () => {
+    const { run } = pruneRunMock()
+    mocks.getRun.mockReturnValue(run)
+
+    const results = await reconcileAgentTasks()
+
+    // The batch COMPLETES — the whole point. Before, the invocation died here.
+    expect(results).toHaveLength(1)
+    expect(results[0].action).toBe('mirror_workflow_terminal')
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed',
+      last_error_code: 'workflow_run_not_found',
+      finished_at: expect.any(String),
+    }))
+  })
+
+  it('reads the status accessor EXACTLY once, so no promise is left unhandled', async () => {
+    const { run, accesses } = pruneRunMock()
+    mocks.getRun.mockReturnValue(run)
+
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      await reconcileAgentTasks()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+
+    // Two accesses would mean two promises and one with no handler — the production failure.
+    expect(accesses()).toBe(1)
+    expect(unhandled).toHaveLength(0)
+  })
+
   it('writes the real agent_tasks terminal timestamp column', async () => {
     await reconcileAgentTasks()
 

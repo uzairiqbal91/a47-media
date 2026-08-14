@@ -33,6 +33,12 @@ export const agentTaskEventMetadataSchema = z.strictObject({
   waitSequence: z.number().int().min(1).max(1000).optional(),
   provider: z.string().trim().min(1).max(100).optional(),
   outcome: z.enum(['approved', 'rejected', 'expired', 'succeeded', 'failed', 'cancelled']).optional(),
+  runId: z.string().trim().min(1).max(500).optional(),
+  contentOutputId: z.string().trim().min(1).max(500).optional(),
+  renderedCount: z.number().int().min(0).max(30).optional(),
+  expectedCount: z.number().int().min(0).max(30).optional(),
+  qaStatus: z.enum(['rendering', 'pass', 'needs_review', 'failed', 'unknown']).optional(),
+  reasonCodes: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
 })
 
 const nonBlankString = (max: number) => z.string().min(1).max(max)

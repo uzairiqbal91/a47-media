@@ -158,14 +158,19 @@ function flowProps(
         suggestion: {
           maxSentenceWords: 25,
           maxParagraphSentences: 4,
+          maxParagraphWords: 100,
           forbidBodyQuestions: false,
           forbidBodyExclamations: false,
+          openingSummaryEnabled: false,
+          openingSummaryBulletCount: 3,
+          openingSummaryMaxWordsPerBullet: 35,
+          researchPosture: 'evergreen',
         },
         suggestedFields: [],
       },
       currentVersionNumber: 1,
       lensId: 'lens-1',
-      applied: { versionId: 'version-1', confirmed: false },
+      applied: { versionId: 'version-1', confirmationCoverage: null },
     },
     pipeline: {
       workspaceId: 'workspace-1',
@@ -524,7 +529,7 @@ describe('U15 — the #writer-constraints anchor is never blank space (round-2 F
       writerConstraints: {
         ...props.writerConstraints,
         currentVersionNumber: null,
-        applied: { versionId: 'version-definitive', confirmed: false },
+        applied: { versionId: 'version-definitive', confirmationCoverage: null },
       },
     }
   }

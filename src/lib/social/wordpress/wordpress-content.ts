@@ -3,6 +3,7 @@ import {
   isBlogPostOutput,
   isNewsletterOutput,
   isLinkedInPostOutput,
+  isTweetThreadOutput,
 } from '@/types/text-content'
 
 /** WordPress-ready fields derived from a content_output row. */
@@ -73,6 +74,7 @@ export function extractWordPressContent(
         c.introduction,
         ...c.sections.map((s) => `## ${s.heading}\n\n${s.body}`),
         c.sign_off,
+        c.sources_footer?.trim(),
       ]
         .filter(Boolean)
         .join('\n\n')
@@ -88,6 +90,21 @@ export function extractWordPressContent(
       return {
         title: fallbackTitle || 'Post',
         markdown: content.content.full_text,
+        tags: [],
+      }
+    }
+
+    if (isTweetThreadOutput(content)) {
+      const c = content.content
+      const markdown = [
+        ...Array.from(c.tweets)
+          .sort((a, b) => a.position - b.position)
+          .map((tweet) => tweet.text),
+        c.sources_footer?.trim(),
+      ].filter(Boolean).join('\n\n')
+      return {
+        title: c.thread_hook || fallbackTitle || 'Thread',
+        markdown,
         tags: [],
       }
     }

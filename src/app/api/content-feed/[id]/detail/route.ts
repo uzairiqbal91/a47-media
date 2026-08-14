@@ -3,7 +3,14 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { getPostablePlatforms } from '@/lib/social/posting-registry'
 import { extractBestText } from '@/lib/social/post-capabilities'
+import { readCarouselQaFromCarouselCopy } from '@/lib/content/carousel-qa-snapshot'
 import type { ContentOutputDetails } from '@/types/content-output'
+import {
+  generatedContentTitle,
+  protectedTopicFromRunMetadata,
+  resolveArticleTextTitle,
+} from '@/lib/content/article-title'
+import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 
 export const maxDuration = 30
 
@@ -36,7 +43,7 @@ export async function GET(
       id, run_id, client_workspace_id, content, review_status, rejection_reason,
       carousel_structure, carousel_copy, generated_image_urls, infographic_image,
       audio_file, video_url, video_status, hero_image,
-      runs!inner ( publisher_id, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )
+      runs!inner ( publisher_id, metadata, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )
     `)
     .eq('id', id)
     .single()
@@ -47,7 +54,7 @@ export async function GET(
 
   // Authorize on the row's workspace. Fall back to the run publisher for pre-workspace content.
   const run = (Array.isArray(row.runs) ? row.runs[0] : row.runs) as
-    | { publisher_id?: string; format_specs?: unknown; news?: unknown }
+    | { publisher_id?: string; metadata?: unknown; format_specs?: unknown; news?: unknown }
     | undefined
   if (row.client_workspace_id) {
     const actor = await resolveWorkspaceActor(row.client_workspace_id as string, user.id)
@@ -89,6 +96,30 @@ export async function GET(
     fmt?.spec_name ?? '',
     outputDetails,
   )
+  let renderVariants = await listCarouselRenderVariants(service, row.id as string).catch((variantError) => {
+    console.error('[content-feed detail] render variants query failed:', variantError)
+    return [] as CarouselRenderVariant[]
+  })
+  if (renderVariants.length === 0 && ((row.generated_image_urls as string[] | null) ?? []).length > 0) {
+    const legacyUrls = (row.generated_image_urls as string[] | null) ?? []
+    renderVariants = [{
+      id: `legacy-${row.id}`,
+      contentOutputId: row.id as string,
+      runId: row.run_id as string,
+      clientWorkspaceId: row.client_workspace_id as string,
+      method: 'html_css',
+      status: readCarouselQaFromCarouselCopy(row.carousel_copy)?.status === 'failed' ? 'failed' : 'needs_review',
+      attemptNumber: 0,
+      isSelected: true,
+      imageUrls: legacyUrls,
+      qaSnapshot: readCarouselQaFromCarouselCopy(row.carousel_copy) as unknown as Record<string, unknown> | null,
+      renderMetadata: { renderer: 'html_css', legacy: true, expected_count: legacyUrls.length },
+      model: null,
+      promptVersion: null,
+      createdAt: '',
+      updatedAt: '',
+    }]
+  }
 
   // A failed query here is indistinguishable from "nothing connected / nothing
   // posted" once it collapses to [], which would silently render the publish
@@ -114,10 +145,19 @@ export async function GET(
     console.error('[content-feed detail] content_output_posts query failed:', postsError)
   }
 
+  const title = fmt?.format === 'text'
+    ? resolveArticleTextTitle({
+        modality: fmt.format,
+        generatedTitle: generatedContentTitle(row.content),
+        protectedTopic: protectedTopicFromRunMetadata(run?.metadata),
+        sourceTitle: news?.title ?? null,
+      })
+    : news?.title ?? 'Untitled'
+
   return NextResponse.json({
     id: row.id,
     runId: row.run_id,
-    title: news?.title ?? 'Untitled',
+    title,
     summary: news?.summary ?? '',
     formatName: fmt?.spec_name ?? 'Content',
     formatCategory: fmt?.format ?? '',
@@ -125,7 +165,9 @@ export async function GET(
     rejectionReason: row.rejection_reason ?? null,
     content: row.content ?? null,
     carouselCopy: row.carousel_copy ?? null,
+    carouselQa: readCarouselQaFromCarouselCopy(row.carousel_copy),
     generatedImageUrls: (row.generated_image_urls as string[] | null) ?? [],
+    renderVariants,
     infographicImage: row.infographic_image ?? null,
     heroImage: row.hero_image ?? null,
     audioFile,

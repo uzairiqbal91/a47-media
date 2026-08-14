@@ -189,6 +189,13 @@ export type ClientWorkspaceAuditField =
   // publishing over a COMPLETED adverse publish-time claim-check verdict; a judge
   // FAILURE is never overridable, so no row of this kind can exist for an outage.
   | 'claim_check_override'
+  // ─── New (ENG-266 client workspace rename) ───
+  // Widened in lockstep with the DB CHECK extension migration
+  // 20260809_extend_audit_log_for_workspace_rename.sql. Records a rename of a client workspace;
+  // old_value / new_value carry the display names. Unlike `claim_check_override`, shipping this
+  // value BEFORE its migration does not fail closed — `logProtectedFieldChanges` is best-effort, so
+  // the rename would succeed while its audit row was silently rejected.
+  | 'name'
 
 export interface ClientWorkspaceAuditEvent {
   id: string
@@ -264,7 +271,7 @@ export interface EditorialGuidelineVersion {
   // and pre-approval consumers read real markdown instead of the NULL a fresh insert ships with.
   // Null only before the first render.
   rendered_markdown: string | null
-  // U16 (ENG-258 · R46/KTD19): the text the agent reads. Approval-time snapshot of the twelve
+  // U16 (ENG-258 · R46/KTD19): the text the agent reads. Approval-time snapshot of the
   // asserted business rules (GENERATION_VIEW_FIELD_KEYS), written by approveCurrentVersion in the
   // same CAS UPDATE as rendered_markdown; loadApprovedEditorialGuideline prefers it. NULL = a
   // pre-U16 approval (loader falls back to rendered_markdown; the repair arm or the next
@@ -303,6 +310,7 @@ export interface NewsArticle {
   source_type?: 'editorial' | 'user_search' | 'user_topic'
   publisher_id?: string
   search_keyword?: string
+  research_posture?: 'evergreen' | 'current_news' | null
   original_url?: string
   topic_tags?: string[] | null
 }
@@ -3601,6 +3609,18 @@ export type Database = {
           client_confirmation_recorded_by: string | null
           client_confirmation_recorded_by_name: string | null
           client_confirmation_note: string | null
+          writer_max_sentence_words: number | null
+          writer_max_paragraph_sentences: number | null
+          writer_max_paragraph_words: number | null
+          writer_forbid_body_questions: boolean | null
+          writer_forbid_body_exclamations: boolean | null
+          writer_opening_summary_enabled: boolean | null
+          writer_opening_summary_bullet_count: number | null
+          writer_opening_summary_max_words_per_bullet: number | null
+          writer_research_posture: string | null
+          writer_constraints_confirmed_at: string | null
+          writer_constraints_confirmed_by: string | null
+          writer_constraints_confirmed_by_name: string | null
           json_payload: Json | null
           lens_id: string
           lens_type: string
@@ -3617,6 +3637,18 @@ export type Database = {
           client_confirmation_recorded_by?: string | null
           client_confirmation_recorded_by_name?: string | null
           client_confirmation_note?: string | null
+          writer_max_sentence_words?: number | null
+          writer_max_paragraph_sentences?: number | null
+          writer_max_paragraph_words?: number | null
+          writer_forbid_body_questions?: boolean | null
+          writer_forbid_body_exclamations?: boolean | null
+          writer_opening_summary_enabled?: boolean | null
+          writer_opening_summary_bullet_count?: number | null
+          writer_opening_summary_max_words_per_bullet?: number | null
+          writer_research_posture?: string | null
+          writer_constraints_confirmed_at?: string | null
+          writer_constraints_confirmed_by?: string | null
+          writer_constraints_confirmed_by_name?: string | null
           json_payload?: Json | null
           lens_id: string
           lens_type?: string
@@ -3633,6 +3665,18 @@ export type Database = {
           client_confirmation_recorded_by?: string | null
           client_confirmation_recorded_by_name?: string | null
           client_confirmation_note?: string | null
+          writer_max_sentence_words?: number | null
+          writer_max_paragraph_sentences?: number | null
+          writer_max_paragraph_words?: number | null
+          writer_forbid_body_questions?: boolean | null
+          writer_forbid_body_exclamations?: boolean | null
+          writer_opening_summary_enabled?: boolean | null
+          writer_opening_summary_bullet_count?: number | null
+          writer_opening_summary_max_words_per_bullet?: number | null
+          writer_research_posture?: string | null
+          writer_constraints_confirmed_at?: string | null
+          writer_constraints_confirmed_by?: string | null
+          writer_constraints_confirmed_by_name?: string | null
           json_payload?: Json | null
           lens_id?: string
           lens_type?: string
@@ -3716,6 +3760,7 @@ export type Database = {
           original_url: string | null
           podcast_text: string | null
           publisher_id: string | null
+          research_posture: string | null
           search_keyword: string | null
           search_tsv: unknown
           signal: string | null
@@ -3749,6 +3794,7 @@ export type Database = {
           original_url?: string | null
           podcast_text?: string | null
           publisher_id?: string | null
+          research_posture?: string | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null
@@ -3782,6 +3828,7 @@ export type Database = {
           original_url?: string | null
           podcast_text?: string | null
           publisher_id?: string | null
+          research_posture?: string | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null
@@ -5844,6 +5891,15 @@ export type Database = {
           p_description?: string
           p_publisher_id: string
           p_related_id?: string
+        }
+        Returns: number
+      }
+      adjust_ai_video_credits: {
+        Args: {
+          p_amount: number
+          p_description?: string
+          p_publisher_id: string
+          p_video_gen_id: string
         }
         Returns: number
       }

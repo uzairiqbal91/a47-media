@@ -64,7 +64,9 @@ import { GET } from './route'
 const params = Promise.resolve({ id: 'co-1' })
 
 beforeEach(() => {
+  row.content = 'INFOGRAPHIC_FORMAT'
   row.infographic_image = { image_url: 'https://cdn.example/g.png', caption: CAPTION }
+  row.runs = null
 })
 
 // NOTE: there is deliberately no `regulated` toggle here any more. ENG-185 removed the route's
@@ -110,5 +112,25 @@ describe('graphic caption in the publish composer', () => {
     // The approver has to be able to read what they are approving; the caption is bound by the
     // approval hash via `media.infographic_image` either way.
     expect(body.infographicImage.caption).toBe(CAPTION)
+  })
+})
+
+describe('non-text detail title fallback', () => {
+  it.each([
+    ['video', '30-second video'],
+    ['audio', 'Audio Short'],
+    ['graphic', 'Carousel 7'],
+  ])('keeps the legacy Untitled fallback for %s when the source title is absent', async (format, specName) => {
+    row.content = { content: { title: 'Generated media title' } }
+    row.runs = {
+      publisher_id: 'u1',
+      format_specs: { spec_name: specName, format },
+      news: { title: null, summary: '' },
+    }
+
+    const res = await GET({} as never, { params })
+    const body = (await res.json()) as { title: string }
+
+    expect(body.title).toBe('Untitled')
   })
 })

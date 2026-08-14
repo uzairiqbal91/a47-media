@@ -5,6 +5,16 @@ Pre-registration: [`2026-08-09-eng270-claim-check-remeasurement-prereg.md`](./20
 — criteria fixed and committed before the first judge call. Runner:
 `scripts/eng270-claim-check-remeasure.ts`.*
 
+> **Superseded sample — conclusion unchanged (ENG-273, 2026-08-09).** This run was taken while 35%
+> of judge calls were dying (ENG-271), and judge outages are excluded from the rates, so its sample
+> silently dropped pairs. Re-run at the same power after the outage was fixed: **PRIMARY still 0 of
+> 8, on 48 judgements with zero outages**, both arms refusing 11 of 24. The conclusion below holds;
+> the evidence for it is now the clean run. See
+> [`2026-08-09-eng273-claim-check-remeasurement-full-power.md`](./2026-08-09-eng273-claim-check-remeasurement-full-power.md).
+>
+> One pair (`6bfb1c4f`) appeared to MOVE in a trials=1 spot-check taken between the two; at full
+> power it does not. Numbers in this document should be read as measured-through-an-outage.
+
 This is the debt `claim-check-parity.test.ts`'s ENG-268 tripwire named: a change to *when* the loop
 ships an edit is a new claim-check exposure and owes its own re-measurement.
 

@@ -18,7 +18,7 @@ related_components:
   - database
   - documentation
   - "supabase/migrations/20260716_extend_story_block_client_writes_camera_move.sql"
-  - "supabase/migrations/20260623_extend_story_block_client_writes.sql"
+  - "supabase/migrations-archive/20260623_extend_story_block_client_writes.sql"
   - "src/app/api/story-studio/episodes/[id]/storyboard/route.ts"
 tags:
   - server-managed-column
@@ -38,7 +38,8 @@ tags:
 Story Studio's camera work (PR #355, shipped as **#358** which supersedes it) made the camera a
 first-class field: `decideCameraMove` picks a move from the beat's emotion, `allowedCameraKeys`
 bounds what the storyboard LLM may echo back, and the route persists the survivor into a new column,
-`story_shots.camera_move` (`supabase/migrations/20260708_add_story_shot_camera_move.sql`, hand-applied
+`story_shots.camera_move` (`supabase/migrations-archive/20260708_add_story_shot_camera_move.sql` —
+pre-baseline, relocated there by #388 — hand-applied
 to prod 2026-07-13).
 
 That column is a **generation output**. No route lets a client set it — `patchSchema` at
@@ -85,7 +86,7 @@ There is no stack trace anywhere in this story. Every failure mode here is green
 - **The stale-doc trap produces a fix that looks perfect.** Adding `OR NEW.camera_move IS DISTINCT
   FROM OLD.camera_move` to `20260623_extend_story_block_client_writes.sql` reviews cleanly, diffs
   cleanly, and merges. Prod keeps the gap forever, because that file already ran.
-- **The fresh-replay job reports SUCCESS in ~6s without replaying anything.** `.github/workflows/migrations-fresh-replay.yml:43-54`
+- **The fresh-replay job reported SUCCESS in ~6s without replaying anything.** *(Gate deleted by #388 — see "CI as a backstop" below. The job is fixed; the class is not, and the job is still not a backstop for this trap.)* As of 2026-07-17, `.github/workflows/migrations-fresh-replay.yml:43-54`
   gates on migration filenames and self-skips.
 - **The verb trap produces an outage, not a test failure.** A `BEFORE INSERT OR UPDATE` guard on
   `story_shots` raises `42501` on every storyboard generation for every user — and a guard test that
@@ -264,10 +265,10 @@ migration history is NOT a valid check here — only `information_schema` is."*
 
 ### 4. CI as a backstop
 
-`migrations-fresh-replay` cannot catch any of this, because it has never run:
+**As of 2026-07-17**, `migrations-fresh-replay` could not catch any of this, because it had never run:
 
 ```yaml
-# .github/workflows/migrations-fresh-replay.yml:46
+# .github/workflows/migrations-fresh-replay.yml:46 — as it stood 2026-07-17; deleted by #388
 legacy=$(ls supabase/migrations 2>/dev/null | grep -E '\.sql$' | grep -vE '^[0-9]{8}' || true)
 if [ -n "$legacy" ]; then
   echo "::warning::fresh-replay SKIPPED — rename these legacy migrations…"
@@ -275,11 +276,20 @@ if [ -n "$legacy" ]; then
 ```
 
 Seven pre-existing non-timestamp-named files (`2026-02-19-brand-rag-setup.sql`, `2026-02-12-automation-execution.sql`,
-`PREPARED_set_workspace_id_not_null.sql`, …) trip that gate. Every subsequent step — including the
-`REVOKE` security probe at lines 71-81 — is `if: steps.naming.outputs.skip == 'false'`, so the job
-reports **SUCCESS** having done nothing. *(auto memory [claude], `ci-fresh-replay-silent-pass`: this
-job and its REVOKE probe have never run.)* A probe that never runs cannot catch a migration that does
-nothing.
+`PREPARED_set_workspace_id_not_null.sql`, …) tripped that gate. Every subsequent step — including the
+`REVOKE` security probe — was `if: steps.naming.outputs.skip == 'false'`, so the job reported
+**SUCCESS** having done nothing. A probe that never runs cannot catch a migration that does nothing.
+
+**Update (PR #388) — the gate is gone, and it changes less than it looks.** The pre-baseline deltas
+moved to `supabase/migrations-archive/`, no dash-dated file remains in `supabase/migrations/`, and the
+job now seeds `supabase/baseline/` and really applies `supabase/migrations/*.sql` in filename order
+before the REVOKE probe (`.github/workflows/migrations-fresh-replay.yml:96-133`; its own header at
+`:13-22` records the silent pass). **It is still not a backstop for the traps above.** It replays
+migration *files* onto a fresh baseline — it asserts the files are internally valid, never that they
+were applied to prod — so an edit folded into an already-applied migration replays green while prod
+keeps the gap. And a job that is enabled is not a job that ran: read the step count, not the colour
+(*auto memory [claude]*, `github-actions-billing-block-diagnostic`). See
+[`../conventions/a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md`](../conventions/a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md).
 
 ## Solution
 
@@ -469,7 +479,8 @@ clause-by-clause superset of the live one (no protection silently dropped); gran
 **Probe prod before trusting any claim — in CLAUDE.md, in a plan, in a learning doc — about what is
 applied.** In this repo `story_*` DDL is hand-run, so `supabase_migrations.schema_migrations` is
 empty of it and the migration ledger is meaningless. The only authorities are `information_schema`
-and `pg_proc`. CLAUDE.md line 196 now carries this rule explicitly, and both migration headers
+and `pg_proc`. CLAUDE.md carries this rule explicitly — `CLAUDE.md:72`, *"all `story_*` DDL is
+manual-run (probe `pg_proc` first)"* (line 196 before the 2026-08-09 compaction) — and both migration headers
 (`20260708`, `20260716`) record *how* they were verified rather than that they were applied.
 
 **When you don't know whether a migration ran, choose the fix that is correct under both
@@ -514,18 +525,24 @@ next to the guard tests"* — without the third assertion a guard test is green 
 broken for every user. Do it under a forged `request.jwt.claims` inside an always-rolled-back `DO`
 block, with a terminal `RAISE EXCEPTION` so the rollback is structural rather than remembered.
 
-**Known gaps left standing, stated plainly:**
+**Known gaps left standing, stated plainly (status re-checked 2026-08-13):**
 
-- **No committed regression test.** `camera_move`'s guard was verified by a one-shot live probe.
-  `__tests__/integration/rls-smoke.test.ts` contains no `story_shots` coverage at all, even though
-  the harness for it already exists: `asRole(role, userId, fn)` at `__tests__/integration/db.ts:42`
-  does exactly the `set_config('request.jwt.claims', …)` + `SET LOCAL ROLE` + always-`ROLLBACK`
-  dance. The probe above should become an `asRole` test. Until it does, a future
-  `CREATE OR REPLACE` that drops the clause is caught by nothing.
-- **`story_shots.motion_board_status`** (`supabase/baseline/0001_public_schema.sql:3125`) is still
-  uncovered by the guard — same family, same own-row-only exposure.
-- **CI is not a backstop** and will not become one until the seven legacy dash-dated migrations are
-  renamed to `YYYYMMDD*_name.sql`. The workflow auto-activates the moment they are.
+- **No committed regression test for `camera_move` — STILL OPEN.** Its guard was verified by a
+  one-shot live probe, and `grep -rn camera_move __tests__/` still returns nothing. The rest of this
+  bullet has closed: `__tests__/integration/rls-smoke.test.ts` now carries three `story_shots`
+  describes (`:1260`, `:1496`, `:1987`), every one built on `asRole(role, userId, fn)` at
+  `__tests__/integration/db.ts:51` — exactly the `set_config('request.jwt.claims', …)` +
+  `SET LOCAL ROLE` + always-`ROLLBACK` dance this bullet asked for. The pattern landed;
+  `camera_move` just was not the column it landed on. Until it is, a future `CREATE OR REPLACE`
+  that drops the clause is caught by nothing.
+- **`story_shots.motion_board_status` — CLOSED.**
+  `supabase/migrations/20260720_extend_story_block_client_writes_motion_board_status.sql:74-77`
+  added it (#364), keeping the family's deliberate BEFORE-UPDATE-only scope, with the both-ways
+  guard test at `__tests__/integration/rls-smoke.test.ts:1496`.
+- **CI is not a backstop — still true, for a different reason.** The legacy-filename gate is gone
+  (PR #388) and the job really replays now; it still cannot catch an edit folded into an
+  already-applied migration, because it replays files onto a fresh baseline and knows nothing about
+  prod. See section 4.
 
 ## Related Issues
 
@@ -546,7 +563,7 @@ block, with a terminal `RAISE EXCEPTION` so the rollback is structural rather th
 | Instance | Verb scope | Where |
 |---|---|---|
 | `prevent_self_update_is_staff` | BEFORE UPDATE | `supabase/baseline/0001_public_schema.sql:5707` (trigger; fn at :667) |
-| `story_studio_block_client_writes` | **BEFORE UPDATE only** (user-client INSERT path) | `20260612_create_story_studio_tables.sql` → `20260623_extend_story_block_client_writes.sql` → `20260716_extend_story_block_client_writes_camera_move.sql` |
+| `story_studio_block_client_writes` | **BEFORE UPDATE only** (user-client INSERT path) | `supabase/migrations-archive/20260612_create_story_studio_tables.sql` → `supabase/migrations-archive/20260623_extend_story_block_client_writes.sql` → `20260716_extend_story_block_client_writes_camera_move.sql` → `20260720_extend_story_block_client_writes_motion_board_status.sql` (#364) → `20260725_extend_story_block_client_writes_ri_detach.sql` (the `video_generation_id` FK carve-out) |
 | `client_workspaces_block_client_writes` | BEFORE INSERT OR UPDATE (INSERT is the easier door) | `20260716_client_onboarding_status_block_writes.sql` |
 
 **GitHub:**

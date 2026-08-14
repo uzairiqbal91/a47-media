@@ -34,6 +34,15 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     article: 'a',
     gatedForApproval: false,
   },
+  edit_carousel_image: {
+    contentOutputId: 'content-1',
+    sourceVariantId: '00000000-0000-4000-8000-000000000001',
+    variantId: '00000000-0000-4000-8000-000000000002',
+    slideNumber: 1,
+    status: 'needs_review',
+    selected: false,
+    model: 'seedream-pro',
+  },
   get_workspace_status: {
     stats: {
       draft_count: 1,
@@ -160,7 +169,7 @@ function injectUnknownFields(value: unknown): unknown {
 }
 
 describe('production agent tool registry', () => {
-  it('is the exact duplicate-free 20-tool inventory', () => {
+  it('is the exact duplicate-free 21-tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
@@ -171,6 +180,7 @@ describe('production agent tool registry', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       expect(tool.version).toBeGreaterThanOrEqual(1)
       expect(tool.inputSchema).toBeInstanceOf(z.ZodType)
+      expect(tool.replayInputSchemas).toBeTypeOf('object')
       expect(tool.outputSchema).toBeInstanceOf(z.ZodType)
       expect(tool.safeOutputSchema).toBeInstanceOf(z.ZodType)
       expect(['read', 'local_cas', 'external_effect', 'async_effect', 'control']).toContain(tool.executionClass)
@@ -206,6 +216,43 @@ describe('production agent tool registry', () => {
         orderedSceneIds: { type: 'array' },
       },
     })
+  })
+
+  it('accepts only the two supported optional research postures', () => {
+    const research = getAgentToolRegistration('research_topic')!
+    expect(research.inputSchema.safeParse({
+      topic: 'Oil and the UAE',
+      research_posture: 'evergreen',
+    }).success).toBe(true)
+    expect(research.inputSchema.safeParse({
+      topic: 'Oil and the UAE',
+      research_posture: 'breaking_news',
+    }).success).toBe(false)
+  })
+
+  it('versions the stricter pipeline command while retaining its v1 replay decoder', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const legacyTextArgs = {
+      article_id: 'article-1',
+      modality: 'text',
+      format_description: 'A concise article',
+    }
+
+    expect(pipeline.version).toBe(2)
+    expect(pipeline.inputSchema.safeParse(legacyTextArgs).success).toBe(false)
+    expect(pipeline.replayInputSchemas[1]?.safeParse(legacyTextArgs).success).toBe(true)
+    expect(pipeline.replayInputSchemas[2]).toBeUndefined()
+  })
+
+  it('rejects a whitespace-only v2 format description before it can erase structured article intent', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+
+    expect(pipeline.inputSchema.safeParse({
+      article_id: 'article-1',
+      modality: 'text',
+      text_kind: 'article',
+      format_description: '   ',
+    }).success).toBe(false)
   })
 
   it('keeps workflow tool inputs free of unsupported JSON Schema formats', () => {
@@ -336,8 +383,8 @@ describe('production agent tool registry', () => {
   it('enforces an exact bounded contract for every registered operation', () => {
     const examples: Record<string, Record<string, unknown>> = {
       research_topic: {
-        research: { articleId: 'article-1', sourceIds: ['source-1'] },
-        persist_article: { articleId: 'article-1' },
+        research: { articleId: 'article-1', sourceIds: ['source-1'], researchPosture: 'evergreen' },
+        persist_article: { articleId: 'article-1', researchPosture: 'evergreen' },
       },
       generate_full_pipeline: {
         prepare: { runId: 'run-1' },
@@ -361,6 +408,14 @@ describe('production agent tool registry', () => {
           artifactId: 'audio-1',
         },
         finalize: { runId: 'run-1', contentOutputId: 'content-1' },
+      },
+      edit_carousel_image: {
+        edit_image: {
+          contentOutputId: 'content-1',
+          sourceVariantId: 'variant-1',
+          variantId: 'variant-2',
+          slideNumber: 1,
+        },
       },
       review_content: {
         review_status: { contentOutputId: 'content-1', newStatus: 'approved' },
@@ -432,6 +487,20 @@ describe('production agent tool registry', () => {
     }
   })
 
+  it('keeps version-1 research checkpoints compatible with pre-posture ledger rows', () => {
+    const registration = getAgentToolRegistration('research_topic')!
+    const legacy = {
+      research: { articleId: 'article-1', sourceIds: ['source-1'] },
+      persist_article: { articleId: 'article-1' },
+    }
+
+    for (const [operationKey, checkpoint] of Object.entries(legacy)) {
+      const contract = registration.operationCheckpoints[operationKey]!
+      expect(contract.schema.safeParse(checkpoint).success).toBe(true)
+      expect(contract.renderSafeCheckpoint(checkpoint)).toEqual(checkpoint)
+    }
+  })
+
   it('uses a distinct, meaningful output contract for every tool', () => {
     const schemas = AGENT_TOOL_REGISTRY.map((tool) => z.toJSONSchema(tool.outputSchema))
     expect(schemas.every((schema) => JSON.stringify(schema).includes('"success"'))).toBe(true)
@@ -447,7 +516,7 @@ describe('production agent tool registry', () => {
     }
   })
 
-  it('validates representative success and invalid success results for all 20 tools', () => {
+  it('validates representative success and invalid success results for all 21 tools', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const envelope = {
         success: true,

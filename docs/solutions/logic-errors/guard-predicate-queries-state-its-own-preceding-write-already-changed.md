@@ -52,10 +52,10 @@ workspace. A sound question — but it was asked *after* `generateMasterLensForC
 handler, and generation destroys both of its preconditions:
 
 ```ts
-// src/lib/clients/lens-persistence.ts:137 — every prior version stops being current
+// src/lib/clients/lens-persistence.ts:134-138 — every prior version stops being current
 .update({ is_current: false }).eq('lens_id', lensId).eq('is_current', true)
 
-// src/lib/clients/lens-persistence.ts:173-174 — and the new row lands un-promoted
+// src/lib/clients/lens-persistence.ts:170-171 — and the new row lands un-promoted
 is_current: true,
 is_definitive: false,
 ```
@@ -78,7 +78,7 @@ fires" into "this cannot fire".
 **Consequence.** Every re-generate auto-promoted the new lens to Definitive — including for clients
 already live. Definitive is the writer agent's autonomous-publishing anchor, and under U9a promotion
 also flips `client_workspaces.onboarding_status` to `onboarded` via a CAS
-(`src/lib/clients/master-lens-definitive.ts:167-172`) — the authorization state
+(`src/lib/clients/master-lens-definitive.ts:170-179`) — the authorization state
 `resolveWorkspaceActor`'s `requireOnboarded` fold gates on
 (`src/lib/workspace/resolve-workspace-actor.ts:154`, documented at `:168` as "roughly twenty call
 sites"). A routine "Re-generate Master Lens" click silently moved a live client's publishing anchor,
@@ -108,10 +108,12 @@ in a 12-line comment under the rule:
 The reasoning: once promotion writes `onboarding_status`, gating on it makes the trigger its own
 output. The first promotion flips the workspace, every later re-generate then skips promotion, and
 because the save path clears `is_current` the client is left holding a version that is Definitive but
-not current — a state the editorial-guideline generate route refuses
-(`src/app/api/clients/[workspaceId]/editorial-guideline/generate/route.ts:92-93` requires
+not current — a state the editorial-guideline generate route refused *at the time* (it then required
 `is_current AND is_definitive`). Under KD13 the guideline is optional, so — the argument went —
-nothing would ever unstick it.
+nothing would ever unstick it. **R38/ENG-256 has since removed even that**: the route resolves through
+`resolveApprovedLensVersion`, deliberately independent of currency
+(`src/app/api/clients/[workspaceId]/editorial-guideline/generate/route.ts:106-113`, docblock `:28-29`),
+so the wedge claim is now false twice over.
 
 The instinct is reasonable. The specific wedge claim was **false**. `MasterLensStep` renders the
 "Mark this Master Lens as Definitive" checkbox and Submit button for any displayed version that is
@@ -171,7 +173,7 @@ remains (`:69`), and the module header records why the sibling was removed rathe
 plausible-looking helper for the next caller to reach for (`:13-17`).
 
 `isWorkspaceUnlocked` is `status === 'onboarded'` and nothing else
-(`src/lib/workspace/workspace-types.ts:47-49`), so an unrecognised lifecycle value fails closed
+(`src/lib/workspace/workspace-types.ts:59-61`), so an unrecognised lifecycle value fails closed
 toward "still onboarding" — which for *this* gate is the safe direction: it promotes rather than
 stranding a client locked forever.
 
@@ -205,6 +207,15 @@ identically with the guard deleted.* Two questions catch it:
    request?" If you cannot name one, the guard is decoration.
 2. "If I delete this `if` and always run the body, what test goes red?" If the answer is "none", you
    have found it — write that test before you write anything else.
+
+   The converse does not hold, and this is the standing limit on the technique. A mutant that turns a
+   test red proves the guard is load-bearing *on that fixture* — not that the guard is right, and not
+   that the fixture is a row production can reach. ENG-241 is the worked case: a repair arm's absence
+   test killed the always-run mutant and was still wrong, because its fixture hand-wrote a value for a
+   DERIVED column that the real renderer could not produce from the accompanying payload, so the
+   branch the test exercised was not the branch it named. Pair this question with a second one — "can
+   production ever produce this fixture row?" — and derive any fixture value some function in `src/`
+   owns by calling that function.
 
 **Re-review the fix, not just the finding.** The defect here was born inside the remedy for a
 correctly-identified problem. A review that surfaces a defect has done half the job; the patch
@@ -252,8 +263,14 @@ existence. Without it, the defect is untestable and therefore invisible.
   — its three-line test exposes this bug on line 3: the predicate queries the right resource, but a
   fact the request itself had already falsified.
 - [A gate proven non-vacuous by mutation testing can still be vacuous](../conventions/a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md)
-  — a *different* vacuity family (test-harness and fixture defects, not production conditionals), but
-  the source of the mutation-testing discipline used above to prove the replacement guard is real.
+  — the source of the mutation-testing discipline used above, and the standing caveat on it. Its
+  mechanisms sit in the test harness rather than in a production conditional, which is exactly why it
+  is easy to file as someone else's problem: read it as the limit on the detection rule above, not as
+  a different subject.
+- [A proxy predicate becomes a silent no-op when the schema grows](a-proxy-predicate-becomes-a-silent-no-op-when-the-schema-grows.md)
+  — same module family and the same observable signature, and a further fixture mechanism: a fixture
+  that is self-inconsistent (a hand-written value for a derived column its own payload cannot produce)
+  is unreachable from production, so a mutation-proven test can still be testing nothing.
 - [Master Lens Definitive badge read a JSONB payload copy the promotion never writes](../ui-bugs/master-lens-definitive-flag-reads-stale-json-payload-not-column.md)
   — the canonical incident on this flag, and the origin of the rule that `lens_versions.is_definitive`
   is the column-only source of truth. This predicate queried it correctly; the bug was *when*.

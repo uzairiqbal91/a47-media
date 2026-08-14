@@ -33,6 +33,9 @@ function makeClient(overrides: Partial<RosterClient> = {}): RosterClient {
     amName: 'Jamie Lee',
     lastActivity: '2026-08-01T00:00:00Z',
     writerConstraints: null,
+    // ENG-288 default: most clients are not regulated, so the compliance badge is absent unless a
+    // test opts in. `unknown` would also render nothing but says something different — see below.
+    compliance: { status: 'not_regulated' },
     ...overrides,
   }
 }
@@ -115,6 +118,29 @@ describe('the writer-constraints state line (U15 · R45, KD18)', () => {
     expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
   })
 
+  it('a legacy confirmation asks staff to review the newly added requirements', () => {
+    render(
+      <ClientRoster
+        roster={[
+          makeClient({
+            writerConstraints: {
+              status: 'legacy',
+              confirmedAt: '2026-08-01T20:00:00Z',
+            },
+          }),
+        ]}
+      />,
+    )
+
+    expect(screen.getByText(/earlier constraints confirmed/i)).toHaveTextContent('Aug 1, 2026')
+    expect(screen.getByRole('link', { name: /review new requirements/i })).toHaveAttribute(
+      'href',
+      '/mission-control/onboard/ws-live-1#writer-constraints',
+    )
+    expect(screen.queryByText(/^Constraints confirmed/)).not.toBeInTheDocument()
+    expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
+  })
+
   it('an unconfirmed live row shows house defaults with a nudge into the confirmation card — and NOT confirmed', () => {
     render(
       <ClientRoster
@@ -160,5 +186,56 @@ describe('the writer-constraints state line (U15 · R45, KD18)', () => {
     )
     expect(screen.queryByText(CONFIRMED_RE)).not.toBeInTheDocument()
     expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
+  })
+
+  // ── ENG-288: the compliance badge ──
+  //
+  // The state being surfaced is the one Daman Markets sat in for 5 days and 19 articles: regulated,
+  // zero approvers, every piece permanently unpublishable, and no signal anywhere.
+  describe('compliance badge', () => {
+    it('warns "Cannot publish" for a regulated client with NO approvers', () => {
+      render(
+        <ClientRoster
+          roster={[makeClient({ compliance: { status: 'regulated', approvers: 0, jurisdiction: 'UAE' } })]}
+        />,
+      )
+      expect(screen.getByText('Cannot publish')).toBeInTheDocument()
+    })
+
+    it('warns for ONE approver too — they cannot clear their own work', () => {
+      // The compliance route only requires >= 1, so this is the configuration that passes validation
+      // and still cannot publish anything its single approver wrote.
+      render(
+        <ClientRoster
+          roster={[makeClient({ compliance: { status: 'regulated', approvers: 1, jurisdiction: 'UAE' } })]}
+        />,
+      )
+      expect(screen.getByText('1 approver')).toBeInTheDocument()
+      expect(screen.queryByText('Cannot publish')).not.toBeInTheDocument()
+    })
+
+    it('shows a healthy badge at two approvers, and no warning', () => {
+      render(
+        <ClientRoster
+          roster={[makeClient({ compliance: { status: 'regulated', approvers: 2, jurisdiction: 'UAE' } })]}
+        />,
+      )
+      expect(screen.getByText('Regulated')).toBeInTheDocument()
+      expect(screen.queryByText('Cannot publish')).not.toBeInTheDocument()
+      expect(screen.queryByText('1 approver')).not.toBeInTheDocument()
+    })
+
+    it('renders NOTHING when the read failed — a degraded read is not a claim either way', () => {
+      // The alternative — rendering "Cannot publish" on `unknown` — would raise a false alarm on a
+      // correctly configured client every time the query hiccupped.
+      render(<ClientRoster roster={[makeClient({ compliance: { status: 'unknown' } })]} />)
+      expect(screen.queryByText('Cannot publish')).not.toBeInTheDocument()
+      expect(screen.queryByText('Regulated')).not.toBeInTheDocument()
+    })
+
+    it('renders nothing for a non-regulated client', () => {
+      render(<ClientRoster roster={[makeClient()]} />)
+      expect(screen.queryByText('Regulated')).not.toBeInTheDocument()
+    })
   })
 })

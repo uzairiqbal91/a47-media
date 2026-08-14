@@ -12,6 +12,7 @@ applies_when:
   - "a scorer or metric type exposes both granular counters and a published aggregate field (e.g. `.total`) that downstream statistics are computed FROM"
   - "mutation-testing a guard and getting a clean pass on the first attempt"
   - "re-reviewing a gate that was already mutation-tested and declared non-vacuous in a prior review round"
+  - "a fixture hand-writes a value that some production function is responsible for deriving (a rendered snapshot, a serialized payload, a cached column)"
 tags:
   - "mutation-testing"
   - "self-test-gate"
@@ -207,6 +208,32 @@ it (`scripts/spike-projection-delivery.ts:495-500`), and it carries the explanat
 **Rule:** for any check asserting that a mechanism *suppresses* something, verify the thing being
 suppressed would otherwise have happened. A negative assertion over an input that never triggers the
 code path is a tautology wearing a test's clothing.
+
+### 5. A fixture describing a row production cannot occupy
+
+The four mechanisms above all ask the same question: *given this fixture, can the check tell correct
+from broken?* This one asks the other question — *is the fixture a state the system can actually
+reach?* A test can pass every discrimination check and still be worthless, because the precondition
+it pins never occurs in production, so the branch it exercises is not the branch in its name.
+
+The worked case is ENG-241
+([a proxy predicate becomes a silent no-op when the schema grows](../logic-errors/a-proxy-predicate-becomes-a-silent-no-op-when-the-schema-grows.md)).
+A test named for the no-op branch of an approval path hand-wrote a value for
+`rendered_generation_markdown` — a column a renderer derives from `json_payload` — beside a payload
+from which that renderer produces something else entirely. The row was unreachable. The test was
+nonetheless *sensitive* to the guard: deleting the guard made it red, so it passed the mutation
+discipline in §4 and this doc's own loop. It could not see the defect, because the state it
+described could not happen.
+
+Note what this does to the mutation loop itself. Mechanism 4 is about an expected value coinciding
+with the broken value; here the expected value is fine and the *input* is impossible, which no
+amount of mutating the production code will reveal — the mutant dies correctly every time.
+
+**Rule:** a fixture value that some function in `src/` is responsible for producing is a defect
+unless that function produced it. Call the real deriver in the test, feed it the same input the
+fixture row claims to hold, and let it write the value. The same applies to a mock factory that
+declares a module's return shape instead of calling it: a shape production no longer has stays
+invisible until the production signature moves, and then it fails for the wrong reason.
 
 ### The closing discipline: disclose survivors, never claim completeness
 

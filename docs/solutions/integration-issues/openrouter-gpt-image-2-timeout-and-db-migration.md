@@ -18,7 +18,7 @@ affected_components:
   - src/lib/ai/gpt-image.ts
   - src/lib/ai/image-storage.ts
   - src/lib/ai/ai-image-models.ts
-  - supabase/migrations/20260422_add_model_to_ai_image_generations.sql
+  - supabase/migrations-archive/20260422_add_model_to_ai_image_generations.sql
 severity: high
 root_cause_type: provider-latency-mismatch
 ---
@@ -60,11 +60,11 @@ The `ai_image_generations` table had no `model` or `quality` columns. Inserting 
 
 ```typescript
 const isGptImage = model === GPT_IMAGE_2_OPENROUTER_MODEL
-const timeoutMs = isGptImage ? 280_000 : 90_000   // 280s for GPT Image 2, 90s for Gemini
-const maxRetries = isGptImage ? 1 : MAX_RETRIES   // No retries for GPT (single attempt uses full budget)
+const timeoutMs = timeoutOverride ?? (isGptImage ? 270_000 : 90_000)   // 270s for GPT Image 2 (observed p99 ~164s), 90s for Gemini
+const maxRetries = retriesOverride ?? (isGptImage ? 2 : MAX_RETRIES)   // 2 retries for GPT (502s come back fast, worth retrying once)
 ```
 
-**Why 280s?** Observed p99 is ~130s. 280s gives 2x headroom for slow outliers while staying under Vercel's 300s max.
+**Why 270s and 2 attempts?** The original tuning here was 280s with a single attempt. It is now 270s with 2, because the failures worth retrying (OpenRouter 502s) come back in seconds — a retry does not buy a second full 270s of wall clock. Both are per-call overridable (`timeoutMs` / `maxRetries` on `ImageGenOptions`), because inside an agent chat turn the image call is not the whole request and the caller knows how much of the 300s budget is left.
 
 ### Vercel maxDuration (route.ts)
 
@@ -75,7 +75,7 @@ export const maxDuration = 300  // GPT Image 2 via OpenRouter takes 60-130s per 
 ### Batch limit (route.ts)
 
 ```typescript
-const maxBatch = isGpt ? 1 : MAX_BATCH_SIZE  // GPT Image 2: 1 per request
+const maxBatch = maxBatchFor(model as ImageModelId)  // ai-image-models.ts — GPT Image 2: 1 per request
 const batchCount = Math.min(Math.max(Math.floor(count), 1), maxBatch)
 ```
 
@@ -107,7 +107,7 @@ callOpenRouterImageGen(prompt, '9:16')
 callOpenRouterImageGen(prompt, {
   model: GPT_IMAGE_2_OPENROUTER_MODEL,
   quality: 'medium',
-  size: '1024x1024',
+  aspectRatio: '1:1',   // `size` was removed 2026-04-29 — OpenRouter silently ignored it
 })
 ```
 
@@ -162,7 +162,7 @@ The `quality` param (low/medium/high) controls **rendering fidelity** — detail
 | Low | 1024x1536 | Yes | 201s | ✅ |
 | High | 1536x1024 | Yes | 199s | ✅ |
 
-Reference images add ~40-50s to generation time. All within 280s timeout.
+Reference images add ~40-50s to generation time. All within the 270s timeout.
 
 ### Content policy refusals
 
@@ -180,7 +180,7 @@ This means for providers that return 200 immediately but take 60-130s to deliver
 ## Prevention
 
 1. **Benchmark actual API response times** before setting timeouts — don't assume similar providers have similar latency. Use `curl --max-time -w "%{time_total}s"` with production-like prompts.
-2. **Calculate retry impact**: `retries × timeout` must fit within Vercel maxDuration. For slow providers, prefer 1 attempt with a long timeout over 3 retries with short timeouts.
+2. **Calculate retry impact**: `retries × timeout` must fit within Vercel maxDuration *for the failure modes that actually spend the timeout*. Prefer few long attempts over many short ones — the GPT path allows 2 × 270s against a 300s budget only because its retryable failure (an OpenRouter 502) returns in seconds, so the real wall clock is one long attempt plus change. If a slow provider's retryable failures were also slow, this config would be a hard overrun.
 3. **Run DB migrations before testing** — verify columns exist by querying the live table, not just reading migration files.
 4. **Validate batch assumptions per provider**: 4 concurrent images works for Seedream (~15s each) but not GPT Image 2 (~125s each).
 

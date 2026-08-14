@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import type { NewsletterOutput } from '@/types/text-content'
+import { RichText } from './RichText'
 
 interface NewsletterDisplayProps {
   data: NewsletterOutput
@@ -31,6 +32,7 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
       `[${content.cta.button_text}]`,
       '',
       content.sign_off,
+      content.sources_footer?.trim(),
     ]
     await navigator.clipboard.writeText(parts.filter(Boolean).join('\n'))
     setCopied(true)
@@ -79,6 +81,12 @@ export function NewsletterDisplay({ data }: NewsletterDisplayProps) {
         <div className="pt-2 border-t border">
           <p className="text-sm text-muted-foreground whitespace-pre-wrap">{content.sign_off}</p>
         </div>
+
+        {content.sources_footer && (
+          <div className="pt-2 border-t border text-sm text-muted-foreground">
+            <RichText>{content.sources_footer.trim()}</RichText>
+          </div>
+        )}
       </div>
 
       <div className="mt-3 flex items-center justify-between">

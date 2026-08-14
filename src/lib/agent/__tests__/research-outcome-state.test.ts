@@ -84,6 +84,22 @@ beforeEach(() => {
 })
 
 describe('U10 — research_topic records the outcome from server state', () => {
+  it('carries an explicit evergreen posture into the direct research dispatcher', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+    })
+
+    await runResearch(createTurnResearchState(), {
+      topic: 'The importance of oil for the United Arab Emirates',
+      research_posture: 'evergreen',
+    })
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      posture: 'evergreen',
+    }))
+  })
+
   it('records the factual outcome when research ran and returned survivors', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,

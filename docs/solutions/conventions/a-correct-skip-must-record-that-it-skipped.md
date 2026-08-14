@@ -12,6 +12,8 @@ applies_when:
   - "adding a new early-return to a function whose other declines each name a reason"
   - "verifying that a config widening (an env flag, an allowlist) actually took effect in production"
   - "a telemetry record exists for some no-op paths but not for others"
+  - "a backfill or repair path whose skip condition decides whether any row is touched"
+  - "shipping a documented remediation ('re-approve/re-run X once per client') that a code path has to actually perform"
 symptoms:
   - "runs.metadata.constraint_enforcement is simply absent, and nothing says whether that is correct"
   - "confirming a rollout took effect required reading three source files and one run's format_intent"
@@ -91,6 +93,22 @@ Three details make this safe rather than merely tidier:
   different facts, and only one of them is the client's decision. A label that covers both inherits
   the ambiguity the labels were added to remove.
 
+## The same rule in a repair path, where it costs more
+
+Telemetry is the cheap case: an unrecorded skip costs debugging time. In a **backfill or repair
+path** the skip decides whether any row is touched at all, so the same silence buys a false
+remediation. ENG-241's guideline approve path carried a repair arm gated on a condition that had
+quietly stopped matching the rows it was written for; the deploy note told staff to "re-approve each
+live client once", staff did, every request succeeded, and nothing changed
+([a-proxy-predicate-becomes-a-silent-no-op-when-the-schema-grows.md](../logic-errors/a-proxy-predicate-becomes-a-silent-no-op-when-the-schema-grows.md)).
+"Already up to date", "skipped wrongly" and "never ran" all reported the same success.
+
+So a repair path owes its operator one thing more than a success: **say what it did to the rows.**
+Per row that is a distinct outcome label — the fix there widened the set of rows reaching
+`generation_view_backfilled`, so a real repair stays distinguishable from a plain `already_approved`.
+Over a batch it is a skipped-count printed beside the succeeded-count: a run reporting "6 succeeded,
+6 skipped" is a run whose remediation did not happen, and only the second number says so.
+
 ## Ordering the early returns
 
 Once several declines exist, their order is itself a decision. Config-level facts first (may the
@@ -98,7 +116,7 @@ loop run at all), then facts about the artifact:
 
 ```
 seam-not-enforceable → disabled → declaration-load-failed → workspace-disabled
-                     → not-allowlisted → not-article-text → scan
+                     → not-article-text → not-allowlisted → scan
 ```
 
 `declaration-load-failed` sits **above** `workspace-disabled` because that check reads the very

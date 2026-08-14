@@ -165,7 +165,7 @@ export function useEditorialGuidelineActions({
    * or later: `WizardAccordion` unmounts a step that is not active (`PipelineStepper` passes no
    * `keepAliveStepIds`), so switching steps and back re-seeded this hook from fresh props. R36
    * mounts the guideline permanently in `OnboardingFlow`, which removed that self-heal — a
-   * `router.refresh()` from deep research (whose whole purpose is to enrich §17/§18 and flag the
+   * `router.refresh()` from deep research (whose whole purpose is to enrich §17 competitors and flag the
    * guideline for re-approval) would then never reach the panel for the rest of the session.
    *
    * The guard is deliberately on the PROP's identity, not on prop-vs-local difference. Local state
@@ -617,7 +617,7 @@ export function useEditorialGuidelineActions({
           return { status: 'already_approved' }
         }
         if (body.status === 'generation_view_backfilled') {
-          // U16 repair arm: a pre-U16 approval just gained its 12-rule generation view. The
+          // Repair arm: an approval just gained — or refreshed — its generation view. The
           // dialog toasts this honestly rather than closing silently as a plain no-op.
           await refetchEverything()
           return { status: 'generation_view_backfilled' }

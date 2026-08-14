@@ -32,9 +32,11 @@ import sharp from 'sharp'
 import { safeFetch } from '@/lib/net/safe-fetch'
 import { callOpenRouterImageGen, GPT_IMAGE_2_OPENROUTER_MODEL, NANO_BANANA_PRO_MODEL } from './openrouter'
 import { generateSingleImage } from './seedream'
+import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
+import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 
 /** Which model actually produced the bytes. Recorded on the output, never assumed. */
-export type GraphicModel = 'gpt-image-2' | 'nano-banana-pro' | 'seedream'
+export type GraphicModel = 'gpt-image-2' | 'nano-banana-pro' | 'seedream' | 'seedream-pro'
 
 export interface GraphicImageResult {
   bytes: Buffer
@@ -43,10 +45,20 @@ export interface GraphicImageResult {
   model: GraphicModel
   /** Models that failed before it, with their reasons — so a fallback is explainable after the fact. */
   fellBackFrom: Array<{ model: GraphicModel; error: string }>
+  /** Sanitized reference carriage — no signed URLs or base64 leave this boundary. */
+  referenceTrace: Array<{
+    index: number
+    label?: string
+    host?: string
+    status: 'loaded' | 'submitted_by_url' | 'dropped'
+    reason?: 'fetch_failed' | 'unsupported_type' | 'reference_limit'
+  }>
 }
 
 export interface GenerateGraphicImageOptions {
   prompt: string
+  /** `auto` uses the fallback ladder. An explicit model is exclusive and never silently changes provider. */
+  model?: CarouselAiImageModel
   /**
    * Aspect ratio for the OpenRouter rungs ('1:1', '9:16', '16:9', '4:3'…). Seedream takes an exact
    * pixel string instead, which is why {@link seedreamSize} is separate rather than derived — the two
@@ -58,8 +70,12 @@ export interface GenerateGraphicImageOptions {
   seedreamSize?: string
   /** Public URLs of style/brand references. Fetched and inlined for the OpenRouter rungs. */
   referenceImageUrls?: string[]
+  /** Optional role labels aligned with referenceImageUrls (layout/style/content/logo). */
+  referenceLabels?: string[]
   /** GPT Image 2 quality knob. Defaults to 'medium' — see {@link DEFAULT_QUALITY}. */
   quality?: 'low' | 'medium' | 'high'
+  /** GPT Image 2 resolution tier. Defaults to 2K; latency-sensitive callers may request 1K. */
+  resolution?: '512' | '1K' | '2K' | '4K'
   /**
    * Total wall-clock the WHOLE ladder may spend, shared across its rungs.
    *
@@ -85,6 +101,11 @@ const DEFAULT_BUDGET_MS = 150_000
 
 /** Floor below which a rung is not worth starting — better to fall through than to start and be cut. */
 const MIN_RUNG_MS = 20_000
+/** Keep OpenRouter attempts bounded so one slow provider cannot consume the entire ladder. */
+const MAX_OPENROUTER_RUNG_MS = 45_000
+/** Explicit selection has no fallback to preserve, so it may use the model's measured safe window. */
+const MAX_SELECTED_GPT_RUNG_MS = 180_000
+const MAX_SELECTED_NANO_RUNG_MS = 90_000
 
 /** Per-reference byte ceiling. GPT Image 2 rejects references above ~4.5MB; downscale rather than drop. */
 const MAX_REFERENCE_BYTES = 4_000_000
@@ -114,14 +135,33 @@ function isModerationRefusal(message: string): boolean {
  */
 async function inlineReferences(
   urls: string[],
-): Promise<Array<{ base64: string; mimeType: string }>> {
+  labels: string[],
+): Promise<{
+  images: Array<{ base64: string; mimeType: string }>
+  trace: GraphicImageResult['referenceTrace']
+}> {
   const out: Array<{ base64: string; mimeType: string }> = []
-  for (const url of urls.slice(0, MAX_REFERENCES)) {
+  const trace: GraphicImageResult['referenceTrace'] = []
+  const host = (url: string) => {
+    try { return new URL(url).hostname } catch { return undefined }
+  }
+  urls.slice(MAX_REFERENCES).forEach((url, offset) => {
+    const index = MAX_REFERENCES + offset
+    trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'reference_limit' })
+  })
+  for (const [index, url] of urls.slice(0, MAX_REFERENCES).entries()) {
     try {
       const res = await safeFetch(url, { signal: AbortSignal.timeout(REFERENCE_FETCH_TIMEOUT_MS) })
-      if (!res.ok) continue
+      if (!res.ok) {
+        trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'fetch_failed' })
+        continue
+      }
       let buf = Buffer.from(await res.arrayBuffer())
       let mimeType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim()
+      if (!mimeType.startsWith('image/')) {
+        trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'unsupported_type' })
+        continue
+      }
       if (buf.length > MAX_REFERENCE_BYTES) {
         // Re-encode rather than refuse. A reference is a style cue, not evidence — losing resolution
         // costs nothing that matters, and dropping it silently costs the operator their look.
@@ -133,11 +173,12 @@ async function inlineReferences(
         mimeType = 'image/png'
       }
       out.push({ base64: buf.toString('base64'), mimeType })
+      trace.push({ index, label: labels[index], host: host(url), status: 'loaded' })
     } catch {
-      /* unreachable reference — drop it, keep the render */
+      trace.push({ index, label: labels[index], host: host(url), status: 'dropped', reason: 'fetch_failed' })
     }
   }
-  return out
+  return { images: out, trace: trace.sort((a, b) => a.index - b.index) }
 }
 
 /** One rung. Returns bytes or throws; the ladder decides what a throw means. */
@@ -165,21 +206,43 @@ export async function generateGraphicImage(
 ): Promise<GraphicImageResult> {
   const aspectRatio = opts.aspectRatio ?? '1:1'
   const seedreamSize = opts.seedreamSize ?? '2K'
-  const refUrls = opts.referenceImageUrls ?? []
+  const requestedModel = opts.model ?? 'auto'
+  const referenceLimit = requestedModel === 'seedream-pro'
+    ? SEEDREAM_PRO_MAX_REFERENCE_IMAGES
+    : MAX_REFERENCES
+  const refUrls = (opts.referenceImageUrls ?? []).slice(0, referenceLimit)
+  const referenceLabels = opts.referenceLabels ?? []
   const startedAt = Date.now()
   const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS
   /** What is left of the ladder's total budget, right now. */
   const remainingMs = () => budgetMs - (Date.now() - startedAt)
+  const openRouterRungBudget = (
+    fallbacksAfterThisRung: number,
+    maxRungMs = MAX_OPENROUTER_RUNG_MS,
+  ) => Math.max(
+    1_000,
+    Math.min(
+      maxRungMs,
+      remainingMs() - MIN_RUNG_MS * fallbacksAfterThisRung,
+    ),
+  )
 
   // Fetched ONCE and shared by both OpenRouter rungs — a fallback must not re-pay for the same bytes,
   // and it must see the same references the primary saw.
   let inlined: Array<{ base64: string; mimeType: string }> | undefined
+  let referenceTrace: GraphicImageResult['referenceTrace'] = []
   const references = async () => {
-    if (inlined === undefined) inlined = refUrls.length ? await inlineReferences(refUrls) : []
+    if (inlined === undefined) {
+      const result = refUrls.length
+        ? await inlineReferences(refUrls, referenceLabels)
+        : { images: [], trace: [] }
+      inlined = result.images
+      referenceTrace = result.trace
+    }
     return inlined.length ? inlined : undefined
   }
 
-  const ladder: Rung[] = [
+  const allRungs: Rung[] = [
     {
       model: 'gpt-image-2',
       run: async () => {
@@ -187,10 +250,16 @@ export async function generateGraphicImage(
           model: GPT_IMAGE_2_OPENROUTER_MODEL,
           aspectRatio,
           quality: opts.quality ?? DEFAULT_QUALITY,
+          resolution: opts.resolution,
           referenceImageBase64s: await references(),
-          // The PRIMARY rung may spend most of the budget, but never all of it — leaving nothing for
-          // the fallbacks would make the ladder decorative.
-          timeoutMs: Math.floor(remainingMs() * 0.7),
+          // Reserve a viable minimum for BOTH later rungs. The previous 70%-of-remaining formula
+          // allowed two OpenRouter timeouts to starve Seedream completely.
+          timeoutMs: openRouterRungBudget(
+            requestedModel === 'auto' ? 2 : 0,
+            requestedModel === 'gpt-image-2'
+              ? MAX_SELECTED_GPT_RUNG_MS
+              : MAX_OPENROUTER_RUNG_MS,
+          ),
           maxRetries: 1,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
@@ -203,7 +272,13 @@ export async function generateGraphicImage(
           model: NANO_BANANA_PRO_MODEL,
           aspectRatio,
           referenceImageBase64s: await references(),
-          timeoutMs: Math.floor(remainingMs() * 0.7),
+          // Seedream still receives at least one viable rung budget after this attempt.
+          timeoutMs: openRouterRungBudget(
+            requestedModel === 'auto' ? 1 : 0,
+            requestedModel === 'nano-banana-pro'
+              ? MAX_SELECTED_NANO_RUNG_MS
+              : MAX_OPENROUTER_RUNG_MS,
+          ),
           maxRetries: 1,
         })
         return { bytes: Buffer.from(base64Data, 'base64'), contentType: mimeType }
@@ -242,7 +317,34 @@ export async function generateGraphicImage(
         )
       },
     },
+    {
+      model: 'seedream-pro',
+      run: async () => {
+        return withDeadline(
+          (async () => {
+            const { tempUrl } = await generateSingleImage(
+              opts.prompt,
+              seedreamSize,
+              false,
+              undefined,
+              refUrls.length ? refUrls : undefined,
+              SEEDREAM_PRO_MODEL,
+            )
+            const res = await safeFetch(tempUrl, {
+              signal: AbortSignal.timeout(Math.max(5_000, Math.min(30_000, remainingMs()))),
+            })
+            if (!res.ok) throw new Error(`seedream pro image download failed: ${res.status}`)
+            return { bytes: Buffer.from(await res.arrayBuffer()), contentType: 'image/png' }
+          })(),
+          Math.max(1_000, remainingMs()),
+          'seedream-pro',
+        )
+      },
+    },
   ]
+  const ladder = requestedModel === 'auto'
+    ? allRungs.filter((rung) => rung.model !== 'seedream-pro')
+    : allRungs.filter((rung) => rung.model === requestedModel)
 
   const fellBackFrom: Array<{ model: GraphicModel; error: string }> = []
 
@@ -259,7 +361,18 @@ export async function generateGraphicImage(
       if (fellBackFrom.length > 0) {
         console.warn('[graphic-image] fell back', { produced: rung.model, after: fellBackFrom })
       }
-      return { bytes, contentType, model: rung.model, fellBackFrom }
+      // Seedream receives the original URLs directly. Its successful trace must describe what that
+      // provider actually saw, not the earlier OpenRouter inlining result (which may have dropped a
+      // URL that Seedream still accepted).
+      const trace = rung.model === 'seedream' || rung.model === 'seedream-pro'
+        ? refUrls.slice(0, rung.model === 'seedream-pro' ? SEEDREAM_PRO_MAX_REFERENCE_IMAGES : MAX_REFERENCES).map((url, index) => ({
+            index,
+            label: referenceLabels[index],
+            host: (() => { try { return new URL(url).hostname } catch { return undefined } })(),
+            status: 'submitted_by_url' as const,
+          }))
+        : referenceTrace
+      return { bytes, contentType, model: rung.model, fellBackFrom, referenceTrace: trace }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       if (isModerationRefusal(message)) {
@@ -270,8 +383,15 @@ export async function generateGraphicImage(
     }
   }
 
-  // Every rung failed for availability reasons. ONE error naming all three, so the operator is not
-  // shown a stack of three unrelated provider messages.
+  if (requestedModel !== 'auto') {
+    const failure = fellBackFrom[0]
+    throw new Error(
+      `Selected image model ${requestedModel} failed${failure ? `: ${failure.error}` : ''}`,
+    )
+  }
+
+  // Every automatic rung failed for availability reasons. ONE error naming all three, so the
+  // operator is not shown a stack of three unrelated provider messages.
   throw new Error(
     `Image generation failed on every provider: ${fellBackFrom
       .map((f) => `${f.model} (${f.error})`)

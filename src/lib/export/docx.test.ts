@@ -8,9 +8,9 @@ import { articleDocxFilename, buildArticleDocumentChildren } from './docx'
  * numbering references, bold runs, hyperlinks, and a table — that's what Word actually renders.
  */
 
-async function packAndUnzip(markdown: string) {
+async function packAndUnzip(markdown: string, title?: string) {
   const docx = await import('docx')
-  const children = buildArticleDocumentChildren(markdown, docx)
+  const children = buildArticleDocumentChildren(markdown, docx, title)
   const doc = new docx.Document({
     numbering: {
       config: [
@@ -72,6 +72,14 @@ describe('buildArticleDocumentChildren (U3)', () => {
     expect(documentXml).toContain('<w:document')
   })
 
+  it('puts a native H1 title before the Word body', async () => {
+    const { documentXml } = await packAndUnzip('## First body heading\n\nBody.', 'My Article')
+
+    expect(documentXml).toContain('My Article')
+    expect(documentXml.indexOf('My Article')).toBeLessThan(documentXml.indexOf('First body heading'))
+    expect(documentXml).toContain('Heading1')
+  })
+
   it('preserves the text of a link nested inside another link (no silent content loss)', async () => {
     // docx drops an ExternalHyperlink nested in another hyperlink's children — the inner link's
     // text must survive by being flattened to a hyperlink-styled run under the outer link.
@@ -109,9 +117,13 @@ describe('articleDocxFilename', () => {
     expect(articleDocxFilename('!!!')).toBe('article.docx')
   })
 
-  it('truncates long titles', () => {
-    const name = articleDocxFilename('a'.repeat(100))
-    expect(name.endsWith('.docx')).toBe(true)
-    expect(name.length).toBeLessThanOrEqual(65)
+  it('keeps the complete filename, including .docx, within 240 characters', () => {
+    expect(articleDocxFilename('a'.repeat(100))).toHaveLength(105)
+    expect(articleDocxFilename('a'.repeat(300))).toHaveLength(240)
+    expect(articleDocxFilename('a'.repeat(235))).toBe(`${'a'.repeat(235)}.docx`)
+  })
+
+  it('does not leave a trailing hyphen when a long normalized title is cut', () => {
+    expect(articleDocxFilename('long title '.repeat(40))).not.toMatch(/-\.docx$/)
   })
 })

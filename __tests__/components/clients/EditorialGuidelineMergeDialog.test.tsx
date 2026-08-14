@@ -33,15 +33,15 @@ function emptyPayload(): EditorialGuidelinePayload {
 function sampleOverrides(): FieldOverride[] {
   return [
     {
-      field_key: 'section_6.headline_word_count_target',
-      proposed_value: '8-12',
-      evidence_snippet: 'we aim for eight to twelve word headlines',
+      field_key: 'section_9.correction_policy',
+      proposed_value: 'Corrected inline, logged on the corrections page.',
+      evidence_snippet: 'we log every correction inline and on the page',
       confidence: 'high',
     },
     {
-      field_key: 'section_7.holiday_calendar',
-      proposed_value: 'India',
-      evidence_snippet: 'we observe Indian public holidays',
+      field_key: 'section_15.red_lines',
+      proposed_value: 'Never name a minor',
+      evidence_snippet: 'a child in a court story stays anonymous, always',
       confidence: 'medium',
     },
   ]
@@ -60,16 +60,16 @@ describe('<EditorialGuidelineMergeDialog>', () => {
     )
     // Section context lines surface for each override.
     expect(
-      screen.getByText('§6 Voice operational constraints')
+      screen.getByText('§9 Sourcing & verification standards')
     ).toBeInTheDocument()
-    expect(screen.getByText('§7 Cadence & timing')).toBeInTheDocument()
+    expect(screen.getByText('§15 Standing editorial guidance — memory bootstrap')).toBeInTheDocument()
 
     // Evidence snippets too.
     expect(
-      screen.getByText(/eight to twelve word headlines/i)
+      screen.getByText(/we log every correction inline/i)
     ).toBeInTheDocument()
     expect(
-      screen.getByText(/Indian public holidays/i)
+      screen.getByText(/stays anonymous, always/i)
     ).toBeInTheDocument()
   })
 
@@ -131,7 +131,7 @@ describe('<EditorialGuidelineMergeDialog>', () => {
         onClose={vi.fn()}
         overrides={[
           {
-            field_key: 'section_6.headline_word_count_target',
+            field_key: 'section_9.correction_policy',
             proposed_value: '8-12',
             evidence_snippet: 'snippet',
           },
@@ -141,13 +141,13 @@ describe('<EditorialGuidelineMergeDialog>', () => {
       />
     )
 
-    // The proposed control for headline_word_count_target is rendered twice
+    // The proposed control for correction_policy is rendered twice
     // (current=disabled, proposed=editable). The proposed one is the
     // editable input — there's only ONE editable input on the screen for
     // this field key because the current value is empty (renders "—"
     // instead of a control).
     const proposedInput = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
     expect(proposedInput).not.toBeNull()
     fireEvent.change(proposedInput, { target: { value: '10-14' } })
@@ -165,7 +165,7 @@ describe('<EditorialGuidelineMergeDialog>', () => {
     expect(accepted).toHaveLength(1)
     expect(accepted[0]).toEqual(
       expect.objectContaining({
-        field_key: 'section_6.headline_word_count_target',
+        field_key: 'section_9.correction_policy',
         proposed_value: '10-14',
       })
     )
@@ -193,8 +193,8 @@ describe('<EditorialGuidelineMergeDialog>', () => {
     const accepted = onApply.mock.calls[0][0] as FieldOverride[]
     expect(accepted).toHaveLength(2)
     expect(accepted.map(o => o.field_key).sort()).toEqual([
-      'section_6.headline_word_count_target',
-      'section_7.holiday_calendar',
+      'section_15.red_lines',
+      'section_9.correction_policy',
     ])
   })
 
@@ -256,7 +256,7 @@ describe('<EditorialGuidelineMergeDialog>', () => {
         onClose={vi.fn()}
         overrides={[
           {
-            field_key: 'section_6.headline_word_count_target',
+            field_key: 'section_9.correction_policy',
             proposed_value: '8-12',
             evidence_snippet: 'evidence here',
             confidence: 'high',
@@ -275,7 +275,7 @@ describe('<EditorialGuidelineMergeDialog>', () => {
 
     // Real field renders the normal §-section label.
     expect(
-      screen.getByText('§6 Voice operational constraints')
+      screen.getByText('§9 Sourcing & verification standards')
     ).toBeInTheDocument()
     // Unknown field renders the guarded card with the hallucinated key
     // visible and the "not in the current spec" prose.

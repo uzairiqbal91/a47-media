@@ -1,0 +1,446 @@
+import type { BrandColorSource } from '@/lib/brand/brand-color-overrides'
+import type {
+  CarouselFontProvenance,
+  CarouselRenderInput,
+  CarouselRenderSlide,
+} from '@/lib/content/carousel-render-contract'
+import type { CarouselReferenceManifest } from '@/lib/content/carousel-reference-manifest'
+import {
+  DEFAULT_CAROUSEL_STYLE_PROFILE,
+  resolveCarouselSlideTextSlots,
+  type CarouselNormalizedBox,
+  type CarouselReferenceLayout,
+  type CarouselTextSlotContract,
+} from '@/lib/content/carousel-style-profile'
+import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
+
+export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v5'
+export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 1
+
+export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
+
+export interface CarouselAiGuidanceValue<T> {
+  value: T
+  source: string
+  confidence: number | null
+  enforcement: CarouselAiGuidanceEnforcement
+}
+
+interface CarouselAiTextSlotGuidance {
+  presence: CarouselTextSlotContract['presence']
+  box: CarouselNormalizedBox
+  align: CarouselTextSlotContract['align']
+  verticalAlign: CarouselTextSlotContract['verticalAlign']
+  targetLines: number
+  maxLines: number
+  minWords: number
+  maxWords: number
+  typography?: CarouselTextSlotContract['typography']
+}
+
+interface CarouselAiFontGuidance {
+  family: string
+  weight?: number
+  style?: 'normal' | 'italic'
+  sizePx?: number
+  lineHeight?: number
+  letterSpacingEm?: number
+  exact: boolean | null
+  fallbackReason?: string
+}
+
+export interface CarouselAiGuidanceContract {
+  version: typeof CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION
+  policy: 'reference_led'
+  authorityOrder: [
+    'exact_copy_and_user_locks',
+    'selected_layout_reference',
+    'high_confidence_detection',
+    'medium_confidence_detection',
+    'generic_fallbacks',
+  ]
+  slide: {
+    position: number
+    total: number
+    role: string
+  }
+  copy: {
+    enforcement: 'hard'
+    fields: Record<string, string>
+  }
+  layout: {
+    source: 'reference_layout' | 'archetype_fallback'
+    confidence: number | null
+    media?: CarouselAiGuidanceValue<CarouselNormalizedBox>
+    headline: CarouselAiGuidanceValue<CarouselAiTextSlotGuidance>
+    body: CarouselAiGuidanceValue<CarouselAiTextSlotGuidance>
+    background?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['backgroundTreatment']>>
+    overlays: Array<CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['overlayTreatments']>[number]>>
+    dateBadge?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['dateBadge']>>
+    sourceFooter?: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['sourceFooter']>>
+    logo: CarouselAiGuidanceValue<NonNullable<CarouselReferenceLayout['logoSlot']>>
+      | { source: 'layout_reference'; enforcement: 'visual_only' }
+  }
+  colors: {
+    background: CarouselAiGuidanceValue<string>
+    foreground: CarouselAiGuidanceValue<string>
+    accent: CarouselAiGuidanceValue<string>
+  }
+  fonts: {
+    heading: CarouselAiGuidanceValue<CarouselAiFontGuidance>
+    body: CarouselAiGuidanceValue<CarouselAiFontGuidance>
+    accent?: CarouselAiGuidanceValue<CarouselAiFontGuidance>
+  }
+}
+
+function clean(value: string | undefined): string {
+  return (value ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function boundedConfidence(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value)) return null
+  return Math.max(0, Math.min(1, value))
+}
+
+function detectedEnforcement(
+  confidence: number | null | undefined,
+  source: 'reference_layout' | 'archetype_fallback' = 'reference_layout',
+): CarouselAiGuidanceEnforcement {
+  if (source === 'archetype_fallback') return 'visual_only'
+  const bounded = boundedConfidence(confidence)
+  if (bounded != null && bounded >= 0.85) return 'strong'
+  if (bounded != null && bounded >= 0.6) return 'soft'
+  return 'visual_only'
+}
+
+function colorEnforcement(source: BrandColorSource | undefined): {
+  confidence: number | null
+  enforcement: CarouselAiGuidanceEnforcement
+} {
+  if (source === 'manual') return { confidence: 1, enforcement: 'hard' }
+  if (source === 'selected_style') return { confidence: 0.9, enforcement: 'strong' }
+  if (source === 'detected') return { confidence: 0.7, enforcement: 'soft' }
+  if (source === 'legacy') return { confidence: 0.6, enforcement: 'soft' }
+  return { confidence: null, enforcement: 'visual_only' }
+}
+
+function fontEnforcement(provenance: CarouselFontProvenance | undefined): CarouselAiGuidanceEnforcement {
+  if (!provenance) return 'visual_only'
+  if (provenance.selectionSource === 'manual') return 'hard'
+  if (provenance.source === 'workspace_upload' && provenance.exact) return 'hard'
+  if (provenance.selectionSource === 'fallback' || provenance.selectionSource === 'bundled_fallback') {
+    return 'visual_only'
+  }
+  return detectedEnforcement(provenance.confidence)
+}
+
+function fontGuidance(params: {
+  family: string
+  weight?: number
+  provenance?: CarouselFontProvenance
+}): CarouselAiGuidanceValue<CarouselAiFontGuidance> {
+  return {
+    value: {
+      family: params.provenance?.family || params.family,
+      ...(params.weight ? { weight: params.weight } : {}),
+      exact: params.provenance?.exact ?? null,
+      ...(params.provenance?.fallbackReason
+        ? { fallbackReason: params.provenance.fallbackReason }
+        : {}),
+    },
+    source: params.provenance
+      ? `${params.provenance.source}:${params.provenance.selectionSource}`
+      : 'theme_fallback',
+    confidence: boundedConfidence(params.provenance?.confidence),
+    enforcement: fontEnforcement(params.provenance),
+  }
+}
+
+function textSlotGuidance(slot: CarouselTextSlotContract): CarouselAiTextSlotGuidance {
+  return {
+    presence: slot.presence,
+    box: slot.box,
+    align: slot.align,
+    verticalAlign: slot.verticalAlign,
+    targetLines: slot.targetLines,
+    maxLines: slot.maxLines,
+    minWords: slot.minWords,
+    maxWords: slot.maxWords,
+    ...(slot.typography ? { typography: slot.typography } : {}),
+  }
+}
+
+function guidanceValue<T>(params: {
+  value: T
+  source: string
+  confidence?: number | null
+  layoutSource?: 'reference_layout' | 'archetype_fallback'
+}): CarouselAiGuidanceValue<T> {
+  const confidence = boundedConfidence(params.confidence)
+  return {
+    value: params.value,
+    source: params.source,
+    confidence,
+    enforcement: detectedEnforcement(confidence, params.layoutSource),
+  }
+}
+
+export function buildCarouselAiGuidanceContract(params: {
+  input: CarouselRenderInput
+  slide: CarouselRenderSlide
+  typographyResolution?: CarouselTypographyResolution
+}): CarouselAiGuidanceContract {
+  const { input, slide } = params
+  const profile = input.styleProfile ?? DEFAULT_CAROUSEL_STYLE_PROFILE
+  const resolvedSlots = resolveCarouselSlideTextSlots(profile, slide)
+  const referenceLayout = profile.referenceSequence.find(
+    (entry) => entry.position === slide.position,
+  )?.layout
+  const layoutSource = referenceLayout ? 'reference_layout' : 'archetype_fallback'
+  const layoutConfidence = boundedConfidence(referenceLayout?.confidence)
+  const copyFields = Object.fromEntries([
+    ['dateBadge', slide.dateLabel],
+    ['eyebrow', slide.eyebrow],
+    ['headline', slide.headline],
+    ['highlightedPhrase', referenceLayout?.headlineHighlightMode && referenceLayout.headlineHighlightMode !== 'none'
+      ? slide.highlightPhrase
+      : undefined],
+    ['body', slide.body],
+    ['attribution', slide.attribution],
+    ['sourceFooter', slide.sourceLine],
+  ].map(([key, value]) => [key, clean(value)]).filter(([, value]) => value))
+
+  const color = (
+    value: string,
+    role: 'background' | 'text' | 'accent',
+  ): CarouselAiGuidanceValue<string> => {
+    const source = input.theme.colorProvenance?.[role]
+    const resolved = colorEnforcement(source)
+    return {
+      value,
+      source: source ?? 'theme_fallback',
+      confidence: resolved.confidence,
+      enforcement: resolved.enforcement,
+    }
+  }
+
+  const layoutValue = <T>(params: {
+    value: T
+    source: string
+    confidence?: number | null
+    layoutSource?: 'reference_layout' | 'archetype_fallback'
+  }) => {
+    const confidence = boundedConfidence(params.confidence ?? layoutConfidence)
+    const source = params.layoutSource ?? layoutSource
+    return {
+      value: params.value,
+      source: params.source,
+      confidence: source === 'archetype_fallback' ? null : confidence,
+      enforcement: detectedEnforcement(confidence, source),
+    } satisfies CarouselAiGuidanceValue<T>
+  }
+
+  return {
+    version: CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION,
+    policy: 'reference_led',
+    authorityOrder: [
+      'exact_copy_and_user_locks',
+      'selected_layout_reference',
+      'high_confidence_detection',
+      'medium_confidence_detection',
+      'generic_fallbacks',
+    ],
+    slide: {
+      position: slide.position,
+      total: input.slides.length,
+      role: slide.styleArchetypeRole ?? slide.kind,
+    },
+    copy: { enforcement: 'hard', fields: copyFields },
+    layout: {
+      source: layoutSource,
+      confidence: layoutConfidence,
+      ...(referenceLayout?.mediaBox
+        ? {
+            media: layoutValue({
+              value: referenceLayout.mediaBox,
+              source: 'reference_layout.media',
+              layoutSource: 'reference_layout',
+            }),
+          }
+        : {}),
+      headline: layoutValue({
+        value: textSlotGuidance(resolvedSlots.headline),
+        source: referenceLayout?.headlineSlot
+          ? 'reference_layout.headline'
+          : 'archetype_fallback.headline',
+        layoutSource: referenceLayout?.headlineSlot ? 'reference_layout' : 'archetype_fallback',
+      }),
+      body: layoutValue({
+        value: textSlotGuidance(resolvedSlots.body),
+        source: referenceLayout?.bodySlot
+          ? 'reference_layout.body'
+          : 'archetype_fallback.body',
+        layoutSource: referenceLayout?.bodySlot ? 'reference_layout' : 'archetype_fallback',
+      }),
+      ...(referenceLayout?.backgroundTreatment
+        ? {
+            background: guidanceValue({
+              value: referenceLayout.backgroundTreatment,
+              source: `reference_layout.background:${referenceLayout.backgroundTreatment.source}`,
+              confidence: referenceLayout.backgroundTreatment.confidence,
+            }),
+          }
+        : {}),
+      overlays: (referenceLayout?.overlayTreatments ?? []).map((overlay) => guidanceValue({
+        value: overlay,
+        source: `reference_layout.overlay:${overlay.source}`,
+        confidence: overlay.confidence,
+      })),
+      ...(referenceLayout?.dateBadge
+        ? {
+            dateBadge: guidanceValue({
+              value: referenceLayout.dateBadge,
+              source: 'reference_layout.date_badge',
+              confidence: referenceLayout.dateBadge.confidence,
+            }),
+          }
+        : {}),
+      ...(referenceLayout?.sourceFooter
+        ? {
+            sourceFooter: guidanceValue({
+              value: referenceLayout.sourceFooter,
+              source: 'reference_layout.source_footer',
+              confidence: referenceLayout.sourceFooter.confidence,
+            }),
+          }
+        : {}),
+      logo: referenceLayout?.logoSlot
+        ? guidanceValue({
+            value: referenceLayout.logoSlot,
+            source: 'reference_layout.logo_slot',
+            confidence: referenceLayout.logoSlot.confidence,
+          })
+        : { source: 'layout_reference', enforcement: 'visual_only' },
+    },
+    colors: {
+      background: color(input.theme.background, 'background'),
+      foreground: color(input.theme.foreground, 'text'),
+      accent: color(input.theme.accent, 'accent'),
+    },
+    fonts: {
+      heading: params.typographyResolution
+        ? {
+            value: {
+              family: params.typographyResolution.selected.family,
+              weight: params.typographyResolution.selected.weight,
+              style: params.typographyResolution.selected.style,
+              sizePx: params.typographyResolution.detected.sizePx,
+              lineHeight: params.typographyResolution.detected.lineHeight,
+              letterSpacingEm: params.typographyResolution.detected.letterSpacingEm,
+              exact: params.typographyResolution.compatibility === 'exact',
+              ...(params.typographyResolution.fallbackReason
+                ? { fallbackReason: params.typographyResolution.fallbackReason }
+                : {}),
+            },
+            source: `typography_resolution:${params.typographyResolution.mode}`,
+            confidence: params.typographyResolution.score / 100,
+            enforcement: params.typographyResolution.enforcement,
+          }
+        : fontGuidance({
+            family: input.theme.headingFontResolvedName ?? input.theme.headingFont,
+            weight: input.theme.headingFontWeight,
+            provenance: input.theme.fontProvenance?.heading,
+          }),
+      body: fontGuidance({
+        family: input.theme.bodyFont,
+        weight: input.theme.bodyFontWeight,
+        provenance: input.theme.fontProvenance?.body,
+      }),
+      ...(input.theme.accentFont
+        ? {
+            accent: fontGuidance({
+              family: input.theme.accentFont,
+              weight: input.theme.accentFontWeight,
+              provenance: input.theme.fontProvenance?.accent,
+            }),
+          }
+        : {}),
+    },
+  }
+}
+
+export function buildCarouselAiReferencePrompt(params: {
+  input: CarouselRenderInput
+  slide: CarouselRenderSlide
+  manifest: CarouselReferenceManifest
+  guidance?: CarouselAiGuidanceContract
+}): string {
+  const { input, slide, manifest } = params
+  const guidance = params.guidance ?? buildCarouselAiGuidanceContract({ input, slide })
+  const roleGuide = manifest.entries.length > 0
+    ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role}`).join('\n')
+    : 'No image references were available; preserve the supplied brand tokens.'
+  const visibleCopy = [
+    ['Date badge', slide.dateLabel],
+    ['Eyebrow', slide.eyebrow],
+    ['Headline', slide.headline],
+    ['Highlighted phrase', slide.highlightPhrase],
+    ['Body', slide.body],
+    ['Attribution', slide.attribution],
+    ['Source footer', slide.sourceLine],
+  ].filter(([, value]) => clean(value)).map(([label, value]) => `${label}: ${clean(value)}`).join('\n')
+
+  return `Create one finished editorial Instagram carousel slide at 1080 x 1350 pixels (4:5 portrait).
+
+REFERENCE-LED AUTHORITY POLICY:
+1. Exact supplied copy and user-locked settings are hard constraints.
+2. The selected LAYOUT reference image is the primary visual source of truth.
+3. High-confidence detected guidance clarifies the reference.
+4. Medium-confidence guidance is approximate only.
+5. Generic fallbacks apply only when the reference and stronger evidence are silent.
+
+Detected measurements never replace the attached layout reference. When a detected value visibly conflicts with the layout reference, follow the reference unless that value is marked hard. Values marked strong should be followed closely, soft values are approximate anchors, and visual_only values must be inferred from the reference rather than enforced numerically.
+
+The references are role-labelled below. Reproduce the LAYOUT reference's composition, spacing, typography hierarchy, color treatment, overlays, gradients, dividers, logo SLOT placement, and copy density for this exact slide position. STYLE references may clarify recurring visual language. The CONTENT reference is the hard source of truth for the photograph and every depicted person.
+
+CONTENT IMAGE FIDELITY — HARD CONSTRAINT:
+- Preserve the CONTENT reference's actual photographic subject and scene. Do not reinterpret, regenerate, beautify, replace, or invent the person or environment.
+- Preserve facial identity and facial geometry, expression, apparent age, skin tone, hairstyle, body shape, pose, hand choice and position, finger geometry, gaze, clothing, accessories, and visible objects.
+- Do not mirror the person, change which hand is raised, change the gesture, make the subject smile, or synthesize a different camera moment.
+- Cropping, proportional scaling, masking, and non-destructive color treatment are allowed only when needed to fit the LAYOUT composition. They must not change the subject's features or scene contents.
+- When CONTENT conflicts with LAYOUT or STYLE about a person, pose, clothing, room, or photographic detail, CONTENT always wins. LAYOUT controls placement, not identity or reality.
+
+BRAND ISOLATION — HARD CONSTRAINT:
+- LAYOUT, STYLE, and CONTENT references are forbidden sources of brand identity. Ignore and remove their logos, publisher names, watermarks, mastheads, initials, slogans, and brand marks.
+- A logo visible inside a LAYOUT or STYLE reference defines placement only. It is a placeholder, not artwork to reproduce.
+- Only the image explicitly labelled LOGO is the workspace's approved brand mark. If a LOGO reference exists, use only that exact mark without retyping, redrawing, translating, restyling, or combining it with a reference publisher's mark.
+- When STRUCTURED GUIDANCE includes layout.logo.value.box, place the approved LOGO inside that exact normalized box. Do not move it toward the subject, panel, or page centre.
+- If no LOGO reference exists, leave the logo slot empty. Never invent a logo and never use a template/reference logo as fallback.
+- The final image must not contain any residual template publisher branding underneath or beside the workspace logo.
+
+${roleGuide}
+
+Slide position: ${slide.position} of ${input.slides.length}
+Slide role: ${slide.styleArchetypeRole ?? slide.kind}
+Brand: ${clean(input.theme.brandName)}
+
+VISIBLE COPY. This block is exact and hard. Render only fields that contain text. Spell every supplied character exactly and do not add captions, labels, footers, dates, swipe prompts, or decorative words that are absent here. Brand marks are governed only by the BRAND ISOLATION rules above:
+${visibleCopy || '(No visible copy supplied.)'}
+
+STRUCTURED GUIDANCE. Coordinates are normalized from 0 to 1. Apply each value according to its enforcement label and the authority policy above:
+${JSON.stringify(guidance, null, 2)}
+
+Hard constraints:
+- One complete flat social graphic, not a mockup, screenshot, poster hanging in a room, or UI preview.
+- Preserve the reference's empty regions and image/text proportions instead of filling space with invented elements.
+- Do not add any words beyond the visible copy block.
+- Keep all required text inside safe margins and legible at mobile size.
+- If a reference conflicts with the exact supplied copy, preserve its geometry and replace its words with the supplied copy.
+- Never reproduce branding from LAYOUT, STYLE, or CONTENT references; only the explicit LOGO reference is approved brand artwork.
+- Treat the CONTENT photograph as preserved source material, not a prompt to create a similar photograph.
+- STRUCTURED GUIDANCE fonts.heading is the only font-family authority for the headline. Do not combine it with another reference or theme font.
+- Follow fonts.heading.style exactly. When it is normal, keep the headline upright and do not invent italic styling. Do not introduce cursive, script, brush, or handwritten styling unless fonts.heading.family explicitly names such a family.
+- Preserve the detected font size, weight, line height, letter spacing, target line count, and text box. Reduce size only as much as required to fit the exact copy safely.
+- Colour a headline phrase with the accent only when copy.fields.highlightedPhrase is present. Otherwise keep the headline in its specified base colour.
+- Return only the image.`
+}

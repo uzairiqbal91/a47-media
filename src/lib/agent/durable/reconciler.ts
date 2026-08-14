@@ -63,6 +63,12 @@ export interface ReconcilerDeps {
   settleCancellation(taskId: string): Promise<unknown>
   releaseCapacity(taskId: string, claimOwner: string): Promise<unknown>
   escalate(task: ReconciliationTask, kind: AgentReconciliationExceptionKind): Promise<string>
+  /**
+   * Stamp that a reconciliation attempt happened, even a failed one. Required, not optional:
+   * an optional dep here is a dep that silently does not run, and the whole defect this exists
+   * to prevent is a task that never advances.
+   */
+  markReconciliationAttempted(taskId: string, errorId: string): Promise<unknown>
   reportAlert(report: {
     taskId: string
     action: ReconciliationAction
@@ -94,6 +100,25 @@ function isExpired(value: string | null, now: Date): boolean {
 
 function terminalWorkflowStatus(status: WorkflowRunStatus): boolean {
   return status.status === 'completed' || status.status === 'failed' || status.status === 'cancelled'
+}
+
+/**
+ * Did this error mean "the Workflow store has no such run"?
+ *
+ * Checked by NAME first — @workflow/core throws `WorkflowRunNotFoundError`, and the production
+ * stack confirms the name survives the bundler (`Error [WorkflowRunNotFoundError]: Workflow run
+ * "wrun_…" not found`). The message pattern is a deliberate second arm, not belt-and-braces: a
+ * minifier that renames the class would otherwise turn this predicate silently false, and a
+ * false here does not fail loudly — it re-throws, and the task goes back to wedging the queue.
+ *
+ * Deliberately NOT matching on "not found" alone: plenty of unrelated failures say that, and
+ * treating one of those as terminal would settle a task whose run is alive.
+ */
+function isWorkflowRunNotFound(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { name, message } = error as { name?: unknown; message?: unknown }
+  if (name === 'WorkflowRunNotFoundError') return true
+  return typeof message === 'string' && /workflow run .*not found/i.test(message)
 }
 
 function exceptionKind(task: ReconciliationTask): AgentReconciliationExceptionKind {
@@ -189,6 +214,14 @@ export async function reconcileAgentTasks(
         errorId,
         workflowRunId: task.externalRunId,
       }).catch(() => undefined)
+      // An escalation has to MOVE the task, or the queue never advances past it.
+      //
+      // `reportAlert` writes to the ops-alert table and never touches `agent_tasks`, while
+      // `loadCandidates` orders by `updated_at` ascending. So a task that can only ever throw kept
+      // its original timestamp, led every batch, and threw again — which is how five of them
+      // stayed at the head of the queue for up to 17 days. Stamping the attempt lets the next tick
+      // reach the tasks behind it, whether or not this one was repaired.
+      await deps.markReconciliationAttempted(task.id, errorId).catch(() => undefined)
       results.push({ taskId: task.id, action: 'escalate', outcome: 'escalated', errorId })
     }
   }
@@ -280,18 +313,50 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
       // as observed if no candidate identifier is available.
     },
     async getWorkflowRunStatus(runId) {
-      const run = getRun(runId) as unknown as {
-        status?: Promise<WorkflowRunStatus | string> | (() => Promise<WorkflowRunStatus | string>)
-        getStatus?: () => Promise<WorkflowRunStatus | string>
+      try {
+        const run = getRun(runId) as unknown as {
+          status?: Promise<WorkflowRunStatus | string> | (() => Promise<WorkflowRunStatus | string>)
+          getStatus?: () => Promise<WorkflowRunStatus | string>
+        }
+        // Read the accessor EXACTLY ONCE.
+        //
+        // `Run.status` in @workflow/core is a getter that returns a NEW promise on every access
+        // (`@workflow/core/dist/runtime/run.d.ts:107`). The previous spelling —
+        // `typeof run.status === 'function' ? run.status() : run.status` — touched it twice: the
+        // `typeof` test invoked the getter and threw that promise away, then the else branch
+        // invoked it again for the value. For a run the store had pruned, the discarded promise
+        // rejected with nobody listening, and an unhandled rejection kills the whole serverless
+        // invocation — so the per-task try/catch below caught the SECOND promise and escalated
+        // correctly while the FIRST one took the process down anyway. Every minute, for 17 days.
+        //
+        // The existing default-deps test could not see it: its mock sets `status` to a plain
+        // resolved promise, and reading a plain property twice is harmless. Only a getter
+        // reproduces it.
+        const statusAccessor = run.status
+        const statusValue = typeof statusAccessor === 'function'
+          ? statusAccessor.call(run)
+          : statusAccessor
+        const status = await (statusValue ?? run.getStatus?.() ?? Promise.resolve('running'))
+        if (typeof status !== 'string') return status
+        if (status === 'completed') return { status: 'completed' }
+        if (status === 'failed') return { status: 'failed' }
+        if (status === 'cancelled') return { status: 'cancelled' }
+        if (status === 'pending') return { status: 'queued' }
+        return { status: 'running' }
+      } catch (error) {
+        // A run the Workflow store no longer holds is TERMINAL, not transient. There is nothing
+        // left to resume, so reporting it as `failed` lets the existing settle path finish the
+        // task — which also bumps `updated_at` and moves it off the head of the candidate queue.
+        // Retrying instead is what wedged five tasks between 27 July and 5 August.
+        if (isWorkflowRunNotFound(error)) {
+          return {
+            status: 'failed',
+            errorCode: 'workflow_run_not_found',
+            errorMessage: `Workflow run ${runId} no longer exists; settling the task as failed.`,
+          }
+        }
+        throw error
       }
-      const statusValue = typeof run.status === 'function' ? run.status() : run.status
-      const status = await (statusValue ?? run.getStatus?.() ?? Promise.resolve('running'))
-      if (typeof status !== 'string') return status
-      if (status === 'completed') return { status: 'completed' }
-      if (status === 'failed') return { status: 'failed' }
-      if (status === 'cancelled') return { status: 'cancelled' }
-      if (status === 'pending') return { status: 'queued' }
-      return { status: 'running' }
     },
     async mirrorWorkflowTerminal(taskId, status) {
       const patch = status.status === 'completed'
@@ -308,6 +373,14 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
             : { last_reconciled_at: new Date().toISOString() }
       const { error } = await service.from('agent_tasks').update(patch).eq('id', taskId)
       if (error) throw new Error(`mirror workflow terminal: ${error.message}`)
+    },
+    async markReconciliationAttempted(taskId, errorId) {
+      // `last_reconciled_at` is the human-readable record; the ordering column `updated_at` is
+      // moved by the `set_agent_tasks_updated_at` trigger as a side effect of any write here.
+      await service.from('agent_tasks').update({
+        last_reconciled_at: new Date().toISOString(),
+        reconciliation_reason: `escalated_${errorId}`,
+      }).eq('id', taskId)
     },
     async resumeWait(taskId, reason, waitSequence) {
       await service.from('agent_tasks').update({

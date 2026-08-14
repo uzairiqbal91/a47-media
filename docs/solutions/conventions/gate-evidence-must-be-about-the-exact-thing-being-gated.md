@@ -48,7 +48,7 @@ instead — invisibly, because the piece it produced looked fine.
 
 The gate's stated guarantee is narrow and load-bearing. `runAgentLoop` owns one
 `TurnUrlState` per turn and passes it by reference into every tool executor
-(`src/lib/agent/agent-tools.ts:127-142`); the loop writes the URLs detected in the
+(`src/lib/agent/agent-tools.ts:138-153`); the loop writes the URLs detected in the
 operator's own message, executors mark them from their own **server-side** results, and —
 in the file's own words — "nothing the model puts in a tool argument can mark a URL
 resolved."
@@ -191,9 +191,9 @@ cues means "I can't tell," so the gate blocked a perfectly clear instruction and
 operator a question they had already answered (session history). A later review of the same
 logic in PR #460 derived the other half — the slug case — from first principles.
 
-Fixed with `operatorProse()` (`src/lib/agent/agent-tools.ts:241-243`), which strips every
-URL before matching, and a Unicode-aware whole-word `hasCue` (`:252-257`), consumed at
-`:277-288`:
+Fixed with `operatorProse()` (`src/lib/agent/agent-tools.ts:252-254`), which strips every
+URL before matching, and a Unicode-aware whole-word `hasCue` (`:263-268`), consumed at
+`:288-299`:
 
 ```ts
 function operatorProse(message: string): string {
@@ -211,13 +211,13 @@ every test stayed green. The measured defect and the whole-word rule are pinned 
 
 ENG-176 B taught `read_image_url` to resolve a social post page to its underlying image via
 Apify, which makes `fetchUrl` diverge from the pasted `url`
-(`src/lib/agent/agent-tools.ts:2229-2234`). The magic-byte gate in `rehostExternalImage`
+(`src/lib/agent/agent-tools.ts:2656-2663`). The magic-byte gate in `rehostExternalImage`
 still proved raster bytes — but for the *resolved image*, while the code marked the *pasted
 page* `reference_routed`. A post the operator meant as a source would leave the gate with
 nothing read and nothing cited.
 
 ```ts
-// src/lib/agent/agent-tools.ts:2341
+// src/lib/agent/agent-tools.ts:2768
 if (!resolvedFrom) markTurnUrl(context?.urls, url, 'reference_routed')
 ```
 
@@ -230,7 +230,7 @@ gate keeps blocking until the source reader or the operator settles it.
 was treated as image bytes, took the `reference_routed` short-circuit, and left the gate
 with no read at all. Query strings carry filenames constantly — share cards, tracking, CDN
 hints — so this is an ordinary URL, not a contrived one. Fixed by matching the parsed
-`pathname` (`src/lib/agent/agent-tools.ts:149-166`, used at `:280`):
+`pathname` (`src/lib/agent/agent-tools.ts:160-177`, used at `:291`):
 
 ```ts
 function hasNonTextPath(url: string): boolean {
@@ -290,7 +290,7 @@ reads the per-turn research outcome, and `executeResearchTopic` recorded `'factu
 unconditionally. So "paste a post, then make a video about it" wrote `content_class:
 'factual'` and cleared the publish gate — on the one surface where nobody re-reads the
 sources. Six reviewers converged on it. Fixed by recording the outcome from the same signal
-(`src/lib/agent/agent-tools.ts:643-647`):
+(`src/lib/agent/agent-tools.ts:957-961`):
 
 ```ts
 if (context?.research) {
@@ -335,6 +335,12 @@ other than the property it named.
   *thing*. That one: correct evidence about the right thing, at the wrong *time* — the value is
   transformed after the gate clears it. Read as a pair; that doc carries the review checklist for a
   publish surface.
+- [A proxy predicate becomes a silent no-op when the schema grows](../logic-errors/a-proxy-predicate-becomes-a-silent-no-op-when-the-schema-grows.md)
+  — the **predicate twin**. Lines 1-3 all pass: same resource, real evidence, and it is a fact about
+  that resource. What expired is the equivalence between the property observed (`IS NULL` / `=== ''`
+  — "was this ever written") and the property needed ("is this still what the producer emits"), the
+  moment the producer gained fields. After line 4, ask line 5: **would this predicate still answer
+  the same question if the thing it reads grew a field?**
 - [A surface that accepts a source but only takes a query discards the source](a-surface-that-accepts-a-source-but-only-takes-a-query-discards-the-source.md)
   — the sibling from the same ENG-176 PRs, one layer upstream. That doc is about the source
   never reaching a tool at all; this one is about checks that *do* receive something and

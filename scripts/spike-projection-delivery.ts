@@ -717,6 +717,7 @@ async function run(n: number) {
   ARM_HEADS.G_real_derivation = renderConstraintsBlock({
     constraints: derived,
     provenance: 'confirmed',
+    confirmationCoverage: 'complete',
     confirmedForVersionId: null,
   })
   console.log('arm G derived from the live lens:', JSON.stringify(derived))

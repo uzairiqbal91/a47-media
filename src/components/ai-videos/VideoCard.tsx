@@ -114,7 +114,7 @@ function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick:
 // ── Failed Card ──────────────────────────────────────────────
 
 function FailedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
-  const { label } = categorizeVideoError(video.error_message)
+  const { label } = categorizeVideoError(video.error_message, video.model)
 
   return (
     <CardShell onClick={onClick} className="bg-destructive/5 border-destructive/20">

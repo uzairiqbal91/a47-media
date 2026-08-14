@@ -60,8 +60,10 @@ describe('<EditorialGuidelineEditor>', () => {
     // Plus any Add buttons inside expanded sections — but nothing is
     // expanded yet, so trigger count == spec length.
     expect(triggers.length).toBe(EDITORIAL_GUIDELINE_SECTION_SPEC.length)
-    // 15 original + §16–§19 (brand research, U17) + 4 appendices.
-    expect(EDITORIAL_GUIDELINE_SECTION_SPEC.length).toBe(23)
+    // ENG-241: seven sections, down from 23. The operator form shrinking IS the deliverable, so
+    // this number is asserted rather than derived — `editorial-guideline-schema.test.ts` owns
+    // which eight, this owns "the editor renders exactly what the spec declares, no more".
+    expect(EDITORIAL_GUIDELINE_SECTION_SPEC.length).toBe(7)
   })
 
   it('renders the section number + title in each trigger', () => {
@@ -75,39 +77,29 @@ describe('<EditorialGuidelineEditor>', () => {
         onError={vi.fn()}
       />
     )
+    // First, last, and one from the middle — the numbering is GAPPED (3, 4, 9, 10, 14, 15, 17)
+    // because section ids are embedded in every stored payload and may never be renumbered.
     expect(
-      screen.getByRole('button', { name: /1\. Client identity/i })
+      screen.getByRole('button', { name: /3\. Beats — operational priorities/i })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: /13\. Distribution/i })
+      screen.getByRole('button', { name: /10\. Commercial & political guardrails/i })
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: /A\. What A47 commits to/i })
+      screen.getByRole('button', { name: /17\. Competitive landscape/i })
     ).toBeInTheDocument()
   })
 
-  it('§13 fields render the "Handled offline" placeholder, not an input', () => {
-    render(
-      <EditorialGuidelineEditor
-        workspaceId="w1"
-        guidelineId="g1"
-        payload={emptyPayload()}
-        version={1}
-        onPatch={vi.fn()}
-        onError={vi.fn()}
-      />
-    )
-    expandSection(/13\. Distribution/i)
-    // Five §13 fields all rendered as the same "handled offline" prose.
-    const placeholders = screen.getAllByText(
-      /Handled offline by the technical team\./i
-    )
-    expect(placeholders.length).toBeGreaterThanOrEqual(5)
-  })
+  // REMOVED by ENG-241: '§13 fields render the "Handled offline" placeholder, not an input'.
+  // §13 was the only `needs_tech_only` section and it was deleted, so the placeholder branch has
+  // no field to render and the test could only pass by finding nothing. The branch itself is kept
+  // (re-adding an offline-handled field should be a spec-only edit) and is exercised against an
+  // injected spec in `editorial-guideline-markdown-renderer.test.ts` and
+  // `editorial-guideline-saver-needs-tech-guard.test.ts`.
 
   it('NEEDS_INTERVIEW count badge surfaces when section has > 0 NEEDS_INTERVIEW fields', () => {
-    // §8 (Breaking news rules) defaults 5 fields to NEEDS_INTERVIEW per the
-    // spec. With an empty payload we'll hit the defaultMarker fallback.
+    // §15 defaults 3 of its 4 fields to NEEDS_INTERVIEW per the spec (things_we_always_do is
+    // INFERRED_NEEDS_VALIDATION). With an empty payload we'll hit the defaultMarker fallback.
     render(
       <EditorialGuidelineEditor
         workspaceId="w1"
@@ -120,10 +112,10 @@ describe('<EditorialGuidelineEditor>', () => {
     )
     // Search by partial — Radix concatenates label + chip text.
     expect(
-      screen.getByRole('button', { name: /8\. Breaking news rules/i })
+      screen.getByRole('button', { name: /15\. Standing editorial guidance/i })
     ).toBeInTheDocument()
-    // The badge text "5 needs interview" should be in the trigger.
-    expect(screen.getByText(/5 needs interview/i)).toBeInTheDocument()
+    // §10 and §15 both show "3 needs interview", so assert on count rather than a unique match.
+    expect(screen.getAllByText(/3 needs interview/i).length).toBeGreaterThanOrEqual(2)
   })
 
   it('shows a recovery message instead of crashing when a stored payload lacks sections', () => {
@@ -155,7 +147,7 @@ describe('<EditorialGuidelineEditor>', () => {
         readOnly
       />
     )
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const inputs = screen
       .getAllByRole('textbox')
       .concat(screen.queryAllByRole('spinbutton'))
@@ -179,12 +171,12 @@ describe('<EditorialGuidelineEditor>', () => {
         debounceMs={1000}
       />
     )
-    expandSection(/6\. Voice operational constraints/i)
-    // Pick the first single_line_text input (§6 headline word count target).
+    expandSection(/9\. Sourcing & verification standards/i)
+    // Pick a free_text input (§9 correction policy).
     const input = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
-    fireEvent.change(input, { target: { value: '8-12' } })
+    fireEvent.change(input, { target: { value: 'Inline edit plus a log entry' } })
 
     expect(onPatch).not.toHaveBeenCalled()
 
@@ -196,9 +188,9 @@ describe('<EditorialGuidelineEditor>', () => {
     const [patch, source] = onPatch.mock.calls[0]
     expect(source).toBe('am_inline')
     expect(patch).toEqual({
-      section_6: {
+      section_9: {
         fields: {
-          'section_6.headline_word_count_target': { value: '8-12' },
+          'section_9.correction_policy': { value: 'Inline edit plus a log entry' },
         },
       },
     })
@@ -219,19 +211,19 @@ describe('<EditorialGuidelineEditor>', () => {
         debounceMs={1000}
       />
     )
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const targetInput = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
-    fireEvent.change(targetInput, { target: { value: '8-12' } })
+    fireEvent.change(targetInput, { target: { value: 'Inline edit plus a log entry' } })
     await act(async () => {
       vi.advanceTimersByTime(400)
     })
 
     const maxInput = document.getElementById(
-      'field-section_6-headline_word_count_max'
+      'field-section_9-anonymous_source_policy'
     ) as HTMLInputElement
-    fireEvent.change(maxInput, { target: { value: '14' } })
+    fireEvent.change(maxInput, { target: { value: 'Editor signs off' } })
     await act(async () => {
       vi.advanceTimersByTime(400)
     })
@@ -246,10 +238,10 @@ describe('<EditorialGuidelineEditor>', () => {
     expect(onPatch).toHaveBeenCalledTimes(1)
     const [patch] = onPatch.mock.calls[0]
     expect(patch).toEqual({
-      section_6: {
+      section_9: {
         fields: {
-          'section_6.headline_word_count_target': { value: '8-12' },
-          'section_6.headline_word_count_max': { value: 14 },
+          'section_9.correction_policy': { value: 'Inline edit plus a log entry' },
+          'section_9.anonymous_source_policy': { value: 'Editor signs off' },
         },
       },
     })
@@ -270,11 +262,11 @@ describe('<EditorialGuidelineEditor>', () => {
         debounceMs={1000}
       />
     )
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const input = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
-    fireEvent.change(input, { target: { value: '8-12' } })
+    fireEvent.change(input, { target: { value: 'Inline edit plus a log entry' } })
 
     // Mid-debounce — saver hasn't fired yet
     await act(async () => {
@@ -288,9 +280,9 @@ describe('<EditorialGuidelineEditor>', () => {
     const [patch, source] = onPatch.mock.calls[0]
     expect(source).toBe('am_inline')
     expect(patch).toEqual({
-      section_6: {
+      section_9: {
         fields: {
-          'section_6.headline_word_count_target': { value: '8-12' },
+          'section_9.correction_policy': { value: 'Inline edit plus a log entry' },
         },
       },
     })
@@ -327,11 +319,11 @@ describe('<EditorialGuidelineEditor>', () => {
         debounceMs={500}
       />
     )
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const input = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
-    fireEvent.change(input, { target: { value: '8-12' } })
+    fireEvent.change(input, { target: { value: 'Inline edit plus a log entry' } })
 
     await act(async () => {
       vi.advanceTimersByTime(500)
@@ -366,11 +358,11 @@ describe('<EditorialGuidelineEditor>', () => {
     // No warning before any save.
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const input = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
-    fireEvent.change(input, { target: { value: '8-12' } })
+    fireEvent.change(input, { target: { value: 'Inline edit plus a log entry' } })
     await act(async () => {
       vi.advanceTimersByTime(500)
     })
@@ -407,9 +399,9 @@ describe('<EditorialGuidelineEditor>', () => {
         debounceMs={500}
       />
     )
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const input = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
 
     fireEvent.change(input, { target: { value: 'first' } })
@@ -443,11 +435,11 @@ describe('<EditorialGuidelineEditor>', () => {
         debounceMs={500}
       />
     )
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const input = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
-    fireEvent.change(input, { target: { value: '8-12' } })
+    fireEvent.change(input, { target: { value: 'Inline edit plus a log entry' } })
     await act(async () => {
       vi.advanceTimersByTime(500)
     })
@@ -472,11 +464,11 @@ describe('<EditorialGuidelineEditor>', () => {
         debounceMs={500}
       />
     )
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const input = document.getElementById(
-      'field-section_6-headline_word_count_target'
+      'field-section_9-correction_policy'
     ) as HTMLInputElement
-    fireEvent.change(input, { target: { value: '8-12' } })
+    fireEvent.change(input, { target: { value: 'Inline edit plus a log entry' } })
     await act(async () => {
       vi.advanceTimersByTime(500)
     })
@@ -534,11 +526,11 @@ describe('<EditorialGuidelineEditor>', () => {
       />,
     )
 
-    expandSection(/6\. Voice operational constraints/i)
+    expandSection(/9\. Sourcing & verification standards/i)
     const firstInput = document.getElementById(
-      'field-section_6-headline_word_count_target',
-    ) as HTMLInputElement
-    fireEvent.change(firstInput, { target: { value: '8-12' } })
+      'field-section_9-correction_policy',
+    ) as HTMLTextAreaElement
+    fireEvent.change(firstInput, { target: { value: 'Inline edit plus a log entry' } })
 
     // Fire the first debounced save; it hangs on the unresolved promise.
     await act(async () => {
@@ -549,9 +541,9 @@ describe('<EditorialGuidelineEditor>', () => {
     // Field keys in the patch shape are full dot-notation (sectionId.fieldKey)
     // per handleFieldChange — NOT the bare field name.
     expect(firstCallPatch).toMatchObject({
-      section_6: {
+      section_9: {
         fields: expect.objectContaining({
-          'section_6.headline_word_count_target': { value: '8-12' },
+          'section_9.correction_policy': { value: 'Inline edit plus a log entry' },
         }),
       },
     })
@@ -564,14 +556,13 @@ describe('<EditorialGuidelineEditor>', () => {
       await Promise.resolve()
     })
 
-    // Type into a different field — the next save should include BOTH the
-    // re-armed snapshot AND the new keystroke. section_2 is used here simply
-    // because it has a distinct single_line_text field to type into.
-    expandSection(/2\. Lens onboarding audit trail/i)
+    // Type into a field in a DIFFERENT section — the next save must include BOTH the re-armed
+    // snapshot AND the new keystroke, which is only visible if the two live in separate sections.
+    expandSection(/15\. Standing editorial guidance/i)
     const secondInput = document.getElementById(
-      'field-section_2-onboarding_interview_duration',
-    ) as HTMLInputElement
-    fireEvent.change(secondInput, { target: { value: '45 minutes' } })
+      'field-section_15-red_lines',
+    ) as HTMLTextAreaElement
+    fireEvent.change(secondInput, { target: { value: 'Never name a minor' } })
 
     await act(async () => {
       vi.advanceTimersByTime(500)
@@ -582,14 +573,14 @@ describe('<EditorialGuidelineEditor>', () => {
     // The original field's typing must still be there (re-armed) alongside
     // the newly-typed field.
     expect(secondCallPatch).toMatchObject({
-      section_6: {
+      section_9: {
         fields: expect.objectContaining({
-          'section_6.headline_word_count_target': { value: '8-12' },
+          'section_9.correction_policy': { value: 'Inline edit plus a log entry' },
         }),
       },
-      section_2: {
+      section_15: {
         fields: expect.objectContaining({
-          'section_2.onboarding_interview_duration': { value: '45 minutes' },
+          'section_15.red_lines': { value: 'Never name a minor' },
         }),
       },
     })

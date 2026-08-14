@@ -40,14 +40,8 @@ The JSON object has this top-level shape:
 {
   "schema_version": 1,
   "sections": {
-    "section_1": { "fields": { "<field_key>": { "value": <value>, "marker": "<StatusMarker>" }, ... } },
-    "section_2": { "fields": { ... } },
+    "<section_id>": { "fields": { "<field_key>": { "value": <value>, "marker": "<StatusMarker>" }, ... } },
     ...
-    "section_15": { "fields": { ... } },
-    "appendix_a": { "fields": { ... } },
-    "appendix_b": { "fields": { ... } },
-    "appendix_c": { "fields": { ... } },
-    "appendix_d": { "fields": { ... } }
   },
   "question_set": null,
   "transcript_draft": null,
@@ -56,8 +50,11 @@ The JSON object has this top-level shape:
 
 Hard rules for the JSON shape:
 
-1. EVERY section_1 ... section_15 plus appendix_a ... appendix_d MUST be
-   present, even if every field's marker is NEEDS_INTERVIEW.
+1. The SECTION_SPEC block in the user message is the ONLY list of sections
+   and field keys. EVERY section it names MUST be present, even if every
+   field's marker is NEEDS_INTERVIEW. Emit NO section it does not name —
+   the prose above describes a longer historical template, and any section
+   or field of that template which SECTION_SPEC omits has been deleted.
 
 2. Each field entry has exactly two required keys: \`value\` and \`marker\`.
    \`value\` shape MUST match the control kind for that field:
@@ -74,9 +71,10 @@ Hard rules for the JSON shape:
    "confirmed by AM". Do NOT emit "confirmed" markers from the seeder —
    those only come from later interview / AM edits.
 
-4. Section 13 (Distribution) fields MUST ALL carry \`marker: "NEEDS_TECH"\`
-   and \`value: null\` (or an empty string). Distribution credentials are
-   handled offline by engineering.
+4. Any field SECTION_SPEC marks \`alwaysMarker: "NEEDS_TECH"\` MUST carry
+   \`marker: "NEEDS_TECH"\` and \`value: null\` (or an empty string) — it is
+   handled offline by engineering. No field carries this today; the rule
+   stands so a future one needs no prompt change.
 
 5. \`question_set\`, \`transcript_draft\`, and \`last_extraction_at\` MUST be
    \`null\` on a fresh seeder run. They are populated by later pipeline
@@ -86,9 +84,9 @@ Hard rules for the JSON shape:
    the \`SECTION_SPEC\` block. Emit EXACTLY those field keys under each
    section. Do NOT invent additional keys. If a field's value cannot be
    inferred from inputs, emit it with the marker that best describes its
-   status (NEEDS_INTERVIEW for business decisions, NEEDS_TECH for §13,
-   DEFAULT_APPLIED when a documented default applies, INFERRED /
-   INFERRED_NEEDS_VALIDATION when grounded in the inputs).
+   status (NEEDS_INTERVIEW for business decisions, DEFAULT_APPLIED when a
+   documented default applies, INFERRED / INFERRED_NEEDS_VALIDATION when
+   grounded in the inputs).
 
 7. Output JSON ONLY. No markdown fences, no commentary, no trailing prose.
 `

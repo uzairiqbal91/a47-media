@@ -17,6 +17,11 @@
     "eval:agent-video-routing": "node --import tsx scripts/evaluate-agent-video-routing.ts",
     "eval:agent-media-routing": "node --import tsx scripts/evaluate-agent-media-routing.ts",
     "test:routing-eval": "vitest run src/lib/agent/routing",
+    "fonts:catalog:dry-run": "tsx scripts/seed-system-font-catalog.ts",
+    "fonts:catalog:apply": "tsx scripts/seed-system-font-catalog.ts --apply",
+    "fonts:catalog:apply:staging": "tsx scripts/seed-system-font-catalog.ts --apply --target=staging",
+    "fonts:catalog:apply:main": "tsx scripts/seed-system-font-catalog.ts --apply --target=main",
+    "fonts:bundle:inventory": "node --import tsx scripts/inventory-bundled-carousel-fonts.ts",
     "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs"
   },
   "dependencies": {
@@ -78,6 +83,7 @@
     "motion": "^12.34.1",
     "next": "16.2.6",
     "pg": "8.22.0",
+    "pptxgenjs": "^4.0.1",
     "puppeteer": "^24.40.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

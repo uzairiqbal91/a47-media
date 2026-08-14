@@ -39,6 +39,7 @@ import {
   withConstraintEnforcementRecord,
 } from './enforce-constraints'
 import { LENS_CONSTRAINT_PATTERN_IDS, type LensViolation } from './lens-constraints-rules'
+import { furnitureRegressions } from './furniture-parity'
 import { filterFieldsAtSeam } from './seam'
 import { SEAM_CEILINGS } from './seam-ceilings'
 
@@ -79,6 +80,28 @@ const FIXED = [
   'What do you think?',
   'Subscribe for more.',
 ].join('\n\n')
+
+describe('opening-summary repair boundary', () => {
+  it('keeps generic list parity strict for arbitrary opening-list edits', () => {
+    const openingSummary = [
+      '# Oil and the United Arab Emirates',
+      '',
+      '- Oil revenue still supports public investment.',
+      '- Production capacity informs planning choices.',
+      '- Export income connects the sector to trade.',
+      '',
+      'Oil remains central to the United Arab Emirates economy.',
+    ].join('\n')
+    const arbitraryEdit = openingSummary.replace(
+      'Production capacity informs planning choices.',
+      'Production capacity solves every economic question.',
+    )
+
+    // Article-requirement correction owns its deliberately narrow opening-summary exception.
+    // The generic prose-enforcement fidelity gate must keep refusing an arbitrary list mutation.
+    expect(furnitureRegressions(openingSummary, arbitraryEdit)).toContain('list-items')
+  })
+})
 
 /**
  * ENG-270 review F13 — the stub answers through the SHIPPED contract, not the fallback.
@@ -1153,8 +1176,13 @@ describe('R43 — thresholds from resolveWriterConstraints; the deriver is unrea
     version_number: 3,
     writer_max_sentence_words: 17,
     writer_max_paragraph_sentences: 3,
+    writer_max_paragraph_words: 45,
     writer_forbid_body_questions: true,
     writer_forbid_body_exclamations: false,
+    writer_opening_summary_enabled: true,
+    writer_opening_summary_bullet_count: 3,
+    writer_opening_summary_max_words_per_bullet: 35,
+    writer_research_posture: 'evergreen',
     writer_constraints_confirmed_at: '2026-08-01T00:00:00.000Z',
     writer_constraints_confirmed_by: 'user-1',
     writer_constraints_confirmed_by_name: 'An Operator',
@@ -1559,53 +1587,111 @@ describe('a decline always writes a record (ENG-269)', () => {
   })
 })
 
-/**
- * ENG-269 — the veto predicate wired to the loop, executably.
- *
- * The suite above passes `articleText` directly, which proves the LOOP honours the answer but not
- * that the answer comes from the right question. The issue's own verification is a mutation on
- * `isArticleTextRequest`, so at least one test has to run the real predicate over a real
- * `format_intent.description` — the same expression `pipeline.ts` passes.
- */
-describe('the article veto reaches the loop from format_intent (ENG-269)', () => {
-  const enforceFor = (description: string | null | undefined, m = model([asBody(FIXED)])) =>
-    enforce({ articleText: isArticleTextRequest(description) }, m.fn)
+describe('the structured article decision reaches the enforcement loop', () => {
+  const enforceFor = (
+    intent: Parameters<typeof isArticleTextRequest>[0]['intent'],
+    formatSpecName = 'Custom Text',
+    m = model([asBody(FIXED)]),
+  ) => enforce({
+    articleText: isArticleTextRequest({ intent, formatSpecName }),
+  }, m.fn)
 
-  it('the production example: "Viral tweet thread… series of connected tweets" records not-article-text', async () => {
-    // The description that cost the debugging time, verbatim in shape from the `takaful emarat` run.
-    // Mutation that kills this: make `isArticleTextRequest` always return true.
+  it('explicit non-article intent skips a tweet thread without inspecting its description', async () => {
     const m = model([asBody(FIXED)])
-    const result = await enforceFor(
-      'Viral tweet thread about the new takaful product — a series of connected tweets',
-      m,
-    )
+    const result = await enforceFor({
+      modality: 'text',
+      description: 'An article-style viral tweet thread',
+      textKind: 'non_article',
+    }, 'Custom Text', m)
+
     expect(result.record.outcome).toBe('not-article-text')
     expect(m.fn).not.toHaveBeenCalled()
     expect(result.text).toBe(PIECE)
   })
 
-  it('a video script records it too — bracketed cues are the deliverable, not prose', async () => {
-    const result = await enforceFor('A 60-second video script with a shot list for the launch')
+  it('explicit non-article intent skips a video script whose cues must remain intact', async () => {
+    const result = await enforceFor({
+      modality: 'text',
+      description: 'A 60-second video script with a shot list for the launch',
+      textKind: 'non_article',
+    })
     expect(result.record.outcome).toBe('not-article-text')
   })
 
-  it('an ordinary news topic still enforces — the veto is not eating articles', async () => {
-    const result = await enforceFor('Bank Negara holds the overnight policy rate at 3.00%')
+  it('explicit article intent enforces an article whose subject is a Python script', async () => {
+    const result = await enforceFor({
+      modality: 'text',
+      description: 'An article about the Python script behind the outage',
+      textKind: 'article',
+    })
     expect(result.record.outcome).toBe('enforced')
   })
 
-  it('a run with NO description resolves to article — and that is a KNOWN BOUND, not a guarantee', async () => {
-    // `isArticleTextRequest(undefined)` returns true, so a run without `format_intent` is treated
-    // as an article. The first version of this test called that "an article by construction",
-    // which is false and worth correcting rather than restating: the fixed-spec text catalogue
-    // still contains `LinkedIn Post` and `Tweet Thread N`, and a fixed-spec run carries no
-    // `format_intent` at all — so the veto never sees them. A Tweet Thread escapes for an
-    // unrelated reason (no resolvable article body); a LinkedIn Post does not.
-    //
-    // In scope for THIS issue is only that the decision is recorded. Narrowing the veto itself is
-    // `article-text-format.ts`'s business and ENG-269 puts it out of scope in as many words; the
-    // structural fix it names — a `format_intent.text_kind` from the agent — is the real answer.
-    const result = await enforceFor(undefined)
+  it('preserves fixed Blog classification but excludes fixed Newsletter', async () => {
+    await expect(enforceFor(undefined, 'Blog Post Long'))
+      .resolves.toMatchObject({ record: { outcome: 'enforced' } })
+    await expect(enforceFor(undefined, 'Newsletter'))
+      .resolves.toMatchObject({ record: { outcome: 'not-article-text' } })
+  })
+})
+
+
+describe('the pre-edit original is kept exactly when it would otherwise be lost (ENG-272)', () => {
+  // WHY. Enforcement rewrites real client articles on every workspace, and the record kept only
+  // counts — so for every piece the loop actually changed, the writer's original was destroyed and
+  // `content_outputs` held the edited body. That is the one population worth measuring voice
+  // fidelity on, and it was the one population with nothing to compare against. ENG-270's replay
+  // only worked because its whole corpus was `original-kept`, i.e. the case where nothing moved.
+
+  it('an EDIT keeps the original verbatim, and it is not the shipped text', async () => {
+    const m = model([asBody(FIXED)])
+    const result = await enforce({}, m.fn)
+
     expect(result.record.outcome).toBe('enforced')
+    expect(result.changed).toBe(true)
+    // Mutation that kills this: setting `originalText: null` on the replacing branch.
+    expect(result.record.originalText).toBe(PIECE)
+    // The point of keeping it: the pair is recoverable. If these were equal it would be useless.
+    expect(result.record.originalText).not.toBe(result.text)
+  })
+
+  it('an IMPROVED (still-dirty) edit keeps it too — the residue does not make the pair worthless', async () => {
+    // A candidate that removes some but not all violations still REPLACES the writer's text, so it
+    // loses the original exactly as an `enforced` one does.
+    const partial = FIXED.replace(
+      'The fourth body paragraph is tidier.',
+      'The fourth body paragraph is somewhat tidier than before but this particular sentence still runs on well past the twenty word limit set here.',
+    )
+    const m = model([asBody(partial), asBody(partial)])
+    const result = await enforce({}, m.fn)
+
+    expect(result.record.outcome).toBe('improved')
+    expect(result.record.originalText).toBe(PIECE)
+  })
+
+  it('a CLEAN piece stores nothing — the persisted body already IS the original', async () => {
+    const result = await enforce({ text: FIXED }, model([]).fn)
+    expect(result.record.outcome).toBe('clean')
+    // Mutation that kills this: storing the original unconditionally. That would duplicate
+    // kilobytes per run to say nothing, on the majority of runs.
+    expect(result.record.originalText).toBeNull()
+  })
+
+  it('ORIGINAL-KEPT stores nothing, for the same reason', async () => {
+    // Nothing survived the gate, so the writer's text ships untouched.
+    const m = model([asBody('too short'), asBody('still too short')])
+    const result = await enforce({}, m.fn)
+    expect(result.record.outcome).toBe('original-kept')
+    expect(result.record.originalText).toBeNull()
+    expect(result.text).toBe(PIECE)
+  })
+
+  it('is never truncated — a clipped original cannot be paired but still looks usable', async () => {
+    const m = model([asBody(FIXED)])
+    const result = await enforce({}, m.fn)
+    // Mutation that kills this: a `.slice(0, N)` on the stored value. The failure it prevents is
+    // silent — a truncated original yields a plausible-but-wrong fidelity score rather than an
+    // obviously missing field.
+    expect(result.record.originalText).toHaveLength(PIECE.length)
   })
 })

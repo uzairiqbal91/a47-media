@@ -18,7 +18,7 @@ import { SupabaseClient } from '@supabase/supabase-js'
 import { submitSeedanceJob, submitSeedance2Job } from '@/lib/ai/ai-video-providers'
 import { withConstraintTail } from '@/lib/ai/seedance-prompt-kit'
 import type { SeedanceOptions, Seedance2Options } from '@/lib/ai/ai-video-providers'
-import { isSeedance2, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
+import { isModelReadyForSubmission, isSeedance2, isValidModelId, AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 import { submitWanJob, buildWanInput, buildWanOptions } from '@/lib/ai/dashscope-video-provider'
 import type { WanModel } from '@/lib/ai/dashscope-video-provider'
 import { submitKlingJob, classifyKlingFailure, klingSubmitOptionsFromStored, type KlingModelId } from '@/lib/ai/kling-video-provider'
@@ -138,6 +138,10 @@ export async function drainPendingJobs(client: SupabaseClient): Promise<DrainRes
 
   // 4. Submit each pending row to its provider
   for (const row of pendingRows) {
+    if (!isValidModelId(row.model) || !isModelReadyForSubmission(row.model)) {
+      result.skipped++
+      continue
+    }
     const rowProvider = (row as Record<string, unknown>).provider as string | undefined
     if (!rowProvider || !(DRAINED_PROVIDERS as readonly string[]).includes(rowProvider)) {
       console.error(`[drain] Invalid or missing provider '${rowProvider}' for job ${row.id}, skipping`)

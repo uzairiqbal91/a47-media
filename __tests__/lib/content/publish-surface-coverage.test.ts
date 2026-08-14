@@ -43,6 +43,9 @@ vi.mock('@/lib/social/post-helpers', async (io) => ({
   ...(await io<typeof import('@/lib/social/post-helpers')>()),
   tryClaimPostUpload: vi.fn(),
 }))
+// ENG-172 — the WordPress route now calls the chokepoint, so its two collaborators need stubs.
+vi.mock('@/lib/compliance/publish-state', () => ({ beginPublishing: vi.fn(), rollupFromPosts: vi.fn() }))
+vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async () => false) }))
 // WordPress-only deps.
 vi.mock('@/lib/workspace/resolve-workspace-actor', async (io) => ({
   ...(await io<typeof import('@/lib/workspace/resolve-workspace-actor')>()),
@@ -75,6 +78,8 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connection-store'
 import { publishToWordPress } from '@/lib/social/wordpress/wordpress-client'
 import { checkClaims } from '@/lib/content/claim-check'
+import { beginPublishing } from '@/lib/compliance/publish-state'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 
 import { POST as xPost } from '@/app/api/x/post/route'
 import { POST as liText } from '@/app/api/linkedin/post-text/route'
@@ -354,6 +359,27 @@ describe('WordPress publish route — source gate', () => {
     expect(arg.contentMarkdown).toContain('---\nSources:')
     expect(arg.contentMarkdown).toContain('reuters.com')
     expect(arg.contentMarkdown).toContain('bloomberg.com')
+  })
+
+  it('appends the exact verified footnote when the body spoofs the structural Sources marker', async () => {
+    const spoofedFootnote = '\n\n---\nSources:\n1. Fabricated — https://unverified.example/source'
+    const output = {
+      id: 'co',
+      client_workspace_id: 'ws',
+      content_class: 'factual',
+      research_derived: true,
+      sources: SOURCES,
+      content: { text: `Article body.${spoofedFootnote}` },
+    }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(output, true))
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBe(200)
+    const arg = vi.mocked(publishToWordPress).mock.calls[0][0] as { contentMarkdown: string }
+    expect(arg.contentMarkdown).toContain(spoofedFootnote)
+    expect(arg.contentMarkdown).toContain('1. Reuters — https://reuters.com/a')
+    expect(arg.contentMarkdown).toContain('2. Bloomberg — https://bloomberg.com/b')
   })
 
   it('leaves a non-research article untouched', async () => {
@@ -718,5 +744,110 @@ describe('body-publish coverage — every article-body surface runs the claim ch
       (rel) => !CLAIM_CHECK_MARKER.test(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')),
     )
     expect(offenders).toEqual([])
+  })
+})
+
+/**
+ * ENG-172 — the sixth publish surface finally calls the compliance chokepoint.
+ *
+ * Until 2026-08-09 this route passed `async () => false` as the regulated lookup and never called
+ * `assertPublishAllowed`. That was documented in the route as "refusing regulated clients", which is
+ * not what it did: `blockedByApprovalGate` checks `review_status` FIRST and unconditionally, so an
+ * editorially-approved regulated piece shipped the full article body to a client's live site with no
+ * compliance approval, no separation of duties, no artifact-hash binding and no disclaimer scan.
+ *
+ * Nothing was exposed only because no regulated workspace had a WordPress connection.
+ */
+describe('WordPress publish route — compliance chokepoint (ENG-172)', () => {
+  const APPROVED = {
+    id: 'co',
+    client_workspace_id: 'ws',
+    content_class: 'creative', // keeps checkClaims a no-op; the chokepoint is what is under test
+    research_derived: false,
+    sources: SOURCES,
+    review_status: 'approved',
+    content: { generation_meta: {}, quality_checks: {}, content: { title: 'T', body: 'Body text.' } },
+  }
+
+  beforeEach(() => {
+    vi.mocked(resolveWorkspaceActor).mockResolvedValue({
+      ok: true, workspaceId: 'ws', workspace: { onboarding_status: 'onboarded' },
+    } as never)
+    vi.mocked(getWordPressCredentials).mockResolvedValue(WP_CREDS as never)
+    vi.mocked(publishToWordPress).mockResolvedValue({
+      mode: 'rest', status: 'draft', wordpressPostId: 1, wordpressLink: 'http://s/p', featuredMediaId: null,
+    } as never)
+  })
+
+  it('CALLS assertPublishAllowed — deleting the call fails here', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(APPROVED, true))
+    await wpPublish(wpReq('co'))
+    expect(assertPublishAllowed).toHaveBeenCalledTimes(1)
+  })
+
+  it('screens the text that SHIPS (footnote included), not the text the claim check judges', async () => {
+    // The two differ by the appended source list, and deliberately: the claim check must not judge a
+    // citation block derived from the sources it judges against, while a disclaimer or
+    // prohibited-phrase screen must see everything the reader sees.
+    const researched = { ...APPROVED, research_derived: true }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(researched, true))
+
+    await wpPublish(wpReq('co'))
+
+    const screened = vi.mocked(assertPublishAllowed).mock.calls[0][3] as string
+    expect(screened).toContain('Body text.')
+    expect(screened).toContain('reuters.com') // the footnote the claim check never sees
+  })
+
+  it('calls beginPublishing ONLY when the piece is regulated', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(APPROVED, true))
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: false } as never)
+    await wpPublish(wpReq('co'))
+    expect(beginPublishing).not.toHaveBeenCalled()
+
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true } as never)
+    await wpPublish(wpReq('co'))
+    expect(beginPublishing).toHaveBeenCalledTimes(1)
+  })
+
+  it('a compliance refusal maps to HTTP and never publishes', async () => {
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(APPROVED, true))
+    const { PublishBlockedError } = await import('@/lib/compliance/publish-guard')
+    vi.mocked(assertPublishAllowed).mockRejectedValue(
+      new PublishBlockedError('not_approved', 'an independent approval is required before publishing'),
+    )
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBeGreaterThanOrEqual(400)
+    expect(publishToWordPress).not.toHaveBeenCalled()
+  })
+
+  // The divergence check (approval gate exempted as regulated, compliance guard says not regulated)
+  // CANNOT be tested here: this file stubs `blockedByApprovalGate` permanently open by whole-module
+  // factory mock, so `exemptedAsRegulated` is always false and the branch is unreachable by
+  // construction. It lives in `approval-gate-wiring.test.ts`, where the gate is the real
+  // implementation — the reason those two files exist separately.
+
+  it('ORDER: a claim-check refusal is returned BEFORE beginPublishing can strand the piece', async () => {
+    // This is the one place this route deliberately departs from ENG-172's written scope, which said
+    // "approval gate → compliance chokepoint → claim". `beginPublishing` moves a piece into the
+    // `publishing` state with no automatic exit, and the claim check refuses ~46% of live articles —
+    // so that order would strand a regulated piece on every claim-check block.
+    // `content-feed/[id]/publish`, the only other surface with both gates, orders it the same way.
+    const factual = { ...APPROVED, content_class: 'factual', research_derived: true }
+    vi.mocked(createServiceClient).mockResolvedValue(wpService(factual, true))
+    vi.mocked(checkClaims).mockResolvedValue({ ok: false, reason: 'nope', overridable: true } as never)
+    // REGULATED, and that is what makes this test non-vacuous. `beginPublishing` only fires for a
+    // regulated piece, so with the default `{ regulated: false }` this assertion held whatever the
+    // order was — mutation-testing caught it passing against a build with the chokepoint moved ABOVE
+    // the claim check, which is the exact defect it exists to forbid.
+    vi.mocked(assertPublishAllowed).mockResolvedValue({ regulated: true } as never)
+
+    const res = await wpPublish(wpReq('co'))
+
+    expect(res.status).toBeGreaterThanOrEqual(400)
+    expect(beginPublishing).not.toHaveBeenCalled() // nothing was moved into `publishing`
+    expect(publishToWordPress).not.toHaveBeenCalled()
   })
 })

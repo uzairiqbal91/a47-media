@@ -6,39 +6,50 @@ import type {
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { WebsiteBrandSignal } from '@/lib/ingest/website'
 // Type-only — no runtime coupling to the engine's AI/search deps.
-import type { BrandResearchFindings, BrandResearchSource } from './brand-research-engine'
+import type { BrandResearchFindings } from './brand-research-engine'
 
 /**
- * Brand research → the guideline's §16–§19.
+ * Brand research → the guideline's §17.competitors, and the seeder's prompt.
  *
- * ─── Why this is deterministic, and not a prompt ───
+ * ─── ENG-241 shrank this to almost nothing, and that is the correct outcome ───
  *
- * The obvious move is to hand the research to the seeder's LLM and ask it to fill §16–§19 in
- * its JSON. Don't. We already HAVE this as structured data — we extracted the palette from the
- * brand's own CSS and the visual identity from a schema-validated, scrubbed vision call. Asking
- * a model to copy structured data into JSON is a lossy round trip whose only possible outcomes
- * are "identical" and "hallucinated".
+ * This module used to write §16–§19: the vision pass's palette, typography, composition,
+ * photography style, mood and subjects into §16, plus differentiation, category conventions,
+ * audience, platform mix and source provenance. Every one of those fields was deleted, because
+ * nothing read them.
  *
- * So the research still goes INTO the prompt — §1–§15 should be informed by it, and a voice
- * section written in ignorance of the brand's actual tone is worse than useless — but §16–§19
- * are WRITTEN here, from the data, after the model has had its say.
+ * §16 is the one worth understanding, because it LOOKED wired. `resolveApprovedVisualSystem`
+ * reads it and throws without it — but nothing calls that function, so the read was inside
+ * unshipped code. The visual identity that generation actually uses has always come from
+ * `brand_kits.visual_identity`: written by `store-visual-identity.ts`, read by
+ * `client-image-branding.ts` and `brand-brief.ts`. §16 was a duplicate in a document only an
+ * unwired module consulted, and the brand kit is where visual references belong.
+ *
+ * So nothing about the client's visual identity is lost here. What is lost is the second copy.
+ *
+ * ─── The research still reaches the model ───
+ *
+ * `researchPromptBlock` puts the whole scrape — palette, tone, sources — into the seeder's PROMPT,
+ * so the editorial sections are written by a model that has seen the brand. That was always the
+ * more valuable half; a voice section written in ignorance of a brand's actual tone is worse than
+ * useless.
  *
  * ─── Every seeded field is marked ───
  *
- * `INFERRED` (or `INFERRED_NEEDS_VALIDATION` where a human really must confirm — competitors,
- * differentiation, audience). `transitionMarkerOnEdit()` flips a field to `confirmed by AM` the
- * instant an operator touches it. That is the whole "every AI-guessed field is marked and
- * confirmable" requirement, and it needed no new machinery: the marker was already there.
+ * `INFERRED_NEEDS_VALIDATION` on competitors — a human must confirm it. `transitionMarkerOnEdit()`
+ * flips a field to `confirmed by AM` the instant an operator touches it. That is the whole "every
+ * AI-guessed field is marked and confirmable" requirement, and it needed no new machinery.
  */
 
 export interface BrandResearch {
   visualIdentity?: VisualIdentity | null
   website?: WebsiteBrandSignal | null
-  /** Every account, channel and URL this research was drawn from. */
+  /**
+   * Every account, channel and URL this research was drawn from — the ONLY provenance with a
+   * reader (`researchPromptBlock`). `assetCount` and `ingestedAt` used to sit here for §19; ENG-241
+   * deleted that section and they were removed with it rather than left as unread payload.
+   */
   sources?: string[]
-  /** How many reference images we mirrored into our own storage. */
-  assetCount?: number
-  ingestedAt?: string
 }
 
 /** Human-readable research context for the seeder's prompt. UNTRUSTED — the caller wraps it. */
@@ -77,67 +88,39 @@ export function researchPromptBlock(research: BrandResearch): string {
 }
 
 /**
- * Overlay §16–§19 onto a seeded payload, from the research.
+ * Overlay the research-owned section onto a seeded payload.
  *
- * Runs AFTER the model and BEFORE validation, so the validator sees a complete payload and the
- * model never gets to invent a palette it was shown.
+ * Runs AFTER the model and BEFORE validation, so the validator sees a complete payload.
+ *
+ * ENG-241: this used to write §16 as well — palette, typography, composition, photography style,
+ * mood, recurring subjects, all from the vision pass. §16 was deleted because nothing read it.
+ * The visual identity itself is NOT lost and never lived here in the first place: the ingest
+ * writes `brand_kits.visual_identity` (`store-visual-identity.ts`), which is what
+ * `client-image-branding.ts` and `brand-brief.ts` actually generate from. §16 was a second copy
+ * in a document that only an unwired module consulted.
+ *
+ * So the vision output still reaches the seeder's PROMPT through `researchPromptBlock` above, and
+ * still reaches generation through the brand kit. It just no longer gets duplicated into a
+ * guideline field for nobody.
+ *
+ * What remains is normalising §17.competitors to "confirm me" whatever the model emitted — which
+ * is why this takes no `research` argument any more. The seeder still gates the call on research
+ * having run, deliberately unchanged: making it unconditional would re-mark competitors on
+ * research-less seeds too, and that is a behaviour change this ticket has no business making.
  */
 export function applyResearchSections(
   payload: EditorialGuidelinePayload,
-  research: BrandResearch,
 ): EditorialGuidelinePayload {
-  const v = research.visualIdentity
-  const w = research.website
-
-  // The website's palette is ours — we parsed the CSS. Prefer it, and top up from vision.
-  const palette = dedupe([...(w?.colors ?? []), ...(v?.palette ?? [])]).slice(0, 8)
-  const fonts = w?.fonts ?? []
-
-  const typography = [v?.typography, fonts.length ? `Declared typefaces: ${fonts.join(', ')}` : '']
-    .filter(Boolean)
-    .join(' ')
-
   const sections: Record<string, EditorialGuidelineSectionValue> = {
     ...payload.sections,
 
-    section_16: {
-      fields: {
-        'section_16.palette': inferred(palette),
-        'section_16.typography': inferred(typography),
-        'section_16.composition': inferred(v?.composition ?? ''),
-        'section_16.photography_style': inferred(v?.photography_style ?? ''),
-        'section_16.mood': inferred(v?.mood ?? ''),
-        'section_16.recurring_subjects': inferred(v?.subjects ?? []),
-      },
-    },
-
-    // §17 and §18 are NOT seeded from ingestion — nothing we scrape tells us who a brand's
-    // competitors are, or who its audience really is. The agent's own research fills these
-    // later; until then they are empty and flagged as needing a human, which is honest.
-    // Inventing them from a vision call would be the single most plausible-looking lie in
-    // this document.
+    // §17 is NOT seeded from ingestion — nothing we scrape tells us who a brand's competitors
+    // are. The agent's own research fills this later; until then it is empty and flagged as
+    // needing a human, which is honest. Inventing it from a vision call would be the single most
+    // plausible-looking lie in this document.
     section_17: {
       fields: {
         'section_17.competitors': needsValidation(existingList(payload, 'section_17.competitors')),
-        'section_17.differentiation': needsValidation(existingText(payload, 'section_17.differentiation')),
-        'section_17.category_conventions': inferred(existingList(payload, 'section_17.category_conventions')),
-      },
-    },
-
-    section_18: {
-      fields: {
-        'section_18.primary_audience': needsValidation(existingText(payload, 'section_18.primary_audience')),
-        'section_18.audience_signals': inferred(existingList(payload, 'section_18.audience_signals')),
-        'section_18.platform_mix': inferred(existingList(payload, 'section_18.platform_mix')),
-      },
-    },
-
-    // §19 is not inferred at all — it is a fact about what we did.
-    section_19: {
-      fields: {
-        'section_19.sources': applied(research.sources ?? []),
-        'section_19.ingested_at': applied(research.ingestedAt ?? new Date().toISOString()),
-        'section_19.asset_count': applied(research.assetCount ?? 0),
       },
     },
   }
@@ -146,30 +129,59 @@ export function applyResearchSections(
 }
 
 /**
- * Merge a DEEP-RESEARCH pass (O5) into an EXISTING guideline's §17/§18/§19.
+ * Merge a DEEP-RESEARCH pass (O5) into an EXISTING guideline's §17.competitors.
  *
- * Unlike `applyResearchSections` (which OVERWRITES §16–§19 at seed time, when nothing is
- * confirmed yet), this runs against a live guideline a human may already have corrected. So it
- * DIFFS ON THE STATUS MARKER: a field a human has confirmed (`confirmed by AM` / `confirmed by
- * interview`) is NEVER overwritten — the research can only fill or refresh INFERRED / default /
- * empty fields. Every value it does write lands as `INFERRED_NEEDS_VALIDATION` (competitors,
- * differentiation, audience) or `INFERRED`, so it reads as "research — confirm me", not fact.
- * §19 sources are UNIONed with whatever was already there (provenance accumulates).
+ * Unlike `applyResearchSections` (which OVERWRITES the research-owned sections at seed time, when
+ * nothing is confirmed yet), this runs against a live guideline a human may already have
+ * corrected. So it DIFFS ON THE STATUS MARKER: a field a human has confirmed (`confirmed by AM` /
+ * `confirmed by interview`) is NEVER overwritten — the research can only fill or refresh
+ * INFERRED / default / empty fields. What it writes lands as `INFERRED_NEEDS_VALIDATION`, so it
+ * reads as "research — confirm me", not fact.
  *
  * Empty findings never blank a field: a field is only touched when the research has something for
  * it. This is safe to run repeatedly.
+ *
+ * ENG-241 narrowed this from five findings to one: differentiation, category conventions,
+ * audience and platform mix lost their fields, because the HOUSE LENS already owns all four and is
+ * written from the client's own words rather than inferred from search results about them. The
+ * ENGINE was then narrowed to match (Andre, 2026-08-10) — it no longer produces them at all, so
+ * there is nothing left to discard and the `reportHomelessFindings` warning that stood watch here
+ * is gone with them.
+ *
+ * THE RETURN CARRIES `wroteFields`, AND THE CALLER MUST BRANCH ON IT
+ * ------------------------------------------------------------------
+ * Before ENG-241 this function had an UNCONDITIONAL write: §19 provenance was stamped on every run
+ * that had sources, which is every successful run. So "the merge returned" and "the payload
+ * changed" were the same statement, and the route could bump `version` on the strength of a
+ * successful CAS alone. Narrowing to one finding broke that equivalence and nothing noticed: both
+ * remaining guards can decline (`findings.competitors.length` is 0 on a sweep that found none, and
+ * `isConfirmed` is TRUE for every workspace whose operator has already reviewed §17 once — the
+ * normal steady state). The merge then returns content identical to its input, the CAS still
+ * succeeds, `version` still increments past `version_at_approval`, and the guideline lights the
+ * "Edited since approval — re-approve to update the agent" banner over a zero-byte diff. A human
+ * then re-approves nothing, which is exactly the false "completed" this route's own comment says
+ * it exists to prevent.
+ *
+ * So the write set is returned explicitly rather than inferred. An empty `wroteFields` means the
+ * caller must not touch the row at all.
  */
 const CONFIRMED_MARKERS: ReadonlySet<StatusMarker> = new Set([
   'confirmed by AM',
   'confirmed by interview',
 ])
 
+export interface DeepResearchMergeResult {
+  payload: EditorialGuidelinePayload
+  /** Field keys this merge actually wrote. Empty = the payload is unchanged; do not persist it. */
+  wroteFields: string[]
+}
+
 export function mergeDeepResearchIntoGuideline(
   payload: EditorialGuidelinePayload,
   findings: BrandResearchFindings,
-  sources: BrandResearchSource[],
-): EditorialGuidelinePayload {
+): DeepResearchMergeResult {
   const sections: Record<string, EditorialGuidelineSectionValue> = { ...payload.sections }
+  const wroteFields: string[] = []
 
   const currentMarker = (key: string): StatusMarker | undefined =>
     sections[sectionOf(key)]?.fields?.[key]?.marker as StatusMarker | undefined
@@ -184,71 +196,52 @@ export function mergeDeepResearchIntoGuideline(
     const sec = sectionOf(key)
     const existingFields = sections[sec]?.fields ?? {}
     sections[sec] = { fields: { ...existingFields, [key]: { value, marker } } }
+    wroteFields.push(key)
   }
 
-  // §17 — competitors / differentiation need a human's eye (NEEDS_VALIDATION); conventions inform.
+  // §17 — competitors need a human's eye (NEEDS_VALIDATION). The only finding, and the only field.
   if (findings.competitors.length)
     setField('section_17.competitors', findings.competitors, 'INFERRED_NEEDS_VALIDATION')
-  if (findings.differentiation)
-    setField('section_17.differentiation', findings.differentiation, 'INFERRED_NEEDS_VALIDATION')
-  if (findings.categoryConventions.length)
-    setField('section_17.category_conventions', findings.categoryConventions, 'INFERRED')
 
-  // §18 — the audience claim is the highest-stakes inference → NEEDS_VALIDATION.
-  if (findings.primaryAudience)
-    setField('section_18.primary_audience', findings.primaryAudience, 'INFERRED_NEEDS_VALIDATION')
-  if (findings.audienceSignals.length)
-    setField('section_18.audience_signals', findings.audienceSignals, 'INFERRED')
-  if (findings.platformMix.length)
-    setField('section_18.platform_mix', findings.platformMix, 'INFERRED')
-
-  // §19 — provenance. Union the source URLs with whatever was already recorded.
-  if (sources.length) {
-    const existing = existingList(payload, 'section_19.sources')
-    const merged = Array.from(new Set([...existing, ...sources.map((s) => s.url)]))
-    setField('section_19.sources', merged, 'DEFAULT_APPLIED')
-    setField('section_19.ingested_at', new Date().toISOString(), 'DEFAULT_APPLIED')
-  }
-
-  return { ...payload, sections }
+  return { payload: { ...payload, sections }, wroteFields }
 }
 
 // ─── field builders ───
 
-function inferred(value: unknown) {
-  return { value, marker: 'INFERRED' as const }
-}
-
 /**
  * A human must confirm this one.
  *
- * Competitors, differentiation and audience are where a confidently-wrong brand kit does the
- * most damage: they read as research and they steer everything downstream. `INFERRED` invites a
- * skim; `INFERRED_NEEDS_VALIDATION` does not.
+ * Competitors is where a confidently-wrong brand kit does the most damage: it reads as research
+ * and it steers everything downstream. `INFERRED` invites a skim; `INFERRED_NEEDS_VALIDATION`
+ * does not.
  */
 function needsValidation(value: unknown) {
   return { value, marker: 'INFERRED_NEEDS_VALIDATION' as const }
 }
 
-function applied(value: unknown) {
-  return { value, marker: 'DEFAULT_APPLIED' as const }
-}
-
-/** Keep whatever the seeder's model managed to say, rather than blanking it. */
-function existingText(payload: EditorialGuidelinePayload, key: string): string {
-  const value = payload.sections?.[sectionOf(key)]?.fields?.[key]?.value
-  return typeof value === 'string' ? value : ''
-}
-
+/**
+ * Keep whatever the seeder's model managed to say, rather than blanking it.
+ *
+ * A non-array value is the one case that must not pass silently. `multi_string_list` fields are
+ * validated as arrays, so a model that answered `competitors: "Gulf News, The National"` would be
+ * caught and reported as a type mismatch on the research-LESS path — but this overlay runs BEFORE
+ * the validator, so coercing it to `[]` here deletes the model's answer and hands the validator a
+ * well-formed empty list to approve. The two paths would then disagree about the same payload, and
+ * the silent one is the default for seeded clients. Coerce (the field must be an array downstream)
+ * but say so, so the loss is greppable instead of invisible.
+ */
 function existingList(payload: EditorialGuidelinePayload, key: string): string[] {
   const value = payload.sections?.[sectionOf(key)]?.fields?.[key]?.value
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+  if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string')
+  if (value !== null && value !== undefined && value !== '') {
+    console.warn(
+      '[guideline-research] seeder returned a non-list value for a list field — dropping it',
+      { key, valueType: typeof value },
+    )
+  }
+  return []
 }
 
 function sectionOf(fieldKey: string): string {
   return fieldKey.split('.')[0]
-}
-
-function dedupe(items: string[]): string[] {
-  return Array.from(new Set(items.map((i) => i.toLowerCase())))
 }

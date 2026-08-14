@@ -103,6 +103,14 @@ describe('applyCaptionSources', () => {
     expect(r.caption).toContain('https://bloomberg.com/b')
   })
 
+  it('factual → a fabricated structural marker does NOT suppress the exact verified footnote', () => {
+    const out: SourcedOutput = { content_class: 'factual', research_derived: true, sources: SOURCES }
+    const r = applyCaptionSources(out, 'body\n\n---\nSources:', 'linkedin')
+    expect(r.blocked).toBe(false)
+    expect(r.caption).toContain('---\nSources:\n1. Reuters — https://reuters.com/a')
+    expect(r.caption).toContain('2. Bloomberg — https://bloomberg.com/b')
+  })
+
   // ── NULL class → time-bounded grandfather (KTD6) ──
   describe('NULL content_class grandfather', () => {
     it('pre-migration NULL + research_derived=false → publishes untouched (legacy creative)', () => {

@@ -5,11 +5,11 @@ import type { AgentEffectHandlerContext } from '../../executor'
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
 import { GRAPHIC_QUEUED_HONESTY_NOTE } from '@/lib/agent/graphic-queued-honesty'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
-import { scoreContent, determineReviewStatus } from '@/lib/agent/confidence-scorer'
+import { scoreContent } from '@/lib/agent/confidence-scorer'
+import { buildCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 
 vi.mock('@/lib/agent/confidence-scorer', () => ({
   scoreContent: vi.fn(() => ({ score: 88, reasons: [] })),
-  determineReviewStatus: vi.fn(() => 'pending_review'),
 }))
 
 const ACTOR_ID = '60000000-0000-4000-8000-000000000006'
@@ -22,6 +22,7 @@ const PERSISTED_ARTICLE = {
   news_id: NEWS_ID,
   title: 'SpaceX Starship Booster Experiences Hard Splashdown',
   summary: 'The booster failed a controlled splashdown after five engines failed.',
+  research_posture: 'evergreen',
   sources: [{
     url: 'https://www.example.com/starship',
     title: 'Starship test flight',
@@ -67,6 +68,7 @@ describe('persistArticle', () => {
     const persisted = await createDefaultContentEffectCapabilities().persistArticle({
       articleId: NEWS_ID,
       sourceIds: [],
+      researchPosture: 'evergreen',
       client: client as never,
       context: context(),
     })
@@ -76,7 +78,7 @@ describe('persistArticle', () => {
     // loaded." (ENG-193).
     expect(filters).toEqual({ news_id: NEWS_ID, publisher_id: ACTOR_ID })
     // The identity handed back is the one `generate_full_pipeline` resolves on (`articleNewsId`).
-    expect(persisted.checkpoint).toEqual({ articleId: NEWS_ID })
+    expect(persisted.checkpoint).toEqual({ articleId: NEWS_ID, researchPosture: 'evergreen' })
     // Exact equality is the point: the stored excerpt and its hash exist for the publish-time claim
     // check and must not ride back to the model (ENG-176 KTD24).
     expect(persisted.result).toEqual({
@@ -102,6 +104,7 @@ describe('persistArticle', () => {
     await expect(createDefaultContentEffectCapabilities().persistArticle({
       articleId: NEWS_ID,
       sourceIds: [],
+      researchPosture: 'current_news',
       client: client as never,
       context: context(),
     })).rejects.toThrow('Persisted research article could not be loaded.')
@@ -118,7 +121,6 @@ function finalizeClient(runStatus: string) {
       status: runStatus,
       news: { title: 'Port fees rise' },
       format_specs: { spec_name: 'Infographic' },
-      client_workspaces: { agent_config: { autoApproveEnabled: false, autoApproveThreshold: 90 } },
     },
   }
   const builder = {
@@ -206,7 +208,94 @@ describe('finalize — ENG-217 queued-graphic honesty (live external_effect path
     })
 
     expect(scoreContent).toHaveBeenCalled()
-    expect(determineReviewStatus).toHaveBeenCalled()
+    // ENG-267 — `pending_review` is now a CONSTANT, not the output of a scorer-and-threshold
+    // decision. A score of 88 used to clear a threshold of 90 only by luck of the default; the
+    // status no longer depends on the score at all, which is the point.
     expect(updates).toEqual([{ review_status: 'pending_review', confidence_score: 88 }])
+  })
+})
+
+describe('finalize carousel QA gate', () => {
+  it('forces manual review when runtime QA needs review even if auto-approval would pass', async () => {
+    const qaSnapshot = buildCarouselQaSnapshot({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide.png'],
+      renderMetadata: {
+        palette_analysis: { status: 'pass' },
+        resolved_theme: { heading_font: 'Bebas Neue', font_provenance: {} },
+        layout_metrics: [{
+          position: 1,
+          headingFontLoaded: true,
+          bodyFontLoaded: true,
+          fitScale: 1,
+          headlineLines: 1,
+          bodyLines: 0,
+          headlineOverflow: false,
+          bodyOverflow: false,
+          copyFitStatus: 'pass',
+          copyFitReasons: [],
+          copyRewriteAttempts: 0,
+        }],
+        asset_decisions: [{
+          position: 1,
+          asset_type: 'ai_fallback',
+          reason_code: 'no_eligible_real_image',
+          image_assigned: true,
+          image_rendered: true,
+        }],
+      },
+    })
+    const updates: Record<string, unknown>[] = []
+    const selectBuilder = {
+      eq: vi.fn(() => selectBuilder),
+      single: vi.fn(async () => ({
+        data: {
+          content: { headline: 'A complete carousel' },
+          carousel_copy: {
+            slides: [{ content: { headline: 'Slide one' } }],
+            render_metadata: { qa_snapshot: qaSnapshot },
+          },
+          review_status: 'draft',
+          confidence_score: null,
+          runs: {
+            news: { title: 'Article' },
+            format_specs: { spec_name: 'Instagram Carousel' },
+            client_workspaces: {
+              agent_config: { autoApproveEnabled: true, autoApproveThreshold: 90 },
+            },
+          },
+        },
+        error: null,
+      })),
+    }
+    const updateBuilder = { eq: vi.fn(async () => ({ data: null, error: null })) }
+    const client = {
+      from: vi.fn(() => ({
+        select: vi.fn(() => selectBuilder),
+        update: vi.fn((value: Record<string, unknown>) => {
+          updates.push(value)
+          return updateBuilder
+        }),
+      })),
+    }
+
+    const finalized = await createDefaultContentEffectCapabilities().finalize({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      client: client as never,
+      context: context(),
+    })
+
+    expect(updates).toContainEqual({ review_status: 'pending_review', confidence_score: 88 })
+    expect(finalized.result).toMatchObject({
+      success: true,
+      data: {
+        reviewStatus: 'pending_review',
+        carouselQa: { status: 'needs_review', reasonCodes: expect.arrayContaining(['ai_fallback_used']) },
+      },
+    })
   })
 })

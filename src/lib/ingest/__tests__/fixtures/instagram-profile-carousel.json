@@ -1,0 +1,19 @@
+{
+  "username": "fixture_brand",
+  "fullName": "Fixture Brand",
+  "biography": "Sanitized public-profile fixture",
+  "profilePicUrlHD": "https://scontent.cdninstagram.com/v/avatar.jpg",
+  "latestPosts": [
+    {
+      "displayUrl": "https://scontent.cdninstagram.com/v/carousel-cover.jpg",
+      "images": [
+        "https://scontent.cdninstagram.com/v/carousel-cover.jpg",
+        "https://scontent.cdninstagram.com/v/carousel-slide-2.jpg",
+        "https://scontent.cdninstagram.com/v/carousel-slide-3.jpg"
+      ],
+      "caption": "A three-slide carousel",
+      "timestamp": "2026-07-27T10:00:00.000Z",
+      "url": "https://www.instagram.com/p/CAROUSEL01/"
+    }
+  ]
+}

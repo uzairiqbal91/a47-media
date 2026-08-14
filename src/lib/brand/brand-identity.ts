@@ -15,8 +15,9 @@
  * from the WORKSPACE kit, so "what the client sounds like" comes from one workspace-keyed read instead
  * of the old `publisher_id` (triggerer) key.
  *
- * Never throws — image generation and the agent prompt must never be blocked on branding. Returns a
- * fully null-defaulted object on any error.
+ * Never throws. Default callers retain the historical null-defaulted fallback; strict canonical
+ * callers receive explicit failed-read outcomes so the agent prompt can retry instead of silently
+ * generating without its workspace context.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -26,7 +27,11 @@ import {
   LensBudgetExceededError,
 } from '@/lib/lens/lens-assembly'
 import { buildLensVoiceBrief } from '@/lib/lens/lens-brief'
-import { resolveApprovedLensVersion, type ApprovedLensVersion } from '@/lib/lens/approved-lens'
+import {
+  findWorkspaceMasterLensId,
+  resolveApprovedLensVersion,
+  type ApprovedLensVersion,
+} from '@/lib/lens/approved-lens'
 import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
@@ -34,6 +39,10 @@ import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
 import type { VoiceConfig } from '@/lib/ai/tts-provider'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
+import {
+  parseBrandColorOverrides,
+  type BrandColorOverrides,
+} from './brand-color-overrides'
 
 /**
  * The client's voice, both provider families in one resolved shape (#343 KTD2):
@@ -48,11 +57,27 @@ export interface BrandVoice {
   narrationSlug: string | null
 }
 
+export interface EditorialGuidelineSnapshot {
+  versionId: string
+  markdown: string
+}
+
+export type MasterLensLoadResult =
+  | { outcome: 'resolved' | 'none' }
+  | { outcome: 'error' }
+
+export type EditorialGuidelineLoadResult =
+  | { outcome: 'approved'; guideline: EditorialGuidelineSnapshot }
+  | { outcome: 'none'; guideline: null }
+  | { outcome: 'error'; guideline: null }
+
 export interface BrandIdentity {
   workspaceId: string
   /** client_workspaces.name — the masthead, used as the credit line on generated graphics. */
   name: string
   lensName: string | null
+  /** Canonical Master Lens lookup outcome when strict generation/prompt resolution was requested. */
+  masterLensResult: MasterLensLoadResult
   /** Raw House Lens json (image prompts read tone_style / brand_voice / etc. off this). */
   lensPayload: Record<string, unknown> | null
   /** Rendered House Lens markdown (the agent system prompt). MODEL-FACING: carries the U6a
@@ -72,9 +97,14 @@ export interface BrandIdentity {
   hasBrandKit: boolean
   visualIdentity: VisualIdentity | null
   colors: Record<string, string> | null
+  /** Explicit workspace operator corrections; detected visual evidence remains in visualIdentity. */
+  colorOverrides?: BrandColorOverrides | null
   guidelines: string | null
   /** The CURRENT + APPROVED editorial guideline markdown, or null. */
   editorialGuideline: string | null
+  /** Distinguishes an ordinary no-guideline state from a failed read and carries approved-version
+   *  provenance for generation snapshots. */
+  editorialGuidelineResult: EditorialGuidelineLoadResult
   /** Seedream prompt fragment (palette + photography style + mood). Populated only when
    *  `withImageBranding` is requested — image gen needs it, the agent prompt does not. */
   paletteDirective: string
@@ -98,6 +128,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     workspaceId,
     name: '',
     lensName: null,
+    masterLensResult: { outcome: 'none' },
     lensPayload: null,
     lensMarkdown: null,
     lensMarkdownForDisplay: null,
@@ -105,8 +136,10 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     hasBrandKit: false,
     visualIdentity: null,
     colors: null,
+    colorOverrides: null,
     guidelines: null,
     editorialGuideline: null,
+    editorialGuidelineResult: { outcome: 'none', guideline: null },
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',
@@ -216,7 +249,10 @@ export async function resolveWorkspaceVoiceSlug(
 async function loadCurrentLensVersion(
   lensId: string,
   client: SupabaseClient,
-): Promise<ApprovedLensVersion | null> {
+): Promise<{
+  outcome: 'resolved' | 'none' | 'error'
+  version: ApprovedLensVersion | null
+}> {
   // Returns `ApprovedLensVersion`, NOT `LensVersionRow`. The two differ in exactly the field that
   // matters here: `LensVersionRow` does not declare `lens_type`, and `assembleLens` THROWS on a row
   // whose `lens_type` key is absent (the full-document key is `<lens_type>_lens_md`). Casting down
@@ -234,9 +270,12 @@ async function loadCurrentLensVersion(
       message: 'Lens version lookup failed; the agent brand document has NO voice',
       context: { lensId, surface: 'loadCurrentLensVersion' },
     }).catch(() => {})
+    return { outcome: 'error', version: null }
   }
 
-  return resolved.version ?? null
+  return resolved.version
+    ? { outcome: 'resolved', version: resolved.version }
+    : { outcome: 'none', version: null }
 }
 
 /**
@@ -245,21 +284,21 @@ async function loadCurrentLensVersion(
  * `archived_at` filter and adds a most-recent-approved fallback — that would change the prompt).
  *
  * U16 (ENG-258 · R46/KTD19): prefers the approval-time GENERATION VIEW
- * (`rendered_generation_markdown` — the twelve asserted business rules) over the full
+ * (`rendered_generation_markdown` — the asserted business rules) over the full
  * `rendered_markdown`, whose §6 voice/style entries contradicted the lens constraints block inside
  * one system prompt. Three cases, deliberately distinct:
  *   - column NON-NULL and non-blank → serve the view (every approval after the U16 deploy);
  *   - column NULL → fall back to `rendered_markdown` (a PRE-EXISTING approval — the compatibility
  *     path, not a quality judgement; the next re-approval writes the view);
- *   - column NON-NULL but blank → NULL, never the full document. A post-U16 approval whose twelve
- *     fields are all empty asserts no business rules; falling back would put the ~117-field render
+ *   - column NON-NULL but blank → NULL, never the full document. A post-U16 approval whose view
+ *     fields are all empty asserts no business rules; falling back would put the full render
  *     (§6 included) straight back into the prompt on exactly those workspaces — the fail-open this
  *     unit exists to close.
  */
-async function loadApprovedEditorialGuideline(
+async function readApprovedEditorialGuideline(
   workspaceId: string,
   client: SupabaseClient,
-): Promise<string | null> {
+): Promise<EditorialGuidelineLoadResult> {
   const eg = await client
     .from('editorial_guidelines')
     .select('id')
@@ -279,10 +318,10 @@ async function loadApprovedEditorialGuideline(
       message: 'Editorial guideline lookup failed; the agent brand document has NO guideline',
       context: { workspaceId, surface: 'loadApprovedEditorialGuideline', step: 'guideline', error: eg.error.message },
     }).catch(() => {})
-    return null
+    return { outcome: 'error', guideline: null }
   }
   const id = (eg.data as { id?: string } | null)?.id
-  if (!id) return null
+  if (!id) return { outcome: 'none', guideline: null }
 
   // ONE unbroken select literal — supabase-js parses select strings at the TYPE level.
   // NOTE: `rendered_generation_markdown` ships in
@@ -290,7 +329,7 @@ async function loadApprovedEditorialGuideline(
   // BEFORE this deploys, or this select 400s and every brand document loses its guideline.
   const v = await client
     .from('editorial_guideline_versions')
-    .select('rendered_markdown, rendered_generation_markdown')
+    .select('id, rendered_markdown, rendered_generation_markdown')
     .eq('editorial_guideline_id', id)
     .eq('is_current', true)
     .eq('is_approved', true)
@@ -305,19 +344,44 @@ async function loadApprovedEditorialGuideline(
       message: 'Editorial guideline version read failed; the agent brand document has NO guideline',
       context: { workspaceId, surface: 'loadApprovedEditorialGuideline', step: 'version', error: v.error.message },
     }).catch(() => {})
-    return null
+    return { outcome: 'error', guideline: null }
   }
   const row = v.data as
-    | { rendered_markdown?: string | null; rendered_generation_markdown?: string | null }
+    | { id?: string; rendered_markdown?: string | null; rendered_generation_markdown?: string | null }
     | null
-  if (!row) return null
+  if (!row) return { outcome: 'none', guideline: null }
   const generation = row.rendered_generation_markdown
-  if (generation != null) {
-    // A post-U16 approval. Blank means "no asserted rules" — serve nothing, never the full render.
-    return generation.trim() || null
+  // A post-U16 approval whose view is blank asserts no rules; it must never fall back to the full
+  // render. NULL remains the compatibility path for approvals created before the generation view.
+  const markdown = generation != null ? generation.trim() : row.rendered_markdown?.trim()
+  if (!markdown) return { outcome: 'none', guideline: null }
+  if (!row.id) {
+    console.error('[brand-identity] approved editorial guideline version is missing its id', { workspaceId })
+    return { outcome: 'error', guideline: null }
   }
-  const md = row.rendered_markdown?.trim()
-  return md || null
+  return { outcome: 'approved', guideline: { versionId: row.id, markdown } }
+}
+
+export async function loadApprovedEditorialGuideline(
+  workspaceId: string,
+  client: SupabaseClient,
+): Promise<EditorialGuidelineLoadResult> {
+  try {
+    return await readApprovedEditorialGuideline(workspaceId, client)
+  } catch (error) {
+    console.error('[brand-identity] editorial guideline read threw', { workspaceId, error })
+    await reportBrandVoiceFailure(client, {
+      dedupeKey: `${workspaceId}:editorial-guideline`,
+      message: 'Editorial guideline read failed; the agent brand document has NO guideline',
+      context: {
+        workspaceId,
+        surface: 'loadApprovedEditorialGuideline',
+        step: 'query',
+        error: error instanceof Error ? error.message : String(error),
+      },
+    }).catch(() => {})
+    return { outcome: 'error', guideline: null }
+  }
 }
 
 export async function loadBrandIdentity(
@@ -328,12 +392,16 @@ export async function loadBrandIdentity(
    *  hot path never signs URLs it won't use.
    *  `adHocReferences` (plan 2026-07-22-004, R8): guard-validated own-storage refs from the run's
    *  `metadata.ad_hoc_references` — they take the priority slots while ≥1 brand image is kept. */
-  opts?: { withImageBranding?: boolean; adHocReferences?: OwnStorageReference[] },
+  opts?: {
+    withImageBranding?: boolean
+    adHocReferences?: OwnStorageReference[]
+    canonicalMasterLens?: boolean
+  },
 ): Promise<BrandIdentity> {
   if (!workspaceId) return emptyIdentity('')
   try {
     const withImageBranding = opts?.withImageBranding ?? false
-    const [wsRes, editorialGuideline, imageBranding] = await Promise.all([
+    const [wsRes, editorialGuidelineResult, imageBranding, masterLensRef] = await Promise.all([
       serviceClient
         .from('client_workspaces')
         .select(`
@@ -342,7 +410,7 @@ export async function loadBrandIdentity(
             id, name
           ),
           brand_kits!client_workspaces_brand_kit_id_fkey (
-            id, colors, guidelines, avatar_url, visual_identity, video_config, cloned_voice_id
+            id, colors, color_overrides, guidelines, avatar_url, visual_identity, video_config, cloned_voice_id
           )
         `)
         .eq('id', workspaceId)
@@ -359,17 +427,41 @@ export async function loadBrandIdentity(
             refTier: 'none' as const,
             adHocCount: 0,
           }),
+      opts?.canonicalMasterLens
+        ? findWorkspaceMasterLensId(serviceClient, workspaceId)
+        : Promise.resolve(null),
     ])
+
+    // The prompt's strict path must distinguish a missing/archived workspace row from a failed
+    // workspace read. Supabase query errors do not reject the Promise, so the outer catch cannot
+    // preserve the failure unless we promote it here. Non-strict image/UI consumers retain the
+    // historical best-effort fallback.
+    if (opts?.canonicalMasterLens && wsRes.error) {
+      throw new Error(`Workspace brand-context lookup failed: ${wsRes.error.message}`)
+    }
 
     const ws = wsRes.data as
       | { name?: string; lenses?: LensWithVersions | LensWithVersions[] | null; brand_kits?: unknown }
       | null
 
-    const lens = firstOrSelf(ws?.lenses ?? null)
+    const pointerLens = firstOrSelf(ws?.lenses ?? null)
+    const lens = masterLensRef === null
+      ? pointerLens
+      : masterLensRef.ok && masterLensRef.lensId
+        ? { id: masterLensRef.lensId, name: masterLensRef.lensName ?? '' }
+        : null
     // #349b/R1: pick the lens version deterministically (definitive-current for client/master, newest
     // current for personal) so the agent prompt reads the SAME version the render pipeline selects —
     // not whatever `firstOrSelf` returned arbitrarily.
-    const version = lens ? await loadCurrentLensVersion(lens.id, serviceClient) : null
+    const versionResult = lens
+      ? await loadCurrentLensVersion(lens.id, serviceClient)
+      : { outcome: 'none' as const, version: null }
+    const version = versionResult.version
+    const masterLensResult: MasterLensLoadResult = masterLensRef === null
+      ? { outcome: versionResult.outcome }
+      : !masterLensRef.ok || versionResult.outcome === 'error'
+        ? { outcome: 'error' }
+        : { outcome: masterLensRef.lensId ? 'resolved' : 'none' }
     const lensPayload = (version?.json_payload as Record<string, unknown> | null) ?? null
     // U2 / R9, R25: the agent's brand document now carries the whole approved lens rather than a
     // six-field reconstruction of it, through the same helper the automation paths use — so
@@ -387,6 +479,12 @@ export async function loadBrandIdentity(
     )
     const visualIdentity = kit?.visual_identity ?? null
     const palette = (visualIdentity?.palette ?? []).filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+    let colorOverrides: BrandColorOverrides | null = null
+    try {
+      colorOverrides = parseBrandColorOverrides(kit?.color_overrides)
+    } catch {
+      // Invalid historical JSON must not break brand resolution. Ignore it and preserve evidence.
+    }
 
     const video = resolveVideoConfig(kit?.video_config)
     // Voice, both families, keyed on THIS workspace's kit (#343). The tts read is the only extra query
@@ -409,6 +507,7 @@ export async function loadBrandIdentity(
       workspaceId,
       name: ws?.name ?? '',
       lensName: lens?.name ?? null,
+      masterLensResult,
       lensPayload,
       lensMarkdown,
       lensMarkdownForDisplay,
@@ -416,8 +515,10 @@ export async function loadBrandIdentity(
       hasBrandKit: Boolean(kit),
       visualIdentity,
       colors: kit?.colors ?? null,
+      colorOverrides,
       guidelines: kit?.guidelines ?? null,
-      editorialGuideline,
+      editorialGuideline: editorialGuidelineResult.guideline?.markdown ?? null,
+      editorialGuidelineResult,
       paletteDirective: imageBranding.paletteDirective,
       referenceImageUrls: imageBranding.referenceImageUrls,
       referenceTier: imageBranding.refTier,
@@ -426,8 +527,7 @@ export async function loadBrandIdentity(
       voice: { tts, narrationSlug: video.voiceSlug },
     }
   } catch (err) {
-    // Still never throws — image generation and the agent prompt must never be blocked on
-    // branding. But it must not be SILENT either: since U2 the lens assembly throws above its
+    // Still never throws. But it must not be SILENT either: since U2 the lens assembly throws above its
     // derived budget (AE7), and an empty brand identity is exactly the "voice never reached the
     // model" failure this plan exists to close. Swallowing that without a trace would make the
     // loud budget check quiet again, one layer up.
@@ -455,6 +555,13 @@ export async function loadBrandIdentity(
         error: err instanceof Error ? err.message : String(err),
       },
     }).catch(() => {})
-    return emptyIdentity(workspaceId)
+    const fallback = emptyIdentity(workspaceId)
+    return opts?.canonicalMasterLens
+      ? {
+          ...fallback,
+          masterLensResult: { outcome: 'error' },
+          editorialGuidelineResult: { outcome: 'error', guideline: null },
+        }
+      : fallback
   }
 }

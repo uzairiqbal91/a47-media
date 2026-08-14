@@ -77,6 +77,51 @@ describe('the ladder picks GPT Image 2 first', () => {
   })
 })
 
+describe('an explicit model choice is exclusive', () => {
+  it('runs only Nano Banana Pro when selected', async () => {
+    const result = await generateGraphicImage({ prompt: 'a doodle', model: 'nano-banana-pro' })
+    expect(result.model).toBe('nano-banana-pro')
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(modelOf(imageGenMock.mock.calls[0])).toBe(NANO_BANANA_PRO_MODEL)
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
+  it('does not silently fall back when the selected model fails', async () => {
+    imageGenMock.mockRejectedValue(new Error('selected provider timeout'))
+    await expect(generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2' }))
+      .rejects.toThrow('Selected image model gpt-image-2 failed: selected provider timeout')
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
+  it('gives an explicitly selected OpenRouter model the full safe rung allocation', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', budgetMs: 65_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBeGreaterThanOrEqual(64_000)
+    expect(opts.timeoutMs).toBeLessThanOrEqual(65_000)
+  })
+
+  it('allows selected GPT Image 2 the adaptive 180s foreground window', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', model: 'gpt-image-2', budgetMs: 180_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBeGreaterThanOrEqual(179_000)
+    expect(opts.timeoutMs).toBeLessThanOrEqual(180_000)
+  })
+
+  it('caps selected Nano Banana Pro at its 90s provider window', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', model: 'nano-banana-pro', budgetMs: 150_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBe(90_000)
+  })
+
+  it('runs Seedream directly when selected', async () => {
+    const result = await generateGraphicImage({ prompt: 'a doodle', model: 'seedream' })
+    expect(result.model).toBe('seedream')
+    expect(imageGenMock).not.toHaveBeenCalled()
+    expect(seedreamMock).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('falling back', () => {
   it('GPT failing falls to Nano Banana Pro, and RECORDS that it did', async () => {
     imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {
@@ -134,9 +179,19 @@ describe('the style reference reaches whichever rung runs', () => {
   const refs = ['https://storage.example/ref-a.png']
 
   it('is attached to GPT Image 2', async () => {
-    await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
+    const result = await generateGraphicImage({
+      prompt: 'a doodle',
+      referenceImageUrls: refs,
+      referenceLabels: ['layout'],
+    })
     const opts = imageGenMock.mock.calls[0][1] as { referenceImageBase64s?: unknown[] }
     expect(opts.referenceImageBase64s).toHaveLength(1)
+    expect(result.referenceTrace).toEqual([expect.objectContaining({
+      index: 0,
+      label: 'layout',
+      host: 'storage.example',
+      status: 'loaded',
+    })])
   })
 
   it('is attached to the Nano Banana Pro FALLBACK too', async () => {
@@ -170,8 +225,18 @@ describe('the style reference reaches whichever rung runs', () => {
 
   it('Seedream gets reference URLs, not base64 — its own contract', async () => {
     imageGenMock.mockRejectedValue(new Error('gateway down'))
-    await generateGraphicImage({ prompt: 'a doodle', referenceImageUrls: refs })
+    const result = await generateGraphicImage({
+      prompt: 'a doodle',
+      referenceImageUrls: refs,
+      referenceLabels: ['content'],
+    })
     expect(seedreamMock.mock.calls[0][4]).toEqual(refs)
+    expect(result.referenceTrace).toEqual([expect.objectContaining({
+      index: 0,
+      label: 'content',
+      host: 'storage.example',
+      status: 'submitted_by_url',
+    })])
   })
 })
 
@@ -193,6 +258,12 @@ describe('the ladder cannot outlive its caller', () => {
     expect(opts.maxRetries).toBe(1)
   })
 
+  it('caps the primary rung at 45s so later providers retain viable attempts', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', budgetMs: 150_000 })
+    const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
+    expect(opts.timeoutMs).toBe(45_000)
+  })
+
   it('never lets a rung claim the provider default that caused the timeout', async () => {
     await generateGraphicImage({ prompt: 'a doodle' })
     const opts = imageGenMock.mock.calls[0][1] as { timeoutMs?: number }
@@ -206,6 +277,17 @@ describe('the ladder cannot outlive its caller', () => {
     imageGenMock.mockClear()
     await generateGraphicImage({ prompt: 'a doodle', quality: 'high' })
     expect((imageGenMock.mock.calls[0][1] as { quality?: string }).quality).toBe('high')
+  })
+
+  it('lets a latency-sensitive caller lower only the GPT Images API resolution', async () => {
+    await generateGraphicImage({ prompt: 'a doodle', resolution: '1K' })
+    expect((imageGenMock.mock.calls[0][1] as { resolution?: string }).resolution).toBe('1K')
+
+    // Nano Banana remains on the chat-completions image_config contract and does not receive this
+    // dedicated Images API parameter.
+    imageGenMock.mockClear()
+    await generateGraphicImage({ prompt: 'a doodle', model: 'nano-banana-pro', resolution: '1K' })
+    expect((imageGenMock.mock.calls[0][1] as { resolution?: string }).resolution).toBeUndefined()
   })
 
   it('SKIPS a rung it cannot finish rather than starting one that will be cut off', async () => {

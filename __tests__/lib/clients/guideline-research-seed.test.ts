@@ -1,14 +1,22 @@
 /**
- * U17 — the brand kit IS the Editorial Guideline.
+ * U17's research sections, after ENG-241 deleted almost all of them.
  *
- * Four new sections (§16–§19), NO MIGRATION: the section spec is a ReadonlyArray in code and the
- * payload is jsonb. That property is exactly why this document was worth reviving rather than
- * replacing — and it is why "the brand kit" needed no new data model at all.
+ * The section spec is a ReadonlyArray in code and the payload is jsonb, so these sections cost NO
+ * migration to add — the same property that let ENG-241 delete them without touching a row.
  *
- * The load-bearing behaviour is the MARKER. Everything research seeds is `INFERRED`, and
- * `transitionMarkerOnEdit()` flips a field to `confirmed by AM` the moment an operator touches
- * it. "Every AI-guessed field is marked and confirmable" is not a new feature; it is the marker
- * that was already there, pointed at new fields.
+ * ONE research field survives: `section_17.competitors`, which the agent's brand document carries.
+ * §16 visual identity, §17's other fields, §18 audience research and §19 source provenance were
+ * all deleted as unread.
+ *
+ * §16 is the one to understand. It looked wired — `resolveApprovedVisualSystem` reads it and
+ * throws without it — but nothing calls that function. The visual identity generation actually
+ * uses lives in `brand_kits.visual_identity`, written by the ingest and read by
+ * `client-image-branding.ts`. §16 was a duplicate copy in a document only unshipped code read, so
+ * the tests below assert the research NO LONGER writes it: a key the spec does not declare is junk
+ * the saver drops, and re-adding one through this path would bypass the schema's survivor pin.
+ *
+ * The load-bearing behaviour is still the MARKER, and `researchPromptBlock` is still how the
+ * scrape reaches the model — that half was always the valuable one.
  */
 import { describe, it, expect } from 'vitest'
 import {
@@ -37,8 +45,6 @@ const RESEARCH: BrandResearch = {
     tokens: {},
   },
   sources: ['instagram.com/purehealthae', 'https://purehealth.ae'],
-  assetCount: 27,
-  ingestedAt: '2026-07-15T00:00:00Z',
 }
 
 function emptyPayload(): EditorialGuidelinePayload {
@@ -52,25 +58,25 @@ function emptyPayload(): EditorialGuidelinePayload {
 }
 
 describe('the section spec', () => {
-  it('has the four research sections, and needed no migration to get them', () => {
+  it('keeps only the research section that is read, and declares none of the three that were not', () => {
     const ids = EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.id)
 
-    expect(ids).toContain('section_16') // Visual identity
-    expect(ids).toContain('section_17') // Competitive landscape
-    expect(ids).toContain('section_18') // Audience research
-    expect(ids).toContain('section_19') // Source provenance
+    expect(ids).toContain('section_17') // Competitive landscape — competitors reach the agent
+    expect(ids).not.toContain('section_16') // Visual identity — the brand kit owns it (ENG-241)
+    expect(ids).not.toContain('section_18') // Audience research — read by nothing
+    expect(ids).not.toContain('section_19') // Source provenance — read by nothing
   })
 
-  it('keeps the appendices last, so the rendered document still reads in order', () => {
+  it('renders the research section last, so the document still reads in order', () => {
     const ids = EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.id)
 
-    expect(ids.indexOf('section_19')).toBeLessThan(ids.indexOf('appendix_a'))
+    expect(ids.indexOf('section_15')).toBeLessThan(ids.indexOf('section_17'))
+    expect(ids.indexOf('section_17')).toBe(ids.length - 1)
   })
 
-  it('defaults every new research field to a marker that says a machine wrote it', () => {
-    const research = EDITORIAL_GUIDELINE_SECTION_SPEC.filter((s) =>
-      ['section_16', 'section_17', 'section_18'].includes(s.id),
-    )
+  it('defaults the research field to a marker that says a machine wrote it', () => {
+    const research = EDITORIAL_GUIDELINE_SECTION_SPEC.filter((s) => s.id === 'section_17')
+    expect(research).toHaveLength(1)
 
     for (const section of research) {
       for (const field of section.fields) {
@@ -81,61 +87,49 @@ describe('the section spec', () => {
 })
 
 describe('applyResearchSections', () => {
-  it('seeds the visual identity from the research, marked INFERRED', () => {
-    const payload = applyResearchSections(emptyPayload(), RESEARCH)
-    const fields = payload.sections.section_16.fields
+  it('does NOT write the visual identity into the guideline — the brand kit owns it', () => {
+    // ENG-241. The vision pass still runs and still lands in `brand_kits.visual_identity`; what it
+    // no longer does is duplicate itself into a §16 that only unshipped code ever read. If this
+    // starts writing §16 again, the saver will silently drop every key.
+    const payload = applyResearchSections(emptyPayload())
 
-    expect(fields['section_16.palette'].value).toEqual(['#0f7b6c', '#e8b04b'])
-    expect(fields['section_16.palette'].marker).toBe('INFERRED')
-    expect(fields['section_16.mood'].value).toBe('Clinical but warm')
-    expect(fields['section_16.typography'].value).toContain('Sora')
+    expect(payload.sections.section_16).toBeUndefined()
   })
 
-  it('prefers the palette we parsed from the brand’s OWN css', async () => {
-    // We read that CSS ourselves. The vision model's palette is a guess about pixels; the
-    // stylesheet is a statement of intent.
-    const payload = applyResearchSections(emptyPayload(), RESEARCH)
-
-    expect(payload.sections.section_16.fields['section_16.palette'].value).toEqual([
-      '#0f7b6c', // from the website, first
-      '#e8b04b', // topped up from vision
-    ])
-  })
-
-  it('does NOT invent competitors or an audience', () => {
-    // Nothing we scrape tells us who a brand's competitors are, or who its audience really is.
-    // Inventing them would be the single most plausible-looking lie in the document — it reads
-    // as research, and it steers everything downstream. They are left empty and flagged.
-    const payload = applyResearchSections(emptyPayload(), RESEARCH)
+  it('does NOT invent competitors', () => {
+    // Nothing we scrape tells us who a brand's competitors are. Inventing them would be the single
+    // most plausible-looking lie in the document — it reads as research, and it steers everything
+    // downstream. Left empty and flagged.
+    const payload = applyResearchSections(emptyPayload())
 
     expect(payload.sections.section_17.fields['section_17.competitors'].value).toEqual([])
-    expect(payload.sections.section_18.fields['section_18.primary_audience'].value).toBe('')
   })
 
-  it('marks competitors, differentiation and audience as NEEDING VALIDATION, not merely inferred', () => {
-    // These are where a confidently-wrong brand kit does the most damage. `INFERRED` invites a
-    // skim; `INFERRED_NEEDS_VALIDATION` does not.
-    const payload = applyResearchSections(emptyPayload(), RESEARCH)
+  it('marks competitors as NEEDING VALIDATION, not merely inferred', () => {
+    // This is where a confidently-wrong brand kit does the most damage. `INFERRED` invites a skim;
+    // `INFERRED_NEEDS_VALIDATION` does not.
+    const payload = applyResearchSections(emptyPayload())
 
     expect(payload.sections.section_17.fields['section_17.competitors'].marker).toBe('INFERRED_NEEDS_VALIDATION')
-    expect(payload.sections.section_17.fields['section_17.differentiation'].marker).toBe('INFERRED_NEEDS_VALIDATION')
-    expect(payload.sections.section_18.fields['section_18.primary_audience'].marker).toBe('INFERRED_NEEDS_VALIDATION')
   })
 
-  it('records provenance as FACT, not inference — where it came from and when', () => {
-    // An operator reading §16 and asking "how do you know that?" should not have to ask anyone.
-    // Research that cannot be traced is research that cannot be trusted, and this document is
-    // loaded into an agent's system prompt as ground truth.
-    const payload = applyResearchSections(emptyPayload(), RESEARCH)
-    const fields = payload.sections.section_19.fields
+  it('writes NO key the spec does not declare — a dropped section stays dropped', () => {
+    // ENG-241. The saver tags an undeclared key `unknown` and discards it, so writing §18/§19 (or
+    // §17's deleted fields) here would be invisible work that ends in a warning. It also guards
+    // the reverse mistake: quietly reviving a deleted field through the research path instead of
+    // through the schema, where the survivor pin would have to be edited.
+    const payload = applyResearchSections(emptyPayload())
+    const declared = new Set(
+      EDITORIAL_GUIDELINE_SECTION_SPEC.flatMap((s) => s.fields.map((f) => f.key)),
+    )
 
-    expect(fields['section_19.sources'].value).toEqual([
-      'instagram.com/purehealthae',
-      'https://purehealth.ae',
-    ])
-    expect(fields['section_19.asset_count'].value).toBe(27)
-    expect(fields['section_19.ingested_at'].value).toBe('2026-07-15T00:00:00Z')
-    expect(fields['section_19.sources'].marker).toBe('DEFAULT_APPLIED')
+    expect(payload.sections.section_18).toBeUndefined()
+    expect(payload.sections.section_19).toBeUndefined()
+    for (const [sectionId, section] of Object.entries(payload.sections)) {
+      for (const key of Object.keys(section.fields)) {
+        expect(declared.has(key), `${sectionId} wrote undeclared key ${key}`).toBe(true)
+      }
+    }
   })
 
   it('keeps whatever the seeder’s model managed to say about competitors', () => {
@@ -145,12 +139,10 @@ describe('applyResearchSections', () => {
     seeded.sections.section_17 = {
       fields: {
         'section_17.competitors': { value: ['Someone Else Health'], marker: 'INFERRED' },
-        'section_17.differentiation': { value: 'Faster diagnostics', marker: 'INFERRED' },
-        'section_17.category_conventions': { value: [], marker: 'INFERRED' },
       },
     }
 
-    const payload = applyResearchSections(seeded, RESEARCH)
+    const payload = applyResearchSections(seeded)
 
     expect(payload.sections.section_17.fields['section_17.competitors'].value).toEqual([
       'Someone Else Health',
@@ -166,7 +158,7 @@ describe('applyResearchSections', () => {
       fields: { 'section_3.beats': { value: ['health'], marker: 'INFERRED' } },
     }
 
-    const payload = applyResearchSections(seeded, RESEARCH)
+    const payload = applyResearchSections(seeded)
 
     expect(payload.sections.section_3.fields['section_3.beats'].value).toEqual(['health'])
   })
@@ -179,22 +171,28 @@ describe('the marker is the whole confirmability story', () => {
   })
 
   it('and leaves its neighbours alone — the marker is per FIELD, not per section', () => {
-    const payload = applyResearchSections(emptyPayload(), RESEARCH)
-    const fields = payload.sections.section_16.fields
+    const payload = applyResearchSections(emptyPayload())
+    payload.sections.section_9 = {
+      fields: {
+        'section_9.correction_policy': { value: '', marker: 'NEEDS_INTERVIEW' },
+        'section_9.anonymous_source_policy': { value: '', marker: 'NEEDS_INTERVIEW' },
+      },
+    }
+    const fields = payload.sections.section_9.fields
 
     // Simulate the operator touching exactly one field.
-    fields['section_16.mood'] = {
-      value: 'Warm, not clinical',
-      marker: transitionMarkerOnEdit(fields['section_16.mood'].marker, 'am_inline'),
+    fields['section_9.correction_policy'] = {
+      value: 'Corrected inline, logged on the page.',
+      marker: transitionMarkerOnEdit(fields['section_9.correction_policy'].marker, 'am_inline'),
     }
 
-    expect(fields['section_16.mood'].marker).toBe('confirmed by AM')
-    expect(fields['section_16.palette'].marker).toBe('INFERRED')
+    expect(fields['section_9.correction_policy'].marker).toBe('confirmed by AM')
+    expect(fields['section_9.anonymous_source_policy'].marker).toBe('NEEDS_INTERVIEW')
   })
 })
 
 describe('researchPromptBlock', () => {
-  it('gives the seeder the brand’s real tone, so §1–§15 are not written in ignorance of it', () => {
+  it('gives the seeder the brand’s real tone, so the editorial sections are not written in ignorance of it', () => {
     const block = researchPromptBlock(RESEARCH)
 
     expect(block).toContain('Pure Health')

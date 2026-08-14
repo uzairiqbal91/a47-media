@@ -15,8 +15,9 @@
  *   - am_inline edit on an INFERRED field → 'confirmed by AM'
  *   - extractor_apply edit → normalizes to 'extractor', marker becomes
  *     'confirmed by interview'
- *   - am_inline edit on a §13 field → 'needs_tech_immutable' WITHOUT touching DB
- *   - NEEDS_TECH marker is sticky under both sources
+ *   - NEEDS_TECH marker is sticky under both sources (the `needs_tech_immutable` GUARD itself
+ *     lives in `editorial-guideline-saver-needs-tech-guard.test.ts` — ENG-241 deleted §13, so it
+ *     needs an injected spec to be exercised non-vacuously)
  *   - CAS miss (version moved) → 'stale' with the actual current version
  *   - CAS miss (row demoted by rollback) → 'not_current' with the new
  *     current row's id + version (C-002)
@@ -242,7 +243,7 @@ describe('saveGuidelineInPlace', () => {
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': fv(['old'], 'INFERRED'),
+            'section_3.banned_beats': fv(['old'], 'INFERRED'),
           },
         },
       },
@@ -271,7 +272,7 @@ describe('saveGuidelineInPlace', () => {
         sections: {
           section_3: {
             fields: {
-              'section_3.primary_beats': fv(['new'], 'INFERRED'),
+              'section_3.banned_beats': fv(['new'], 'INFERRED'),
             },
           },
         },
@@ -284,7 +285,7 @@ describe('saveGuidelineInPlace', () => {
       json_payload: EditorialGuidelinePayload
     }
     const fieldNew = (updateArg.json_payload.sections['section_3'] as { fields: Record<string, EditorialGuidelineFieldValueWithMarker> })
-      .fields['section_3.primary_beats']
+      .fields['section_3.banned_beats']
     expect(fieldNew.value).toEqual(['new'])
     expect(fieldNew.marker).toBe('confirmed by AM')
   })
@@ -295,7 +296,7 @@ describe('saveGuidelineInPlace', () => {
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': fv(['old'], 'INFERRED'),
+            'section_3.banned_beats': fv(['old'], 'INFERRED'),
           },
         },
       },
@@ -324,7 +325,7 @@ describe('saveGuidelineInPlace', () => {
         sections: {
           section_3: {
             fields: {
-              'section_3.primary_beats': fv(['from interview'], 'INFERRED'),
+              'section_3.banned_beats': fv(['from interview'], 'INFERRED'),
             },
           },
         },
@@ -337,99 +338,25 @@ describe('saveGuidelineInPlace', () => {
       json_payload: EditorialGuidelinePayload
     }
     const fieldNew = (updateArg.json_payload.sections['section_3'] as { fields: Record<string, EditorialGuidelineFieldValueWithMarker> })
-      .fields['section_3.primary_beats']
+      .fields['section_3.banned_beats']
     expect(fieldNew.marker).toBe('confirmed by interview')
   })
 
-  it('§13 field on am_inline source is rejected as needs_tech_immutable WITHOUT touching the DB', async () => {
-    const { client, spies } = buildClient({
-      currentRow: {
-        id: VERSION_ID,
-        version: 1,
-        is_current: true,
-        // An unapproved draft — the state the saver renders on save (an approved row keeps its
-        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
-        is_approved: false,
-        editorial_guideline_id: GUIDELINE_ID,
-        json_payload: {},
-      },
-      casReturnRows: [],
-    })
+  // The §13 immutability guard moved to `editorial-guideline-saver-needs-tech-guard.test.ts`.
+  // ENG-241 deleted §13, so a `section_13.*` patch is now merely an UNKNOWN key here — it is
+  // dropped, not refused, and asserting `needs_tech_immutable` against this spec could only pass
+  // vacuously. That file mocks in a spec carrying an `alwaysMarker` field so the guard is still
+  // exercised for real.
 
-    const result = await saveGuidelineInPlace(client, {
-      versionId: VERSION_ID,
-      jsonPayloadPatch: {
-        sections: {
-          section_13: {
-            fields: {
-              'section_13.primary_destination': fv('wordpress', 'NEEDS_TECH'),
-            },
-          },
-        },
-      },
-      expectedVersion: 1,
-      editSource: 'am_inline',
-    })
-
-    expect(result).toEqual({
-      status: 'needs_tech_immutable',
-      fieldKey: 'section_13.primary_destination',
-    })
-    // Should short-circuit before any DB calls.
-    expect(spies.from).not.toHaveBeenCalled()
-  })
-
-  it('§13 field on extractor_apply source is ALSO rejected — guard is source-agnostic (defense-in-depth)', async () => {
-    // The extractor's per-field shape check drops NEEDS_TECH-targeted overrides
-    // before the merge dialog (U4 spec), so this path should not fire in
-    // practice. But a forged extractor_apply patch or a future bug in the
-    // extractor pipeline must not bypass §13 stickiness at the persistence
-    // boundary.
-    const { client, spies } = buildClient({
-      currentRow: {
-        id: VERSION_ID,
-        version: 1,
-        is_current: true,
-        // An unapproved draft — the state the saver renders on save (an approved row keeps its
-        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
-        is_approved: false,
-        editorial_guideline_id: GUIDELINE_ID,
-        json_payload: {},
-      },
-      casReturnRows: [],
-    })
-
-    const result = await saveGuidelineInPlace(client, {
-      versionId: VERSION_ID,
-      jsonPayloadPatch: {
-        sections: {
-          section_13: {
-            fields: {
-              'section_13.primary_destination': fv('wordpress', 'NEEDS_TECH'),
-            },
-          },
-        },
-      },
-      expectedVersion: 1,
-      editSource: 'extractor_apply',
-    })
-
-    expect(result).toEqual({
-      status: 'needs_tech_immutable',
-      fieldKey: 'section_13.primary_destination',
-    })
-    expect(spies.from).not.toHaveBeenCalled()
-  })
-
-  it('NEEDS_TECH marker is sticky under am_inline (non-§13 example would not happen in practice, but defensive)', async () => {
-    // This proves the transition rule, not the §13 guard. Use a field that
-    // isn't §13 but somehow has NEEDS_TECH (defensive code path).
+  it('NEEDS_TECH marker is sticky under am_inline — a stored pre-ENG-241 marker survives an edit', async () => {
+    // This proves the transition RULE, not the guard. No current field carries NEEDS_TECH, but a
+    // guideline written before §13 was deleted still does, so this path stays live.
     const initialPayload: EditorialGuidelinePayload = {
       schema_version: 1,
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': fv(['x'], 'NEEDS_TECH'),
+            'section_3.banned_beats': fv(['x'], 'NEEDS_TECH'),
           },
         },
       },
@@ -458,7 +385,7 @@ describe('saveGuidelineInPlace', () => {
         sections: {
           section_3: {
             fields: {
-              'section_3.primary_beats': fv(['y'], 'NEEDS_TECH'),
+              'section_3.banned_beats': fv(['y'], 'NEEDS_TECH'),
             },
           },
         },
@@ -471,7 +398,7 @@ describe('saveGuidelineInPlace', () => {
       json_payload: EditorialGuidelinePayload
     }
     const fieldNew = (updateArg.json_payload.sections['section_3'] as { fields: Record<string, EditorialGuidelineFieldValueWithMarker> })
-      .fields['section_3.primary_beats']
+      .fields['section_3.banned_beats']
     expect(fieldNew.marker).toBe('NEEDS_TECH')
   })
 
@@ -481,7 +408,7 @@ describe('saveGuidelineInPlace', () => {
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': fv(['x'], 'NEEDS_TECH'),
+            'section_3.banned_beats': fv(['x'], 'NEEDS_TECH'),
           },
         },
       },
@@ -510,7 +437,7 @@ describe('saveGuidelineInPlace', () => {
         sections: {
           section_3: {
             fields: {
-              'section_3.primary_beats': fv(['y'], 'NEEDS_TECH'),
+              'section_3.banned_beats': fv(['y'], 'NEEDS_TECH'),
             },
           },
         },
@@ -523,7 +450,7 @@ describe('saveGuidelineInPlace', () => {
       json_payload: EditorialGuidelinePayload
     }
     const fieldNew = (updateArg.json_payload.sections['section_3'] as { fields: Record<string, EditorialGuidelineFieldValueWithMarker> })
-      .fields['section_3.primary_beats']
+      .fields['section_3.banned_beats']
     expect(fieldNew.marker).toBe('NEEDS_TECH')
   })
 
@@ -751,7 +678,7 @@ describe('saveGuidelineInPlace', () => {
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': fv(['old'], 'INFERRED'),
+            'section_3.banned_beats': fv(['old'], 'INFERRED'),
           },
         },
       },
@@ -782,7 +709,7 @@ describe('saveGuidelineInPlace', () => {
           section_3: {
             fields: {
               // Real key — should merge.
-              'section_3.primary_beats': fv(['new'], 'INFERRED'),
+              'section_3.banned_beats': fv(['new'], 'INFERRED'),
               // Forged key — should drop without polluting the payload.
               'section_3.totally_made_up_key': fv('garbage', 'INFERRED'),
             },
@@ -826,7 +753,7 @@ describe('saveGuidelineInPlace', () => {
     }
     const realField = (updateArg.json_payload.sections['section_3'] as {
       fields: Record<string, EditorialGuidelineFieldValueWithMarker>
-    }).fields['section_3.primary_beats']
+    }).fields['section_3.banned_beats']
     expect(realField.value).toEqual(['new'])
 
     const forgedField = (updateArg.json_payload.sections['section_3'] as {
@@ -846,7 +773,7 @@ describe('saveGuidelineInPlace', () => {
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': fv(['old'], 'INFERRED'),
+            'section_3.banned_beats': fv(['old'], 'INFERRED'),
           },
         },
       },
@@ -874,7 +801,7 @@ describe('saveGuidelineInPlace', () => {
         sections: {
           section_3: {
             fields: {
-              'section_3.primary_beats': fv(['a recognized field key'], 'INFERRED'),
+              'section_3.banned_beats': fv(['a recognized field key'], 'INFERRED'),
             },
           },
         },
@@ -920,7 +847,7 @@ describe('saveGuidelineInPlace', () => {
           // droppedKeys — persisted-but-invisible.
           section_4: {
             fields: {
-              'section_3.primary_beats': fv(['smuggled'], 'INFERRED'),
+              'section_3.banned_beats': fv(['smuggled'], 'INFERRED'),
             },
           },
           // Known key under a spec-UNKNOWN section: previously CREATED sections.section_77.
@@ -938,7 +865,7 @@ describe('saveGuidelineInPlace', () => {
     expect(result.status).toBe('ok')
     if (result.status === 'ok') {
       expect(result.droppedKeys).toEqual([
-        { key: 'section_4.fields.section_3.primary_beats', reason: 'misplaced' },
+        { key: 'section_4.fields.section_3.banned_beats', reason: 'misplaced' },
         { key: 'section_77.fields.section_9.correction_policy', reason: 'misplaced' },
       ])
     }
@@ -1169,73 +1096,7 @@ describe('saveGuidelineInPlace', () => {
     )
   })
 
-  it("B5 / sec-10: 'system' source does NOT trip the §13 guard even when a section_13 field is patched", async () => {
-    // Defensive: if a future system writer ever submits a section-field
-    // patch (it never should — last_extraction_at is top-level), the §13
-    // guard is intentionally bypassed for 'system'. The patch still merges
-    // but markers do NOT transition. The contract is "system writes don't
-    // claim AM or interview confirmation"; rejecting the patch outright
-    // would be the wrong abstraction.
-    const initialPayload: EditorialGuidelinePayload = {
-      schema_version: 1,
-      sections: {
-        section_13: {
-          fields: {
-            'section_13.primary_destination': fv('substack', 'NEEDS_TECH'),
-          },
-        },
-      },
-      question_set: null,
-      transcript_draft: null,
-      last_extraction_at: null,
-    }
-
-    const { client, spies } = buildClient({
-      currentRow: {
-        id: VERSION_ID,
-        version: 1,
-        is_current: true,
-        // An unapproved draft — the state the saver renders on save (an approved row keeps its
-        // approval snapshot; see editorial-guideline-saver-approved-snapshot.test.ts).
-        is_approved: false,
-        editorial_guideline_id: GUIDELINE_ID,
-        json_payload: initialPayload,
-      },
-      casReturnRows: [{ version: 2, json_payload: initialPayload }],
-    })
-
-    const result = await saveGuidelineInPlace(client, {
-      versionId: VERSION_ID,
-      jsonPayloadPatch: {
-        sections: {
-          section_13: {
-            fields: {
-              'section_13.primary_destination': fv('wordpress', 'NEEDS_TECH'),
-            },
-          },
-        },
-      },
-      expectedVersion: 1,
-      editSource: 'system',
-    })
-
-    expect(result.status).toBe('ok')
-    // The §13 patch was merged (no immutable guard fired) but the marker
-    // stayed NEEDS_TECH — the system source must not flip a marker to
-    // 'confirmed by AM' or 'confirmed by interview'.
-    const updateArg = spies.update.mock.calls[0][0] as {
-      json_payload: EditorialGuidelinePayload
-    }
-    const fieldNew = (
-      updateArg.json_payload.sections['section_13'] as {
-        fields: Record<string, EditorialGuidelineFieldValueWithMarker>
-      }
-    ).fields['section_13.primary_destination']
-    expect(fieldNew.value).toBe('wordpress')
-    expect(fieldNew.marker).toBe('NEEDS_TECH')
-  })
-
-  it("B5 / sec-10: 'system' source on a non-§13 INFERRED field preserves the existing marker", async () => {
+  it("B5 / sec-10: 'system' source on an INFERRED field preserves the existing marker", async () => {
     // System writes don't claim AM or interview confirmation — they preserve
     // whatever marker the field carried. Compare to:
     //   - am_inline → INFERRED → 'confirmed by AM'
@@ -1246,7 +1107,7 @@ describe('saveGuidelineInPlace', () => {
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': fv(['old'], 'INFERRED'),
+            'section_3.banned_beats': fv(['old'], 'INFERRED'),
           },
         },
       },
@@ -1275,7 +1136,7 @@ describe('saveGuidelineInPlace', () => {
         sections: {
           section_3: {
             fields: {
-              'section_3.primary_beats': fv(['new'], 'INFERRED'),
+              'section_3.banned_beats': fv(['new'], 'INFERRED'),
             },
           },
         },
@@ -1291,7 +1152,7 @@ describe('saveGuidelineInPlace', () => {
       updateArg.json_payload.sections['section_3'] as {
         fields: Record<string, EditorialGuidelineFieldValueWithMarker>
       }
-    ).fields['section_3.primary_beats']
+    ).fields['section_3.banned_beats']
     expect(fieldNew.value).toEqual(['new'])
     // Marker preserved — NOT 'confirmed by AM' / 'confirmed by interview'.
     expect(fieldNew.marker).toBe('INFERRED')
@@ -1310,7 +1171,7 @@ describe('saveGuidelineInPlace', () => {
       sections: {
         section_3: {
           fields: {
-            'section_3.primary_beats': fv(['Old Beat'], 'INFERRED'),
+            'section_3.banned_beats': fv(['Old Beat'], 'INFERRED'),
           },
         },
       },
@@ -1339,7 +1200,7 @@ describe('saveGuidelineInPlace', () => {
         sections: {
           section_3: {
             fields: {
-              'section_3.primary_beats': fv(['Politics', 'Economy'], 'INFERRED'),
+              'section_3.banned_beats': fv(['Politics', 'Economy'], 'INFERRED'),
             },
           },
         },

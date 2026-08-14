@@ -293,6 +293,9 @@ describe('buildAgentSystemPrompt — brand context enrichment (Stage 1)', () => 
   function clientWith(opts: {
     guidelineApproved: boolean
     guidelineMarkdown: string
+    guidelineReadErrorAt?: 'guideline' | 'version'
+    masterLensReadError?: boolean
+    workspaceBrandReadError?: boolean
     recent: Array<{
       review_status: string
       content: unknown
@@ -315,14 +318,34 @@ describe('buildAgentSystemPrompt — brand context enrichment (Stage 1)', () => 
             error: null,
           })
         b.maybeSingle = () => {
+          if (table === 'client_workspaces' && opts.workspaceBrandReadError) {
+            return Promise.resolve({ data: null, error: { message: 'workspace database offline' } })
+          }
+          if (table === 'lenses') {
+            return Promise.resolve(opts.masterLensReadError
+              ? { data: null, error: { message: 'database offline' } }
+              : { data: null, error: null })
+          }
           if (table === 'editorial_guidelines') {
+            if (opts.guidelineReadErrorAt === 'guideline') {
+              return Promise.resolve({ data: null, error: { message: 'database offline' } })
+            }
             return Promise.resolve({ data: { id: 'eg-1' }, error: null })
           }
           if (table === 'editorial_guideline_versions') {
+            if (opts.guidelineReadErrorAt === 'version') {
+              return Promise.resolve({ data: null, error: { message: 'database offline' } })
+            }
             // The real query requires `is_approved = true`; an unapproved guideline therefore
             // returns NO row. Model exactly that — it is the whole point of the guard.
             return Promise.resolve({
-              data: opts.guidelineApproved ? { rendered_markdown: opts.guidelineMarkdown } : null,
+              data: opts.guidelineApproved
+                ? {
+                    id: 'egv-1',
+                    rendered_markdown: opts.guidelineMarkdown,
+                    rendered_generation_markdown: null,
+                  }
+                : null,
               error: null,
             })
           }
@@ -372,6 +395,67 @@ describe('buildAgentSystemPrompt — brand context enrichment (Stage 1)', () => 
     })
     const prompt = await buildAgentSystemPrompt('ws-1', USER_ID, client)
     expect(prompt).not.toContain('DRAFT — do not use')
+  })
+
+  it.each(['guideline', 'version'] as const)(
+    'fails the agent prompt when the approved-guideline %s query fails',
+    async (guidelineReadErrorAt) => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const client = clientWith({
+        guidelineApproved: false,
+        guidelineMarkdown: '',
+        guidelineReadErrorAt,
+        recent: [],
+      })
+
+      await expect(buildAgentSystemPrompt('ws-1', USER_ID, client))
+        .rejects.toThrow(/guideline.*retry/i)
+
+      errorSpy.mockRestore()
+    },
+  )
+
+  it('fails the agent prompt when the canonical Master Lens lookup fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const client = clientWith({
+      guidelineApproved: false,
+      guidelineMarkdown: '',
+      masterLensReadError: true,
+      recent: [],
+    })
+
+    await expect(buildAgentSystemPrompt('ws-1', USER_ID, client))
+      .rejects.toThrow(/Master Lens.*retry/i)
+
+    errorSpy.mockRestore()
+  })
+
+  it('fails the agent prompt when its workspace brand-context read fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const client = clientWith({
+      guidelineApproved: false,
+      guidelineMarkdown: '',
+      workspaceBrandReadError: true,
+      recent: [],
+    })
+
+    await expect(buildAgentSystemPrompt('ws-1', USER_ID, client))
+      .rejects.toThrow(/Master Lens.*retry/i)
+
+    errorSpy.mockRestore()
+  })
+
+  it('tells the model to classify every new text request with text_kind', async () => {
+    const client = clientWith({
+      guidelineApproved: false,
+      guidelineMarkdown: '',
+      recent: [],
+    })
+
+    const prompt = await buildAgentSystemPrompt('ws-1', USER_ID, client)
+
+    expect(prompt).toContain('MUST pass text_kind="article"')
+    expect(prompt).toContain('text_kind="non_article"')
   })
 
   it('surfaces past feedback so the agent learns from corrections', async () => {

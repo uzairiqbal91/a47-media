@@ -23,6 +23,9 @@ export interface BrandColors {
   text: string
 }
 
+/** Explicit operator corrections. Missing roles continue resolving from detected brand evidence. */
+export type BrandColorOverrides = Partial<BrandColors>
+
 // Default brand colors
 export const DEFAULT_BRAND_COLORS: BrandColors = {
   primary: '#000000',
@@ -38,6 +41,7 @@ export interface BrandKit {
   publisher_id: string
   client_workspace_id: string | null
   colors: BrandColors
+  color_overrides?: BrandColorOverrides | null
   templates: BrandKitTemplate[]
   guidelines?: string          // Optional brand guidelines text
   avatar_url?: string          // AI avatar image URL
@@ -61,6 +65,8 @@ export interface BrandKitFormState {
 // API request/response types
 export interface BrandKitUpdateRequest {
   colors?: BrandColors
+  /** `null` clears every manual role and returns resolution to detected evidence. */
+  color_overrides?: BrandColorOverrides | null
   templates?: BrandKitTemplate[]
   guidelines?: string
   avatar_url?: string

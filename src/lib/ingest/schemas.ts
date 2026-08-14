@@ -12,16 +12,35 @@ import { z } from 'zod'
  * not need is a schema that fails on a Tuesday for no reason.
  */
 
-/** A single Instagram post, as `apify/instagram-profile-scraper` emits it. */
+/** One carousel child, as `apify/instagram-scraper` emits it. */
+export const instagramChildPostSchema = z.object({
+  displayUrl: z.string().url().optional(),
+  images: z.array(z.string().url()).optional(),
+})
+
+/**
+ * A single Instagram post.
+ *
+ * This shape intentionally covers both the legacy profile actor's nested `latestPosts` and the
+ * post actor's direct dataset rows. The latter is what exposes `childPosts`, which is required to
+ * preserve every carousel slide.
+ */
 export const instagramPostSchema = z.object({
+  id: z.string().optional(),
+  shortCode: z.string().optional(),
+  type: z.string().optional(),
   // The image. Signed, and it WILL expire — mirror it in the same turn.
   displayUrl: z.string().url().optional(),
   images: z.array(z.string().url()).optional(),
+  childPosts: z.array(instagramChildPostSchema).optional(),
   caption: z.string().optional(),
   likesCount: z.number().optional(),
   commentsCount: z.number().optional(),
   timestamp: z.string().optional(),
   url: z.string().url().optional(),
+  inputUrl: z.string().url().optional(),
+  ownerUsername: z.string().optional(),
+  ownerProfilePicUrl: z.string().url().optional(),
 })
 
 export const instagramProfileSchema = z.object({

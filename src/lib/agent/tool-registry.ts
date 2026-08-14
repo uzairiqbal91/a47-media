@@ -70,6 +70,13 @@ function redactValidatedResult(output: unknown): unknown {
 }
 
 function register(input: RegistrationInput): AgentToolRegistration<unknown, unknown> {
+  const version = input.version ?? 1
+  const replayInputSchemas = Object.freeze({ ...input.replayInputSchemas })
+  for (const replayVersion of Object.keys(replayInputSchemas).map(Number)) {
+    if (!Number.isInteger(replayVersion) || replayVersion < 1 || replayVersion >= version) {
+      throw new Error(`Invalid replay input version for ${input.name}`)
+    }
+  }
   const registeredOutputSchema = TOOL_OUTPUT_SCHEMAS[input.name]
   const safeContract = TOOL_SAFE_OUTPUT_CONTRACTS[input.name]
   const checkpointSchemas = TOOL_OPERATION_CHECKPOINT_SCHEMAS[input.name]
@@ -97,7 +104,6 @@ function register(input: RegistrationInput): AgentToolRegistration<unknown, unkn
     ]),
   ))
   return Object.freeze({
-    version: 1,
     outputSchema: registeredOutputSchema,
     safeOutputSchema: safeContract.safeOutputSchema,
     operationCheckpoints,
@@ -114,6 +120,8 @@ function register(input: RegistrationInput): AgentToolRegistration<unknown, unkn
         : INVALID_TOOL_RESULT
     },
     ...input,
+    version,
+    replayInputSchemas,
   })
 }
 
