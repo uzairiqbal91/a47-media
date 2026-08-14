@@ -75,8 +75,11 @@ const currentPipelineInputShape = {
   ),
   // ENG-197's carousel controls live on the CURRENT (v2) shape only. `legacyPipelineInputSchema`
   // replays v1 inputs, which predate these fields and must keep validating exactly as they did.
+  // MERGED on rebase 2026-08-17: upstream's numericCount helper (#579 — accepts a quoted numeric
+  // string, models quote numbers) + this branch's ALWAYS-set instruction (QA-022 — the count must
+  // arrive as data, not prose). clampIntentInt already coerces the string form downstream.
   target_slides: numericCount(
-    'Optional slide count for a carousel. With a selected style, exact_reference uses the reference count even when this differs.',
+    'Slide count for a carousel. ALWAYS set this whenever the operator names a count ("5-slide carousel" → 5) — stating it only in format_description is not sufficient. Omit only when no count was stated. With a selected style, exact_reference uses the reference count even when this differs.',
   ).optional(),
   carousel_fidelity_mode: z.enum(['exact_reference', 'brand_adapted']).optional().describe(
     'Selected-style count policy for carousels. exact_reference (default) preserves the selected carousel count and position mapping. brand_adapted honors target_slides by extrapolating the brand design language and is not an exact structural match.',

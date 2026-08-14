@@ -199,6 +199,21 @@ export function clampSlideCount(n: number | undefined): number {
 }
 
 /**
+ * QA-022 (2026-08-13): the agent wrote "5-slide Instagram carousel" into `format_description` but
+ * never set `target_slides`, so the preset default of 7 silently replaced the operator's count.
+ * When the structured field is absent, recover a stated "<N>-slide"/"<N> slides" count from the
+ * description so the operator's words still win. Digit-first only — "Slide 5:" outline headings
+ * never match. Undefined when no count is stated; a stated count clamps to the same 1-20 band an
+ * explicit target_slides gets.
+ */
+export function extractSlideCountFromDescription(description: unknown): number | undefined {
+  if (typeof description !== 'string') return undefined
+  const match = description.match(/(\d{1,2})\s*[-–]?\s*slides?\b/i)
+  if (!match) return undefined
+  return clampIntentInt(Number(match[1]), INTENT_BOUNDS.maxSlides)
+}
+
+/**
  * The one sanctioned way to read `format_intent` off `runs.metadata`.
  * Validates the modality, requires a non-empty description, and clamps every
  * numeric target — a malformed or tampered metadata value degrades to
