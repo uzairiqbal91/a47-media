@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { recordPlatformLearningSignal } from '@/lib/platform-learning'
 import { contentOutputSnippet } from './content-snippet'
 import { distillRejectionToRule, insertProposedRuleIfNew } from './propose-rule'
 
@@ -34,6 +35,20 @@ export async function recordRejectionLearning(params: RecordRejectionParams): Pr
       createdBy,
       proposed,
     })
+
+    try {
+      await recordPlatformLearningSignal({
+        signalType: 'content_rejection',
+        failureSignature: proposed.failure_signature,
+        sourceWorkspaceId: workspaceId,
+        contentOutputId,
+      })
+    } catch (err) {
+      console.error(
+        '[platform-learning/capture-rejection] write failed:',
+        err instanceof Error ? err.message : err,
+      )
+    }
   } catch (err) {
     console.error(
       '[learning/record-rejection] unexpected error:',

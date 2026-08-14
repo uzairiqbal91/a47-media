@@ -1,0 +1,162 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mocks = vi.hoisted(() => ({
+  resolveWorkspaceActor: vi.fn(),
+  loadBrandIdentity: vi.fn(),
+}))
+
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: mocks.resolveWorkspaceActor,
+}))
+
+vi.mock('@/lib/brand/brand-identity', () => ({
+  loadBrandIdentity: mocks.loadBrandIdentity,
+}))
+
+vi.mock('@/lib/ai/ai-avatar-models', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ai/ai-avatar-models')>()
+  return {
+    ...actual,
+    PRESET_AVATARS: [],
+    isAvatarStudioEnabled: () => false,
+  }
+})
+
+import { buildAgentSystemPrompt } from './workspace-context'
+
+const WORKSPACE_A_ID = '11111111-1111-4111-8111-111111111111'
+const WORKSPACE_B_ID = '22222222-2222-4222-8222-222222222222'
+
+interface LearningRuleFixture {
+  client_workspace_id: string
+  status: string
+  rule_text: string
+  failure_signature: string
+}
+
+interface TestState {
+  workspaceRules: LearningRuleFixture[]
+  platformSignals: Array<Record<string, unknown>>
+}
+
+interface QueryRecord {
+  table: string
+  filters: Record<string, unknown>
+}
+
+function makeClient(state: TestState) {
+  const queries: QueryRecord[] = []
+
+  function rowsFor(table: string, filters: Record<string, unknown>): unknown[] {
+    if (table === 'workspace_learning_rules') {
+      return state.workspaceRules.filter(
+        (row) =>
+          row.client_workspace_id === filters.client_workspace_id &&
+          row.status === filters.status,
+      )
+    }
+    if (table === 'platform_learning_signals') return state.platformSignals
+    return []
+  }
+
+  function from(table: string) {
+    const filters: Record<string, unknown> = {}
+    const query = {
+      select: vi.fn(() => query),
+      eq: vi.fn((column: string, value: unknown) => {
+        filters[column] = value
+        return query
+      }),
+      order: vi.fn(() => query),
+      limit: vi.fn(async () => {
+        queries.push({ table, filters: { ...filters } })
+        return { data: rowsFor(table, filters), error: null }
+      }),
+      maybeSingle: vi.fn(async () => {
+        queries.push({ table, filters: { ...filters } })
+        const rows = rowsFor(table, filters)
+        return { data: rows[0] ?? null, error: null }
+      }),
+    }
+    return query
+  }
+
+  return { client: { from } as never, queries }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.resolveWorkspaceActor.mockResolvedValue({
+    ok: true,
+    workspace: {
+      id: WORKSPACE_B_ID,
+      name: 'Workspace B',
+      slug: 'workspace-b',
+      created_by: '33333333-3333-4333-8333-333333333333',
+      lens_id: null,
+      brand_kit_id: null,
+      agent_config: {},
+      archived_at: null,
+      onboarding_status: 'onboarded',
+      content_language: null,
+    },
+  })
+  mocks.loadBrandIdentity.mockResolvedValue({
+    workspaceId: WORKSPACE_B_ID,
+    name: 'Workspace B',
+    lensName: null,
+    lensPayload: null,
+    lensMarkdown: null,
+    hasBrandKit: false,
+    visualIdentity: null,
+    colors: null,
+    guidelines: null,
+    editorialGuideline: null,
+    editorialGuidelineResult: { outcome: 'none', guideline: null },
+    paletteDirective: '',
+    referenceImageUrls: [],
+    referenceTier: 'none',
+    palette: [],
+    video: { voiceSlug: null },
+    voice: { tts: null, narrationSlug: null },
+  })
+})
+
+describe('workspace agent context platform-learning isolation', () => {
+  it('leaves workspace B context unchanged when workspace A gains a platform signal', async () => {
+    const state: TestState = {
+      workspaceRules: [
+        {
+          client_workspace_id: WORKSPACE_B_ID,
+          status: 'applied',
+          rule_text: 'Lead with the verified number.',
+          failure_signature: 'buried_lead_number',
+        },
+      ],
+      platformSignals: [],
+    }
+    const { client, queries } = makeClient(state)
+
+    const before = await buildAgentSystemPrompt(WORKSPACE_B_ID, 'actor-1', client)
+
+    state.platformSignals.push({
+      signal_type: 'content_rejection',
+      failure_signature: 'workspace_a_private_cadence',
+      source_workspace_id: WORKSPACE_A_ID,
+    })
+
+    const after = await buildAgentSystemPrompt(WORKSPACE_B_ID, 'actor-1', client)
+
+    expect(after).toBe(before)
+    expect(after).toContain('Lead with the verified number. (buried_lead_number)')
+    expect(after).not.toContain('workspace_a_private_cadence')
+
+    const learningQueries = queries.filter((query) => query.table === 'workspace_learning_rules')
+    expect(learningQueries).toHaveLength(2)
+    expect(
+      learningQueries.every(
+        (query) => query.filters.client_workspace_id === WORKSPACE_B_ID,
+      ),
+    ).toBe(true)
+  })
+})
