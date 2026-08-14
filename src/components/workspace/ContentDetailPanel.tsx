@@ -491,9 +491,17 @@ function CarouselDetail({
     }
   }
 
-  const latestVariants = (['html_css', 'ai_reference'] as StoredCarouselRenderMethod[])
+  // Deprecated html_css variants are HIDDEN unless the operator explicitly opted into them via the
+  // method dropdown (html_css or compare) — or the html variant IS the selected output, which must
+  // never vanish from under the operator who selected it. AI variants always show.
+  const latestVariants = (['ai_reference', 'html_css'] as StoredCarouselRenderMethod[])
     .map((candidateMethod) => variants.find((variant) => variant.method === candidateMethod))
     .filter((variant): variant is CarouselRenderVariant => Boolean(variant))
+    .filter((variant) =>
+      variant.method !== 'html_css'
+      || variant.isSelected
+      || method === 'html_css'
+      || method === 'compare')
   const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? 'html_css'
 
   async function retrySlide(position: number, retryFeedback?: string) {

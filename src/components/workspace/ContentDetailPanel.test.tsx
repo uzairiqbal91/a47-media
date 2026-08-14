@@ -235,6 +235,35 @@ describe('ContentDetailPanel carousel review', () => {
     }))
   })
 
+  it('hides an unselected deprecated html variant until the operator opts into HTML or Compare', async () => {
+    const detail = carouselDetailResponse()
+    const htmlVariant: CarouselRenderVariant = {
+      id: 'variant-html', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'html_css', status: 'failed', attemptNumber: 1, isSelected: false,
+      imageUrls: [], qaSnapshot: null, renderMetadata: {},
+      model: null, promptVersion: null, createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }
+    const aiVariant: CarouselRenderVariant = {
+      ...htmlVariant,
+      id: 'variant-ai', method: 'ai_reference', status: 'needs_review',
+      imageUrls: ['https://example.com/ai-1.png'], model: 'seedream-pro',
+    }
+    detail.renderVariants = [htmlVariant, aiVariant]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
+    // The failed/unselected legacy attempt stays out of sight on the default method…
+    expect(screen.queryByText('HTML/CSS deterministic')).not.toBeInTheDocument()
+
+    // …and reappears the moment the operator explicitly opts into the deprecated method.
+    fireEvent.change(screen.getByLabelText('Carousel render method'), { target: { value: 'html_css' } })
+    await waitFor(() => expect(screen.getByText('HTML/CSS deterministic')).toBeInTheDocument())
+  })
+
   it('renders both methods on request and lets the operator select the AI-reference output', async () => {
     const detail = carouselDetailResponse()
     const htmlVariant: CarouselRenderVariant = {
