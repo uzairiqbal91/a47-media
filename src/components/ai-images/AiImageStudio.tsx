@@ -9,12 +9,17 @@ import { ImagePromptBar } from './ImagePromptBar'
 import { ImageGrid } from './ImageGrid'
 import { ImageLightbox } from './ImageLightbox'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
+import { CreationSheet } from '@/components/dashboard/CreationSheet'
+import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
+import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 
 interface Props {
   initialImages: AiImageGeneration[]
 }
 
 export function AiImageStudio({ initialImages }: Props) {
+  const isPhone = useIsPhoneViewport()
+  const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [images, setImages] = useState<AiImageGeneration[]>(initialImages)
   const [isGenerating, setIsGenerating] = useState(false)
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
@@ -36,6 +41,9 @@ export function AiImageStudio({ initialImages }: Props) {
     [images]
   )
 
+  // Returns the submit-result contract (KTD12) and does NOT toast: on a phone the reason
+  // has to render inside the creation sheet, where the on-screen keyboard cannot cover it.
+  // `generateAndToast` below restores the toast for the desktop panel, which has no sheet.
   const handleGenerate = useCallback(async (opts: {
     prompt: string
     size: ImageSize
@@ -43,7 +51,7 @@ export function AiImageStudio({ initialImages }: Props) {
     negative_prompt?: string
     watermark: boolean
     reference_image_urls?: string[]
-  }) => {
+  }): Promise<SubmitResult> => {
     // Capture model state at submission time — prevents stale closure
     const modelOpts = {
       model: selectedModel,
@@ -85,15 +93,13 @@ export function AiImageStudio({ initialImages }: Props) {
       if (res.status === 429) {
         const data = await res.json()
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
-        toast.error(data.error || 'Rate limit reached')
-        return
+        return submitRefused(data.error || 'Rate limit reached')
       }
 
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Generation failed' }))
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
-        toast.error(data.error || 'Generation failed')
-        return
+        return submitRefused(data.error || 'Generation failed')
       }
 
       // Refresh full list from server (replaces placeholders with real data)
@@ -105,14 +111,25 @@ export function AiImageStudio({ initialImages }: Props) {
         // Fallback: just remove placeholders
         setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
       }
+      return submitAccepted()
     } catch (err) {
       console.error('[AiImageStudio] Generation error:', err)
       setImages(prev => prev.filter(img => !img.id.startsWith('placeholder-')))
-      toast.error('Failed to generate images. Please try again.')
+      return submitRefused('Failed to generate images. Please try again.')
     } finally {
       setIsGenerating(false)
     }
   }, [selectedModel, gptQuality, gptSize])
+
+  /** The desktop path: no sheet to render a refusal into, so the toast stays. */
+  const generateAndToast = useCallback(
+    async (opts: Parameters<typeof handleGenerate>[0]): Promise<SubmitResult> => {
+      const result = await handleGenerate(opts)
+      if (!result.accepted) toast.error(result.reason, { description: result.detail })
+      return result
+    },
+    [handleGenerate]
+  )
 
   const handleDelete = useCallback(async (id: string) => {
     const res = await fetch(`/api/ai-images/${id}`, { method: 'DELETE' })
@@ -123,14 +140,24 @@ export function AiImageStudio({ initialImages }: Props) {
   }, [])
 
   const handleRetry = useCallback((image: AiImageGeneration) => {
-    promptBarRef.current?.setPrompt(image.prompt)
     // Restore reference images from the original generation
     const urls = parseReferenceImageUrls(image.reference_image_url)
     if (urls.length > 0) {
       setReferenceImages(urls.map(url => ({ url })))
     }
     setLightboxIndex(null)
-  }, [])
+
+    if (isPhone) {
+      // The prompt bar only exists while the creation sheet is open on a phone, so the
+      // sheet has to open first — setting the prompt on an unmounted ref is a silent
+      // no-op, and the user gets an empty form where they asked for a retry.
+      setIsCreateOpen(true)
+      setTimeout(() => promptBarRef.current?.setPrompt(image.prompt), 50)
+      return
+    }
+
+    promptBarRef.current?.setPrompt(image.prompt)
+  }, [isPhone])
 
   const handleUseAsReference = useCallback((image: AiImageGeneration) => {
     if (image.image_url) {
@@ -150,36 +177,103 @@ export function AiImageStudio({ initialImages }: Props) {
     return idx >= 0 ? idx : null
   }, [lightboxIndex, images, lightboxImages])
 
+  // One definition of each control, consumed by both branches — a second copy of this
+  // prop list is how the phone sheet and the desktop panel drift apart.
+  const modelSelector = (
+    <ImageModelSelector
+      selectedModel={selectedModel}
+      onSelect={(m) => !isGenerating && setSelectedModel(m)}
+    />
+  )
+
+  const promptBar = (onGenerate: typeof handleGenerate) => (
+    <ImagePromptBar
+      ref={promptBarRef}
+      onGenerate={onGenerate}
+      isGenerating={isGenerating}
+      model={selectedModel}
+      gptQuality={gptQuality}
+      gptSize={gptSize}
+      onQualityChange={setGptQuality}
+      onSizeChange={setGptSize}
+      referenceImages={referenceImages}
+      onAddReference={(url) => setReferenceImages(prev =>
+        prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url }]
+      )}
+      onRemoveReference={(index) => setReferenceImages(prev =>
+        prev.filter((_, i) => i !== index)
+      )}
+      onClearAllReferences={() => setReferenceImages([])}
+    />
+  )
+
+  const resultsGrid = (
+    <ImageGrid
+      images={images}
+      onImageClick={(index) => setLightboxIndex(index)}
+      onDelete={handleDelete}
+      onRetry={handleRetry}
+    />
+  )
+
+  const lightbox = resolvedLightboxIndex !== null && (
+    <ImageLightbox
+      images={lightboxImages}
+      currentIndex={resolvedLightboxIndex}
+      onClose={() => setLightboxIndex(null)}
+      onDelete={handleDelete}
+      onRetry={handleRetry}
+      onUseAsReference={handleUseAsReference}
+    />
+  )
+
+  // ── PHONE: results first, creation in a sheet over them (R7, R8, KD1) ──
+  // Same conversion as AI Videos. A branch, not a `lg:` class, so the 340px control
+  // panel does not MOUNT here — two prompt bars would mean two prompt states and two
+  // reference-image lists (KTD11).
+  if (isPhone) {
+    return (
+      <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
+        <div className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
+          <h2 className="font-display text-sm font-semibold text-foreground">My Images</h2>
+          {images.length > 0 && (
+            <span className="text-xs text-muted-foreground">({images.length})</span>
+          )}
+        </div>
+
+        <div className="flex-1 py-4">{resultsGrid}</div>
+
+        <CreationSheet
+          open={isCreateOpen}
+          onOpenChange={setIsCreateOpen}
+          title="New image"
+          description="Describe the image you want."
+          triggerLabel="Create image"
+        >
+          {(submit) => (
+            <div className="space-y-4">
+              {modelSelector}
+              {promptBar((opts) => submit(() => handleGenerate(opts)))}
+            </div>
+          )}
+        </CreationSheet>
+
+        {lightbox}
+      </div>
+    )
+  }
+
+  // ── DESKTOP: the split-pane, unchanged ──
+  // `hidden lg:flex` — see AiVideoStudio: the hook reports desktop for the first render,
+  // and a phone must not paint the split-pane while waiting for it.
   return (
-    <div className="flex h-[calc(100vh-80px)] bg-background text-foreground">
+    <div className="hidden lg:flex h-[calc(100vh-80px)] bg-background text-foreground">
       {/* ── LEFT PANEL ── */}
       <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
         {/* Model selector dropdown */}
-        <div className="px-6 pt-4 pb-0">
-          <ImageModelSelector
-            selectedModel={selectedModel}
-            onSelect={(m) => !isGenerating && setSelectedModel(m)}
-          />
-        </div>
+        <div className="px-6 pt-4 pb-0">{modelSelector}</div>
 
-        <ImagePromptBar
-          ref={promptBarRef}
-          onGenerate={handleGenerate}
-          isGenerating={isGenerating}
-          model={selectedModel}
-          gptQuality={gptQuality}
-          gptSize={gptSize}
-          onQualityChange={setGptQuality}
-          onSizeChange={setGptSize}
-          referenceImages={referenceImages}
-          onAddReference={(url) => setReferenceImages(prev =>
-            prev.length >= MAX_REFERENCE_IMAGES ? prev : [...prev, { url }]
-          )}
-          onRemoveReference={(index) => setReferenceImages(prev =>
-            prev.filter((_, i) => i !== index)
-          )}
-          onClearAllReferences={() => setReferenceImages([])}
-        />
+        {promptBar(generateAndToast)}
       </div>
 
       {/* ── RIGHT GALLERY ── */}
@@ -198,12 +292,7 @@ export function AiImageStudio({ initialImages }: Props) {
 
         {/* Scrollable gallery */}
         <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-4">
-          <ImageGrid
-            images={images}
-            onImageClick={(index) => setLightboxIndex(index)}
-            onDelete={handleDelete}
-            onRetry={handleRetry}
-          />
+          {resultsGrid}
         </div>
 
         <FloatingProcessingIndicator
@@ -214,16 +303,7 @@ export function AiImageStudio({ initialImages }: Props) {
       </div>
 
       {/* Lightbox */}
-      {resolvedLightboxIndex !== null && (
-        <ImageLightbox
-          images={lightboxImages}
-          currentIndex={resolvedLightboxIndex}
-          onClose={() => setLightboxIndex(null)}
-          onDelete={handleDelete}
-          onRetry={handleRetry}
-          onUseAsReference={handleUseAsReference}
-        />
-      )}
+      {lightbox}
     </div>
   )
 }

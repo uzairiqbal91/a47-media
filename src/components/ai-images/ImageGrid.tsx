@@ -21,15 +21,19 @@ export function ImageGrid({ images, onImageClick, onDelete, onRetry }: Props) {
         <h3 className="text-lg font-semibold text-foreground font-display mb-1">
           Create your first image
         </h3>
+        {/* Copy that names no form position: on a phone the prompt bar is a sheet behind
+            the Create button, not the panel "below" this conversion removes. */}
         <p className="text-sm text-muted-foreground font-sans max-w-sm">
-          Describe a scene below to generate AI images with Seedream 5.0
+          Describe a scene to generate AI images with Seedream 5.0
         </p>
       </div>
     )
   }
 
   return (
-    <div className="columns-2 sm:columns-3 gap-3">
+    // R12 — one column at 320px. Two columns there gave ~140px thumbnails with the
+    // action row on top of them; the desktop count (3 from `sm` up) is unchanged.
+    <div className="columns-1 min-[420px]:columns-2 sm:columns-3 gap-3">
       {images.map((image, index) => (
         <div
           key={image.id}

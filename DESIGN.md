@@ -391,11 +391,15 @@ Internal padding < external gap (card `p-6` → `gap-8`+).
 
 ### 7.3 Product layout structures
 
-**Dashboard:** `h-screen flex bg-background` → fixed ink sidebar (`z-40`, collapsed `w-20` / expanded `w-[280px]` on hover, 250ms expand / 150ms collapse, `transition-[width] duration-300`, `hidden lg:flex`) + main (`flex-1 flex-col lg:pl-20`) with sticky header (`z-30`) and content (`flex-1 overflow-y-auto px-4 lg:px-8 py-8`). Sidebar active = `text-sidebar-primary` (rust); hover = `bg-sidebar-accent`; border `border-r border-sidebar-border`; mobile = Sheet drawer `w-[280px] bg-secondary`.
+**Dashboard:** `h-screen flex bg-background` → fixed ink sidebar (`z-40`, collapsed `w-20` / expanded `w-[280px]` on hover, 250ms expand / 150ms collapse, `transition-[width] duration-300`, `hidden lg:flex`) + main (`flex-1 flex-col lg:pl-20`) with sticky header (`z-30`) and content (`flex-1 overflow-y-auto px-4 lg:px-8 py-8 mobile-nav-clearance`). Sidebar active = `text-sidebar-primary` (rust); hover = `bg-sidebar-accent`; border `border-r border-sidebar-border`; **mobile = bottom tab bar (§14), not a drawer.**
+
+Every persistent mobile element is `fixed` and rendered **outside** that `flex h-screen` row. A static or sticky sibling of `<main>` becomes a horizontal flex item and eats a whole column — a bug the product has shipped once already.
 
 ### 7.4 Z-index system (product)
 
-`z-10` base content · `z-20` interactive panels · `z-[25]` floating indicators · `z-30` sticky headers · `z-40` sidebar · `z-50` modals/dropdowns/popovers · `z-[60]` mobile overlays · `z-[100]` skip-to-content link. Never introduce arbitrary z-indices.
+`z-10` base content · `z-20` interactive panels · `z-[25]` floating indicators **and the mobile Create button** · `z-30` sticky headers · `z-40` sidebar **and the mobile bottom tab bar** (they never render together) · `z-50` modals/dropdowns/popovers, the help panel and its bubble · `z-[60]` mobile overlays **and the toaster** · `z-[100]` skip-to-content link. Never introduce arbitrary z-indices.
+
+**The toaster is the one documented exception to "set it with a class."** `sonner` hardcodes `z-index: 999999999` in its own stylesheet, which no Tailwind class can beat, so `<Toaster>` takes `style={{ zIndex: 60 }}` — an inline style on the very element that carries the hardcoded value. It sits at `z-[60]` so a toast raised from inside a modal or the creation sheet is still readable.
 
 ### 7.5 Border radius
 
@@ -511,7 +515,53 @@ Custom scrollbars configured globally in `globals.css` — no per-element stylin
 
 ## 14. Responsive & breakpoints
 
-Breakpoints: default 0px (mobile-first) · `sm:` 640px · `md:` 768px · `lg:` 1024px · `xl:` 1280px. Test at 320 / 768 / 1024 / 1440 / 2560px. Product responsive behavior: nav → hamburger Sheet (mobile) / hover-expand sidebar (desktop); grid 1-col → 2–4-col; modals full-screen → centered `max-w-lg`; CTAs `w-full` → auto. The marketing iframe pattern breaks at **1024px** (desktop live iframe / mobile static fallback).
+Breakpoints: default 0px (mobile-first) · `sm:` 640px · `md:` 768px · `lg:` 1024px · `xl:` 1280px. Test at 320 / 768 / 1024 / 1440 / 2560px. Product responsive behavior: nav → **bottom tab bar** (below `lg`) / hover-expand sidebar (from `lg`); grid 1-col → 2–4-col; modals full-screen → centered `max-w-lg`; CTAs `w-full` → auto. The marketing iframe pattern breaks at **1024px** (desktop live iframe / mobile static fallback).
+
+**`lg` (1024px) is the desktop breakpoint.** Everything below it — tablet portrait at 768px included — gets the phone treatment.
+
+### Mobile navigation (product)
+
+Below `lg` the product navigates by a **bottom tab bar**, not a hamburger drawer. Two navigation systems on one screen read as unfinished, so the drawer was retired rather than run alongside it.
+
+- `fixed inset-x-0 bottom-0 z-40 lg:hidden`, a `<nav>` landmark with an accessible label, a `h-16` row plus the device's bottom safe-area inset.
+- **Four pinned tools** — AI Videos, AI Images, AI Avatars, AI Voice — plus **More**, a bottom sheet holding Story Studio, Reels, Settings, Help, and Mission Control for staff. Both halves are derived from `src/lib/dashboard/nav-items.ts`; never restate the list.
+- The active tab is marked by `aria-current="page"` **and a rust rule above it** — §12 forbids signalling state by colour alone. More reports itself active for *any* of its destinations.
+- Suppressed on the OAuth callback routes under `/dashboard/settings`, which auto-redirect within seconds.
+- Adding a nav destination means touching the gated-route allowlist too (`ALLOWED_ROUTES_FOR_GATED_USERS`); drift there is a clean server 200 followed by a client-side redirect that reads as a router bug.
+
+### Mobile floating stack (product)
+
+Every persistently-positioned element below `lg` takes an assigned rung so none covers another, and all of them clear the tab bar and the home indicator:
+
+| Rung | Element | Class / prop |
+|---|---|---|
+| 1 (right) | Create button | `above-mobile-nav`, `z-[25]` |
+| 1 (left) | Help bubble | `above-mobile-nav`, `left-4 lg:left-auto`, `z-50` |
+| 2 | Toaster | `--toaster-offset-bottom`, `style={{ zIndex: 60 }}` |
+| 3 | Help panel | `mobile-help-panel`, `z-50` |
+
+### Mobile shell utilities (product)
+
+`globals.css` owns the **only** `env(safe-area-inset-*)` and `dvh` handling in the codebase. Consume these; do not inline a second copy, or the tab bar's height ends up written down in six places. Each is inert from `lg` up, and none is named with a Tailwind prefix on purpose — `cn()` runs tailwind-merge, which would drop the desktop class sitting beside it.
+
+| Utility | Does |
+|---|---|
+| `mobile-nav-clearance` | Bottom padding on a scroll region so its last child clears the bar |
+| `safe-bottom-inset` | Inner bottom padding for the bar / a bottom sheet |
+| `above-mobile-nav` | `bottom` for a fixed control floating clear of the bar |
+| `mobile-help-panel` | The help panel's docked `bottom` + its height cap |
+| `mobile-shell-height` / `mobile-shell-min-height` | The band between the mobile header and the bar, as a cap / as a floor |
+| `mobile-sheet-cap` | A bottom sheet's `max-height` |
+
+Tokens: `--mobile-tab-bar-h` (4rem) · `--mobile-header-h` (3.75rem) · `--safe-bottom` · `--safe-top` · `--toaster-offset-bottom`. **Prefer `dvh` over `vh`** — `100vh` measures the viewport with the URL bar collapsed, i.e. taller than what is on screen.
+
+The root layout's `viewport` export sets `viewportFit: 'cover'` (without it every `env(safe-area-inset-*)` resolves to 0) and the theme colour. It must never set `maximumScale` or `userScalable: false` — pinch-zoom is the fallback for anyone the touch targets are still too small for.
+
+### Split-pane studios on a phone (product)
+
+A studio with a fixed-width control panel opens **results-first** below `lg`: the results fill the page, and creation is a height-capped bottom sheet drawn over them behind a floating Create button. The split is a **branch on the viewport hook**, not a `lg:` class — a class only hides the panel, and a hidden generator form still mounts, still holds a second prompt state, and still fetches. The desktop branch additionally carries `hidden lg:flex` so a phone never paints it while the hook resolves.
+
+A submit handler answers with a **result carrying its refusal reason**, never a bare boolean: on a phone the reason renders inside the sheet, where the on-screen keyboard cannot cover it and it does not auto-dismiss. A toast is the desktop path only.
 
 ---
 

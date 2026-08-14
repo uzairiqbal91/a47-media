@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { VideoGeneratorForm } from '@/components/ai-videos/VideoGeneratorForm'
+// ENG-303 KTD12 — the submit handler answers with a result carrying its refusal
+// reason, not a bare boolean. The form still clears only on an acceptance.
+import { submitAccepted, submitRefused } from '@/lib/dashboard/submit-result'
 
 // The prompt label is model-dependent ("Describe the motion" on I2V, "Describe your video"
 // on T2V), so address the field by its stable id rather than a label that moves.
@@ -136,7 +139,7 @@ describe('VideoGeneratorForm model transitions', () => {
     // AiVideoStudio returns normally on 402/429/413 and every other !ok response, so an
     // unconditional reset threw away the prompt and every upload — including multi-MB motion
     // references — for a job that never started.
-    const onSubmit = vi.fn().mockResolvedValue(false)
+    const onSubmit = vi.fn().mockResolvedValue(submitRefused('Insufficient credits'))
     const { rerender } = render(
       <VideoGeneratorForm
         onSubmit={onSubmit}
@@ -157,7 +160,7 @@ describe('VideoGeneratorForm model transitions', () => {
     expect(promptField()).toHaveValue('Animate this newsroom portrait')
     expect(screen.getByRole('img', { name: 'Image 1' })).toHaveAttribute('src', 'https://example.test/source.png')
 
-    onSubmit.mockResolvedValue(true)
+    onSubmit.mockResolvedValue(submitAccepted())
     rerender(
       <VideoGeneratorForm
         onSubmit={onSubmit}
@@ -176,7 +179,7 @@ describe('VideoGeneratorForm model transitions', () => {
     // handleSubmit strips every media key from `options` and rebuilds from visible state, so a
     // key with no state home is dropped in silence — the retry renders a different subject at
     // full price with nothing on screen to show what changed.
-    const onSubmit = vi.fn().mockResolvedValue(true)
+    const onSubmit = vi.fn().mockResolvedValue(submitAccepted())
     render(
       <VideoGeneratorForm
         onSubmit={onSubmit}

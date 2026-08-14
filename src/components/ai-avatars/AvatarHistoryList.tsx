@@ -37,7 +37,9 @@ export function AvatarHistoryList({ avatars, onDelete }: Props) {
 
   return (
     <>
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
+      {/* R12 — one column at 320px. Two 9:16 portraits across a 320px screen left each
+          about 140px wide with a status badge and a delete control underneath. */}
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 gap-4 lg:grid-cols-3">
         {avatars.map((a, i) => {
           const inProgress = ['pending', 'processing', 'downloading'].includes(a.status)
           const playable = a.status === 'completed' && !!a.video_url
@@ -47,6 +49,7 @@ export function AvatarHistoryList({ avatars, onDelete }: Props) {
                 type="button"
                 disabled={!playable}
                 onClick={() => playable && setLightboxIndex(i)}
+                aria-label={playable ? 'Play avatar video' : 'Avatar video not ready'}
                 className="group relative block aspect-[9/16] w-full bg-muted"
               >
                 {a.thumbnail_url ? (
@@ -62,8 +65,10 @@ export function AvatarHistoryList({ avatars, onDelete }: Props) {
                 )}
                 {playable && (
                   <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition group-hover:bg-black/20">
+                    {/* Already visible without hover — the hover only deepens it — so
+                        R3 needs nothing here beyond the button's accessible name. */}
                     <span className="rounded-full bg-white/90 p-3 opacity-80 transition group-hover:opacity-100">
-                      <Play className="h-5 w-5 fill-black text-black" />
+                      <Play className="h-5 w-5 fill-black text-black" aria-hidden="true" />
                     </span>
                   </div>
                 )}
@@ -71,8 +76,15 @@ export function AvatarHistoryList({ avatars, onDelete }: Props) {
               <div className="space-y-2 p-3">
                 <div className="flex items-center justify-between">
                   <StatusBadge status={a.status} />
-                  <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => onDelete(a.id)}>
-                    <Trash2 className="h-3.5 w-3.5" />
+                  {/* R4 — 44px on touch, the original 28px icon button from `lg` up. */}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Delete avatar video"
+                    className="h-11 w-11 lg:h-7 lg:w-7"
+                    onClick={() => onDelete(a.id)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </Button>
                 </div>
                 <p className="text-muted-foreground line-clamp-2 text-xs">{a.script}</p>

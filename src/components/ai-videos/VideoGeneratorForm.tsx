@@ -12,6 +12,7 @@ import { AI_VIDEO_MODELS, getDefaultOptions, calculateVideoCreditCost, getVideoM
 import { ModelTabSelector } from './ModelTabSelector'
 import { ReferenceUploadZone, type UploadedReference, type Seedance2Mode } from './ReferenceUploadZone'
 import type { SubmitFormData } from './AiVideoStudio'
+import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import {
   MAX_FILE_SIZE_MB_BYTEPLUS,
   MAX_FILE_SIZE_MB_DASHSCOPE,
@@ -26,8 +27,12 @@ import { getVideoPromptGuideUrl } from '@/lib/ai/video-prompt-guides'
 import { classifySeedance25InputTier } from '@/lib/ai/ai-video-providers'
 
 interface VideoGeneratorFormProps {
-  /** Resolves true when the job was accepted; false on any rejection (the form keeps its inputs). */
-  onSubmit: (data: SubmitFormData) => Promise<boolean>
+  /**
+   * The submit-result contract (KTD12): `{ accepted: true }`, or a refusal carrying its
+   * reason. The form keeps every input on a refusal. The caller decides where the reason
+   * is shown — a toast on desktop, inside the creation sheet on a phone.
+   */
+  onSubmit: (data: SubmitFormData) => Promise<SubmitResult>
   isSubmitting: boolean
   prefillData?: Partial<SubmitFormData> | null
   availableSlots: number
@@ -555,7 +560,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
       submitOptions.audioUrl = audioUrl
     }
 
-    const accepted = await onSubmit({
+    const result = await onSubmit({
       prompt,
       negativePrompt: isSeedance2Model ? undefined : (negativePrompt.trim() || undefined),
       model: selectedModelId,
@@ -565,7 +570,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
     // Only clear on an accepted submit. A rejection (402 insufficient credits, 429 rate limit,
     // a 400 from a guard) used to run this reset anyway, throwing away the prompt and every
     // upload — including multi-MB motion reference videos — for a job that never started.
-    if (!accepted) return
+    if (!result?.accepted) return
 
     setPrompt('')
     setOriginalPrompt(null)

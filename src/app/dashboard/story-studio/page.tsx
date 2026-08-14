@@ -14,7 +14,9 @@ export default async function StoryStudioPage() {
 
   const { data: projects } = await supabase
     .from('story_projects')
-    .select('id, name, genre, created_at, updated_at, story_episodes(id, episode_number, current_step)')
+    // `aspect_ratio` feeds the list's sequence player, which is the only place a phone
+    // user can watch a story now that the editing surfaces hand off (ENG-303 U12).
+    .select('id, name, genre, aspect_ratio, created_at, updated_at, story_episodes(id, episode_number, current_step)')
     .eq('publisher_id', user.id)
     .order('updated_at', { ascending: false })
 
