@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import puppeteer from 'puppeteer'
 import sharp from 'sharp'
-import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
+import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
@@ -307,6 +307,7 @@ async function resolveAiAsset(params: {
   brandContext: string
   referenceImageUrls: string[]
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
+  model?: GraphicModel
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   const prompt = buildAiImagePrompt(params)
   if (process.env.OPENROUTER_API_KEY || isSeedreamConfigured()) {
@@ -317,6 +318,7 @@ async function resolveAiAsset(params: {
         seedreamSize: '2K',
         referenceImageUrls: params.referenceImageUrls.length ? params.referenceImageUrls : undefined,
         budgetMs: 150_000,
+        ...(params.model ? { model: params.model } : {}),
       })
       const png = await sharp(generated.bytes)
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
@@ -400,7 +402,18 @@ export async function loadHtmlCarouselContext(
   runId: string,
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
-  options: { assetResolution?: 'full' | 'stored_only' } = {},
+  options: {
+    assetResolution?: 'full' | 'stored_only'
+    /**
+     * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes 'seedream':
+     * these images are only CONTENT REFERENCES fed into Seedream Pro's whole-slide manifest, and
+     * the auto ladder's GPT-Image-2 first rung burned ~45s per slide timing out (measured live
+     * 2026-08-14, 5/5 attempts, ~⅓ of total render time) for text-free imagery where GPT's
+     * lettering strength buys nothing. Omitted → the shared auto ladder, unchanged for the
+     * legacy HTML path, whose composites use these images directly.
+     */
+    contentAssetModel?: GraphicModel
+  } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
     serviceClient
@@ -683,6 +696,7 @@ export async function loadHtmlCarouselContext(
       brandContext: brand.paletteDirective,
       referenceImageUrls: brand.referenceImageUrls,
       fallbackReason,
+      model: options.contentAssetModel,
     })
   })
   const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [

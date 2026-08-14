@@ -138,6 +138,15 @@ describe('7-slide ai_reference fan-out (Seedream 5.0 Pro default)', () => {
     expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_MAX_CONCURRENCY)
     expect(maxInFlight).toBeGreaterThan(1)
 
+    // Content-asset fallbacks in the context loader must use single-rung Seedream Lite — never the
+    // auto ladder whose GPT-Image-2 rung burned ~45s/slide timing out (2026-08-14 live probe).
+    expect(loadContextMock).toHaveBeenCalledWith(
+      'run-7',
+      serviceClient,
+      'workspace-7',
+      expect.objectContaining({ contentAssetModel: 'seedream' }),
+    )
+
     expect(completeVariantMock).toHaveBeenCalledTimes(1)
     expect(completeVariantMock.mock.calls[0][0]).toMatchObject({ status: 'needs_review' })
   })
