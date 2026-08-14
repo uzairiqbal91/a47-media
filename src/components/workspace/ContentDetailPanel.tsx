@@ -11,6 +11,7 @@ import { DownloadDocxButton } from '@/components/content-display/DownloadDocxBut
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
 import type { CarouselQaSnapshot, CarouselQaStatus } from '@/lib/content/carousel-qa-snapshot'
 import {
+  carouselStyleContractTitle,
   readCarouselStyleContract,
   type CarouselStyleContract,
 } from '@/lib/content/carousel-style-contract'
@@ -832,15 +833,10 @@ function CarouselVariantComparison({
 }
 
 function CarouselStyleContractNotice({ contract }: { contract: CarouselStyleContract }) {
-  const adapted = contract.fidelityMode === 'brand_adapted'
   const tone = contract.warning
     ? 'border-amber-300 bg-amber-50 text-amber-950'
     : 'border-emerald-200 bg-emerald-50 text-emerald-950'
-  const title = contract.referenceComplete === false
-    ? 'Partial reference style'
-    : adapted
-      ? 'Brand-adapted slide count'
-      : 'Exact reference slide count'
+  const title = carouselStyleContractTitle(contract)
 
   return (
     <div className={`rounded-xl border p-3 text-[12px] ${tone}`}>

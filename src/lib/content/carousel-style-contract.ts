@@ -82,6 +82,23 @@ export function readCarouselStyleContract(value: unknown): CarouselStyleContract
   }
 }
 
+/**
+ * Operator-facing title for the slide-count notice. QA-022 (2026-08-13): with ZERO selected
+ * references the old UI still titled the badge "Exact reference slide count" — the fidelity-mode
+ * name — over a preset default of 7 that had silently replaced the operator's request. The title
+ * must never claim a reference that does not exist.
+ */
+export function carouselStyleContractTitle(contract: CarouselStyleContract): string {
+  if (contract.source !== 'selected_style') {
+    return contract.requestedSlideCountSource === 'operator_request'
+      ? 'Requested slide count'
+      : 'Default slide count'
+  }
+  if (contract.referenceComplete === false) return 'Partial reference style'
+  if (contract.fidelityMode === 'brand_adapted') return 'Brand-adapted slide count'
+  return 'Exact reference slide count'
+}
+
 export function readCarouselStyleContractFromCopy(copy: unknown): CarouselStyleContract | null {
   if (!copy || typeof copy !== 'object' || Array.isArray(copy)) return null
   return readCarouselStyleContract((copy as Record<string, unknown>).style_contract)
