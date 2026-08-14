@@ -146,4 +146,21 @@ describe('carousel render variants', () => {
     expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'html-1' }))
     expect(result.variants).toEqual([htmlVariant, aiVariant])
   })
+
+  it('a renderer CRASH settles the html variant as failed instead of leaving it rendering forever', async () => {
+    // QA-021 aftermath: Puppeteer's "Could not find Chrome" crash left variant rows frozen at
+    // 'rendering'. A crash must settle the row before the error propagates.
+    renderHtmlMock.mockRejectedValue(new Error('Could not find Chrome (ver. 146.0.7680.153).'))
+
+    await expect(renderCarouselVariantsForRun({
+      runId: 'run-1',
+      client: serviceClient(),
+      method: 'html_css',
+      expectedWorkspaceId: 'workspace-1',
+    })).rejects.toThrow('Could not find Chrome')
+
+    expect(completeVariantMock).toHaveBeenCalledTimes(1)
+    expect(completeVariantMock.mock.calls[0][0]).toMatchObject({ status: 'failed' })
+    expect(completeVariantMock.mock.calls[0][0].renderMetadata.error).toContain('Could not find Chrome')
+  })
 })

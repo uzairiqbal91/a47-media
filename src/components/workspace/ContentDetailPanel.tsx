@@ -531,7 +531,7 @@ function CarouselDetail({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
         <div>
           <p className="text-[13px] font-medium">Carousel render method</p>
-          <p className="text-[11px] text-muted-foreground">Use deterministic layout, reference-guided AI, or render both to compare.</p>
+          <p className="text-[11px] text-muted-foreground">Reference-guided AI is the default; HTML/CSS is deprecated and kept for legacy outputs.</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <select
@@ -541,9 +541,11 @@ function CarouselDetail({
             disabled={renderingAll}
             className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
           >
-            <option value="html_css">HTML/CSS — deterministic</option>
-            <option value="ai_reference">AI + references</option>
+            {/* html_css is deliberately LAST and tagged: it needs a Chrome the deployed function
+                does not have (2026-08-13), so it exists only as an explicit legacy choice. */}
+            <option value="ai_reference">AI + references — default</option>
             <option value="compare">Compare both</option>
+            <option value="html_css">HTML/CSS — deprecated</option>
           </select>
           {method !== 'html_css' && (
             <>
@@ -724,11 +726,16 @@ function CarouselVariantComparison({
               <div>
                 <p className="text-[13px] font-medium">
                   {variant.method === 'ai_reference' ? 'AI + selected references' : 'HTML/CSS deterministic'}
+                  {variant.method !== 'ai_reference' && (
+                    <span className="ml-2 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">
+                      Deprecated
+                    </span>
+                  )}
                 </p>
                 <p className="text-[11px] text-muted-foreground">
                   {variant.method === 'ai_reference'
                     ? 'Whole-slide AI output; verify copy and brand fidelity.'
-                    : 'Structured renderer with measured copy-fit and exact fonts.'}
+                    : 'Legacy structured renderer — kept for existing outputs; new renders use AI + references.'}
                 </p>
               </div>
               <span className={`rounded-full border px-2 py-0.5 text-[10px] ${

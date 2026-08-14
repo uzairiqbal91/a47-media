@@ -55,7 +55,30 @@ async function renderHtmlVariant(params: {
   } catch (error) {
     if (!isMissingCarouselRenderVariantsSchema(error)) throw error
   }
-  const result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId)
+  let result: Awaited<ReturnType<typeof renderHtmlCarouselForRun>>
+  try {
+    result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId)
+  } catch (error) {
+    // A renderer CRASH (e.g. Puppeteer's "Could not find Chrome" on 2026-08-13) previously left
+    // the variant row frozen at 'rendering' forever — settle it as failed before rethrowing so
+    // the panel never shows a permanently in-flight attempt.
+    if (pending) {
+      await completeCarouselRenderVariant({
+        client: params.client,
+        variantId: pending.id,
+        status: 'failed',
+        imageUrls: [],
+        renderMetadata: {
+          renderer: 'html_css',
+          version: 2,
+          error: error instanceof Error ? error.message.slice(0, 1_000) : String(error).slice(0, 1_000),
+        },
+      }).catch((settleError) => {
+        console.error('[carousel-variants] failed to settle crashed html variant:', settleError)
+      })
+    }
+    throw error
+  }
   if (!pending) return { result, variant: null }
   const variant = await completeCarouselRenderVariant({
     client: params.client,
