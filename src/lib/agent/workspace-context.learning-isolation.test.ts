@@ -112,6 +112,7 @@ beforeEach(() => {
     colors: null,
     guidelines: null,
     editorialGuideline: null,
+    editorialGuidelineResult: { outcome: 'none', guideline: null },
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',
