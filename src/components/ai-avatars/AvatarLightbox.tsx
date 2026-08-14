@@ -51,42 +51,46 @@ export function AvatarLightbox({ avatars, currentIndex, onClose, onDelete }: Pro
   const playUrl = pinned.id === avatar.id ? pinned.url : avatar.video_url
 
   return (
+    // R11 — on a phone this scrolls instead of clipping its script and actions, and the
+    // 9:16 video is capped in `dvh` so a collapsing URL bar cannot push the controls off.
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/80 p-4"
       onClick={onClose}
     >
+      {/* R4 — 44px hit areas on touch; `fixed` so they stay reachable while the
+          overlay scrolls. Desktop keeps the original absolutely-placed icon boxes. */}
       <button
         onClick={onClose}
-        className="absolute right-4 top-4 rounded-full bg-white/10 p-2 text-white hover:bg-white/20"
-        aria-label="Close"
+        className="fixed right-4 top-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 lg:absolute lg:h-auto lg:w-auto lg:p-2"
+        aria-label="Close avatar viewer"
       >
-        <X className="h-5 w-5" />
+        <X className="h-5 w-5" aria-hidden="true" />
       </button>
 
       {hasPrev && (
         <button
           onClick={e => { e.stopPropagation(); goPrev() }}
-          className="absolute left-4 rounded-full bg-white/10 p-2 text-white hover:bg-white/20"
+          className="fixed left-2 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 lg:absolute lg:left-4 lg:h-auto lg:w-auto lg:translate-y-0 lg:p-2"
           aria-label="Previous"
         >
-          <ChevronLeft className="h-6 w-6" />
+          <ChevronLeft className="h-6 w-6" aria-hidden="true" />
         </button>
       )}
       {hasNext && (
         <button
           onClick={e => { e.stopPropagation(); goNext() }}
-          className="absolute right-4 top-1/2 rounded-full bg-white/10 p-2 text-white hover:bg-white/20"
+          className="fixed right-2 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 lg:absolute lg:right-4 lg:h-auto lg:w-auto lg:translate-y-0 lg:p-2"
           aria-label="Next"
         >
-          <ChevronRight className="h-6 w-6" />
+          <ChevronRight className="h-6 w-6" aria-hidden="true" />
         </button>
       )}
 
       <div
-        className="flex max-h-full w-full max-w-md flex-col items-center gap-3"
+        className="my-auto flex w-full max-w-md flex-col items-center gap-3"
         onClick={e => e.stopPropagation()}
       >
-        <div className="flex max-h-[78vh] items-center justify-center overflow-hidden rounded-lg bg-black">
+        <div className="flex max-h-[55dvh] w-full items-center justify-center overflow-hidden rounded-lg bg-black lg:max-h-[78vh]">
           {playUrl ? (
             <video
               key={avatar.id}
@@ -94,10 +98,10 @@ export function AvatarLightbox({ avatars, currentIndex, onClose, onDelete }: Pro
               controls
               autoPlay
               playsInline
-              className="max-h-[78vh] w-auto"
+              className="max-h-[55dvh] w-auto max-w-full lg:max-h-[78vh]"
             />
           ) : (
-            <div className="flex aspect-[9/16] w-72 items-center justify-center text-white/60">
+            <div className="flex aspect-[9/16] w-full max-w-72 items-center justify-center text-white/60">
               Not available
             </div>
           )}
@@ -105,21 +109,21 @@ export function AvatarLightbox({ avatars, currentIndex, onClose, onDelete }: Pro
 
         <div className="w-full rounded-lg bg-white p-4">
           <p className="text-sm text-foreground">{avatar.script}</p>
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-3 flex flex-wrap items-center gap-2">
             {playUrl && (
               <a href={playUrl} download target="_blank" rel="noopener noreferrer">
-                <Button variant="outline" size="sm">
-                  <Download className="mr-1.5 h-3.5 w-3.5" /> Download
+                <Button variant="outline" size="sm" className="min-h-[44px] lg:min-h-0">
+                  <Download className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Download
                 </Button>
               </a>
             )}
             <Button
               variant="ghost"
               size="sm"
-              className="text-red-700 hover:text-red-800"
+              className="min-h-[44px] text-red-700 hover:text-red-800 lg:min-h-0"
               onClick={() => { onDelete(avatar.id); onClose() }}
             >
-              <Trash2 className="mr-1.5 h-3.5 w-3.5" /> Delete
+              <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Delete
             </Button>
           </div>
         </div>

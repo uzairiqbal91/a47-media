@@ -185,15 +185,19 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
           preload="metadata"
           className="w-full h-full object-cover"
         />
-        {/* Hover overlay with play icon */}
-        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-all duration-300 flex items-center justify-center pointer-events-none">
-          <svg
-            className="h-8 w-8 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300"
-            fill="currentColor"
-            viewBox="0 0 24 24"
+        {/* Play affordance. R3/AE1 — a phone has no hover, so below `lg` the badge is
+            unconditionally visible over its own scrim rather than the whole thumbnail's;
+            above `lg` the desktop reveal-on-hover is exactly what it was. */}
+        <div className="absolute inset-0 bg-black/0 lg:group-hover:bg-black/40 transition-all duration-300 flex items-center justify-center pointer-events-none">
+          <span
+            role="img"
+            aria-label="Play video"
+            className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 text-white transition-opacity duration-300 lg:bg-transparent lg:opacity-0 lg:group-hover:opacity-100"
           >
-            <path d="M8 5v14l11-7z" />
-          </svg>
+            <svg className="h-6 w-6" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 5v14l11-7z" />
+            </svg>
+          </span>
         </div>
       </div>
       <div className="p-3">

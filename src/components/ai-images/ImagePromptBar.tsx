@@ -16,9 +16,15 @@ import {
   overCapMessage,
 } from '@/lib/ai/ai-image-models'
 import type { ImageSize, ImageModelId, GptImage2Quality, GptImage2Size } from '@/lib/ai/ai-image-models'
+import type { SubmitResult } from '@/lib/dashboard/submit-result'
 import { cn } from '@/lib/utils'
 
 interface Props {
+  /**
+   * Returns the submit-result contract (KTD12) so the caller can decide where a refusal
+   * is shown — a toast on desktop, inside the creation sheet on a phone. The bar itself
+   * does not read the result; it only has to stop swallowing it.
+   */
   onGenerate: (opts: {
     prompt: string
     size: ImageSize
@@ -26,7 +32,7 @@ interface Props {
     negative_prompt?: string
     watermark: boolean
     reference_image_urls?: string[]
-  }) => void
+  }) => Promise<SubmitResult>
   isGenerating: boolean
   model: ImageModelId
   gptQuality: GptImage2Quality
@@ -109,7 +115,7 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
 
     const handleSubmit = () => {
       if (!canGenerate) return
-      onGenerate({
+      void onGenerate({
         prompt,
         size,
         count,
@@ -306,9 +312,11 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                 )}
               </div>
 
-              {/* Thumbnail grid */}
+              {/* Thumbnail grid — two columns below `lg` so a 320px screen gets thumbnails
+                  big enough to tell apart, and so the remove control has somewhere to put
+                  a 44px hit area without covering its own thumbnail. */}
               {referenceImages.length > 0 && (
-                <div className="grid grid-cols-4 gap-1.5 mb-2">
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 mb-2">
                   {referenceImages.map((img, index) => (
                     <div key={index} className="relative group">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -317,12 +325,19 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
                         alt={`Reference ${index + 1}`}
                         className="h-16 w-full rounded-md object-cover border border-border"
                       />
+                      {/* R3/R4 — a phone never delivers the hover this used to wait
+                          for, so below `lg` it is always on, with a 44px hit area
+                          around a 20px badge (§12 sizes the target, not the paint).
+                          From `lg` up it is the original 16px reveal-on-hover dot. */}
                       <button
                         type="button"
                         onClick={() => onRemoveReference(index)}
-                        className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-destructive text-destructive-foreground flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
+                        aria-label={`Remove reference image ${index + 1}`}
+                        className="absolute -top-3 -right-3 flex h-11 w-11 items-center justify-center transition-opacity lg:-top-1 lg:-right-1 lg:h-4 lg:w-4 lg:opacity-0 lg:group-hover:opacity-100"
                       >
-                        <X className="h-2.5 w-2.5" />
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-destructive text-destructive-foreground lg:h-4 lg:w-4">
+                          <X className="h-3 w-3 lg:h-2.5 lg:w-2.5" aria-hidden="true" />
+                        </span>
                       </button>
                     </div>
                   ))}

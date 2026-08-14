@@ -22,12 +22,16 @@ export default async function AiImagesPage() {
     .order('created_at', { ascending: false })
     .limit(50)
 
+  // No extra scroll wrapper here — the other five studio pages have none, and this one's
+  // `flex-1 overflow-auto` div was inert anyway (`<main>` is not a flex container, so
+  // `flex-1` did nothing, and an auto-height box never overflows itself). Keeping it
+  // would have put a second scroll container between `<main>` and the phone layout.
   return (
-    <div className="flex-1 overflow-auto">
+    <>
       <LowCreditBanner />
       <AiImageStudio
         initialImages={(images ?? []) as AiImageGeneration[]}
       />
-    </div>
+    </>
   )
 }

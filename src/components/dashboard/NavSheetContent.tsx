@@ -4,8 +4,6 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { A47Logo } from '@/components/brand/A47Logo'
-import { Button } from '@/components/ui/button'
-import { HelpCircle } from 'lucide-react'
 // The nav arrays live in a plain data module so server-side consumers (the Help Assistant's
 // prompt assembly) can read the live nav without importing this `'use client'` component.
 import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
@@ -30,7 +28,7 @@ interface NavSheetContentProps {
  * Shared nav content used by both the desktop sidebar and mobile Sheet.
  *
  * Two-tier persona model (dashboard-consolidation, Jul 2026):
- *   - Every user sees the five creator tools + Settings (`navItems`).
+ *   - Every user sees the four creator tools, Story Studio, Reels, Settings and Help (`navItems`).
  *   - Staff (`isStaff=true`) additionally see Mission Control — the only sidebar
  *     route into the client-workspace surface. This is keyed on `is_staff` ALONE,
  *     independent of the dormant `full_platform_access` flag.
@@ -102,40 +100,10 @@ export function NavSheetContent({
         })}
       </div>
 
-      {/* Need Help Card — expanded: full card, collapsed: icon only */}
-      {showLabels ? (
-        <div className="px-4 py-4 border-t border-sidebar-border">
-          <div className="bg-white/10 rounded-lg p-4">
-            <p className="text-sidebar-foreground text-sm font-semibold mb-1">
-              Need Help?
-            </p>
-            <p className="text-white/70 text-xs mb-3">
-              Check our documentation
-            </p>
-            <Link
-              href="/dashboard/help"
-              onClick={onClose}
-            >
-              <Button
-                size="sm"
-                className="w-full bg-primary hover:bg-primary/85 text-white font-semibold"
-              >
-                View Docs
-              </Button>
-            </Link>
-          </div>
-        </div>
-      ) : (
-        <div className="px-4 py-4 border-t border-sidebar-border flex justify-center">
-          <Link
-            href="/dashboard/help"
-            className="w-10 h-10 rounded-lg flex items-center justify-center text-white/70 hover:bg-white/10 hover:text-sidebar-foreground transition-colors"
-            title="Help & Docs"
-          >
-            <HelpCircle className="h-5 w-5" />
-          </Link>
-        </div>
-      )}
+      {/* The "Need Help?" card that used to sit here is gone (ENG-303). Help is a real
+          nav entry now — see `navItems` — so it renders in the list above like every
+          other destination, and the mobile More sheet can reach it by partitioning
+          one list instead of remembering a card that lived outside it. */}
     </nav>
   )
 }

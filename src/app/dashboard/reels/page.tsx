@@ -1,9 +1,9 @@
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
-import { ReelStudio } from '@/components/reels/ReelStudio'
+import { ReelsSurface } from '@/components/reels/ReelsSurface'
 import { LowCreditBanner } from '@/components/shared/LowCreditBanner'
 import { PRESET_AVATARS } from '@/lib/ai/ai-avatar-models'
-import type { ReelRow } from '@/components/reels/ReelStudio'
+import type { ReelRow } from '@/components/reels/ReelList'
 
 export const metadata = {
   title: 'UGC Reels | A47 Media Workbench',
@@ -33,7 +33,7 @@ export default async function ReelsPage() {
   return (
     <>
       <LowCreditBanner />
-      <ReelStudio
+      <ReelsSurface
         presets={[...PRESET_AVATARS]}
         voices={(voices ?? []).map(v => ({ slug: v.slug as string, name: v.name as string }))}
         initialReels={(reels ?? []) as ReelRow[]}

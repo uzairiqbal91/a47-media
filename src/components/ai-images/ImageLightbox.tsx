@@ -116,44 +116,50 @@ export function ImageLightbox({
   const timestamp = new Date(image.created_at).toLocaleString()
 
   return (
+    // R11 — on a phone the viewer scrolls rather than pushing its actions off-screen,
+    // and every control keeps a 44px hit area. `dvh`, not `vh`: a collapsing URL bar
+    // makes `70vh` taller than the screen actually is.
     <div
-      className="fixed inset-0 z-50 bg-black/80 flex flex-col items-center justify-center"
+      className="fixed inset-0 z-50 bg-black/80 flex flex-col items-center justify-center overflow-y-auto py-4 lg:py-0"
       onClick={onClose}
     >
       {/* Close button */}
       <button
         onClick={onClose}
-        className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10"
+        aria-label="Close image viewer"
+        className="fixed top-4 right-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:h-auto lg:w-auto lg:p-2"
       >
-        <X className="h-5 w-5" />
+        <X className="h-5 w-5" aria-hidden="true" />
       </button>
 
       {/* Navigation arrows */}
       {hasPrev && (
         <button
           onClick={(e) => { e.stopPropagation(); goPrev() }}
-          className="absolute left-4 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10"
+          aria-label="Previous image"
+          className="fixed left-2 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:left-4 lg:h-auto lg:w-auto lg:p-2"
         >
-          <ChevronLeft className="h-6 w-6" />
+          <ChevronLeft className="h-6 w-6" aria-hidden="true" />
         </button>
       )}
       {hasNext && (
         <button
           onClick={(e) => { e.stopPropagation(); goNext() }}
-          className="absolute right-4 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10"
+          aria-label="Next image"
+          className="fixed right-2 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:right-4 lg:h-auto lg:w-auto lg:p-2"
         >
-          <ChevronRight className="h-6 w-6" />
+          <ChevronRight className="h-6 w-6" aria-hidden="true" />
         </button>
       )}
 
       {/* Image or failed state */}
       <div
-        className="max-w-[90vw] max-h-[70vh] flex items-center justify-center"
+        className="flex max-h-[50dvh] w-full max-w-[92vw] flex-shrink-0 items-center justify-center lg:max-h-[70vh] lg:max-w-[90vw]"
         onClick={(e) => e.stopPropagation()}
       >
         {image.status === 'failed' ? (
-          <div className="w-80 h-80 bg-destructive/10 border border-destructive/20 rounded-[4px] flex flex-col items-center justify-center gap-3 text-center p-6">
-            <AlertCircle className="h-10 w-10 text-destructive" />
+          <div className="aspect-square w-full max-w-80 bg-destructive/10 border border-destructive/20 rounded-[4px] flex flex-col items-center justify-center gap-3 text-center p-6">
+            <AlertCircle className="h-10 w-10 text-destructive" aria-hidden="true" />
             <p className="text-sm text-destructive">{image.error_message || 'Generation failed'}</p>
           </div>
         ) : image.image_url ? (
@@ -161,7 +167,7 @@ export function ImageLightbox({
           <img
             src={image.image_url}
             alt={image.prompt.slice(0, 80)}
-            className="max-w-[90vw] max-h-[70vh] object-contain rounded-[4px]"
+            className="max-h-[50dvh] max-w-[92vw] object-contain rounded-[4px] lg:max-h-[70vh] lg:max-w-[90vw]"
           />
         ) : null}
       </div>
@@ -194,7 +200,7 @@ export function ImageLightbox({
         })()}
 
         {/* Meta */}
-        <div className="flex items-center gap-3 text-xs text-white/50">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/50">
           <span>{IMAGE_SIZE_LABELS[image.size] || image.size}</span>
           <span>&middot;</span>
           <span>{timestamp}</span>
@@ -210,7 +216,7 @@ export function ImageLightbox({
                 size="sm"
                 variant="secondary"
                 onClick={handleDownload}
-                className="text-xs"
+                className="min-h-[44px] text-xs lg:min-h-0"
               >
                 <Download className="h-3.5 w-3.5 mr-1.5" />
                 Download
@@ -219,7 +225,7 @@ export function ImageLightbox({
                 size="sm"
                 variant="secondary"
                 onClick={handleCopyUrl}
-                className="text-xs"
+                className="min-h-[44px] text-xs lg:min-h-0"
               >
                 <Copy className="h-3.5 w-3.5 mr-1.5" />
                 {copied ? 'Copied!' : 'Copy URL'}
@@ -228,7 +234,7 @@ export function ImageLightbox({
                 size="sm"
                 variant="secondary"
                 onClick={() => onUseAsReference(image)}
-                className="text-xs"
+                className="min-h-[44px] text-xs lg:min-h-0"
               >
                 <ImageIcon className="h-3.5 w-3.5 mr-1.5" />
                 Use as Reference
@@ -239,7 +245,7 @@ export function ImageLightbox({
             size="sm"
             variant="secondary"
             onClick={() => onRetry(image)}
-            className="text-xs"
+            className="min-h-[44px] text-xs lg:min-h-0"
           >
             <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
             Retry
@@ -248,7 +254,7 @@ export function ImageLightbox({
             size="sm"
             variant={confirmDelete ? 'destructive' : 'secondary'}
             onClick={handleDelete}
-            className="text-xs"
+            className="min-h-[44px] text-xs lg:min-h-0"
           >
             <Trash2 className="h-3.5 w-3.5 mr-1.5" />
             {confirmDelete ? 'Confirm Delete' : 'Delete'}

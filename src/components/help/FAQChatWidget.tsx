@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { MessageCircle, X, Send, Loader2, Plus } from 'lucide-react'
 import { renderMarkdown } from '@/lib/render-markdown'
+import { isOAuthCallbackRoute } from '@/lib/dashboard/mobile-chrome'
 
 interface ChatMessage {
   role: 'user' | 'assistant'
@@ -89,11 +90,18 @@ export function FAQChatWidget() {
     setTimeout(() => inputRef.current?.focus(), 100)
   }
 
+  // KTD9 — the OAuth callback screens auto-redirect within seconds. Persistent chrome
+  // on a screen the user is being carried straight off invites a tap that cancels the
+  // connection they just authorised. The tab bar is suppressed there for the same reason.
+  if (isOAuthCallbackRoute(pathname)) return null
+
   return (
     <>
-      {/* Chat Panel */}
+      {/* Chat Panel — `mobile-help-panel` (globals.css) docks it above the toast band
+          below `lg`, so a toast raised while it is open is readable rather than stacked
+          under it, and caps its height to what is actually left above the tab bar. */}
       {isOpen && (
-        <div className="fixed bottom-20 right-6 left-6 sm:left-auto z-50 sm:w-[360px] max-h-[500px] bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+        <div className="fixed bottom-20 right-6 left-6 sm:left-auto z-50 sm:w-[360px] max-h-[500px] mobile-help-panel bg-card border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
           <div className="flex items-center justify-between px-4 py-3 border-b bg-primary text-white rounded-t-2xl">
             <div className="flex items-center gap-2">
               <MessageCircle className="w-4 h-4" />
@@ -210,10 +218,13 @@ export function FAQChatWidget() {
         </div>
       )}
 
-      {/* Floating Bubble */}
+      {/* Floating Bubble — below `lg` it moves to the LEFT corner and lifts to
+          `above-mobile-nav`, because the Create button owns the right corner on a
+          phone and the tab bar owns the space underneath both. Desktop is unchanged:
+          `lg:left-auto` hands the corner back to `right-6`. */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="fixed bottom-6 right-6 z-50 w-12 h-12 bg-primary text-white rounded-full shadow-lg hover:bg-primary/90 transition-all flex items-center justify-center hover:scale-105"
+        className="fixed bottom-6 right-6 left-4 lg:left-auto above-mobile-nav z-50 w-12 h-12 bg-primary text-white rounded-full shadow-lg hover:bg-primary/90 transition-all flex items-center justify-center hover:scale-105"
         aria-label={isOpen ? 'Close help chat' : 'Open help chat'}
       >
         {isOpen ? (

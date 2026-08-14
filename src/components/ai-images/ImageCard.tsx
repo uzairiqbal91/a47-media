@@ -13,6 +13,11 @@ interface Props {
   onRetry: () => void
 }
 
+/** 44px on touch (DESIGN.md §12), the original cursor-sized padding from `lg` up. */
+const ACTION_BUTTON_BASE =
+  'flex min-h-[44px] min-w-[44px] items-center justify-center rounded p-1.5 text-white transition-colors lg:min-h-0 lg:min-w-0'
+const ACTION_BUTTON_CLASS = `${ACTION_BUTTON_BASE} bg-white/20 hover:bg-white/40`
+
 export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false)
 
@@ -76,28 +81,34 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
             : 'Seedream'}
       </span>
 
-      {/* Hover overlay with quick actions */}
-      <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-colors duration-200 flex items-end">
-        <div className="w-full p-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+      {/* Quick actions. R3 — a phone has no hover, so below `lg` the row is always
+          on, over its own gradient scrim so white icons stay legible on a bright
+          image; above `lg` the reveal-on-hover is exactly what it was. R4 — the
+          buttons grow to a 44px hit area on touch and keep the cursor-sized
+          padding on desktop. */}
+      <div className="absolute inset-0 bg-black/0 lg:group-hover:bg-black/40 transition-colors duration-200 flex items-end">
+        <div className="w-full p-2 flex gap-1 bg-gradient-to-t from-black/70 to-transparent lg:bg-none lg:opacity-0 lg:group-hover:opacity-100 transition-opacity duration-200">
           <button
             onClick={(e) => {
               e.stopPropagation()
               downloadFile(image.image_url!, `ai-image-${image.id.slice(0, 8)}.png`)
             }}
-            className="p-1.5 rounded bg-white/20 hover:bg-white/40 text-white transition-colors"
+            className={ACTION_BUTTON_CLASS}
+            aria-label="Download image"
             title="Download"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             onClick={(e) => {
               e.stopPropagation()
               onRetry()
             }}
-            className="p-1.5 rounded bg-white/20 hover:bg-white/40 text-white transition-colors"
+            className={ACTION_BUTTON_CLASS}
+            aria-label="Retry with same prompt"
             title="Retry with same prompt"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             onClick={(e) => {
@@ -109,12 +120,13 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
                 setTimeout(() => setConfirmDelete(false), 3000)
               }
             }}
-            className={`p-1.5 rounded transition-colors text-white ${
+            className={`${ACTION_BUTTON_BASE} ${
               confirmDelete ? 'bg-destructive/80 hover:bg-destructive' : 'bg-white/20 hover:bg-white/40'
             }`}
+            aria-label={confirmDelete ? 'Delete image — tap again to confirm' : 'Delete image'}
             title={confirmDelete ? 'Click again to confirm' : 'Delete'}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>

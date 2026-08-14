@@ -27,8 +27,10 @@ export function VideoHistoryList({ videos, onDelete, onRetry, onRefine, onSubmit
           <Video className="h-8 w-8 text-primary" />
         </div>
         <h3 className="text-lg font-semibold text-foreground font-display mb-1">Create your first video</h3>
+        {/* Copy that names no panel position: on a phone the generator is a sheet behind
+            the Create button, not "the panel on the left" this conversion removed. */}
         <p className="text-sm text-muted-foreground font-sans max-w-sm">
-          Describe a scene in the panel on the left to generate AI videos. Your creations will appear here.
+          Describe a scene to generate AI videos. Your creations will appear here.
         </p>
       </div>
     )

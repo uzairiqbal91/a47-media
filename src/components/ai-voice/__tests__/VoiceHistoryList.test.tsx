@@ -73,3 +73,30 @@ describe('VoiceHistoryList refund state', () => {
     expect(screen.queryByText(/refunded|could not be returned/i)).toBeNull()
   })
 })
+
+/**
+ * ENG-303 U10 — the library has to read on a phone without losing a control (R23).
+ *
+ * `Test expectation`: the 44px hit areas and the 320px legibility are CSS-only outcomes,
+ * unassertable under jsdom with `css: false` — the viewport sweep covers them. What is
+ * assertable is that the restructure dropped nothing.
+ */
+describe('VoiceHistoryList — phone pass (ENG-303 U10)', () => {
+  it('renders each generation state with its controls intact', () => {
+    show(gen({ status: 'completed', audioUrl: 'https://signed.example/a.mp3', error_message: null }))
+
+    expect(screen.getByText('Selamat pagi.')).toBeTruthy()
+    expect(screen.getByLabelText('Delete generation')).toBeTruthy()
+    expect(screen.getByLabelText('Download MP3')).toHaveAttribute(
+      'href',
+      'https://signed.example/a.mp3'
+    )
+  })
+
+  it('sizes the delete control for a thumb below the desktop breakpoint', () => {
+    show(gen())
+    const del = screen.getByLabelText('Delete generation')
+    expect(del.className).toContain('h-11')
+    expect(del.className).toContain('lg:h-auto')
+  })
+})

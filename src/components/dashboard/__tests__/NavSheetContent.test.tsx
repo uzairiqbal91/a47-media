@@ -10,7 +10,17 @@ import { NavSheetContent } from '../NavSheetContent'
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/dashboard/ai-videos' }))
 
-const CREATOR_TOOLS = ['AI Videos', 'AI Images', 'AI Avatars', 'Story Studio', 'Reels', 'Settings']
+const CREATOR_TOOLS = [
+  'AI Videos',
+  'AI Images',
+  'AI Avatars',
+  'Story Studio',
+  'Reels',
+  'Settings',
+  // Help joined the nav list with ENG-303 — it was a hardcoded card below the list
+  // before that, which the mobile More sheet could not partition out of `navItems`.
+  'Help',
+]
 const RETIRED_OPS = ['Dashboard', 'Create', 'Templates', 'Automations', 'Clients']
 
 describe('NavSheetContent — two-tier persona nav', () => {
@@ -37,5 +47,17 @@ describe('NavSheetContent — two-tier persona nav', () => {
     for (const label of RETIRED_OPS) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
+  })
+
+  it('no longer renders the hardcoded "Need Help?" card (ENG-303)', () => {
+    render(<NavSheetContent isStaff={false} />)
+
+    expect(screen.queryByText('Need Help?')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'View Docs' })).not.toBeInTheDocument()
+    // Help survives as a real nav entry, reachable by exactly one link.
+    expect(screen.getByRole('link', { name: 'Help' })).toHaveAttribute(
+      'href',
+      '/dashboard/help'
+    )
   })
 })
