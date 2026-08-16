@@ -619,7 +619,33 @@ async function persistWorkflowStep(input: {
     },
     ...(input.repairs?.length ? { toolInputRepairs: input.repairs } : {}),
   }
-  await input.runtime.appendEvent({
+  // TELEMETRY MUST NOT BE ABLE TO END A TURN.
+  //
+  // This runs inside the agent's `onStepEnd`, so anything thrown here escapes into the workflow and
+  // the step never settles — the turn retries it, throws again, and the task sits at `running` with
+  // zero completed steps and no error recorded anywhere. Measured, in production: adding three keys
+  // to the step metadata without declaring them in `agentTaskEventMetadataSchema` (a `strictObject`,
+  // so `.parse` throws on an unknown key) took chat down in every workspace, and the symptom was a
+  // spinner rather than a failure.
+  //
+  // The schema is still the contract and a new key still belongs in it. This is the blast radius:
+  // a telemetry row worth having is never worth a turn, so a failure here is logged and the turn
+  // continues. `persistAssistantText` below is deliberately NOT wrapped — that is the operator's
+  // reply, not telemetry, and losing it silently is a different and worse failure.
+  const appendTelemetry = async (event: AppendTaskEventInput) => {
+    try {
+      await input.runtime.appendEvent(event)
+    } catch (error) {
+      console.error('[agent-turn] step telemetry not recorded', {
+        taskId: input.task.id,
+        stepNumber: input.step.stepNumber,
+        eventType: event.eventType,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  await appendTelemetry({
     taskId: input.task.id,
     workspaceId: input.task.workspaceId,
     eventKey: workflowStepEventKey(input.task.id, input.step.stepNumber),
@@ -628,7 +654,7 @@ async function persistWorkflowStep(input: {
   })
 
   for (const identity of activity) {
-    await input.runtime.appendEvent({
+    await appendTelemetry({
       taskId: input.task.id,
       workspaceId: input.task.workspaceId,
       eventKey: workflowToolResultEventKey(

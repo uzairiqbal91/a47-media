@@ -39,6 +39,31 @@ export const agentTaskEventMetadataSchema = z.strictObject({
   expectedCount: z.number().int().min(0).max(30).optional(),
   qaStatus: z.enum(['rendering', 'pass', 'needs_review', 'failed', 'unknown']).optional(),
   reasonCodes: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+  /**
+   * Tool telemetry on `agent_step_completed`.
+   *
+   * THIS SCHEMA IS `strictObject`, AND THAT IS LOAD-BEARING — it is not a formality to satisfy.
+   * `parseEvent` calls `.parse()`, so an unknown key THROWS; the throw propagates out of
+   * `persistWorkflowStep`, which runs in the agent's `onStepEnd`, so the step never settles and the
+   * turn retries it forever. A task sits at `running` with zero completed steps and no error
+   * anywhere, in every workspace. That is exactly what shipping these three keys without declaring
+   * them here did, and it took production chat down until the schema caught up.
+   *
+   * Anything added to a step's metadata must be declared HERE first. The keys are also
+   * browser-readable through `agent_task_events` RLS, per this block's own heading, so nothing
+   * secret may ride along: counts, tool names and field paths only.
+   */
+  toolActivityCount: z.number().int().min(0).max(100).optional(),
+  toolSourceCounts: z.strictObject({
+    content: z.number().int().min(0).max(1000),
+    toolCalls: z.number().int().min(0).max(1000),
+    toolResults: z.number().int().min(0).max(1000),
+  }).optional(),
+  toolInputRepairs: z.array(z.strictObject({
+    toolName: z.string().trim().min(1).max(100),
+    toolCallId: z.string().trim().min(1).max(200),
+    changedPaths: z.array(z.string().trim().min(1).max(200)).max(50),
+  })).max(20).optional(),
 })
 
 const nonBlankString = (max: number) => z.string().min(1).max(max)
