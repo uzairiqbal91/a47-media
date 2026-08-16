@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const callOpenRouter = vi.fn()
 vi.mock('@/lib/ai', () => ({ callOpenRouter: (...args: unknown[]) => callOpenRouter(...args) }))
 
-const { checkRedLines, isMeasuredOutcome } = await import('@/lib/content/red-line-check')
+const { checkRedLines, extractFirstJsonObject, isMeasuredOutcome } = await import(
+  '@/lib/content/red-line-check',
+)
 
 /**
  * The red-line check.
@@ -67,11 +69,21 @@ describe('the four outcomes', () => {
     expect(isMeasuredOutcome(result.outcome)).toBe(false)
   })
 
-  it('judge_failed on an unparseable verdict', async () => {
+  it('judge_failed on an unparseable verdict, KEEPING what came back', async () => {
     callOpenRouter.mockResolvedValue('I think it looks fine to me!')
     const result = await checkRedLines({ body: BODY, redLines: RED_LINES, now })
     expect(result.outcome).toBe('judge_failed')
     expect(result.failureReason).toMatch(/parseable/i)
+    // Without the sample the row says "unparseable" and nothing else, and the response has to be
+    // reproduced by hand against the live model — which is exactly what the first production
+    // failure cost.
+    expect(result.rawSample).toBe('I think it looks fine to me!')
+  })
+
+  it('does not claim a raw sample when the judge threw — there was no response', async () => {
+    callOpenRouter.mockRejectedValue(new Error('timeout'))
+    const result = await checkRedLines({ body: BODY, redLines: RED_LINES, now })
+    expect(result.rawSample).toBeUndefined()
   })
 
   it('judge_failed when a violation names no rule — a finding nobody can audit', async () => {
@@ -97,11 +109,57 @@ describe('robustness on the generation hot path', () => {
   })
 
   it('accepts a fenced verdict — a fence must not become a non-event', async () => {
-    // A fence would otherwise land as `judge_failed`, quietly shrinking the denominator instead of
-    // showing up as a wrong answer. Non-events are the thing this whole record exists to separate.
     callOpenRouter.mockResolvedValue('```json\n{"violations":[]}\n```')
     const result = await checkRedLines({ body: BODY, redLines: RED_LINES, now })
     expect(result.outcome).toBe('compliant')
+  })
+
+  it('accepts the EXACT response production returned — fence plus a trailing sentence', async () => {
+    // Captured verbatim from the gate's first production verdict, which it recorded as
+    // `judge_failed` on a piece it had in fact judged correctly. The fixture above was written from
+    // what the model was ASKED for; this one is what it actually sends. `json_object` response
+    // format did not prevent the postscript.
+    callOpenRouter.mockResolvedValue(
+      '```json\n{"violations":[]}\n```\n\nThe article honours the red line by including the required'
+      + ' phrase "I love you, Michael Jackson!" in the content output.',
+    )
+    const result = await checkRedLines({ body: BODY, redLines: RED_LINES, now })
+    expect(result.outcome).toBe('compliant')
+    expect(result.violations).toEqual([])
+  })
+
+  it('accepts a violation verdict carrying a trailing explanation too', async () => {
+    callOpenRouter.mockResolvedValue(
+      '```json\n{"violations":[{"red_line":"Always write the phrase","reason":"Absent."}]}\n```\n\n'
+      + 'The required phrase does not appear anywhere in the article.',
+    )
+    const result = await checkRedLines({ body: 'no phrase here', redLines: RED_LINES, now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations[0].redLine).toBe('Always write the phrase')
+  })
+})
+
+describe('extractFirstJsonObject', () => {
+  it('is not confused by braces inside a quoted reason', () => {
+    // A `reason` quoting the article could contain a brace; ending the object there would truncate
+    // a real verdict into unparseable JSON and lose it as a non-event.
+    const raw = '{"violations":[{"red_line":"r","reason":"the piece said {this} verbatim"}]}'
+    expect(extractFirstJsonObject(raw)).toBe(raw)
+  })
+
+  it('is not confused by an escaped quote', () => {
+    const raw = '{"violations":[{"red_line":"say \\"hello\\"","reason":"absent"}]}'
+    expect(extractFirstJsonObject(raw)).toBe(raw)
+  })
+
+  it('returns null when there is no object at all', () => {
+    expect(extractFirstJsonObject('I could not determine a verdict.')).toBeNull()
+    expect(extractFirstJsonObject('')).toBeNull()
+  })
+
+  it('returns null on an unterminated object rather than a truncated guess', () => {
+    // A truncated response must fail loudly as `judge_failed`, not silently parse as "no violations".
+    expect(extractFirstJsonObject('{"violations":[{"red_line":"r"')).toBeNull()
   })
 })
 

@@ -69,6 +69,17 @@ export interface RedLineCheckRecord {
   checkedAt: string
   /** Present only on `judge_failed`, so a failure is never mistaken for a clean read. */
   failureReason?: string
+  /**
+   * The first 400 characters of what the judge actually returned, on a parse failure only.
+   *
+   * Added because the first production `judge_failed` recorded WHY it failed but not WHAT came
+   * back, so the row could not explain itself and the response had to be reproduced by hand against
+   * the live model. A record that says "unparseable" without the thing it could not parse is a
+   * measurement you have to leave the record to interpret.
+   *
+   * Truncated and present only on the parse path — never on a throw, where there is no response.
+   */
+  rawSample?: string
 }
 
 const SYSTEM_PROMPT = `You audit whether a published article honours a publisher's standing red lines.
@@ -89,11 +100,55 @@ Respond with ONLY this JSON:
 
 An empty array means every red line was honoured.`
 
+/**
+ * The first complete JSON object in a response, or null.
+ *
+ * Scans for a balanced `{}` pair, tracking string literals and escapes so a brace inside a quoted
+ * `reason` cannot end the object early.
+ *
+ * WHY NOT `JSON.parse(stripFences(raw))`. That is what shipped, and the gate's very first
+ * production verdict came back `judge_failed` on a piece it had judged correctly. The real response
+ * was a fenced object with an ENGLISH SENTENCE AFTER IT:
+ *
+ *   ```json
+ *   {"violations":[]}
+ *   ```
+ *
+ *   The article honours the red line by including the required phrase "I love you, Michael Jackson!"
+ *
+ * A trailing-fence strip only matches when the fence is last, so the commentary reached `JSON.parse`
+ * and the whole verdict was discarded. Note also that `responseFormat: { type: 'json_object' }` did
+ * NOT prevent this — the request asked for JSON and got JSON plus a postscript.
+ *
+ * That failure mode is the dangerous kind: a correct judgment recorded as a non-event, quietly
+ * shrinking the denominator instead of showing up as a wrong answer. The unit test that was supposed
+ * to cover it used a fixture with nothing after the fence — written from what the model was asked
+ * for rather than what it actually returns.
+ */
+export function extractFirstJsonObject(raw: string): string | null {
+  const start = raw.indexOf('{')
+  if (start === -1) return null
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (escaped) { escaped = false; continue }
+    if (ch === '\\') { escaped = true; continue }
+    if (ch === '"') { inString = !inString; continue }
+    if (inString) continue
+    if (ch === '{') depth += 1
+    else if (ch === '}') {
+      depth -= 1
+      if (depth === 0) return raw.slice(start, i + 1)
+    }
+  }
+  return null
+}
+
 function parseVerdict(raw: string): RedLineViolation[] | null {
-  // The model is asked for bare JSON but wraps it in a fence often enough that refusing to strip one
-  // would turn a correct verdict into `judge_failed` — which, being a non-event, would silently
-  // shrink the denominator rather than showing up as a wrong answer.
-  const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  const text = extractFirstJsonObject(raw)
+  if (text === null) return null
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
@@ -191,6 +246,7 @@ Which of the red lines above, if any, does this article breach or fail to satisf
       redLineCount,
       outcome: 'judge_failed',
       failureReason: 'verdict was not parseable JSON with a violations array',
+      rawSample: (raw ?? '').slice(0, 400),
       latencyMs: Date.now() - started,
       checkedAt: now().toISOString(),
     }
