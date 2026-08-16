@@ -149,7 +149,7 @@ function ShotInspector({
       {/* keyframe prompt (image) */}
       <Field label={`Keyframe prompt${['ready', 'approved'].includes(shot.keyframe_status) ? ' (editing resets approval)' : ''}`}>
         <Textarea
-          value={shot.image_prompt ?? ''} rows={3} maxLength={IMAGE_PROMPT_MAX_CHARS - 50} disabled={busy || isRendering}
+          value={shot.image_prompt ?? ''} minRows={3} maxRows={8} expandLabel="Edit keyframe prompt" maxLength={IMAGE_PROMPT_MAX_CHARS - 50} disabled={busy || isRendering}
           className="text-xs"
           onChange={e => actions.editShotPrompt(shotId, 'imagePrompt', e.target.value)}
         />
@@ -158,7 +158,7 @@ function ShotInspector({
       {/* motion prompt (video) */}
       <Field label="Motion prompt (used at render)">
         <Textarea
-          value={shot.video_prompt ?? ''} rows={4} maxLength={VIDEO_PROMPT_MAX_CHARS - 100} disabled={isRendering}
+          value={shot.video_prompt ?? ''} minRows={4} maxRows={8} expandLabel="Edit motion prompt" maxLength={VIDEO_PROMPT_MAX_CHARS - 100} disabled={isRendering}
           className="text-xs"
           onChange={e => actions.editShotPrompt(shotId, 'videoPrompt', e.target.value)}
         />
@@ -365,7 +365,7 @@ function ReferenceInspector({ reference: snapshot, references, actions, links, l
 
       <Field label="Description (used as the image prompt)">
         <Textarea
-          value={reference.description} rows={5} maxLength={2000} disabled={busy}
+          value={reference.description} minRows={5} maxRows={10} expandLabel="Edit reference description" maxLength={2000} disabled={busy}
           className="text-xs"
           onChange={e => actions.editReferenceDescription(reference.id, e.target.value)}
         />
@@ -413,10 +413,10 @@ function SceneInspector({ scenes, onEditScene, sceneId }: Props & { sceneId: str
       </div>
       {scene.conflict && <p className="text-[11px] text-destructive">Edited elsewhere — reloaded the latest copy.</p>}
       <Field label="Description">
-        <Textarea value={scene.description ?? ''} rows={4} maxLength={2000} className="text-xs" onChange={e => onEditScene(sceneId, 'description', e.target.value)} />
+        <Textarea value={scene.description ?? ''} minRows={4} maxRows={10} expandLabel="Edit scene description" maxLength={2000} className="text-xs" onChange={e => onEditScene(sceneId, 'description', e.target.value)} />
       </Field>
       <Field label="Script">
-        <Textarea value={scene.script_text ?? ''} rows={6} maxLength={10000} className="text-xs" onChange={e => onEditScene(sceneId, 'scriptText', e.target.value)} />
+        <Textarea value={scene.script_text ?? ''} minRows={6} maxRows={12} expandLabel="Edit scene script" maxLength={10000} className="text-xs" onChange={e => onEditScene(sceneId, 'scriptText', e.target.value)} />
       </Field>
       <p className="border-t border-border pt-3 text-[11px] text-muted-foreground">Editing a scene marks its shots outdated — regenerate affected keyframes before rendering.</p>
     </>
@@ -434,7 +434,7 @@ function BeatInspector({ beats, onEditBeat, beatId, fallback }: Props & { beatId
         <input value={beat.title} maxLength={200} disabled={!canEdit} className={inputCls} onChange={e => onEditBeat(beatId, { title: e.target.value })} />
       </Field>
       <Field label="Summary">
-        <Textarea value={beat.summary} rows={4} maxLength={2000} disabled={!canEdit} className="text-xs" onChange={e => onEditBeat(beatId, { summary: e.target.value })} />
+        <Textarea value={beat.summary} minRows={4} maxRows={10} expandLabel="Edit beat summary" maxLength={2000} disabled={!canEdit} className="text-xs" onChange={e => onEditBeat(beatId, { summary: e.target.value })} />
       </Field>
       <Field label="Role">
         <select value={beat.vinRole} disabled={!canEdit} className={inputCls} onChange={e => onEditBeat(beatId, { vinRole: e.target.value as Beat['vinRole'] })}>

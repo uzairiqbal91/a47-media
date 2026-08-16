@@ -274,7 +274,9 @@ export function LinkedInPostModal({
               <Textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                rows={8}
+                minRows={8}
+                maxRows={12}
+                expandLabel="Edit post"
                 disabled={disabled}
                 placeholder="Write your LinkedIn post..."
               />

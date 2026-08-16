@@ -36,6 +36,7 @@ import { streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentTaskInputCard } from './AgentTaskInputCard'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
 import {
@@ -1068,7 +1069,9 @@ export function ChatPanel() {
       </div>
 
       {/* Messages */}
-      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto px-5 py-4 bg-background space-y-3">
+      {/* `min-h-0` is explicit because the composer below can now grow to ~12
+          rows; without it a flex item refuses to shrink past its content. */}
+      <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4 bg-background space-y-3">
         {jumpNote && (
           <div className="flex items-start gap-2 rounded-lg border border-black/10 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
             <span className="flex-1">{jumpNote}</span>
@@ -1210,7 +1213,7 @@ export function ChatPanel() {
           >
             <Paperclip className="h-4 w-4" />
           </button>
-          <textarea
+          <GrowingTextarea
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -1228,8 +1231,16 @@ export function ChatPanel() {
                   ? `Message ${workspace.name} agent...`
                   : 'Read-only — start a new chat to reply'
             }
-            className="flex-1 border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none max-h-32 disabled:bg-muted/40 disabled:cursor-not-allowed"
-            rows={1}
+            minRows={1}
+            // ~12 lines is about 40% of the panel: a pasted brief is readable
+            // while the agent's last reply is still on screen. Past that the ⤢
+            // editor is the way to see the whole thing.
+            maxRows={12}
+            expandLabel="Edit message"
+            wrapperClassName="flex-1 min-w-0"
+            // `transition-colors`, not `transition-all` — the height is set in
+            // JS on every keystroke and animating it lags behind the caret.
+            className="w-full border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
             disabled={streaming || !canReply || loadedArchived || loadingMessages}
           />
           {streaming || activeTask ? (

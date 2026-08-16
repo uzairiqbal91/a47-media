@@ -203,8 +203,9 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…"
-          rows={8}
-          className="resize-y"
+          minRows={8}
+          maxRows={24}
+          expandLabel="Edit script"
         />
         {/* Wraps below `sm`: the word/character line and the credit cost do not fit on
             one row at 320px, and `justify-between` would otherwise squeeze both. */}

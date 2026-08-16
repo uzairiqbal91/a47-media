@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { CheckCircle, AlertCircle, Youtube, Loader2, ExternalLink } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import type { WizardData } from '@/types/wizard'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 
 interface YouTubePostModalProps {
   open: boolean
@@ -316,14 +317,17 @@ export function YouTubePostModal({
                   {description.length}/{YOUTUBE_DESCRIPTION_MAX}
                 </span>
               </div>
-              <textarea
+              <GrowingTextarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Video description"
                 maxLength={YOUTUBE_DESCRIPTION_MAX}
                 disabled={isFormDisabled}
-                rows={4}
-                className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 resize-none"
+                minRows={4}
+                maxRows={12}
+                expandLabel="Edit description"
+                wrapperClassName="w-full"
+                className="flex w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
               />
             </div>
 

@@ -5,6 +5,7 @@ import { Loader2, ImageIcon, RotateCcw, Check, AlertTriangle, ChevronRight, Penc
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { ChatMessage } from './utils'
 import { renderMarkdown } from '@/lib/render-markdown'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { captureAndUploadFrame, captureFrames } from './capture-frame'
 
 // ── Shared hook for refinement chat logic ────────────────────
@@ -109,8 +110,6 @@ export function useRefinementChat({ video, enableAnalysis = false }: UseRefineme
     setInput('')
     setIsTyping(true)
 
-    if (textareaRef.current) textareaRef.current.style.height = 'auto'
-
     try {
       const apiHistory = messages.map((msg) => {
         if (msg.role === 'assistant' && 'refinedPrompt' in msg && msg.refinedPrompt) {
@@ -159,11 +158,11 @@ export function useRefinementChat({ video, enableAnalysis = false }: UseRefineme
 
   const turnCount = messages.filter(m => m.role === 'user').length
 
+  // Sizing used to live here, capped at a hardcoded 120px, and only ran on a
+  // keystroke — so clearing the box on send needed its own manual reset.
+  // GrowingTextarea measures off the value itself and covers both.
   function handleInputChange(e: React.ChangeEvent<HTMLTextAreaElement>) {
     setInput(e.target.value)
-    const el = e.target
-    el.style.height = 'auto'
-    el.style.height = Math.min(el.scrollHeight, 120) + 'px'
   }
 
   return {
@@ -441,12 +440,14 @@ function RefinedPromptCard({
                 <div className="bg-muted/30 border border-border border-t-0 rounded-b-lg px-3 py-2">
                   {isEditingImagePrompt ? (
                     <div className="space-y-1.5">
-                      <textarea
+                      <GrowingTextarea
                         ref={imagePromptTextareaRef}
                         value={editedImagePrompt}
                         onChange={(e) => setEditedImagePrompt(e.target.value)}
-                        className="w-full text-xs text-foreground leading-relaxed bg-transparent border-none outline-none resize-none min-h-[60px]"
-                        rows={4}
+                        className="w-full text-xs text-foreground leading-relaxed bg-transparent border-none outline-none min-h-0"
+                        minRows={4}
+                        maxRows={14}
+                        expandLabel="Edit prompt"
                         maxLength={1500}
                       />
                       <div className="flex items-center gap-1.5 justify-end">
@@ -519,12 +520,14 @@ function RefinedPromptCard({
               <div className="bg-muted/30 border border-border rounded-lg px-3 py-2">
                 {isEditing ? (
                   <div className="space-y-1.5">
-                    <textarea
+                    <GrowingTextarea
                       ref={editTextareaRef}
                       value={editedPrompt}
                       onChange={(e) => setEditedPrompt(e.target.value)}
-                      className="w-full text-xs text-foreground leading-relaxed bg-transparent border-none outline-none resize-none min-h-[60px]"
-                      rows={4}
+                      className="w-full text-xs text-foreground leading-relaxed bg-transparent border-none outline-none min-h-0"
+                      minRows={4}
+                      maxRows={14}
+                      expandLabel="Edit prompt"
                       maxLength={1500}
                     />
                     <div className="flex items-center gap-1.5 justify-end">
@@ -572,12 +575,14 @@ function RefinedPromptCard({
               <div className="bg-background/60 border border-border rounded-md px-2.5 py-2">
                 {isEditing ? (
                   <div className="space-y-1.5">
-                    <textarea
+                    <GrowingTextarea
                       ref={editTextareaRef}
                       value={editedPrompt}
                       onChange={(e) => setEditedPrompt(e.target.value)}
-                      className="w-full text-xs text-foreground leading-relaxed bg-transparent border-none outline-none resize-none min-h-[60px]"
-                      rows={4}
+                      className="w-full text-xs text-foreground leading-relaxed bg-transparent border-none outline-none min-h-0"
+                      minRows={4}
+                      maxRows={14}
+                      expandLabel="Edit prompt"
                       maxLength={1500}
                     />
                     <div className="flex items-center gap-1.5 justify-end">
@@ -926,14 +931,17 @@ export function RefinementChatMessages({
           </p>
         ) : (
           <div className="flex items-end gap-2">
-            <textarea
+            <GrowingTextarea
               ref={textareaRef}
               value={input}
               onChange={onInputChange}
               onKeyDown={handleKeyDown}
               placeholder="Describe what to change..."
-              rows={1}
-              className="flex-1 resize-none rounded-lg border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              minRows={1}
+              maxRows={10}
+              expandLabel="Edit refinement note"
+              wrapperClassName="flex-1 min-w-0"
+              className="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               disabled={isTyping}
               maxLength={2000}
             />

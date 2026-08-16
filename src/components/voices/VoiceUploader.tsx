@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Upload, Mic, MicOff, Play, Pause, X, Loader2, AlertCircle } from 'lucide-react'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 
 interface VoiceUploaderProps {
   onSuccess: () => void
@@ -314,13 +315,16 @@ export function VoiceUploader({ onSuccess, onCancel }: VoiceUploaderProps) {
         <p className="text-xs text-muted-foreground">
           Providing a transcript of what's said in the audio sample improves clone quality.
         </p>
-        <textarea
+        <GrowingTextarea
           id="ref-text"
           value={refText}
           onChange={e => setRefText(e.target.value)}
           placeholder="Type what is spoken in the audio sample..."
-          className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-          rows={3}
+          wrapperClassName="w-full"
+          className="flex min-h-0 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+          minRows={3}
+          maxRows={12}
+          expandLabel="Edit text"
         />
       </div>
 

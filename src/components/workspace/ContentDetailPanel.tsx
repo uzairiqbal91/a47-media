@@ -31,6 +31,7 @@ import {
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
 // code-split it out of the workspace bundle — it loads on first edit, not on every panel open.
@@ -633,13 +634,16 @@ function CarouselDetail({
 
           {openIdx === i && (
             <div className="space-y-2 rounded-lg border border-black/10 bg-muted/40 p-2.5">
-              <textarea
+              <GrowingTextarea
                 value={feedback}
                 onChange={(event) => setFeedback(event.target.value)}
                 placeholder="Optional: what should change about this slide?"
-                rows={2}
+                minRows={2}
+                maxRows={10}
+                expandLabel="Edit slide feedback"
+                wrapperClassName="w-full"
                 maxLength={500}
-                className="w-full resize-none rounded-md border border-black/10 bg-background p-2 text-[13px] focus:outline-none focus:ring-1 focus:ring-primary"
+                className="w-full rounded-md border border-black/10 bg-background p-2 text-[13px] focus:outline-none focus:ring-1 focus:ring-primary"
               />
               <div className="flex justify-end gap-2">
                 <Button size="sm" variant="ghost" className="h-7 text-[11px]" onClick={() => setOpenIdx(null)}>
