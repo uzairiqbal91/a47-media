@@ -45,6 +45,7 @@ function makeClient(
           is_definitive: true,
           lens_type: 'master',
           json_payload: null,
+          writer_target_article_words: null,
           writer_max_sentence_words: opts.confirmedPosture ? 20 : null,
           writer_max_paragraph_sentences: opts.confirmedPosture ? 4 : null,
           writer_max_paragraph_words: opts.confirmedPosture ? 45 : null,

@@ -16,6 +16,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
+  COLUMNS_NOT_WRITTEN_BY_CONFIRMATION,
   WRITER_CONSTRAINT_COLUMNS,
   WRITER_CONSTRAINT_SELECT,
   buildConfirmationPatch,
@@ -127,6 +128,7 @@ function confirmedRow(overrides: Record<string, unknown> = {}) {
   return {
     id: VERSION,
     version_number: 2,
+    writer_target_article_words: null,
     writer_max_sentence_words: 18,
     writer_max_paragraph_sentences: 3,
     writer_max_paragraph_words: 45,
@@ -160,6 +162,7 @@ function unconfirmedRow(id = VERSION) {
   return {
     id,
     version_number: 3,
+    writer_target_article_words: null,
     writer_max_sentence_words: null,
     writer_max_paragraph_sentences: null,
     writer_max_paragraph_words: null,
@@ -558,7 +561,13 @@ describe('the write cannot outrun the read (the shared column constant)', () => 
       buildConfirmationPatch(VALUES, { confirmedByUserId: STAFF, confirmedByName: 'Andre' }),
     )
 
-    expect([...written].sort()).toEqual([...WRITER_CONSTRAINT_COLUMNS].sort())
+    // Still BIDIRECTIONAL, minus the columns declared read-only to the confirmation. A new column
+    // added to the list and forgotten in the patch fails here unless someone also declares it
+    // exempt, which is a deliberate act rather than an omission.
+    const expected = WRITER_CONSTRAINT_COLUMNS.filter(
+      (column) => !(COLUMNS_NOT_WRITTEN_BY_CONFIRMATION as readonly string[]).includes(column),
+    )
+    expect([...written].sort()).toEqual([...expected].sort())
   })
 
   it('selects every column it names, plus the version identity', () => {

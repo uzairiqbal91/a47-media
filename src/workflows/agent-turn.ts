@@ -1,5 +1,5 @@
 import { WorkflowAgent, type ModelCallStreamPart } from '@ai-sdk/workflow'
-import { isStepCount, type ModelMessage, type StepResult } from 'ai'
+import { InvalidToolInputError, isStepCount, type ModelMessage, type StepResult } from 'ai'
 import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } from 'workflow'
 import { z } from 'zod'
 
@@ -29,6 +29,7 @@ import {
   appendTaskEvent,
   type AppendTaskEventInput,
 } from '@/lib/agent/durable/task-event-store'
+import { repairNumericToolInput } from '@/lib/agent/repair-tool-input'
 import type { AgentApprovalWakeResult } from './agent-turn-hooks'
 import { createApprovalWaitHook } from './agent-turn-hooks'
 import {
@@ -99,8 +100,21 @@ export type WorkflowAgentStep = Pick<
   StepResult<any, any>,
   'stepNumber' | 'text' | 'finishReason' | 'model' | 'usage' | 'toolResults'
 >
+  // OPTIONAL on purpose. Which of these the durable runtime populates is the open question this
+  // telemetry exists to answer — requiring them would force every constructor to assert a shape
+  // nobody has confirmed. `toolActivityForStep` reads all three and tolerates any being absent.
+  & Partial<Pick<StepResult<any, any>, 'toolCalls' | 'content'>>
 
 export type WorkflowAgentStepEnd = (step: WorkflowAgentStep) => Promise<void>
+
+/** A tool call whose arguments were coerced before execution. See `repair-tool-input.ts`. */
+export interface WorkflowToolInputRepairEvent {
+  toolName: string
+  toolCallId: string
+  /** Dotted paths whose value changed type, e.g. `['target_words']`. */
+  changedPaths: string[]
+}
+export type WorkflowToolInputRepair = (event: WorkflowToolInputRepairEvent) => void
 
 export type ApprovalRequestRow = Record<string, unknown> & {
   id: string
@@ -146,6 +160,7 @@ export interface ProductionAgentRuntime {
     input: LoadedProductionAgentTurn & {
       writable?: WritableStream<ModelCallStreamPart>
       onStepEnd?: WorkflowAgentStepEnd
+      onToolInputRepaired?: WorkflowToolInputRepair
       waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
       requestApproval?: RequestWorkflowApproval
     },
@@ -178,6 +193,43 @@ function toolResultIdentity(result: unknown): { toolCallId?: string; toolName?: 
       ? (record.output as Record<string, unknown>).success as boolean
       : undefined,
   }
+}
+
+/**
+ * Every tool this step touched, from all three places the SDK might put it.
+ *
+ * `toolResults` alone was the original source, and it produced ZERO rows across the whole life of
+ * the table — a `tool_step_result` event has never once been written, so a tool failure has no
+ * durable trace anywhere and the four `AI_InvalidToolInputError` blocks an operator reported had to
+ * be reconstructed from step numbers and token deltas. Which array the durable runtime populates is
+ * not something this code should have to be right about, so it reads `content`'s `tool-call` /
+ * `tool-result` parts AND `toolCalls` AND `toolResults`, merging by `toolCallId`. A call seen only
+ * as a `tool-call` still yields a row (with no `success`), because "the model asked for this and
+ * nothing came back" is exactly the state that was previously invisible.
+ */
+function toolActivityForStep(step: WorkflowAgentStep): {
+  toolCallId: string
+  toolName?: string
+  success?: boolean
+}[] {
+  const merged = new Map<string, { toolCallId: string; toolName?: string; success?: boolean }>()
+  const absorb = (entry: unknown) => {
+    const identity = toolResultIdentity(entry)
+    if (!identity.toolCallId) return
+    const existing = merged.get(identity.toolCallId)
+    merged.set(identity.toolCallId, {
+      toolCallId: identity.toolCallId,
+      toolName: identity.toolName ?? existing?.toolName,
+      success: identity.success ?? existing?.success,
+    })
+  }
+  for (const part of (step.content ?? []) as unknown[]) {
+    const type = (part as { type?: unknown })?.type
+    if (type === 'tool-call' || type === 'tool-result' || type === 'tool-error') absorb(part)
+  }
+  for (const call of (step.toolCalls ?? []) as unknown[]) absorb(call)
+  for (const result of (step.toolResults ?? []) as unknown[]) absorb(result)
+  return [...merged.values()]
 }
 
 async function bindWorkflowRunFromStep(
@@ -276,6 +328,7 @@ async function runWorkflowAgentStream(
   loaded: LoadedProductionAgentTurn & {
     writable?: WritableStream<ModelCallStreamPart>
     onStepEnd?: WorkflowAgentStepEnd
+    onToolInputRepaired?: WorkflowToolInputRepair
     waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
     requestApproval?: RequestWorkflowApproval
   },
@@ -305,6 +358,28 @@ async function runWorkflowAgentStream(
     stopWhen: isStepCount(15),
     temperature: 0.7,
     maxOutputTokens: 4_096,
+    // ENG — the model writing a number as a JSON string used to burn FOUR of the fifteen steps
+    // above and then lose the operator's instruction entirely (see `repair-tool-input.ts` for the
+    // run this was found in). Coercion is deterministic and makes no model call, so a repaired
+    // call costs nothing and never invents a value; anything it cannot repair returns null and the
+    // original validation error stands.
+    repairToolCall: async ({ toolCall, inputSchema, error }) => {
+      if (!InvalidToolInputError.isInstance(error)) return null
+      let schema
+      try {
+        schema = await inputSchema({ toolName: toolCall.toolName })
+      } catch {
+        return null
+      }
+      const repaired = repairNumericToolInput(toolCall.input, schema)
+      if (!repaired) return null
+      loaded.onToolInputRepaired?.({
+        toolName: toolCall.toolName,
+        toolCallId: toolCall.toolCallId,
+        changedPaths: repaired.changedPaths,
+      })
+      return { ...toolCall, input: repaired.input }
+    },
   })
   const result = await agent.stream({
     messages: loaded.messages,
@@ -520,7 +595,10 @@ async function persistWorkflowStep(input: {
   runtime: ProductionAgentRuntime
   task: ProductionTaskRow
   step: WorkflowAgentStep
+  /** Coercions applied to this step's tool calls, drained by the caller. */
+  repairs?: WorkflowToolInputRepairEvent[]
 }): Promise<number> {
+  const activity = toolActivityForStep(input.step)
   const metadata = {
     taskId: input.task.id,
     stepNumber: input.step.stepNumber,
@@ -528,6 +606,18 @@ async function persistWorkflowStep(input: {
     modelProvider: input.step.model.provider,
     modelId: input.step.model.modelId,
     ...usageMetadata(input.step),
+    // Counts, not just the derived list. A step that reports `finishReason: 'tool-calls'` while
+    // every array is empty is the exact silent state that hid the missing telemetry for weeks;
+    // recording the shape of the input makes that visible in the row itself rather than requiring
+    // someone to re-derive it from token deltas.
+    toolActivityCount: activity.length,
+    toolSourceCounts: {
+      content: ((input.step.content ?? []) as unknown[]).filter((part) =>
+        String((part as { type?: unknown })?.type ?? '').startsWith('tool-')).length,
+      toolCalls: ((input.step.toolCalls ?? []) as unknown[]).length,
+      toolResults: ((input.step.toolResults ?? []) as unknown[]).length,
+    },
+    ...(input.repairs?.length ? { toolInputRepairs: input.repairs } : {}),
   }
   await input.runtime.appendEvent({
     taskId: input.task.id,
@@ -537,9 +627,7 @@ async function persistWorkflowStep(input: {
     metadata,
   })
 
-  for (const toolResult of input.step.toolResults) {
-    const identity = toolResultIdentity(toolResult)
-    if (!identity.toolCallId) continue
+  for (const identity of activity) {
     await input.runtime.appendEvent({
       taskId: input.task.id,
       workspaceId: input.task.workspaceId,
@@ -786,14 +874,24 @@ export async function runProductionAgent(input: {
     activeWindowStartedAt = runtime.now().getTime()
 
     let persistedAssistantCount = 0
+    // Repairs are reported by the SDK's repair hook, which fires DURING a step and has no event of
+    // its own. Buffer them here and drain into that step's row, so "the operator asked for 400 and
+    // the tool received 400" is one record rather than two unconnected claims.
+    let pendingRepairs: WorkflowToolInputRepairEvent[] = []
     const result = await runtime.runAgentStream({
       ...loaded,
       writable: input.writable,
+      onToolInputRepaired: (event) => {
+        pendingRepairs.push(event)
+      },
       onStepEnd: async (step) => {
+        const repairs = pendingRepairs
+        pendingRepairs = []
         persistedAssistantCount += await persistWorkflowStep({
           runtime,
           task: loaded.task,
           step,
+          repairs,
         })
       },
       waitForSubmittedEffect: async (effect) => {

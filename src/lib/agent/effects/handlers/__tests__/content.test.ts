@@ -304,6 +304,7 @@ describe('content effect handlers', () => {
             lens_type: 'master',
             json_payload: null,
             created_at: null,
+            writer_target_article_words: null,
             writer_max_sentence_words: 20,
             writer_max_paragraph_sentences: 4,
             writer_max_paragraph_words: 45,

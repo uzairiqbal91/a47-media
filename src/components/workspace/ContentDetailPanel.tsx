@@ -285,7 +285,12 @@ function DetailBody({
                 Edit
               </button>
               <CopyArticleButton markdown={article.body} />
-              <DownloadDocxButton markdown={article.body} title={detail.title} />
+              <DownloadDocxButton
+                markdown={article.body}
+                title={detail.title}
+                // Same field the <img> above renders from — the download matches what is on screen.
+                heroImageUrl={detail.heroImage?.image_url}
+              />
             </div>
             <RichText className="text-[14px]">{article.body}</RichText>
           </>

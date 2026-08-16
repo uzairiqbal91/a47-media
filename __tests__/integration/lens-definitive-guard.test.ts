@@ -1148,6 +1148,14 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
       { writer_opening_summary_enabled: 'boolean/YES' },
       { writer_opening_summary_max_words_per_bullet: 'integer/YES' },
       { writer_research_posture: 'text/YES' },
+      // Article length. NULLABLE like its neighbours, and for the same reason stated more strongly:
+      // null is not "not filled in yet", it is the permanent, correct answer for a publication that
+      // states no length — and readers must then omit the instruction rather than substitute one.
+      //
+      // It is in `WRITER_CONSTRAINT_COLUMNS` (so a select that drops it fails loudly) but NOT in
+      // `buildConfirmationPatch`, because a confirmation is a person vouching for the four voice
+      // rules that rewrite prose. See `COLUMNS_NOT_WRITTEN_BY_CONFIRMATION`.
+      { writer_target_article_words: 'integer/YES' },
     ])
   })
 })

@@ -9,6 +9,7 @@ import {
   recordConfirmedConstraints,
   validateWriterConstraintValues,
 } from '@/lib/clients/lens-writer-constraints'
+import { PLAUSIBLE_ARTICLE_WORDS } from '@/lib/lens/writer-constraints'
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 
 /**
@@ -111,6 +112,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     opening_summary_bullet_count?: unknown
     opening_summary_max_words_per_bullet?: unknown
     research_posture?: unknown
+    target_article_words?: unknown
   }
 
   // Shape-checked HERE rather than left to PostgREST. A non-uuid string reaches the database, raises
@@ -135,6 +137,36 @@ export async function POST(request: NextRequest, { params }: Params) {
     return NextResponse.json({ error: validated.error }, { status: 400 })
   }
 
+  // Target article length — validated HERE rather than inside `validateWriterConstraintValues`,
+  // because it is not one of the confirmed four and must not become required alongside them.
+  //
+  // Three inputs, three meanings, and they are genuinely distinct: ABSENT leaves the stored value
+  // alone (someone confirmed the voice rules and never touched length), `null` clears it back to
+  // "this publication states no length", and a number sets it. Collapsing absent and null would make
+  // every confirmation silently wipe a length seeded from the client's own samples.
+  let targetArticleWords: number | null | undefined
+  if (body.target_article_words !== undefined) {
+    if (body.target_article_words === null) {
+      targetArticleWords = null
+    } else if (
+      typeof body.target_article_words !== 'number'
+      || !Number.isInteger(body.target_article_words)
+      || body.target_article_words < PLAUSIBLE_ARTICLE_WORDS.min
+      || body.target_article_words > PLAUSIBLE_ARTICLE_WORDS.max
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            `target_article_words must be null or an integer between ${PLAUSIBLE_ARTICLE_WORDS.min} `
+            + `and ${PLAUSIBLE_ARTICLE_WORDS.max}`,
+        },
+        { status: 400 },
+      )
+    } else {
+      targetArticleWords = body.target_article_words
+    }
+  }
+
   // The confirmer's display name, resolved server-side and denormalised onto the row — there is no
   // FK from lens_versions to publishers for this column, so a join could not resolve it later and
   // the card would render a uuid. Shared with the client-confirmation route, which stores the same
@@ -149,6 +181,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     values: validated.values,
     confirmedByUserId: user.id,
     confirmedByName,
+    targetArticleWords,
   })
 
   if (result.status === 'lens_workspace_mismatch') {

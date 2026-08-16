@@ -62,6 +62,7 @@ import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
+  articleLengthPhrase,
   buildLensPromptBlock,
   lensPromptWithoutConstraints,
   NO_LENS_SENTINEL,
@@ -120,6 +121,21 @@ const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
 
 /** System prompt for the template-free carousel copy pass (headline + body per slide + a caption). */
 const GENERATE_NATIVE_CAROUSEL_SYSTEM = `You write Instagram news carousels for a publisher. You are given an article, an approved storyboard, the brand's creator lens, and a target slide count. Write scannable, factual, on-brand slide copy. The imagery is generated separately — you only write the words. Return ONLY the requested JSON, no markdown.`
+
+/**
+ * Does this format spec's NAME actually state a length?
+ *
+ * "30-60 second video", "Tweet Thread 12" and "Blog Post Long" do — the name is the brief. "Custom
+ * Text", "Newsletter", "Infographic" and "Quote Card" do not, and feeding one of those to a field
+ * labelled `Target Length:` is what taught the storyboard to invent a word count.
+ *
+ * A digit or an explicit long/short is the whole test, because that is the whole distinction: every
+ * spec name in the table falls cleanly on one side of it.
+ */
+export function specNameStatesLength(specName: unknown): boolean {
+  if (typeof specName !== 'string') return false
+  return /\d/.test(specName) || /\b(long|short)\b/i.test(specName)
+}
 
 function protectedTopicContext(
   metadata: unknown,
@@ -205,7 +221,7 @@ export async function generateAnglesForRun(
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
-        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_target_article_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
@@ -312,7 +328,7 @@ export async function generateStoryboardForRun(
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, lens_type,
-        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_target_article_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
@@ -362,22 +378,50 @@ export async function generateStoryboardForRun(
   const topicContext = protectedTopicContext(run.metadata, article)
   const formatType = format.format.toLowerCase()
   const specDetails = format.spec_details || {}
+  // ONCE for this artifact, from the row already in hand — the same rule `generateContentForRun`
+  // follows, and the reason a structural guard counts the resolutions in this file. The storyboard
+  // needs only the target length; the four voice rules are the writer's and the filter's business.
+  const storyboardConstraints = resolveWriterConstraints(lensVersion)
   // #369: a free-form run describes its own target; fall back to the spec.
   // readFormatIntent validates + clamps — runs.metadata is client-writable
   // (runs_update_own RLS), so this read must not trust the stored shape.
   const storyboardIntent = readFormatIntent(run.metadata)
-  const intentTarget = storyboardIntent
+  // The operator's DESCRIPTION and the operator's LENGTH are two different facts and used to be
+  // concatenated into one. Because the combined string was fed to a field labelled `Target Length:`,
+  // a request with no word count put a paragraph of prose where a number belonged.
+  const intentLength = storyboardIntent
     ? [
-        storyboardIntent.description,
         storyboardIntent.words ? `~${storyboardIntent.words} words` : null,
         storyboardIntent.slides ? `${storyboardIntent.slides} slides` : null,
         storyboardIntent.seconds ? `~${storyboardIntent.seconds}s` : null,
       ]
         .filter(Boolean)
-        .join(' · ')
-    : undefined
+        .join(' · ') || null
+    : null
+  // The `Target Length:` line is now OMITTED when nothing states one, instead of being filled with
+  // the nearest available string.
+  //
+  // NONE of the 23 `format_specs` rows carries `duration`, `length` or `word_count`, so that chain
+  // has always fallen through to the spec NAME. For a video or audio spec the name genuinely is a
+  // length ("30-60 second video", "Podcast (2-person, 5-10 min)"), which is why it stays. For
+  // "Custom Text", "Newsletter" or "Infographic" it is not, and a model handed
+  // `Target Length: Custom Text` does what anyone does with a labelled blank: it invents. Run
+  // fb69fb36 was handed "500-700 words" that no human or document asked for, built per-section
+  // budgets around it, and shipped 621 words for a publication whose real articles average 198.
+  //
+  // {@link specNameStatesLength} draws that line, and `writer_target_article_words` — seeded from
+  // the client's own onboarding samples — is what a TEXT run falls back to before it. Restricted to
+  // text because the column measures ARTICLES; applying it to a carousel or a podcast would be the
+  // same category error in the other direction. When nothing is left the field is dropped: a model
+  // asked for a length with no answer available will supply one, and the only fix is to stop asking.
+  const storyboardLensLength = articleLengthPhrase(storyboardConstraints.targetArticleWords)
   const targetLength =
-    intentTarget || specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
+    intentLength
+    || specDetails.duration
+    || specDetails.length
+    || specDetails.word_count
+    || (formatType === 'text' ? storyboardLensLength : null)
+    || (specNameStatesLength(format.spec_name) ? format.spec_name : null)
 
   const userPrompt = `
 Base Article:
@@ -402,8 +446,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 Output Format Specification:
 **FORMAT TYPE: ${formatType.toUpperCase()}** (Generate ${formatType}_structure in your response)
 Format Name: ${format.spec_name}
-Category: ${format.format}
-Target Length: ${targetLength}
+Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
 Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
 
 IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:
@@ -594,7 +637,7 @@ export async function generateContentForRun(
       *,
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
-        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_target_article_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
@@ -1106,9 +1149,23 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       maxTokens = getFreeformTextMaxTokens(intent.words)
 
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
+      // PRECEDENCE: the operator's number, then the lens's, then nothing.
+      //
+      // The operator wins because a request is a specific instruction about THIS piece and the lens
+      // is a standing default — the same order the block below states for format generally. The
+      // lens comes second because its value is measured from the client's own published articles.
+      //
+      // The third arm used to say "No fixed length — match what the requested format naturally
+      // calls for", which sounds permissive and is not: the storyboard handed to this same prompt
+      // carries per-section word budgets, so "no fixed length" was overridden by an outline the
+      // writer treated as the spec. Saying NOTHING leaves the storyboard as the only voice on
+      // length, which is honest, and the storyboard no longer invents one (see its own comment).
+      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords)
       const lengthLine = intent.words
         ? `Target length: about ${intent.words} words.`
-        : 'No fixed length — match what the requested format naturally calls for.'
+        : lensLengthPhrase
+          ? `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
+          : ''
 
       // The run already paid for angle selection + an intent-aware storyboard
       // (routeByFormat runs both before content) — feed them in as an optional
@@ -1472,6 +1529,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
           // the structural guards slice a fixed window starting at that expression, so a comment
           // inside the argument list pushes the arguments out of the window — and a comment that
           // SPELLS the expression moves the window's own starting point onto itself.
+          //
+          // THE OPERATOR'S PROMPT IS DELIBERATELY NOT AN INPUT HERE, and its absence is a decision
+          // rather than an oversight. A request wins on FORMAT and on LENGTH — both read the
+          // intent, and the writer prompt says so — but the four voice rules are a standing
+          // agreement with the client about how their publication reads. A one-off "write this in
+          // long flowing sentences" must not silently void a limit their masthead confirmed, and
+          // there is no audit trail that would show it had. If that is ever revisited, an override
+          // needs a record on the run before it needs a code path.
           const enforcement = await enforceConstraints({
             text: bodyForFilter,
             constraints: writerConstraints.constraints,

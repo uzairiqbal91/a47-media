@@ -52,6 +52,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   HOUSE_DEFAULT_CONSTRAINTS,
   HOUSE_RESOLVED_CONSTRAINTS,
+  PLAUSIBLE_ARTICLE_WORDS,
   PLAUSIBLE_PARAGRAPH_SENTENCES,
   PLAUSIBLE_PARAGRAPH_WORDS,
   PLAUSIBLE_OPENING_SUMMARY_WORDS,
@@ -159,6 +160,11 @@ export type RecordConfirmedConstraintsResult =
  * it was made against, and re-fetching that separately is a second query that can disagree.
  */
 export const WRITER_CONSTRAINT_COLUMNS = [
+  // Length is in this list so a select that omits it fails LOUDLY in `resolveWriterConstraints`
+  // rather than resolving every client to "no stated length" — the silent-house-default failure the
+  // list's own comment describes. It is NOT written by `buildConfirmationPatch`: the confirmation
+  // card owns the four voice rules, while length is seeded from samples and edited on its own route.
+  'writer_target_article_words',
   'writer_max_sentence_words',
   'writer_max_paragraph_sentences',
   'writer_max_paragraph_words',
@@ -172,6 +178,20 @@ export const WRITER_CONSTRAINT_COLUMNS = [
   'writer_constraints_confirmed_by',
   'writer_constraints_confirmed_by_name',
 ] as const
+
+/**
+ * Columns in the list above that a CONFIRMATION does not write.
+ *
+ * Read and selected like every other, but set on its own path: a confirmation is a person vouching
+ * for the four voice rules that rewrite prose, while article length is seeded from the client's own
+ * samples and merely shapes a prompt line. Writing it under the confirmation's attribution columns
+ * would make an unconfirmed lens read as confirmed.
+ *
+ * Declared here rather than as a literal in the test so the exemption is ONE fact both halves see —
+ * a new column added to `WRITER_CONSTRAINT_COLUMNS` and forgotten in `buildConfirmationPatch` still
+ * fails the guard, because it will not be in this list.
+ */
+export const COLUMNS_NOT_WRITTEN_BY_CONFIRMATION = ['writer_target_article_words'] as const
 
 /** The `select()` string, version identity first. */
 export const WRITER_CONSTRAINT_SELECT = ['id', 'version_number', ...WRITER_CONSTRAINT_COLUMNS].join(
@@ -341,6 +361,19 @@ export async function recordConfirmedConstraints(
     values: WriterConstraintValues
     confirmedByUserId: string
     confirmedByName: string | null
+    /**
+     * Target article length, when the operator edited it in the same card.
+     *
+     * `undefined` leaves the stored value alone (the common case: someone confirmed the four voice
+     * rules and did not touch length). `null` clears it back to "no stated length". A number sets it.
+     *
+     * It rides in the SAME update as the confirmation so one card save is one write — a second
+     * statement could half-apply — but it is NOT part of {@link buildConfirmationPatch}, and that
+     * separation is deliberate. A confirmation is a person vouching for the four voice rules that
+     * rewrite prose. Length is seeded from the client's own samples and merely shapes a prompt; it
+     * carries no attribution columns and must never make an unconfirmed lens read as confirmed.
+     */
+    targetArticleWords?: number | null
   },
 ): Promise<RecordConfirmedConstraintsResult> {
   if (!(await assertLensBelongsToWorkspace(client, params.lensId, params.workspaceId))) {
@@ -349,12 +382,15 @@ export async function recordConfirmedConstraints(
 
   const { data, error } = await client
     .from('lens_versions')
-    .update(
-      buildConfirmationPatch(params.values, {
+    .update({
+      ...buildConfirmationPatch(params.values, {
         confirmedByUserId: params.confirmedByUserId,
         confirmedByName: params.confirmedByName,
       }),
-    )
+      ...(params.targetArticleWords === undefined
+        ? {}
+        : { writer_target_article_words: params.targetArticleWords }),
+    })
     .eq('id', params.versionId)
     // Scoped to the verified lens AND to master, so a version id from another lens cannot be
     // confirmed by naming this workspace's lens in the URL. This is the re-pin KTD3 leaves
@@ -448,6 +484,22 @@ export async function loadConfirmedConstraints(
  * A NULL row is different and legitimate: a run with no lens at all resolves to house defaults, the
  * same answer `assembleLensText` gives that case.
  */
+/**
+ * The stored target length, or null for every shape that is not a usable number.
+ *
+ * Re-checks the plausibility band on READ, not only on write. The column carries a CHECK constraint
+ * and the API route bounds its input, but this value reaches a prompt, and a band enforced in two
+ * places that both run is cheaper than discovering a hand-run `UPDATE` put 40,000 in front of a
+ * writer. Out of band degrades to "no stated length", which is a state every reader already handles.
+ */
+function readTargetArticleWords(record: Record<string, unknown>): number | null {
+  const raw = record.writer_target_article_words
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null
+  const rounded = Math.round(raw)
+  if (rounded < PLAUSIBLE_ARTICLE_WORDS.min || rounded > PLAUSIBLE_ARTICLE_WORDS.max) return null
+  return rounded
+}
+
 export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraints {
   if (row === null || row === undefined) return HOUSE_RESOLVED_CONSTRAINTS
 
@@ -467,13 +519,22 @@ export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraint
   }
 
   const parsed = readConfirmationFromRow(record)
-  if (!parsed) return HOUSE_RESOLVED_CONSTRAINTS
+  // An UNCONFIRMED lens still carries its measured length. Returning the bare house constant here
+  // would discard a value that has nothing to do with confirmation — length is seeded from the
+  // client's own samples, so it is known long before anyone confirms the four voice rules.
+  if (!parsed) {
+    const targetArticleWords = readTargetArticleWords(record)
+    return targetArticleWords === null
+      ? HOUSE_RESOLVED_CONSTRAINTS
+      : { ...HOUSE_RESOLVED_CONSTRAINTS, targetArticleWords }
+  }
 
   const resolved: ResolvedWriterConstraints = {
     constraints: toDerivedConstraints(parsed),
     provenance: 'confirmed',
     confirmationCoverage: parsed.confirmationCoverage,
     confirmedForVersionId: parsed.versionId,
+    targetArticleWords: readTargetArticleWords(record),
   }
   if (parsed.confirmationCoverage === 'complete') {
     resolved.articleRequirements = toArticleRequirements(parsed)

@@ -39,6 +39,7 @@ function makeClient(
   opts: { archived?: boolean; lensReadError?: boolean; versionReadError?: boolean } = {},
 ) {
   const normalizedVersions = versions.map((version) => ({
+    writer_target_article_words: null,
     writer_max_sentence_words: null,
     writer_max_paragraph_sentences: null,
     writer_max_paragraph_words: null,
