@@ -5,6 +5,7 @@ import {
   createContentEffectHandlers,
   resolveGenerationLensId,
   resolveResearchPosture,
+  settleFailedPipelineRun,
   type ContentEffectCapabilities,
 } from '../content'
 import {
@@ -665,5 +666,158 @@ describe('content effect handlers', () => {
       articleId: 'article-1',
       researchPosture: 'evergreen',
     })
+  })
+})
+
+/**
+ * The durable path's missing half.
+ *
+ * Before this, a refused generation left `runs.status` at `generating` (the direct tool path has
+ * settled it since March; this path never inherited that) and left NO record of why, because tool
+ * results are not persisted and `historyToModelMessages` drops every row that is not
+ * `role in (user, agent) AND message_type = 'text'`. One turn later the agent had nothing to read
+ * and invented an error that does not exist in this repo.
+ */
+describe('settleFailedPipelineRun', () => {
+  function stubClient() {
+    const runUpdates: Array<Record<string, unknown>> = []
+    const runFilters: Array<Record<string, unknown>> = []
+    const inserts: Array<Record<string, unknown>> = []
+    const client = {
+      from(table: string) {
+        if (table === 'runs') {
+          const filters: Record<string, unknown> = {}
+          const chain = {
+            update(values: Record<string, unknown>) {
+              runUpdates.push(values)
+              return chain
+            },
+            eq(column: string, value: unknown) {
+              filters[column] = value
+              runFilters.push({ ...filters })
+              return chain
+            },
+            then(resolve: (v: unknown) => unknown) {
+              return Promise.resolve({ error: null }).then(resolve)
+            },
+          }
+          return chain
+        }
+        return {
+          async insert(values: Record<string, unknown>) {
+            inserts.push(values)
+            return { error: null }
+          },
+        }
+      },
+    }
+    return { client, runUpdates, runFilters, inserts }
+  }
+
+  it('marks the run failed, records the reason, and CASes on generating', async () => {
+    const { client, runUpdates, runFilters, inserts } = stubClient()
+    const api = effects({ prepare: { runId: RUN_ID } })
+
+    await settleFailedPipelineRun(
+      context('generate_full_pipeline', 'generate-content', {}, api),
+      client as never,
+      new Error('Final content contained an unverified Sources block; no content was saved.'),
+    )
+
+    expect(runUpdates).toEqual([{
+      status: 'failed',
+      skip_reason: 'Final content contained an unverified Sources block; no content was saved.',
+    }])
+    // The CAS matters as much as the write: a run the success path already settled must not be
+    // reopened as a failure by a later, slower error.
+    expect(runFilters.at(-1)).toEqual({ id: RUN_ID, status: 'generating' })
+
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toMatchObject({
+      role: 'agent',
+      message_type: 'text',
+      conversation_id: '70000000-0000-4000-8000-000000000007',
+    })
+    // `message_type: 'text'` on an `agent` row is the ONLY shape `historyToModelMessages` keeps.
+    // A `system`/`error` row would be written, rendered, and then silently dropped from the next
+    // turn's context — which is the exact failure this exists to end.
+    expect(String(inserts[0].content)).toContain('unverified Sources block')
+  })
+
+  it('still records the reason when prepare itself failed and there is no run', async () => {
+    const { client, runUpdates, inserts } = stubClient()
+    const api = effects({})
+
+    await settleFailedPipelineRun(
+      context('generate_full_pipeline', 'prepare', {}, api),
+      client as never,
+      new Error('House Lens not found or archived'),
+    )
+
+    expect(runUpdates).toEqual([])
+    expect(inserts).toHaveLength(1)
+    expect(String(inserts[0].content)).toContain('House Lens not found or archived')
+  })
+
+  it('never throws its own error over the pipeline error the caller is about to rethrow', async () => {
+    const api = effects({ prepare: { runId: RUN_ID } })
+    const brokenClient = {
+      from() {
+        throw new Error('database is gone')
+      },
+    }
+
+    await expect(settleFailedPipelineRun(
+      context('generate_full_pipeline', 'generate-content', {}, api),
+      brokenClient as never,
+      new Error('the real failure'),
+    )).resolves.toBeUndefined()
+  })
+})
+
+/**
+ * The wiring, not the function.
+ *
+ * The tests above would all have passed while `settleFailedPipelineRun` sat uncalled — which is the
+ * precise shape of the original defect: the direct tool path HAD this behaviour, the durable path
+ * did not call it, and no test asserted a caller. `serviceClientFromContext` yields no client in a
+ * unit test, so the database writes are unobservable here; the observable proof that the settle path
+ * ran is the extra `getPriorCheckpoint('prepare')` it makes to find the run.
+ */
+describe('a failing pipeline operation routes through the settle path', () => {
+  it('settles after generate-content throws, and still rethrows the pipeline error', async () => {
+    const caps = capabilities()
+    caps.generateContent = vi.fn(async () => {
+      throw new Error('Final content contained an unverified Sources block; no content was saved.')
+    })
+    const api = effects({ prepare: { runId: RUN_ID } })
+
+    await expect(
+      createContentEffectHandlers(caps).generate_full_pipeline!(
+        context('generate_full_pipeline', 'generate-content', {}, api),
+      ),
+    ).rejects.toThrow('unverified Sources block')
+
+    expect(api.markFailed).toHaveBeenCalledOnce()
+    const prepareLookups = (api.getPriorCheckpoint as ReturnType<typeof vi.fn>).mock.calls
+      .filter(([key]) => key === 'prepare')
+    expect(prepareLookups).toHaveLength(2)
+  })
+
+  it('leaves a failing research_topic alone — it owns no run to settle', async () => {
+    const caps = capabilities()
+    caps.research = vi.fn(async () => {
+      throw new Error('research provider is down')
+    })
+    const api = effects({})
+
+    await expect(
+      createContentEffectHandlers(caps).research_topic!(
+        context('research_topic', 'research', { topic: 'Oil and the UAE' }, api),
+      ),
+    ).rejects.toThrow('research provider is down')
+
+    expect(api.markFailed).toHaveBeenCalledOnce()
+    expect(api.getPriorCheckpoint).not.toHaveBeenCalled()
   })
 })

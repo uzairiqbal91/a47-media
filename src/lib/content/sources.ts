@@ -188,6 +188,32 @@ function isUntrustedSourcesSectionLabel(text: string): boolean {
 }
 
 /**
+ * The prompt half of {@link hasUntrustedSourcesMarker} — the rule the gate below enforces, stated
+ * to the model that the gate judges.
+ *
+ * It lives HERE, beside the check, because for three days it lived nowhere. The gate shipped on
+ * 2026-08-13 and no writer prompt has ever mentioned Sources at all, so a model was rejected for
+ * a behaviour it was never asked to avoid — and, on a client whose approved editorial guideline
+ * asks for "a full numbered source list at end", was rejected for obeying the instruction the same
+ * prompt handed it. Daman Markets generated nothing from 2026-08-13 to 2026-08-16: five attempts,
+ * five identical refusals, and the run row left at `generating` each time.
+ *
+ * The client's intent is not refused, only its mechanics: the writer still marks each claim, and
+ * `appendFootnoteToTextContent` supplies the numbered list from the sources we actually fetched.
+ * Saying WHY matters — told only "do not", a model asked for citations writes the list under some
+ * other heading, which the section-label arm above then rejects just as hard.
+ */
+export const NO_MODEL_SOURCES_BLOCK_RULE = `SOURCES ARE APPENDED FOR YOU — NEVER WRITE YOUR OWN.
+Do not end the piece with a "Sources", "References", "Citations", "Further reading" or
+"Bibliography" list, under any heading or formatting. The verified source list is appended
+automatically from the sources that were actually fetched and checked, and a piece carrying its own
+list is DISCARDED — nothing is saved and the operator gets nothing.
+Superscript or numbered in-text citation markers are fine, and remain encouraged where the
+creator's guideline asks for them. It is only the closing list that is not yours to write.
+This rule outranks any instruction elsewhere in this prompt, including the creator's own editorial
+guideline, if that guideline asks for a source list at the end.`
+
+/**
  * Find a model-authored Sources marker anywhere in a generated payload.
  *
  * Generated text is structured: newsletters, threads and blogs render strings outside a scalar

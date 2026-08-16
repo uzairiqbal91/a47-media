@@ -225,6 +225,78 @@ function stringArg(args: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/**
+ * Settle a `runs` row the pipeline just threw out of, and say why in the chat it came from.
+ *
+ * The direct tool path has done the first half since March (`agent-tools.ts`, "Mark run as failed
+ * to prevent orphaned 'generating' rows"). The durable path — the only path chat has used since the
+ * 2026-07-23 cutover — decomposes that same pipeline into checkpointed operations and inherited
+ * none of it, so a refused generation left `runs.status` at `generating` until
+ * `/api/cron/reap-stranded-tasks` swept it 15+ minutes later. The operator watched a spinner for
+ * work that had already died — twice over, because the agent retried into the same refusal and the
+ * second corpse looked identical to the first.
+ *
+ * The chat note is the half that was never anywhere. `historyToModelMessages` keeps only
+ * `role in (user, agent) AND message_type = 'text'`, and tool results are not persisted at all, so
+ * the reason reaches the model inside the failing turn and is GONE by the next one. Asked "what's
+ * the technical issue?" one turn later, the agent had no record to read and invented a fluent,
+ * plausible, entirely fictional one — "Angle selection failed: All angles were rejected during
+ * quality review", a string that exists nowhere in this repo, naming a stage that had demonstrably
+ * succeeded (the run had a selected angle, a storyboard, and 2,115 tokens of finished article).
+ * A confident wrong diagnosis costs an operator more than a blunt "it failed" does, so the reason
+ * is now written where the next turn will read it, in the shape the graphics queue already uses for
+ * its own out-of-band notices.
+ *
+ * Best-effort throughout: this runs on a path that is ALREADY failing, and nothing it does may
+ * replace the pipeline error its caller is about to rethrow.
+ */
+export async function settleFailedPipelineRun(
+  context: AgentEffectHandlerContext,
+  client: SupabaseClient,
+  error: unknown,
+): Promise<void> {
+  const reason = error instanceof Error ? error.message : String(error)
+
+  let runId: string | null = null
+  try {
+    const prepare = await context.effects.getPriorCheckpoint('prepare')
+    const candidate = (prepare as { runId?: unknown } | null)?.runId
+    if (typeof candidate === 'string' && candidate) runId = candidate
+  } catch {
+    // `prepare` itself failed, so there is no run to settle. The notice below still applies.
+  }
+
+  if (runId) {
+    try {
+      // CAS on `generating`, for the reaper's reason: never overwrite a terminal status that a
+      // later successful write already put there.
+      await client
+        .from('runs')
+        .update({ status: 'failed', skip_reason: reason.slice(0, 500) })
+        .eq('id', runId)
+        .eq('status', 'generating')
+    } catch (updateError) {
+      console.error('[content effect] failed run not settled:', updateError)
+    }
+  }
+
+  const conversationId = context.task.conversationId
+  if (!conversationId) return
+  try {
+    await client.from('agent_messages').insert({
+      conversation_id: conversationId,
+      workspace_id: context.workspaceId,
+      task_id: context.task.id,
+      role: 'agent',
+      message_type: 'text',
+      content: `Generation did not complete and nothing was saved. The pipeline reported: ${reason}`,
+      metadata: { generation_failure: { run_id: runId, tool: 'generate_full_pipeline' } },
+    })
+  } catch (noticeError) {
+    console.error('[content effect] failure notice not persisted:', noticeError)
+  }
+}
+
 export async function resolveResearchPosture(
   client: SupabaseClient,
   workspaceId: string,
@@ -318,6 +390,15 @@ async function runCheckpointed(
     return { state: 'succeeded', result: checkpoint }
   } catch (error) {
     await context.effects.markFailed(error)
+    // The ledger is settled; the `runs` row and the conversation are not, and neither is anything
+    // else's job. Placed HERE rather than at each `case` because all eight failable pipeline
+    // operations already funnel through this one catch, so a ninth added later is covered without
+    // anyone remembering to. `finalize` is the one operation outside it, and deliberately: by then
+    // the content output exists, so the run is `completed`-with-a-lost-write, not a failure — which
+    // is exactly the distinction the reaper already draws for it.
+    if (context.command.toolName === 'generate_full_pipeline') {
+      await settleFailedPipelineRun(context, serviceClientFromContext(context), error)
+    }
     throw error
   }
 }

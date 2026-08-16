@@ -34,6 +34,7 @@ import {
   normalizeSources,
   appendFootnoteToTextContent,
   hasUntrustedSourcesMarker,
+  NO_MODEL_SOURCES_BLOCK_RULE,
   type Source,
 } from '@/lib/content/sources'
 // ENG-275 — the writer must read the string the claim check judges. `buildVerifiedSet` is the
@@ -482,6 +483,10 @@ First, design the best narrative framework for this story based on the article c
 Then follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
 Include all universal elements (narrative_framework, narrative strategy, audience starting point, key facts, pacing notes, quality checks).
 Make it actionable for content creators to execute from.
+
+---
+
+${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
   const aiResponse = await callOpenRouter(GENERATE_STORYBOARD, userPrompt, {
@@ -1217,6 +1222,8 @@ ${redLinesPromptBlock(brandContext)}
 ---
 
 Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article${verifiedSet.count > 0 ? ' and — for every figure, quotation and attribution — in the VERIFIED SOURCE EXCERPTS above' : ''}. Use the selected angle and narrative outline as guidance where they help the requested format. Return the JSON shape defined in your system prompt.
+
+${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
     } else if (audioPrompt && isAudioFormat) {
@@ -1400,7 +1407,17 @@ Transform this storyboard into publish-ready content that matches the creator's 
       timeout: 240_000,
       responseFormat: { type: 'json_object' as const },
     }
-    const completion = await callOpenRouterWithFinishReason(systemPrompt, userPrompt, completionOptions)
+    // ONE injection for all five writer branches above (free-form text, both audio shapes, fixed
+    // text, generic), because the gate below judges all five the same way and a copy per branch is
+    // exactly the drift that let this ship unstated. The USER prompt carries the same rule on the
+    // free-form path — the only path the agent uses — because the creator's editorial guideline
+    // also arrives there via `brandContext`, and a rule has to sit beside the instruction it
+    // overrides to reliably win it.
+    const completion = await callOpenRouterWithFinishReason(
+      `${systemPrompt}\n\n${NO_MODEL_SOURCES_BLOCK_RULE}`,
+      userPrompt,
+      completionOptions,
+    )
     const aiResponse = await acceptFinalWriterCompletion(completion, userPrompt)
 
     let parsed = parseAIResponse(aiResponse)
