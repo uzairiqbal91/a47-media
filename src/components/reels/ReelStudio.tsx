@@ -514,7 +514,9 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
                   value={portraitPrompt}
                   onChange={e => setPortraitPrompt(e.target.value.slice(0, MAX_PORTRAIT_PROMPT_CHARS))}
                   placeholder="e.g. A friendly woman in her 30s, professional, warm smile"
-                  rows={3}
+                  minRows={3}
+                  maxRows={12}
+                  expandLabel="Edit portrait prompt"
                 />
                 <div className="space-y-2.5 pt-1">
                   <div>
@@ -634,7 +636,9 @@ export function ReelStudio({ presets, voices, initialReels }: ReelStudioProps) {
               if (approvedSpec) setApprovedSpec(null)
             }}
             placeholder="Describe your ad in a sentence — or paste a full script or brief."
-            rows={6}
+            minRows={6}
+            maxRows={20}
+            expandLabel="Edit script"
           />
           {approvedSpec && (
             <p className="text-primary text-xs">

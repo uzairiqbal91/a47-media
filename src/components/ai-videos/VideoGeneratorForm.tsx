@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Sparkles, Zap, X as XIcon, Volume2, Music, ChevronDown, Upload, Loader2, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CAMERA_VOCAB, cameraPhrase } from '@/lib/ai/seedance-prompt-kit'
 import { cn } from '@/lib/utils'
@@ -761,10 +762,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             )}
           </div>
         </div>
-        <textarea
+        <GrowingTextarea
           ref={textareaRef}
           id="prompt"
-          rows={3}
+          // Enhance rewrites `prompt` without a keystroke; GrowingTextarea
+          // re-measures off the value, so the box follows the longer text.
+          minRows={3}
+          maxRows={14}
+          expandLabel="Edit video prompt"
+          wrapperClassName="w-full"
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
           placeholder={
@@ -777,7 +783,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             : 'A cinematic aerial shot of a newsroom at night, warm lights glowing through glass windows...'
           }
           className={cn(
-            'w-full rounded-lg border px-3 py-2.5 text-sm resize-none',
+            'w-full rounded-lg border px-3 py-2.5 text-sm',
             'bg-background text-foreground placeholder:text-muted-foreground/60',
             'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             'transition-colors',
@@ -1275,14 +1281,17 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
               </span>
             )}
           </div>
-          <textarea
+          <GrowingTextarea
             id="negative-prompt"
-            rows={2}
+            minRows={2}
+            maxRows={8}
+            expandLabel="Edit negative prompt"
+            wrapperClassName="w-full"
             value={negativePrompt}
             onChange={e => setNegativePrompt(e.target.value)}
             placeholder="blurry, low quality, watermark..."
             className={cn(
-              'w-full rounded-lg border px-3 py-2 text-sm resize-none',
+              'w-full rounded-lg border px-3 py-2 text-sm',
               'bg-background text-foreground placeholder:text-muted-foreground',
               'focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary',
               'transition-colors',

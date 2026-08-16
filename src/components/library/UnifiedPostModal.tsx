@@ -297,7 +297,9 @@ export function UnifiedPostModal({
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
               maxLength={limits?.caption}
-              rows={4}
+              minRows={4}
+              maxRows={10}
+              expandLabel="Edit caption"
               placeholder={`Write your ${platformName} post...`}
               className="resize-none"
             />

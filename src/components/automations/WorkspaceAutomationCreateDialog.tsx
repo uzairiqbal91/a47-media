@@ -211,7 +211,9 @@ export function WorkspaceAutomationCreateDialog({
               value={instruction}
               onChange={(e) => { setInstruction(e.target.value); if (instructionError) setInstructionError(null) }}
               placeholder="e.g. Write a short daily news roundup of the top 3 stories in our beat, in our house voice, as a text post ready to review."
-              rows={5}
+              minRows={5}
+              maxRows={14}
+              expandLabel="Edit instructions"
               maxLength={MAX_INSTRUCTION_LENGTH}
               aria-invalid={!!instructionError}
             />

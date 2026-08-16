@@ -165,7 +165,9 @@ export function Step2Beats({ beats, generating, error, onGenerate, onBeatsChange
             </div>
             <Textarea
               value={beat.summary}
-              rows={2}
+              minRows={2}
+              maxRows={10}
+              expandLabel="Edit beat"
               maxLength={2000}
               className="mt-2 text-sm"
               onChange={e => updateBeat(i, { summary: e.target.value })}

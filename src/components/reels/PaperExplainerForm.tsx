@@ -107,7 +107,7 @@ export function PaperExplainerForm({ onSubmitted }: { onSubmitted: (reel: { id: 
             <Sparkles className="text-primary h-3 w-3" />
             <label htmlFor="pe-script" className="text-sm font-medium">Drafted script — review &amp; edit</label>
           </div>
-          <Textarea id="pe-script" value={script} onChange={e => setScript(e.target.value)} rows={8} />
+          <Textarea id="pe-script" value={script} onChange={e => setScript(e.target.value)} minRows={8} maxRows={22} expandLabel="Edit script" />
         </div>
       )}
 

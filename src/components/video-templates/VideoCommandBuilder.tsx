@@ -467,7 +467,9 @@ export function VideoCommandBuilder({
             value={promptText}
             onChange={(e) => setPromptText(e.target.value)}
             minLength={textPrompt.minLength}
-            rows={5}
+            minRows={5}
+            maxRows={16}
+            expandLabel="Edit prompt"
             className="font-sans text-sm"
           />
           {promptMinLength > 0 && trimmedPromptLength > 0 && trimmedPromptLength < promptMinLength && (

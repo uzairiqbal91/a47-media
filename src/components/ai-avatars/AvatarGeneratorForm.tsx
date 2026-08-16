@@ -271,7 +271,9 @@ export function AvatarGeneratorForm({ presets, voices, isSubmitting, onSubmit }:
             value={portraitPrompt}
             onChange={e => setPortraitPrompt(e.target.value.slice(0, MAX_PORTRAIT_PROMPT_CHARS))}
             placeholder="e.g. A friendly woman in her 30s, professional, warm smile"
-            rows={3}
+            minRows={3}
+            maxRows={12}
+            expandLabel="Edit portrait prompt"
           />
 
           {/* Scene controls — feed framing / lighting / props into the prompt */}
@@ -377,7 +379,9 @@ export function AvatarGeneratorForm({ presets, voices, isSubmitting, onSubmit }:
           value={script}
           onChange={e => setScript(e.target.value.slice(0, MAX_SCRIPT_CHARS))}
           placeholder="What should your avatar say?"
-          rows={6}
+          minRows={6}
+          maxRows={18}
+          expandLabel="Edit script"
         />
       </div>
 

@@ -196,7 +196,7 @@ export function StepBrief({ brief, generating, error, richInput, episodeId, onGe
       <div className="space-y-3 rounded-lg border border-border p-4">
         <div>
           <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Logline</label>
-          <Textarea value={brief.logline} rows={2} maxLength={400} disabled={generating} className="mt-1 text-sm"
+          <Textarea value={brief.logline} minRows={2} maxRows={8} maxLength={400} disabled={generating} className="mt-1 text-sm"
             onChange={e => update({ logline: e.target.value })} />
         </div>
 
@@ -218,19 +218,19 @@ export function StepBrief({ brief, generating, error, richInput, episodeId, onGe
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Wants</label>
-            <Textarea value={brief.lead.wants} rows={2} maxLength={300} disabled={generating} className="mt-1 text-sm"
+            <Textarea value={brief.lead.wants} minRows={2} maxRows={8} maxLength={300} disabled={generating} className="mt-1 text-sm"
               onChange={e => updateLead({ wants: e.target.value })} />
           </div>
           <div>
             <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Flaw / wound</label>
-            <Textarea value={brief.lead.flaw} rows={2} maxLength={300} disabled={generating} className="mt-1 text-sm"
+            <Textarea value={brief.lead.flaw} minRows={2} maxRows={8} maxLength={300} disabled={generating} className="mt-1 text-sm"
               onChange={e => updateLead({ flaw: e.target.value })} />
           </div>
         </div>
 
         <div>
           <label className="block text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Setting</label>
-          <Textarea value={brief.setting} rows={2} maxLength={500} disabled={generating} className="mt-1 text-sm"
+          <Textarea value={brief.setting} minRows={2} maxRows={8} maxLength={500} disabled={generating} className="mt-1 text-sm"
             onChange={e => update({ setting: e.target.value })} />
         </div>
       </div>

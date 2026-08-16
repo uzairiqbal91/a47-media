@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
@@ -170,15 +171,18 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               {prompt.length}/{MAX_PROMPT_LENGTH}
             </span>
           </div>
-          <textarea
+          <GrowingTextarea
             ref={textareaRef}
             id="image-prompt"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value.slice(0, MAX_PROMPT_LENGTH))}
             onKeyDown={handleKeyDown}
             placeholder="Describe the image you want to create..."
-            rows={3}
-            className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
+            minRows={3}
+            maxRows={12}
+            expandLabel="Edit image prompt"
+            wrapperClassName="w-full"
+            className="w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
           />
 
           {/* Enhancement preview */}
