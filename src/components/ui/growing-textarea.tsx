@@ -130,7 +130,17 @@ export const GrowingTextarea = React.forwardRef<
     const chrome = borderBox ? borderY : -paddingY
 
     const minHeight = lineHeight * minRows + paddingY + chrome
-    const maxHeight = lineHeight * maxRows + paddingY + chrome
+    let maxHeight = lineHeight * maxRows + paddingY + chrome
+
+    // A `max-h-*` class wins when it is the tighter of the two. Panels that
+    // share their height with other controls cap in viewport units rather than
+    // lines — `maxRows` alone can't know how tall the screen is, and a 14-row
+    // box on a short laptop leaves the settings below it no room. Computed
+    // style resolves vh/% to px for us.
+    const cssMax = parseFloat(cs.maxHeight)
+    if (Number.isFinite(cssMax) && cssMax > 0) {
+      maxHeight = Math.min(maxHeight, cssMax)
+    }
 
     el.style.height = 'auto'
     const contentHeight = el.scrollHeight + chrome

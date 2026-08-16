@@ -242,6 +242,32 @@ describe('GrowingTextarea', () => {
     expect(screen.getByText('Post to LinkedIn')).toBeTruthy()
   })
 
+  // The studio sidebars cap in viewport units, because `maxRows` cannot know
+  // how tall the screen is — a 14-row prompt on a short laptop left the aspect
+  // ratio and duration controls beneath it with almost no room.
+  it('lets a CSS max-height cap the growth below maxRows', async () => {
+    const user = userEvent.setup()
+    render(<Controlled initial="one line" minRows={1} maxRows={20} />)
+    const box = screen.getByLabelText('composer') as HTMLTextAreaElement
+
+    // Three lines' worth — well under the 20-row ceiling.
+    box.style.maxHeight = `${3 * LINE_HEIGHT + PADDING_Y}px`
+    await user.click(screen.getByText('enhance')) // 30 lines of content
+
+    expect(heightOf(box)).toBe(3 * LINE_HEIGHT + PADDING_Y)
+    expect(box.style.overflowY).toBe('auto')
+    expect(screen.getByLabelText('Open in a larger editor')).toBeTruthy()
+  })
+
+  it('ignores an absent max-height and still honours maxRows', async () => {
+    const user = userEvent.setup()
+    render(<Controlled initial="one line" minRows={1} maxRows={6} />)
+    const box = screen.getByLabelText('composer')
+
+    await user.click(screen.getByText('enhance'))
+    expect(heightOf(box)).toBe(6 * LINE_HEIGHT + PADDING_Y)
+  })
+
   it('forwards the ref to the real textarea', () => {
     let node: HTMLTextAreaElement | null = null
     render(

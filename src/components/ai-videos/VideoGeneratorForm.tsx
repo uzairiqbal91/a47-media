@@ -665,6 +665,14 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col h-full">
+      {/* ── ONE scroll region: model, prompt and settings together ──
+          These used to be three fixed bands with only the settings scrolling,
+          which meant every pixel the prompt grew was taken out of the settings
+          band — a tall prompt left the aspect ratio and duration controls in a
+          ~160px slot. Generate stays pinned below; everything above it scrolls
+          as one, and the prompt's own ceiling (max-h below) keeps it from
+          pushing the settings off the first screenful. */}
+      <div className="flex-1 overflow-y-auto min-h-0">
       {/* ── Model Selector ── */}
       <div className="px-4 pt-4 pb-2">
         <ModelTabSelector selectedModel={selectedModelId} onSelect={handleModelChange} />
@@ -691,7 +699,7 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         </div>
       )}
 
-      {/* ── ZONE 1: Fixed prompt top ── */}
+      {/* ── Prompt ── */}
       <div className="px-6 py-4 border-b border-border">
         <div className="flex items-center justify-between mb-2">
           <label htmlFor="prompt" className="text-sm font-semibold text-foreground">
@@ -784,6 +792,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           }
           className={cn(
             'w-full rounded-lg border px-3 py-2.5 text-sm',
+            // Roughly half the panel. The settings below share this scroll
+            // region, and a prompt allowed to fill it would push them off the
+            // first screenful every time.
+            'max-h-[45vh]',
             'bg-background text-foreground placeholder:text-muted-foreground/60',
             'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             'transition-colors',
@@ -844,8 +856,8 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
         })()}
       </div>
 
-      {/* ── ZONE 2: Scrollable settings ── */}
-      <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
+      {/* ── Settings ── */}
+      <div className="px-6 py-5 space-y-4">
         {/* I2V: Image upload (required) — drag-and-drop */}
         {isI2V && (
           <div>
@@ -1301,8 +1313,10 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
           />
         </div>}
       </div>
+      </div>
+      {/* ── end of the scroll region ── */}
 
-      {/* ── ZONE 3: Pinned generate button ── */}
+      {/* ── Pinned generate button ── */}
       <div className="px-6 py-4 border-t border-border">
         {/* Credit cost breakdown */}
         {promptLength > 0 && (

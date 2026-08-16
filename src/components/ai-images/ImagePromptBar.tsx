@@ -160,8 +160,16 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     }
 
     return (
-      <div className="flex flex-col h-full">
-        {/* ── ZONE 1: Fixed prompt top ── */}
+      // `flex-1 min-h-0`, not `h-full`: the model selector is a sibling above
+      // this in the panel's flex column, so `h-full` made the bar as tall as
+      // the WHOLE panel starting 58px down — the pinned Generate button hung
+      // that far below the fold and could not be scrolled to.
+      <div className="flex flex-col flex-1 min-h-0">
+        {/* ── ONE scroll region: prompt and settings together ──
+            Three fixed bands with only the settings scrolling meant a tall
+            prompt ate the settings' height. Generate stays pinned below. */}
+        <div className="flex-1 overflow-y-auto min-h-0">
+        {/* ── Prompt ── */}
         <div className="px-6 py-5 border-b border-border">
           <div className="flex items-center justify-between mb-2">
             <label htmlFor="image-prompt" className="text-sm font-semibold text-foreground">
@@ -182,7 +190,8 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             maxRows={12}
             expandLabel="Edit image prompt"
             wrapperClassName="w-full"
-            className="w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
+            // Roughly half the panel — the settings share this scroll region.
+            className="w-full max-h-[45vh] rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
           />
 
           {/* Enhancement preview */}
@@ -249,8 +258,8 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           )}
         </div>
 
-        {/* ── ZONE 2: Scrollable settings ── */}
-        <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
+        {/* ── Settings ── */}
+        <div className="px-6 py-5 space-y-4">
           {/* GPT Image 2 quality + size controls */}
           {model === 'gpt-image-2' && (
             <div className="space-y-3">
@@ -427,7 +436,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           )}
         </div>
 
-        {/* ── ZONE 3: Pinned generate button ── */}
+        </div>
+        {/* ── end of the scroll region ── */}
+
+        {/* ── Pinned generate button ── */}
         <div className="px-6 py-4 border-t border-border">
           {overCapBy > 0 && (
             <p className="mb-2 text-xs text-destructive">
