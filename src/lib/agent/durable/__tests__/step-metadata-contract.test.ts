@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
+import { agentMessageMetadataSchema } from '@/lib/agent/durable/message-store'
 
 /**
  * The step-metadata contract, pinned from the CONSUMER's side.
@@ -87,5 +88,61 @@ describe('agent_step_completed metadata', () => {
         })),
       }),
     ).toThrow()
+  })
+})
+
+/**
+ * The CHAT-MESSAGE half of the same contract.
+ *
+ * `persistWorkflowStep` writes to two stores with two independent `strictObject` schemas. Declaring
+ * the new keys in the event schema alone fixed half the outage and left the other half live: the
+ * same object still went to `upsertTaskMessage`, whose schema had never heard of them, and because
+ * `persistAssistantText` is correctly NOT swallowed, the step failed and retried to exhaustion.
+ *
+ * So the fix is not "declare the keys twice" — a chat message has no use for tool counts. The two
+ * objects are built separately, and this pins that separation from both directions.
+ */
+const MESSAGE_METADATA = {
+  taskId: '2bc7009a-cc65-49ec-8f16-f4ea9649c0ce',
+  stepNumber: 5,
+  finishReason: 'tool-calls',
+  modelProvider: 'anthropic/claude-sonnet-4.5',
+  modelId: 'anthropic/claude-sonnet-4.5',
+  inputTokens: 17_607,
+  outputTokens: 192,
+  totalTokens: 17_799,
+}
+
+describe('assistant-message metadata', () => {
+  it('ACCEPTS the object persistAssistantText is handed for a step', () => {
+    expect(() => agentMessageMetadataSchema.parse(MESSAGE_METADATA)).not.toThrow()
+  })
+
+  it('accepts it with the fields persistAssistantText adds itself', () => {
+    expect(() =>
+      agentMessageMetadataSchema.parse({ ...MESSAGE_METADATA, iteration: 5, done: true }),
+    ).not.toThrow()
+  })
+
+  it('REJECTS the telemetry keys — which is why they must not be sent here', () => {
+    // The live failure, reproduced. If someone merges the two objects again, this goes red before
+    // production does.
+    expect(() =>
+      agentMessageMetadataSchema.parse({ ...MESSAGE_METADATA, toolActivityCount: 1 }),
+    ).toThrow()
+    expect(() =>
+      agentMessageMetadataSchema.parse({
+        ...MESSAGE_METADATA,
+        toolSourceCounts: { content: 1, toolCalls: 1, toolResults: 0 },
+      }),
+    ).toThrow()
+  })
+
+  it('and the event schema accepts exactly what the message schema refuses', () => {
+    // The two are deliberately different sets. Asserting both directions is what makes the split
+    // legible rather than looking like an oversight in one of them.
+    const withTelemetry = { ...MESSAGE_METADATA, toolActivityCount: 1 }
+    expect(() => agentTaskEventMetadataSchema.parse(withTelemetry)).not.toThrow()
+    expect(() => agentMessageMetadataSchema.parse(withTelemetry)).toThrow()
   })
 })

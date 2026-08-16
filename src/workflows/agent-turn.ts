@@ -576,13 +576,28 @@ async function persistWorkflowStep(input: {
   repairs?: WorkflowToolInputRepairEvent[]
 }): Promise<number> {
   const activity = toolActivityForStep(input.step)
-  const metadata = {
+
+  // TWO OBJECTS, TWO SCHEMAS, ON PURPOSE.
+  //
+  // `agentMessageMetadataSchema` (chat rows) and `agentTaskEventMetadataSchema` (telemetry rows) are
+  // BOTH `strictObject`, and they are not the same set of keys. Building one bag and sending it to
+  // both is what shipped `toolActivityCount` into a chat message: the message store threw, and
+  // because `persistAssistantText` is correctly NOT swallowed, the step failed and retried to
+  // exhaustion. Declaring the keys in the event schema alone fixed half of it and left the other
+  // half live — the same bug, one store over.
+  //
+  // A chat message has no use for tool counts. It carries what it always carried; the telemetry
+  // additions ride on the EVENT only.
+  const messageMetadata = {
     taskId: input.task.id,
     stepNumber: input.step.stepNumber,
     finishReason: input.step.finishReason,
     modelProvider: input.step.model.provider,
     modelId: input.step.model.modelId,
     ...usageMetadata(input.step),
+  }
+  const metadata = {
+    ...messageMetadata,
     // Counts, not just the derived list. A step that reports `finishReason: 'tool-calls'` while
     // every array is empty is the exact silent state that hid the missing telemetry for weeks;
     // recording the shape of the input makes that visible in the row itself rather than requiring
@@ -657,7 +672,7 @@ async function persistWorkflowStep(input: {
     content: input.step.text,
     outputIndex: input.step.stepNumber,
     done: input.step.finishReason !== 'tool-calls',
-    metadata,
+    metadata: messageMetadata,
   })
   return 1
 }
