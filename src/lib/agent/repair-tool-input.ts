@@ -32,6 +32,26 @@
  * A repair is attempted ONCE per tool call by the SDK, and {@link repairNumericToolInput} returns
  * `null` when it changed nothing — so a genuinely malformed call still fails loudly rather than
  * looping.
+ *
+ * ─── ⚠ CURRENTLY UNWIRED. Read this before wiring it back. ───
+ *
+ * This was shipped through `WorkflowAgent`'s `repairToolCall` option and TOOK PRODUCTION DOWN.
+ *
+ * The durable runtime serialises a step's arguments so a run can resume on another invocation, and
+ * the agent's options ride along in that payload. A function cannot be serialised, so every turn
+ * died before its first step with `Failed to serialize step arguments at path
+ * ".args[4].repairToolCall" — Cannot stringify a function`, then retried on a growing backoff
+ * forever. Tasks sat at `running` with zero steps, in every workspace. `tools` survives the same
+ * trip only because the SDK knows how to rehydrate it; nothing else in the options does.
+ *
+ * So the rule is not "avoid this hook" — it is that NO raw function may be added to the
+ * `WorkflowAgent` options under this runtime, and a local `npm run build` will not tell you,
+ * because the failure is at runtime serialisation.
+ *
+ * The serialisation-safe route to the same outcome is the tool's OWN `inputSchema`, which already
+ * makes that trip intact: widen the numeric fields to accept a numeric string and let
+ * `clampIntentInt` coerce, exactly as it already does. This module's walker is then the thing that
+ * decides which fields those are. Kept, with its tests, for that follow-up.
  */
 
 /**

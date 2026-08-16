@@ -1,5 +1,5 @@
 import { WorkflowAgent, type ModelCallStreamPart } from '@ai-sdk/workflow'
-import { InvalidToolInputError, isStepCount, type ModelMessage, type StepResult } from 'ai'
+import { isStepCount, type ModelMessage, type StepResult } from 'ai'
 import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } from 'workflow'
 import { z } from 'zod'
 
@@ -29,7 +29,6 @@ import {
   appendTaskEvent,
   type AppendTaskEventInput,
 } from '@/lib/agent/durable/task-event-store'
-import { repairNumericToolInput } from '@/lib/agent/repair-tool-input'
 import type { AgentApprovalWakeResult } from './agent-turn-hooks'
 import { createApprovalWaitHook } from './agent-turn-hooks'
 import {
@@ -358,28 +357,6 @@ async function runWorkflowAgentStream(
     stopWhen: isStepCount(15),
     temperature: 0.7,
     maxOutputTokens: 4_096,
-    // ENG — the model writing a number as a JSON string used to burn FOUR of the fifteen steps
-    // above and then lose the operator's instruction entirely (see `repair-tool-input.ts` for the
-    // run this was found in). Coercion is deterministic and makes no model call, so a repaired
-    // call costs nothing and never invents a value; anything it cannot repair returns null and the
-    // original validation error stands.
-    repairToolCall: async ({ toolCall, inputSchema, error }) => {
-      if (!InvalidToolInputError.isInstance(error)) return null
-      let schema
-      try {
-        schema = await inputSchema({ toolName: toolCall.toolName })
-      } catch {
-        return null
-      }
-      const repaired = repairNumericToolInput(toolCall.input, schema)
-      if (!repaired) return null
-      loaded.onToolInputRepaired?.({
-        toolName: toolCall.toolName,
-        toolCallId: toolCall.toolCallId,
-        changedPaths: repaired.changedPaths,
-      })
-      return { ...toolCall, input: repaired.input }
-    },
   })
   const result = await agent.stream({
     messages: loaded.messages,
