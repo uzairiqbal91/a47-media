@@ -795,7 +795,15 @@ function VideoGeneratorForm({ onSubmit, isSubmitting, prefillData, availableSlot
             // Roughly half the panel. The settings below share this scroll
             // region, and a prompt allowed to fill it would push them off the
             // first screenful every time.
-            'max-h-[45vh]',
+            //
+            // `lg:` because the three-band panel this protects is desktop-only
+            // (`hidden lg:flex`), and below that this form renders inside the
+            // mobile CreationSheet, where the sheet's own `dvh`-based cap
+            // governs. An unscoped `vh` would apply there too — and `100vh` on
+            // a mobile browser measures the viewport with the URL bar
+            // collapsed, i.e. taller than what is on screen (globals.css §
+            // "Mobile shell utilities", which is the only place `dvh` lives).
+            'lg:max-h-[45vh]',
             'bg-background text-foreground placeholder:text-muted-foreground/60',
             'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
             'transition-colors',
