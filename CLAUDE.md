@@ -25,7 +25,7 @@ npm run build    # `prebuild` fetches the manifest from GitHub first
 npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 ```
 
-**Key URLs**: `/dashboard` (+`/ai-videos`, `/ai-images`, `/ai-avatars`, `/ai-voice`, `/story-studio`, `/reels`), `/mission-control`, `/w/[workspaceId]`, `/(marketing)`. Signup credits: 30.
+**Signup credits**: 30. (Routes: `ls src/app`.)
 
 ## Critical Gotchas
 
@@ -85,21 +85,9 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 All LLM/vision/search via OpenRouter. Full roster: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-| Role | Model |
-|------|-------|
-| Primary | Sonnet 4.5 · classifier: Haiku 4.5 · **claim-check judge: Opus 5** |
-| Search | `GROK_SEARCH_MODEL` (Grok `:online`) · enhance: Perplexity Sonar |
-| Vision | Llama 4 Maverick (docs) · Gemini 2.5 Flash (`GEMINI_FLASH_MODEL`) |
-| TTS | Qwen3-TTS · ElevenLabs multilingual v2 · ILMU `ilmu-tts-v2` |
-| Video | Seedance 2.0 · Wan 2.7 / HappyHorse 1.1 · Kling 3.0/Turbo/Omni/Motion · HeyGen IV |
-| Image | GPT Image 2 → Nano Banana Pro → Seedream 5.0 ladder (Pro = studio only) |
-
 ## Design System
 
 All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.md](PRODUCT.md). Benchmark: `a47media.com`.
-
-- **One editorial palette**: cream `#F9FAFB`, ink `#1A1A1A`, **rust `#B8451E` the only saturated accent** (coral/navy = logo-export only).
-- **Flat, not SaaS**: hairline `border-editorial-rule` borders, no shadows, `--radius: 6px`, hover deepens a border. Fraunces headlines + Inter body.
 
 ## Deployment
 
