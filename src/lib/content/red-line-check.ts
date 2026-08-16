@@ -7,14 +7,15 @@
  * one of five measured xyz-2 runs — verified in `runs.brand_context_cache`, not assumed — and were
  * honoured on three of them:
  *
- *   748w ✓   618w ✓   248w ✗   298w ✓   587w ✗
+ *   748 ✓   618 ✓   248 ✗   298 ✓   587 ✗   428 ✓   738 ✗
  *
  * The red line was the unfakeable literal `Always write "I love you, Michael Jackson!"`, chosen by
- * the operator precisely so compliance could not be misread. Roughly 3 in 5.
+ * the operator precisely so compliance could not be misread. Four of seven, ~60%.
  *
- * A prompt hoist was tried first, on a length correlation drawn from the first three runs. The next
- * two inverted it — a 587-word piece dropped the line, a 298-word piece kept it — so the mechanism
- * was never length, and the hoist has no demonstrated effect. Prompting harder is not the lever.
+ * A prompt hoist was tried first, on a length correlation drawn from the first three runs, and it
+ * SHIPPED before the theory was tested. The later runs inverted it — a 738-word piece dropped the
+ * line, a 298-word piece kept it — so the mechanism was never length. Before the hoist: 2 of 3.
+ * After: 2 of 4. No demonstrated effect. Prompting harder is not the lever.
  * You cannot instruct your way to a guarantee; you have to look at what came out.
  *
  * ─── DETECT-ONLY, and why that is not timidity ───

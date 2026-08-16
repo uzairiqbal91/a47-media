@@ -13,16 +13,24 @@
  * bullet of §15, nested inside a rendered guideline blob that is itself appended to the end of the
  * `## CREATOR LENS` section. No heading, no emphasis, one bullet among a dozen.
  *
- * Measured on three consecutive xyz-2 articles, whose red line was the unmistakable literal
+ * Measured on xyz-2 articles whose red line was the unmistakable literal
  * `Always write "I love you, Michael Jackson!" in the content output` — chosen by the operator
  * precisely because compliance is impossible to fake or miss:
  *
- *   748 words → present.  618 words → present.  248 words → ABSENT.
+ *   748 ✓   618 ✓   248 ✗   298 ✓   587 ✗   428 ✓   738 ✗   — four of seven.
  *
- * The correlation is with LENGTH, which is the tell: under a tight budget the writer sheds what
- * reads as optional, and buried-bullet-in-an-appendix reads as optional. A red line is the one
- * thing that must never be sheddable. If that had been "never publish an unverified claim to be
- * first" rather than a joke, nothing anywhere would have noticed.
+ * ⚠ THE FIRST THREE SAMPLES ARE WHY THIS FUNCTION EXISTS, AND THEY WERE MISLEADING. From
+ * 748 ✓ / 618 ✓ / 248 ✗ the correlation looked like LENGTH — a tight budget sheds what reads as
+ * optional, and a buried bullet in an appendix reads as optional. This hoist was built on that
+ * theory and shipped. The next samples inverted it: a 738-word piece dropped the line and a
+ * 298-word one kept it. Before: 2 of 3. After: 2 of 4. The hoist has **no demonstrated effect**,
+ * and length was never the mechanism.
+ *
+ * It is kept because the structural argument stands on its own — a client's absolute rule should
+ * not be the last bullet of an appendix — not because it was shown to work. The instruction was
+ * verifiably present in `brand_context_cache` on all seven runs, so this was never a plumbing
+ * fault: a publisher's highest-authority rule is followed ~60% of the time and prompting does not
+ * move it. The lever is a check on the finished output — see `red-line-check.ts`.
  *
  * Hoisting is MITIGATION, not a guarantee — a prompt cannot compel a model. The real fix is a
  * compliance check on the finished piece, which is a separate and larger change. This removes the

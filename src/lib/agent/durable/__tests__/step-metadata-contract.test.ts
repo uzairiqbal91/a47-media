@@ -32,13 +32,6 @@ const STEP_METADATA = {
   totalTokens: 17_799,
   toolActivityCount: 1,
   toolSourceCounts: { content: 2, toolCalls: 1, toolResults: 1 },
-  toolInputRepairs: [
-    {
-      toolName: 'generate_full_pipeline',
-      toolCallId: 'toolu_bdrk_01HmkLr8fpTmS52s2Keavy4f',
-      changedPaths: ['target_words'],
-    },
-  ],
 }
 
 describe('agent_step_completed metadata', () => {
@@ -47,7 +40,7 @@ describe('agent_step_completed metadata', () => {
   })
 
   it('accepts the same object with the optional tool fields absent', () => {
-    const { toolInputRepairs, toolSourceCounts, toolActivityCount, ...rest } = STEP_METADATA
+    const { toolSourceCounts, toolActivityCount, ...rest } = STEP_METADATA
     expect(() => agentTaskEventMetadataSchema.parse(rest)).not.toThrow()
   })
 
@@ -68,24 +61,13 @@ describe('agent_step_completed metadata', () => {
     ).toThrow()
   })
 
-  it('rejects a repair record missing a field, so a half-built row cannot be stored', () => {
+  it('REJECTS toolInputRepairs — the repair hook it described no longer exists', () => {
+    // The key was removed with its producer. Re-adding it to the schema without a producer would
+    // put a claim in the contract that no code can keep.
     expect(() =>
       agentTaskEventMetadataSchema.parse({
         ...STEP_METADATA,
-        toolInputRepairs: [{ toolName: 'generate_full_pipeline' }],
-      }),
-    ).toThrow()
-  })
-
-  it('bounds the arrays and counts so one pathological turn cannot blow the 16KB row cap', () => {
-    expect(() =>
-      agentTaskEventMetadataSchema.parse({
-        ...STEP_METADATA,
-        toolInputRepairs: Array.from({ length: 21 }, () => ({
-          toolName: 'x',
-          toolCallId: 'y',
-          changedPaths: ['z'],
-        })),
+        toolInputRepairs: [{ toolName: 'x', toolCallId: 'y', changedPaths: ['z'] }],
       }),
     ).toThrow()
   })

@@ -42,6 +42,10 @@ export const agentTaskEventMetadataSchema = z.strictObject({
   /**
    * Tool telemetry on `agent_step_completed`.
    *
+   * A `toolInputRepairs` key lived here briefly and is gone: the repair hook that produced it could
+   * not cross the durable step boundary and was removed, so nothing can emit one. A declared key no
+   * producer can fill is a claim the schema makes on the code's behalf and cannot keep.
+   *
    * THIS SCHEMA IS `strictObject`, AND THAT IS LOAD-BEARING — it is not a formality to satisfy.
    * `parseEvent` calls `.parse()`, so an unknown key THROWS; the throw propagates out of
    * `persistWorkflowStep`, which runs in the agent's `onStepEnd`, so the step never settles and the
@@ -59,11 +63,6 @@ export const agentTaskEventMetadataSchema = z.strictObject({
     toolCalls: z.number().int().min(0).max(1000),
     toolResults: z.number().int().min(0).max(1000),
   }).optional(),
-  toolInputRepairs: z.array(z.strictObject({
-    toolName: z.string().trim().min(1).max(100),
-    toolCallId: z.string().trim().min(1).max(200),
-    changedPaths: z.array(z.string().trim().min(1).max(200)).max(50),
-  })).max(20).optional(),
 })
 
 const nonBlankString = (max: number) => z.string().min(1).max(max)

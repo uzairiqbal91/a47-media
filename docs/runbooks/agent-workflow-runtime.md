@@ -188,6 +188,28 @@ It must never resubmit an external provider request. Submitted effects are obser
 2. Do not rerun the full publish command blindly.
 3. Retry only the failed platform operation after confirming the existing per-platform external IDs.
 
+### Task at `running` With Zero Completed Steps
+
+The turn never started. **The database cannot tell you why** — the failure is before the first
+write, so a silent row is the symptom, not a lack of one.
+
+1. Confirm the shape: `agent_tasks.status='running'`, `last_error_code` null, and
+   **zero** `agent_task_events` rows of type `agent_step_completed` for that task.
+2. Go to the runtime logs, not the database — `get_runtime_errors` for project
+   `prj_bYTig3V6cV1MBbABVF4ptOW9Lul0`, team `team_hialrdkGP6J2fhQlIwTXEYdU`, `since: 2h`.
+   Nothing else surfaces a pre-first-write failure.
+3. Read the growth of the retry interval. The queue backs off — 1s, 2s, 4s, out to ~800s — so a
+   poisoned payload presents as a slow workspace rather than a broken one. A backoff in the
+   hundreds of seconds on a deterministic input means it will never succeed.
+4. If the log names `Failed to serialize step arguments at path ".args[N].<key>"`, a recent change
+   put a value in the agent options that cannot cross the step boundary. Revert that key; do not
+   retry the task.
+5. Only then check whether a deploy landed in the window. In-flight runs do not survive a
+   deployment swap, and preview deployments cannot run chat at all (see below).
+
+> A task in this state has consumed nothing and spent nothing — it never reached an effect. Settle
+> it and let the operator resend, rather than reconciling it as a partial run.
+
 ### Cancellation Settlement
 
 1. Confirm task status is `cancelling`.
@@ -209,7 +231,7 @@ Record the rollback SHA, affected task IDs, workflow run IDs, effect IDs, and an
 
 ### It is Vercel Workflow DevKit, NOT Trigger.dev
 
-`workflow` 4.6.0 + `@ai-sdk/workflow`. **This repo has zero `@trigger.dev` imports** — that
+`workflow` 4.7.0 + `@ai-sdk/workflow` 1.0.44. **This repo has zero `@trigger.dev` imports** — that
 is the sibling `a47-trigger` project.
 
 **WorkflowAgent is the ONLY chat runtime.** `agent-loop.ts` was deleted by the 2026-07-23
@@ -243,3 +265,44 @@ enclosing ceiling.
 
 - [Convention](../solutions/conventions/a-budget-checked-between-awaits-does-not-bound-the-call.md)
 - [Instance](../solutions/logic-errors/paid-agent-tool-bounded-only-by-its-own-timeout.md)
+
+### Step arguments are serialised, so what you put in the agent options matters
+
+A durable step's arguments are written to storage so the run can resume in another process.
+Whatever the SDK forwards into a `"use step"` function must survive that trip.
+
+**An option is unsafe only when both hold:** the SDK forwards it into a step's arguments, **and**
+the value carries no `WORKFLOW_SERIALIZE`. Either one alone is fine, which is why the options
+object already holds three things that look risky and are not:
+
+| Option | Crosses? | Why it is safe |
+|---|---|---|
+| `stopWhen` | never | evaluated in the orchestrating loop, never a step argument |
+| `tools` | yes | the SDK rehydrates a tool set |
+| `model` | yes | declares the pair itself — `src/lib/ai/openrouter-workflow-model.ts:66` |
+
+So a bare closure is the one shape that fails both tests. Adding `repairToolCall` on 2026-08-16
+took chat down in every workspace for ~35 minutes: every turn died before its first step with
+`Cannot stringify a function`, and **nothing reached the database to say so**.
+
+> Reach the model through data the SDK already rehydrates — a tool's `inputSchema` — or implement
+> `WORKFLOW_SERIALIZE`/`WORKFLOW_DESERIALIZE` as the model does. Never a raw callback.
+
+Neither `tsc` nor `npm run build` catches this, and no test does either: every agent test injects a
+fake `runAgentStream`, so **nothing in the suite constructs a real `WorkflowAgent`**. A green suite
+is not evidence about this seam.
+
+- [Instance](../solutions/integration-issues/workflow-devkit-step-arg-serialization-rejects-function-options.md)
+
+### A preview deployment cannot run agent chat
+
+`/api/cron/agent-reconcile` runs every minute and **Vercel only runs crons on production**. It
+reads the shared database, finds a preview-started task at `running`, asks *production's* Workflow
+store whether that run exists, gets "not found", and settles the task `failed` with
+`workflow_run_not_found`. Preview and production share one Supabase — a single value each for
+`NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`.
+
+Every preview chat therefore dies within ~60s, with no explanation to the tester.
+
+> Verify a generation change **after merge, on production**, by reading `runs` / `agent_tasks` /
+> `agent_task_events`. Preview remains fine for UI, downloads and read-only pages.

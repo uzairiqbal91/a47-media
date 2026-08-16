@@ -106,15 +106,6 @@ export type WorkflowAgentStep = Pick<
 
 export type WorkflowAgentStepEnd = (step: WorkflowAgentStep) => Promise<void>
 
-/** A tool call whose arguments were coerced before execution. See `repair-tool-input.ts`. */
-export interface WorkflowToolInputRepairEvent {
-  toolName: string
-  toolCallId: string
-  /** Dotted paths whose value changed type, e.g. `['target_words']`. */
-  changedPaths: string[]
-}
-export type WorkflowToolInputRepair = (event: WorkflowToolInputRepairEvent) => void
-
 export type ApprovalRequestRow = Record<string, unknown> & {
   id: string
   task_id?: string
@@ -159,7 +150,6 @@ export interface ProductionAgentRuntime {
     input: LoadedProductionAgentTurn & {
       writable?: WritableStream<ModelCallStreamPart>
       onStepEnd?: WorkflowAgentStepEnd
-      onToolInputRepaired?: WorkflowToolInputRepair
       waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
       requestApproval?: RequestWorkflowApproval
     },
@@ -327,7 +317,6 @@ async function runWorkflowAgentStream(
   loaded: LoadedProductionAgentTurn & {
     writable?: WritableStream<ModelCallStreamPart>
     onStepEnd?: WorkflowAgentStepEnd
-    onToolInputRepaired?: WorkflowToolInputRepair
     waitForSubmittedEffect?: WaitForSubmittedWorkflowEffect
     requestApproval?: RequestWorkflowApproval
   },
@@ -572,8 +561,6 @@ async function persistWorkflowStep(input: {
   runtime: ProductionAgentRuntime
   task: ProductionTaskRow
   step: WorkflowAgentStep
-  /** Coercions applied to this step's tool calls, drained by the caller. */
-  repairs?: WorkflowToolInputRepairEvent[]
 }): Promise<number> {
   const activity = toolActivityForStep(input.step)
 
@@ -609,7 +596,6 @@ async function persistWorkflowStep(input: {
       toolCalls: ((input.step.toolCalls ?? []) as unknown[]).length,
       toolResults: ((input.step.toolResults ?? []) as unknown[]).length,
     },
-    ...(input.repairs?.length ? { toolInputRepairs: input.repairs } : {}),
   }
   // TELEMETRY MUST NOT BE ABLE TO END A TURN.
   //
@@ -892,24 +878,14 @@ export async function runProductionAgent(input: {
     activeWindowStartedAt = runtime.now().getTime()
 
     let persistedAssistantCount = 0
-    // Repairs are reported by the SDK's repair hook, which fires DURING a step and has no event of
-    // its own. Buffer them here and drain into that step's row, so "the operator asked for 400 and
-    // the tool received 400" is one record rather than two unconnected claims.
-    let pendingRepairs: WorkflowToolInputRepairEvent[] = []
     const result = await runtime.runAgentStream({
       ...loaded,
       writable: input.writable,
-      onToolInputRepaired: (event) => {
-        pendingRepairs.push(event)
-      },
       onStepEnd: async (step) => {
-        const repairs = pendingRepairs
-        pendingRepairs = []
         persistedAssistantCount += await persistWorkflowStep({
           runtime,
           task: loaded.task,
           step,
-          repairs,
         })
       },
       waitForSubmittedEffect: async (effect) => {
