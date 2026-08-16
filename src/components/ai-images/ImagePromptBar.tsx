@@ -191,7 +191,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
             expandLabel="Edit image prompt"
             wrapperClassName="w-full"
             // Roughly half the panel — the settings share this scroll region.
-            className="w-full max-h-[45vh] rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
+            // `lg:` because that panel is desktop-only; below it this bar
+            // renders in the mobile creation sheet, whose own `dvh` cap
+            // governs. See the twin comment in VideoGeneratorForm.
+            className="w-full lg:max-h-[45vh] rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
           />
 
           {/* Enhancement preview */}
