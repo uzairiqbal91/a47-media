@@ -62,9 +62,11 @@ import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
+  extractRedLines,
   operatorWordTarget,
   redLinesPromptBlock,
 } from '@/lib/content/writer-prompt-signals'
+import { checkRedLines, type RedLineCheckRecord } from '@/lib/content/red-line-check'
 import {
   articleLengthPhrase,
   buildLensPromptBlock,
@@ -748,6 +750,8 @@ export async function generateContentForRun(
   // because the marker is absent rather than present-with-an-empty-record.
   let slopFilterMetadata: unknown | undefined
   let writerDiagnosticsMetadata: Record<string, unknown> | undefined
+  /** Detect-only red-line verdict, written onto the run beside the other seam records. */
+  let redLineCheckMetadata: RedLineCheckRecord | undefined
 
   const rawMetadata = run.metadata && typeof run.metadata === 'object' && !Array.isArray(run.metadata)
     ? run.metadata as Record<string, unknown>
@@ -1569,6 +1573,37 @@ Transform this storyboard into publish-ready content that matches the creator's 
         if (seamResult.record) artifactRecords.push(seamResult.record)
         bodyRan = seamResult.skipped === null
         slopFilterMetadata = seamResult.metadata
+
+        // RED LINES — DETECT-ONLY (see `red-line-check.ts` for the measurement this exists to make).
+        //
+        // Judged on the body that SHIPS, so it runs after enforcement and the filter have had their
+        // edits, and before the Sources footnote is appended — the client's rules are about the
+        // prose, not about our provenance block.
+        //
+        // The record is the whole point and it blocks nothing. Across five measured runs the writer
+        // honoured an unfakeable red line three times, with the instruction verifiably present in
+        // the prompt every time; a prompt hoist did not move it. Nobody yet knows the true rate on
+        // real prose rules, or the judge's own error rate, so refusing an article on this would be
+        // declining a client's paid work on an uncalibrated instrument.
+        //
+        // NEVER allowed to end the run. `checkRedLines` does not throw by contract, and this catch
+        // is the second belt: a judge outage costs a row, never an article. That ordering is the
+        // lesson from the telemetry that took chat down — anything on the hot path that is not the
+        // work itself must be unable to stop the work.
+        if (isArticleTextFormat) {
+          try {
+            const shippedBody = resolveArticleBody(parsed)?.body ?? ''
+            redLineCheckMetadata = await checkRedLines({
+              body: shippedBody,
+              redLines: extractRedLines(brandContext),
+            })
+          } catch (error) {
+            console.error('[red-line-check] check did not run', {
+              runId,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          }
+        }
       }
 
       // A SPOKEN body — `script.segments[].script`. `resolveArticleBody` does not reach this shape,
@@ -1816,9 +1851,22 @@ Transform this storyboard into publish-ready content that matches the creator's 
   const metadataRecord = metadataBase && typeof metadataBase === 'object' && !Array.isArray(metadataBase)
     ? metadataBase as Record<string, unknown>
     : {}
-  const metadataToPersist = writerDiagnosticsMetadata
+  // The red-line verdict rides the SAME funnel as the other seam records, and is spread on last so
+  // it survives regardless of which of the two branches above produced the base. A run that
+  // filtered nothing and recorded no writer diagnostics still persists its verdict — the whole
+  // value of a detect-only pass is that it is present on every article, including the quiet ones.
+  const metadataWithDiagnostics = writerDiagnosticsMetadata
     ? { ...metadataRecord, writer_diagnostics: writerDiagnosticsMetadata }
     : slopFilterMetadata
+  const metadataToPersist = redLineCheckMetadata
+    ? {
+        ...(metadataWithDiagnostics && typeof metadataWithDiagnostics === 'object'
+          && !Array.isArray(metadataWithDiagnostics)
+          ? metadataWithDiagnostics as Record<string, unknown>
+          : metadataRecord),
+        red_line_check: redLineCheckMetadata,
+      }
+    : metadataWithDiagnostics
   if (metadataToPersist !== undefined) {
     const { error: metadataError } = await client
       .from('runs')

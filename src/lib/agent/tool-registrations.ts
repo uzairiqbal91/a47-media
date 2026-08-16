@@ -28,6 +28,31 @@ const workflowHttpUrl = (description?: string) => {
   return description ? schema.describe(description) : schema
 }
 
+/**
+ * A count the model may write as a number OR as a JSON string.
+ *
+ * The agent emits `target_words: "500"` often enough to matter — it did it on the very first
+ * production run investigated, and again tonight. AJV rejected the call before `execute` ran, the
+ * model retried the identical arguments, and it eventually dropped the field rather than unquote it,
+ * so the operator's length was lost and four `AI_InvalidToolInputError` blocks appeared in a
+ * client-facing chat.
+ *
+ * The strictness bought nothing: `clampIntentInt`, the first thing the executor does with this
+ * value, is `typeof v === 'number' ? v : Number(v)`. The room already accepted `"500"`; only the
+ * front door did not.
+ *
+ * WHY HERE AND NOT A REPAIR HOOK. The first attempt used `WorkflowAgent`'s `repairToolCall`, which
+ * is a function — and the durable runtime serialises a step's arguments, so it died with
+ * `Cannot stringify a function` and took production chat down. A tool's `inputSchema` already makes
+ * that trip intact, because the SDK knows how to rehydrate `tools`. Widening the schema is the
+ * route that survives the boundary.
+ *
+ * The pattern rejects `"5e2"`, `"about 500"` and `""` — only a plain decimal string is honoured, so
+ * a genuinely malformed argument still fails loudly instead of being silently reinterpreted.
+ */
+const numericCount = (description: string) =>
+  z.union([z.number(), z.string().regex(/^\s*\d+(?:\.\d+)?\s*$/)]).describe(description)
+
 const pipelineTextKind = z.enum(['article', 'non_article']).describe(
   'Required for every new text request: article for reader-facing reported/editorial articles; non_article for scripts, captions, poems, social posts, newsletters, threads, and every other written form. Omit for non-text modalities.',
 )
@@ -36,15 +61,9 @@ const pipelineInputShape = {
   format_description: z.string().describe(
     'The operator\'s desired format, in your words, as specifically as they expressed it.',
   ),
-  target_words: z.number().optional().describe(
-    'Optional approximate length in words for text.',
-  ),
-  target_slides: z.number().optional().describe(
-    'Optional slide count for a carousel.',
-  ),
-  target_seconds: z.number().optional().describe(
-    'Optional duration in seconds for audio.',
-  ),
+  target_words: numericCount('Optional approximate length in words for text.').optional(),
+  target_slides: numericCount('Optional slide count for a carousel.').optional(),
+  target_seconds: numericCount('Optional duration in seconds for audio.').optional(),
   reference_images: z.array(z.string().trim().min(1).max(4_000)).max(6).optional().describe(
     'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
   ),
@@ -56,9 +75,9 @@ const currentPipelineInputShape = {
   ),
   // ENG-197's carousel controls live on the CURRENT (v2) shape only. `legacyPipelineInputSchema`
   // replays v1 inputs, which predate these fields and must keep validating exactly as they did.
-  target_slides: z.number().optional().describe(
+  target_slides: numericCount(
     'Optional slide count for a carousel. With a selected style, exact_reference uses the reference count even when this differs.',
-  ),
+  ).optional(),
   carousel_fidelity_mode: z.enum(['exact_reference', 'brand_adapted']).optional().describe(
     'Selected-style count policy for carousels. exact_reference (default) preserves the selected carousel count and position mapping. brand_adapted honors target_slides by extrapolating the brand design language and is not an exact structural match.',
   ),
