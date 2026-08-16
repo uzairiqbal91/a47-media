@@ -62,6 +62,10 @@ import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
+  operatorWordTarget,
+  redLinesPromptBlock,
+} from '@/lib/content/writer-prompt-signals'
+import {
   articleLengthPhrase,
   buildLensPromptBlock,
   lensPromptWithoutConstraints,
@@ -389,9 +393,15 @@ export async function generateStoryboardForRun(
   // The operator's DESCRIPTION and the operator's LENGTH are two different facts and used to be
   // concatenated into one. Because the combined string was fed to a field labelled `Target Length:`,
   // a request with no word count put a paragraph of prose where a number belonged.
+  // `operatorWordTarget` reads the numeric field FIRST and falls back to a count stated in the
+  // description, because the agent keeps putting it there instead (null in all four production runs
+  // measured, including two that named a number). Without this the lens default silently outranked
+  // an operator who had said "600-word" in plain words, and the storyboard was handed two
+  // contradictory numbers — one of them wrote that confusion into its own output.
+  const operatorWords = operatorWordTarget(storyboardIntent)
   const intentLength = storyboardIntent
     ? [
-        storyboardIntent.words ? `~${storyboardIntent.words} words` : null,
+        operatorWords ? `~${operatorWords} words` : null,
         storyboardIntent.slides ? `${storyboardIntent.slides} slides` : null,
         storyboardIntent.seconds ? `~${storyboardIntent.seconds}s` : null,
       ]
@@ -1161,8 +1171,9 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // writer treated as the spec. Saying NOTHING leaves the storyboard as the only voice on
       // length, which is honest, and the storyboard no longer invents one (see its own comment).
       const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords)
-      const lengthLine = intent.words
-        ? `Target length: about ${intent.words} words.`
+      const operatorWords = operatorWordTarget(intent)
+      const lengthLine = operatorWords
+        ? `Target length: about ${operatorWords} words.`
         : lensLengthPhrase
           ? `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
           : ''
@@ -1198,7 +1209,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 ## REQUESTED FORMAT
 ${intent.description}
 ${lengthLine}
-
+${redLinesPromptBlock(brandContext)}
 ---
 
 Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article${verifiedSet.count > 0 ? ' and — for every figure, quotation and attribution — in the VERIFIED SOURCE EXCERPTS above' : ''}. Use the selected angle and narrative outline as guidance where they help the requested format. Return the JSON shape defined in your system prompt.
