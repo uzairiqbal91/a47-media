@@ -52,7 +52,7 @@ vi.mock('@/lib/ai/openrouter', () => ({
   },
 }))
 
-import { POST } from '../route'
+import { POST, sanitizePathname } from '../route'
 import { renderNav } from '@/lib/help/knowledge-facts'
 
 const req = (payload: unknown) => ({ json: async () => payload }) as never
@@ -163,6 +163,11 @@ describe('AE7 — privilege is never client-asserted', () => {
 })
 
 describe('pathname is a validated hint', () => {
+  it('accepts the shared dashboard root but rejects its unknown descendants at the API boundary', () => {
+    expect(sanitizePathname('/dashboard', false)).toBe('/dashboard')
+    expect(sanitizePathname('/dashboard/not-a-page', false)).toBeUndefined()
+  })
+
   it.each([
     ['/dashboard', 'Home'],
     ['/dashboard/settings', 'Settings'],
