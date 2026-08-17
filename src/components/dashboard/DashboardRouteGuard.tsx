@@ -21,7 +21,9 @@ export function DashboardRouteGuard({ isUnlocked }: DashboardRouteGuardProps) {
     if (isUnlocked) return
 
     const isAllowed = ALLOWED_ROUTES_FOR_GATED_USERS.some(
-      route => pathname === route || pathname.startsWith(route + '/')
+      (route) => pathname === route || (
+        route !== DEFAULT_DASHBOARD_ROUTE && pathname.startsWith(`${route}/`)
+      )
     )
 
     if (!isAllowed) {

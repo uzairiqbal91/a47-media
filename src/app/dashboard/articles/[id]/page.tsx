@@ -107,8 +107,7 @@ export default async function ArticlePage({ params }: ArticlePageProps) {
     notFound()
   }
 
-  // `/dashboard` is now a redirect stub → point straight at the landing tool (mirrors the
-  // "Ready to Create?" CTA below, repointed in this same retirement).
+  // This detail route returns directly to AI Videos, the library where the article was selected.
   const backHref = '/dashboard/ai-videos'
   const backLabel = 'Back to AI Videos'
 

@@ -33,6 +33,7 @@ import {
 } from '@/lib/ai/ai-image-models'
 import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
 import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 /** Audience tier. Derived server-side from `publishers.is_staff` — never client-asserted. */
 export type HelpTier = 'self-serve' | 'staff'
@@ -246,6 +247,8 @@ export function navLabelForPath(
   // Longest href first so `/dashboard/settings` never shadows a longer sibling route.
   const match = [...all]
     .sort((a, b) => b.href.length - a.href.length)
-    .find((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
+    .find((item) => pathname === item.href || (
+      item.href !== DEFAULT_DASHBOARD_ROUTE && pathname.startsWith(`${item.href}/`)
+    ))
   return match?.label ?? null
 }
