@@ -19,6 +19,9 @@ import {
   type MarkTaskTerminalInput,
 } from '@/lib/agent/durable/task-store'
 import {
+  ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN,
+  ARTICLE_SHAPE_MAX_HEADING_COUNT,
+  ARTICLE_SHAPE_MAX_READER_WORDS,
   GENERATION_TOOL_NAMES,
   upsertTaskMessage,
   type ArticleShapeDetection,
@@ -322,12 +325,19 @@ function articleShapeMetadata(input: {
     if (input.activity.generationSucceeded) return {}
     const shape = classifyArticleShape(input.text)
     if (!shape.isArticleShaped) return {}
+    // CLAMPED TO THE SCHEMA'S OWN CEILINGS, not to what a reply is expected to contain. An
+    // out-of-range count would not lose the record — it would throw in the strict schema, and
+    // `persistAssistantText` is fail-loud, so the step would never settle and chat would hang.
+    // A measurement must not be able to do that; the clamp is what makes it structurally unable to.
     return {
       articleShapeDetection: {
-        headingCount: shape.headingCount,
-        readerWords: shape.readerWords,
+        headingCount: Math.min(shape.headingCount, ARTICLE_SHAPE_MAX_HEADING_COUNT),
+        readerWords: Math.min(shape.readerWords, ARTICLE_SHAPE_MAX_READER_WORDS),
         generationToolFailed: input.activity.failedGenerationTools,
-        generationToolsSeen: input.activity.generationToolsSeen,
+        generationToolsSeen: Math.min(
+          input.activity.generationToolsSeen,
+          ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN,
+        ),
         detectedAt: input.now().toISOString(),
       },
     }

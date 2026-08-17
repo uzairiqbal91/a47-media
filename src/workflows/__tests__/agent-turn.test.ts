@@ -35,6 +35,8 @@ import {
   type ProductionAgentRuntime,
 } from '../agent-turn'
 import { createWorkflowToolAdapters } from '../agent-tool-adapters'
+import { agentMessageMetadataSchema } from '@/lib/agent/durable/message-store'
+import { classifyArticleShape } from '@/lib/content/article-shape'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
@@ -973,6 +975,24 @@ describe('article-shape detection at the reply save seam (ENG-314)', () => {
 
     expect((assistantCall(deps, `${taskId}:assistant:1`)?.metadata as any).articleShapeDetection)
       .toMatchObject({ generationToolsSeen: 1 })
+  })
+
+  it('clamps an absurd reply’s counts so the strict schema can never reject the record', async () => {
+    // The outage path this closes: a count over the schema max does NOT lose the record, it throws
+    // in `upsertTaskMessage`, and `persistAssistantText` is deliberately fail-loud — so the step
+    // never settles and chat hangs on a spinner in every workspace. Only `maxOutputTokens` keeps a
+    // reply small enough today, and that is a constant in a different concern.
+    const absurd = '# h\n'.repeat(30_000) + '\n' + 'word '.repeat(300)
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: absurd }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const record = (assistantCall(deps, `${taskId}:assistant:1`)?.metadata as any).articleShapeDetection
+    expect(record.headingCount).toBe(10_000)
+    // The real count is far higher — the clamp is what is being asserted, not the measurement.
+    expect(classifyArticleShape(absurd).headingCount).toBeGreaterThan(10_000)
+    // And the clamped record is exactly what the REAL schema accepts.
+    expect(() => agentMessageMetadataSchema.parse({ articleShapeDetection: record })).not.toThrow()
   })
 
   it('AE6: an ordinary reply’s metadata is byte-identical to what it was before the detector', async () => {

@@ -65,11 +65,29 @@ export type GenerationToolName = (typeof GENERATION_TOOL_NAMES)[number]
  * `headingCount` and `readerWords` are stored on every record because the thresholds in
  * `article-shape.ts` are a first calibration. If they are wrong, these columns are the evidence.
  */
+/**
+ * The counts' ceilings, SHARED with the producer so the two cannot drift.
+ *
+ * These are not decoration. This schema is `strictObject` and `parseMessage` calls `.parse()`, and
+ * `persistAssistantText` is deliberately NOT wrapped — so a count over its max does not lose a
+ * record, it throws inside `onStepEnd`, the step never settles, and chat hangs on a spinner in every
+ * workspace. That is the same outage the telemetry keys caused.
+ *
+ * `MAX_CONTENT_LENGTH` permits a 100,000-character reply, which is ~25,000 `# x` headings — well
+ * over any ceiling worth declaring here. Nothing produces one today only because `maxOutputTokens`
+ * is 4,096 in `agent-turn.ts`, and a bound in this file must not depend on a constant in that one.
+ * So the producer clamps to exactly these numbers: a count is diagnostic, and a clamped count still
+ * reads as "enormous", which is all the recalibration needs.
+ */
+export const ARTICLE_SHAPE_MAX_HEADING_COUNT = 10_000
+export const ARTICLE_SHAPE_MAX_READER_WORDS = 1_000_000
+export const ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN = 100
+
 const articleShapeDetectionSchema = z.strictObject({
-  headingCount: z.number().int().min(0).max(10_000),
-  readerWords: z.number().int().min(0).max(1_000_000),
+  headingCount: z.number().int().min(0).max(ARTICLE_SHAPE_MAX_HEADING_COUNT),
+  readerWords: z.number().int().min(0).max(ARTICLE_SHAPE_MAX_READER_WORDS),
   generationToolFailed: z.array(z.enum(GENERATION_TOOL_NAMES)).max(GENERATION_TOOL_NAMES.length),
-  generationToolsSeen: z.number().int().min(0).max(100),
+  generationToolsSeen: z.number().int().min(0).max(ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN),
   detectedAt: z.string().datetime({ offset: true }),
 })
 
