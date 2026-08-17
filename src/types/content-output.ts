@@ -1,4 +1,6 @@
 import type { ContentClass } from '@/lib/content/content-class'
+import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
+import type { ArticleRequirementsStatus } from '@/lib/content/article-requirements-flag'
 import type { GuidelineCheckRecord, GuidelineVerdict } from '@/lib/content/guideline-verdict'
 import type { CarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 import type { CarouselStyleContract } from '@/lib/content/carousel-style-contract'
@@ -74,6 +76,20 @@ export interface ContentOutputDetails {
   guideline_verdict_body_hash?: string | null
   /** The diagnostic record behind the verdict. Read by the counts surface, never by the gate. */
   guideline_check?: GuidelineCheckRecord | null
+  /**
+   * ENG-326 — what the article-requirements arm concluded about this piece. Server-managed.
+   *
+   * ⚠ THE OPPOSITE INSTRUCTION TO ITS NEIGHBOURS ABOVE. `content_class` and `guideline_verdict` must
+   * be on EVERY gate-read select, because a missing field reads as NULL and fails open at a publish
+   * gate. This field must be on NONE of them: `repair_failed` says a piece shipped with a known
+   * structure violation and asks a human to look (R8, KD3). No publish surface may read it — there
+   * is no clearance path, so a refusal here could never be cleared.
+   *
+   * Selected by `/api/content-feed` alone, for the badge and its filter.
+   */
+  article_requirements_status?: ArticleRequirementsStatus | null
+  /** The record behind the status: violations, which arm refused, and the refused candidate text. */
+  article_requirements_check?: ArticleRequirementsCheckRecord | null
   /**
    * Editorial review state (`draft` | `approved` | `rejected` | `published`).
    * The workspace/Mission Control publish path gates on it so a staff operator

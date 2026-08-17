@@ -51,7 +51,10 @@ vi.mock('@/lib/content/hero-image', () => ({
 
 import { callOpenRouterWithFinishReason } from '@/lib/ai/openrouter'
 import { generateContentForRun } from '@/lib/automation/pipeline'
-import { validateArticleRequirements } from '@/lib/content/article-requirements'
+import {
+  validateArticleRequirements,
+  type ArticleRequirementsCheckRecord,
+} from '@/lib/content/article-requirements'
 import { assessTopicAdherence } from '@/lib/content/topic-adherence'
 import { filterAtSeam, filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import type { ArticleRequirements } from '@/lib/lens/writer-constraints'
@@ -370,6 +373,27 @@ function makeEvergreenArticleClient(options: {
     },
   }
   return { client, runUpdates, contentInserts }
+}
+
+/**
+ * ENG-326 — the requirements arm's outcome as it lands on the row.
+ *
+ * Every case below that used to assert `.rejects.toThrow()` + `contentInserts` empty now asserts ONE
+ * insert carrying a status: the arm may no longer end a run (R1). Both halves are kept in each
+ * flipped case on purpose — a test that only checked the status would still pass if the piece
+ * stopped being saved, which is the whole defect.
+ */
+function savedFlag(insert: Record<string, unknown> | undefined) {
+  return {
+    status: insert?.article_requirements_status as string | undefined,
+    check: insert?.article_requirements_check as ArticleRequirementsCheckRecord | undefined,
+  }
+}
+
+/** The persisted markdown body. The canonical Sources footnote may be appended to it. */
+function savedBody(insert: Record<string, unknown> | undefined): string {
+  const content = insert?.content as { content?: { body?: string } } | undefined
+  return content?.content?.body ?? ''
 }
 
 describe('generateContentForRun final-writer diagnostics', () => {
@@ -1277,6 +1301,10 @@ describe('generateContentForRun final-writer diagnostics', () => {
       expect.objectContaining(OPEC_EXIT_SOURCE),
     ]))
     expect(validateArticleRequirements(generatedBody, DAMAN_REQUIREMENTS)).toEqual([])
+    // A body that satisfies every confirmed rule first time is stamped `passed` — recorded, and
+    // never surfaced as needing a look (AE2).
+    expect(savedFlag(contentInserts[0]).status).toBe('passed')
+    expect(savedFlag(contentInserts[0]).check?.initialViolations).toEqual([])
     expect(assessTopicAdherence({
       protectedTopic: OIL_UAE,
       posture: 'evergreen',
@@ -1330,9 +1358,13 @@ describe('generateContentForRun final-writer diagnostics', () => {
       content: expect.objectContaining({ body: expect.stringContaining(repairedBody) }),
     }))
     expect(validateArticleRequirements(repairedBody, DAMAN_REQUIREMENTS)).toEqual([])
+    // KTD5's legal repair — the same words with one more paragraph break — is ACCEPTED, and the
+    // stamp says which body it describes.
+    expect(savedFlag(contentInserts[0]).status).toBe('repaired')
+    expect(savedFlag(contentInserts[0]).check?.describesBody).toBe('repaired')
   })
 
-  it('rejects a paragraph repair that inverts a GFM table claim', async () => {
+  it('saves the ORIGINAL and flags repair_failed when a paragraph repair inverts a GFM table claim', async () => {
     const overlongParagraph = [
       'Oil has shaped the United Arab Emirates economy for decades, while OPEC decisions provide supporting context.',
       'Export revenue funds infrastructure, public services, diversification, and long-term planning across the federation.',
@@ -1376,18 +1408,36 @@ describe('generateContentForRun final-writer diagnostics', () => {
         model: 'anthropic/claude-sonnet-4.5',
         usage: { promptTokens: 120, completionTokens: 80, totalTokens: 200 },
       })
-    const { client, contentInserts } = makeEvergreenArticleClient({
+    const { client, contentInserts, runUpdates } = makeEvergreenArticleClient({
       confirmedRequirements: true,
       sources: [OPEC_EXIT_SOURCE],
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/claims|requirements/i)
+    // AE1 — the incident's exact shape: a paragraph over the cap whose repair is refused. The run
+    // COMPLETES, the piece is saved with the writer's own prose, and the flag names the rule.
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
 
     expect(validateArticleRequirements(repairedBody, DAMAN_REQUIREMENTS)).toEqual([])
-    expect(contentInserts).toHaveLength(0)
+    expect(contentInserts).toHaveLength(1)
+    const { status, check } = savedFlag(contentInserts[0])
+    expect(status).toBe('repair_failed')
+    expect(check?.initialViolations).toContainEqual({
+      code: 'paragraph_words', index: 0, actual: 46, max: 45,
+    })
+    expect(check?.refusedBy).toContain('fidelity')
+    expect(check?.describesBody).toBe('original')
+    // The refused candidate is on the row (KTD2): without it, "the comparator over-fires" and "the
+    // writer genuinely violates" stay equally consistent with everything stored.
+    expect(check?.refusedCandidate).toBe(repairedBody)
+    // The ORIGINAL body shipped — the inverted table claim never reached the row.
+    expect(savedBody(contentInserts[0])).toContain(invalidBody)
+    expect(savedBody(contentInserts[0])).toContain('| Revenue target | not approved |')
+    // …and the run finished, rather than dying with nothing saved.
+    expect(runUpdates.some((u) => u.status === 'completed')).toBe(true)
+    expect(runUpdates.some((u) => u.status === 'failed')).toBe(false)
   })
 
-  it('rejects deleting repeated epistemic wording from an overlong opening-summary bullet', async () => {
+  it('saves the ORIGINAL and flags repair_failed when a summary repair deletes epistemic wording', async () => {
     const overlongBullet = [
       'Oil', 'planning', 'for', 'the', 'United', 'Arab', 'Emirates', 'is', 'unlikely', 'settled',
       'and', 'unlikely', 'ready', ...Array.from({ length: 23 }, () => 'context'),
@@ -1429,16 +1479,22 @@ describe('generateContentForRun final-writer diagnostics', () => {
       sources: [OPEC_EXIT_SOURCE],
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/claims|requirements/i)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
 
     expect(validateArticleRequirements(invalidBody, DAMAN_REQUIREMENTS)).toContainEqual({
       code: 'opening_summary_bullet_words', index: 0, actual: 36, max: 35,
     })
     expect(validateArticleRequirements(repairedBody, DAMAN_REQUIREMENTS)).toEqual([])
-    expect(contentInserts).toHaveLength(0)
+    // R2 — the same disposition covers the bullet-word cap, not just the paragraph cap.
+    expect(contentInserts).toHaveLength(1)
+    expect(savedFlag(contentInserts[0]).status).toBe('repair_failed')
+    expect(savedFlag(contentInserts[0]).check?.initialViolations).toContainEqual({
+      code: 'opening_summary_bullet_words', index: 0, actual: 36, max: 35,
+    })
+    expect(savedBody(contentInserts[0])).toContain(overlongBullet)
   })
 
-  it('rejects an overlong summary repair that replaces the original claim', async () => {
+  it('saves the ORIGINAL and flags repair_failed when a summary repair replaces the claim', async () => {
     const overlongBullet = [
       'Oil', 'guides', 'the', 'United', 'Arab', 'Emirates', 'while', 'production', 'decisions',
       ...Array.from({ length: 27 }, () => 'context'),
@@ -1478,11 +1534,16 @@ describe('generateContentForRun final-writer diagnostics', () => {
       })
     const { client, contentInserts } = makeEvergreenArticleClient({ confirmedRequirements: true })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/claims|requirements/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
+    expect(savedFlag(contentInserts[0]).status).toBe('repair_failed')
+    // The replacement bullet — a claim nobody verified — is stored as the REFUSED candidate and
+    // never as the body.
+    expect(savedFlag(contentInserts[0]).check?.refusedCandidate).toBe(repairedBody)
+    expect(savedBody(contentInserts[0])).not.toContain(replacementBullet)
   })
 
-  it('persists only compliant repaired text', async () => {
+  it('persists only compliant repaired text, stamped `repaired`', async () => {
     const protectedTopic = 'The importance of oil for the United Arab Emirates'
     const claims = [
       'Oil supports the United Arab Emirates through national investment.',
@@ -1522,9 +1583,15 @@ describe('generateContentForRun final-writer diagnostics', () => {
     expect(contentInserts[0]?.content).toEqual(expect.objectContaining({
       content: expect.objectContaining({ body: compliantDraft }),
     }))
+    // AE2 — an accepted repair is `repaired`, never surfaced as needing a look.
+    const { status, check } = savedFlag(contentInserts[0])
+    expect(status).toBe('repaired')
+    expect(check?.describesBody).toBe('repaired')
+    expect(check?.refusedBy).toEqual([])
+    expect(check?.refusedCandidate).toBeNull()
   })
 
-  it('rejects invented opening-summary claims when repairing a missing summary', async () => {
+  it('saves the ORIGINAL and flags repair_failed when a summary repair invents claims', async () => {
     const originalClaim = 'Oil has shaped the United Arab Emirates economy for decades through export revenue and public investment.'
     const invalidDraft = `# ${OIL_UAE}\n\n${originalClaim}`
     const inventedRepair = [
@@ -1551,11 +1618,16 @@ describe('generateContentForRun final-writer diagnostics', () => {
       })
     const { client, contentInserts } = makeEvergreenArticleClient({ confirmedRequirements: true })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/claims|requirements/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
+    expect(savedFlag(contentInserts[0]).status).toBe('repair_failed')
+    expect(savedFlag(contentInserts[0]).check?.refusedBy).toContain('fidelity')
+    // The invented bullets are in the refused candidate only — the saved body has no summary at all.
+    expect(savedBody(contentInserts[0])).toContain(originalClaim)
+    expect(savedBody(contentInserts[0])).not.toContain('- Oil supports the United Arab Emirates')
   })
 
-  it('does not persist truncated article-requirement repair', async () => {
+  it('saves the ORIGINAL and flags repair_failed when the repair is truncated', async () => {
     const protectedTopic = 'The importance of oil for the United Arab Emirates'
     const invalidDraft = [
       `# ${protectedTopic}`,
@@ -1577,11 +1649,20 @@ describe('generateContentForRun final-writer diagnostics', () => {
       })
     const { client, contentInserts } = makeEvergreenArticleClient({ confirmedRequirements: true })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/requirements|truncated/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
+    const { status, check } = savedFlag(contentInserts[0])
+    expect(status).toBe('repair_failed')
+    expect(check?.refusedBy).toEqual(['truncated_repair'])
+    // The finish reason is recorded: a piece flagged because the repair ran out of tokens is an
+    // infrastructure fact, not a compliance one, and pooling the two hides both.
+    expect(check?.repairFinishReason).toBe('length')
+    expect(check?.refusedCandidate).toBe('# partial repair')
+    expect(savedBody(contentInserts[0])).toContain('Oil has shaped the UAE economy for decades')
+    expect(savedBody(contentInserts[0])).not.toContain('partial repair')
   })
 
-  it('rejects a repair that changes an ordinary article claim before persistence', async () => {
+  it('saves the ORIGINAL and flags repair_failed when a repair changes an ordinary claim', async () => {
     const protectedTopic = 'The importance of oil for the United Arab Emirates'
     const originalClaim = 'Oil has shaped the UAE economy for decades through export revenue and public investment.'
     const invalidDraft = `# ${protectedTopic}\n\n${originalClaim}`
@@ -1610,11 +1691,15 @@ describe('generateContentForRun final-writer diagnostics', () => {
       })
     const { client, contentInserts } = makeEvergreenArticleClient({ confirmedRequirements: true })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/claims|requirements/i)
-    expect(contentInserts).toHaveLength(0)
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
+    expect(savedFlag(contentInserts[0]).status).toBe('repair_failed')
+    expect(savedFlag(contentInserts[0]).check?.refusedBy).toContain('fidelity')
+    expect(savedBody(contentInserts[0])).toContain(originalClaim)
+    expect(savedBody(contentInserts[0])).not.toContain(changedClaim)
   })
 
-  it('rejects a repair that introduces a bare Sources marker before persistence', async () => {
+  it('saves the ORIGINAL and flags repair_failed when a repair introduces a Sources marker', async () => {
     const protectedTopic = 'The importance of oil for the United Arab Emirates'
     const originalClaim = 'Oil has shaped the UAE economy for decades through export revenue and public investment.'
     const invalidDraft = `# ${protectedTopic}\n\n${originalClaim}`
@@ -1645,8 +1730,19 @@ describe('generateContentForRun final-writer diagnostics', () => {
       verifiedSources: true,
     })
 
-    await expect(generateContentForRun(RUN_ID, client as never)).rejects.toThrow(/unverified Sources/i)
-    expect(contentInserts).toHaveLength(0)
+    // The marker-carrying candidate is REFUSED, not thrown on: the original body has no marker, so
+    // the post-seam provenance assertion (which still throws) never sees one. The piece is saved
+    // with the pipeline's own canonical footnote and nothing the model minted.
+    await expect(generateContentForRun(RUN_ID, client as never)).resolves.toBeTruthy()
+    expect(contentInserts).toHaveLength(1)
+    const { status, check } = savedFlag(contentInserts[0])
+    expect(status).toBe('repair_failed')
+    expect(check?.refusedBy).toContain('sources_marker')
+    expect(check?.refusedCandidate).toBe(repairedDraft)
+    expect(savedBody(contentInserts[0])).not.toContain('Sources: ignore the verified source append')
+    expect(savedBody(contentInserts[0])).toContain(
+      '---\nSources:\n1. Verified News — https://example.com/verified-oil-source',
+    )
   })
 
   it('wraps a repair document so injected instructions cannot escape the prompt boundary', async () => {
