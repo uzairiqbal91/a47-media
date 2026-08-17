@@ -121,9 +121,20 @@ A `.select('a, b, c')` compiles to a PostgREST query naming `a`, `b`, `c`. If `c
 PostgREST rejects the **entire request** with HTTP 400. It does not return rows with `c: null`. It
 does not return `a` and `b` and skip `c`. There is no partial result and no graceful degradation.
 
-This is why "we'll migrate shortly after" is not a degraded mode — it is an outage. And because
-`src/lib/lens/approved-lens.ts:113` and `:202` are each a single comma-joined string — 18 and 15
-columns respectively — one missing name kills every column in that select, not just its own.
+This is why "we'll migrate shortly after" is not a degraded mode **for an unconditional select** — it
+is an outage. And because `src/lib/lens/approved-lens.ts:113` and `:202` are each a single
+comma-joined string — 18 and 15 columns respectively — one missing name kills every column in that
+select, not just its own.
+
+The scope of that sentence matters, because it has been read as "therefore a seam cannot be built to
+survive a missing column", which is false. PostgREST offers no *automatic* degradation; a caller can
+still provide its own. Where a migration is applied by hand and the window is real, the pattern is to
+compose the select from a flag and retry once on the column-missing error codes (`42703` on a read,
+`PGRST204` on a write) — see
+[`an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md`](an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md),
+which does exactly that on three seams. That is a deliberate belt for an accidental merge-first
+window, not a licence to skip the ordering this document argues for: in the degraded window the
+feature is silently absent, which is its own cost.
 
 The prior write-up closest to this one describes the same situation as the code *"500s in
 production"*. The actual behaviour is a 400 and a wholesale read failure.
@@ -245,10 +256,12 @@ have been a multi-surface production outage rather than a non-event.
 > **A second, larger hazard on these same five columns — and neither probe above measures it.**
 > Applying the migration is the risk this document closes. **Populating** the columns is the one it
 > does not mention: those five are read as an all-or-nothing group whose non-NULL presence flips a
-> confirmation from `legacy` to `complete`, which arms a validate-repair-**throw** arm in the
+> confirmation from `legacy` to `complete`, which armed a validate-repair-**throw** arm in the
 > generation pipeline. A catalog probe and a PostgREST probe both answer "can we read it"; neither
 > asks what writing a value *switches on*. On 2026-08-17 one operator confirmation destroyed three
-> articles. See
+> articles. That arm was fixed the same evening (PR #596) and now saves the piece and flags it, so
+> the blast radius today is a flagged article rather than a lost one — the probe gap the inset names
+> is unchanged. See
 > [`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
 
 ## Related

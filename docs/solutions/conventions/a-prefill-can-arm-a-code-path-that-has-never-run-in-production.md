@@ -24,9 +24,9 @@ tags: [writer-constraints, capability-switch, prefill-affordance, all-or-nothing
 related_components:
   - "src/lib/clients/lens-writer-constraints.ts:659-795 — readConfirmationFromRow, the five-field all-or-nothing group yielding `legacy` vs `complete`"
   - "src/lib/clients/lens-writer-constraints.ts:609-612 — the only place `resolved.articleRequirements` is ever populated"
-  - "src/lib/automation/pipeline.ts:1704-1806 — the armed validate → repair → re-validate arm and its terminal throw"
+  - "src/lib/automation/pipeline.ts:1751-1925 — the armed validate → repair → re-validate arm. Its terminal throws were removed by ENG-326 (PR #596); every path now records a status and saves the piece"
   - "src/lib/content/article-requirements.ts:234-237 — readerFacingProseIsPreserved, the acceptance predicate"
-  - "ENG-326 (open, deliberately deferred)"
+  - "ENG-326 (shipped 2026-08-17, PR #596) — the fix; see an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md"
 ---
 
 # A pre-fill can arm a code path that has never run in production
@@ -39,8 +39,13 @@ described below is live. Production figures were re-queried on 2026-08-17.
 > **database ids** (one workspace, three `runs` rows), not commit SHAs. A claims validator will flag
 > them as unresolvable commits; that flag is expected.
 
-**The fix is not built.** This documents a diagnosed live incident and the mitigation that disarmed
-it. The fix is **ENG-326**, deliberately deferred.
+**Status: FIXED, 2026-08-17 evening (PR #596).** This documents the diagnosed live incident and the
+mitigation that disarmed it on the day. The arm no longer throws — every outcome now saves the piece
+and records a status — and the "do not press Confirm constraints" protocol below is **retired**. How
+the fix was built, and the three constraints it had to satisfy, is
+[an advisory flag must be structurally prevented from becoming a gate](an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md).
+Everything below describes the incident as it stood that morning; it is kept in the present tense of
+the incident deliberately, because the mechanism it teaches — presence as a switch — is unchanged.
 
 ## Context
 
@@ -206,7 +211,8 @@ in the same week an affordance shipped that made walking into it one click.
 There is also a prevention rule already in this corpus that names it exactly —
 [a relative acceptance rule must pin the frame, not just the threshold](a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md),
 *"When to Apply"* item 4: **"Prove the gate does not refuse the repair it exists to permit — one test
-per direction."** The article-requirements arm has no test of a repair actually surviving the arm.
+per direction."** The article-requirements arm had no test of a repair actually surviving the arm; PR
+#596 added that pair (a split repair is accepted, a reworded one is refused).
 
 Two conditions kept it invisible:
 
@@ -237,7 +243,9 @@ is a *different* unit, it was untouched.
 
 ### The contrast worth staring at: two checks, one function, opposite failure semantics
 
-| | Article-requirements arm (`pipeline.ts:1704-1806`) | §15 compliance (`pipeline.ts:1823+`) |
+As it stood on the morning of the incident (**since reconciled** — see below):
+
+| | Article-requirements arm | §15 compliance |
 |---|---|---|
 | Arming | Only on `complete` coverage — a mode flip | Any coverage, legacy included |
 | Repair fails | `throw` → run failed, article destroyed | Keeps the original body, records a `violated` verdict |
@@ -250,8 +258,10 @@ The §15 block states its own contract at `pipeline.ts:1818-1821`:
 > repair; this one keeps the original body and carries a `violated` verdict forward… a judge outage
 > costs a record, never an article.
 
-The newer check knows the rule and states it in prose. The older arm a hundred lines above it violates
-the rule, and nobody reconciled them.
+The newer check knew the rule and stated it in prose. The older arm a hundred lines above it violated
+the rule, and for six weeks nobody reconciled them — three written diagnoses each routed the *new* code
+around the trap instead. PR #596 finally reconciled them: both arms now record a status and save the
+piece, and the right-hand column above describes both.
 
 ## When to Apply
 
@@ -282,25 +292,39 @@ the rule, and nobody reconciled them.
 work. The other half is checking which existing paths are still in it. Three written diagnoses of this
 gate bought nothing, because each one routed new code around a hazard it left armed.
 
-## Open fix
+## The fix that shipped
 
-**ENG-326**, deliberately deferred. Options not yet chosen: make the arm keep-original-and-record like
-§15; make the repair prompt ask for a paragraph *split* rather than a rewrite; replace the byte-identity
-predicate with the claims-pinned/wording-free comparator that `guideline-repair-fidelity.ts` already
-implements; or decouple arming from `writer_max_paragraph_words`'s presence so a value cannot be a
-switch.
+**ENG-326, merged the same evening as PR #596.** Two of the four options below were taken, and the
+remaining two were deliberately not:
 
-Until it lands the protocol stands: **do not press "Confirm constraints" on any client.** The fleet
-remains at zero armed, and every one of those nine clients is one click from the same outcome.
+- **Taken — the arm keeps the original and records, like §15.** Every former throw site now assigns
+  one of `passed | repaired | repair_failed | unchecked` and the piece is saved either way.
+- **Taken — the repair prompt asks for a paragraph *split* rather than a rewrite.** Sound in argument,
+  and still **unproven in production**: the first live run's repair never touched the offending
+  paragraph at all (ENG-337).
+- **Not taken — replacing the byte-identity predicate** with the wording-free comparator. Loosening a
+  comparator to make repairs pass is its own documented failure mode; save-and-flag gets the same
+  outcome without paying in lost detection.
+- **Not taken — decoupling arming from the field's presence.** The switch remains a presence, and is
+  now handled at the point of consent instead: the card discloses what confirming starts enforcing and
+  takes a separate acknowledgment before newly arming a client.
+
+**The protocol is retired.** "Do not press Confirm constraints on any client" no longer applies —
+Daman Markets was deliberately re-armed on 2026-08-17 at 17:45 UTC, with the migration applied to
+production first, and the next generation completed and saved a flagged article where three had died
+that morning.
+
+How the fix was built — and the three constraints that made it more than "stop throwing" — is
+[an advisory flag must be structurally prevented from becoming a gate](an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md).
 
 ## Related
 
 - [`a-gate-that-refuses-the-repair-it-licenses.md`](../logic-errors/a-gate-that-refuses-the-repair-it-licenses.md)
   — the same abstract shape on a **different** gate (the constraint-enforcement loop's furniture-parity
-  comparator), and the contrast is the point: that doc's central fail-safe premise — *a refusal costs
-  only a wasted pass, because the original ships* — is **false** on this arm, which throws. Same shape,
-  opposite blast radius. Check a gate's fail-safe argument against the *caller's* failure branch, not
-  the gate's.
+  comparator), and the contrast was the point: that doc's central fail-safe premise — *a refusal costs
+  only a wasted pass, because the original ships* — was **false** on this arm, which threw. PR #596 made
+  it true here too. The rule the contrast taught survives the fix: check a gate's fail-safe argument
+  against the *caller's* failure branch, not the gate's.
 - [`a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md`](a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md)
   — already carries the rule that would have caught this ("prove the gate does not refuse the repair it
   exists to permit — one test per direction"). This arm is its unswept counter-example.
