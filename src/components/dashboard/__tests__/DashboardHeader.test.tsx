@@ -104,6 +104,7 @@ describe('DashboardHeader — account menu', () => {
 
 describe('getPageTitle', () => {
   it.each([
+    ['/dashboard', 'Home'],
     ['/dashboard/ai-voice', 'AI Voice'],
     ['/dashboard/library', 'Library'],
   ])('returns %s title for %s', (pathname, expectedTitle) => {
