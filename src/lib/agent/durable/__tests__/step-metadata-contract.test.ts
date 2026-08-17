@@ -128,3 +128,93 @@ describe('assistant-message metadata', () => {
     expect(() => agentMessageMetadataSchema.parse(withTelemetry)).toThrow()
   })
 })
+
+/**
+ * ENG-314's `articleShapeDetection`, through BOTH real schemas.
+ *
+ * This key goes the other way round from the telemetry ones: it is declared in the BASE message
+ * schema, so the derived event schema inherits it through its spread. Declaring in the derived one
+ * alone is the direction that caused the outage above, and a test that only ever parsed the base
+ * would not tell the two apart — so both are asserted here on the same object.
+ */
+const ARTICLE_SHAPE_RECORD = {
+  headingCount: 3,
+  readerWords: 612,
+  generationToolFailed: ['generate_full_pipeline'],
+  generationToolsSeen: 1,
+  detectedAt: '2026-08-17T09:12:44.512Z',
+}
+
+describe('articleShapeDetection metadata', () => {
+  it('round-trips through the BASE message schema on a real reply payload', () => {
+    const parsed = agentMessageMetadataSchema.parse({
+      ...MESSAGE_METADATA,
+      iteration: 5,
+      done: true,
+      articleShapeDetection: ARTICLE_SHAPE_RECORD,
+    })
+
+    expect(parsed.articleShapeDetection).toEqual(ARTICLE_SHAPE_RECORD)
+  })
+
+  it('reaches the derived event schema through its spread, with no second declaration', () => {
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({
+        ...STEP_METADATA,
+        articleShapeDetection: ARTICLE_SHAPE_RECORD,
+      }),
+    ).not.toThrow()
+  })
+
+  it('accepts the blind-detector record: no failed tools, zero generation tools seen', () => {
+    // Production hands `onStepEnd` a tool NAME but no outcome (measured 2026-08-18), so this is
+    // the common shape, not an edge case. It has to parse.
+    expect(() =>
+      agentMessageMetadataSchema.parse({
+        ...MESSAGE_METADATA,
+        articleShapeDetection: {
+          ...ARTICLE_SHAPE_RECORD,
+          generationToolFailed: [],
+          generationToolsSeen: 0,
+        },
+      }),
+    ).not.toThrow()
+  })
+
+  it('REJECTS a tool name outside the generation set — the field is a closed enum for a reason', () => {
+    // The record lands on a browser-readable row. An open string field would persist whatever the
+    // model happened to name, verbatim.
+    expect(() =>
+      agentMessageMetadataSchema.parse({
+        ...MESSAGE_METADATA,
+        articleShapeDetection: { ...ARTICLE_SHAPE_RECORD, generationToolFailed: ['research_topic'] },
+      }),
+    ).toThrow()
+  })
+
+  it('REJECTS an undeclared key inside the record — it is strict too, not just the outer object', () => {
+    expect(() =>
+      agentMessageMetadataSchema.parse({
+        ...MESSAGE_METADATA,
+        articleShapeDetection: { ...ARTICLE_SHAPE_RECORD, replyExcerpt: 'the first 200 chars' },
+      }),
+    ).toThrow()
+  })
+
+  it('REJECTS a partial record — every field is required once the key is present', () => {
+    const { readerWords, ...withoutCounts } = ARTICLE_SHAPE_RECORD
+    expect(() =>
+      agentMessageMetadataSchema.parse({
+        ...MESSAGE_METADATA,
+        articleShapeDetection: withoutCounts,
+      }),
+    ).toThrow()
+  })
+
+  it('leaves a reply WITHOUT the key parsing exactly as before', () => {
+    expect(() => agentMessageMetadataSchema.parse(MESSAGE_METADATA)).not.toThrow()
+    expect(agentMessageMetadataSchema.parse(MESSAGE_METADATA)).not.toHaveProperty(
+      'articleShapeDetection',
+    )
+  })
+})

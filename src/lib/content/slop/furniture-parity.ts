@@ -72,8 +72,14 @@ export function citationMarkers(text: string): string[] {
   return out.sort()
 }
 
-/** The ordered heading sequence: level and text, in document order. */
-function headingSequence(text: string): string[] {
+/**
+ * The ordered heading sequence: level and text, in document order.
+ *
+ * EXPORTED for `article-shape.ts` (ENG-314) — the chat-reply shape detector counts headings, and
+ * counting them with a second regex is how two counters drift apart. Pure and total: a regex over
+ * a string, no parse, so arbitrary chat text cannot make it throw.
+ */
+export function headingSequence(text: string): string[] {
   const out: string[] = []
   for (const m of text.matchAll(/^[ \t]*(#{1,6})[ \t]+(.+?)[ \t]*$/gm)) {
     out.push(`${m[1]!.length}|${m[2]!.trim()}`)
