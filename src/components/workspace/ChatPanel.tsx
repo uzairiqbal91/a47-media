@@ -36,6 +36,7 @@ import { streamingHeaderActivityLabel } from '@/lib/agent/progress-labels'
 import { AgentTaskStatus } from './AgentTaskStatus'
 import { AgentApprovalCard } from './AgentApprovalCard'
 import { AgentTaskInputCard } from './AgentTaskInputCard'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
 import {
@@ -122,6 +123,13 @@ function formatRelativeTime(dateStr: string): string {
   if (days < 7) return `${days}d ago`
   return new Date(dateStr).toLocaleDateString()
 }
+
+/**
+ * How many times one turn may re-open a dropped stream. Each buys another `maxDuration` (300s) of
+ * listening, so five bounds a turn nothing will ever finish to ~25 minutes of reconnecting instead
+ * of forever. Real turns land far inside it: the longest measured is 470s, or two attaches.
+ */
+const MAX_STREAM_REATTACHES = 5
 
 /** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
 const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
@@ -347,6 +355,14 @@ export function ChatPanel() {
   const resumeTaskIdRef = useRef<string | null>(null)
   /** Owns the reconnect fetch, which `chat.stop()` cannot reach — see `reconnectSignal`. */
   const resumeAbortRef = useRef<AbortController | null>(null)
+  /**
+   * Re-attaches spent on the CURRENT turn, reset the moment one finishes properly. Each buys another
+   * `maxDuration` (300s) of listening, so this bounds a turn nothing will ever finish to ~25 minutes
+   * of reconnecting rather than forever. See `handleTurnFinish`.
+   */
+  const reattachCountRef = useRef(0)
+  /** `handleTurnFinish` is defined above `loadActiveTask` and needs to call it. */
+  const loadActiveTaskRef = useRef<((conversationId: string) => Promise<void>) | null>(null)
 
   const transport = useMemo(() => {
     // Captured, then compared against the ref: a response for a chat the operator has already
@@ -412,14 +428,7 @@ export function ChatPanel() {
    * merely closes (a dropped durable connection mid-task), and in all three the task may still be
    * running: swapping in DB rows there would erase output the server has not persisted yet.
    */
-  const handleTurnFinish = useCallback(async (
-    { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
-  ) => {
-    setPendingGeneration(false)
-    if (isAbort || !finishReason) return
-    bumpFeedRefresh()
-    refreshConversationsRef.current?.()
-
+  const refreshPersistedMessages = useCallback(async () => {
     const conversation = conversationIdRef.current
     if (!conversation) return
     const scope = streamScopeRef.current
@@ -439,7 +448,44 @@ export function ChatPanel() {
     } catch {
       // Best effort — the streamed turn stays on screen until the next load.
     }
-  }, [bumpFeedRefresh, setPendingGeneration, workspace.id])
+  }, [workspace.id])
+
+  const handleTurnFinish = useCallback(async (
+    { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
+  ) => {
+    setPendingGeneration(false)
+    if (isAbort) return
+    if (!finishReason) {
+      // THE STREAM CLOSED BUT THE TURN DID NOT END.
+      //
+      // Both the chat route and the reconnect route cap at `maxDuration = 300`, and a turn that
+      // researches and then generates routinely outlives that: the two measured tonight ran 389s
+      // and 470s. At 300s the request simply ends. Nothing errors, `finishReason` is absent, and
+      // the early return below is correct — the server is still working and its rows are not
+      // final, so swapping in database state here would erase output that has not landed yet.
+      //
+      // What was missing is what happens NEXT. `loadActiveTask` re-attaches, but it runs once per
+      // conversation behind `recoveredConversationRef`, so after that first mount nothing ever
+      // reconnected. The panel kept a spinner for a turn that had already finished, and a refresh —
+      // which reads the database instead of the stream — showed the article had been there all
+      // along. Raising the ceiling only moves the cliff; a turn can always outlast one request.
+      //
+      // So re-attach. If the task is still running we get a fresh stream for its remaining time; if
+      // it finished while we were disconnected, `loadActiveTask` finds no active task, clears the
+      // spinner, and pulls the persisted messages in. Bounded, because a re-attach that cannot stop
+      // is a poll: five reconnections cover ~25 minutes, far past any real turn, and a task stuck
+      // beyond that is the reaper's problem rather than this component's.
+      if (reattachCountRef.current >= MAX_STREAM_REATTACHES) return
+      reattachCountRef.current += 1
+      const conversation = conversationIdRef.current
+      if (conversation) void loadActiveTaskRef.current?.(conversation)
+      return
+    }
+    reattachCountRef.current = 0
+    bumpFeedRefresh()
+    refreshConversationsRef.current?.()
+    await refreshPersistedMessages()
+  }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration])
 
   const chat = useChat({
     id: chatKey,
@@ -522,6 +568,10 @@ export function ChatPanel() {
     setActiveTask(null)
     setPendingGeneration(false)
     setNotes([])
+    // Deliberate: detaching is a decision to stop listening to this turn, so the re-attach path must
+    // not resurrect it. `chat.stop()` surfaces as an abort, which returns before the counter is
+    // read — this is belt and braces for the switch/unmount paths that also bump the scope.
+    reattachCountRef.current = MAX_STREAM_REATTACHES
   }, [setPendingGeneration])
 
   // Detach on unmount so a background turn cannot write into a panel that is gone.
@@ -557,7 +607,20 @@ export function ChatPanel() {
         || streamScopeRef.current !== scope
       ) return
       setActiveTask(snapshot)
-      if (!snapshot) return
+      if (!snapshot) {
+        // No active task: either this conversation was idle all along, or — on the re-attach path
+        // above — the turn ended during the window where nothing was listening. The second case
+        // still owes the operator the messages it produced while disconnected, and the spinner is
+        // already cleared by the `setActiveTask(null)` above.
+        await refreshPersistedMessages()
+        return
+      }
+
+      // NOT a place to refill the re-attach allowance, however tempting: this function is itself
+      // the re-attach, and resetting here made the bound unreachable — attach, stream ends without
+      // finishing, re-attach, counter back to zero, forever. It hung the test suite before it could
+      // ever have hung a browser. The allowance is refilled only where a HUMAN acts: sending a
+      // message, or opening a conversation.
 
       // The stream endpoint is addressed by TASK while this chat is keyed by conversation, so the
       // id the SDK will pass is the wrong one — the transport reads this ref instead.
@@ -567,11 +630,15 @@ export function ChatPanel() {
     } catch {
       // Active-task recovery is best effort; persisted messages remain visible.
     }
-  }, [workspace.id])
+  }, [workspace.id, refreshPersistedMessages])
+  loadActiveTaskRef.current = loadActiveTask
 
   useEffect(() => {
     if (!conversationId || recoveredConversationRef.current === conversationId) return
     recoveredConversationRef.current = conversationId
+    // Opening a conversation is a human deciding to watch it — a fresh allowance, including after
+    // `detachCurrentStream` spent the previous one on the way out of the last conversation.
+    reattachCountRef.current = 0
     void loadActiveTask(conversationId)
   }, [conversationId, loadActiveTask])
 
@@ -868,6 +935,8 @@ export function ChatPanel() {
         : {}),
     }
 
+    // A new turn gets its own re-attach allowance; the previous turn's spend must not shorten it.
+    reattachCountRef.current = 0
     await chat.sendMessage({ text: displayText, metadata })
   }, [attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
 
@@ -1068,7 +1137,9 @@ export function ChatPanel() {
       </div>
 
       {/* Messages */}
-      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto px-5 py-4 bg-background space-y-3">
+      {/* `min-h-0` is explicit because the composer below can now grow to ~12
+          rows; without it a flex item refuses to shrink past its content. */}
+      <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4 bg-background space-y-3">
         {jumpNote && (
           <div className="flex items-start gap-2 rounded-lg border border-black/10 bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
             <span className="flex-1">{jumpNote}</span>
@@ -1210,7 +1281,7 @@ export function ChatPanel() {
           >
             <Paperclip className="h-4 w-4" />
           </button>
-          <textarea
+          <GrowingTextarea
             ref={inputRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -1228,8 +1299,16 @@ export function ChatPanel() {
                   ? `Message ${workspace.name} agent...`
                   : 'Read-only — start a new chat to reply'
             }
-            className="flex-1 border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all resize-none max-h-32 disabled:bg-muted/40 disabled:cursor-not-allowed"
-            rows={1}
+            minRows={1}
+            // ~12 lines is about 40% of the panel: a pasted brief is readable
+            // while the agent's last reply is still on screen. Past that the ⤢
+            // editor is the way to see the whole thing.
+            maxRows={12}
+            expandLabel="Edit message"
+            wrapperClassName="flex-1 min-w-0"
+            // `transition-colors`, not `transition-all` — the height is set in
+            // JS on every keystroke and animating it lags behind the caret.
+            className="w-full border border-black/10 rounded-2xl px-4 py-2.5 text-[13px] font-sans outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-colors disabled:bg-muted/40 disabled:cursor-not-allowed"
             disabled={streaming || !canReply || loadedArchived || loadingMessages}
           />
           {streaming || activeTask ? (

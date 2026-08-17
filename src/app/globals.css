@@ -116,6 +116,22 @@
     --ring: 15 72% 42%;                 /* rust */
     --radius: 0.375rem;                 /* 6px → lg 6 / md 4 / sm 2 (editorial-flat) */
 
+    /* Mobile shell geometry (ENG-303) — the bottom tab bar is a `fixed` element
+       below `lg`, so every scroll region and every fixed sibling has to reserve
+       its height plus whatever the device reserves for its own home indicator.
+       These are the single definition; the utilities at the bottom of this file
+       are the only intended consumers. See DESIGN.md §7.3/§14. */
+    --mobile-tab-bar-h: 4rem;                     /* the bar itself, safe area excluded */
+    --mobile-header-h: 3.75rem;                   /* the mobile dashboard header */
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-top: env(safe-area-inset-top, 0px);
+
+    /* Rung 2 of the mobile floating stack — the toaster. It is a prop, not a class:
+       `sonner` renders its own element, so the only way to move it is a value handed
+       to `<Toaster offset>`. 24px is sonner's own desktop default, restated here so
+       desktop positioning is unchanged. */
+    --toaster-offset-bottom: 24px;
+
     /* Sidebar — ink rail, cream text, rust active (the editorial sidebar). */
     --sidebar-background: 0 0% 10%;     /* #1A1A1A ink */
     --sidebar-foreground: 40 30% 96%;   /* cream */
@@ -123,6 +139,14 @@
     --sidebar-accent: 0 0% 16%;         /* #2A2A2A lighter ink hover */
     --sidebar-border: 0 0% 24%;         /* #3D3D3D */
     --sidebar-ring: 15 72% 42%;         /* rust */
+  }
+
+  /* Below `lg` the toaster clears the tab bar, the Create button and the help
+     bubble — rung 2 of the mobile floating stack (globals.css utilities below). */
+  @media (max-width: 1023.98px) {
+    :root {
+      --toaster-offset-bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 5.5rem);
+    }
   }
 
   .dark {
@@ -327,5 +351,76 @@
     0% { transform: scale(1); box-shadow: 0 0 0 0 hsl(var(--primary) / 0); }
     40% { transform: scale(1.2); box-shadow: 0 0 30px 8px hsl(var(--primary) / 0.4); }
     100% { transform: scale(1); box-shadow: 0 0 0 0 hsl(var(--primary) / 0); }
+  }
+
+  /* ── Mobile shell utilities (ENG-303) ──────────────────────────────────────
+     The ONLY `env()` / `dvh` / safe-area handling in the codebase. Consume
+     these; do not inline a second copy per component, or the tab bar's height
+     ends up written down in six places and drifts in five of them.
+
+     Every rule lives inside the sub-`lg` media query, so above the desktop
+     breakpoint each class contributes nothing at all and desktop layout is
+     untouched. They sit at the end of the utilities layer so they win the
+     ties against Tailwind's own padding/height utilities on the same element.
+
+     None of them is named with a Tailwind prefix (`pb-`, `h-`, `max-h-`) ON
+     PURPOSE: `cn()` runs tailwind-merge, which de-duplicates classes by prefix
+     group and would silently drop the desktop class sitting next to one of
+     these — taking desktop layout with it.
+
+     `dvh`, not `vh`: `100vh` on a mobile browser measures the viewport with the
+     URL bar collapsed, i.e. taller than what is actually on screen — the exact
+     overflow this work exists to remove. */
+  @media (max-width: 1023.98px) {
+    /* Bottom padding that clears the tab bar and the home indicator. For a
+       scroll region whose last child would otherwise sit under the bar. */
+    .mobile-nav-clearance {
+      padding-bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 1rem);
+    }
+
+    /* The tab bar's / a bottom sheet's own inner padding, so its controls sit
+       above the home indicator rather than under it. */
+    .safe-bottom-inset {
+      padding-bottom: var(--safe-bottom);
+    }
+
+    /* Rung 1 — `bottom` for a fixed control floating clear of the tab bar. The
+       Create button owns the right corner at this rung; the help bubble moves to
+       the left corner at the same rung, so neither ever covers the other. */
+    .above-mobile-nav {
+      bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 1rem);
+    }
+
+    /* Rung 3 — the help panel, docked above the toast band (rung 2, set by
+       `--toaster-offset-bottom` below) so a toast raised while the panel is open
+       is still readable rather than stacked on top of it. The cap is what is
+       actually left between rung 3 and the mobile header. */
+    .mobile-help-panel {
+      bottom: calc(var(--mobile-tab-bar-h) + var(--safe-bottom) + 11.5rem);
+      max-height: calc(
+        100dvh - var(--mobile-header-h) - var(--mobile-tab-bar-h) - var(--safe-bottom) - 12.5rem
+      );
+    }
+
+    /* The height of the band between the mobile header and the tab bar. A studio
+       that pins its own `h-[calc(100vh-…)]` box has to swap to this below `lg`:
+       padding on an ancestor scroll region cannot move a fixed-height box's
+       bottom edge off the tab bar. */
+    .mobile-shell-height {
+      height: calc(100dvh - var(--mobile-header-h) - var(--mobile-tab-bar-h) - var(--safe-bottom));
+    }
+
+    /* …and the same band as a floor rather than a cap, for content that is
+       allowed to grow past it and scroll in the shell's own scroll region. */
+    .mobile-shell-min-height {
+      min-height: calc(100dvh - var(--mobile-header-h) - var(--mobile-tab-bar-h) - var(--safe-bottom));
+      height: auto;
+    }
+
+    /* A bottom sheet's height cap. Without it a generator form taller than the
+       screen overflows off the TOP, where nothing can scroll it back. */
+    .mobile-sheet-cap {
+      max-height: calc(100dvh - var(--safe-top) - 3rem);
+    }
   }
 }

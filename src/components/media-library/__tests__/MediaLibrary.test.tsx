@@ -249,7 +249,7 @@ describe('MediaLibrary', () => {
     const download = screen.getByRole('button', { name: 'Download image' })
     await user.tab()
     expect(download).toHaveFocus()
-    expect(download.parentElement).toHaveClass('group-focus-within:opacity-100')
+    expect(download.parentElement).toHaveClass('lg:group-focus-within:opacity-100')
     expect(download).toHaveClass('focus-visible:ring-2')
   })
 

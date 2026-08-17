@@ -31,9 +31,9 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
       {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
       <ul className="space-y-4">
         {generations.map((g) => (
-          <li key={g.id} className="border border-editorial-rule rounded-md p-4">
+          <li key={g.id} className="border border-editorial-rule rounded-md p-3 lg:p-4">
             <div className="flex items-start justify-between gap-3">
-              <p className="text-sm text-foreground line-clamp-2" title={g.input_text}>
+              <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
                 {g.input_text}
               </p>
               {onDelete && (
@@ -41,9 +41,9 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                   type="button"
                   aria-label="Delete generation"
                   onClick={() => onDelete(g.id)}
-                  className="shrink-0 rounded p-1.5 text-muted-foreground hover:text-destructive"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-destructive lg:h-auto lg:w-auto"
                 >
-                  <Trash2 className="h-4 w-4" />
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </button>
               )}
             </div>

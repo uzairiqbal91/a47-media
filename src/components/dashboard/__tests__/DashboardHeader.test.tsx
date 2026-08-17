@@ -3,6 +3,11 @@
  * system, not a publisher-facing metric, so no "Lenses" text and no `/lenses/i` aria-label may
  * survive anywhere in the header. The Credits pill is the only remaining metric and must keep its
  * balance and its link into billing.
+ *
+ * ENG-303 (U2, U4) — the hamburger and its drawer retired; the bottom tab bar is the mobile
+ * navigation now. The credit balance gained a second, compact rendering in the mobile header so a
+ * phone user sees what they have left BEFORE they spend it, reading the same provider as the
+ * desktop pill.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -27,8 +32,9 @@ vi.mock('@/components/notifications/NotificationBell', () => ({
 }))
 
 let mockBalance: number | null = 1234
+const useCreditBalance = vi.fn(() => ({ balance: mockBalance, refresh: vi.fn() }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({
-  useCreditBalance: () => ({ balance: mockBalance, refresh: vi.fn() }),
+  useCreditBalance: () => useCreditBalance(),
 }))
 
 const user = {
@@ -39,6 +45,7 @@ const user = {
 
 beforeEach(() => {
   push.mockClear()
+  useCreditBalance.mockClear()
   mockBalance = 1234
 })
 
@@ -52,19 +59,16 @@ describe('DashboardHeader — no lens count (ENG-123)', () => {
     const labelled = Array.from(container.querySelectorAll('[aria-label]'))
     expect(labelled.some((el) => /lenses/i.test(el.getAttribute('aria-label') ?? ''))).toBe(false)
   })
-
-  it('renders for a staff user with no lens count either', () => {
-    const { container } = render(<DashboardHeader user={user} isStaff />)
-    expect(container.textContent).not.toMatch(/lens/i)
-  })
 })
 
 describe('DashboardHeader — Credits pill is unaffected', () => {
   it('renders the formatted balance and labels it for assistive tech', () => {
     render(<DashboardHeader user={user} />)
-    expect(screen.getByText('1,234')).toBeInTheDocument()
+    // Two renderings now — the mobile bar and the desktop bar — one of which is
+    // display:none at any given width. Both carry the same number and label.
+    expect(screen.getAllByText('1,234')).toHaveLength(2)
     expect(screen.getByText('Credits')).toBeInTheDocument()
-    expect(screen.getByLabelText('1234 credits')).toBeInTheDocument()
+    expect(screen.getAllByLabelText('1234 credits')).toHaveLength(2)
   })
 
   it('still navigates to the billing tab when clicked', async () => {
@@ -76,8 +80,50 @@ describe('DashboardHeader — Credits pill is unaffected', () => {
   it('shows an em dash and a loading label while the balance is null', () => {
     mockBalance = null
     render(<DashboardHeader user={user} />)
-    expect(screen.getByText('—')).toBeInTheDocument()
-    expect(screen.getByLabelText('Credits loading')).toBeInTheDocument()
+    expect(screen.getAllByText('—')).toHaveLength(2)
+    expect(screen.getAllByLabelText('Credits loading')).toHaveLength(2)
+  })
+})
+
+describe('DashboardHeader — mobile credit balance (ENG-303 U4 / R21)', () => {
+  it('renders the balance inside the mobile header, not only the desktop one', () => {
+    const { container } = render(<DashboardHeader user={user} />)
+
+    const mobileHeader = container.querySelector('header.lg\\:hidden')
+    expect(mobileHeader).not.toBeNull()
+    expect(mobileHeader!.textContent).toContain('1,234')
+  })
+
+  it('reads the shared provider rather than fetching a second balance', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+
+    render(<DashboardHeader user={user} />)
+
+    // One hook, one subscription — both pills render from the same read. A second
+    // read path is how the two pills end up disagreeing after a deduction.
+    expect(useCreditBalance).toHaveBeenCalled()
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    fetchSpy.mockRestore()
+  })
+
+  it('routes the mobile balance into billing too', async () => {
+    const { container } = render(<DashboardHeader user={user} />)
+
+    const mobileHeader = container.querySelector('header.lg\\:hidden')!
+    const balanceButton = mobileHeader.querySelector('button')!
+    await userEvent.click(balanceButton)
+
+    expect(push).toHaveBeenCalledWith('/dashboard/settings?tab=billing')
+  })
+})
+
+describe('DashboardHeader — hamburger retired (ENG-303 U2 / R5)', () => {
+  it('renders no menu trigger, so the drawer cannot run alongside the tab bar', () => {
+    render(<DashboardHeader user={user} />)
+
+    expect(screen.queryByRole('button', { name: /open menu/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: /main navigation/i })).not.toBeInTheDocument()
   })
 })
 

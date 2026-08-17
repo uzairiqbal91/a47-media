@@ -164,7 +164,9 @@ export function ClientConfirmationDialog({
               onChange={(e) => setNote(e.target.value)}
               placeholder="Anything they said worth keeping"
               maxLength={1000}
-              rows={3}
+              minRows={3}
+              maxRows={12}
+              expandLabel="Edit note"
               disabled={isSubmitting}
             />
           </div>

@@ -8,14 +8,21 @@ import { articleDocxFilename, buildArticleDocx, DOCX_MIME_TYPE } from '@/lib/exp
  * Per-article "Download as .docx" (ENG-31, R5/R6). Builds the Word document client-side (the
  * `docx` dep dynamic-imports on first use, so a slow first click is a real state, not a hang),
  * then hands it to the browser via a blob anchor — mirroring `downloadText`'s mechanics.
+ *
+ * `heroImageUrl` is separate from `markdown` because the hero IS separate: it lives on the output
+ * row, not in the body text, so a caller that renders one on screen must hand it in or the
+ * download silently loses the article's main picture. In-body images need no such argument — they
+ * are `![](…)` tokens the builder finds for itself.
  */
 export function DownloadDocxButton({
   markdown,
   title,
+  heroImageUrl,
   className = '',
 }: {
   markdown: string
   title?: string
+  heroImageUrl?: string
   className?: string
 }) {
   const [state, setState] = useState<'idle' | 'working' | 'failed'>('idle')
@@ -24,7 +31,7 @@ export function DownloadDocxButton({
     if (state === 'working') return
     setState('working')
     try {
-      const blob = await buildArticleDocx(markdown, title)
+      const blob = await buildArticleDocx(markdown, title, { heroImageUrl })
       const file = new Blob([blob], { type: DOCX_MIME_TYPE })
       const url = URL.createObjectURL(file)
       const link = document.createElement('a')

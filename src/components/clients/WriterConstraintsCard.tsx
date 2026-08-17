@@ -14,6 +14,11 @@ import {
   type WriterConstraintsConfirmation,
 } from '@/lib/clients/lens-writer-constraints'
 import {
+  guidelineLimitDisagreements,
+  type GuidelineCountableLimits,
+} from '@/lib/clients/guideline-countable-limits'
+import {
+  PLAUSIBLE_ARTICLE_WORDS,
   PLAUSIBLE_PARAGRAPH_SENTENCES,
   PLAUSIBLE_PARAGRAPH_WORDS,
   PLAUSIBLE_SENTENCE_WORDS,
@@ -66,6 +71,14 @@ export type WriterConstraintsState =
       suggestion: WriterConstraintValues
       /** Which of the four the extraction actually recovered — the ones worth checking hardest. */
       suggestedFields: readonly string[]
+      /**
+       * The countable limits stated in the client's OWN §15 (R4, R5, F3).
+       *
+       * Two jobs: it pre-fills the boxes above (server-side, through `prefillFromExtraction`), and
+       * it drives the disagreement notice below. Null when the workspace has no approved guideline
+       * — the card then behaves exactly as it did before this shipped.
+       */
+      statedLimits?: GuidelineCountableLimits | null
     }
   | { ok: false }
 
@@ -105,6 +118,9 @@ interface Draft {
   openingSummaryBulletCount: string
   openingSummaryMaxWordsPerBullet: string
   researchPosture: 'evergreen' | 'current_news'
+  /** §15 U9 — the article word band. Empty string means "this publication states no length". */
+  articleMinWords: string
+  articleMaxWords: string
 }
 
 function draftFrom(state: WriterConstraintsState): Draft {
@@ -134,6 +150,8 @@ function draftFrom(state: WriterConstraintsState): Draft {
         openingSummaryBulletCount: 3,
         openingSummaryMaxWordsPerBullet: 35,
         researchPosture: 'evergreen',
+        articleMinWords: null,
+        articleMaxWords: null,
       }
   return {
     maxSentenceWords: String(values.maxSentenceWords),
@@ -145,6 +163,11 @@ function draftFrom(state: WriterConstraintsState): Draft {
     openingSummaryBulletCount: String(values.openingSummaryBulletCount),
     openingSummaryMaxWordsPerBullet: String(values.openingSummaryMaxWordsPerBullet),
     researchPosture: values.researchPosture,
+    // An unset bound stays an EMPTY BOX, never a 0 or a house number. The box is the difference
+    // between "this publication states no length" and "this publication caps articles at N", and a
+    // number nobody typed would be confirmed as the second.
+    articleMinWords: values.articleMinWords === null ? '' : String(values.articleMinWords),
+    articleMaxWords: values.articleMaxWords === null ? '' : String(values.articleMaxWords),
   }
 }
 
@@ -335,7 +358,29 @@ export function WriterConstraintsCard({
     openingSummaryBulletCount: numeric(draft.openingSummaryBulletCount),
     openingSummaryMaxWordsPerBullet: numeric(draft.openingSummaryMaxWordsPerBullet),
     researchPosture: draft.researchPosture,
+    // An empty box is `null` — no bound — not NaN. `numeric` maps '' to NaN, which the validator
+    // correctly refuses, and refusing an untouched optional field would block every confirmation.
+    articleMinWords: draft.articleMinWords.trim() === '' ? null : numeric(draft.articleMinWords),
+    articleMaxWords: draft.articleMaxWords.trim() === '' ? null : numeric(draft.articleMaxWords),
   })
+
+  /**
+   * Where the boxes currently disagree with the client's own §15 (R5).
+   *
+   * Compared against the DRAFT, not the persisted confirmation, so the notice clears the moment the
+   * operator changes the number — a warning that stays up after you have fixed the thing it warned
+   * about is the kind nobody reads, which is the failure mode this replaces.
+   */
+  const statedDisagreements = state.ok && state.statedLimits
+    ? guidelineLimitDisagreements(state.statedLimits, {
+        maxSentenceWords: numeric(draft.maxSentenceWords),
+        maxParagraphWords: numeric(draft.maxParagraphWords),
+        maxParagraphSentences: numeric(draft.maxParagraphSentences),
+        openingSummaryMaxWordsPerBullet: numeric(draft.openingSummaryMaxWordsPerBullet),
+        articleMinWords: draft.articleMinWords.trim() === '' ? null : numeric(draft.articleMinWords),
+        articleMaxWords: draft.articleMaxWords.trim() === '' ? null : numeric(draft.articleMaxWords),
+      }).filter((d) => Number.isFinite(d.confirmed))
+    : []
 
   async function handleSubmit() {
     if (!parsed.ok || isSubmitting) return
@@ -360,6 +405,8 @@ export function WriterConstraintsCard({
             opening_summary_bullet_count: parsed.values.openingSummaryBulletCount,
             opening_summary_max_words_per_bullet: parsed.values.openingSummaryMaxWordsPerBullet,
             research_posture: parsed.values.researchPosture,
+            article_min_words: parsed.values.articleMinWords,
+            article_max_words: parsed.values.articleMaxWords,
           }),
           signal: AbortSignal.timeout(60_000),
         },
@@ -396,8 +443,10 @@ export function WriterConstraintsCard({
   const numberField = (
     id: string,
     label: string,
-    key: 'maxSentenceWords' | 'maxParagraphSentences' | 'maxParagraphWords' | 'openingSummaryBulletCount' | 'openingSummaryMaxWordsPerBullet',
+    key: 'maxSentenceWords' | 'maxParagraphSentences' | 'maxParagraphWords' | 'openingSummaryBulletCount' | 'openingSummaryMaxWordsPerBullet' | 'articleMinWords' | 'articleMaxWords',
     band: { min: number; max: number },
+    /** Optional fields render a blank box for "no bound", never a zero or a house number. */
+    optional = false,
   ) => (
     <div className="space-y-1">
       <label htmlFor={id} className="font-sans text-xs text-muted-foreground">
@@ -415,7 +464,7 @@ export function WriterConstraintsCard({
         disabled={isSubmitting}
       />
       <p className="font-sans text-xs text-muted-foreground">
-        {band.min}–{band.max}
+        {band.min}–{band.max}{optional ? ' · leave blank for none' : ''}
       </p>
     </div>
   )
@@ -594,6 +643,54 @@ export function WriterConstraintsCard({
               PLAUSIBLE_OPENING_SUMMARY_WORDS,
             )}
           </div>
+          {/*
+            §15 U9 — the article word band. Optional on BOTH bounds: a publication that states no
+            length confirms none, and `validateArticleLength` then checks nothing. A house default
+            here would refuse a client's article on a cap they never agreed to.
+          */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            {numberField(
+              'writer-article-min-words',
+              'Minimum article words',
+              'articleMinWords',
+              PLAUSIBLE_ARTICLE_WORDS,
+              true,
+            )}
+            {numberField(
+              'writer-article-max-words',
+              'Maximum article words',
+              'articleMaxWords',
+              PLAUSIBLE_ARTICLE_WORDS,
+              true,
+            )}
+          </div>
+
+          {/*
+            R5 / F3 — the client's own §15 disagreeing with what is currently in these boxes.
+            SURFACED, never resolved: the operator confirms one value while looking at what the
+            client wrote. Daman Markets' 20-vs-25 word sentence cap sat live and unnoticed for
+            weeks, which is why a warning nobody reads was rejected as the fix.
+          */}
+          {statedDisagreements.length > 0 ? (
+            <div className="rounded-md border border-amber-300 bg-amber-50 p-3">
+              <p className="font-sans text-xs font-semibold text-amber-900">
+                This client&rsquo;s §15 states different numbers
+              </p>
+              <ul className="mt-1.5 space-y-1.5">
+                {statedDisagreements.map((d) => (
+                  <li key={d.field} className="font-sans text-xs text-amber-900">
+                    <span className="font-semibold">{d.label}:</span> their guideline says{' '}
+                    {d.stated}, this card has {d.confirmed}.
+                    <span className="mt-0.5 block italic text-amber-800">&ldquo;{d.line}&rdquo;</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1.5 font-sans text-xs text-amber-800">
+                Nothing is changed for you. Set the value you want and confirm.
+              </p>
+            </div>
+          ) : null}
+
           <div className="space-y-1">
             <label htmlFor="writer-research-posture" className="font-sans text-xs text-muted-foreground">
               Default research style

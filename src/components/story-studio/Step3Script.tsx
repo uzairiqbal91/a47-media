@@ -120,7 +120,9 @@ export function Step3Script({
               <label className="mt-2 block text-xs font-medium text-muted-foreground">Visual description</label>
               <Textarea
                 value={scene.description ?? ''}
-                rows={2}
+                minRows={2}
+                maxRows={10}
+                expandLabel="Edit visual description"
                 maxLength={2000}
                 className="mt-1 text-sm"
                 onChange={e => onEditScene(scene.id, 'description', e.target.value)}
@@ -128,7 +130,9 @@ export function Step3Script({
               <label className="mt-3 block text-xs font-medium text-muted-foreground">Spoken script</label>
               <Textarea
                 value={scene.script_text ?? ''}
-                rows={3}
+                minRows={3}
+                maxRows={16}
+                expandLabel="Edit spoken script"
                 maxLength={10000}
                 className="mt-1 text-sm"
                 onChange={e => onEditScene(scene.id, 'script_text', e.target.value)}

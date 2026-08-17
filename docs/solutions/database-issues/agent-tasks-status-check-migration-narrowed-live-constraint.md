@@ -1,6 +1,7 @@
 ---
 title: A "superset" CHECK-constraint migration silently narrowed the live prod set
 date: 2026-07-24
+last_updated: 2026-08-17
 category: database-issues
 module: agent-runtime
 problem_type: database_issue
@@ -26,7 +27,7 @@ A `DROP CONSTRAINT` / `ADD CONSTRAINT` migration on `public.agent_tasks_status_c
 ## Symptoms
 
 - The migration comment asserted a clean "superset," but the `CHECK` listed **13** values while the LIVE prod constraint (`pg_get_constraintdef`) allowed **16**.
-- The three omitted values — `running`, `waiting`, `needs_reconciliation` — are actively written by an out-of-band durable runtime (live `agent_tasks` rows in `queued`/`dispatching` proved it was running).
+- The three omitted values — `running`, `waiting`, `needs_reconciliation` — are actively written by an out-of-band durable runtime (live `agent_tasks` rows in `queued`/`dispatching` proved a writer for those values existed). Note the limit of that inference: a status proves a write happened, never that the run behind it is progressing — see Related Issues.
 - `ALTER TABLE … ADD CONSTRAINT` **validated fine at review time** (zero current rows violated the narrower set) — the breakage was deferred to the next write of a dropped status, invisible at apply time.
 - The migration was also **unnecessary for its stated goal**: `processing` (the status its commit message said prod was rejecting) is already in the live set — prod had been hand-widened out of band after the original 500.
 
@@ -42,8 +43,10 @@ Probe the live constraint definition first, then write a constraint that is a TR
 
 ```sql
 -- PROBE FIRST (against prod) — do not guess the allowed-set:
---   SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'agent_tasks_status_check';
+--   SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+--     WHERE conrelid = 'public.agent_tasks'::regclass AND contype = 'c';
 --   SELECT DISTINCT status FROM agent_tasks;
+-- Probe by TABLE, never by a single conname — see "Two guards, not one" below.
 
 DO $$
 BEGIN
@@ -65,6 +68,23 @@ EXCEPTION
 END $$;
 ```
 
+### Two guards, not one
+
+`agent_tasks` carries **two** status CHECKs, and this doc originally documented only the outer one.
+`agent_tasks_workflow_status_check` (`supabase/migrations/20260722090000_agent_workflow_production.sql:58-64`)
+pins any row whose `runtime = 'workflow-agent-v1'` to nine states — `queued`, `dispatching`,
+`running`, `waiting`, `cancelling`, `completed`, `failed`, `cancelled`, `needs_reconciliation` —
+and every task created today sets exactly that runtime.
+
+So the 16-value constraint above is the **legacy envelope**, not the live vocabulary; the writer
+side agrees, defining those same nine and nothing else (`src/lib/agent/durable/contracts.ts:8-17`).
+Widening one guard without the other still raises 23514.
+
+Confirmed against production on 2026-08-17: both constraints are present, `agent_tasks_status_check`
+holds all 16 values and `agent_tasks_workflow_status_check` holds the nine. Probing by a single
+`conname` — as the original recipe here did — would have shown the first and missed the second,
+which is this doc's own lesson applied one level up.
+
 Wrapping the `DROP` + `ADD` in a single `DO $$ … $$` block makes them execute as one statement, so the pair is atomic even under a manual per-statement `psql` apply — there is never a window where `agent_tasks` has no status guard, and if the `ADD` ever fails validation the `DROP` rolls back with it.
 
 ## Why This Works
@@ -81,6 +101,8 @@ Wrapping the `DROP` + `ADD` in a single `DO $$ … $$` block makes them execute 
 - **Scrutinize unrelated DDL riding in a feature PR.** This constraint change rode inside a hero-image/watermark PR; a reviewer focused on the feature can skim past a data-integrity DDL change. Split it out, or call it out explicitly so the schema change gets its own scrutiny.
 
 ## Related Issues
+
+- [`../integration-issues/workflow-devkit-step-arg-serialization-rejects-function-options.md`](../integration-issues/workflow-devkit-step-arg-serialization-rejects-function-options.md) — the reciprocal of the status-as-evidence inference above. There, rows sat at `running` with zero completed steps and no error row at all, because the failure preceded the first write. A status is written *before* the work it names, so a row at `running` is evidence a writer ran, never that the run is alive.
 
 - **PR #433** — the multi-agent review caught the narrowing before it shipped; fix merged to main.
 - **It recurred the next day, on the same constraint.** `supabase/migrations/20260724021800_fix_agent_tasks_workflow_status_constraint.sql` had to re-assert the same 16-value union because *"the live constraint drifted after the WorkflowAgent migration and rejected the `acquire_agent_compute_slot` transition from `dispatching` -> `running`"*. Probing once does not immunise a constraint another system's DDL also touches — re-probe on every change, not once per lesson.

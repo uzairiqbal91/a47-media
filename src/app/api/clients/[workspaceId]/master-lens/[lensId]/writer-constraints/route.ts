@@ -9,6 +9,7 @@ import {
   recordConfirmedConstraints,
   validateWriterConstraintValues,
 } from '@/lib/clients/lens-writer-constraints'
+import { PLAUSIBLE_ARTICLE_WORDS } from '@/lib/lens/writer-constraints'
 import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 
 /**
@@ -111,6 +112,9 @@ export async function POST(request: NextRequest, { params }: Params) {
     opening_summary_bullet_count?: unknown
     opening_summary_max_words_per_bullet?: unknown
     research_posture?: unknown
+    target_article_words?: unknown
+    article_min_words?: unknown
+    article_max_words?: unknown
   }
 
   // Shape-checked HERE rather than left to PostgREST. A non-uuid string reaches the database, raises
@@ -130,9 +134,43 @@ export async function POST(request: NextRequest, { params }: Params) {
     openingSummaryBulletCount: body.opening_summary_bullet_count,
     openingSummaryMaxWordsPerBullet: body.opening_summary_max_words_per_bullet,
     researchPosture: body.research_posture,
+    // §15 U9 — both bounds OPTIONAL. Absent or null confirms no band, which checks nothing; the
+    // validator refuses anything else outside PLAUSIBLE_ARTICLE_WORDS rather than clamping it.
+    articleMinWords: body.article_min_words,
+    articleMaxWords: body.article_max_words,
   })
   if (!validated.ok) {
     return NextResponse.json({ error: validated.error }, { status: 400 })
+  }
+
+  // Target article length — validated HERE rather than inside `validateWriterConstraintValues`,
+  // because it is not one of the confirmed four and must not become required alongside them.
+  //
+  // Three inputs, three meanings, and they are genuinely distinct: ABSENT leaves the stored value
+  // alone (someone confirmed the voice rules and never touched length), `null` clears it back to
+  // "this publication states no length", and a number sets it. Collapsing absent and null would make
+  // every confirmation silently wipe a length seeded from the client's own samples.
+  let targetArticleWords: number | null | undefined
+  if (body.target_article_words !== undefined) {
+    if (body.target_article_words === null) {
+      targetArticleWords = null
+    } else if (
+      typeof body.target_article_words !== 'number'
+      || !Number.isInteger(body.target_article_words)
+      || body.target_article_words < PLAUSIBLE_ARTICLE_WORDS.min
+      || body.target_article_words > PLAUSIBLE_ARTICLE_WORDS.max
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            `target_article_words must be null or an integer between ${PLAUSIBLE_ARTICLE_WORDS.min} `
+            + `and ${PLAUSIBLE_ARTICLE_WORDS.max}`,
+        },
+        { status: 400 },
+      )
+    } else {
+      targetArticleWords = body.target_article_words
+    }
   }
 
   // The confirmer's display name, resolved server-side and denormalised onto the row — there is no
@@ -149,6 +187,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     values: validated.values,
     confirmedByUserId: user.id,
     confirmedByName,
+    targetArticleWords,
   })
 
   if (result.status === 'lens_workspace_mismatch') {

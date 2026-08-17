@@ -196,6 +196,15 @@ export type ClientWorkspaceAuditField =
   // value BEFORE its migration does not fail closed — `logProtectedFieldChanges` is best-effort, so
   // the rename would succeed while its audit row was silently rejected.
   | 'name'
+  // ─── New (§15 U7 compliance clearance) ───
+  // Widened in lockstep with the DB CHECK extension migration
+  // 20260817_extend_audit_log_for_guideline_override.sql. Records A47 STAFF publishing a piece
+  // whose Section-15 compliance verdict refuses. DISTINCT from `claim_check_override` on purpose:
+  // the two gates diverge on the outage case (a §15 judge failure publishes, a claim-check judge
+  // failure is not overridable by anyone), and the counts surface has to be able to say which gate
+  // a human waved through. Like `claim_check_override` and unlike `name`, shipping this value
+  // before its migration fails CLOSED — the clearance refuses when its audit write is rejected.
+  | 'guideline_gate_override'
 
 export interface ClientWorkspaceAuditEvent {
   id: string
@@ -351,6 +360,15 @@ export interface Artifact {
   created_at: string
 }
 
+/**
+ * ⚠ THIS ROW TYPE IS HAND-MAINTAINED AND HAS BEEN STALE BEFORE.
+ *
+ * `content_class` existed in the database and in live code for weeks without appearing here, and
+ * nothing failed — reads of `content_outputs` go through hand-written selects behind a double cast
+ * (`src/lib/social/verify-ownership.ts`), so an absent field is invisible to `tsc`. When you add a
+ * column to `content_outputs`, add it here in the same change; a type that silently disagrees with
+ * the table is worse than no type at all.
+ */
 export interface ContentOutput {
   id: string
   run_id: string
@@ -361,6 +379,19 @@ export interface ContentOutput {
   version_number: number
   is_current: boolean
   created_at: string
+  /** Owning client workspace, or NULL for a self-serve piece. Server-owned. */
+  client_workspace_id?: string | null
+  /** Research provenance (#provenance) — server-managed, guarded by a BEFORE INSERT/UPDATE trigger. */
+  sources?: unknown
+  research_derived?: boolean | null
+  /** What the piece EXPECTS of itself: creative | factual | factual_unverified. Server-managed. */
+  content_class?: string | null
+  /** §15 compliance verdict. Server-managed; `violated`/`stale_after_violation` refuse at publish. */
+  guideline_verdict?: string | null
+  /** sha256 over `<id>\n<judged body>` — binds the verdict to the text it judged (KTD13). */
+  guideline_verdict_body_hash?: string | null
+  /** The diagnostic record behind the verdict: both judge passes, the repair, the unenforced list. */
+  guideline_check?: unknown
   infographic_image?: InfographicImageMetadata | null
   carousel_structure?: CarouselStructure | null
   carousel_copy?: CarouselCopy | null
@@ -3609,6 +3640,9 @@ export type Database = {
           client_confirmation_recorded_by: string | null
           client_confirmation_recorded_by_name: string | null
           client_confirmation_note: string | null
+          writer_target_article_words: number | null
+          writer_article_min_words: number | null
+          writer_article_max_words: number | null
           writer_max_sentence_words: number | null
           writer_max_paragraph_sentences: number | null
           writer_max_paragraph_words: number | null
@@ -3637,6 +3671,9 @@ export type Database = {
           client_confirmation_recorded_by?: string | null
           client_confirmation_recorded_by_name?: string | null
           client_confirmation_note?: string | null
+          writer_target_article_words?: number | null
+          writer_article_min_words?: number | null
+          writer_article_max_words?: number | null
           writer_max_sentence_words?: number | null
           writer_max_paragraph_sentences?: number | null
           writer_max_paragraph_words?: number | null
@@ -3665,6 +3702,9 @@ export type Database = {
           client_confirmation_recorded_by?: string | null
           client_confirmation_recorded_by_name?: string | null
           client_confirmation_note?: string | null
+          writer_target_article_words?: number | null
+          writer_article_min_words?: number | null
+          writer_article_max_words?: number | null
           writer_max_sentence_words?: number | null
           writer_max_paragraph_sentences?: number | null
           writer_max_paragraph_words?: number | null

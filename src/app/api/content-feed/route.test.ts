@@ -441,3 +441,57 @@ describe('GET /api/content-feed — error contract', () => {
     expect(body.items[0].creator).toBeNull()
   })
 })
+
+/**
+ * §15 R20 / KTD15 — a blocked piece is visible IN THE FEED, not only in the chat that made it.
+ *
+ * An unattended automation run has no conversation to announce into, so chat alone leaves a blocked
+ * piece invisible until someone attempts a publish — and makes the week-three block-rate criterion
+ * measure a queue nobody works.
+ */
+describe('GET /api/content-feed — §15 clearance visibility (R20)', () => {
+  it('marks a violating piece as awaiting clearance on the card', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem({ guideline_verdict: 'violated' })],
+    })
+    authorize(client)
+    const data = await (await GET(req())).json()
+    expect(data.items[0].awaitingGuidelineClearance).toBe(true)
+    expect(data.items[0].guidelineVerdict).toBe('violated')
+  })
+
+  it('marks a stale_after_violation piece too — it still refuses at publish', async () => {
+    const { client } = makeActorClient({
+      contentOutputs: [coItem({ guideline_verdict: 'stale_after_violation' })],
+    })
+    authorize(client)
+    const data = await (await GET(req())).json()
+    expect(data.items[0].awaitingGuidelineClearance).toBe(true)
+  })
+
+  it.each(['compliant', 'judge_failed', 'not_applicable', null])('does NOT mark a %s piece', async (verdict) => {
+    const { client } = makeActorClient({ contentOutputs: [coItem({ guideline_verdict: verdict })] })
+    authorize(client)
+    const data = await (await GET(req())).json()
+    expect(data.items[0].awaitingGuidelineClearance).toBe(false)
+  })
+
+  it('filters on the VERDICT, not on review_status — the two are independent', async () => {
+    // A piece can be editorially APPROVED and still §15-blocked, which is exactly the state that
+    // needs finding. Filtering on review_status would never surface it.
+    const { client, queries } = makeActorClient({ contentOutputs: [] })
+    authorize(client)
+    await GET(req({ status: 'awaiting_guideline_clearance' }))
+    const primary = queries.find((q) => q.table === 'content_outputs')!
+    expect(primary.in).toContainEqual(['guideline_verdict', ['violated', 'stale_after_violation']])
+    expect(primary.eq.some(([col]) => col === 'review_status')).toBe(false)
+  })
+
+  it('an ordinary status filter is untouched by the new value', async () => {
+    const { client, queries } = makeActorClient({ contentOutputs: [] })
+    authorize(client)
+    await GET(req({ status: 'approved' }))
+    const primary = queries.find((q) => q.table === 'content_outputs')!
+    expect(primary.eq).toContainEqual(['review_status', 'approved'])
+  })
+})

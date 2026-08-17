@@ -1,6 +1,7 @@
-import type { Metadata } from 'next'
+import type { Metadata, Viewport } from 'next'
 import { Analytics } from '@vercel/analytics/next'
 import { fraunces, inter } from './fonts'
+import { THEME_COLOR } from '@/lib/constants/theme-color'
 import './globals.css'
 
 export const metadata: Metadata = {
@@ -31,6 +32,21 @@ export const metadata: Metadata = {
       'max-snippet': -1,
     },
   },
+}
+
+/**
+ * Next already emits `width=device-width, initial-scale=1` as its baseline, so this
+ * export exists for the two things it does NOT emit: `viewport-fit=cover`, without
+ * which `env(safe-area-inset-*)` resolves to 0 on a notched device and the bottom
+ * tab bar sits under the home indicator, and the theme colour an installed launch
+ * paints its system chrome with (matching the mobile header's ink bar).
+ *
+ * Deliberately no `maximumScale` / `userScalable: false` — blocking pinch-zoom
+ * would defeat the accessibility intent behind DESIGN.md §12's touch-target rule.
+ */
+export const viewport: Viewport = {
+  viewportFit: 'cover',
+  themeColor: THEME_COLOR,
 }
 
 export default function RootLayout({

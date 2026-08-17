@@ -132,11 +132,15 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
 
   const modelConfig = AI_VOICE_MODELS[model]
 
+  // KTD4 — no creation sheet and no lifecycle change here. This studio is already a
+  // centred single column with the form above the history and a synchronous generate,
+  // so U10 is sizing only: `<main>`'s own `px-4` is the phone gutter, and the 24px of
+  // inner padding would otherwise leave 240px of content on a 320px screen.
   return (
-    <div className="mx-auto max-w-3xl space-y-8 p-6">
+    <div className="mx-auto max-w-3xl space-y-6 p-0 lg:space-y-8 lg:p-6">
       <header>
         <h1 className="font-serif text-2xl text-foreground flex items-center gap-2">
-          <AudioLines className="h-6 w-6" />
+          <AudioLines className="h-6 w-6" aria-hidden="true" />
           AI Voice
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
@@ -157,15 +161,22 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
         <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Voice</div>
         <div className="flex flex-wrap gap-2">
           {voices.map((v) => (
+            // R4 — the pill and both of its controls reach 44px on touch and keep
+            // their cursor-sized boxes from `lg` up.
             <div
               key={v.id}
-              className={`inline-flex items-center gap-1 rounded-full border pl-3 pr-1.5 py-1 text-xs transition ${
+              className={`inline-flex min-h-[44px] items-center gap-1 rounded-full border pl-3 pr-1.5 py-1 text-xs transition lg:min-h-0 ${
                 voiceId === v.id
                   ? 'border-primary bg-primary/10 text-primary font-medium'
                   : 'border-editorial-rule text-muted-foreground hover:border-foreground/40'
               }`}
             >
-              <button type="button" onClick={() => setVoiceId(v.id)} className="py-0.5">
+              <button
+                type="button"
+                onClick={() => setVoiceId(v.id)}
+                aria-pressed={voiceId === v.id}
+                className="min-h-[44px] py-0.5 lg:min-h-0"
+              >
                 {v.label}
               </button>
               {v.sampleUrl && (
@@ -173,9 +184,11 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
                   type="button"
                   aria-label={`Play ${v.label} sample`}
                   onClick={() => toggleSample(v)}
-                  className="rounded-full p-1 hover:bg-primary/10"
+                  className="flex h-11 w-11 items-center justify-center rounded-full p-1 hover:bg-primary/10 lg:h-auto lg:w-auto"
                 >
-                  {playingSample === v.id ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                  {playingSample === v.id
+                    ? <Square className="h-3 w-3" aria-hidden="true" />
+                    : <Play className="h-3 w-3" aria-hidden="true" />}
                 </button>
               )}
             </div>
@@ -190,10 +203,13 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…"
-          rows={8}
-          className="resize-y"
+          minRows={8}
+          maxRows={24}
+          expandLabel="Edit script"
         />
-        <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
+        {/* Wraps below `sm`: the word/character line and the credit cost do not fit on
+            one row at 320px, and `justify-between` would otherwise squeeze both. */}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className={overCap ? 'text-destructive' : ''}>
             {wordCount.toLocaleString()} words · {trimmedLength.toLocaleString()}/{maxChars.toLocaleString()} characters
             {overCap && ' — over the model limit'}
@@ -204,10 +220,12 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
         </div>
       </section>
 
-      <Button onClick={handleGenerate} disabled={!canSubmit} className="w-full">
+      {/* KTD4 — generation is synchronous here, so this in-place spinner IS the feedback
+          mechanism. `aria-busy` states it for anything not reading the label. */}
+      <Button onClick={handleGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
         {submitting ? (
           <>
-            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+            <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
             Generating… long scripts can take a few minutes
           </>
         ) : (

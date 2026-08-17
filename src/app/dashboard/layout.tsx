@@ -73,7 +73,14 @@ export default async function DashboardLayout({
 
       <DashboardRouteGuard isUnlocked={isUnlocked} />
 
-      <Toaster position="bottom-right" richColors closeButton />
+      <Toaster
+        position="bottom-right"
+        richColors
+        closeButton
+        style={{ zIndex: 60 }}
+        offset={{ bottom: 'var(--toaster-offset-bottom)' }}
+        mobileOffset={{ bottom: 'var(--toaster-offset-bottom)' }}
+      />
     </div>
   )
 }

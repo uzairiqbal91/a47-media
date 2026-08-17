@@ -84,7 +84,9 @@ export function ReelPlanReview({ spec, reelFormat, onApprove, onCancel }: ReelPl
                 <Textarea
                   value={seg.captionText}
                   onChange={e => patch(i, { captionText: e.target.value })}
-                  rows={2}
+                  minRows={2}
+                  maxRows={10}
+                  expandLabel="Edit voiceover"
                   className="text-xs"
                 />
               </div>
@@ -120,7 +122,9 @@ export function ReelPlanReview({ spec, reelFormat, onApprove, onCancel }: ReelPl
                   <Textarea
                     value={seg.brollShot.prompt}
                     onChange={e => patch(i, { brollShot: { ...seg.brollShot!, prompt: e.target.value } })}
-                    rows={2}
+                    minRows={2}
+                    maxRows={10}
+                    expandLabel="Edit b-roll shot"
                     className="text-xs"
                   />
                 </div>

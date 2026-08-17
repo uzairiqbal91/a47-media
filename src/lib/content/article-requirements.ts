@@ -6,6 +6,7 @@
 import { marked } from 'marked'
 
 import type { ArticleRequirements } from '@/lib/lens/writer-constraints'
+import { STRUCTURAL_SOURCES_MARKER } from './sources'
 
 export type ArticleRequirementViolation =
   | { code: 'opening_summary_missing' | 'opening_summary_bullet_count'; actual: number; expected: number }
@@ -233,6 +234,120 @@ export function withoutOpeningSummaryForRepairParity(markdown: string): string {
 export function readerFacingProseIsPreserved(before: string, after: string): boolean {
   return openingSummaryClaimsArePreserved(before, after)
     && residualReaderFacingClaims(before) === residualReaderFacingClaims(after)
+}
+
+/**
+ * ─── §15 U9 — ARTICLE LENGTH, ON ITS OWN PATH ───
+ *
+ * `writer_target_article_words` has always been a PROMPT TARGET with nothing behind it. Run
+ * `3d522cf0` asked for 700 words and produced roughly 1,100, which is why correcting a client's
+ * stored number is not on its own enough: nothing counts what comes back.
+ *
+ * WHY THIS IS DELIBERATELY NOT AN `ArticleRequirementViolation` (KTD9)
+ * -------------------------------------------------------------------
+ * Routing a length violation into {@link validateArticleRequirements} would send it to the repair
+ * arm above, and that arm gates on `readerFacingProseIsPreserved` — byte-identical reader-facing
+ * prose — and THROWS when the repair fails it. A 1,100-to-800-word cut cannot preserve prose by
+ * construction, so every length repair would fail that gate and the piece would be DISCARDED.
+ * Discarding a generated piece is the one thing this work may never do (R11).
+ *
+ * So length is a separate violation type, checked by a separate function, repaired on the §15
+ * path with U3's comparator, and saved whatever happens. Keeping the types distinct is what stops
+ * a future caller folding the two back together by accident.
+ */
+export type ArticleLengthViolation =
+  | { code: 'article_words_over'; actual: number; max: number }
+  | { code: 'article_words_under'; actual: number; min: number }
+
+/** A confirmed word band. Either bound may be absent; both absent means nothing to check. */
+export interface ArticleLengthBand {
+  min: number | null
+  max: number | null
+}
+
+/**
+ * Everything after the canonical Sources footnote, removed before counting.
+ *
+ * At the pipeline seam the check runs BEFORE the append, so this is normally a no-op — but the
+ * same counter is used by the repair loop and by any later caller reading a persisted body, where
+ * the footnote IS present. Counting a client's provenance block against their word cap would
+ * refuse an article for citing its sources.
+ *
+ * Cuts on the STRUCTURAL marker (`---\nSources:`), the exact string `formatSourceFootnote` emits —
+ * never a bare "Sources:" substring, which ordinary prose ("sources familiar with the matter",
+ * "our sources: two officials") can contain.
+ */
+function withoutSourcesFootnote(markdown: string): string {
+  const at = markdown.indexOf(STRUCTURAL_SOURCES_MARKER)
+  return at === -1 ? markdown : markdown.slice(0, at)
+}
+
+function collectCountableText(tokens: readonly MarkdownToken[], out: string[]): void {
+  for (const token of tokens) {
+    // HEADINGS ARE EXCLUDED. A headline is furniture the client counts separately, and including
+    // it would make the same article pass or fail on whether its H1 survived into the body field.
+    if (token.type === 'heading') continue
+    if (token.type === 'paragraph' || token.type === 'text') {
+      const text = readerFacingText(token.text ?? '').replace(/\s+/g, ' ').trim()
+      // A footnote DEFINITION (`[^1]: https://…`) is provenance, not prose.
+      if (text && !/^\[\^[^\]]+\]:/.test(text)) out.push(text)
+      continue
+    }
+    if (token.type === 'list') {
+      for (const item of token.items ?? []) collectCountableText(item.tokens ?? [], out)
+      continue
+    }
+    if (token.type === 'blockquote') collectCountableText(token.tokens ?? [], out)
+    if (token.type === 'table') {
+      for (const row of [token.header ?? [], ...(token.rows ?? [])]) {
+        for (const cell of row) {
+          const text = readerFacingText(cell.text ?? '').replace(/\s+/g, ' ').trim()
+          if (text) out.push(text)
+        }
+      }
+    }
+  }
+}
+
+/**
+ * The article's reader-facing word count: prose, list items, quotes and table cells; NOT headings
+ * and NOT the Sources footnote.
+ *
+ * NEVER THROWS on unparseable markdown — it falls back to a whitespace count over the raw text.
+ * A parse error here would otherwise become a thrown generation, and this check exists on a path
+ * whose whole contract is that it costs a record and never an article.
+ */
+export function countArticleWords(markdown: string): number {
+  const body = withoutSourcesFootnote(markdown)
+  const parts: string[] = []
+  try {
+    collectCountableText(lexMarkdown(body), parts)
+  } catch {
+    return readerWords(body)
+  }
+  return readerWords(parts.join(' '))
+}
+
+/**
+ * Is the article inside the client's confirmed word band?
+ *
+ * Returns at most one violation — over or under, never both — naming the COUNT and the CAP, so the
+ * repair prompt and the operator notice can both say the actual numbers rather than "too long".
+ * An absent bound is not checked; a band with neither bound returns nothing.
+ */
+export function validateArticleLength(
+  markdown: string,
+  band: ArticleLengthBand | null | undefined,
+): ArticleLengthViolation[] {
+  if (!band || (band.min === null && band.max === null)) return []
+  const actual = countArticleWords(markdown)
+  if (band.max !== null && actual > band.max) {
+    return [{ code: 'article_words_over', actual, max: band.max }]
+  }
+  if (band.min !== null && actual < band.min) {
+    return [{ code: 'article_words_under', actual, min: band.min }]
+  }
+  return []
 }
 
 /**

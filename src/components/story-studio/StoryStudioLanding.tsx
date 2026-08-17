@@ -17,7 +17,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
-import { Clapperboard, MoreHorizontal, Pencil, Trash2, Sparkles } from 'lucide-react'
+import { Clapperboard, MoreHorizontal, Pencil, PlayCircle, Trash2, Sparkles } from 'lucide-react'
+import { StorySequencePlayer, type SequenceClip } from './StorySequencePlayer'
 import {
   GENRE_LABELS, IDEA_MAX_CHARS, IDEA_MIN_CHARS, STORY_GENRES,
   DRAMA_SUBGENRES, DRAMA_SUBGENRE_LABELS, CUSTOM_SUBGENRE_LABEL_MAX, SUBGENRE_GUIDANCE_MAX,
@@ -31,6 +32,8 @@ interface ProjectListItem {
   id: string
   name: string
   genre: StoryGenre
+  /** Drives the sequence player's box so it matches the ratio the shots rendered in. */
+  aspect_ratio?: string | null
   created_at: string
   updated_at: string
   story_episodes: Array<{ id: string; episode_number: number; current_step: WizardStep }>
@@ -71,6 +74,9 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
   const [ideaText, setIdeaText] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
+  // R13 — watching the rendered shots, reachable from the list itself.
+  const [loadingClipsFor, setLoadingClipsFor] = useState<string | null>(null)
+  const [sequence, setSequence] = useState<{ clips: SequenceClip[]; aspectRatio: string | null } | null>(null)
 
   // a custom drama type needs a name before we can create (the recipe is optional —
   // a bare label still works, the model infers the conventions).
@@ -159,8 +165,56 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
     }
   }
 
+  /**
+   * Open the sequence player for a project's finished shots.
+   *
+   * The list's server query carries no shots, so this reads the episode's live state —
+   * the same endpoint the wizard and the canvas re-hydrate from — and keeps only the
+   * completed ones, in narrative order (scene → shot).
+   */
+  async function handleWatch(project: ProjectListItem) {
+    const episodeId = project.story_episodes[0]?.id
+    if (!episodeId) {
+      toast.error('This story has no episode yet.')
+      return
+    }
+
+    setLoadingClipsFor(project.id)
+    try {
+      const res = await fetch(`/api/story-studio/episodes/${episodeId}/state`)
+      if (!res.ok) throw new Error('state fetch failed')
+      const data = await res.json() as {
+        scenes: Array<{ id: string; scene_number: number }>
+        shots: Array<{ id: string; scene_id: string; shot_number: number; video_status: string | null; video_url: string | null }>
+      }
+
+      const sceneOrder = new Map((data.scenes ?? []).map(s => [s.id, s.scene_number]))
+      const clips: SequenceClip[] = (data.shots ?? [])
+        .filter(s => s.video_status === 'completed' && s.video_url)
+        .map(s => ({
+          id: s.id,
+          url: s.video_url!,
+          sceneNumber: sceneOrder.get(s.scene_id) ?? 0,
+          shotNumber: s.shot_number,
+        }))
+        .sort((a, b) => a.sceneNumber - b.sceneNumber || a.shotNumber - b.shotNumber)
+
+      if (clips.length === 0) {
+        toast.error('Nothing has rendered yet for this story.')
+        return
+      }
+      setSequence({ clips, aspectRatio: project.aspect_ratio ?? null })
+    } catch {
+      toast.error('Could not load this story’s shots.')
+    } finally {
+      setLoadingClipsFor(null)
+    }
+  }
+
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
+    // No inner gutter below `sm` — `<main>`'s own `px-4` is the phone gutter, and a
+    // second one leaves 240px of content on a 320px screen. Desktop is unchanged.
+    <div className="mx-auto w-full max-w-5xl px-0 py-4 sm:px-6 lg:py-8">
       <div className="flex flex-col gap-4 border-b border-border pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-serif text-3xl text-foreground">Story Studio</h1>
@@ -246,7 +300,9 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                         <Textarea
                           id="custom-drama-recipe"
                           value={customRecipe}
-                          rows={4}
+                          minRows={4}
+                          maxRows={14}
+                          expandLabel="Edit story-type recipe"
                           maxLength={SUBGENRE_GUIDANCE_MAX}
                           placeholder="The setup → the charged/escalating beats → the payoff that defines this type. Click ‘Draft for me’ to generate it from the name, then edit."
                           onChange={e => setCustomRecipe(e.target.value)}
@@ -311,7 +367,9 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                 <Textarea
                   id="story-idea"
                   value={ideaText}
-                  rows={6}
+                  minRows={6}
+                  maxRows={20}
+                  expandLabel="Edit story idea"
                   maxLength={IDEA_MAX_CHARS}
                   placeholder="One line is enough — or paste a full script or novel chapter (up to 50,000 characters)."
                   onChange={e => setIdeaText(e.target.value)}
@@ -348,10 +406,12 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
             const episode = project.story_episodes[0]
             const step = episode?.current_step ?? 'idea'
             return (
-              <li key={project.id} className="group flex items-center gap-4 py-4">
+              // Wraps below `lg`: the title, two badges, a watch control and the actions
+              // menu do not fit one 320px row. Desktop keeps its single line.
+              <li key={project.id} className="group flex flex-wrap items-center gap-x-4 gap-y-2 py-4 lg:flex-nowrap">
                 <button
                   type="button"
-                  className="flex min-w-0 flex-1 flex-col items-start text-left"
+                  className="flex min-w-0 flex-1 basis-full flex-col items-start py-1 text-left lg:basis-auto"
                   onClick={() => router.push(`/dashboard/story-studio/${project.id}`)}
                 >
                   {renamingId === project.id ? (
@@ -376,9 +436,29 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                 </button>
                 <Badge variant="secondary">{GENRE_LABELS[project.genre]}</Badge>
                 <Badge variant={step === 'done' ? 'default' : 'outline'}>{STEP_LABELS[step]}</Badge>
+                {/* R13 — playing the shots that have rendered is the only "watch" this
+                    product offers for a story, and on a phone the editing surfaces that
+                    normally host the player are handed off. So it lives on the list. */}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="min-h-[44px] lg:min-h-0"
+                  onClick={() => handleWatch(project)}
+                  disabled={loadingClipsFor === project.id}
+                >
+                  {loadingClipsFor === project.id
+                    ? <Spinner className="mr-1.5 h-3.5 w-3.5" />
+                    : <PlayCircle className="mr-1.5 h-4 w-4" aria-hidden="true" />}
+                  Watch
+                </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="icon" aria-label="Project actions">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Project actions"
+                      className="h-11 w-11 lg:h-9 lg:w-9"
+                    >
                       <MoreHorizontal className="h-4 w-4" />
                     </Button>
                   </DropdownMenuTrigger>
@@ -395,6 +475,14 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
             )
           })}
         </ul>
+      )}
+
+      {sequence && (
+        <StorySequencePlayer
+          clips={sequence.clips}
+          aspectRatio={sequence.aspectRatio}
+          onClose={() => setSequence(null)}
+        />
       )}
     </div>
   )

@@ -328,7 +328,9 @@ export function InstagramPostModal({
               <Textarea
                 value={caption}
                 onChange={(e) => setCaption(e.target.value)}
-                rows={5}
+                minRows={5}
+                maxRows={12}
+                expandLabel="Edit caption"
                 disabled={disabled}
                 placeholder="Write a caption..."
               />

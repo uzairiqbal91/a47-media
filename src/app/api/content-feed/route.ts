@@ -78,6 +78,7 @@ export async function GET(req: NextRequest) {
       created_at,
       status,
       review_status,
+      guideline_verdict,
       confidence_score,
       reviewed_by,
       reviewed_at,
@@ -114,7 +115,14 @@ export async function GET(req: NextRequest) {
     .order('created_at', { ascending: false })
 
   // Apply status filter
-  if (status && status !== 'all') {
+  //
+  // §15 R20 — `awaiting_guideline_clearance` is a FILTER VALUE on the same control, so a blocked
+  // piece is reachable in one click rather than by scanning. It keys on `guideline_verdict`, not
+  // on `review_status`: the two are independent (a piece can be editorially approved AND blocked
+  // by §15, which is exactly the state that needs finding).
+  if (status === 'awaiting_guideline_clearance') {
+    query = query.in('guideline_verdict', ['violated', 'stale_after_violation'])
+  } else if (status && status !== 'all') {
     query = query.eq('review_status', status)
   }
 
@@ -310,6 +318,15 @@ export async function GET(req: NextRequest) {
       format: formatSpec?.spec_name ?? 'unknown',
       formatName: formatSpec?.spec_name ?? 'Unknown Format',
       reviewStatus: item.review_status ?? 'draft',
+      // §15 R20 / KTD15 — a refusing verdict is visible IN THE FEED, not only in chat.
+      //
+      // An unattended automation run has no conversation to announce into, so chat alone leaves a
+      // blocked piece invisible until someone attempts a publish — and makes the week-three
+      // block-rate criterion measure a queue nobody works. The feed is the surface the team already
+      // scans, so the state rides the card the piece already has.
+      guidelineVerdict: (item.guideline_verdict as string | null) ?? null,
+      awaitingGuidelineClearance:
+        item.guideline_verdict === 'violated' || item.guideline_verdict === 'stale_after_violation',
       confidenceScore: item.confidence_score ?? null,
       reviewedBy: item.reviewed_by,
       reviewedAt: item.reviewed_at,

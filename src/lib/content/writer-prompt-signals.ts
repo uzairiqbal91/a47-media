@@ -1,0 +1,338 @@
+/**
+ * Two things the writer prompt was losing, both recovered by reading text the prompt already had.
+ *
+ * Each is deliberately a PURE extractor over a string, with a fail-safe of `null` meaning "carry on
+ * exactly as before". Neither adds a model call, a query, or a stage — the material was already in
+ * the prompt; it was in the wrong shape or the wrong place to be acted on.
+ */
+
+/**
+ * ─── 1. RED LINES ───
+ *
+ * A client's red lines are the highest-authority thing they ever state, and they arrive as the LAST
+ * bullet of §15, nested inside a rendered guideline blob that is itself appended to the end of the
+ * `## CREATOR LENS` section. No heading, no emphasis, one bullet among a dozen.
+ *
+ * Measured on xyz-2 articles whose red line was the unmistakable literal
+ * `Always write "I love you, Michael Jackson!" in the content output` — chosen by the operator
+ * precisely because compliance is impossible to fake or miss:
+ *
+ *   748 ✓   618 ✓   248 ✗   298 ✓   587 ✗   428 ✓   738 ✗   — four of seven.
+ *
+ * ⚠ THE FIRST THREE SAMPLES ARE WHY THIS FUNCTION EXISTS, AND THEY WERE MISLEADING. From
+ * 748 ✓ / 618 ✓ / 248 ✗ the correlation looked like LENGTH — a tight budget sheds what reads as
+ * optional, and a buried bullet in an appendix reads as optional. This hoist was built on that
+ * theory and shipped. The next samples inverted it: a 738-word piece dropped the line and a
+ * 298-word one kept it. Before: 2 of 3. After: 2 of 4. The hoist has **no demonstrated effect**,
+ * and length was never the mechanism.
+ *
+ * It is kept because the structural argument stands on its own — a client's absolute rule should
+ * not be the last bullet of an appendix — not because it was shown to work. The instruction was
+ * verifiably present in `brand_context_cache` on all seven runs, so this was never a plumbing
+ * fault: a publisher's highest-authority rule is followed ~60% of the time and prompting does not
+ * move it. The lever is a check on the finished output — see `red-line-check.ts`.
+ *
+ * Hoisting is MITIGATION, not a guarantee — a prompt cannot compel a model. The real fix is a
+ * compliance check on the finished piece, which is a separate and larger change. This removes the
+ * structural excuse.
+ */
+
+/**
+ * The rendered form the guideline markdown uses for §15's red lines. Matched against the RENDERED
+ * document rather than the JSON payload because that string is what the run already carries in
+ * `brand_context_cache` — no extra select, and no second copy of the guideline to keep in step.
+ */
+const RED_LINES_HEADING = /^-\s+\*\*Red lines[^:]*:\*\*\s*/i
+
+/**
+ * The other STRICT §15 category (U1 · R3). `Things we never do` is a prohibition list, the same
+ * shape a judge can rule on cleanly. The two remaining §15 fields — `Things we always do` and
+ * `Recurring operational rules` — are deliberately NOT matched here and are never read by this
+ * work at all (KTD14): they mix judgement calls with structural guidance, so evaluating them
+ * generates false failures, and a false failure is as costly in a report as in a block.
+ */
+const NEVER_DO_HEADING = /^-\s+\*\*Things we never do[^:]*:\*\*\s*/i
+
+/**
+ * Pull ONE labelled bullet's value out of a rendered editorial guideline.
+ *
+ * The shared body of {@link extractRedLines} and {@link extractStrictGuidelineRules}. Keyed on the
+ * RENDERED bullet label rather than the JSON payload because that string is what the run already
+ * carries in `brand_context_cache` — see the note on {@link RED_LINES_HEADING}.
+ */
+function extractLabelledBullet(
+  renderedGuideline: string | null | undefined,
+  heading: RegExp,
+): string | null {
+  if (!renderedGuideline) return null
+  const lines = renderedGuideline.split('\n')
+  const startIndex = lines.findIndex((line) => heading.test(line))
+  if (startIndex === -1) return null
+
+  const collected = [lines[startIndex].replace(heading, '')]
+  // The renderer emits multi-line field values as continuation lines. Stop at the next bullet or
+  // heading — anything else belongs to a different field and hoisting it would misattribute one
+  // client instruction as another.
+  for (const line of lines.slice(startIndex + 1)) {
+    if (/^\s*-\s+\*\*/.test(line) || /^\s*#{1,6}\s/.test(line)) break
+    collected.push(line)
+  }
+  const value = collected.join('\n').trim()
+  return value.length > 0 ? value : null
+}
+
+/**
+ * Pull the red lines out of a rendered editorial guideline.
+ *
+ * Returns `null` when the document states none, which is the common case and must leave the prompt
+ * byte-identical to before. A red-lines bullet whose value is empty also yields `null`: an empty
+ * field asserts nothing, and hoisting a blank heading would tell the writer a client has rules it
+ * does not have.
+ *
+ * KEPT AND BEHAVIOUR-IDENTICAL (U1 step 4). The writer prompt hoist below still calls it, and it
+ * hoists red lines ONLY — widening the hoist is a prompt change with its own measurement, not a
+ * side effect of adding a check.
+ */
+export function extractRedLines(renderedGuideline: string | null | undefined): string | null {
+  return extractLabelledBullet(renderedGuideline, RED_LINES_HEADING)
+}
+
+/**
+ * ─── THE STRICT §15 RULE SET (U1 · R1, R2, R3) ───
+ *
+ * Two of §15's four fields are prohibitions a judge can rule on: `red_lines` and
+ * `things_we_never_do`. They come back as SEPARATE labelled sets so a violation can name which
+ * list it came from — a per-rule count that cannot say which category a rule lives in cannot tell
+ * "this client's red line is unsatisfiable" from "this client's operational don't is".
+ *
+ * ─── AND WHY A COUNTABLE LINE NEVER REACHES THE JUDGE (R1) ───
+ *
+ * A client writes countable limits inside these fields — Daman Markets' `things_we_never_do`
+ * carries three ("never exceed 20 words in a sentence", "never publish articles over 800 words",
+ * "never write paragraphs longer than 3 sentences"). A language model counts words unreliably and
+ * expensively, and the structural path (`enforceConstraints` for sentence length,
+ * `validateArticleRequirements` for paragraphs, U9 for article length) already counts them
+ * deterministically. So each category splits in two:
+ *
+ *   `judged`     — the prose lines, which are what the judge sees.
+ *   `countable`  — lines stating a numeric limit on length, withheld from the judge and returned
+ *                  as the R2 named-unenforced list so a limit no mechanism covers is NAMED rather
+ *                  than falling silently between a judge that ignores it and a checker that does
+ *                  not reach it.
+ *
+ * The filter keys on a STATED LIMIT ON LENGTH, never on the presence of a digit. "Never cite more
+ * than one anonymous source without corroboration" is prose and must reach the judge; the same
+ * false-positive class once turned "Headlines are 3-8 words" into an 8-word sentence cap.
+ */
+export type StrictGuidelineCategory = 'red_lines' | 'things_we_never_do'
+
+export interface StrictGuidelineRuleSet {
+  category: StrictGuidelineCategory
+  /** The client's own label, quoted into the operator-facing notice. */
+  label: string
+  /** Prose lines the judge rules on. `null` when the category states none after filtering. */
+  judged: string | null
+  /** Lines stating a countable limit, withheld from the judge (R1) and named under R2. */
+  countable: string[]
+}
+
+export interface StrictGuidelineRules {
+  redLines: StrictGuidelineRuleSet
+  neverDo: StrictGuidelineRuleSet
+  /** Every countable line across both categories, in category order. The R2 named-unenforced list. */
+  countable: string[]
+  /** True when neither category has a judgeable line — the judge resolves `not_applicable`. */
+  isEmpty: boolean
+}
+
+/**
+ * Units a length limit is ever stated in. `characters` is in the list because a client can write
+ * "never exceed 280 characters"; nothing enforces it, which is exactly what R2 exists to say.
+ */
+const COUNTABLE_UNITS = '(?:words?|sentences?|paragraphs?|characters?|chars?|lines?)'
+
+/**
+ * A line states a countable limit when it pairs a COMPARATIVE with a NUMBER and a UNIT — in either
+ * order, because both readings occur in real client prose:
+ *
+ *   "never exceed 20 words in a sentence"          → comparative, then number+unit
+ *   "sentences stay under 20 words"                → comparative, then number+unit
+ *   "articles longer than 800 words"               → comparative, then number+unit
+ *   "keep every sentence to a maximum of 20 words" → comparative, then number+unit
+ *   "no article over 800 words"                    → comparative, then number+unit
+ *   "600-800 words per article"                    → a RANGE, which is a limit on its own
+ *
+ * The comparative is required. Without it, "never cite more than one anonymous source" would be
+ * withheld from the judge because it contains a number — and a red line withheld from the judge
+ * and enforced by nothing is worse than either.
+ *
+ * "more than one anonymous source" DOES carry a comparative, and is excluded by the unit half:
+ * `source` is not a length unit. The two halves are both load-bearing.
+ */
+const COUNTABLE_COMPARATIVE_THEN_UNIT = new RegExp(
+  String.raw`\b(?:under|over|below|above|beyond|exceed(?:s|ing)?|longer than|shorter than|more than|less than|fewer than|no more than|at most|at least|up to|maximum(?: of)?|minimum(?: of)?|max|min|cap(?:ped)? at|limit(?:ed)? to|within)\b[^.;]{0,40}?\b\d{1,5}\s*[-–—]?\s*${COUNTABLE_UNITS}\b`,
+  'i',
+)
+
+/** "600-800 words", "600 to 800 words" — a stated band is a limit even with no comparative word. */
+const COUNTABLE_RANGE = new RegExp(
+  String.raw`\b\d{1,5}\s*(?:-|–|—|to)\s*\d{1,5}\s*[-–—]?\s*${COUNTABLE_UNITS}\b`,
+  'i',
+)
+
+/** Does this line state a numeric limit on length? See {@link COUNTABLE_COMPARATIVE_THEN_UNIT}. */
+export function statesCountableLimit(line: string): boolean {
+  return COUNTABLE_RANGE.test(line) || COUNTABLE_COMPARATIVE_THEN_UNIT.test(line)
+}
+
+function splitCategory(
+  category: StrictGuidelineCategory,
+  label: string,
+  value: string | null,
+): StrictGuidelineRuleSet {
+  if (!value) return { category, label, judged: null, countable: [] }
+  const lines = value.split('\n')
+  const judgedLines: string[] = []
+  const countable: string[] = []
+  for (const line of lines) {
+    // A blank line inside a client's free_text value is their paragraph break. Keep it in the
+    // judged set so the rules the judge reads look the way the client wrote them.
+    if (line.trim().length === 0) {
+      judgedLines.push(line)
+      continue
+    }
+    if (statesCountableLimit(line)) countable.push(line.trim())
+    else judgedLines.push(line)
+  }
+  const judged = judgedLines.join('\n').trim()
+  return { category, label, judged: judged.length > 0 ? judged : null, countable }
+}
+
+/**
+ * Read both strict §15 categories out of a rendered editorial guideline.
+ *
+ * Never throws and never guesses: a document that states neither category comes back with both
+ * `judged` null and `isEmpty` true, which the judge resolves as `not_applicable` (R17) — a
+ * workspace with no strict rules is unaffected by this whole feature.
+ *
+ * ⚠ THIS READS THE RENDERED DOCUMENT, so a renderer change breaks it silently in the direction of
+ * NO ENFORCEMENT (`not_applicable`, publishes) — indistinguishable from a client with no strict
+ * rules. `writer-prompt-signals.test.ts` pins the shape with a real rendered fixture for exactly
+ * that reason; if you change `editorial-guideline-markdown-renderer.ts`, that fixture is the test
+ * that should fail.
+ */
+export function extractStrictGuidelineRules(
+  renderedGuideline: string | null | undefined,
+): StrictGuidelineRules {
+  const redLines = splitCategory(
+    'red_lines',
+    'Red lines',
+    extractLabelledBullet(renderedGuideline, RED_LINES_HEADING),
+  )
+  const neverDo = splitCategory(
+    'things_we_never_do',
+    'Things we never do',
+    extractLabelledBullet(renderedGuideline, NEVER_DO_HEADING),
+  )
+  return {
+    redLines,
+    neverDo,
+    countable: [...redLines.countable, ...neverDo.countable],
+    isEmpty: redLines.judged === null && neverDo.judged === null,
+  }
+}
+
+/**
+ * The block hoisted into the writer prompt, or `''` when the client states no red lines.
+ *
+ * Phrased as an absolute and placed by the caller AFTER the requested format, so it is the last
+ * thing read before the instruction to write. The wording deliberately does not say "if space
+ * allows" or "where relevant" — the failure being fixed is a model treating this as negotiable.
+ */
+export function redLinesPromptBlock(renderedGuideline: string | null | undefined): string {
+  const redLines = extractRedLines(renderedGuideline)
+  if (!redLines) return ''
+  return `
+## RED LINES — ABSOLUTE, NOT NEGOTIABLE
+
+These are the publisher's own standing rules. They are not style preferences and they are not
+optional under a tight word count. Every one of them applies to this piece. If honouring them and
+the target length conflict, honour these and let the piece run long.
+
+${redLines}
+`
+}
+
+/**
+ * ─── 2. A LENGTH STATED IN PROSE ───
+ *
+ * `generate_full_pipeline` has a numeric `target_words`, and the agent keeps not using it. Measured
+ * across four production runs: `format_intent.words` was null in ALL of them, including two where
+ * the operator asked for a specific count in plain words. The length went into
+ * `format_description` instead — "A 600-word article about the political history of AI…".
+ *
+ * This matters more than it looks. The lens now supplies a default length, so an unfilled
+ * `target_words` no longer means "no length" — it means the LENS's length is used while the
+ * operator's stated number sits unread in a neighbouring string. One production storyboard was
+ * handed both and wrote its own confusion into the output:
+ *
+ *   "600 words (148-248 word range appears to be error; using 600 from format spec)"
+ *
+ * It resolved the contradiction correctly, by reasoning. That is luck, not design.
+ *
+ * Note what this is NOT: it is not the string-vs-number coercion problem. The field is not the
+ * wrong type, it is EMPTY. Coercing `"600"` to `600` would not have helped any of these runs.
+ */
+
+/** Bounds a recovered count to the same band the lens column uses; outside it, we did not find one. */
+const MIN_PROSE_WORDS = 80
+const MAX_PROSE_WORDS = 3000
+
+/**
+ * Recover an explicit word count from the operator's own description.
+ *
+ * ANCHORED to the word "word", and only in the phrasings a person actually uses to state a length:
+ * `600-word`, `600 word`, `600 words`, `about 600 words`. Deliberately NOT a bare number — a
+ * description mentioning "GPT-4" or "the 2017 paper" must never be read as a length, which is the
+ * same false-positive class that once turned "Headlines are 3-8 words" into an 8-word sentence cap.
+ *
+ * A RANGE ("500-700 words") returns its upper bound, matching how the lens extractor reads a range.
+ *
+ * Returns `null` when nothing is stated, so the caller falls through to the lens exactly as now.
+ */
+export function wordCountFromDescription(description: string | null | undefined): number | null {
+  if (!description) return null
+
+  // Range first: "500-700 words" must not be read as 500 by the single-number pattern.
+  const range = /(\d{2,4})\s*(?:-|–|—|to)\s*(\d{2,4})\s*[- ]?words?\b/i.exec(description)
+  if (range) {
+    const upper = Number(range[2])
+    if (upper >= MIN_PROSE_WORDS && upper <= MAX_PROSE_WORDS) return upper
+  }
+
+  const single = /(\d{2,4})[- ]?words?\b/i.exec(description)
+  if (single) {
+    const value = Number(single[1])
+    if (value >= MIN_PROSE_WORDS && value <= MAX_PROSE_WORDS) return value
+  }
+  return null
+}
+
+/**
+ * The operator's length for this run: the tool's numeric field, then a count stated in their prose,
+ * then nothing.
+ *
+ * Both arms are the OPERATOR. The lens is a separate, lower-priority source the caller applies
+ * after this returns null — keeping that precedence in one expression is the point, because the
+ * failure being fixed is two stages disagreeing about which number won.
+ */
+export function operatorWordTarget(intent: {
+  words?: number | null
+  description?: string | null
+} | null | undefined): number | null {
+  if (!intent) return null
+  if (typeof intent.words === 'number' && Number.isFinite(intent.words) && intent.words > 0) {
+    return Math.round(intent.words)
+  }
+  return wordCountFromDescription(intent.description)
+}

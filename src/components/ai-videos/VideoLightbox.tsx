@@ -213,45 +213,53 @@ export function VideoLightbox({
   const timestamp = new Date(video.created_at).toLocaleString()
 
   return (
+    // R11 — the overlay scrolls on a phone rather than pushing the action bar off, and
+    // every control keeps a 44px hit area. `fixed` (not `absolute`) on the chrome so the
+    // close and nav controls stay reachable while the content behind them scrolls.
     <div
-      className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center"
+      className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex items-center justify-center overflow-y-auto py-4 lg:py-0"
       onClick={onClose}
     >
       {/* Close button */}
       <button
         onClick={onClose}
-        className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10"
+        aria-label="Close video viewer"
+        className="fixed top-4 right-4 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:h-auto lg:w-auto lg:p-2"
       >
-        <X className="h-5 w-5" />
+        <X className="h-5 w-5" aria-hidden="true" />
       </button>
 
       {/* Navigation arrows — hidden when refining */}
       {!isRefining && hasPrev && (
         <button
           onClick={(e) => { e.stopPropagation(); goPrev() }}
-          className="absolute left-4 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10"
+          aria-label="Previous video"
+          className="fixed left-2 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:left-4 lg:h-auto lg:w-auto lg:p-2"
         >
-          <ChevronLeft className="h-6 w-6" />
+          <ChevronLeft className="h-6 w-6" aria-hidden="true" />
         </button>
       )}
       {!isRefining && hasNext && (
         <button
           onClick={(e) => { e.stopPropagation(); goNext() }}
-          className="absolute right-4 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10"
+          aria-label="Next video"
+          className="fixed right-2 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors z-10 lg:absolute lg:right-4 lg:h-auto lg:w-auto lg:p-2"
         >
-          <ChevronRight className="h-6 w-6" />
+          <ChevronRight className="h-6 w-6" aria-hidden="true" />
         </button>
       )}
 
-      {/* Main container — side by side when refining */}
+      {/* Main container. Refinement mode is side-by-side from `lg` up and STACKED below
+          it: the panel is a fixed 380px, so a row at 390px pushes the video off-screen
+          entirely. `flex-col lg:flex-row` is the fallback that was missing. */}
       <div
-        className={`flex ${isRefining ? 'flex-row gap-4 max-w-[95vw] w-full max-h-[85vh]' : 'flex-col items-center'}`}
+        className={`flex my-auto ${isRefining ? 'flex-col lg:flex-row gap-4 max-w-[95vw] w-full lg:max-h-[85vh]' : 'flex-col items-center'}`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Left side: Video + info */}
-        <div className={`flex flex-col ${isRefining ? 'flex-1 min-w-0 overflow-y-auto' : 'items-center max-h-[90vh] overflow-y-auto'}`}>
+        <div className={`flex flex-col ${isRefining ? 'flex-1 min-w-0 lg:overflow-y-auto' : 'items-center lg:max-h-[90vh] lg:overflow-y-auto'}`}>
           {/* Video / status display */}
-          <div className={isRefining ? 'flex-1 flex items-center justify-center' : 'max-w-[90vw] max-h-[70vh] flex items-center justify-center'}>
+          <div className={isRefining ? 'flex-1 flex items-center justify-center' : 'max-w-[92vw] max-h-[50dvh] lg:max-w-[90vw] lg:max-h-[70vh] flex items-center justify-center'}>
             {isProcessing ? (
               <div className="w-80 h-52 bg-white/5 border border-white/10 rounded-lg flex flex-col items-center justify-center gap-3 text-center p-6">
                 <Loader2 className="h-10 w-10 text-white/60 animate-spin" />
@@ -282,8 +290,8 @@ export function VideoLightbox({
                 playsInline
                 preload="auto"
                 className={isRefining
-                  ? 'max-w-full max-h-[60vh] object-contain rounded-lg'
-                  : 'max-w-[90vw] max-h-[70vh] object-contain rounded-lg'
+                  ? 'max-w-full max-h-[40dvh] lg:max-h-[60vh] object-contain rounded-lg'
+                  : 'max-w-[92vw] max-h-[50dvh] lg:max-w-[90vw] lg:max-h-[70vh] object-contain rounded-lg'
                 }
               />
             ) : null}
@@ -426,7 +434,7 @@ export function VideoLightbox({
               )
             })()}
 
-            <div className="flex items-center gap-3 text-xs text-white/50">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-white/50">
               <span>{timestamp}</span>
               <span>&middot;</span>
               <span>{index + 1} / {videos.length}</span>
@@ -436,28 +444,29 @@ export function VideoLightbox({
               </span>
             </div>
 
-            {/* Action bar */}
-            <div className="inline-flex items-center gap-1 bg-muted/50 backdrop-blur-xl rounded-full px-3 py-2 border border-border">
+            {/* Action bar — wraps below `lg`; five buttons in a non-wrapping row run
+                straight off a 390px screen, taking Delete with them. */}
+            <div className="inline-flex flex-wrap items-center gap-1 bg-muted/50 backdrop-blur-xl rounded-2xl px-3 py-2 border border-border lg:flex-nowrap lg:rounded-full">
               {isCompleted && pinnedUrl && (
                 isIOS() ? (
                   <a href={pinnedUrl} target="_blank" rel="noopener noreferrer">
-                    <Button size="sm" variant="ghost" className="text-xs text-white hover:text-white hover:bg-white/10">
+                    <Button size="sm" variant="ghost" className="min-h-[44px] text-xs text-white hover:text-white hover:bg-white/10 lg:min-h-0">
                       <Download className="h-3.5 w-3.5 mr-1.5" />
                       Save
                     </Button>
                   </a>
                 ) : (
-                  <Button size="sm" variant="ghost" onClick={handleDownload} className="text-xs text-white hover:text-white hover:bg-white/10">
+                  <Button size="sm" variant="ghost" onClick={handleDownload} className="min-h-[44px] text-xs text-white hover:text-white hover:bg-white/10 lg:min-h-0">
                     <Download className="h-3.5 w-3.5 mr-1.5" />
                     Download
                   </Button>
                 )
               )}
-              <Button size="sm" variant="ghost" onClick={handleCopyPrompt} className="text-xs text-white hover:text-white hover:bg-white/10">
+              <Button size="sm" variant="ghost" onClick={handleCopyPrompt} className="min-h-[44px] text-xs text-white hover:text-white hover:bg-white/10 lg:min-h-0">
                 <Copy className="h-3.5 w-3.5 mr-1.5" />
                 {copied ? 'Copied!' : 'Copy Prompt'}
               </Button>
-              <Button size="sm" variant="ghost" onClick={handleRetry} className="text-xs text-white hover:text-white hover:bg-white/10">
+              <Button size="sm" variant="ghost" onClick={handleRetry} className="min-h-[44px] text-xs text-white hover:text-white hover:bg-white/10 lg:min-h-0">
                 <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
                 Reuse Prompt
               </Button>
@@ -477,7 +486,7 @@ export function VideoLightbox({
                 </Button>
               )}
               {isProcessing && (
-                <Button size="sm" variant="ghost" onClick={() => onDelete(video.id)} className="text-xs text-white hover:text-white hover:bg-white/10">
+                <Button size="sm" variant="ghost" onClick={() => onDelete(video.id)} className="min-h-[44px] text-xs text-white hover:text-white hover:bg-white/10 lg:min-h-0">
                   <X className="h-3.5 w-3.5 mr-1.5" />
                   Cancel
                 </Button>
@@ -558,7 +567,9 @@ function RefinementPanel({
     && isReuploadReady
 
   return (
-    <div className="w-[380px] shrink-0 flex flex-col bg-card border border-border rounded-xl overflow-hidden max-h-[85vh]">
+    // Full width below `lg` (where it stacks under the video), the fixed 380px column
+    // from `lg` up. A `w-[380px] shrink-0` at 390px is what pushed the video off-screen.
+    <div className="w-full lg:w-[380px] shrink-0 flex flex-col bg-card border border-border rounded-xl overflow-hidden max-h-[60dvh] lg:max-h-[85vh]">
       <div className="px-4 py-3 border-b border-border flex items-center gap-2">
         <button
           type="button"

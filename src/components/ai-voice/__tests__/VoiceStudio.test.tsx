@@ -108,3 +108,50 @@ describe('VoiceStudio', () => {
     expect(scriptBox()).toHaveValue('Ujian gagal.')
   })
 })
+
+/**
+ * ENG-303 U10 — the phone pass (R2, R6, R23). KTD4 rules out a creation sheet here and
+ * leaves the synchronous generate lifecycle alone, so what is left to assert is that the
+ * in-place spinner is still the feedback mechanism and still says so out loud.
+ *
+ * `Test expectation`: padding, tab-bar clearance and legibility at 320px are CSS-only
+ * outcomes, unassertable under jsdom with `css: false` — the Verification Contract's
+ * viewport sweep covers them.
+ */
+describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubGlobal('fetch', vi.fn())
+  })
+
+  it('keeps the in-progress state on the generate button, with an accessible name', async () => {
+    let release: (value: unknown) => void = () => {}
+    ;(fetch as ReturnType<typeof vi.fn>).mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve
+      })
+    )
+
+    setup()
+    fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
+    fireEvent.click(generateButton())
+
+    const busy = await screen.findByRole('button', { name: /generating/i })
+    expect(busy).toHaveAttribute('aria-busy', 'true')
+
+    release({ ok: false, status: 500, json: async () => ({ error: 'nope' }) })
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+  })
+
+  it('leaves the voice picker fully operable — label and sample are separate controls', () => {
+    render(
+      <VoiceStudio
+        voices={[{ ...VOICES[0], sampleUrl: 'https://example.test/s.mp3' }]}
+        initialGenerations={[]}
+      />
+    )
+
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /play female 1 sample/i })).toBeInTheDocument()
+  })
+})

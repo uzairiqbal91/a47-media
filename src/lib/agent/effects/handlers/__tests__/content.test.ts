@@ -4,7 +4,9 @@ import {
   CONTENT_PIPELINE_OPERATIONS,
   createContentEffectHandlers,
   resolveGenerationLensId,
+  postGuidelineNotice,
   resolveResearchPosture,
+  settleFailedPipelineRun,
   type ContentEffectCapabilities,
 } from '../content'
 import {
@@ -304,6 +306,9 @@ describe('content effect handlers', () => {
             lens_type: 'master',
             json_payload: null,
             created_at: null,
+            writer_target_article_words: null,
+            writer_article_min_words: null,
+            writer_article_max_words: null,
             writer_max_sentence_words: 20,
             writer_max_paragraph_sentences: 4,
             writer_max_paragraph_words: 45,
@@ -664,5 +669,259 @@ describe('content effect handlers', () => {
       articleId: 'article-1',
       researchPosture: 'evergreen',
     })
+  })
+})
+
+/**
+ * The durable path's missing half.
+ *
+ * Before this, a refused generation left `runs.status` at `generating` (the direct tool path has
+ * settled it since March; this path never inherited that) and left NO record of why, because tool
+ * results are not persisted and `historyToModelMessages` drops every row that is not
+ * `role in (user, agent) AND message_type = 'text'`. One turn later the agent had nothing to read
+ * and invented an error that does not exist in this repo.
+ */
+describe('settleFailedPipelineRun', () => {
+  function stubClient() {
+    const runUpdates: Array<Record<string, unknown>> = []
+    const runFilters: Array<Record<string, unknown>> = []
+    const inserts: Array<Record<string, unknown>> = []
+    const client = {
+      from(table: string) {
+        if (table === 'runs') {
+          const filters: Record<string, unknown> = {}
+          const chain = {
+            update(values: Record<string, unknown>) {
+              runUpdates.push(values)
+              return chain
+            },
+            eq(column: string, value: unknown) {
+              filters[column] = value
+              runFilters.push({ ...filters })
+              return chain
+            },
+            then(resolve: (v: unknown) => unknown) {
+              return Promise.resolve({ error: null }).then(resolve)
+            },
+          }
+          return chain
+        }
+        return {
+          async insert(values: Record<string, unknown>) {
+            inserts.push(values)
+            return { error: null }
+          },
+        }
+      },
+    }
+    return { client, runUpdates, runFilters, inserts }
+  }
+
+  it('marks the run failed, records the reason, and CASes on generating', async () => {
+    const { client, runUpdates, runFilters, inserts } = stubClient()
+    const api = effects({ prepare: { runId: RUN_ID } })
+
+    await settleFailedPipelineRun(
+      context('generate_full_pipeline', 'generate-content', {}, api),
+      client as never,
+      new Error('Final content contained an unverified Sources block; no content was saved.'),
+    )
+
+    expect(runUpdates).toEqual([{
+      status: 'failed',
+      skip_reason: 'Final content contained an unverified Sources block; no content was saved.',
+    }])
+    // The CAS matters as much as the write: a run the success path already settled must not be
+    // reopened as a failure by a later, slower error.
+    expect(runFilters.at(-1)).toEqual({ id: RUN_ID, status: 'generating' })
+
+    expect(inserts).toHaveLength(1)
+    expect(inserts[0]).toMatchObject({
+      role: 'agent',
+      message_type: 'text',
+      conversation_id: '70000000-0000-4000-8000-000000000007',
+    })
+    // `message_type: 'text'` on an `agent` row is the ONLY shape `historyToModelMessages` keeps.
+    // A `system`/`error` row would be written, rendered, and then silently dropped from the next
+    // turn's context — which is the exact failure this exists to end.
+    expect(String(inserts[0].content)).toContain('unverified Sources block')
+  })
+
+  it('still records the reason when prepare itself failed and there is no run', async () => {
+    const { client, runUpdates, inserts } = stubClient()
+    const api = effects({})
+
+    await settleFailedPipelineRun(
+      context('generate_full_pipeline', 'prepare', {}, api),
+      client as never,
+      new Error('House Lens not found or archived'),
+    )
+
+    expect(runUpdates).toEqual([])
+    expect(inserts).toHaveLength(1)
+    expect(String(inserts[0].content)).toContain('House Lens not found or archived')
+  })
+
+  it('never throws its own error over the pipeline error the caller is about to rethrow', async () => {
+    const api = effects({ prepare: { runId: RUN_ID } })
+    const brokenClient = {
+      from() {
+        throw new Error('database is gone')
+      },
+    }
+
+    await expect(settleFailedPipelineRun(
+      context('generate_full_pipeline', 'generate-content', {}, api),
+      brokenClient as never,
+      new Error('the real failure'),
+    )).resolves.toBeUndefined()
+  })
+})
+
+/**
+ * The wiring, not the function.
+ *
+ * The tests above would all have passed while `settleFailedPipelineRun` sat uncalled — which is the
+ * precise shape of the original defect: the direct tool path HAD this behaviour, the durable path
+ * did not call it, and no test asserted a caller. `serviceClientFromContext` yields no client in a
+ * unit test, so the database writes are unobservable here; the observable proof that the settle path
+ * ran is the extra `getPriorCheckpoint('prepare')` it makes to find the run.
+ */
+describe('a failing pipeline operation routes through the settle path', () => {
+  it('settles after generate-content throws, and still rethrows the pipeline error', async () => {
+    const caps = capabilities()
+    caps.generateContent = vi.fn(async () => {
+      throw new Error('Final content contained an unverified Sources block; no content was saved.')
+    })
+    const api = effects({ prepare: { runId: RUN_ID } })
+
+    await expect(
+      createContentEffectHandlers(caps).generate_full_pipeline!(
+        context('generate_full_pipeline', 'generate-content', {}, api),
+      ),
+    ).rejects.toThrow('unverified Sources block')
+
+    expect(api.markFailed).toHaveBeenCalledOnce()
+    const prepareLookups = (api.getPriorCheckpoint as ReturnType<typeof vi.fn>).mock.calls
+      .filter(([key]) => key === 'prepare')
+    expect(prepareLookups).toHaveLength(2)
+  })
+
+  it('leaves a failing research_topic alone — it owns no run to settle', async () => {
+    const caps = capabilities()
+    caps.research = vi.fn(async () => {
+      throw new Error('research provider is down')
+    })
+    const api = effects({})
+
+    await expect(
+      createContentEffectHandlers(caps).research_topic!(
+        context('research_topic', 'research', { topic: 'Oil and the UAE' }, api),
+      ),
+    ).rejects.toThrow('research provider is down')
+
+    expect(api.markFailed).toHaveBeenCalledOnce()
+    expect(api.getPriorCheckpoint).not.toHaveBeenCalled()
+  })
+})
+
+
+/**
+ * §15 R15 / KTD15 — the operator notice.
+ *
+ * Best-effort ALWAYS: the piece is persisted before this runs, and the plan is explicit that a lost
+ * notice never undoes a saved piece. The other property under test is what it stays SILENT about —
+ * announcing a compliant verdict would train the operator to ignore the one message that matters.
+ */
+describe('postGuidelineNotice', () => {
+  function stubClient(failInsert = false) {
+    const inserts: Array<Record<string, unknown>> = []
+    const client = {
+      from() {
+        return {
+          async insert(values: Record<string, unknown>) {
+            inserts.push(values)
+            if (failInsert) throw new Error('insert exploded')
+            return { error: null }
+          },
+        }
+      },
+    }
+    return { client, inserts }
+  }
+
+  const VIOLATED = {
+    verdict: 'violated',
+    violations: [
+      { redLine: 'Never call anything a game-changer.', reason: 'It does, twice.', category: 'red_lines' },
+      { redLine: 'Never name a minor.', reason: 'A 14-year-old is named.', category: 'things_we_never_do' },
+    ],
+    lengthViolations: [{ code: 'article_words_over', actual: 1100, max: 800 }],
+    repair: { attempted: true, accepted: false, outcome: 'fidelity_refused' },
+  }
+
+  it('names every broken rule, its list, and what the repair did', async () => {
+    const { client, inserts } = stubClient()
+    await postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      VIOLATED,
+    )
+    expect(inserts).toHaveLength(1)
+    const content = inserts[0].content as string
+    expect(content).toContain('Never call anything a game-changer.')
+    expect(content).toContain('Never name a minor.')
+    expect(content).toContain('red lines')
+    expect(content).toContain('things we never do')
+    // The countable rule no judge ruled on is announced too, with its numbers.
+    expect(content).toContain('1100 words')
+    expect(content).toContain('800-word maximum')
+    // And whether the repair resolved it — the operator acts differently on each of the three.
+    expect(content).toMatch(/rejected because it would have changed a fact/i)
+    // It says the piece was SAVED. A notice that reads like a failure sends the operator looking
+    // for content that is sitting right there, blocked.
+    expect(content).toMatch(/saved/i)
+    // The workspace and task ids come from the trusted context, never from the model.
+    expect(inserts[0].workspace_id).toBeDefined()
+    expect(inserts[0].task_id).toBeDefined()
+  })
+
+  it.each(['compliant', 'judge_failed', 'not_applicable'])('says NOTHING for a %s verdict', async (v) => {
+    const { client, inserts } = stubClient()
+    await postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      { ...VIOLATED, verdict: v },
+    )
+    expect(inserts).toEqual([])
+  })
+
+  it('says nothing when the check did not run at all', async () => {
+    const { client, inserts } = stubClient()
+    await postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      undefined,
+    )
+    expect(inserts).toEqual([])
+  })
+
+  it('SWALLOWS an insert failure — a lost notice never undoes a saved piece', async () => {
+    const { client } = stubClient(true)
+    await expect(postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      VIOLATED,
+    )).resolves.toBeUndefined()
+  })
+
+  it('distinguishes "no correction was attempted" from "a correction did not stick"', async () => {
+    const { client, inserts } = stubClient()
+    await postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      { ...VIOLATED, repair: null },
+    )
+    expect(inserts[0].content as string).toMatch(/No correction was attempted/i)
   })
 })

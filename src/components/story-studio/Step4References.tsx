@@ -125,7 +125,9 @@ export function Step4References({
               </div>
               <Textarea
                 value={ref.description}
-                rows={3}
+                minRows={3}
+                maxRows={12}
+                expandLabel="Edit reference description"
                 maxLength={2000}
                 className="mt-3 text-xs"
                 disabled={generating}

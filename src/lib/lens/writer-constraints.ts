@@ -73,6 +73,37 @@ export const HOUSE_DEFAULTS: { maxSentenceWords: number; maxParagraphSentences: 
 export const PLAUSIBLE_SENTENCE_WORDS = { min: 5, max: 60 }
 export const PLAUSIBLE_PARAGRAPH_SENTENCES = { min: 1, max: 10 }
 export const PLAUSIBLE_PARAGRAPH_WORDS = { min: 20, max: 200 }
+/**
+ * Band for a whole ARTICLE, not a sentence — and the same numbers the DB CHECK enforces
+ * (`20260816_lens_target_article_words.sql`), pinned equal by a test so the two cannot drift.
+ *
+ * The floor rejects a workspace whose "samples" were pasted fragments (three live rows average
+ * 32-33 words); the ceiling rejects a test workspace that pasted whole reports (4,240). Both are
+ * left NULL rather than clamped: a clamp turns "we do not know" into a confident number, which is
+ * the behaviour this whole column exists to remove.
+ */
+export const PLAUSIBLE_ARTICLE_WORDS = { min: 80, max: 3000 }
+
+/**
+ * A target length as the writer should be TOLD it, rather than a bare average.
+ *
+ * A single number reads as a quota and produces stilted padding or truncation near the boundary;
+ * publications write to a range. ±25% around the measured mean turns xyz-2's 198 into "about
+ * 150-250 words" — which is, exactly, what that client's own deleted §5 stated for its dominant
+ * format. The samples and the client's written policy independently agree, which is the strongest
+ * evidence available that the band is the right shape.
+ */
+export function articleWordBand(target: number): { min: number; max: number } {
+  const spread = Math.round(target * 0.25)
+  return { min: Math.max(1, target - spread), max: target + spread }
+}
+
+/** "about 150-250 words" — the one phrasing every stage uses, so no two prompts disagree. */
+export function articleLengthPhrase(target: number | null | undefined): string | null {
+  if (typeof target !== 'number' || !Number.isFinite(target) || target <= 0) return null
+  const band = articleWordBand(Math.round(target))
+  return `about ${band.min}-${band.max} words`
+}
 export const PLAUSIBLE_OPENING_SUMMARY_WORDS = { min: 10, max: 80 }
 
 export type ResearchPosture = 'evergreen' | 'current_news'
@@ -269,6 +300,38 @@ export interface ResolvedWriterConstraints {
   articleRequirements?: ArticleRequirements
   /** The approved research style bound to that same confirmed version. */
   researchPosture?: ResearchPosture
+  /**
+   * Target article length in words, or null when the lens states none.
+   *
+   * DELIBERATELY OUTSIDE {@link DerivedConstraints}. That object is the four voice rules the
+   * enforcement loop consumes and rewrites prose against; length is guidance for the WRITER and the
+   * storyboard, never something a post-processing gate should chop a finished piece to fit. Putting
+   * it in `constraints` is all it would take for a future caller to enforce it by accident.
+   *
+   * Also read INDEPENDENTLY of confirmation, unlike the four. Those default to house values until a
+   * person confirms them, because a wrong sentence cap rewrites a client's prose. This is seeded
+   * from the client's own measured samples and merely shapes a prompt line, so gating it on a
+   * confirmation click would leave every workspace null and change nothing on day one.
+   *
+   * Optional, like `articleRequirements` and `researchPosture` beside it, so a caller building a
+   * constraints object for the prompt BLOCK (which makes no length claim) need not supply one.
+   * Absent and null mean the same thing to every reader — {@link articleLengthPhrase} maps both to
+   * "state no length" — so there is no third state to get wrong.
+   */
+  targetArticleWords?: number | null
+  /**
+   * The CONFIRMED article word band (§15 U9), or null when this publication confirmed none.
+   *
+   * Distinct from {@link targetArticleWords} beside it, and the distinction is the whole point: a
+   * target is what the writer is ASKED for and nothing reads back; a band is what the finished
+   * piece is COUNTED against. Run `3d522cf0` asked for 700 and shipped ~1,100, which is why
+   * correcting a client's stored target could never on its own honour their stated cap.
+   *
+   * Gated on a confirmation, unlike the target: a band REFUSES a client's article at publish, and
+   * refusing on a number nobody agreed to is the thing `HOUSE_DEFAULT_CONSTRAINTS` exists to
+   * prevent. Absent and null mean the same thing — check nothing.
+   */
+  articleLength?: { min: number | null; max: number | null } | null
 }
 
 /**
@@ -689,6 +752,11 @@ export const HOUSE_RESOLVED_CONSTRAINTS: ResolvedWriterConstraints = {
   provenance: 'house',
   confirmationCoverage: null,
   confirmedForVersionId: null,
+  // There is no house default length, and there must not be one. The four voice rules can fall back
+  // because a sentence cap is a floor of craft every publication shares; "how long is an article" is
+  // pure editorial identity, and a house number would be this system inventing the same figure the
+  // storyboard was inventing — just earlier, and with more authority.
+  targetArticleWords: null,
 }
 
 /**

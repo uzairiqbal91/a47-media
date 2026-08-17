@@ -8,7 +8,10 @@ import { VideoGeneratorForm, type VideoGeneratorFormHandle } from './VideoGenera
 import { VideoHistoryList } from './VideoHistoryList'
 import { VideoRefinementChat } from './VideoRefinementChat'
 import { FloatingProcessingIndicator } from '@/components/shared/FloatingProcessingIndicator'
+import { CreationSheet, type CreationSubmit } from '@/components/dashboard/CreationSheet'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
+import { submitAccepted, submitRefused, type SubmitResult } from '@/lib/dashboard/submit-result'
 import type { AiVideoGeneration, ModelId } from '@/lib/ai/ai-video-models'
 
 export interface SubmitFormData {
@@ -49,6 +52,8 @@ const creditFormatter = new Intl.NumberFormat(
 
 export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcurrent }: AiVideoStudioProps) {
   const { balance: displayCredits } = useCreditBalance()
+  const isPhone = useIsPhoneViewport()
+  const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [videos, setVideos] = useState<AiVideoGeneration[]>(initialVideos)
   const [hasMore, setHasMore] = useState(initialHasMore)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
@@ -99,7 +104,13 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
 
         attempts++
         if (attempts < maxAttempts) {
-          await cancellableSleep(60_000, signal)
+          try {
+            await cancellableSleep(60_000, signal)
+          } catch {
+            // Aborted — the only thing this rejects with. Unhandled, it escapes `pollJob`,
+            // which nothing awaits, and surfaces as an unhandled rejection on every unmount.
+            break
+          }
         }
       }
 
@@ -132,11 +143,16 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Returns whether the job was ACCEPTED. The form clears its prompt and every upload only
-  // on a true here — a rejection (402/429/413/any !ok) must leave the operator's inputs,
-  // including multi-MB motion references, exactly where they were.
-  async function handleSubmit(formData: SubmitFormData, meta?: SubmitMetadata): Promise<boolean> {
-    if (isSubmitting) return false
+  // Returns the submit-result contract (KTD12). The form clears its prompt and every upload
+  // only on an acceptance — a rejection (402/429/413/any !ok) must leave the operator's
+  // inputs, including multi-MB motion references, exactly where they were.
+  //
+  // It does NOT toast. The reason is in the return value now, because the phone creation
+  // sheet has to render it inside itself: the toast corner is exactly where the on-screen
+  // keyboard and the tab bar both sit. `submitAndToast` below restores the toast for every
+  // caller that has no sheet to render into, so desktop is unchanged.
+  async function submitGeneration(formData: SubmitFormData, meta?: SubmitMetadata): Promise<SubmitResult> {
+    if (isSubmitting) return submitRefused('A generation is already being submitted.')
     setIsSubmitting(true)
     setRetryData(null)
 
@@ -152,31 +168,30 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
 
       if (res.status === 402) {
         const { error, required } = await res.json()
-        toast.error(error ?? 'Insufficient credits', {
-          description: required ? `This generation requires ${required} credits.` : undefined,
-        })
-        return false
+        return submitRefused(
+          error ?? 'Insufficient credits',
+          required ? `This generation requires ${required} credits.` : undefined
+        )
       }
 
       if (res.status === 429) {
         const { error } = await res.json().catch(() => ({ error: 'Too many requests' }))
-        toast.error(error ?? 'Too many requests', {
-          description: 'Check your active videos in the gallery above.',
-        })
-        return false
+        return submitRefused(
+          error ?? 'Too many requests',
+          'Check your active videos in the gallery above.'
+        )
       }
 
       if (res.status === 413) {
-        toast.error('Upload too large', {
-          description: 'One of your files exceeds the size limit. Compress or resize it and try again.',
-        })
-        return false
+        return submitRefused(
+          'Upload too large',
+          'One of your files exceeds the size limit. Compress or resize it and try again.'
+        )
       }
 
       if (!res.ok) {
         const { error } = await res.json().catch(() => ({ error: 'Unknown error' }))
-        toast.error(error ?? 'Failed to start generation')
-        return false
+        return submitRefused(error ?? 'Failed to start generation')
       }
 
       const body = await res.json()
@@ -202,10 +217,23 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       setVideos(prev => [...optimisticVideos, ...prev])
       ids.forEach(id => pollJob(id))
       // Credit balance updates flow from the Realtime subscription on the credits row.
-      return true
+      return submitAccepted()
     } finally {
       setIsSubmitting(false)
     }
+  }
+
+  /**
+   * The submit path for every caller with no creation sheet to render a refusal into —
+   * the desktop left panel, the lightbox's refined re-generate, the refinement chat on
+   * desktop. Rebuilds the exact two-line toast those callers have always shown.
+   */
+  // Deliberately not memoised: it closes over `isSubmitting`, and a `useCallback([])`
+  // here would freeze that at `false` and let a double-tap submit twice.
+  async function submitAndToast(formData: SubmitFormData, meta?: SubmitMetadata): Promise<SubmitResult> {
+    const result = await submitGeneration(formData, meta)
+    if (!result.accepted) toast.error(result.reason, { description: result.detail })
+    return result
   }
 
   async function handleDelete(id: string) {
@@ -239,17 +267,25 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       model: video.model,
       options: video.options,
     })
+    setIsRefining(false)
+    // On a phone the prefilled form lives in the creation sheet, so retry has to open it —
+    // otherwise the prompt is loaded into a form the user cannot see.
+    if (isPhone) setIsCreateOpen(true)
     // Focus the prompt textarea in the left panel (no window.scrollTo in split layout)
     setTimeout(() => formRef.current?.focusPrompt(), 50)
-  }, [])
+  }, [isPhone])
 
   const handleRefine = useCallback((video: AiVideoGeneration) => {
     setRefinementVideo(video)
     setIsRefining(true)
-  }, [])
+    // Same reason as retry: on a phone the refinement chat is a sheet, not a side panel.
+    if (isPhone) setIsCreateOpen(true)
+  }, [isPhone])
 
   function handleSubmitRefined(video: AiVideoGeneration, prompt: string, options: Record<string, unknown>) {
-    handleSubmit(
+    // Raised from inside the lightbox, which covers the whole screen and has no creation
+    // sheet open behind it — so the toast, not the sheet, is where a refusal belongs.
+    submitAndToast(
       { prompt, model: video.model, options },
       { parentVideoId: video.id }
     )
@@ -278,7 +314,14 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     }
   }
 
-  function handleRefineComplete(prompt: string, options: Record<string, unknown>, action: 'prefill' | 'generate') {
+  function handleRefineComplete(
+    prompt: string,
+    options: Record<string, unknown>,
+    action: 'prefill' | 'generate',
+    /** On a phone the refinement chat lives inside the creation sheet, so its refusals
+     *  render there. Absent on desktop, where `submitAndToast` is the path. */
+    viaSheet?: CreationSubmit
+  ) {
     if (!refinementVideo) return
 
     if (action === 'prefill') {
@@ -287,10 +330,13 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
       setRefinementVideo(null)
       setTimeout(() => formRef.current?.focusPrompt(), 50)
     } else {
-      handleSubmit(
-        { prompt, model: refinementVideo.model, options },
-        { parentVideoId: refinementVideo.id }
-      )
+      const payload = { prompt, model: refinementVideo.model, options }
+      const meta = { parentVideoId: refinementVideo.id }
+      if (viaSheet) {
+        viaSheet(() => submitGeneration(payload, meta))
+      } else {
+        submitAndToast(payload, meta)
+      }
       setIsRefining(false)
       setRefinementVideo(null)
     }
@@ -301,8 +347,94 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
     setRefinementVideo(null)
   }, [])
 
+  const resultsList = (
+    <VideoHistoryList
+      videos={videos}
+      onDelete={handleDelete}
+      onRetry={handleRetry}
+      onRefine={handleRefine}
+      onSubmitRefined={handleSubmitRefined}
+      availableSlots={availableSlots}
+      hasMore={hasMore}
+      isLoadingMore={isLoadingMore}
+      onLoadMore={handleLoadMore}
+    />
+  )
+
+  // ── PHONE: results first, creation in a sheet over them (R7, R8, KD1) ──
+  //
+  // A branch, not a `lg:` class: the desktop split-pane's 380px control panel must not
+  // MOUNT here, or the generator form runs twice — once behind `display:none` and once
+  // inside the sheet — with two sets of uploads and two prompt states (KTD11).
+  //
+  // No pinned viewport-height box and no inner scroll region: `<main>` is the one scroll
+  // container on a phone, and it already reserves the tab bar via `mobile-nav-clearance`.
+  // `mobile-shell-min-height` is a floor, not a cap, so a long list grows instead of
+  // clipping under the bar — which is what the old `h-[calc(100vh-80px)]` did here.
+  if (isPhone) {
+    return (
+      <div className="flex flex-col mobile-shell-min-height bg-background text-foreground">
+        {/* No negative margins here. Pulling this header out to the page edge with
+            `-mx-4` is exactly the idiom that produced the split-pane clipping bugs in
+            this component family; the header simply sits inside `<main>`'s padding. */}
+        <div className="sticky top-0 z-10 border-b border-border bg-background/95 py-3 backdrop-blur-sm">
+          <div className="flex items-center gap-3">
+            <h2 className="font-display text-lg font-semibold text-foreground">My videos</h2>
+            {videos.length > 0 && (
+              <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+                {videos.length}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* The credit balance moved to the shared mobile header (U4/R21) — it is visible
+            before the user opens this page's creation sheet, not only beside its results. */}
+        <div className="flex-1 py-4">{resultsList}</div>
+
+        <CreationSheet
+          open={isCreateOpen}
+          onOpenChange={setIsCreateOpen}
+          title={isRefining && refinementVideo ? 'Refine video' : 'New video'}
+          description={
+            isRefining && refinementVideo
+              ? 'Adjust the prompt, then generate again.'
+              : 'Describe the shot you want.'
+          }
+          triggerLabel="Create video"
+        >
+          {(submit) =>
+            isRefining && refinementVideo ? (
+              <VideoRefinementChat
+                video={refinementVideo}
+                onComplete={(prompt, options, action) =>
+                  handleRefineComplete(prompt, options, action, submit)
+                }
+                onBack={handleRefineBack}
+                availableSlots={availableSlots}
+              />
+            ) : (
+              <VideoGeneratorForm
+                ref={formRef}
+                onSubmit={(formData) => submit(() => submitGeneration(formData))}
+                isSubmitting={isSubmitting}
+                prefillData={retryData}
+                availableSlots={availableSlots}
+              />
+            )
+          }
+        </CreationSheet>
+      </div>
+    )
+  }
+
+  // ── DESKTOP: the split-pane, unchanged ──
+  // `hidden lg:flex`, not a bare `flex`: the hook reports desktop for the first render,
+  // so a phone would otherwise PAINT this split-pane — the exact broken layout this work
+  // removes — for however long hydration takes. The class hides it from a phone before
+  // the hook has spoken; `lg:flex` leaves desktop identical.
   return (
-    <div className="flex h-[calc(100vh-80px)] bg-background text-foreground">
+    <div className="hidden lg:flex h-[calc(100vh-80px)] bg-background text-foreground">
       {/* ── LEFT PANEL ── */}
       <div className="w-[380px] flex-shrink-0 border-r border-border flex flex-col bg-card">
         {isRefining && refinementVideo ? (
@@ -315,7 +447,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
         ) : (
           <VideoGeneratorForm
             ref={formRef}
-            onSubmit={handleSubmit}
+            onSubmit={submitAndToast}
             isSubmitting={isSubmitting}
             prefillData={retryData}
             availableSlots={availableSlots}
@@ -357,17 +489,7 @@ export function AiVideoStudio({ initialVideos, initialHasMore = false, maxConcur
 
         {/* Scrollable gallery */}
         <div ref={galleryRef} className="flex-1 overflow-y-auto px-6 py-5">
-          <VideoHistoryList
-            videos={videos}
-            onDelete={handleDelete}
-            onRetry={handleRetry}
-            onRefine={handleRefine}
-            onSubmitRefined={handleSubmitRefined}
-            availableSlots={availableSlots}
-            hasMore={hasMore}
-            isLoadingMore={isLoadingMore}
-            onLoadMore={handleLoadMore}
-          />
+          {resultsList}
         </div>
 
         <FloatingProcessingIndicator

@@ -107,12 +107,14 @@ second; ENG-158, ENG-140 and the Story Studio / Reels audits stay queued.
 |---|---|---|
 | **L1** | Per-article | What changed between generation and approval on *this* piece |
 | **L2** | Per-workspace | Approved vs rejected across a client's whole history, plus rejection reasons |
-| **L3** | **Cross-workspace — one shared pool** | Every workspace's content improves every other's |
+| **L3** | **Platform-wide store — staff-only, no workspace read path** | Abstract craft failure classes from reviewed content |
 
-The stated goal: *the more content we push out, the better future content should be.*
+The stated goal remains: *the more content we push out, the better A47's platform-quality
+tooling can become.* Phase 1 stores safe signals for future evals, prompt-kit work and reviewer
+calibration; it does not change what any client workspace generates.
 
-L1 and L2 are the operator plan's R9/R10 and carry no new risk. **L3 is a deliberate reversal
-of an existing decision — see §4.**
+L1 and L2 remain the operator plan's R9/R10: workspace-scoped, visible and operator-approved.
+L3 is a separate store-first data plane with a one-way write boundary — see §4.
 
 ### Uzair — output quality
 
@@ -134,9 +136,9 @@ cycle.
 
 ---
 
-## 4. Risk recorded: L3 pools client material across workspaces
+## 4. Decision recorded: L3 stores craft signals without a workspace read path
 
-**This reverses a standing decision, and the last attempt was deleted from the product.**
+**Decision (2026-08-02): the 2026-07-26 shared-pool direction is retracted.**
 
 The operator plan's key decision reads: *"Learning is per-workspace, visible, and
 operator-approved. No silent memory, no auto-drift, no cross-workspace leakage — Brand RAG's
@@ -144,22 +146,21 @@ cross-client leak is the cautionary precedent."* Brand RAG was removed outright 
 after leaking across clients; `/dashboard/brand-rag` is a redirect stub today and CLAUDE.md
 carries a do-not-rebuild note.
 
-**Decision (2026-07-26, user-directed):** L3 pools everything — all workspaces learn from all
-content. Chosen over craft-only pooling (abstract patterns cross, client material never
-does), over anonymised examples, and over dropping L3.
+L3 now records only abstract craft metadata in the staff-only `platform_learning_signals`
+store. A workspace rejection may write a stable failure class plus audit provenance, but the
+platform row contains no raw content, rejection copy, House or Master Lens, brand-kit material,
+Editorial Guideline, prompt, or source material.
 
-Three things that follow, recorded so they are decided rather than discovered:
+Four consequences are fixed:
 
-1. **A leak is invisible from inside the feature.** Nothing errors when client A's phrasing
-   surfaces in client B's draft. The failure is noticed by a client reading their own
-   competitor's cadence in their own masthead — which is the worst possible detection path.
-2. **This is a contractual question, not only a technical one.** If two A47 clients are
-   competing publishers, a shared pool means one masthead's material shapes the other's
-   output regardless of how well the engineering is done. **Confirm with whoever signs client
-   agreements before L3 ships.** No technical safeguard resolves this one.
-3. **L3 should ship last and behind a switch.** L1 and L2 deliver most of the compounding
-   with none of the exposure. Sequencing L3 last keeps the valuable, uncontroversial part
-   from being held up by the contentious part — and leaves a kill path if a client asks.
+1. **Workspace generation never reads L3.** Platform signals are not injected into agent
+   context, Editorial Guidelines, Master Lens, reviewer prompts, or any generation path.
+2. **ENG-39 remains the workspace memory contract.** Applied rules are filtered by workspace,
+   require operator approval, and cannot be influenced by another workspace's platform signal.
+3. **Phase 1 is store-first.** Platform evals, prompt kits, reviewer calibration, and any other
+   consumer require a follow-up ticket; none is smuggled into this capture work.
+4. **Writes retain a kill path.** `PLATFORM_LEARNING_STORE_ENABLED=false` disables platform
+   capture without breaking the rejection action or the workspace learning loop.
 
 ---
 
@@ -183,7 +184,7 @@ flowchart TB
     E142[ENG-142 · offline backtest]
     E143[ENG-143 · four-lens reviewer]
     E39[ENG-39 · learning loop L1/L2]
-    L3[L3 · cross-workspace pool]
+    L3[L3 · platform signal store]
   end
 
   subgraph DEP["Deprioritised · publishing spine"]

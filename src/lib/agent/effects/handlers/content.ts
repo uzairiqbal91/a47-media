@@ -113,6 +113,8 @@ export interface ContentEffectCapabilities {
     isCarousel?: boolean
     isAudio?: boolean
     contentData?: Record<string, unknown>
+    /** §15 (R15) — the compliance verdict, announced in chat by the wrapper below. */
+    guideline?: GuidelineChatNotice
   }>
   runCompliance: (
     input: {
@@ -225,6 +227,158 @@ function stringArg(args: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/**
+ * Settle a `runs` row the pipeline just threw out of, and say why in the chat it came from.
+ *
+ * The direct tool path has done the first half since March (`agent-tools.ts`, "Mark run as failed
+ * to prevent orphaned 'generating' rows"). The durable path — the only path chat has used since the
+ * 2026-07-23 cutover — decomposes that same pipeline into checkpointed operations and inherited
+ * none of it, so a refused generation left `runs.status` at `generating` until
+ * `/api/cron/reap-stranded-tasks` swept it 15+ minutes later. The operator watched a spinner for
+ * work that had already died — twice over, because the agent retried into the same refusal and the
+ * second corpse looked identical to the first.
+ *
+ * The chat note is the half that was never anywhere. `historyToModelMessages` keeps only
+ * `role in (user, agent) AND message_type = 'text'`, and tool results are not persisted at all, so
+ * the reason reaches the model inside the failing turn and is GONE by the next one. Asked "what's
+ * the technical issue?" one turn later, the agent had no record to read and invented a fluent,
+ * plausible, entirely fictional one — "Angle selection failed: All angles were rejected during
+ * quality review", a string that exists nowhere in this repo, naming a stage that had demonstrably
+ * succeeded (the run had a selected angle, a storyboard, and 2,115 tokens of finished article).
+ * A confident wrong diagnosis costs an operator more than a blunt "it failed" does, so the reason
+ * is now written where the next turn will read it, in the shape the graphics queue already uses for
+ * its own out-of-band notices.
+ *
+ * Best-effort throughout: this runs on a path that is ALREADY failing, and nothing it does may
+ * replace the pipeline error its caller is about to rethrow.
+ */
+export async function settleFailedPipelineRun(
+  context: AgentEffectHandlerContext,
+  client: SupabaseClient,
+  error: unknown,
+): Promise<void> {
+  const reason = error instanceof Error ? error.message : String(error)
+
+  let runId: string | null = null
+  try {
+    const prepare = await context.effects.getPriorCheckpoint('prepare')
+    const candidate = (prepare as { runId?: unknown } | null)?.runId
+    if (typeof candidate === 'string' && candidate) runId = candidate
+  } catch {
+    // `prepare` itself failed, so there is no run to settle. The notice below still applies.
+  }
+
+  if (runId) {
+    try {
+      // CAS on `generating`, for the reaper's reason: never overwrite a terminal status that a
+      // later successful write already put there.
+      await client
+        .from('runs')
+        .update({ status: 'failed', skip_reason: reason.slice(0, 500) })
+        .eq('id', runId)
+        .eq('status', 'generating')
+    } catch (updateError) {
+      console.error('[content effect] failed run not settled:', updateError)
+    }
+  }
+
+  const conversationId = context.task.conversationId
+  if (!conversationId) return
+  try {
+    await client.from('agent_messages').insert({
+      conversation_id: conversationId,
+      workspace_id: context.workspaceId,
+      task_id: context.task.id,
+      role: 'agent',
+      message_type: 'text',
+      content: `Generation did not complete and nothing was saved. The pipeline reported: ${reason}`,
+      metadata: { generation_failure: { run_id: runId, tool: 'generate_full_pipeline' } },
+    })
+  } catch (noticeError) {
+    console.error('[content effect] failure notice not persisted:', noticeError)
+  }
+}
+
+/**
+ * §15 R15 / KTD15 — what the operator is told when a strict rule broke.
+ *
+ * Announced HERE rather than from inside the pipeline for the same reason `settleFailedPipelineRun`
+ * is: `generateContentForRun` has a run id and a Supabase client and NO conversation. The trusted
+ * task context lives on this side, and the workspace/task ids on the message row come from it —
+ * never from anything the model supplied.
+ *
+ * BEST-EFFORT, ALWAYS. The piece is already persisted when this runs. A failed insert here is a
+ * lost notice, and the plan is explicit that a lost notice never undoes a saved piece — so every
+ * failure route is swallowed after logging. It also announces ONLY a violation: a `compliant`,
+ * `not_applicable` or `judge_failed` verdict is a non-event and narrating it would train the
+ * operator to ignore the one message that matters.
+ *
+ * ⚠ CHAT IS NOT THE ONLY SURFACE, deliberately (KTD15). An unattended automation run has no
+ * conversation to announce into, so a blocked piece would be invisible until someone attempted a
+ * publish. The content feed carries the same verdict (U10); this is the announcement, not the
+ * record.
+ */
+export interface GuidelineChatNotice {
+  verdict: string
+  violations: Array<{ redLine: string; reason: string; category: string | null }>
+  lengthViolations: Array<{ code: string; actual: number; max?: number; min?: number }>
+  repair: { attempted: boolean; accepted: boolean; outcome: string } | null
+}
+
+export async function postGuidelineNotice(
+  context: AgentEffectHandlerContext,
+  client: SupabaseClient,
+  guideline: GuidelineChatNotice | undefined,
+): Promise<void> {
+  if (!guideline || guideline.verdict !== 'violated') return
+  const conversationId = context.task.conversationId
+  if (!conversationId) return
+
+  const quoted = guideline.violations.map((v) => {
+    const list = v.category === 'things_we_never_do' ? 'things we never do' : 'red lines'
+    return `- ${list}: \u201C${v.redLine}\u201D${v.reason ? ` \u2014 ${v.reason}` : ''}`
+  })
+  for (const v of guideline.lengthViolations) {
+    quoted.push(
+      v.code === 'article_words_over'
+        ? `- article length: ${v.actual} words, over this publication\u2019s ${v.max}-word maximum`
+        : `- article length: ${v.actual} words, under this publication\u2019s ${v.min}-word minimum`,
+    )
+  }
+
+  // The repair is stated plainly in all three of its shapes, because "we tried and it did not
+  // stick" and "we did not try" are different facts and the operator acts differently on each.
+  const repairLine = !guideline.repair || !guideline.repair.attempted
+    ? 'No correction was attempted.'
+    : guideline.repair.accepted
+      ? 'A correction was applied and the rule is still broken.'
+      : guideline.repair.outcome === 'fidelity_refused'
+        ? 'A correction was written but rejected because it would have changed a fact, so the original text was kept.'
+        : `A correction was attempted and did not complete (${guideline.repair.outcome}), so the original text was kept.`
+
+  try {
+    await client.from('agent_messages').insert({
+      conversation_id: conversationId,
+      workspace_id: context.workspaceId,
+      task_id: context.task.id,
+      role: 'agent',
+      message_type: 'text',
+      content:
+        `The piece was saved, but it breaks this publication\u2019s own standing rules and is held back `
+        + `from publishing until someone on the A47 team clears it.\n\n${quoted.join('\n')}\n\n${repairLine}`,
+      metadata: {
+        guideline_violation: {
+          verdict: guideline.verdict,
+          rules: guideline.violations.map((v) => v.redLine),
+          repair: guideline.repair,
+        },
+      },
+    })
+  } catch (noticeError) {
+    console.error('[guideline-check] violation notice not persisted:', noticeError)
+  }
+}
+
 export async function resolveResearchPosture(
   client: SupabaseClient,
   workspaceId: string,
@@ -318,6 +472,15 @@ async function runCheckpointed(
     return { state: 'succeeded', result: checkpoint }
   } catch (error) {
     await context.effects.markFailed(error)
+    // The ledger is settled; the `runs` row and the conversation are not, and neither is anything
+    // else's job. Placed HERE rather than at each `case` because all eight failable pipeline
+    // operations already funnel through this one catch, so a ninth added later is covered without
+    // anyone remembering to. `finalize` is the one operation outside it, and deliberately: by then
+    // the content output exists, so the run is `completed`-with-a-lost-write, not a failure — which
+    // is exactly the distinction the reaper already draws for it.
+    if (context.command.toolName === 'generate_full_pipeline') {
+      await settleFailedPipelineRun(context, serviceClientFromContext(context), error)
+    }
     throw error
   }
 }
@@ -688,7 +851,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       })
     },
     async generateContent(input) {
-      return await operations.generateContent(input)
+      const result = await operations.generateContent(input)
+      // R15 — tell the operator, in the conversation that produced the piece, that a strict rule
+      // broke and whether the repair fixed it. BEST-EFFORT AND AFTER THE FACT: the piece is already
+      // saved by the time this runs, and `postGuidelineNotice` swallows its own failures, so a lost
+      // notice can never undo a persisted article.
+      await postGuidelineNotice(input.context, serviceClientFromContext(input.context), result.guideline)
+      return result
     },
     async runCompliance(input) {
       return await operations.runCompliance(input)

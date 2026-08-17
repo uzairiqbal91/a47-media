@@ -1,6 +1,5 @@
 'use client'
 
-import { useState, useEffect } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import {
@@ -12,10 +11,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
-import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
-import { LogOut, Zap, Menu } from 'lucide-react'
+import { LogOut, Zap } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
-import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { accountMenuItems } from '@/lib/dashboard/nav-items'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
@@ -62,18 +59,7 @@ export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps)
   const router = useRouter()
   const pathname = usePathname()
   const pageTitle = getPageTitle(pathname)
-  const [mobileOpen, setMobileOpen] = useState(false)
-  const [isMounted, setIsMounted] = useState(false)
   const { balance: creditBalance } = useCreditBalance()
-
-  useEffect(() => {
-    setIsMounted(true)
-  }, [])
-
-  // Auto-close sheet on route change
-  useEffect(() => {
-    setMobileOpen(false)
-  }, [pathname])
 
   const displayName = user.user_metadata?.display_name || user.user_metadata?.full_name || user.email?.split('@')[0] || 'User'
   const initials = displayName.slice(0, 2).toUpperCase()
@@ -129,47 +115,27 @@ export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps)
 
   return (
     <>
-      {/* Mobile Header — navy compact bar with hamburger + title + actions */}
+      {/* Mobile navigation lives in the bottom tab bar; keep this header focused on
+          page context and account actions. */}
       <header className="lg:hidden sticky top-0 z-30 bg-secondary px-4 py-3">
-        <div className="flex items-center justify-between">
-          {/* Left: Hamburger + Page Title */}
-          <div className="flex items-center gap-3 min-w-0">
-            {isMounted ? (
-              <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-                <SheetTrigger asChild>
-                  <button
-                    type="button"
-                    className="p-2 -ml-2 rounded-lg text-white/80 hover:bg-white/10 transition-colors flex-shrink-0"
-                    aria-label="Open menu"
-                  >
-                    <Menu className="w-6 h-6" />
-                  </button>
-                </SheetTrigger>
-                <SheetContent
-                  side="left"
-                  className="w-[280px] bg-secondary border-none p-0"
-                >
-                  <SheetTitle className="sr-only">Navigation</SheetTitle>
-                  <NavSheetContent onClose={() => setMobileOpen(false)} isStaff={isStaff} />
-                </SheetContent>
-              </Sheet>
-            ) : (
-              <button
-                type="button"
-                className="p-2 -ml-2 rounded-lg text-white/80 flex-shrink-0"
-                aria-label="Open menu"
-                disabled
-              >
-                <Menu className="w-6 h-6" />
-              </button>
-            )}
-            <h2 className="text-white font-display font-bold text-base truncate max-w-[160px] sm:max-w-none">
-              {pageTitle}
-            </h2>
-          </div>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-white font-display font-bold text-base truncate min-w-0 flex-1">
+            {pageTitle}
+          </h2>
 
-          {/* Right: Bell + Avatar */}
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex items-center gap-1 flex-shrink-0">
+            <button
+              onClick={() => router.push('/dashboard/settings?tab=billing')}
+              className="flex min-h-[44px] items-center gap-1 rounded-sm px-2 text-white/80 transition-colors hover:text-white"
+            >
+              <Zap className="h-3.5 w-3.5" aria-hidden="true" />
+              <span
+                className="text-xs font-semibold tabular-nums"
+                aria-label={creditBalance === null ? 'Credits loading' : `${creditBalance} credits`}
+              >
+                {formatCredits(creditBalance)}
+              </span>
+            </button>
             <div className="text-white [&_button]:text-white/80 [&_button:hover]:text-white">
               <NotificationBell />
             </div>

@@ -99,6 +99,10 @@ export type WorkflowAgentStep = Pick<
   StepResult<any, any>,
   'stepNumber' | 'text' | 'finishReason' | 'model' | 'usage' | 'toolResults'
 >
+  // OPTIONAL on purpose. Which of these the durable runtime populates is the open question this
+  // telemetry exists to answer — requiring them would force every constructor to assert a shape
+  // nobody has confirmed. `toolActivityForStep` reads all three and tolerates any being absent.
+  & Partial<Pick<StepResult<any, any>, 'toolCalls' | 'content'>>
 
 export type WorkflowAgentStepEnd = (step: WorkflowAgentStep) => Promise<void>
 
@@ -178,6 +182,43 @@ function toolResultIdentity(result: unknown): { toolCallId?: string; toolName?: 
       ? (record.output as Record<string, unknown>).success as boolean
       : undefined,
   }
+}
+
+/**
+ * Every tool this step touched, from all three places the SDK might put it.
+ *
+ * `toolResults` alone was the original source, and it produced ZERO rows across the whole life of
+ * the table — a `tool_step_result` event has never once been written, so a tool failure has no
+ * durable trace anywhere and the four `AI_InvalidToolInputError` blocks an operator reported had to
+ * be reconstructed from step numbers and token deltas. Which array the durable runtime populates is
+ * not something this code should have to be right about, so it reads `content`'s `tool-call` /
+ * `tool-result` parts AND `toolCalls` AND `toolResults`, merging by `toolCallId`. A call seen only
+ * as a `tool-call` still yields a row (with no `success`), because "the model asked for this and
+ * nothing came back" is exactly the state that was previously invisible.
+ */
+function toolActivityForStep(step: WorkflowAgentStep): {
+  toolCallId: string
+  toolName?: string
+  success?: boolean
+}[] {
+  const merged = new Map<string, { toolCallId: string; toolName?: string; success?: boolean }>()
+  const absorb = (entry: unknown) => {
+    const identity = toolResultIdentity(entry)
+    if (!identity.toolCallId) return
+    const existing = merged.get(identity.toolCallId)
+    merged.set(identity.toolCallId, {
+      toolCallId: identity.toolCallId,
+      toolName: identity.toolName ?? existing?.toolName,
+      success: identity.success ?? existing?.success,
+    })
+  }
+  for (const part of (step.content ?? []) as unknown[]) {
+    const type = (part as { type?: unknown })?.type
+    if (type === 'tool-call' || type === 'tool-result' || type === 'tool-error') absorb(part)
+  }
+  for (const call of (step.toolCalls ?? []) as unknown[]) absorb(call)
+  for (const result of (step.toolResults ?? []) as unknown[]) absorb(result)
+  return [...merged.values()]
 }
 
 async function bindWorkflowRunFromStep(
@@ -521,7 +562,20 @@ async function persistWorkflowStep(input: {
   task: ProductionTaskRow
   step: WorkflowAgentStep
 }): Promise<number> {
-  const metadata = {
+  const activity = toolActivityForStep(input.step)
+
+  // TWO OBJECTS, TWO SCHEMAS, ON PURPOSE.
+  //
+  // `agentMessageMetadataSchema` (chat rows) and `agentTaskEventMetadataSchema` (telemetry rows) are
+  // BOTH `strictObject`, and they are not the same set of keys. Building one bag and sending it to
+  // both is what shipped `toolActivityCount` into a chat message: the message store threw, and
+  // because `persistAssistantText` is correctly NOT swallowed, the step failed and retried to
+  // exhaustion. Declaring the keys in the event schema alone fixed half of it and left the other
+  // half live — the same bug, one store over.
+  //
+  // A chat message has no use for tool counts. It carries what it always carried; the telemetry
+  // additions ride on the EVENT only.
+  const messageMetadata = {
     taskId: input.task.id,
     stepNumber: input.step.stepNumber,
     finishReason: input.step.finishReason,
@@ -529,7 +583,47 @@ async function persistWorkflowStep(input: {
     modelId: input.step.model.modelId,
     ...usageMetadata(input.step),
   }
-  await input.runtime.appendEvent({
+  const metadata = {
+    ...messageMetadata,
+    // Counts, not just the derived list. A step that reports `finishReason: 'tool-calls'` while
+    // every array is empty is the exact silent state that hid the missing telemetry for weeks;
+    // recording the shape of the input makes that visible in the row itself rather than requiring
+    // someone to re-derive it from token deltas.
+    toolActivityCount: activity.length,
+    toolSourceCounts: {
+      content: ((input.step.content ?? []) as unknown[]).filter((part) =>
+        String((part as { type?: unknown })?.type ?? '').startsWith('tool-')).length,
+      toolCalls: ((input.step.toolCalls ?? []) as unknown[]).length,
+      toolResults: ((input.step.toolResults ?? []) as unknown[]).length,
+    },
+  }
+  // TELEMETRY MUST NOT BE ABLE TO END A TURN.
+  //
+  // This runs inside the agent's `onStepEnd`, so anything thrown here escapes into the workflow and
+  // the step never settles — the turn retries it, throws again, and the task sits at `running` with
+  // zero completed steps and no error recorded anywhere. Measured, in production: adding three keys
+  // to the step metadata without declaring them in `agentTaskEventMetadataSchema` (a `strictObject`,
+  // so `.parse` throws on an unknown key) took chat down in every workspace, and the symptom was a
+  // spinner rather than a failure.
+  //
+  // The schema is still the contract and a new key still belongs in it. This is the blast radius:
+  // a telemetry row worth having is never worth a turn, so a failure here is logged and the turn
+  // continues. `persistAssistantText` below is deliberately NOT wrapped — that is the operator's
+  // reply, not telemetry, and losing it silently is a different and worse failure.
+  const appendTelemetry = async (event: AppendTaskEventInput) => {
+    try {
+      await input.runtime.appendEvent(event)
+    } catch (error) {
+      console.error('[agent-turn] step telemetry not recorded', {
+        taskId: input.task.id,
+        stepNumber: input.step.stepNumber,
+        eventType: event.eventType,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  await appendTelemetry({
     taskId: input.task.id,
     workspaceId: input.task.workspaceId,
     eventKey: workflowStepEventKey(input.task.id, input.step.stepNumber),
@@ -537,10 +631,8 @@ async function persistWorkflowStep(input: {
     metadata,
   })
 
-  for (const toolResult of input.step.toolResults) {
-    const identity = toolResultIdentity(toolResult)
-    if (!identity.toolCallId) continue
-    await input.runtime.appendEvent({
+  for (const identity of activity) {
+    await appendTelemetry({
       taskId: input.task.id,
       workspaceId: input.task.workspaceId,
       eventKey: workflowToolResultEventKey(
@@ -566,7 +658,7 @@ async function persistWorkflowStep(input: {
     content: input.step.text,
     outputIndex: input.step.stepNumber,
     done: input.step.finishReason !== 'tool-calls',
-    metadata,
+    metadata: messageMetadata,
   })
   return 1
 }

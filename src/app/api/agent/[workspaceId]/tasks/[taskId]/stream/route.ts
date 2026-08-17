@@ -10,6 +10,23 @@ import {
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
+/**
+ * MUST MATCH the chat route's ceiling (`../../../chat/route.ts`, also 300).
+ *
+ * This is the RECONNECT stream: the panel reattaches here after a navigation, a lost connection, or
+ * simply a turn that outlives the original request. Without an explicit value the route took the
+ * platform default while its sibling declared 300, so on a long turn the reconnect could end before
+ * the turn did — and the client then never receives the finish event.
+ *
+ * The symptom is not an error. Everything server-side completes correctly: the task settles, the
+ * final message is stored with `done: true`, the last step reports `finishReason: 'stop'`. Only the
+ * browser is left holding a spinner, and a refresh — which reads the database rather than the
+ * stream — shows the article finished all along. Observed on turns of 222s, 251s and 257s.
+ *
+ * A reconnect that cannot outlast the thing it reconnects to is not a reconnect. If the chat route's
+ * ceiling moves, this moves with it.
+ */
+export const maxDuration = 300
 
 function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)

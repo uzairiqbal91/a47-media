@@ -170,7 +170,9 @@ export function Step5Storyboard({
                     </label>
                     <Textarea
                       value={shot.image_prompt ?? ''}
-                      rows={2}
+                      minRows={2}
+                      maxRows={10}
+                      expandLabel="Edit keyframe prompt"
                       maxLength={950}
                       className="mt-1 text-xs"
                       disabled={busy}
@@ -179,7 +181,9 @@ export function Step5Storyboard({
                     <label className="mt-2 block text-[11px] font-medium text-muted-foreground">Motion prompt (used at render)</label>
                     <Textarea
                       value={shot.video_prompt ?? ''}
-                      rows={2}
+                      minRows={2}
+                      maxRows={10}
+                      expandLabel="Edit motion prompt"
                       maxLength={4500}
                       className="mt-1 text-xs"
                       disabled={busy}

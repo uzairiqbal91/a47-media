@@ -46,3 +46,25 @@ export const accountMenuItems = [
 export const staffOnlyNavItems: readonly NavItem[] = [
   { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
 ]
+
+/** The creator tools remain available directly on mobile; staff reach Mission Control via More. */
+export const PINNED_NAV_HREFS: readonly string[] = [
+  '/dashboard/ai-videos',
+  '/dashboard/ai-images',
+  '/dashboard/ai-voice',
+  '/dashboard/library',
+]
+
+export function partitionNavItems(isStaff: boolean): {
+  pinned: NavItem[]
+  overflow: NavItem[]
+} {
+  const all = isStaff ? [...navItems, ...staffOnlyNavItems] : [...navItems]
+
+  return {
+    pinned: PINNED_NAV_HREFS.map((href) => all.find((item) => item.href === href)).filter(
+      (item): item is NavItem => item !== undefined
+    ),
+    overflow: all.filter((item) => !PINNED_NAV_HREFS.includes(item.href)),
+  }
+}
