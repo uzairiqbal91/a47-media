@@ -891,7 +891,12 @@ export async function renderHtmlCarouselForRun(
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
 ): Promise<RenderHtmlCarouselResult> {
-  const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId)
+  // Layered-path backgrounds are TEXT-FREE fields that later carry drawn typography, so explicit
+  // GPT Image 2 with its real budget: measured live 2026-08-17 at 53s/no-fallback — the auto
+  // ladder's 45s first rung was starving a ~53s model on every QA-day slide.
+  const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId, {
+    contentAssetModel: 'gpt-image-2',
+  })
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
   }
