@@ -29,7 +29,7 @@ export default async function DashboardLayout({
 
   // `full_platform_access` is a dormant legacy flag — it no longer gates nav (dashboard-consolidation,
   // Jul 2026). It still keys the client-side route guard, which harmlessly redirects any non-allowlisted
-  // route to AI Videos now that the ops pages are gone.
+  // route to Home now that the ops pages are gone.
   const isUnlocked = publisherResult.data?.full_platform_access ?? false
   const isStaff = publisherResult.data?.is_staff ?? false
 

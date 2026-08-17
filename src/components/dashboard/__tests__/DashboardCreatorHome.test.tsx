@@ -43,7 +43,10 @@ describe('DashboardCreatorHome', () => {
     render(<DashboardCreatorHome />)
 
     expect(screen.getByRole('heading', { name: 'What would you like to create?' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Continue working' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Start with the format your story needs, and A47 turns your newsroom idea into a finished media asset.')
+    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Quick access' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Image studio' })).toHaveAttribute(
       'href',
       '/dashboard/ai-images'
@@ -63,5 +66,21 @@ describe('DashboardCreatorHome', () => {
     expect(screen.queryByText(/Avatar/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Story Studio/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/Reels/i)).not.toBeInTheDocument()
+  })
+
+  it('uses editorial states and accessible targets for creator controls', async () => {
+    const user = userEvent.setup()
+    render(<DashboardCreatorHome />)
+
+    const imageLauncher = screen.getByRole('button', { name: 'Image' })
+    const imageIcon = imageLauncher.querySelector('svg')
+    expect(imageIcon).toHaveClass('text-muted-foreground')
+    expect(screen.getByText('Image')).toHaveClass('font-sans')
+
+    await user.click(imageLauncher)
+    expect(imageLauncher.querySelector('svg')).toHaveClass('text-primary')
+
+    expect(screen.getByRole('link', { name: 'Create an image' })).toHaveClass('min-h-11')
+    expect(screen.getByRole('link', { name: 'Image studio' })).toHaveClass('min-h-11')
   })
 })

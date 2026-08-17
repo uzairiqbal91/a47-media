@@ -65,7 +65,7 @@ export function DashboardCreatorHome() {
           What would you like to create?
         </h1>
         <p className="mt-4 text-base leading-6 text-muted-foreground">
-          Start with the format your story needs, then make it ready for your audience.
+          Start with the format your story needs, and A47 turns your newsroom idea into a finished media asset.
         </p>
       </header>
 
@@ -83,12 +83,15 @@ export function DashboardCreatorHome() {
                 aria-controls={panelId}
                 onClick={() => setExpandedTool((current) => current === tool.id ? null : tool.id)}
                 className={cn(
-                  'flex w-full items-center gap-4 p-5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
+                  'flex min-h-11 w-full items-center gap-4 p-5 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
                   isExpanded && 'bg-accent'
                 )}
               >
-                <Icon className="h-6 w-6 shrink-0 text-primary" aria-hidden="true" />
-                <span className="font-display text-xl font-medium text-foreground">{tool.label}</span>
+                <Icon
+                  className={cn('h-6 w-6 shrink-0', isExpanded ? 'text-primary' : 'text-muted-foreground')}
+                  aria-hidden="true"
+                />
+                <span className="font-sans text-xl font-medium text-foreground">{tool.label}</span>
               </button>
 
               {isExpanded && (
@@ -96,7 +99,7 @@ export function DashboardCreatorHome() {
                   <p className="pt-4 text-sm leading-6 text-muted-foreground">{tool.description}</p>
                   <Link
                     href={tool.href}
-                    className="mt-4 inline-flex text-sm font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                    className="mt-3 inline-flex min-h-11 items-center px-2 text-sm font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
                     {tool.actionLabel}
                   </Link>
@@ -107,16 +110,16 @@ export function DashboardCreatorHome() {
         })}
       </section>
 
-      <section aria-labelledby="continue-working" className="mt-12 border-t border-border pt-6">
-        <h2 id="continue-working" className="font-display text-2xl font-medium text-foreground">
-          Continue working
+      <section aria-labelledby="quick-access" className="mt-12 border-t border-border pt-6">
+        <h2 id="quick-access" className="font-display text-2xl font-medium text-foreground">
+          Quick access
         </h2>
         <div className="mt-4 flex flex-wrap gap-x-6 gap-y-3">
           {creatorTools.map((tool) => (
             <Link
               key={tool.id}
               href={tool.href}
-              className="text-sm font-medium text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              className="inline-flex min-h-11 items-center px-2 text-sm font-medium text-foreground underline-offset-4 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
             >
               {continueLabel(tool)}
             </Link>
