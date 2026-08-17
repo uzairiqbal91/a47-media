@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveArticleBody, replaceArticleBody } from '@/lib/content/article-body'
 import { citationDropError } from '@/lib/content/citation-guard'
+import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { onContentEdited } from '@/lib/compliance/gate'
 
 export const maxDuration = 30
@@ -110,12 +111,44 @@ export async function POST(
   if (typeof co.review_status === 'string' && VOIDABLE_REVIEW_STATES.has(co.review_status)) {
     contentUpdate.review_status = 'draft'
   }
-  const { data: updatedRows, error: updateError } = await service
+  // ENG-326 KTD9 / R16 — CLEAR the article-requirements flag in the same write, because the body it
+  // described no longer exists.
+  //
+  // The flag says "this piece missed a confirmed writing rule; have a look". Once an operator has
+  // looked and edited the prose, the badge is about text nobody will read again — and the write
+  // guard forbids every non-service clear, so this route is the ONLY exit the flag has. Without it
+  // the "Missed writing rules" queue could only grow, and a queue that never drains is a badge
+  // everyone learns to ignore.
+  //
+  // Gated on the body ACTUALLY changing (AE8). A save that re-submits identical text has not made
+  // the flag stale, and clearing on it would let a no-op save dismiss a badge — the acknowledge
+  // action this iteration deliberately does not ship. Clearing an already-NULL column is a harmless
+  // no-op, so no read of the current flag is needed (and a read would have to name the columns in
+  // the select above, which the pre-migration window makes fail wholesale).
+  const bodyChanged = newBody !== resolved.body
+  const flagKeys = ['article_requirements_status', 'article_requirements_check'] as const
+  if (bodyChanged) for (const key of flagKeys) contentUpdate[key] = null
+
+  const saveEdit = () => service
     .from('content_outputs')
     .update(contentUpdate)
     .eq('id', co.id)
     .eq('is_current', true)
     .select('id')
+
+  let { data: updatedRows, error: updateError } = await saveEdit()
+  if (updateError && isMissingArticleRequirementsColumn(updateError)) {
+    // R14 — the deploy landed before the hand-applied migration. Editing an article must not 500
+    // because a column that would have been set to NULL anyway does not exist yet.
+    console.warn(
+      '[edit-text] article_requirements_* columns are missing — saving the edit without clearing '
+      + `the flag (apply supabase/migrations/20260818_content_output_article_requirements_flag.sql): ${updateError.message}`,
+    )
+    for (const key of flagKeys) delete contentUpdate[key]
+    const retried = await saveEdit()
+    updatedRows = retried.data
+    updateError = retried.error
+  }
   if (updateError) {
     console.error('[edit-text] update failed:', updateError.message)
     return NextResponse.json({ error: 'Failed to save the edit' }, { status: 500 })

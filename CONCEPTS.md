@@ -49,6 +49,11 @@ A stored field whose **presence** — not its value — turns a behaviour on. In
 
 The hazard is that consent given to the *value* is silently taken as consent to the *behaviour*. Someone confirming a set of correct numbers has agreed to those numbers; they have not agreed to arm a checker that can discard work, and nothing in the interface says otherwise. Two rules follow. When one action writes a group of fields, ask of each member whether its presence selects a code path — and give any such member its own consent, its own explanation, and its own test. And read *zero occurrences in production* as a warning rather than a reassurance: a path nothing has ever entered has never been observed to work, and putting a better affordance in front of it raises the chance of entering it while changing nothing about what waits there.
 
+### Save-always disposition
+The rule that no outcome of a post-generation checker may discard the piece: one repair attempt, then keep the original body, save it, and carry a flag or verdict forward. A checker whose repair fails produces a flagged article, never no article. The §15 compliance check was built to it; the article-requirements arm predates it and violated it — the contrast between a run that fails and a piece that is flagged is the whole disposition.
+
+A flag written under it is a request for attention, not a refusal, and the distinction has to survive contact with the next engineer: it lands on a column that looks exactly like the ones every publish gate is required to read, so the reason it must not be read there belongs beside the column, the write, and the list it is being kept out of.
+
 ### Mission Control
 The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
 

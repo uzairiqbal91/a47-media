@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import {
+  confirmingWouldArmRequirements,
   validateWriterConstraintValues,
   type AppliedWriterConstraints,
   type ConfirmedWriterConstraints,
@@ -248,6 +249,14 @@ export function WriterConstraintsCard({
   const [draft, setDraft] = useState<Draft>(() => draftFrom(state))
   const [editing, setEditing] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  /**
+   * ENG-326 R11 — consent to ARMING the structure checker, separate from consent to the numbers.
+   *
+   * Only asked for when confirming would newly arm it. Never persisted, never sent to the server:
+   * this gates the button, and the server's job is unchanged (KTD6 — `buildConfirmationPatch` sends
+   * exactly what it sent before).
+   */
+  const [armingAcknowledged, setArmingAcknowledged] = useState(false)
 
   /**
    * The confirmation the SERVER just persisted, held until `router.refresh()` delivers it as a prop.
@@ -288,6 +297,9 @@ export function WriterConstraintsCard({
     setDraft(draftFrom(state))
     setEditing(false)
     setJustConfirmed(null)
+    // A tick belongs to the version and the sitting it was given in. Carrying it across a
+    // re-generate would arm a checker for prose the operator never saw (ENG-326 R11).
+    setArmingAcknowledged(false)
   }
 
   if (!lensId || !currentVersionId || currentVersionNumber == null) return null
@@ -382,8 +394,19 @@ export function WriterConstraintsCard({
       }).filter((d) => Number.isFinite(d.confirmed))
     : []
 
+  /**
+   * ENG-326 R11 / KTD6 — does confirming from HERE switch the structure checker on?
+   *
+   * Read from `applied` (the PROMOTED version's coverage), which is the version the writer actually
+   * generates from. `state.confirmed` is about the version this card shows and would answer a
+   * different question.
+   */
+  const armingWouldStart = confirmingWouldArmRequirements(applied)
+
   async function handleSubmit() {
-    if (!parsed.ok || isSubmitting) return
+    // The arming consent is re-checked here, not only on the button's `disabled`: a disabled button
+    // is a UI affordance, and this is the write that arms a checker which can flag a client's work.
+    if (!parsed.ok || isSubmitting || (armingWouldStart && !armingAcknowledged)) return
     setIsSubmitting(true)
     try {
       const res = await fetch(
@@ -716,13 +739,63 @@ export function WriterConstraintsCard({
             <p className="font-sans text-sm text-amber-700">{parsed.error}</p>
           ) : null}
 
+          {/*
+            ENG-326 R10, R12 — WHAT CONFIRMING STARTS DOING, before it is done.
+            Shown always, whether or not the client is already armed: an operator changing numbers on
+            a live client is entitled to know what the numbers do. Plain consequences, no mechanics —
+            "a piece that cannot be repaired is saved and flagged" is the sentence that matters,
+            because it is the one nobody could have guessed from a form full of numbers.
+          */}
+          <div className="rounded-md border border-border bg-muted/40 p-3">
+            <p className="font-sans text-xs font-semibold text-foreground">
+              What these rules do once confirmed
+            </p>
+            <ul className="mt-1.5 list-disc space-y-1 pl-4 font-sans text-xs text-muted-foreground">
+              <li>
+                Every future article for this client is checked against the paragraph length, the
+                opening summary, the number of summary bullets, and the words per bullet.
+              </li>
+              <li>
+                A piece that breaks one gets one automatic fix attempt. If the fix would change any
+                fact, the piece is saved as written and flagged for a human to read — nothing is
+                thrown away, and nothing is blocked from publishing.
+              </li>
+            </ul>
+          </div>
+
+          {/*
+            R11 — the separate tick, shown only when confirming would NEWLY arm the checker.
+            Re-confirming an already-armed client does not ask again: the behaviour is already on, so
+            a second tick would train people to click through the one that matters. KTD6: the
+            predicate reads `applied.confirmationCoverage`, because a legacy confirmation is non-null
+            and NOT armed — that was Daman's exact state.
+          */}
+          {armingWouldStart ? (
+            <label className="flex cursor-pointer items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3">
+              <input
+                type="checkbox"
+                checked={armingAcknowledged}
+                onChange={(e) => setArmingAcknowledged(e.target.checked)}
+                disabled={isSubmitting}
+                className="mt-0.5 h-4 w-4 shrink-0"
+              />
+              <span className="font-sans text-xs text-amber-900">
+                I understand these rules will start being checked on every article for this client.
+                This client is not being checked today.
+              </span>
+            </label>
+          ) : null}
+
           <p className="font-sans text-xs text-muted-foreground">
             Confirming records these against v{currentVersionNumber}. Editing the lens later creates
             a new version, which starts unconfirmed.
           </p>
 
           <div className="flex gap-2">
-            <Button onClick={handleSubmit} disabled={!parsed.ok || isSubmitting}>
+            <Button
+              onClick={handleSubmit}
+              disabled={!parsed.ok || isSubmitting || (armingWouldStart && !armingAcknowledged)}
+            >
               {isSubmitting ? 'Saving…' : 'Confirm constraints'}
             </Button>
             <Button
@@ -734,6 +807,7 @@ export function WriterConstraintsCard({
                 // there overwrites a real confirmation with a guess.
                 setDraft(draftFrom(effectiveState))
                 setEditing(false)
+                setArmingAcknowledged(false)
               }}
               disabled={isSubmitting}
             >
@@ -750,6 +824,9 @@ export function WriterConstraintsCard({
             // suggested fields. This button is absent during an active edit, so typed work stays.
             setDraft(draftFrom(effectiveState))
             setEditing(true)
+            // Fresh consent per sitting (R11): a tick left over from an abandoned edit must never
+            // arm a checker in the next one.
+            setArmingAcknowledged(false)
           }}
           className="pt-1 font-sans text-sm text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground"
         >

@@ -115,6 +115,64 @@ describe('the KTD6 flag gates the judge, the repair AND the verdict together', (
   })
 })
 
+describe('the article-requirements arm cannot end the run either (ENG-326 R1)', () => {
+  /** The arm's own region: its header through the §15 seam header that follows it. */
+  const armRegion = (): string => PIPELINE.slice(
+    at('// CONFIRMED ARTICLE REQUIREMENTS — one repair attempt, then SAVE AND FLAG'),
+    at('// §15 COMPLIANCE — the judge, one repair, and a re-judge'),
+  )
+
+  it('contains NO throw of any kind, in code', () => {
+    // The four throws that used to live here are the incident. Comments are stripped first so the
+    // prose explaining what they used to do cannot satisfy the assertion.
+    const code = armRegion().replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(code).not.toMatch(/\bthrow\b/)
+  })
+
+  it('has a belt that RECORDS a status rather than only logging', () => {
+    const region = armRegion()
+    expect(region).toContain("console.error('[article-requirements] check did not complete'")
+    expect(region).toContain("articleRequirementsStatus = failedAfterFindingViolations ? 'repair_failed' : 'unchecked'")
+  })
+
+  it('assigns a status on every path a throw used to take', () => {
+    const region = armRegion()
+    for (const status of ["'unchecked'", "'passed'", "'repair_failed'", "'repaired'"]) {
+      expect(region).toContain(`articleRequirementsStatus = ${status}`)
+    }
+  })
+
+  it('never assigns the repaired body on a refusal — the assignment is inside the accepted branch', () => {
+    const region = armRegion()
+    // Exactly one place ships a repaired body, and it sits after the refusal branch.
+    expect(region.split('parsed = repairedContent as typeof parsed').length - 1).toBe(1)
+    expect(region.indexOf("articleRequirementsStatus = 'repair_failed'"))
+      .toBeLessThan(region.indexOf('parsed = repairedContent as typeof parsed'))
+  })
+
+  it('SKIPS the §15 judge when the arm could not resolve a body (KTD7)', () => {
+    // Not `status === 'unchecked'`: the arm also records `unchecked` when it throws with a readable
+    // body, and that piece still deserves a verdict. What must never happen is a hash over ''.
+    expect(PIPELINE).toContain('if (isArticleTextFormat && !articleRequirementsBodyUnresolved) {')
+    expect(PIPELINE).toContain('articleRequirementsBodyUnresolved = true')
+  })
+
+  it('re-counts the requirements AFTER an accepted §15 repair and BEFORE the insert (KTD8)', () => {
+    const recount = at('// ─── ENG-326 KTD8 — THE STAMP FOLLOWS THE SHIPPING BODY ───')
+    expect(at('await runGuidelineCheckPass({')).toBeLessThan(recount)
+    expect(recount).toBeLessThan(at('insertPayload.article_requirements_status ='))
+    expect(recount).toBeLessThan(at(".from('content_outputs')"))
+    expect(PIPELINE).toContain('guidelineRepairReplacedBody = true')
+  })
+
+  it('writes the two flag fields together, keyed on the status being set', () => {
+    const start = at('if (articleRequirementsStatus !== undefined) {')
+    const region = PIPELINE.slice(start, start + 400)
+    expect(region).toContain('insertPayload.article_requirements_status =')
+    expect(region).toContain('insertPayload.article_requirements_check =')
+  })
+})
+
 describe('the verdict and its hash ride the SAME insert (KTD13)', () => {
   it('generates the content_output id before the insert, so the hash can name the row', () => {
     const idAt = at('const contentOutputId = randomUUID()')
