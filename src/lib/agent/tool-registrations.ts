@@ -88,7 +88,7 @@ const currentPipelineInputShape = {
     'Set true only after the operator explicitly chooses brand_adapted despite being told that a different target_slides count cannot match the selected reference position-for-position.',
   ),
   carousel_render_method: z.enum(['html_css', 'ai_reference', 'compare']).optional().describe(
-    'How carousel pixels should be produced. ai_reference (Seedream 5.0 Pro) is the default and generates each whole slide while conditioning on the selected reference images; html_css is the deterministic layout engine, run only when the operator explicitly asks for it; compare produces both.',
+    'How carousel pixels should be produced. html_css (the LAYERED default) paints a text-free GPT Image 2 background and draws brand typography over it — its Canva export stays editable; ai_reference generates each whole slide with Seedream 5.0 Pro conditioning on the selected references (typography baked into pixels); compare produces both.',
   ),
   carousel_image_model: z.enum(['auto', 'gpt-image-2', 'nano-banana-pro', 'seedream', 'seedream-pro']).optional().describe(
     'Whole-slide AI model for ai_reference or compare. Choose seedream-pro when the operator wants the selected visual references followed closely or expects later point/bounding-box edits. If an explicit non-auto model is provided without carousel_render_method, ai_reference is implied. Explicit selections never silently fall back to another provider.',

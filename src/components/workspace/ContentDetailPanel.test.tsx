@@ -235,7 +235,7 @@ describe('ContentDetailPanel carousel review', () => {
     }))
   })
 
-  it('hides an unselected deprecated html variant until the operator opts into HTML or Compare', async () => {
+  it('shows the layered variant by default (U5 un-hid what commit 7 hid)', async () => {
     const detail = carouselDetailResponse()
     const htmlVariant: CarouselRenderVariant = {
       id: 'variant-html', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
@@ -255,13 +255,9 @@ describe('ContentDetailPanel carousel review', () => {
     }) as unknown as typeof fetch
 
     render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
-    await waitFor(() => expect(screen.getByText('AI + selected references')).toBeInTheDocument())
-    // The failed/unselected legacy attempt stays out of sight on the default method…
-    expect(screen.queryByText('HTML/CSS deterministic')).not.toBeInTheDocument()
-
-    // …and reappears the moment the operator explicitly opts into the deprecated method.
-    fireEvent.change(screen.getByLabelText('Carousel render method'), { target: { value: 'html_css' } })
-    await waitFor(() => expect(screen.getByText('HTML/CSS deterministic')).toBeInTheDocument())
+    // Both variants list without any opt-in: the layered card first, the AI card beside it.
+    await waitFor(() => expect(screen.getByText('Layered — editable text')).toBeInTheDocument())
+    expect(screen.getByText('AI + selected references')).toBeInTheDocument()
   })
 
   it('renders both methods on request and lets the operator select the AI-reference output', async () => {

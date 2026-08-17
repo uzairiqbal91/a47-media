@@ -89,9 +89,9 @@ beforeEach(() => {
 })
 
 describe('carousel render variants', () => {
-  it('an omitted method defaults to ai_reference and never touches the HTML renderer', async () => {
-    // The default is load-bearing: html_css needs a local Chrome the deployed function does not
-    // have, so an implicit render must take the AI path (Seedream 5.0 Pro downstream default).
+  it('an omitted method defaults to the LAYERED renderer (plan U5) — AI whole-slide stays opt-in', async () => {
+    // Browser-free since U3, so the layered path is safe as the implicit default again; the
+    // 2026-08-13 missing-Chrome failure cannot recur.
     const result = await renderCarouselVariantsForRun({
       runId: 'run-1',
       client: serviceClient(),
@@ -99,8 +99,8 @@ describe('carousel render variants', () => {
     })
 
     expect(result.ok).toBe(true)
-    expect(renderAiMock).toHaveBeenCalledTimes(1)
-    expect(renderHtmlMock).not.toHaveBeenCalled()
+    expect(renderHtmlMock).toHaveBeenCalledTimes(1)
+    expect(renderAiMock).not.toHaveBeenCalled()
   })
 
   it('preserves the legacy HTML renderer before the hand-run variants migration exists', async () => {

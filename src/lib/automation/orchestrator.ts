@@ -327,12 +327,10 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
       const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
       const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
-      // Default is ai_reference (Seedream 5.0 Pro) as of 2026-08-14: the html_css path launches
-      // plain Puppeteer, which cannot find Chrome on Vercel ("Could not find Chrome", log-confirmed
-      // 2026-08-13 — every production html render failed 0/N). HTML stays available as an explicit
-      // operator choice via the render-method dropdown; do not make it a silent default again until
-      // the renderer ships a serverless Chromium.
-      const method = intent?.carouselRenderMethod ?? 'ai_reference'
+      // Default = the LAYERED path (GPT Image 2 text-free background + satori brand typography,
+      // browser-free since plan 2026-08-17-001). The 2026-08-13 Puppeteer/Chrome failure is
+      // structurally gone; Seedream Pro whole-slide remains the explicit ai_reference option.
+      const method = intent?.carouselRenderMethod ?? 'html_css'
       const render = await renderCarouselVariantsForRun({
         runId,
         client,

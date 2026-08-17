@@ -338,9 +338,9 @@ function CarouselDetail({
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
-  // ai_reference mirrors the pipeline default (Seedream 5.0 Pro); html_css is press-only because
-  // it needs a Chrome the deployed function does not have.
-  const [method, setMethod] = useState<CarouselRenderMethod>('ai_reference')
+  // html_css mirrors the pipeline default: the LAYERED renderer (GPT Image 2 background + satori
+  // brand typography) — browser-free, so the old deprecation reason is gone.
+  const [method, setMethod] = useState<CarouselRenderMethod>('html_css')
   const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_CAROUSEL_AI_IMAGE_MODEL)
   const [typographyMode, setTypographyMode] = useState<CarouselTypographyMode>(DEFAULT_CAROUSEL_TYPOGRAPHY_MODE)
   const [variants, setVariants] = useState(renderVariants)
@@ -491,17 +491,9 @@ function CarouselDetail({
     }
   }
 
-  // Deprecated html_css variants are HIDDEN unless the operator explicitly opted into them via the
-  // method dropdown (html_css or compare) — or the html variant IS the selected output, which must
-  // never vanish from under the operator who selected it. AI variants always show.
-  const latestVariants = (['ai_reference', 'html_css'] as StoredCarouselRenderMethod[])
+  const latestVariants = (['html_css', 'ai_reference'] as StoredCarouselRenderMethod[])
     .map((candidateMethod) => variants.find((variant) => variant.method === candidateMethod))
     .filter((variant): variant is CarouselRenderVariant => Boolean(variant))
-    .filter((variant) =>
-      variant.method !== 'html_css'
-      || variant.isSelected
-      || method === 'html_css'
-      || method === 'compare')
   const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? 'html_css'
 
   async function retrySlide(position: number, retryFeedback?: string) {
@@ -539,7 +531,7 @@ function CarouselDetail({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
         <div>
           <p className="text-[13px] font-medium">Carousel render method</p>
-          <p className="text-[11px] text-muted-foreground">Reference-guided AI is the default; HTML/CSS is deprecated and kept for legacy outputs.</p>
+          <p className="text-[11px] text-muted-foreground">Layered (editable text over a clean AI background) is the default; AI whole-slide bakes typography into the pixels.</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <select
@@ -549,11 +541,9 @@ function CarouselDetail({
             disabled={renderingAll}
             className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
           >
-            {/* html_css is deliberately LAST and tagged: it needs a Chrome the deployed function
-                does not have (2026-08-13), so it exists only as an explicit legacy choice. */}
-            <option value="ai_reference">AI + references — default</option>
+            <option value="html_css">Layered — editable text (default)</option>
+            <option value="ai_reference">AI whole-slide — Seedream 5.0 Pro</option>
             <option value="compare">Compare both</option>
-            <option value="html_css">HTML/CSS — deprecated</option>
           </select>
           {method !== 'html_css' && (
             <>
@@ -733,17 +723,12 @@ function CarouselVariantComparison({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-[13px] font-medium">
-                  {variant.method === 'ai_reference' ? 'AI + selected references' : 'HTML/CSS deterministic'}
-                  {variant.method !== 'ai_reference' && (
-                    <span className="ml-2 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-900">
-                      Deprecated
-                    </span>
-                  )}
+                  {variant.method === 'ai_reference' ? 'AI + selected references' : 'Layered — editable text'}
                 </p>
                 <p className="text-[11px] text-muted-foreground">
                   {variant.method === 'ai_reference'
                     ? 'Whole-slide AI output; verify copy and brand fidelity.'
-                    : 'Legacy structured renderer — kept for existing outputs; new renders use AI + references.'}
+                    : 'Clean AI background with drawn brand typography — exports to Canva as editable layers.'}
                 </p>
               </div>
               <span className={`rounded-full border px-2 py-0.5 text-[10px] ${
