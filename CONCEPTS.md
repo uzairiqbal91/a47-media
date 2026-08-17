@@ -61,6 +61,11 @@ Two properties make it worth naming apart from the guideline. It is a **snapshot
 
 An approval predating the view falls back to the whole guideline, and that fallback is keyed on the view's **absence** alone — a view that exists but is empty serves nothing rather than falling back, because falling back there would restore the entire document on exactly the clients that asserted no rules.
 
+### Red line
+A client's absolute prohibitions and requirements, stated in the Editorial guideline — the highest-authority instruction the client ever gives. They are what the client would treat as a breach if published, so unlike a stylistic preference there is no version of the piece that trades one away for a better sentence.
+
+Two things distinguish a red line from every other instruction in the system. It is **stated, not inferred** — no amount of the client's own writing reveals it, which is why it lives in the guideline rather than the lens. And it is **not enforced by the prompt**: measured across seven live articles carrying an unfakeable literal red line, the writer honoured it four times, and hoisting it out of its buried position changed nothing. A red line is therefore a claim the finished piece must be checked against, not a rule the prompt can be trusted to carry. That check is a judged one and it starts **Detect-only**, because a red line is prose rather than a countable limit: the Enforcement loop can measure a sentence's word count and repair it, and nothing can measure "don't pick sides" without a model's judgment and that judgment's own error rate.
+
 ### Brand kit
 The per-workspace record of how a client's content should look and sound in production — its Visual identity, reference imagery, watermark, video and voice configuration. One per workspace, and the artifact every generated image and video is branded from.
 
@@ -602,6 +607,13 @@ It is produced by choosing tests from the files a change *touches*, which is sou
 
 ## Durable agent runtime
 
+### Step boundary
+The serialisation edge a durable turn crosses each time it suspends and resumes. Everything reachable from a step's arguments is written to storage so the run can continue in a different process, so those arguments must be plain data — objects, arrays, primitives, and a small set of standard value types. A function has no such representation and cannot cross.
+
+Two things soften the rule, and mistaking either for "functions are fine here" is the trap. Some values are never forwarded across at all — they are consumed by the orchestrating loop rather than passed into a step — so what they contain is irrelevant. Others cross carrying an explicit serialisation protocol: a paired reduce-to-data and rebuild-from-data declaration that the runtime honours, which is how a live client object legitimately survives. A value is therefore unsafe only when it is *both* forwarded into a step *and* declares no such protocol.
+
+The boundary is easy to miss because nothing local announces it: it is invisible to the type system, and a suite that substitutes the runtime never exercises it. A value that cannot cross also fails invisibly — the step never starts, the turn retries the identical payload on a lengthening backoff, and no trace of the attempt reaches the database, so the failure presents as a turn that is merely slow.
+
 ### Effect
 A side-effecting step an agent turn performs against the outside world — spending credits, calling a vendor, writing to a third-party surface — recorded in a durable ledger rather than left implicit in the turn. Distinct from an ordinary tool call: a tool that only reads or computes needs no ledger row, while an Effect is exactly the work whose outcome must survive the process that started it.
 
@@ -628,6 +640,7 @@ Auth session cookies are scoped to the exact host that set them, so the www and 
 - A **Vacuous guard** runs and proves nothing, a **Blind channel** cannot reach the state it is asked about, and an **Unrun guard** is never selected to run — three ways a guard's silence is read as a pass, each defeating a different check. A **Mutation probe** finds the first, a cross-channel control the second, and only an unfiltered suite run over the whole change finds the third, since both the probe and a **Diff-first sweep** stay scoped to the change under review.
 - Adding a row to the **Video model registry** obliges two silent companions to move with it — the database's allowed-model constraint and the hand-stated picker assertions — while a third, the picker placement record, is enforced by the type system. Only the enforced one tells you when you forget.
 - A **Schema baseline** must reproduce the auto-grant behaviour that governs every **SECURITY DEFINER function**, or tests written against it are theatre.
+- An **Effect** cannot reach **Indeterminate** — or any state — if the turn fails at the **Step boundary**, because the boundary is crossed before the first step runs. The ledger's whole vocabulary presumes execution began; a serialisation failure leaves no row to be in any state, which is why an empty ledger is not evidence that nothing was attempted.
 - A **SECURITY INVOKER function** runs as the caller and stays RLS-constrained; a **SECURITY DEFINER function** runs as its owner and does not. A read-only staff-status gate relies on the former; the classic staff-gate *bypass* is the latter mistakenly granted to signed-in callers.
 - A **Prepared migration** is graduated onto the **Schema baseline** by date; until it is — and unless the whole file is applied by hand, not just its headline statements — production and a baseline rebuild can silently diverge.
 - A **Client workspace** is single-owner for writes but visible to and openable by all staff through **Cross-staff visibility**; a **Regulated workspace** is a **Client workspace** with a compliance jurisdiction configured.

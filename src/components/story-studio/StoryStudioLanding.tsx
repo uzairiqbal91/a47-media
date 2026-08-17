@@ -300,7 +300,9 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                         <Textarea
                           id="custom-drama-recipe"
                           value={customRecipe}
-                          rows={4}
+                          minRows={4}
+                          maxRows={14}
+                          expandLabel="Edit story-type recipe"
                           maxLength={SUBGENRE_GUIDANCE_MAX}
                           placeholder="The setup → the charged/escalating beats → the payoff that defines this type. Click ‘Draft for me’ to generate it from the name, then edit."
                           onChange={e => setCustomRecipe(e.target.value)}
@@ -365,7 +367,9 @@ export function StoryStudioLanding({ initialProjects }: { initialProjects: Proje
                 <Textarea
                   id="story-idea"
                   value={ideaText}
-                  rows={6}
+                  minRows={6}
+                  maxRows={20}
+                  expandLabel="Edit story idea"
                   maxLength={IDEA_MAX_CHARS}
                   placeholder="One line is enough — or paste a full script or novel chapter (up to 50,000 characters)."
                   onChange={e => setIdeaText(e.target.value)}

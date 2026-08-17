@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
 import { Upload, Loader2, FileDown, Sparkles, X } from 'lucide-react'
 import type { VideoOverlayTemplateCategory } from '@/types'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 
 interface TemplateUploadFormProps {
   userId: string
@@ -347,12 +348,15 @@ export function TemplateUploadForm({ userId, onUploaded }: TemplateUploadFormPro
           <code className="block text-xs font-mono bg-muted/50 rounded-lg p-2 text-foreground select-all">
             scan_ae_template(aep_path=&quot;/path/to/{aepFile.name}&quot;)
           </code>
-          <textarea
+          <GrowingTextarea
             value={scanJson}
             onChange={e => { setScanJson(e.target.value); setScanApplied(false) }}
             placeholder="Paste scan_ae_template JSON output here..."
-            rows={4}
-            className="w-full px-3 py-2 rounded-lg border border-border bg-background text-xs font-mono focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary resize-y"
+            minRows={4}
+            maxRows={14}
+            expandLabel="Edit scan JSON"
+            wrapperClassName="w-full"
+            className="w-full px-3 py-2 rounded-lg border border-border bg-background text-xs font-mono focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary"
           />
           <div className="flex items-center gap-3">
             <Button

@@ -5,6 +5,7 @@ import { useWorkspace } from '@/components/workspace/WorkspaceProvider'
 import { Button } from '@/components/ui/button'
 import { toast } from 'sonner'
 import type { AgentConfig } from '@/lib/workspace/workspace-types'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { ChatPreferencesPanel } from '@/components/workspace/ChatPreferencesPanel'
 
 const FORMAT_OPTIONS = [
@@ -160,16 +161,19 @@ export default function WorkspaceConfigPage() {
           Additional guidance for the AI agent when working on this workspace.
         </p>
 
-        <textarea
+        <GrowingTextarea
           value={config.customInstructions ?? ''}
           onChange={(e) => {
             if (e.target.value.length <= 2000) {
               updateField('customInstructions', e.target.value)
             }
           }}
-          rows={5}
+          minRows={5}
+          maxRows={16}
+          expandLabel="Edit custom instructions"
+          wrapperClassName="w-full"
           placeholder="e.g. Always use formal tone. Prefer short-form video for social media content."
-          className="font-sans w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40 resize-none"
+          className="font-sans w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary/40"
         />
         <div className="flex justify-end mt-1.5">
           <span

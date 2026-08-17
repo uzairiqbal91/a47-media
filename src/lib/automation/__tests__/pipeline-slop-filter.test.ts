@@ -75,9 +75,11 @@ describe('U5 — the text/audio seam sits between the placeholder strip and the 
 
   it('resolves the body through the existing resolver and writes back through its counterpart', () => {
     // Window widened for the ENG-250 enforcement + shared-declaration blocks between resolve and
-    // write-back.
+    // write-back, and again for the note pinning the enforcement gate as NOT prompt-overridable.
+    // The guard's claim is that both calls live inside the seam block; the width only has to keep
+    // pace with what legitimately sits between them.
     const seamAt = firstIndex('const seamContext = {')
-    const region = PIPELINE.slice(seamAt, seamAt + 6500)
+    const region = PIPELINE.slice(seamAt, seamAt + 7500)
     expect(region).toContain('resolveArticleBody(parsed)')
     expect(region).toContain('replaceArticleBody(parsed, resolvedBody, seamResult.text)')
   })

@@ -173,6 +173,8 @@ const VALUES: WriterConstraintValues = {
   openingSummaryBulletCount: 3,
   openingSummaryMaxWordsPerBullet: 35,
   researchPosture: 'evergreen',
+  articleMinWords: null,
+  articleMaxWords: null,
 }
 
 /** Are all constraint and attribution columns still NULL? The "nothing was written" assertion. */

@@ -300,6 +300,10 @@ describe('attribution is server-derived', () => {
       openingSummaryBulletCount: 3,
       openingSummaryMaxWordsPerBullet: 35,
       researchPosture: 'evergreen',
+      // §15 U9 — an untouched band posts as null on both bounds. The route must pass that through
+      // rather than dropping the keys, or a confirmation could never CLEAR a band.
+      articleMinWords: null,
+      articleMaxWords: null,
     })
     expect(JSON.stringify(args)).not.toContain('derived_fields')
     expect(JSON.stringify(args)).not.toContain('provenance')

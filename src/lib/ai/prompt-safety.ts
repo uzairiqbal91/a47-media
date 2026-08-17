@@ -48,6 +48,13 @@
  *       already exceeds, and collapses the whitespace carrying a markdown document's
  *       structure). It uses {@link stripPromptTags} instead, which applies this module's
  *       one regex and nothing else. The tag registration below is what makes that safe.
+ *   - red-line-check.ts (§15 compliance judge, U2):
+ *       red_lines, things_we_never_do  — the two STRICT §15 categories, each in its own slot with
+ *       its own character budget so one client's long list cannot silently truncate the other's.
+ *       article  — the shipping body being judged.
+ *       All three are client-influenced text feeding a judge whose verdict now GATES PUBLISHING,
+ *       so an unregistered tag is a bypass, not merely a wrong record. See the registration note
+ *       below.
  *   - grounded-judge.ts (source verifier U2 / claim check U8):
  *       source_body  — wrapped with a per-call nonce SUFFIX, e.g.
  *       `<source_body_a3f19c>…`. The BASE name is registered below so the
@@ -156,6 +163,23 @@ export const STRIPPED_TAG_NAMES = [
   // content. Registering the tag is the half that stops a lens closing its own wrapper: the sample
   // is derived from the CLIENT's own writing samples, so its text is not ours to trust.
   'voice_fidelity_sample',
+  // §15 compliance judge (red-line-check.ts). THREE tags, all three previously unregistered — the
+  // detect-only judge shipped wrapping `<red_lines>` and `<article>` with tags the strip list did
+  // not know, so either block could close its own wrapper.
+  //
+  // That was a wrong RECORD while the judge blocked nothing. It is a BYPASS now: a client's §15
+  // text, or a pasted-URL article body, that escapes its wrap can instruct the judge to return an
+  // empty violations array — and an empty array is `compliant`, which is permission to publish.
+  // The client's own §15 is the most obvious vector, because the client writes it and it goes
+  // straight into the prompt that judges whether their article broke it.
+  //
+  // Registering these WIDENS THE GLOBAL STRIP: literal `<article>`-shaped text in ANY content
+  // passed through `sanitizeForPrompt`/`stripPromptTags` is now deleted. That is the accepted R14
+  // containment trade, identical to `sample_lens` and `voice_fidelity_sample`, and it is pinned in
+  // `prompt-safety.test.ts`.
+  'red_lines',
+  'things_we_never_do',
+  'article',
 ]
 
 /**

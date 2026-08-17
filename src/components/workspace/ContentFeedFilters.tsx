@@ -22,6 +22,10 @@ const STATUS_OPTIONS = [
   { value: 'approved', label: 'Approved' },
   { value: 'rejected', label: 'Rejected' },
   { value: 'published', label: 'Published' },
+  // §15 R20 — reachable in one click rather than by scanning. NOT a `review_status` value: it keys
+  // on `guideline_verdict`, and the two are independent (a piece can be editorially approved AND
+  // §15-blocked, which is exactly the state that needs finding).
+  { value: 'awaiting_guideline_clearance', label: 'Awaiting §15 clearance' },
 ]
 
 const FORMAT_OPTIONS = [

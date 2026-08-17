@@ -1136,6 +1136,17 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
     expect(
       rows.map((r) => ({ [r.column_name]: `${r.data_type}/${r.is_nullable}` })),
     ).toEqual([
+      // §15 U9 — the confirmed ARTICLE word band. Its OWN all-or-nothing group in
+      // `readConfirmationFromRow`, never folded into the five ENG-241 migrated fields: every
+      // already-confirmed row on production has those five present and these two NULL, so folding
+      // them in would read every live confirmation as "mixed", throw, and break generation for
+      // every confirmed client the moment the columns landed.
+      //
+      // Unlike `writer_target_article_words` these ARE written by `buildConfirmationPatch`. A
+      // target is what the writer is asked for; a band REFUSES a client's article at publish, and
+      // a refusal needs somebody to have agreed to the number.
+      { writer_article_max_words: 'integer/YES' },
+      { writer_article_min_words: 'integer/YES' },
       { writer_constraints_confirmed_at: 'timestamp with time zone/YES' },
       { writer_constraints_confirmed_by: 'uuid/YES' },
       { writer_constraints_confirmed_by_name: 'text/YES' },
@@ -1148,6 +1159,14 @@ describe('R1 — the confirmed writer-constraint columns are server-managed', ()
       { writer_opening_summary_enabled: 'boolean/YES' },
       { writer_opening_summary_max_words_per_bullet: 'integer/YES' },
       { writer_research_posture: 'text/YES' },
+      // Article length. NULLABLE like its neighbours, and for the same reason stated more strongly:
+      // null is not "not filled in yet", it is the permanent, correct answer for a publication that
+      // states no length — and readers must then omit the instruction rather than substitute one.
+      //
+      // It is in `WRITER_CONSTRAINT_COLUMNS` (so a select that drops it fails loudly) but NOT in
+      // `buildConfirmationPatch`, because a confirmation is a person vouching for the four voice
+      // rules that rewrite prose. See `COLUMNS_NOT_WRITTEN_BY_CONFIRMATION`.
+      { writer_target_article_words: 'integer/YES' },
     ])
   })
 })

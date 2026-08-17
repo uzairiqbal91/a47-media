@@ -36,8 +36,15 @@
 
 import { judgedContentMoved } from './judged-content'
 
-/** Markdown inline links as `anchor|target`, plus bare URLs, sorted. */
-function linkSet(text: string): string[] {
+/**
+ * Markdown inline links as `anchor|target`, plus bare URLs, sorted.
+ *
+ * EXPORTED for `guideline-repair-fidelity.ts` (§15 U3), which pins the same dimension on a
+ * different kind of rewrite. Shared rather than twinned: the amendment history of the parity
+ * prereg is a catalogue of what twin extractors cost, and a link arm that normalises `?utm=` on
+ * one side and not the other reports a change nobody made.
+ */
+export function linkSet(text: string): string[] {
   const out: string[] = []
   const inline = /\[([^\]]*)\]\(([^)\s]+)(?:\s[^)]*)?\)/g
   let m: RegExpExecArray | null
@@ -50,8 +57,14 @@ function linkSet(text: string): string[] {
   return out.sort()
 }
 
-/** Unicode superscripts, `[^n]` footnote refs, and `[n]` numeric bracket citations, sorted. */
-function citationMarkers(text: string): string[] {
+/**
+ * Unicode superscripts, `[^n]` footnote refs, and `[n]` numeric bracket citations, sorted.
+ *
+ * EXPORTED for `guideline-repair-fidelity.ts` (§15 U3) — same shared-not-twinned reasoning as
+ * {@link linkSet}. Daman Markets' §15 requires a superscript marker on every factual claim, so a
+ * repair that silently drops one breaks the client's own stated rule while satisfying another.
+ */
+export function citationMarkers(text: string): string[] {
   const out: string[] = []
   for (const sup of text.match(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g) ?? []) out.push(`sup:${sup}`)
   for (const ref of text.match(/\[\^[^\]]+\]/g) ?? []) out.push(`ref:${ref}`)

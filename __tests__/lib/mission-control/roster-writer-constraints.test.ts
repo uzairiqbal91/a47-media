@@ -144,6 +144,9 @@ function versionRow(overrides: Row = {}): Row {
     version_number: 3,
     is_definitive: true,
     is_current: false,
+    writer_target_article_words: null,
+    writer_article_min_words: null,
+    writer_article_max_words: null,
     writer_max_sentence_words: null,
     writer_max_paragraph_sentences: null,
     writer_max_paragraph_words: null,
@@ -164,6 +167,9 @@ const CONFIRMED_AT = '2026-08-01T10:00:00.000Z'
 
 function confirmedColumns(): Row {
   return {
+    writer_target_article_words: null,
+    writer_article_min_words: null,
+    writer_article_max_words: null,
     writer_max_sentence_words: 18,
     writer_max_paragraph_sentences: 3,
     writer_max_paragraph_words: 45,

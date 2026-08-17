@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { Loader2, X, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import {
   MAX_PROMPT_LENGTH,
   MAX_NEGATIVE_PROMPT_LENGTH,
@@ -159,8 +160,16 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
     }
 
     return (
-      <div className="flex flex-col h-full">
-        {/* ── ZONE 1: Fixed prompt top ── */}
+      // `flex-1 min-h-0`, not `h-full`: the model selector is a sibling above
+      // this in the panel's flex column, so `h-full` made the bar as tall as
+      // the WHOLE panel starting 58px down — the pinned Generate button hung
+      // that far below the fold and could not be scrolled to.
+      <div className="flex flex-col flex-1 min-h-0">
+        {/* ── ONE scroll region: prompt and settings together ──
+            Three fixed bands with only the settings scrolling meant a tall
+            prompt ate the settings' height. Generate stays pinned below. */}
+        <div className="flex-1 overflow-y-auto min-h-0">
+        {/* ── Prompt ── */}
         <div className="px-6 py-5 border-b border-border">
           <div className="flex items-center justify-between mb-2">
             <label htmlFor="image-prompt" className="text-sm font-semibold text-foreground">
@@ -170,15 +179,22 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
               {prompt.length}/{MAX_PROMPT_LENGTH}
             </span>
           </div>
-          <textarea
+          <GrowingTextarea
             ref={textareaRef}
             id="image-prompt"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value.slice(0, MAX_PROMPT_LENGTH))}
             onKeyDown={handleKeyDown}
             placeholder="Describe the image you want to create..."
-            rows={3}
-            className="w-full resize-none rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
+            minRows={3}
+            maxRows={12}
+            expandLabel="Edit image prompt"
+            wrapperClassName="w-full"
+            // Roughly half the panel — the settings share this scroll region.
+            // `lg:` because that panel is desktop-only; below it this bar
+            // renders in the mobile creation sheet, whose own `dvh` cap
+            // governs. See the twin comment in VideoGeneratorForm.
+            className="w-full lg:max-h-[45vh] rounded-lg border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary transition-colors"
           />
 
           {/* Enhancement preview */}
@@ -245,8 +261,8 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           )}
         </div>
 
-        {/* ── ZONE 2: Scrollable settings ── */}
-        <div className="flex-1 overflow-y-auto min-h-0 px-6 py-5 space-y-4">
+        {/* ── Settings ── */}
+        <div className="px-6 py-5 space-y-4">
           {/* GPT Image 2 quality + size controls */}
           {model === 'gpt-image-2' && (
             <div className="space-y-3">
@@ -423,7 +439,10 @@ export const ImagePromptBar = forwardRef<ImagePromptBarHandle, Props>(
           )}
         </div>
 
-        {/* ── ZONE 3: Pinned generate button ── */}
+        </div>
+        {/* ── end of the scroll region ── */}
+
+        {/* ── Pinned generate button ── */}
         <div className="px-6 py-4 border-t border-border">
           {overCapBy > 0 && (
             <p className="mb-2 text-xs text-destructive">

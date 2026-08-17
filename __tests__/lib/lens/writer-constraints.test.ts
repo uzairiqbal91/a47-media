@@ -1012,9 +1012,14 @@ describe('the confirmed columns travel with the row the caller already loads (U5
     // Two prompt branches read `writerConstraints` and only one runs per artifact, so a resolution
     // moved down beside either call site would still look correct — and would become a second
     // resolution the moment a third branch appeared. One call, at the top, from the row in hand.
+    // TWO stages resolve, each once, each from the row it already loaded: the writer
+    // (`generateContentForRun`) and the storyboard (`generateStoryboardForRun`, which needs the
+    // target article length). Both are named top-of-function bindings, so the count and the
+    // spellings together still forbid a resolution moved down beside a prompt branch.
     const src = readSrc('src/lib/automation/pipeline.ts')
-    expect(src.match(/resolveWriterConstraints\(/g) ?? []).toHaveLength(1)
+    expect(src.match(/resolveWriterConstraints\(/g) ?? []).toHaveLength(2)
     expect(src).toContain('const writerConstraints = resolveWriterConstraints(lensVersion)')
+    expect(src).toContain('const storyboardConstraints = resolveWriterConstraints(lensVersion)')
   })
 })
 

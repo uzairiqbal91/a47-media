@@ -45,6 +45,18 @@ export interface FeedItem {
   graphicError?: string | null
   /** ENG-179 R9: the social caption. Present from the moment the copy lands, before any picture. */
   caption?: string | null
+  /**
+   * §15 R20 / KTD15 — the piece is blocked at publish until A47 staff clear it.
+   *
+   * Shown on the CARD, not only in the chat that produced the piece: an unattended automation run
+   * has no conversation to announce into, so chat alone leaves a blocked piece invisible until
+   * someone attempts a publish — and makes the week-three block-rate criterion measure a queue
+   * nobody works.
+   *
+   * Independent of `reviewStatus`. A piece can be editorially APPROVED and still §15-blocked, which
+   * is exactly the state that needs finding.
+   */
+  awaitingGuidelineClearance?: boolean
 }
 
 /** Marker for the agent multi-scene storyboard (mirrors AGENT_VIDEO_STORYBOARD_KIND, kept as a literal
@@ -196,6 +208,14 @@ function CreatorLabel({ creator }: { creator: NonNullable<FeedItem['creator']> }
 function ItemFooterMeta({ item, className }: { item: FeedItem; className?: string }) {
   return (
     <div className={cn('text-[11px] flex items-center gap-1.5', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground', className)}>
+      {item.awaitingGuidelineClearance && (
+        <span
+          className="flex-shrink-0 rounded px-1.5 py-0.5 font-semibold bg-[#F6E7E1] text-[#B8451E]"
+          title="This piece breaks one of the publication's own standing editorial rules. A member of the A47 team has to clear it before it can be published."
+        >
+          Awaiting clearance
+        </span>
+      )}
       <span className="flex-shrink-0">
         {item.reviewStatus === 'rejected' && item.reviewedAt
           ? `Rejected ${timeAgo(item.reviewedAt)}`

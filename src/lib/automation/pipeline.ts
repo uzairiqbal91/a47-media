@@ -8,6 +8,7 @@
  * `runWorkspaceAgentTurn` (`src/lib/automation/agent-runner.ts`), not this article-selection pipeline.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
@@ -34,6 +35,7 @@ import {
   normalizeSources,
   appendFootnoteToTextContent,
   hasUntrustedSourcesMarker,
+  NO_MODEL_SOURCES_BLOCK_RULE,
   type Source,
 } from '@/lib/content/sources'
 // ENG-275 — the writer must read the string the claim check judges. `buildVerifiedSet` is the
@@ -51,8 +53,10 @@ import {
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import {
   readerFacingProseIsPreserved,
+  validateArticleLength,
   validateArticleRequirements,
   withoutOpeningSummaryForRepairParity,
+  type ArticleLengthViolation,
   type ArticleRequirementViolation,
 } from '@/lib/content/article-requirements'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
@@ -62,6 +66,28 @@ import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
 import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
+  extractRedLines,
+  extractStrictGuidelineRules,
+  operatorWordTarget,
+  redLinesPromptBlock,
+} from '@/lib/content/writer-prompt-signals'
+import {
+  checkGuidelineCompliance,
+  type RedLineCheckRecord,
+  type RedLineViolation,
+} from '@/lib/content/red-line-check'
+import {
+  MAX_REFUSED_CANDIDATE_CHARS,
+  type GuidelineCheckRecord,
+  type GuidelineRepairRecord,
+  type GuidelineVerdict,
+} from '@/lib/content/guideline-verdict'
+import { runGuidelineCheckPass } from '@/lib/content/guideline-check-pass'
+import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-report'
+import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
+import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
+import {
+  articleLengthPhrase,
   buildLensPromptBlock,
   lensPromptWithoutConstraints,
   NO_LENS_SENTINEL,
@@ -120,6 +146,21 @@ const CAROUSEL_SLIDE_COUNTS: Record<string, number> = {
 
 /** System prompt for the template-free carousel copy pass (headline + body per slide + a caption). */
 const GENERATE_NATIVE_CAROUSEL_SYSTEM = `You write Instagram news carousels for a publisher. You are given an article, an approved storyboard, the brand's creator lens, and a target slide count. Write scannable, factual, on-brand slide copy. The imagery is generated separately — you only write the words. Return ONLY the requested JSON, no markdown.`
+
+/**
+ * Does this format spec's NAME actually state a length?
+ *
+ * "30-60 second video", "Tweet Thread 12" and "Blog Post Long" do — the name is the brief. "Custom
+ * Text", "Newsletter", "Infographic" and "Quote Card" do not, and feeding one of those to a field
+ * labelled `Target Length:` is what taught the storyboard to invent a word count.
+ *
+ * A digit or an explicit long/short is the whole test, because that is the whole distinction: every
+ * spec name in the table falls cleanly on one side of it.
+ */
+export function specNameStatesLength(specName: unknown): boolean {
+  if (typeof specName !== 'string') return false
+  return /\d/.test(specName) || /\b(long|short)\b/i.test(specName)
+}
 
 function protectedTopicContext(
   metadata: unknown,
@@ -205,6 +246,7 @@ export async function generateAnglesForRun(
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
+        writer_target_article_words, writer_article_min_words, writer_article_max_words,
         writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
@@ -312,6 +354,7 @@ export async function generateStoryboardForRun(
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, lens_type,
+        writer_target_article_words, writer_article_min_words, writer_article_max_words,
         writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
@@ -362,22 +405,56 @@ export async function generateStoryboardForRun(
   const topicContext = protectedTopicContext(run.metadata, article)
   const formatType = format.format.toLowerCase()
   const specDetails = format.spec_details || {}
+  // ONCE for this artifact, from the row already in hand — the same rule `generateContentForRun`
+  // follows, and the reason a structural guard counts the resolutions in this file. The storyboard
+  // needs only the target length; the four voice rules are the writer's and the filter's business.
+  const storyboardConstraints = resolveWriterConstraints(lensVersion)
   // #369: a free-form run describes its own target; fall back to the spec.
   // readFormatIntent validates + clamps — runs.metadata is client-writable
   // (runs_update_own RLS), so this read must not trust the stored shape.
   const storyboardIntent = readFormatIntent(run.metadata)
-  const intentTarget = storyboardIntent
+  // The operator's DESCRIPTION and the operator's LENGTH are two different facts and used to be
+  // concatenated into one. Because the combined string was fed to a field labelled `Target Length:`,
+  // a request with no word count put a paragraph of prose where a number belonged.
+  // `operatorWordTarget` reads the numeric field FIRST and falls back to a count stated in the
+  // description, because the agent keeps putting it there instead (null in all four production runs
+  // measured, including two that named a number). Without this the lens default silently outranked
+  // an operator who had said "600-word" in plain words, and the storyboard was handed two
+  // contradictory numbers — one of them wrote that confusion into its own output.
+  const operatorWords = operatorWordTarget(storyboardIntent)
+  const intentLength = storyboardIntent
     ? [
-        storyboardIntent.description,
-        storyboardIntent.words ? `~${storyboardIntent.words} words` : null,
+        operatorWords ? `~${operatorWords} words` : null,
         storyboardIntent.slides ? `${storyboardIntent.slides} slides` : null,
         storyboardIntent.seconds ? `~${storyboardIntent.seconds}s` : null,
       ]
         .filter(Boolean)
-        .join(' · ')
-    : undefined
+        .join(' · ') || null
+    : null
+  // The `Target Length:` line is now OMITTED when nothing states one, instead of being filled with
+  // the nearest available string.
+  //
+  // NONE of the 23 `format_specs` rows carries `duration`, `length` or `word_count`, so that chain
+  // has always fallen through to the spec NAME. For a video or audio spec the name genuinely is a
+  // length ("30-60 second video", "Podcast (2-person, 5-10 min)"), which is why it stays. For
+  // "Custom Text", "Newsletter" or "Infographic" it is not, and a model handed
+  // `Target Length: Custom Text` does what anyone does with a labelled blank: it invents. Run
+  // fb69fb36 was handed "500-700 words" that no human or document asked for, built per-section
+  // budgets around it, and shipped 621 words for a publication whose real articles average 198.
+  //
+  // {@link specNameStatesLength} draws that line, and `writer_target_article_words` — seeded from
+  // the client's own onboarding samples — is what a TEXT run falls back to before it. Restricted to
+  // text because the column measures ARTICLES; applying it to a carousel or a podcast would be the
+  // same category error in the other direction. When nothing is left the field is dropped: a model
+  // asked for a length with no answer available will supply one, and the only fix is to stop asking.
+  const storyboardLensLength = articleLengthPhrase(storyboardConstraints.targetArticleWords)
   const targetLength =
-    intentTarget || specDetails.duration || specDetails.length || specDetails.word_count || format.spec_name
+    intentLength
+    || specDetails.duration
+    || specDetails.length
+    || specDetails.word_count
+    || (formatType === 'text' ? storyboardLensLength : null)
+    || (specNameStatesLength(format.spec_name) ? format.spec_name : null)
 
   const userPrompt = `
 Base Article:
@@ -402,8 +479,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 Output Format Specification:
 **FORMAT TYPE: ${formatType.toUpperCase()}** (Generate ${formatType}_structure in your response)
 Format Name: ${format.spec_name}
-Category: ${format.format}
-Target Length: ${targetLength}
+Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
 Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
 
 IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:
@@ -427,6 +503,10 @@ First, design the best narrative framework for this story based on the article c
 Then follow the ${formatType.toUpperCase()} storyboard structure defined in the system prompt.
 Include all universal elements (narrative_framework, narrative strategy, audience starting point, key facts, pacing notes, quality checks).
 Make it actionable for content creators to execute from.
+
+---
+
+${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
   const aiResponse = await callOpenRouter(GENERATE_STORYBOARD, userPrompt, {
@@ -539,6 +619,25 @@ export interface ContentResult {
    * "queued" rather than describe a finished piece.
    */
   isGraphicQueued: boolean
+  /**
+   * §15 (U4 · R15) — what the compliance check decided, so the caller can tell the operator.
+   *
+   * Returned rather than announced from inside the pipeline because `generateContentForRun` has a
+   * run id and a Supabase client and NO conversation: the chat notice needs the trusted task
+   * context the effect handler holds, which is the same one `settleFailedPipelineRun` uses.
+   *
+   * Absent when the piece is not an article, or when KTD6's flag is off. A `violated` verdict here
+   * is a piece that WAS SAVED and is blocked at publish — never a failure.
+   */
+  guideline?: {
+    verdict: GuidelineVerdict
+    /** The rules the final verdict named, with the list each came from. */
+    violations: RedLineViolation[]
+    /** Deterministic length violations, which no judge ruled on. */
+    lengthViolations: ArticleLengthViolation[]
+    /** Did a repair run, and did it stick? Null when no repair was attempted. */
+    repair: { attempted: boolean; accepted: boolean; outcome: string } | null
+  }
 }
 
 /**
@@ -594,6 +693,7 @@ export async function generateContentForRun(
       *,
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
+        writer_target_article_words, writer_article_min_words, writer_article_max_words,
         writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
@@ -695,6 +795,21 @@ export async function generateContentForRun(
   // because the marker is absent rather than present-with-an-empty-record.
   let slopFilterMetadata: unknown | undefined
   let writerDiagnosticsMetadata: Record<string, unknown> | undefined
+  /**
+   * §15 (U4/U5) — the verdict the publish gate reads, and the record behind it.
+   *
+   * These go onto SERVER-MANAGED COLUMNS on `content_outputs`, not onto `runs.metadata` where the
+   * detect-only `red_line_check` record used to live. `runs.metadata` is client-writable under
+   * `runs_update_own`, which is exactly why no gate, guard or precondition may read it — and this
+   * verdict is now read by a gate. The old key is retired rather than dual-written: two records of
+   * one judgement is two things to drift, and the one a client can edit must not be either of them.
+   */
+  let guidelineVerdict: GuidelineVerdict | undefined
+  let guidelineCheckRecord: GuidelineCheckRecord | undefined
+  /** The EXACT text the verdict was made about — the hash's input (KTD13). */
+  let guidelineJudgedBody: string | undefined
+  /** Deterministic length violations, folded into the chat notice beside the judged ones. */
+  let guidelineLengthViolations: ArticleLengthViolation[] = []
 
   const rawMetadata = run.metadata && typeof run.metadata === 'object' && !Array.isArray(run.metadata)
     ? run.metadata as Record<string, unknown>
@@ -1106,9 +1221,24 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       maxTokens = getFreeformTextMaxTokens(intent.words)
 
       const articleContent = news?.deep_research_article || news?.summary || '(No article content available)'
-      const lengthLine = intent.words
-        ? `Target length: about ${intent.words} words.`
-        : 'No fixed length — match what the requested format naturally calls for.'
+      // PRECEDENCE: the operator's number, then the lens's, then nothing.
+      //
+      // The operator wins because a request is a specific instruction about THIS piece and the lens
+      // is a standing default — the same order the block below states for format generally. The
+      // lens comes second because its value is measured from the client's own published articles.
+      //
+      // The third arm used to say "No fixed length — match what the requested format naturally
+      // calls for", which sounds permissive and is not: the storyboard handed to this same prompt
+      // carries per-section word budgets, so "no fixed length" was overridden by an outline the
+      // writer treated as the spec. Saying NOTHING leaves the storyboard as the only voice on
+      // length, which is honest, and the storyboard no longer invents one (see its own comment).
+      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords)
+      const operatorWords = operatorWordTarget(intent)
+      const lengthLine = operatorWords
+        ? `Target length: about ${operatorWords} words.`
+        : lensLengthPhrase
+          ? `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
+          : ''
 
       // The run already paid for angle selection + an intent-aware storyboard
       // (routeByFormat runs both before content) — feed them in as an optional
@@ -1141,10 +1271,12 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 ## REQUESTED FORMAT
 ${intent.description}
 ${lengthLine}
-
+${redLinesPromptBlock(brandContext)}
 ---
 
 Write the piece in EXACTLY the requested format, in the creator's voice, grounded in the source article${verifiedSet.count > 0 ? ' and — for every figure, quotation and attribution — in the VERIFIED SOURCE EXCERPTS above' : ''}. Use the selected angle and narrative outline as guidance where they help the requested format. Return the JSON shape defined in your system prompt.
+
+${NO_MODEL_SOURCES_BLOCK_RULE}
 `.trim()
 
     } else if (audioPrompt && isAudioFormat) {
@@ -1328,7 +1460,17 @@ Transform this storyboard into publish-ready content that matches the creator's 
       timeout: 240_000,
       responseFormat: { type: 'json_object' as const },
     }
-    const completion = await callOpenRouterWithFinishReason(systemPrompt, userPrompt, completionOptions)
+    // ONE injection for all five writer branches above (free-form text, both audio shapes, fixed
+    // text, generic), because the gate below judges all five the same way and a copy per branch is
+    // exactly the drift that let this ship unstated. The USER prompt carries the same rule on the
+    // free-form path — the only path the agent uses — because the creator's editorial guideline
+    // also arrives there via `brandContext`, and a rule has to sit beside the instruction it
+    // overrides to reliably win it.
+    const completion = await callOpenRouterWithFinishReason(
+      `${systemPrompt}\n\n${NO_MODEL_SOURCES_BLOCK_RULE}`,
+      userPrompt,
+      completionOptions,
+    )
     const aiResponse = await acceptFinalWriterCompletion(completion, userPrompt)
 
     let parsed = parseAIResponse(aiResponse)
@@ -1472,6 +1614,14 @@ Transform this storyboard into publish-ready content that matches the creator's 
           // the structural guards slice a fixed window starting at that expression, so a comment
           // inside the argument list pushes the arguments out of the window — and a comment that
           // SPELLS the expression moves the window's own starting point onto itself.
+          //
+          // THE OPERATOR'S PROMPT IS DELIBERATELY NOT AN INPUT HERE, and its absence is a decision
+          // rather than an oversight. A request wins on FORMAT and on LENGTH — both read the
+          // intent, and the writer prompt says so — but the four voice rules are a standing
+          // agreement with the client about how their publication reads. A one-off "write this in
+          // long flowing sentences" must not silently void a limit their masthead confirmed, and
+          // there is no audit trail that would show it had. If that is ever revisited, an override
+          // needs a record on the run before it needs a code path.
           const enforcement = await enforceConstraints({
             text: bodyForFilter,
             constraints: writerConstraints.constraints,
@@ -1493,6 +1643,17 @@ Transform this storyboard into publish-ready content that matches the creator's 
         if (seamResult.record) artifactRecords.push(seamResult.record)
         bodyRan = seamResult.skipped === null
         slopFilterMetadata = seamResult.metadata
+
+        // ⚠ THE §15 COMPLIANCE CHECK USED TO SIT HERE, AND THAT WAS THE WRONG SEAM (KTD12).
+        //
+        // The article-requirements validate/repair block below rewrites this same body, so a
+        // verdict taken here describes text that never shipped. While the check blocked nothing
+        // that was merely a wrong row. Now that a verdict gates publishing and the clearance
+        // recomputes its hash over the SHIPPING body, judging here would make every clearance
+        // return a version mismatch and no blocked piece could ever be unblocked.
+        //
+        // It now runs after that repair and before the canonical Sources append. Do not move it
+        // back, and do not add a second call here.
       }
 
       // A SPOKEN body — `script.segments[].script`. `resolveArticleBody` does not reach this shape,
@@ -1644,6 +1805,116 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // §15 COMPLIANCE — the judge, one repair, and a re-judge (U4 · R6, R7, R9, R10, R11).
+    //
+    // WHY HERE (KTD12). This is the first point at which the article body is FINAL: constraint
+    // enforcement, the anti-slop filter and the article-requirements repair have all had their
+    // edits, and the canonical Sources append has not happened yet. The client's rules are about
+    // the prose, not about our provenance block — and the clearance recomputes its hash over the
+    // shipping body, so a verdict about any earlier text would make every clearance a version
+    // mismatch and no blocked piece could ever be unblocked.
+    //
+    // NOTHING IN THIS BLOCK MAY END THE RUN (R11). The article-requirements arm above throws on a
+    // bad repair; this one keeps the original body and carries a `violated` verdict forward. The
+    // outer try/catch is the second belt behind `checkGuidelineCompliance`'s never-throws contract
+    // and `repairGuidelineViolations`'s: a judge outage costs a record, never an article.
+    // ─────────────────────────────────────────────────────────────────────────────────────────
+    if (isArticleTextFormat) {
+      try {
+        const enforcementLive = isGuidelineEnforcementEnabledForWorkspace(run.client_workspace_id ?? null)
+        if (!enforcementLive) {
+          // KTD6 — the flag gates the JUDGE, the REPAIR and the BLOCK together. Gating only the
+          // block would leave a falsely-flagged article still being rewritten by a model with no
+          // operator lever. Logged so a fleet-wide disablement is visible rather than inferred
+          // from a block rate that fell to zero.
+          console.warn('[guideline-check] disabled by GUIDELINE_ENFORCEMENT_* — no judge, no repair, no verdict', {
+            runId,
+            workspaceId: run.client_workspace_id ?? null,
+          })
+        } else {
+          const strictRules = extractStrictGuidelineRules(brandContext)
+          const resolvedForJudge = resolveArticleBody(parsed)
+          const judgedBody = resolvedForJudge?.body ?? ''
+
+          // R21 / KTD16 — rules that have muted themselves. A no-op read (returns an empty set
+          // without querying) until an operator sets `GUIDELINE_RULE_MUTE_THRESHOLD`, which is the
+          // state this ships in: the plan leaves the number to the week-three measurement, and a
+          // guessed threshold would mute rules on no evidence.
+          const mutedRules = await loadMutedGuidelineRules(client as never, run.client_workspace_id ?? null)
+
+          const pass = await runGuidelineCheckPass({
+            body: judgedBody,
+            rules: strictRules,
+            articleBand: writerConstraints.articleLength ?? null,
+            protectedTopic,
+            maxTokens,
+            deps: {
+              mutedRules,
+              // The last provenance veto, run HERE because only the pipeline can see the whole
+              // structured payload. It must be a recorded REFUSAL rather than the throw the
+              // post-seam assertion below would raise — a throw at this point would discard a
+              // perfectly publishable original over a repair we simply decline to take.
+              vetoRepairedBody: (candidate) => {
+                if (!resolvedForJudge) return null
+                const candidatePayload = replaceArticleBody(parsed, resolvedForJudge, candidate)
+                return hasUntrustedSourcesMarker(candidatePayload)
+                  ? 'the repaired payload carried a Sources block'
+                  : null
+              },
+            },
+          })
+
+          if (pass.bodyChanged && resolvedForJudge) {
+            parsed = replaceArticleBody(parsed, resolvedForJudge, pass.body) as typeof parsed
+          }
+          guidelineVerdict = pass.verdict
+          guidelineCheckRecord = pass.record
+          guidelineJudgedBody = pass.body
+          guidelineLengthViolations = pass.lengthViolations
+        }
+      } catch (error) {
+        // ⚠ THE CATCH MUST WRITE A VERDICT, NOT MERELY SWALLOW (R7, KTD7).
+        //
+        // `checkGuidelineCompliance` and `repairGuidelineViolations` both have never-throws
+        // contracts; this is the belt behind them, for everything else in the block — the rule
+        // extractor, the muted-rule read, `replaceArticleBody`, an out-of-memory stringify.
+        //
+        // Logging and leaving `guidelineVerdict` undefined USED TO BE the whole of this catch, and
+        // it was wrong the moment U6 shipped: no verdict means a post-migration NULL on the row,
+        // which the publish gate refuses as `guideline_unjudged` — and that refusal is NOT
+        // clearable. A CHECK that failed would have blocked the piece permanently, which is
+        // precisely the fail-closed behaviour KTD7 rejects ("a bad hour at the provider must not
+        // become an outage in every client's publishing").
+        //
+        // So a thrown check records `judge_failed`, which publishes. The piece is saved, the row
+        // says plainly that no judgement happened, and U10 counts it in the judge-failure share
+        // rather than the block rate.
+        const message = error instanceof Error ? error.message : String(error)
+        console.error('[guideline-check] check did not run', { runId, error: message })
+        const failedAt = new Date().toISOString()
+        guidelineVerdict = 'judge_failed'
+        guidelineJudgedBody = resolveArticleBody(parsed)?.body ?? ''
+        guidelineLengthViolations = []
+        guidelineCheckRecord = {
+          final: {
+            outcome: 'judge_failed',
+            redLineCount: 0,
+            categoriesChecked: [],
+            violations: [],
+            model: 'not-reached',
+            latencyMs: 0,
+            checkedAt: failedAt,
+            failureReason: `the §15 check threw: ${message.slice(0, 300)}`,
+          },
+          preRepair: null,
+          repair: null,
+          unenforcedCountable: [],
+          judgedAt: failedAt,
+        }
+      }
+    }
+
     // The anti-slop seam and requirements repair are model-backed mutators. Re-check the complete
     // structured payload after all of them and immediately before the only canonical append, so an
     // injected Sources heading is still rejected at the provenance boundary.
@@ -1718,6 +1989,30 @@ Transform this storyboard into publish-ready content that matches the creator's 
     hasNonSocialSource(provenanceSources),
   )
 
+  // ─── §15 verdict + judged-body hash, on the SAME insert (U5 · KTD13) ───
+  //
+  // THE ID IS GENERATED HERE rather than left to the column default, and that is what makes the
+  // binding atomic. The hash is over `<output id>\n<judged body>`, so without the id up front the
+  // verdict would have to land first and the hash in a follow-up UPDATE — and a crash between the
+  // two writes leaves a verdict with no hash, which the gate refuses. Fail-closed, but a piece
+  // stranded for an infrastructure reason. One write, one row, no window.
+  //
+  // The hash is the whole binding: `content_outputs_update_own` grants the run's own publisher a
+  // direct UPDATE over PostgREST, so no amount of patching edit routes could tie a verdict to a
+  // body. The gate honours a verdict only while it still hash-matches, which is a property of the
+  // data rather than a promise about which routes were patched.
+  const contentOutputId = randomUUID()
+  insertPayload.id = contentOutputId
+  if (guidelineVerdict !== undefined) {
+    insertPayload.guideline_verdict = guidelineVerdict
+    // `guidelineBodyHash`, NOT `gateBodyHash` — the raw digest would never match at publish. The
+    // body gains our Sources footnote below and our inlined images after the insert, and the gate
+    // recomputes over the SHIPPING body. Measured on `2a8c7663`: 510 characters of ours, and a
+    // mismatch on every article. See the normaliser's docstring.
+    insertPayload.guideline_verdict_body_hash = guidelineBodyHash(contentOutputId, guidelineJudgedBody ?? '')
+    insertPayload.guideline_check = guidelineCheckRecord ?? null
+  }
+
   // Insert content output
   const { data: insertedRow, error: contentError } = await client
     .from('content_outputs')
@@ -1740,6 +2035,15 @@ Transform this storyboard into publish-ready content that matches the creator's 
   const metadataRecord = metadataBase && typeof metadataBase === 'object' && !Array.isArray(metadataBase)
     ? metadataBase as Record<string, unknown>
     : {}
+  // ⚠ THE §15 VERDICT NO LONGER RIDES THIS FUNNEL, and the `red_line_check` key it used to write is
+  // RETIRED rather than dual-written.
+  //
+  // `runs.metadata` is client-writable under `runs_update_own` — the comment directly above says so,
+  // and says no gate may read the record as evidence. That was fine while the verdict blocked
+  // nothing. It is now read by a publish gate, so it moved to the server-managed
+  // `content_outputs.guideline_*` columns, where a trigger refuses every non-service write. Keeping
+  // a copy here would give the same judgement two homes, one of them forgeable, and the next
+  // argument about a verdict would start by asking which copy is real.
   const metadataToPersist = writerDiagnosticsMetadata
     ? { ...metadataRecord, writer_diagnostics: writerDiagnosticsMetadata }
     : slopFilterMetadata
@@ -1942,6 +2246,22 @@ Transform this storyboard into publish-ready content that matches the creator's 
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
     isGraphicQueued: queuedForImage,
+    ...(guidelineVerdict !== undefined
+      ? {
+          guideline: {
+            verdict: guidelineVerdict,
+            violations: guidelineCheckRecord?.final.violations ?? [],
+            lengthViolations: guidelineLengthViolations,
+            repair: guidelineCheckRecord?.repair
+              ? {
+                  attempted: guidelineCheckRecord.repair.attempted,
+                  accepted: guidelineCheckRecord.repair.accepted,
+                  outcome: guidelineCheckRecord.repair.outcome,
+                }
+              : null,
+          },
+        }
+      : {}),
   }
 }
 

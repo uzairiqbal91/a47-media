@@ -612,6 +612,77 @@ describe('ChatPanel durable workflow integration', () => {
    * to hand the turn over: adopt the DB rows, then clear the SDK's copy. Getting this wrong renders
    * the reply twice.
    */
+  /**
+   * A TURN THAT OUTLIVES ITS REQUEST.
+   *
+   * Both the chat route and the reconnect route cap at `maxDuration = 300`, and a research-then-
+   * generate turn routinely runs longer — 389s and 470s were measured on 2026-08-16. At the ceiling
+   * the request simply ends: no error, no `finish` chunk, and `onFinish` fires with no
+   * `finishReason`. Everything server-side completes normally; only the browser is left holding a
+   * spinner, and a refresh (which reads the database, not the stream) shows the article was there
+   * all along. `loadActiveTask` re-attaches, but it ran once per conversation, so nothing ever did.
+   */
+  it('re-attaches when the stream ends without finishing, instead of stranding a spinner', async () => {
+    mocks.sendMessages.mockImplementation(async () => {
+      transportOptions().onConversationId?.('conversation-1')
+      // No `finish` chunk: this is the shape of a request that hit its ceiling mid-turn.
+      return chunkStream([
+        { type: 'text-start', id: 'text-1' },
+        { type: 'text-delta', id: 'text-1', delta: 'Researching…' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write an article' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+    // The turn is still running server-side, so the panel must go back and listen again.
+    await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+      '/api/agent/workspace-1/conversations/conversation-1/active-task',
+    ))
+    await waitFor(() => expect(mocks.reconnectToStream).toHaveBeenCalled())
+  })
+
+  /**
+   * The same drop, but the turn finished during the gap. There is nothing left to reconnect to, so
+   * the panel owes the operator the messages the turn produced while nobody was listening — which
+   * is precisely what the refresh was doing by hand.
+   */
+  it('pulls in the finished turn when the stream dropped before it ended', async () => {
+    activeTaskPayload = { task: null }
+    vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+      if (url.endsWith('/conversations/conversation-1/active-task')) return jsonResponse({ task: null })
+      if (url.endsWith('/conversations/conversation-1/messages')) {
+        return jsonResponse({ messages: [
+          { id: 'db-user-1', role: 'user', message_type: 'text', content: 'Write an article', metadata: null },
+          { id: 'db-agent-1', role: 'agent', message_type: 'text', content: 'Your article is ready.', metadata: null },
+        ] })
+      }
+      return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+    }) as never)
+    mocks.sendMessages.mockImplementation(async () => {
+      transportOptions().onConversationId?.('conversation-1')
+      return chunkStream([
+        { type: 'text-start', id: 'text-1' },
+        { type: 'text-delta', id: 'text-1', delta: 'Researching…' },
+      ])
+    })
+
+    render(<ChatPanel />)
+    const input = await screen.findByPlaceholderText(/Message Acme agent/)
+    fireEvent.change(input, { target: { value: 'Write an article' } })
+    fireEvent.click(screen.getByTitle('Send'))
+
+    await waitFor(() => expect(mocks.sendMessages).toHaveBeenCalled())
+    // No page refresh anywhere in this test.
+    expect(await screen.findByText('Your article is ready.')).toBeInTheDocument()
+    expect(mocks.reconnectToStream).not.toHaveBeenCalled()
+  })
+
   it('hands the finished turn over to its persisted rows without doubling it', async () => {
     vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL) => {
       const url = String(input)

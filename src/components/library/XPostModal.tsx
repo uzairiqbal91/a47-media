@@ -238,7 +238,9 @@ export function XPostModal({ open, onOpenChange, contentOutputId, defaultText, o
               <Textarea
                 value={text}
                 onChange={(e) => setText(e.target.value.slice(0, TWEET_MAX))}
-                rows={5}
+                minRows={5}
+                maxRows={12}
+                expandLabel="Edit post"
                 disabled={disabled}
                 placeholder="Write your tweet..."
               />

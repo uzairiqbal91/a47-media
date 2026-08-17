@@ -730,7 +730,9 @@ export function InterviewStep({
           value={transcript}
           onChange={e => setTranscript(e.target.value)}
           placeholder="Paste the interview transcript here…"
-          rows={10}
+          minRows={10}
+          maxRows={26}
+          expandLabel="Edit transcript"
           disabled={isExtracting}
         />
         <div className="flex items-center justify-between text-xs font-sans">

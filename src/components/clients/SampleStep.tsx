@@ -238,7 +238,9 @@ export function SampleStep({
                 value={value}
                 onChange={e => updateSample(idx, e.target.value)}
                 placeholder={`Paste sample ${idx + 1} here…`}
-                rows={4}
+                minRows={4}
+                maxRows={20}
+                expandLabel={`Edit sample ${idx + 1}`}
                 disabled={isGenerating}
               />
             </div>

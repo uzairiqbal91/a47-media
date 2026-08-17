@@ -1967,6 +1967,160 @@ describe('content_outputs content_class — server-managed (U4)', () => {
   })
 })
 
+// §15 U5 — the three guideline-verdict columns are server-managed by the SAME
+// content_outputs_block_sources_writes() function (20260724 extended by 20260817). These tests are
+// the guard's proof on ALL THREE WRITE VERBS for EVERY new field: a prior guard test in this repo
+// passed with the trigger physically disabled, so "the migration was applied" is not evidence.
+//
+// The forge threat is the run's own publisher: content_outputs_{insert,update}_own let them write
+// their own rows via PostgREST, so a verdict that is not trigger-guarded can simply be set to
+// `compliant` by the person the gate exists to stop.
+describe('content_outputs guideline verdict — server-managed (§15 U5)', () => {
+  const HASH = 'a'.repeat(64)
+
+  async function seedOwnedOutput(over: { verdict?: string | null } = {}) {
+    return asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      const { runId } = await seedRun(db, owner)
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, guideline_verdict)
+           VALUES ($1, '"draft"'::jsonb, 1, true, 'final', $2) RETURNING id`,
+        [runId, over.verdict ?? null],
+      )
+      return { owner, runId, outputId: rows[0].id }
+    })
+  }
+
+  it('lets the service role WRITE all three fields, on both verbs — the real pipeline path', async () => {
+    const runId = await asAdmin(async (db) => {
+      const owner = await seedUser(db)
+      return (await seedRun(db, owner)).runId
+    })
+    const res = await asRole('service_role', null, async (db) => {
+      const { rows } = await db.query<{ id: string }>(
+        `INSERT INTO content_outputs
+           (run_id, content, version_number, is_current, status,
+            guideline_verdict, guideline_verdict_body_hash, guideline_check)
+         VALUES ($1, '"draft"'::jsonb, 1, true, 'final', 'violated', $2, '{"final":{}}'::jsonb)
+         RETURNING id`,
+        [runId, HASH],
+      )
+      return db.query(
+        `UPDATE content_outputs
+            SET guideline_verdict = 'stale_after_violation',
+                guideline_verdict_body_hash = NULL,
+                guideline_check = '{"final":{},"repair":null}'::jsonb
+          WHERE id = $1`,
+        [rows[0].id],
+      )
+    })
+    expect(res.rowCount).toBe(1)
+  })
+
+  it.each([
+    ['guideline_verdict', `'compliant'`],
+    ['guideline_verdict_body_hash', `'${HASH}'`],
+    ['guideline_check', `'{"final":{}}'::jsonb`],
+  ])('blocks a client INSERT carrying %s (42501)', async (column, literal) => {
+    const { owner, runId } = await seedOwnedOutput()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(
+          `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, ${column})
+             VALUES ($1, '"forged"'::jsonb, 2, false, 'final', ${literal})`,
+          [runId],
+        )),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a client UPDATE changing the verdict — violated → compliant is the whole attack (42501)', async () => {
+    const { owner, outputId } = await seedOwnedOutput({ verdict: 'violated' })
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET guideline_verdict = 'compliant' WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a client UPDATE CLEARING the verdict to NULL — the re-grandfather bypass (42501)', async () => {
+    // IS DISTINCT FROM is NULL-safe, so clearing an assigned verdict is caught where a plain <>
+    // would wave it through. A NULL verdict on a post-migration row is refused by the gate, so
+    // this is not itself an escape — but it erases the record of what the judge said.
+    const { owner, outputId } = await seedOwnedOutput({ verdict: 'violated' })
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET guideline_verdict = NULL WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a client UPDATE re-pointing the body hash at their edited text (42501)', async () => {
+    // Without this arm, KTD13's binding is decorative: an owner edits the body over PostgREST and
+    // re-stamps the hash, and a `compliant` verdict now vouches for text nothing judged.
+    const { owner, outputId } = await seedOwnedOutput({ verdict: 'compliant' })
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET guideline_verdict_body_hash = $2 WHERE id = $1`, [
+          outputId,
+          'b'.repeat(64),
+        ])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('blocks a client UPDATE rewriting the diagnostic record (42501)', async () => {
+    const { owner, outputId } = await seedOwnedOutput({ verdict: 'violated' })
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET guideline_check = '{}'::jsonb WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('ALLOWS a client INSERT leaving all three NULL — the gate time-bounds that, not the DDL', async () => {
+    const { owner, runId } = await seedOwnedOutput()
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query(
+        `INSERT INTO content_outputs (run_id, content, version_number, is_current, status)
+           VALUES ($1, '"legit"'::jsonb, 3, false, 'final')`,
+        [runId],
+      ))
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('STILL rejects a forged content_class / sources write after this CREATE OR REPLACE', async () => {
+    // The 20260721 and 20260724 arms must survive being replaced again. A guard that loses an arm
+    // to a later migration fails exactly like a guard that never had it.
+    const { owner, outputId } = await seedOwnedOutput()
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET content_class = 'creative' WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    await expect(
+      asRole('authenticated', owner, (db) =>
+        db.query(`UPDATE content_outputs SET research_derived = true WHERE id = $1`, [outputId])),
+    ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+  })
+
+  it('still lets a client write a NON-guarded column — the guard is not a blanket block', async () => {
+    const { owner, outputId } = await seedOwnedOutput()
+    const res = await asRole('authenticated', owner, (db) =>
+      db.query(`UPDATE content_outputs SET status = 'reviewed' WHERE id = $1`, [outputId]))
+    expect(res.rowCount).toBe(1)
+  })
+
+  it('admits the §15 clearance value on client_workspace_audit_log.field', async () => {
+    // The clearance refuses the publish when its audit write fails, so a missing CHECK value turns
+    // every clearance into a 500 rather than into a bypass — but it still disables the affordance.
+    const res = await asAdmin(async (db) => {
+      const staff = await seedUser(db)
+      const ws = await seedWorkspace(db, staff)
+      return db.query(
+        `INSERT INTO client_workspace_audit_log (client_workspace_id, field, old_value, new_value, changed_by)
+           VALUES ($1, 'guideline_gate_override', NULL, '{"content_output_id":"x"}'::jsonb, $2)`,
+        [ws, staff],
+      )
+    })
+    expect(res.rowCount).toBe(1)
+  })
+})
+
 /**
  * `story_studio_block_client_writes` vs. `story_shots.video_generation_id`'s ON DELETE SET NULL.
  *

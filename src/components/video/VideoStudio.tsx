@@ -12,6 +12,7 @@ import { createClient } from '@/lib/supabase/client'
 import { useSocialConnections } from '@/hooks/use-social-connections'
 import { cn } from '@/lib/utils/cn'
 import type { VideoRecord } from '@/types/video'
+import { GrowingTextarea } from '@/components/ui/growing-textarea'
 
 interface Article {
   news_id: number
@@ -497,12 +498,15 @@ const handleShareToYoutube = async (video: VideoRecord) => {
 
                   <div>
                     <label className="block text-sm font-medium text-foreground mb-1.5">Description</label>
-                    <textarea
+                    <GrowingTextarea
                       value={youtubeForm.description}
                       onChange={(e) => setYoutubeForm((prev) => ({ ...prev, description: e.target.value }))}
                       placeholder="Enter video description"
-                      rows={3}
-                      className="w-full border-2 border-border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 resize-none"
+                      minRows={3}
+                      maxRows={14}
+                      expandLabel="Edit description"
+                      wrapperClassName="w-full"
+                      className="w-full border-2 border-border rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
                     />
                   </div>
 
