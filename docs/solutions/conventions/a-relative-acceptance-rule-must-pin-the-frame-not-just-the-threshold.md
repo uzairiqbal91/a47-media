@@ -195,6 +195,13 @@ Reach for this whenever a decision rule moves from absolute to relative:
    window with a parity gate captured from the original before any pass runs.
 3. **Compute the window from the same string the scan measures**, or the two drift.
 4. **Prove the gate does not refuse the repair it exists to permit** — one test per direction.
+   The unswept counter-example, found 2026-08-17: the confirmed-article-requirements arm
+   (`src/lib/automation/pipeline.ts:1704`) has **no** test of a repair surviving the arm, and its
+   acceptance predicate is satisfiable only by a paragraph split — a strategy its repair prompt never
+   asks for. In production it went 0 for 3, and the penalty for failing it is a destroyed article.
+   Note also that byte-identity is a correct thing to demand only of a region the repair must **not**
+   touch; demanded of the text the repair exists to change, it is a trap. See
+   [`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
 5. **Enumerate every downstream metric, gate, cache key and fingerprint** written under the old rule,
    and re-derive each in the same change.
 

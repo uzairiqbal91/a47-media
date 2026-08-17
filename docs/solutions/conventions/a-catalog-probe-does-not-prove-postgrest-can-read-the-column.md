@@ -242,6 +242,15 @@ gh api repos/A47-AI/a47-newsroom-platform-andre/actions/jobs/<job-id> \
 The counterfactual is the whole point: the same three migrations, run twenty minutes later, would
 have been a multi-surface production outage rather than a non-event.
 
+> **A second, larger hazard on these same five columns — and neither probe above measures it.**
+> Applying the migration is the risk this document closes. **Populating** the columns is the one it
+> does not mention: those five are read as an all-or-nothing group whose non-NULL presence flips a
+> confirmation from `legacy` to `complete`, which arms a validate-repair-**throw** arm in the
+> generation pipeline. A catalog probe and a PostgREST probe both answer "can we read it"; neither
+> asks what writing a value *switches on*. On 2026-08-17 one operator confirmation destroyed three
+> articles. See
+> [`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
+
 ## Related
 
 The ordering rule itself is already stated in these four — this document deliberately does not

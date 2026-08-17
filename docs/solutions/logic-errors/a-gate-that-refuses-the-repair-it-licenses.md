@@ -62,6 +62,12 @@ The gate was refusing the exact operation it exists to license.
 > the first fix dropped names from the comparable set, where **nothing else compared them**, so a
 > swapped head of state passed every gate. This document says why the arms were narrowed; that one
 > says how to narrow them without deleting detection.
+>
+> **Recurrence in a different gate (2026-08-17).** The same shape appeared on the
+> confirmed-article-requirements arm, where the consequence is worse because that caller throws
+> instead of keeping the original:
+> [`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](../conventions/a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
+> The shape is not confined to this loop.
 
 ## The two lessons
 
@@ -76,6 +82,18 @@ be refused entirely.
 
 Before trusting that argument, ask: *can the thing I am guarding produce the perturbation the guard
 keys on?* If yes, the safe direction is not the broad extractor.
+
+**And ask a second question, because the first is not sufficient.** "A refusal ships the original"
+is a claim about the **caller's failure branch**, not about the gate — and it is only true where the
+caller actually keeps the original. On this loop it does. On a sibling gate in the same pipeline it
+does not: the confirmed-article-requirements arm (`src/lib/automation/pipeline.ts:1704`) **throws**
+when its repair fails the acceptance predicate, and a throw there destroys the generated article.
+On 2026-08-17 that cost three real client articles. Same shape, opposite blast radius — see
+[`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](../conventions/a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
+
+So the fail-safe argument has two conditions, and a broad extractor is only defensible when both
+hold: the false alarms are uncorrelated with the repair, **and** the caller keeps the original when
+the gate says no. Verify the second by reading the `else` branch, not the gate.
 
 ### 2. Two arms of one comparator must normalize the same event the same way
 

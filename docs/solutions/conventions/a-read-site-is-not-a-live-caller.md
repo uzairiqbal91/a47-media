@@ -240,6 +240,16 @@ populated, 0 reaching any prompt** (session history). Against that base rate, "b
 the house pattern in `src/lib/brand/`, and a wiring claim there deserves *more* scepticism than
 elsewhere, not less.
 
+**But inert-by-data is a fact about today's rows, not a safety property.** On 2026-08-17 a single
+operator confirmation on exactly that field group flipped the data and armed a code path that had
+never executed for any client, destroying three articles — the fleet went from zero armed to one
+armed with one click, and back to zero when it was reverted. The importer walk this document
+prescribes terminates at a *live caller* in that case, so its own test correctly reports "wired";
+the missing half is that no row satisfied the caller's condition. When the honest answer is "wired,
+but nothing has ever entered it", record **what would arm it** beside the finding — and treat a path
+with zero production executions as unproven rather than dormant. See
+[`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
+
 **The false-positive is silently expensive and effectively permanent.** Had §16 been retained, six
 visual-identity fields would have stayed on an operator form that a human fills in once per client,
 duplicating a vision pass the ingest already performs. Nobody would ever have removed them: each
