@@ -12,7 +12,7 @@
 
 Add voice cloning to the consumer-facing AI Voice Studio. Consumers can create a reusable cloned voice from either a live recording or an uploaded audio sample, pay a fixed five-credit creation charge, and use the clone without leaving the studio.
 
-The design reuses the platform's existing `cloned_voices` records, private `voice-samples` storage, DashScope clone registration, and enterprise Brand Setup linking. It does not create a second kind of clone. The consumer studio becomes the primary place to create, preview, select, rename, and delete clones; enterprise Brand Setup continues to link a ready clone to a workspace.
+The design reuses the platform's existing `cloned_voices` records, DashScope clone registration, and enterprise Brand Setup linking. It does not create a second kind of clone. Reference recordings move to a dedicated private `voice-clone-samples` bucket because the existing `voice-samples` bucket serves public stock previews and cannot safely hold consumer originals. The consumer studio becomes the primary place to create, preview, select, rename, and delete clones; enterprise Brand Setup continues to link a ready clone to a workspace.
 
 ## Product decisions
 
@@ -154,7 +154,7 @@ Delete uses a confirmation dialog naming the voice and stating that deletion is 
 Extend the existing paths rather than creating a parallel clone feature:
 
 - `cloned_voices` remains the canonical clone record.
-- `voice-samples` remains the private reference-audio store.
+- `voice-samples` remains the public stock-preview store; new and existing consumer reference recordings use a dedicated private `voice-clone-samples` bucket.
 - `/api/voices` and `/api/voices/[id]` remain the clone management API family.
 - `registerVoiceClone()` and the existing DashScope clone synthesis path remain the provider integration.
 - `VoiceManager`/`VoiceUploader` behavior is reused where appropriate, but the consumer sheet removes provider terminology and adopts the guided flow.
@@ -180,7 +180,7 @@ Creation order:
 2. Validate display name, file type, file size, and sample duration/metadata where available.
 3. Create the `cloned_voices` row with `registering`, the stored five-credit amount, and a stable ID used for idempotency.
 4. Deduct five credits server-side using the clone row ID as the deduplication key.
-5. Store the private reference audio.
+5. Store the reference audio in the private `voice-clone-samples` bucket.
 6. Register the voice with DashScope.
 7. Persist the provider voice ID and mark the row `ready`.
 
