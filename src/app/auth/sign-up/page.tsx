@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff, CheckCircle2 } from 'lucide-react'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 export default function SignUpPage() {
   const router = useRouter()
@@ -88,7 +89,7 @@ export default function SignUpPage() {
 
         if (data.session) {
           setTimeout(() => {
-            router.push('/dashboard/ai-videos')
+            router.push(DEFAULT_DASHBOARD_ROUTE)
             router.refresh()
           }, 2000)
         }

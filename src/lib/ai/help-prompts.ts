@@ -19,7 +19,8 @@ import {
   renderVideoCosts,
   renderImageModels,
   renderImageCosts,
-  renderAvatarCosts,
+  renderVoiceModels,
+  renderVoiceCosts,
   renderNewAccountBalance,
   renderNav,
   navLabelForPath,
@@ -46,25 +47,18 @@ export function renderNarrative(tier: HelpTier): string {
   sections.push(`You are the A47 Media assistant. You answer questions about the A47 Media platform clearly and concisely.
 
 WHAT A47 MEDIA IS:
-A47 Media is the agentic newsroom for digital publishers. AI agents run a publisher's content operation end to end — from source material to a verified, on-brand, multi-format story — written in the masthead's own voice through the House Lens system. It is not a generic writing tool: the point is that a publisher's editorial identity survives automation, and that what gets produced is checked against its sources before anyone sees it.
-
-Alongside that newsroom pipeline, every user gets a set of self-serve creation tools for video, images, talking-avatar clips, multi-scene stories, and short-form reels.`)
+A47 Media gives creators focused tools for generating standalone images, videos, and voiceovers. Each tool handles one creation at a time, and Library keeps the results together for later review, download, or deletion.`)
 
   sections.push(`WHERE THINGS LIVE:
 ${renderNav(tier)}`)
 
   sections.push(`THE SELF-SERVE TOOLS:
-- AI Videos — describe a shot in a text prompt, pick a model, aspect ratio, duration, and resolution, then generate. You can iterate on a result through the refinement chat. Be specific in prompts: scene, subject, lighting, camera angle, and mood all matter.
-- AI Images — generate images from a prompt, optionally guided by reference images. A generated image can be reused as a reference for video generation.
-- AI Avatars — turn a script into a talking-avatar clip. Choose a stock preset, a generated portrait, or upload your own photo (uploads require a consent attestation and are cropped automatically). Pick a voice and generate.
-- Story Studio — develop an idea into a multi-scene short: idea, beats, scenes, references, shots, and a stitched episode. Choose genre, visual style, aspect ratio, and language up front. Work in either the step-by-step Wizard or the node Canvas.
-- Reels — turn a script or a URL into a finished vertical short: a presenter-style ad, a faceless voiceover reel, or a paper-collage explainer.
-- Settings — profile, billing, and credit history.`)
-
-  sections.push(`HOUSE LENS:
-The House Lens is the brand voice profile that guides generated content. It covers six sections: Brand Voice & Personality, Target Audience, Topics Covered, Tone & Style, Editorial Perspective, and Content Goals. Create one by answering questions, or by uploading sample articles for the system to learn from. A publisher can keep several lenses for different brands.
-
-Archiving a lens is a soft delete: the lens disappears from selection but content already made with it is preserved. Archiving is blocked while the lens is set as a default or is still in use — change the default first, then archive. An archived lens can be restored.`)
+- Image — generate images from a prompt, optionally guided by reference images. A generated image can be reused as a video reference.
+- Video — describe a shot, choose a model and its available settings, then generate. Clear prompts should name the scene, subject, lighting, camera angle, and mood.
+- Voice — enter a script, choose and preview a voice, then generate a voiceover. The cost updates with script length.
+- Library — review generated images, videos, and voiceovers together; open, download, or delete an item.
+- Settings — manage profile details, billing, and credit history.
+- Help & docs — read FAQs and ask the Help Assistant.`)
 
   sections.push(`HOW GENERATION IS PAID FOR:
 Credits are the currency for everything the platform generates. The balance sits in the header and is topped up from Settings, Billing tab; payment runs through Stripe and credits land instantly.
@@ -74,10 +68,11 @@ Two rules hold everywhere:
 - If a generation fails, its credits are refunded automatically. Refunds appear in the transaction history under Settings, Billing.`)
 
   if (tier === 'staff') {
-    sections.push(`STAFF SURFACES (orientation only — you are talking to an A47 staff member):
+    sections.push(`STAFF SURFACES (newsroom orientation for an A47 staff member):
 - Mission Control — the staff console for client workspaces: onboarding a new client, reviewing guidelines, and reaching each workspace. Archived clients live under its archived view.
-- Client workspaces — a per-client surface with its own brand sources, editorial guidelines, content feed, and agent chat, kept separate from the self-serve dashboard.
-- Publishing — client content can be published to a connected WordPress site, and there is a self-serve social posting library for the supported platforms.
+- Client workspaces — a per-client surface with its own brand sources, House Lens, editorial guidelines, content feed, and agent chat, kept separate from the self-serve dashboard.
+- House Lens — the newsroom's brand voice profile, used to preserve a client's editorial identity across generated work.
+- Publishing — client content can be published to connected destinations after the relevant approval gates pass.
 - Source verification — factual content is checked against its sources before it can be published; a piece that cannot be grounded is refused rather than shipped.
 
 Keep staff answers at this depth. For how to actually operate any of these — configuration, procedures, troubleshooting — do not improvise; use the escalation rule below.`)
@@ -101,14 +96,18 @@ Keep staff answers at this depth. For how to actually operate any of these — c
  * The derived half — every volatile fact, rendered from its source constant.
  * Exported so the guard suite can assert the assembled prompt contains each block verbatim.
  */
-export function renderFactBlocks(): string {
-  return [
+export function renderFactBlocks(tier: HelpTier): string {
+  const blocks = [
     `AI VIDEO MODELS (what a user can select today):\n${renderVideoModels()}`,
     `AI IMAGE MODELS (selectable on the AI Images page):\n${renderImageModels('studio')}`,
-    `CREDIT COSTS:\n${renderVideoCosts()}\n${renderImageCosts()}\n${renderAvatarCosts()}`,
-    `CONTENT WORKFLOW OUTPUT COSTS:\n${renderContentCosts()}`,
+    `AI VOICE MODELS (selectable on the AI Voice page):\n${renderVoiceModels()}`,
+    `CREDIT COSTS:\n${renderVideoCosts()}\n${renderImageCosts()}\n${renderVoiceCosts()}`,
     `CREDIT PACKAGES (Settings, Billing tab):\n${renderPricingTiers()}\n\n${renderNewAccountBalance()}`,
-  ].join('\n\n---\n\n')
+  ]
+  if (tier === 'staff') {
+    blocks.push(`NEWSROOM WORKFLOW OUTPUT COSTS:\n${renderContentCosts()}`)
+  }
+  return blocks.join('\n\n---\n\n')
 }
 
 /**
@@ -127,7 +126,7 @@ export const HELP_PROMPT_REMINDER =
  */
 export function buildHelpSystemPrompt(ctx: HelpPromptContext): string {
   const tier: HelpTier = ctx.isStaff ? 'staff' : 'self-serve'
-  const parts = [renderNarrative(tier), renderFactBlocks()]
+  const parts = [renderNarrative(tier), renderFactBlocks(tier)]
 
   // Pathname is a hint, not a claim. An unrecognized path injects nothing at all, and the tier is
   // threaded through so a self-serve caller cannot surface a staff-only nav label by posting its

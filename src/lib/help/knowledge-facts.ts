@@ -31,12 +31,8 @@ import {
   maxBatchFor,
   type ImageModelId,
 } from '@/lib/ai/ai-image-models'
-import {
-  AVATAR_CREDITS_PER_SECOND,
-  AVATAR_PORTRAIT_CREDITS,
-  AVATAR_ASPECT_RATIO,
-} from '@/lib/ai/ai-avatar-models'
-import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
+import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
+import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 
 /** Audience tier. Derived server-side from `publishers.is_staff` — never client-asserted. */
 export type HelpTier = 'self-serve' | 'staff'
@@ -159,20 +155,25 @@ export function renderImageCosts(): string {
   return `- AI Image: ${IMAGE_CREDITS_PER_IMAGE} ${unit} per image, up to ${MAX_BATCH_SIZE} images per batch${suffix}`
 }
 
-// ── Avatars ─────────────────────────────────────────────────────────────────
+// ── Voice ─────────────────────────────────────────────────────────────────
 
-/** Avatar cost is per second of AUDIO — the script's spoken length sets the video length, so
- *  there is no flat per-video price to quote and the assistant must not invent one. */
-export function renderAvatarCosts(): string {
-  // Both constants are env-overridable, so the plural has to be derived the way renderContentCosts
-  // derives it — a hardcoded "credits" reads wrong the moment a deployment sets either to 1.
-  const perSecondUnit = AVATAR_CREDITS_PER_SECOND === 1 ? 'credit' : 'credits'
-  const portraitUnit = AVATAR_PORTRAIT_CREDITS === 1 ? 'credit' : 'credits'
-  return [
-    `- AI Avatar video: ${AVATAR_CREDITS_PER_SECOND} ${perSecondUnit} per second of audio — the script's spoken length sets the video length, so there is no flat per-video price`,
-    `- Generating an avatar portrait: ${AVATAR_PORTRAIT_CREDITS} ${portraitUnit}`,
-    `- Output is always ${AVATAR_ASPECT_RATIO}; the exact charge is shown before you confirm, and a failed render is refunded automatically`,
-  ].join('\n')
+/** Selectable voice models and cost rules, derived from the same registry as Voice Studio. */
+export function renderVoiceModels(): string {
+  return Object.values(AI_VOICE_MODELS)
+    .map(
+      (model) =>
+        `- ${model.name} — Voices: ${model.voices.map((voice) => voice.label).join(', ')}`
+    )
+    .join('\n')
+}
+
+export function renderVoiceCosts(): string {
+  return Object.values(AI_VOICE_MODELS)
+    .map((model) => {
+      const example = calculateVoiceCreditCost(model.id, model.wordsPerCredit)
+      return `- AI Voice (${model.name}): ${model.wordsPerCredit} words per credit (${model.wordsPerCredit} words cost ${example} ${example === 1 ? 'credit' : 'credits'})`
+    })
+    .join('\n')
 }
 
 // ── Credits & pricing ───────────────────────────────────────────────────────
@@ -202,7 +203,12 @@ export function renderNewAccountBalance(): string {
 // ── Navigation ──────────────────────────────────────────────────────────────
 
 export function renderNav(tier: HelpTier): string {
-  return navItemsFor(tier).map((item) => `- ${item.label} — ${item.href}`).join('\n')
+  const sections = [
+    `PRIMARY NAVIGATION:\n${renderNavItems(navItems)}`,
+    `ACCOUNT MENU:\n${renderNavItems(accountMenuItems)}`,
+  ]
+  if (tier === 'staff') sections.push(`STAFF NAVIGATION:\n${renderNavItems(staffOnlyNavItems)}`)
+  return sections.join('\n\n')
 }
 
 /**
@@ -212,10 +218,7 @@ export function renderNav(tier: HelpTier): string {
  * injection vector. Privilege NEVER comes from the client.
  */
 export function knownRoutes(tier: HelpTier = 'self-serve'): readonly string[] {
-  return [
-    ...navItemsFor(tier).map((i) => i.href),
-    '/dashboard/help',
-  ]
+  return navItemsFor(tier).map((item) => item.href)
 }
 
 /**
@@ -225,7 +228,12 @@ export function knownRoutes(tier: HelpTier = 'self-serve'): readonly string[] {
  * resolved server-side by the time either helper runs, so there is no reason to be tier-blind.
  */
 function navItemsFor(tier: HelpTier) {
-  return tier === 'staff' ? [...navItems, ...staffOnlyNavItems] : [...navItems]
+  const shared = [...navItems, ...accountMenuItems]
+  return tier === 'staff' ? [...shared, ...staffOnlyNavItems] : shared
+}
+
+function renderNavItems(items: readonly { label: string; href: string }[]): string {
+  return items.map((item) => `- ${item.label} — ${item.href}`).join('\n')
 }
 
 /** The nav label for a validated pathname, or null when it matches nothing known to that tier. */

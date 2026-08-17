@@ -4,14 +4,10 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { A47Logo } from '@/components/brand/A47Logo'
-import { Button } from '@/components/ui/button'
-import { HelpCircle } from 'lucide-react'
 // The nav arrays live in a plain data module so server-side consumers (the Help Assistant's
 // prompt assembly) can read the live nav without importing this `'use client'` component.
 import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
-
-/** Where the sidebar logo links — the unified landing tool for both personas. */
-const LOGO_HREF = '/dashboard/ai-videos'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 function isRouteActive(pathname: string | null, href: string): boolean {
   if (!pathname) return false
@@ -30,7 +26,7 @@ interface NavSheetContentProps {
  * Shared nav content used by both the desktop sidebar and mobile Sheet.
  *
  * Two-tier persona model (dashboard-consolidation, Jul 2026):
- *   - Every user sees the five creator tools + Settings (`navItems`).
+ *   - Every user sees the public creator tools (`navItems`).
  *   - Staff (`isStaff=true`) additionally see Mission Control — the only sidebar
  *     route into the client-workspace surface. This is keyed on `is_staff` ALONE,
  *     independent of the dormant `full_platform_access` flag.
@@ -41,8 +37,7 @@ export function NavSheetContent({
   isStaff = false,
 }: NavSheetContentProps) {
   const pathname = usePathname()
-
-  const visibleItems = isStaff ? [...navItems, ...staffOnlyNavItems] : navItems
+  const navigationGroups = isStaff ? [navItems, staffOnlyNavItems] : [navItems]
 
   return (
     <nav
@@ -56,7 +51,7 @@ export function NavSheetContent({
         showLabels ? 'px-6 py-5' : 'px-6 py-5'
       )}>
         {showLabels ? (
-          <Link href={LOGO_HREF} className="flex items-center gap-3" onClick={onClose}>
+          <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex items-center gap-3" onClick={onClose}>
             <A47Logo variant="icon" className="text-sidebar-foreground flex-shrink-0" />
             <div className="overflow-hidden">
               <h1 className="text-sidebar-foreground font-display text-lg font-bold leading-tight whitespace-nowrap">
@@ -68,7 +63,7 @@ export function NavSheetContent({
             </div>
           </Link>
         ) : (
-          <Link href={LOGO_HREF} className="flex justify-center w-full">
+          <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex justify-center w-full">
             <A47Logo variant="icon" className="text-sidebar-foreground" />
           </Link>
         )}
@@ -76,66 +71,39 @@ export function NavSheetContent({
 
       {/* Nav Items */}
       <div className="flex-1 px-4 py-6 space-y-2">
-        {visibleItems.map((item) => {
-          const active = isRouteActive(pathname, item.href)
-          const Icon = item.icon
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={onClose}
-              className={cn(
-                'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',
-                active
-                  ? 'bg-primary text-white'
-                  : 'text-white/70 hover:bg-white/10 hover:text-sidebar-foreground',
-                showLabels ? 'justify-start' : 'justify-center'
-              )}
-              title={!showLabels ? item.label : undefined}
-            >
-              <Icon className="h-5 w-5 flex-shrink-0" />
-              {showLabels && (
-                <span className="whitespace-nowrap">{item.label}</span>
-              )}
-            </Link>
-          )
-        })}
-      </div>
-
-      {/* Need Help Card — expanded: full card, collapsed: icon only */}
-      {showLabels ? (
-        <div className="px-4 py-4 border-t border-sidebar-border">
-          <div className="bg-white/10 rounded-lg p-4">
-            <p className="text-sidebar-foreground text-sm font-semibold mb-1">
-              Need Help?
-            </p>
-            <p className="text-white/70 text-xs mb-3">
-              Check our documentation
-            </p>
-            <Link
-              href="/dashboard/help"
-              onClick={onClose}
-            >
-              <Button
-                size="sm"
-                className="w-full bg-primary hover:bg-primary/85 text-white font-semibold"
-              >
-                View Docs
-              </Button>
-            </Link>
-          </div>
-        </div>
-      ) : (
-        <div className="px-4 py-4 border-t border-sidebar-border flex justify-center">
-          <Link
-            href="/dashboard/help"
-            className="w-10 h-10 rounded-lg flex items-center justify-center text-white/70 hover:bg-white/10 hover:text-sidebar-foreground transition-colors"
-            title="Help & Docs"
+        {navigationGroups.map((items, groupIndex) => (
+          <div
+            key={groupIndex}
+            className={cn('space-y-2', groupIndex > 0 && 'mt-4 pt-4 border-t border-sidebar-border')}
           >
-            <HelpCircle className="h-5 w-5" />
-          </Link>
-        </div>
-      )}
+            {items.map((item) => {
+              const active = isRouteActive(pathname, item.href)
+              const Icon = item.icon
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={onClose}
+                  aria-current={active ? 'page' : undefined}
+                  className={cn(
+                    'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',
+                    active
+                      ? 'bg-primary text-white'
+                      : 'text-white/70 hover:bg-white/10 hover:text-sidebar-foreground',
+                    showLabels ? 'justify-start' : 'justify-center'
+                  )}
+                  title={!showLabels ? item.label : undefined}
+                >
+                  <Icon className="h-5 w-5 flex-shrink-0" />
+                  {showLabels && (
+                    <span className="whitespace-nowrap">{item.label}</span>
+                  )}
+                </Link>
+              )
+            })}
+          </div>
+        ))}
+      </div>
     </nav>
   )
 }

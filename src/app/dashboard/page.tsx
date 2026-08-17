@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 /**
  * The dashboard news "home" (the personalized "Trending Sources" feed + onboarding
@@ -7,5 +8,5 @@ import { redirect } from 'next/navigation'
  * so old bookmarks never 404.
  */
 export default function DashboardPage() {
-  redirect('/dashboard/ai-videos')
+  redirect(DEFAULT_DASHBOARD_ROUTE)
 }

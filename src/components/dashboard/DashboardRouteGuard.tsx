@@ -3,6 +3,7 @@
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect } from 'react'
 import { ALLOWED_ROUTES_FOR_GATED_USERS } from '@/lib/constants/feature-gating'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 interface DashboardRouteGuardProps {
   isUnlocked: boolean
@@ -10,7 +11,7 @@ interface DashboardRouteGuardProps {
 
 /**
  * Client-side route guard that redirects non-whitelisted users
- * away from gated routes to /dashboard/ai-videos.
+ * away from gated routes to the default dashboard route.
  */
 export function DashboardRouteGuard({ isUnlocked }: DashboardRouteGuardProps) {
   const pathname = usePathname()
@@ -24,7 +25,7 @@ export function DashboardRouteGuard({ isUnlocked }: DashboardRouteGuardProps) {
     )
 
     if (!isAllowed) {
-      router.replace('/dashboard/ai-videos')
+      router.replace(DEFAULT_DASHBOARD_ROUTE)
     }
   }, [pathname, isUnlocked, router])
 

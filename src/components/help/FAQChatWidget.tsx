@@ -7,6 +7,12 @@ import { Input } from '@/components/ui/input'
 import { MessageCircle, X, Send, Loader2, Plus } from 'lucide-react'
 import { renderMarkdown } from '@/lib/render-markdown'
 
+export const HELP_CHAT_SUGGESTIONS = [
+  'How do I generate an image?',
+  'How do I create a voiceover?',
+  'Where are my generations saved?',
+] as const
+
 interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
@@ -129,11 +135,7 @@ export function FAQChatWidget() {
                   Ask me anything about A47 Media
                 </p>
                 <div className="mt-4 space-y-2">
-                  {[
-                    'How do I generate an AI video?',
-                    'How do credits work?',
-                    'What is Story Studio?',
-                  ].map((q) => (
+                  {HELP_CHAT_SUGGESTIONS.map((q) => (
                     <button
                       key={q}
                       onClick={() => sendMessage(q)}

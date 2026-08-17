@@ -11,14 +11,13 @@
  *     dormant `full_platform_access` flag.
  */
 import {
-  Sparkles,
-  ImageIcon,
-  Clapperboard,
-  Film,
-  Settings,
-  UserSquare,
-  LayoutDashboard,
   AudioLines,
+  HelpCircle,
+  ImageIcon,
+  LayoutDashboard,
+  Library,
+  Settings,
+  Sparkles,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -29,18 +28,19 @@ export interface NavItem {
 }
 
 /**
- * The public creator sidebar — five AI tools + Settings, shown to EVERY user
- * (staff and non-staff alike). `full_platform_access` no longer gates nav.
+ * The public creator sidebar, shown to every user (staff and non-staff alike).
  */
 export const navItems: readonly NavItem[] = [
-  { label: 'AI Videos', href: '/dashboard/ai-videos', icon: Sparkles },
-  { label: 'AI Images', href: '/dashboard/ai-images', icon: ImageIcon },
-  { label: 'AI Avatars', href: '/dashboard/ai-avatars', icon: UserSquare },
-  { label: 'AI Voice', href: '/dashboard/ai-voice', icon: AudioLines },
-  { label: 'Story Studio', href: '/dashboard/story-studio', icon: Clapperboard },
-  { label: 'Reels', href: '/dashboard/reels', icon: Film },
-  { label: 'Settings', href: '/dashboard/settings', icon: Settings },
+  { label: 'Image', href: '/dashboard/ai-images', icon: ImageIcon },
+  { label: 'Video', href: '/dashboard/ai-videos', icon: Sparkles },
+  { label: 'Voice', href: '/dashboard/ai-voice', icon: AudioLines },
+  { label: 'Library', href: '/dashboard/library', icon: Library },
 ]
+
+export const accountMenuItems = [
+  { label: 'Settings', href: '/dashboard/settings', icon: Settings },
+  { label: 'Help & docs', href: '/dashboard/help', icon: HelpCircle },
+] as const
 
 /** Staff-only nav entries — appended to the visible list when `isStaff` is true. */
 export const staffOnlyNavItems: readonly NavItem[] = [
