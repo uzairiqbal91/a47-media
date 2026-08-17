@@ -531,7 +531,7 @@ function CarouselDetail({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
         <div>
           <p className="text-[13px] font-medium">Carousel render method</p>
-          <p className="text-[11px] text-muted-foreground">Layered (editable text over a clean AI background) is the default; AI whole-slide bakes typography into the pixels.</p>
+          <p className="text-[11px] text-muted-foreground">Layered (GPT Image 2 background + editable text) is the default; AI whole-slide (Seedream 5.0 Pro) bakes typography into the pixels.</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <select
@@ -541,7 +541,7 @@ function CarouselDetail({
             disabled={renderingAll}
             className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
           >
-            <option value="html_css">Layered — editable text (default)</option>
+            <option value="html_css">Layered — GPT Image 2 + editable text (default)</option>
             <option value="ai_reference">AI whole-slide — Seedream 5.0 Pro</option>
             <option value="compare">Compare both</option>
           </select>
@@ -728,7 +728,7 @@ function CarouselVariantComparison({
                 <p className="text-[11px] text-muted-foreground">
                   {variant.method === 'ai_reference'
                     ? 'Whole-slide AI output; verify copy and brand fidelity.'
-                    : 'Clean AI background with drawn brand typography — exports to Canva as editable layers.'}
+                    : 'Clean GPT Image 2 background with drawn brand typography — exports to Canva as editable layers.'}
                 </p>
               </div>
               <span className={`rounded-full border px-2 py-0.5 text-[10px] ${
