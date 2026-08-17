@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouterVision, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 import type { BrandIdentity } from '@/lib/brand/brand-identity'
 import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
@@ -446,7 +446,7 @@ const defaultSlideArchetypes: CarouselSlideArchetype[] = [
 
 export const carouselStyleProfileSchema = z.object({
   version: z.literal(16).default(16),
-  layoutAnalysisVersion: z.number().int().min(0).max(4).default(0),
+  layoutAnalysisVersion: z.number().int().min(0).max(5).default(0),
   paletteAnalysisVersion: z.literal(2).default(2),
   paletteEvidence: carouselSemanticPaletteSchema.optional(),
   colors: z.object({
@@ -1024,7 +1024,10 @@ export async function analyzeCarouselStyleReferenceBuffers(
         STYLE_SYSTEM,
         visionImages,
         'The images are every ordered slide from one selected Instagram carousel. Extract all reusable slide archetypes and return one referenceSequence entry per supplied image, preserving exact 1-based order. A final slide is close_cta only when its pixels show a CTA or outro. Treat screenshots and words as placeholder geometry only.',
-        { temperature: 0, maxTokens: 5000, timeout: 180_000 },
+        // Explicit Gemini for MEASUREMENT (2026-08-17): the vision default (Llama 4 Maverick) was
+        // inherited from March's document-parsing work, never chosen for spatial precision — and
+        // this file's own sanitizer records its mis-measurements ("full bleed", neon #00ff00).
+        { temperature: 0, maxTokens: 5000, timeout: 180_000, model: GEMINI_FLASH_MODEL },
       )
       const parsed = carouselStyleProfileSchema.safeParse(
         sanitizeCarouselStyleVisionOutput(parseAIResponse(raw)),
@@ -1166,7 +1169,9 @@ export async function resolveCarouselStyleProfile(
     cached.success &&
     rawCached?.paletteAnalysisVersion === 2 &&
     rawCached?.paletteEvidence &&
-    rawCached?.layoutAnalysisVersion === 4
+    // v5 = measured under Gemini (2026-08-17). Any cached Maverick-derived profile (≤v4) is
+    // deliberately stale so every client re-derives ONCE under the measurement-chosen model.
+    rawCached?.layoutAnalysisVersion === 5
   ) {
     return cached.data
   }
@@ -1182,7 +1187,8 @@ export async function resolveCarouselStyleProfile(
         STYLE_SYSTEM,
         selectedReferenceUrls.map((url) => ({ url })),
         'The images are ordered slides from one selected Instagram carousel. Extract the cover plus every visually distinct reusable slide archetype. Return referenceSequence with one entry per supplied image, preserving its 1-based position and the archetype id that image uses. A final slide is close_cta only when its pixels actually show a CTA or outro; a screenshot, document, or image on the final slide remains screenshot_card or photo_explainer. Treat screenshots and words as placeholder geometry only. Preserve alignment, case, typography category, media frames, gradients, spacing, and closing-slide patterns.',
-        { temperature: 0, maxTokens: 1800, timeout: 120_000 },
+        // Explicit Gemini for measurement — see the sibling call above.
+        { temperature: 0, maxTokens: 1800, timeout: 120_000, model: GEMINI_FLASH_MODEL },
       )
       const parsed = carouselStyleProfileSchema.safeParse(
         sanitizeCarouselStyleVisionOutput(parseAIResponse(raw)),
