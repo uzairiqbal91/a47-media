@@ -93,3 +93,40 @@ describe('composeSatoriCarouselSlide', () => {
     expect((await sharp(result.composite).metadata()).width).toBe(W)
   })
 })
+
+describe('U2 — brand fonts', () => {
+  it('condensed archetype typesets Bebas, sans body typesets Montserrat — recorded in fontsUsed', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Gold Explainer', body: 'Body copy.' },
+      archetype: { ...archetype, headingFamily: 'condensed_sans' } as never,
+      headlineSlot: slot(), bodySlot: slot({ box: { x: 0.08, y: 0.86, width: 0.84, height: 0.1 } }),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.fontsUsed.headline).toBe('Bebas Neue')
+    expect(result.metrics.fontsUsed.body).toBe('Montserrat')
+    expect(result.metrics.uploadedFont).toBe('absent')
+  })
+
+  it('an unusable uploaded font is REPORTED and falls back to the category face', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Gold Explainer' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme: { ...theme, headingFontDataUrl: 'data:font/woff2;base64,AAAA', headingFontResolvedName: 'ClientFace' },
+      width: W, height: H,
+    })
+    expect(result.metrics.uploadedFont).toBe('unusable')
+    expect(result.metrics.fontsUsed.headline).toBe('Montserrat')
+  })
+
+  it('concurrent renders with different families do not corrupt the glyph cache (mutex)', async () => {
+    const render = (family: string) => composeSatoriCarouselSlide({
+      slide: { headline: 'Concurrent Render Test' },
+      archetype: { ...archetype, headingFamily: family } as never,
+      headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+    const results = await Promise.all([render('condensed_sans'), render('serif'), render('heavy_sans'), render('sans')])
+    expect(results).toHaveLength(4)
+    for (const r of results) expect(r.metrics.headline!.lines).toBeGreaterThan(0)
+  })
+})

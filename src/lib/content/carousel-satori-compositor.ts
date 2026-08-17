@@ -12,6 +12,7 @@
  */
 import sharp from 'sharp'
 import { renderAbsoluteTextLayer, type AbsoluteTextItem } from '@/lib/content/overlay-text-layer'
+import { carouselFamilyFor, registerUploadedHeadingFont } from '@/lib/content/carousel-satori-fonts'
 import type { CarouselRenderSlide, CarouselRenderTheme } from '@/lib/content/carousel-render-contract'
 import type {
   CarouselSlideArchetype,
@@ -30,6 +31,9 @@ export interface SatoriSlideMetrics {
   headline: SlotRenderMetrics | null
   body: SlotRenderMetrics | null
   highlightRun: 'rendered' | 'fallback_whole_headline' | 'absent'
+  /** The faces that actually typeset — the export's font report reads this, never guesses. */
+  fontsUsed: { headline: string | null; body: string | null }
+  uploadedFont: 'used' | 'unusable' | 'absent'
 }
 
 export interface ComposeSatoriSlideResult {
@@ -151,6 +155,7 @@ export interface ComposeSatoriSlideParams {
   headlineSlot: CarouselTextSlotContract
   bodySlot: CarouselTextSlotContract
   theme: Pick<CarouselRenderTheme, 'background' | 'foreground' | 'accent'>
+    & Partial<Pick<CarouselRenderTheme, 'headingFontDataUrl' | 'headingFontResolvedName'>>
   width: number
   height: number
   /** Text-free AI field; absent → solid theme background. */
@@ -171,7 +176,14 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
   if (gradientOpacity > 0) layers.push({ input: scrimSvg(width, height, gradientOpacity) })
 
   const items: AbsoluteTextItem[] = []
-  const metrics: SatoriSlideMetrics = { headline: null, body: null, highlightRun: 'absent' }
+  // U2: uploaded heading face wins when its TTF/OTF payload registers; else the archetype
+  // category's embedded face; every fallback is RECORDED, never silent.
+  const uploadedFace = registerUploadedHeadingFont(theme.headingFontDataUrl, theme.headingFontResolvedName)
+  const metrics: SatoriSlideMetrics = {
+    headline: null, body: null, highlightRun: 'absent',
+    fontsUsed: { headline: null, body: null },
+    uploadedFont: theme.headingFontDataUrl ? (uploadedFace ? 'used' : 'unusable') : 'absent',
+  }
 
   // ── headline ──
   const headlineText = (params.slide.headline ?? '').trim()
@@ -184,9 +196,11 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
     const lineHeight = slot.typography?.lineHeight ?? archetype.headingLineHeight
     const color = slot.typography?.color ?? theme.foreground
     const factor = charFactor(family, weight)
+    const fontFamily = uploadedFace ?? carouselFamilyFor(family)
     const text = archetype.headingUppercase ? headlineText.toUpperCase() : headlineText
     const layout = layoutSlot(text, slot, box.w, sizeBase, factor)
     const anchor = anchorX(slot, box)
+    metrics.fontsUsed.headline = fontFamily
     const phrase = (params.slide.highlightPhrase ?? '').trim()
     const wantHighlight = phrase.length > 0
     const canRunHighlight = wantHighlight && anchor.align === 'left'
@@ -200,9 +214,9 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
         : null
       if (runs) {
         highlightRendered = true
-        for (const run of runs) items.push({ text: run.text, x: run.x, baseline, fontSize: layout.sizePx, fontWeight: weight, color: run.color })
+        for (const run of runs) items.push({ text: run.text, x: run.x, baseline, fontSize: layout.sizePx, fontWeight: weight, color: run.color, fontFamily })
       } else {
-        items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, ...anchor })
+        items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily, ...anchor })
       }
     })
     metrics.headline = { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
@@ -219,12 +233,14 @@ export async function composeSatoriCarouselSlide(params: ComposeSatoriSlideParam
     const lineHeight = slot.typography?.lineHeight ?? 1.35
     const color = slot.typography?.color ?? theme.foreground
     const factor = charFactor(slot.typography?.family ?? 'sans', weight)
+    const bodyFamily = carouselFamilyFor(slot.typography?.family ?? 'sans')
     const layout = layoutSlot(bodyText, slot, box.w, sizeBase, factor)
     const anchor = anchorX(slot, box)
+    metrics.fontsUsed.body = bodyFamily
     layout.lines.forEach((line, index) => {
       const baseline = firstBaseline(box.y, box.h, layout.sizePx, lineHeight, layout.lines.length, slot.verticalAlign)
         + index * Math.round(layout.sizePx * lineHeight)
-      items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, ...anchor })
+      items.push({ text: line, baseline, fontSize: layout.sizePx, fontWeight: weight, color, fontFamily: bodyFamily, ...anchor })
     })
     metrics.body = { lines: layout.lines.length, fontSizePx: layout.sizePx, fitScale: layout.fitScale, truncated: layout.truncated }
   }
