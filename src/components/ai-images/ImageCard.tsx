@@ -11,14 +11,18 @@ interface Props {
   onClick: () => void
   onDelete?: () => void
   onRetry?: () => void
+  presentation?: 'library'
 }
 
-export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
+export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const isLibraryPresentation = presentation === 'library'
+  const frameClass = isLibraryPresentation ? 'aspect-[4/3]' : ''
+  const frameTestId = isLibraryPresentation ? 'library-image-frame' : undefined
 
   if (image.status === 'processing' || image.status === 'pending') {
     return (
-      <div className="relative rounded-[4px] overflow-hidden bg-muted animate-pulse aspect-square">
+      <div data-testid={frameTestId} className={`relative overflow-hidden rounded-[4px] bg-muted animate-pulse ${frameClass || 'aspect-square'}`}>
         <div className="absolute inset-0 flex items-center justify-center">
           <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />
         </div>
@@ -29,7 +33,8 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
   if (image.status === 'failed') {
     return (
       <div
-        className="relative rounded-[4px] overflow-hidden bg-destructive/5 border border-destructive/20 aspect-square cursor-pointer group"
+        data-testid={frameTestId}
+        className={`relative cursor-pointer overflow-hidden rounded-[4px] border border-destructive/20 bg-destructive/5 group ${frameClass || 'aspect-square'}`}
         onClick={onClick}
       >
         <div className="absolute inset-0 flex flex-col items-center justify-center p-4 text-center gap-2">
@@ -54,19 +59,19 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
   if (!image.image_url) return null
 
   return (
-    <div className="relative rounded-[4px] overflow-hidden bg-muted group">
+    <div data-testid={frameTestId} className={`relative overflow-hidden rounded-[4px] bg-muted group ${frameClass}`}>
       <button
         type="button"
         aria-label={`Open image: ${image.prompt}`}
         onClick={onClick}
-        className="block w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className={`block w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${isLibraryPresentation ? 'h-full' : ''}`}
       >
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           src={image.image_url}
           alt={image.prompt.slice(0, 80)}
           loading="lazy"
-          className="w-full h-auto block transition-transform duration-200 group-hover:scale-105"
+          className={`block w-full transition-transform duration-200 group-hover:scale-105 ${isLibraryPresentation ? 'h-full object-cover' : 'h-auto'}`}
         />
 
         <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-medium bg-black/60 text-white z-10">

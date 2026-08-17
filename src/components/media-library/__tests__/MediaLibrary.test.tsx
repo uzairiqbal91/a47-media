@@ -82,6 +82,28 @@ describe('MediaLibrary', () => {
     expect(fetchMock().mock.calls[0][0]).toBe('/api/ai-images')
   })
 
+  it('renders completed and failed images in the consistent Library grid', async () => {
+    const processingImage = { ...IMAGE, id: 'image-processing', status: 'processing', image_url: null }
+    const failedImage = {
+      ...IMAGE,
+      id: 'image-failed',
+      status: 'failed',
+      image_url: null,
+      error_message: 'Storage upload failed',
+    }
+    mockJsonOnce({ images: [IMAGE, processingImage, failedImage] })
+
+    render(<MediaLibrary />)
+
+    const grid = await screen.findByTestId('library-image-grid')
+    expect(grid).toHaveClass('grid', 'grid-cols-1', 'sm:grid-cols-2', 'lg:grid-cols-3')
+    for (const frame of screen.getAllByTestId('library-image-frame')) {
+      expect(frame).toHaveClass('aspect-[4/3]')
+    }
+    expect(screen.getByRole('button', { name: `Open image: ${IMAGE.prompt}` })).toHaveClass('h-full')
+    expect(screen.getByRole('img', { name: IMAGE.prompt })).toHaveClass('h-full', 'object-cover')
+  })
+
   it('loads videos once when selected and reuses the cached images', async () => {
     const user = userEvent.setup()
     mockJsonOnce({ images: [IMAGE] })

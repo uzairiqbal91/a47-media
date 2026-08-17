@@ -15,7 +15,6 @@ import {
   faqEntryText,
   bulletsFrom,
 } from '../faq-entries'
-import { HELP_CHAT_SUGGESTIONS } from '@/components/help/FAQChatWidget'
 import {
   renderVideoModels,
   renderPricingTiers,
@@ -166,13 +165,6 @@ describe('FAQ entries — structural integrity after the extraction', () => {
     ])
   })
 
-  it('uses only visible self-serve tasks in chat suggestions', () => {
-    expect(HELP_CHAT_SUGGESTIONS).toEqual([
-      'How do I generate an image?',
-      'How do I create a voiceover?',
-      'Where are my generations saved?',
-    ])
-  })
 })
 
 describe('the page is a renderer, not a third copy of the facts', () => {
@@ -204,5 +196,10 @@ describe('the page is a renderer, not a third copy of the facts', () => {
     }
     expect(pageSource).not.toContain('Seedream')
     expect(pageSource).not.toContain('GPT Image')
+  })
+
+  it('does not render the deprecated floating help chat widget', () => {
+    expect(pageSource).not.toContain('FAQChatWidget')
+    expect(fs.existsSync(path.join(process.cwd(), 'src/components/help/FAQChatWidget.tsx'))).toBe(false)
   })
 })

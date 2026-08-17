@@ -300,11 +300,12 @@ function ImagesPanel({ state, onRetry }: { state: LoadState<AiImageGeneration[]>
   if (state.data.length === 0) return <EmptyState>No images yet.</EmptyState>
 
   return (
-    <div className="columns-1 gap-4 sm:columns-2 lg:columns-3">
+    <div data-testid="library-image-grid" className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
       {state.data.map((image) => (
-        <article key={image.id} className="mb-4 break-inside-avoid">
+        <article key={image.id}>
           <ImageCard
             image={image}
+            presentation="library"
             onClick={() => {
               if (image.image_url) window.open(image.image_url, '_blank', 'noopener,noreferrer')
             }}
