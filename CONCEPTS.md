@@ -54,6 +54,9 @@ The rule that no outcome of a post-generation checker may discard the piece: one
 
 A flag written under it is a request for attention, not a refusal, and the distinction has to survive contact with the next engineer: it lands on a column that looks exactly like the ones every publish gate is required to read, so the reason it must not be read there belongs beside the column, the write, and the list it is being kept out of.
 
+### Article-shaped content
+Prose that has the structure of a finished article — markdown headings plus reader-facing length — judged by that shape alone, never by how it is labelled. The distinction matters because the label is the author's own choice: the same gate-bypassing prose has arrived in chat presented as a finished article and, a day later, as "what I found from research". A prohibition or detector that keyed on the label would be routed around by rewording; one that keys on shape is not. Short quoting — a headline, an excerpt of a saved piece, a list of source titles — does not have the shape and is not covered.
+
 ### Mission Control
 The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
 
@@ -638,6 +641,16 @@ The serialisation edge a durable turn crosses each time it suspends and resumes.
 Two things soften the rule, and mistaking either for "functions are fine here" is the trap. Some values are never forwarded across at all — they are consumed by the orchestrating loop rather than passed into a step — so what they contain is irrelevant. Others cross carrying an explicit serialisation protocol: a paired reduce-to-data and rebuild-from-data declaration that the runtime honours, which is how a live client object legitimately survives. A value is therefore unsafe only when it is *both* forwarded into a step *and* declares no such protocol.
 
 The boundary is easy to miss because nothing local announces it: it is invisible to the type system, and a suite that substitutes the runtime never exercises it. A value that cannot cross also fails invisibly — the step never starts, the turn retries the identical payload on a lengthening backoff, and no trace of the attempt reaches the database, so the failure presents as a turn that is merely slow.
+
+### Tool activity
+What the durable runtime reports back about the tools a turn touched, delivered as each step of that turn ends.
+
+It carries tool **identity** — which tool the model called — but not tool **outcome**. Nothing in the report says whether a call succeeded, failed, or returned anything at all, and a step can name a call it then leaves no further trace of. A feature that needs to know how a tool ended cannot learn it here, and this is invisible in the same way the **Step boundary** is: the declared shape of the report promises fields the runtime does not fill, and a suite that constructs its own steps supplies them by hand and so can never reveal the gap. A record derived from tool activity can tell "this turn called no such tool" apart from "this turn called one and its outcome was unobservable" only if it deliberately spends a field on the difference; reporting the absence as a negative outcome is a claim the runtime does not support. Outcome is not unavailable platform-wide — for a tool that runs as an **Effect** it is recorded durably against the turn — but it is unavailable *here*, and the two sources are not interchangeable: one is in memory as the turn streams, the other is a stored record written by a different mechanism.
+
+### Generation-class tool
+An agent tool whose call produces a **Content output** — as distinct from a tool that only researches, reads, or reports state.
+
+The distinction carries weight wherever the system asks whether a turn actually produced something the operator can review, rather than merely talked about producing it. Membership is a closed, enumerated set rather than a naming convention, so a newly added tool that saves a piece is not treated as generation-class until it is entered into that set.
 
 ### Effect
 A side-effecting step an agent turn performs against the outside world — spending credits, calling a vendor, writing to a third-party surface — recorded in a durable ledger rather than left implicit in the turn. Distinct from an ordinary tool call: a tool that only reads or computes needs no ledger row, while an Effect is exactly the work whose outcome must survive the process that started it.
