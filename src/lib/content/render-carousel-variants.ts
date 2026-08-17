@@ -91,6 +91,9 @@ async function renderHtmlVariant(params: {
       version: 2,
       expected_count: result.total,
       decisions: result.decisions ?? [],
+      // U4's export contract: without these on the VARIANT, 'Export for Canva' cannot find the
+      // clean backgrounds and fails with 'required editable assets could not be reconstructed'.
+      layout_metrics: result.layoutMetrics ?? [],
     },
   })
   return { result, variant }

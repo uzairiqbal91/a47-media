@@ -126,6 +126,9 @@ export interface RenderHtmlCarouselResult {
   }>
   qa?: CarouselQaSummary
   qaSnapshot?: CarouselQaSnapshot
+  /** Per-slide metrics incl. backgroundUrl/fontsUsed — the variant record must carry these for
+   *  the Canva export (U4 reads variant.renderMetadata.layout_metrics). */
+  layoutMetrics?: CarouselLayoutMetric[]
   error?: string
 }
 
@@ -1121,6 +1124,7 @@ export async function renderHtmlCarouselForRun(
     ok,
     rendered: urls.filter(Boolean).length,
     total: urls.length,
+    layoutMetrics: layoutMetrics.filter(Boolean),
     // POSITION-ALIGNED, gaps included. A slide whose copy is `blocked` never sets `urls[index]`, so
     // compacting here silently renumbered everything after it: `regenerate-slide` returns
     // `imageUrls[slideIndex]` and the panel maps `imageUrls[index]` onto its items, so a 5-slide

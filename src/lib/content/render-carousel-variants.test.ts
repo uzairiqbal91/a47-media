@@ -74,6 +74,7 @@ beforeEach(() => {
     total: 1,
     imageUrls: htmlVariant.imageUrls,
     decisions: [],
+    layoutMetrics: [{ position: 1, backgroundUrl: 'https://example.com/bg-1.png', fontsUsed: { headline: 'Bebas Neue', body: 'Montserrat' } }],
   })
   createVariantMock.mockResolvedValue({ ...htmlVariant, status: 'rendering' })
   completeVariantMock.mockResolvedValue(htmlVariant)
@@ -101,6 +102,10 @@ describe('carousel render variants', () => {
     expect(result.ok).toBe(true)
     expect(renderHtmlMock).toHaveBeenCalledTimes(1)
     expect(renderAiMock).not.toHaveBeenCalled()
+    // U4 export contract: the variant record must carry the per-slide metrics.
+    expect(completeVariantMock.mock.calls[0][0].renderMetadata.layout_metrics).toEqual([
+      expect.objectContaining({ backgroundUrl: 'https://example.com/bg-1.png' }),
+    ])
   })
 
   it('preserves the legacy HTML renderer before the hand-run variants migration exists', async () => {
