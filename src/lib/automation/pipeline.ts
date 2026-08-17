@@ -85,7 +85,7 @@ import {
 import { runGuidelineCheckPass } from '@/lib/content/guideline-check-pass'
 import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-report'
 import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
-import { gateBodyHash } from '@/lib/content/gate-body-hash'
+import { guidelineBodyHash } from '@/lib/content/gate-body-hash'
 import {
   articleLengthPhrase,
   buildLensPromptBlock,
@@ -2005,7 +2005,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
   insertPayload.id = contentOutputId
   if (guidelineVerdict !== undefined) {
     insertPayload.guideline_verdict = guidelineVerdict
-    insertPayload.guideline_verdict_body_hash = gateBodyHash(contentOutputId, guidelineJudgedBody ?? '')
+    // `guidelineBodyHash`, NOT `gateBodyHash` — the raw digest would never match at publish. The
+    // body gains our Sources footnote below and our inlined images after the insert, and the gate
+    // recomputes over the SHIPPING body. Measured on `2a8c7663`: 510 characters of ours, and a
+    // mismatch on every article. See the normaliser's docstring.
+    insertPayload.guideline_verdict_body_hash = guidelineBodyHash(contentOutputId, guidelineJudgedBody ?? '')
     insertPayload.guideline_check = guidelineCheckRecord ?? null
   }
 

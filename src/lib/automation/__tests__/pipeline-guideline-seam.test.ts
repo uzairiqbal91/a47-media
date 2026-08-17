@@ -122,13 +122,18 @@ describe('the verdict and its hash ride the SAME insert (KTD13)', () => {
     expect(PIPELINE).toContain('insertPayload.id = contentOutputId')
   })
 
-  it('hashes the JUDGED body against that id', () => {
-    expect(PIPELINE).toContain('gateBodyHash(contentOutputId, guidelineJudgedBody ?? \'\')')
+  it('hashes the JUDGED body against that id, through the §15 NORMALISING digest', () => {
+    // `guidelineBodyHash`, never the raw `gateBodyHash`. The judge runs at the writer seam; the
+    // body then gains our Sources footnote and, after the insert, our inlined images. Measured on
+    // production output `2a8c7663`: the raw digest mismatched on the very first real article, and
+    // the gate would have refused every piece as "the text changed since it was checked".
+    expect(PIPELINE).toContain("guidelineBodyHash(contentOutputId, guidelineJudgedBody ?? '')")
+    expect(PIPELINE).not.toContain('gateBodyHash(contentOutputId')
   })
 
   it('writes verdict, hash and record together — never a verdict with no hash', () => {
     const start = at('if (guidelineVerdict !== undefined) {')
-    const region = PIPELINE.slice(start, start + 500)
+    const region = PIPELINE.slice(start, start + 900)
     expect(region).toContain('insertPayload.guideline_verdict =')
     expect(region).toContain('insertPayload.guideline_verdict_body_hash =')
     expect(region).toContain('insertPayload.guideline_check =')
