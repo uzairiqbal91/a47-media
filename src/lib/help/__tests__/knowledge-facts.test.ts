@@ -225,6 +225,7 @@ describe('pathname validation helpers', () => {
   })
 
   it('maps primary and account paths to their data-driven labels', () => {
+    expect(navLabelForPath('/dashboard')).toBe('Home')
     expect(navLabelForPath('/dashboard/ai-images')).toBe('Image')
     expect(navLabelForPath('/dashboard/ai-videos')).toBe('Video')
     expect(navLabelForPath('/dashboard/ai-voice')).toBe('Voice')
@@ -249,7 +250,7 @@ describe('pathname validation helpers', () => {
   })
 
   it('returns null for anything unrecognized, absolute-looking or not', () => {
-    expect(navLabelForPath('/dashboard/nope')).toBeNull()
+    expect(navLabelForPath('/dashboard/not-a-page')).toBeNull()
     expect(navLabelForPath('https://evil.test')).toBeNull()
     expect(navLabelForPath('/dashboard/ai-videosX')).toBeNull()
     expect(navLabelForPath('')).toBeNull()

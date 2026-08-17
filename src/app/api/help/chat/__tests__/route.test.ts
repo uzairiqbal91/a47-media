@@ -164,6 +164,7 @@ describe('AE7 — privilege is never client-asserted', () => {
 
 describe('pathname is a validated hint', () => {
   it.each([
+    ['/dashboard', 'Home'],
     ['/dashboard/settings', 'Settings'],
     ['/dashboard/help', 'Help & docs'],
   ])('account-menu route %s reaches the builder as %s', async (pathname, label) => {

@@ -11,7 +11,7 @@ import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 function isRouteActive(pathname: string | null, href: string): boolean {
   if (!pathname) return false
-  return pathname.startsWith(href)
+  return href === DEFAULT_DASHBOARD_ROUTE ? pathname === href : pathname.startsWith(href)
 }
 
 interface NavSheetContentProps {

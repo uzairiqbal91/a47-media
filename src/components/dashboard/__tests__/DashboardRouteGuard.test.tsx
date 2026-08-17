@@ -30,4 +30,19 @@ describe('DashboardRouteGuard', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(replace).not.toHaveBeenCalled()
   })
+
+  it('does not redirect a locked user from the dashboard home', async () => {
+    pathname = '/dashboard'
+    render(<DashboardRouteGuard isUnlocked={false} />)
+
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('redirects a locked user from a dashboard descendant not in the allowlist', async () => {
+    pathname = '/dashboard/articles'
+    render(<DashboardRouteGuard isUnlocked={false} />)
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(DEFAULT_DASHBOARD_ROUTE))
+  })
 })

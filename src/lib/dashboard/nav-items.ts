@@ -13,6 +13,7 @@
 import {
   AudioLines,
   HelpCircle,
+  House,
   ImageIcon,
   LayoutDashboard,
   Library,
@@ -31,6 +32,7 @@ export interface NavItem {
  * The public creator sidebar, shown to every user (staff and non-staff alike).
  */
 export const navItems: readonly NavItem[] = [
+  { label: 'Home', href: '/dashboard', icon: House },
   { label: 'Image', href: '/dashboard/ai-images', icon: ImageIcon },
   { label: 'Video', href: '/dashboard/ai-videos', icon: Sparkles },
   { label: 'Voice', href: '/dashboard/ai-voice', icon: AudioLines },
