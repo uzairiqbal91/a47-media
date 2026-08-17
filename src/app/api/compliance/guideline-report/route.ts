@@ -1,0 +1,115 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+import { createServiceClient } from '@/lib/supabase/service'
+import {
+  buildGuidelineReport,
+  GUIDELINE_RULE_MUTE_THRESHOLD,
+  MUTE_MIN_BLOCKS,
+  type GuidelineClearanceRow,
+  type GuidelineReportRow,
+} from '@/lib/content/guideline-compliance-report'
+
+/**
+ * GET /api/compliance/guideline-report — §15 U10 (R16, R21).
+ *
+ * The surface every Success Criterion in the plan is evaluated from. Per rule, per workspace, over
+ * a window:
+ *
+ *   - the BLOCK RATE, over `compliant + violated` and nothing else;
+ *   - the JUDGE-FAILURE share and the GATE-DISABLED share as first-class figures, because a total
+ *     judge outage drives the block rate to zero and "0% blocked" is exactly what a perfectly
+ *     behaved fleet also reports;
+ *   - repaired-then-compliant, distinguishable from never-violated;
+ *   - the OPERATOR DISPOSITION, so a high block rate reads as a judge problem or a rule problem
+ *     rather than being guessed at;
+ *   - which rules have MUTED themselves, beside their own rates.
+ *
+ * ─── STAFF ONLY ───
+ *
+ * It reports across every workspace at once, and its rows name a client's own editorial rules and
+ * how often their articles broke them. That is an A47 operations view, on the same footing as the
+ * cross-client roster — and the clearance it reports on is staff-only for the same reason (KTD17).
+ *
+ * Query params:
+ *   days        — window, default 21 (the plan's third-week trigger), max 90
+ *   workspace_id — narrow to one workspace
+ */
+export const runtime = 'nodejs'
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export async function GET(req: NextRequest) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const service = await createServiceClient()
+  const { data: isStaff, error: staffErr } = await service.rpc('is_staff', { uid: user.id })
+  if (staffErr) {
+    console.error('[guideline-report] is_staff RPC failed:', staffErr)
+    return NextResponse.json({ error: 'Could not verify access' }, { status: 500 })
+  }
+  if (isStaff !== true) return NextResponse.json({ error: 'Not found' }, { status: 404 })
+
+  const { searchParams } = new URL(req.url)
+  const days = Math.min(Math.max(parseInt(searchParams.get('days') || '21', 10) || 21, 1), 90)
+  const workspaceId = searchParams.get('workspace_id')
+  if (workspaceId && !UUID.test(workspaceId)) {
+    return NextResponse.json({ error: 'workspace_id must be a uuid' }, { status: 400 })
+  }
+  const since = new Date(Date.now() - days * 86_400_000).toISOString()
+
+  let query = service
+    .from('content_outputs')
+    .select('id, client_workspace_id, created_at, guideline_verdict, guideline_check')
+    .gte('created_at', since)
+    .eq('is_current', true)
+  if (workspaceId) query = query.eq('client_workspace_id', workspaceId)
+
+  const { data: rows, error } = await query
+  if (error) {
+    console.error('[guideline-report] content_outputs query failed:', error.message)
+    return NextResponse.json({ error: 'Could not read the compliance verdicts' }, { status: 500 })
+  }
+
+  // The clearances, from the audit log — the ONLY record of what an operator thought of a block.
+  let clearanceQuery = service
+    .from('client_workspace_audit_log')
+    .select('client_workspace_id, new_value')
+    .eq('field', 'guideline_gate_override')
+    .gte('changed_at', since)
+  if (workspaceId) clearanceQuery = clearanceQuery.eq('client_workspace_id', workspaceId)
+  const { data: clearanceRows, error: clearanceError } = await clearanceQuery
+  if (clearanceError) {
+    // NOT fatal, but NOT silent either. Without the dispositions the block rate is still correct;
+    // it just cannot be read as a judge problem or a rule problem, which is most of the point.
+    console.error('[guideline-report] clearance query failed:', clearanceError.message)
+  }
+
+  const clearances: GuidelineClearanceRow[] = (clearanceRows ?? []).map((r) => {
+    const value = (r as { new_value?: unknown }).new_value
+    const disposition = value && typeof value === 'object'
+      ? (value as { disposition?: unknown }).disposition
+      : null
+    return {
+      workspaceId: (r as { client_workspace_id?: string | null }).client_workspace_id ?? null,
+      disposition: typeof disposition === 'string'
+        ? disposition as GuidelineClearanceRow['disposition']
+        : null,
+    }
+  })
+
+  return NextResponse.json({
+    windowDays: days,
+    since,
+    // The threshold and its floor travel WITH the report. A muted rule read without them is a
+    // number nobody can check, and the threshold is an env var that differs per environment.
+    muteThreshold: GUIDELINE_RULE_MUTE_THRESHOLD,
+    muteMinBlocks: MUTE_MIN_BLOCKS,
+    // `clearanceReadFailed` is an explicit flag, never inferred from an empty array — "no operator
+    // cleared anything" and "we could not read the clearances" are different facts and a zero
+    // disposition count means the first.
+    clearanceReadFailed: Boolean(clearanceError),
+    workspaces: buildGuidelineReport((rows ?? []) as GuidelineReportRow[], clearances),
+  })
+}

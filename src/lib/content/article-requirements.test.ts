@@ -3,8 +3,10 @@ import { marked } from 'marked'
 
 import type { ArticleRequirements } from '@/lib/lens/writer-constraints'
 import {
+  countArticleWords,
   openingSummaryClaimsArePreserved,
   readerFacingProseIsPreserved,
+  validateArticleLength,
   validateArticleRequirements,
 } from './article-requirements'
 
@@ -387,5 +389,86 @@ describe('readerFacingProseIsPreserved', () => {
     ].join('\n'))
 
     expect(readerFacingProseIsPreserved(before, after)).toBe(true)
+  })
+})
+
+/**
+ * §15 U9 — article length, checked by something that counts.
+ *
+ * `writer_target_article_words` has always been a prompt target with nothing behind it: run
+ * `3d522cf0` asked for 700 words and shipped roughly 1,100. These assertions are the counting.
+ *
+ * Note what is NOT here: any assertion that a length violation reaches the article-requirements
+ * repair. It must not (KTD9) — that arm gates on byte-identical reader-facing prose and throws when
+ * a repair fails it, and a 1,100-to-800-word cut cannot preserve prose, so routing length there
+ * would DISCARD the piece. The type separation is the guard, and the pipeline test is where the
+ * disposition is proven.
+ */
+describe('validateArticleLength', () => {
+  const body = (words: number) => Array.from({ length: words }, (_, i) => `word${i}`).join(' ')
+
+  it('flags an article above the confirmed maximum, naming the count and the cap', () => {
+    const violations = validateArticleLength(body(900), { min: 600, max: 800 })
+    expect(violations).toEqual([{ code: 'article_words_over', actual: 900, max: 800 }])
+  })
+
+  it('flags an article below the confirmed minimum', () => {
+    const violations = validateArticleLength(body(400), { min: 600, max: 800 })
+    expect(violations).toEqual([{ code: 'article_words_under', actual: 400, min: 600 }])
+  })
+
+  it('flags nothing for an article inside the band', () => {
+    expect(validateArticleLength(body(700), { min: 600, max: 800 })).toEqual([])
+    // The bounds themselves are inclusive — a client who says "800 words" means 800 is allowed.
+    expect(validateArticleLength(body(800), { min: 600, max: 800 })).toEqual([])
+    expect(validateArticleLength(body(600), { min: 600, max: 800 })).toEqual([])
+  })
+
+  it('checks nothing when no band is confirmed', () => {
+    expect(validateArticleLength(body(5000), null)).toEqual([])
+    expect(validateArticleLength(body(5000), { min: null, max: null })).toEqual([])
+  })
+
+  it('honours a one-sided band', () => {
+    expect(validateArticleLength(body(900), { min: null, max: 800 })).toHaveLength(1)
+    expect(validateArticleLength(body(400), { min: null, max: 800 })).toEqual([])
+    expect(validateArticleLength(body(400), { min: 600, max: null })).toHaveLength(1)
+    expect(validateArticleLength(body(900), { min: 600, max: null })).toEqual([])
+  })
+})
+
+describe('countArticleWords', () => {
+  it('excludes headings — a headline is furniture, not the article', () => {
+    const withHeadings = '# A Very Long Headline About Gulf Markets\n\nOne two three.\n\n## Another Heading Here\n\nFour five.'
+    expect(countArticleWords(withHeadings)).toBe(5)
+  })
+
+  it('excludes the canonical Sources footnote', () => {
+    // Counting a client's provenance block against their word cap refuses an article for citing.
+    const withSources = 'One two three four five.\n\n---\nSources:\n1. Reuters — https://reuters.com/a\n2. Bloomberg — https://bloomberg.com/b'
+    expect(countArticleWords(withSources)).toBe(5)
+  })
+
+  it('does NOT cut on a bare "sources:" in prose', () => {
+    // The structural marker is `---\nSources:`. A sentence mentioning sources is still the article.
+    const prose = 'Two sources: one official and one banker, both spoke on background today.'
+    expect(countArticleWords(prose)).toBeGreaterThan(8)
+  })
+
+  it('counts list items and quoted blocks, which carry real claims', () => {
+    expect(countArticleWords('- one two\n- three four')).toBe(4)
+    expect(countArticleWords('> one two three')).toBe(3)
+  })
+
+  it('excludes footnote DEFINITIONS but keeps the prose that references them', () => {
+    expect(countArticleWords('One two three.[^1]\n\n[^1]: https://reuters.com/a')).toBe(3)
+  })
+
+  it('does not count markdown emphasis or link syntax as words', () => {
+    expect(countArticleWords('**one** *two* [three](https://x.com/y)')).toBe(3)
+  })
+
+  it('never throws on markdown it cannot parse', () => {
+    expect(() => countArticleWords('| broken | table\n|---\n| a')).not.toThrow()
   })
 })

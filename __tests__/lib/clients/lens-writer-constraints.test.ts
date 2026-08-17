@@ -109,6 +109,8 @@ const VALUES: WriterConstraintValues = {
   openingSummaryBulletCount: 3,
   openingSummaryMaxWordsPerBullet: 35,
   researchPosture: 'evergreen',
+  articleMinWords: null,
+  articleMaxWords: null,
 }
 
 const DAMAN_ARTICLE_REQUIREMENTS = {
@@ -121,6 +123,8 @@ const DAMAN_ARTICLE_REQUIREMENTS = {
   openingSummaryBulletCount: 3,
   openingSummaryMaxWordsPerBullet: 35,
   researchPosture: 'evergreen',
+  articleMinWords: null,
+  articleMaxWords: null,
 } satisfies WriterConstraintValues
 
 /** A `lens_versions` row carrying a complete confirmation. */
@@ -129,6 +133,8 @@ function confirmedRow(overrides: Record<string, unknown> = {}) {
     id: VERSION,
     version_number: 2,
     writer_target_article_words: null,
+    writer_article_min_words: null,
+    writer_article_max_words: null,
     writer_max_sentence_words: 18,
     writer_max_paragraph_sentences: 3,
     writer_max_paragraph_words: 45,
@@ -163,6 +169,8 @@ function unconfirmedRow(id = VERSION) {
     id,
     version_number: 3,
     writer_target_article_words: null,
+    writer_article_min_words: null,
+    writer_article_max_words: null,
     writer_max_sentence_words: null,
     writer_max_paragraph_sentences: null,
     writer_max_paragraph_words: null,
@@ -371,6 +379,48 @@ describe('the read is version-pinned and three-way (KTD5, KTD7)', () => {
     expect(result.constraints.confirmationCoverage).toBe('legacy')
     expect(result.constraints.maxSentenceWords).toBe(18)
     expect(result.constraints.maxParagraphSentences).toBe(3)
+  })
+
+  it('parses a row with the five migrated fields present and BOTH article columns NULL', () => {
+    // §15 U9 step 2, and the regression it exists to prevent. Every already-confirmed row on
+    // production looks exactly like this the moment the columns land. Folding the band into the
+    // five-field group would read it as "mixed", throw, and break generation for every confirmed
+    // client — with locally passing tests, because the fixtures would be fully populated.
+    const resolved = resolveWriterConstraints(confirmedRow({
+      writer_article_min_words: null,
+      writer_article_max_words: null,
+    }))
+    expect(resolved.provenance).toBe('confirmed')
+    expect(resolved.confirmationCoverage).toBe('complete')
+    expect(resolved.articleLength ?? null).toBeNull()
+  })
+
+  it('carries a confirmed article band onto the resolved constraints', () => {
+    const resolved = resolveWriterConstraints(confirmedRow({
+      writer_article_min_words: 600,
+      writer_article_max_words: 800,
+    }))
+    expect(resolved.articleLength).toEqual({ min: 600, max: 800 })
+  })
+
+  it('carries a band on a LEGACY confirmation too — its own group, its own rule', () => {
+    const resolved = resolveWriterConstraints(legacyConfirmedRow({
+      writer_article_min_words: null,
+      writer_article_max_words: 800,
+    }))
+    expect(resolved.confirmationCoverage).toBe('legacy')
+    expect(resolved.articleLength).toEqual({ min: null, max: 800 })
+  })
+
+  it('DROPS an unsatisfiable band rather than refusing every article this client writes', () => {
+    // A floor above the cap can never be satisfied, so honouring it would block every piece
+    // forever and leave the operator clearing each one by hand. The database refuses this shape;
+    // reaching it means the row predates that CHECK.
+    const resolved = resolveWriterConstraints(confirmedRow({
+      writer_article_min_words: 900,
+      writer_article_max_words: 400,
+    }))
+    expect(resolved.articleLength ?? null).toBeNull()
   })
 
   it('refuses a mixed migrated-field group instead of mistaking it for legacy or unconfirmed', async () => {
@@ -604,6 +654,8 @@ describe('out-of-band values are refused, not stored and clamped', () => {
     openingSummaryBulletCount: 3,
     openingSummaryMaxWordsPerBullet: 35,
     researchPosture: 'evergreen',
+    articleMinWords: null,
+    articleMaxWords: null,
   }
 
   it('accepts a plausible set', () => {
@@ -703,6 +755,11 @@ describe('extraction pre-fills the operator and reaches nothing else (R5)', () =
       openingSummaryBulletCount: 3,
       openingSummaryMaxWordsPerBullet: 35,
       researchPosture: 'evergreen',
+      // §15 U9 — no band pre-fills from the LENS. Only the client's own §15 states one, and an
+      // unstated band is null, which checks nothing. A house default here would refuse a client's
+      // article on a word cap nobody agreed to.
+      articleMinWords: null,
+      articleMaxWords: null,
     })
   })
 
@@ -717,6 +774,11 @@ describe('extraction pre-fills the operator and reaches nothing else (R5)', () =
       openingSummaryBulletCount: 3,
       openingSummaryMaxWordsPerBullet: 35,
       researchPosture: 'evergreen',
+      // §15 U9 — no band pre-fills from the LENS. Only the client's own §15 states one, and an
+      // unstated band is null, which checks nothing. A house default here would refuse a client's
+      // article on a word cap nobody agreed to.
+      articleMinWords: null,
+      articleMaxWords: null,
     })
   })
 

@@ -14,6 +14,8 @@ import {
   resolveWriterConstraints,
   type AppliedWriterConstraints,
 } from '@/lib/clients/lens-writer-constraints'
+import { countableLimitsFromGuideline } from '@/lib/clients/guideline-countable-limits'
+import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
   findWorkspaceMasterLensId,
@@ -300,11 +302,26 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         context: { workspaceId, versionId: masterLens.versionId, error: read.error },
       })
     } else {
+      // §15 U9 (R4, R5, F3) — the countable limits the client stated in their OWN §15.
+      //
+      // Two jobs, both about the same failure: Daman Markets' §15 said 20-word sentences while
+      // their confirmed constraint said 25, and `enforceConstraints` rewrote their prose to satisfy
+      // 25 for weeks. The numbers PRE-FILL the card (outranking the lens regex, because this is the
+      // client writing their own rule), and any remaining disagreement is shown beside the boxes.
+      //
+      // Best-effort and never fatal: `loadApprovedEditorialGuideline` does not throw, and a
+      // workspace with no approved guideline gets null, which leaves this card exactly as it was.
+      const guideline = await loadApprovedEditorialGuideline(workspaceId, service)
+      const statedLimits = guideline.guideline
+        ? countableLimitsFromGuideline(guideline.guideline.markdown)
+        : null
+
       writerConstraints = {
         ok: true,
         confirmed: read.status === 'confirmed' ? read.constraints : null,
-        suggestion: prefillFromExtraction(suggestionSource),
+        suggestion: prefillFromExtraction(suggestionSource, statedLimits),
         suggestedFields: suggestionSource?.derivedFields ?? [],
+        statedLimits,
       }
     }
   } else {

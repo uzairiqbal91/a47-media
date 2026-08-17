@@ -1175,6 +1175,8 @@ describe('R43 — thresholds from resolveWriterConstraints; the deriver is unrea
     id: 'version-1',
     version_number: 3,
     writer_target_article_words: null,
+    writer_article_min_words: null,
+    writer_article_max_words: null,
     writer_max_sentence_words: 17,
     writer_max_paragraph_sentences: 3,
     writer_max_paragraph_words: 45,

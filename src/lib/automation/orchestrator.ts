@@ -18,6 +18,7 @@ import {
   generateStoryboardForRun,
   generateContentForRun,
   synthesizeAudioForRun,
+  type ContentResult,
 } from './pipeline'
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
@@ -173,6 +174,16 @@ export interface GenerateContentOperationOutput {
   isAudio: boolean
   contentData: Record<string, unknown>
   isGraphicQueued: boolean
+  /**
+   * §15 (R15) — what the compliance check decided, threaded up so the effect handler can announce
+   * it in the conversation that produced the piece. The pipeline has no conversation of its own.
+   *
+   * NOT part of the persisted checkpoint contract: the schema in `tool-operation-checkpoints.ts`
+   * does not name it, so it is used at the seam and dropped. Deliberate — the durable record of the
+   * verdict is the `content_outputs` row, and a second copy in the ledger would be one more thing
+   * to keep in step for no reader.
+   */
+  guideline?: ContentResult['guideline']
 }
 
 export interface PostContentOperationInput {
@@ -288,6 +299,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         isAudio: contentResult.isAudio,
         contentData: contentResult.data,
         isGraphicQueued: contentResult.isGraphicQueued,
+        ...(contentResult.guideline ? { guideline: contentResult.guideline } : {}),
       }
     },
     async runCompliance({ runId, publisherId, client, contentOutputId }) {

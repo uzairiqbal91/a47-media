@@ -8,6 +8,7 @@
  * `runWorkspaceAgentTurn` (`src/lib/automation/agent-runner.ts`), not this article-selection pipeline.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   callOpenRouter,
@@ -52,8 +53,10 @@ import {
 import { resolveArticleBody, replaceArticleBody, stripInlineImagePlaceholders } from '@/lib/content/article-body'
 import {
   readerFacingProseIsPreserved,
+  validateArticleLength,
   validateArticleRequirements,
   withoutOpeningSummaryForRepairParity,
+  type ArticleLengthViolation,
   type ArticleRequirementViolation,
 } from '@/lib/content/article-requirements'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
@@ -64,10 +67,25 @@ import { metadataForAwaitingImage } from '@/lib/content/graphics-queue'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
   extractRedLines,
+  extractStrictGuidelineRules,
   operatorWordTarget,
   redLinesPromptBlock,
 } from '@/lib/content/writer-prompt-signals'
-import { checkRedLines, type RedLineCheckRecord } from '@/lib/content/red-line-check'
+import {
+  checkGuidelineCompliance,
+  type RedLineCheckRecord,
+  type RedLineViolation,
+} from '@/lib/content/red-line-check'
+import {
+  MAX_REFUSED_CANDIDATE_CHARS,
+  type GuidelineCheckRecord,
+  type GuidelineRepairRecord,
+  type GuidelineVerdict,
+} from '@/lib/content/guideline-verdict'
+import { runGuidelineCheckPass } from '@/lib/content/guideline-check-pass'
+import { loadMutedGuidelineRules } from '@/lib/content/guideline-compliance-report'
+import { isGuidelineEnforcementEnabledForWorkspace } from '@/lib/content/guideline-enforcement-flag'
+import { gateBodyHash } from '@/lib/content/gate-body-hash'
 import {
   articleLengthPhrase,
   buildLensPromptBlock,
@@ -228,7 +246,8 @@ export async function generateAnglesForRun(
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
-        writer_target_article_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_target_article_words, writer_article_min_words, writer_article_max_words,
+        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
@@ -335,7 +354,8 @@ export async function generateStoryboardForRun(
       ),
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, lens_type,
-        writer_target_article_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_target_article_words, writer_article_min_words, writer_article_max_words,
+        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
@@ -599,6 +619,25 @@ export interface ContentResult {
    * "queued" rather than describe a finished piece.
    */
   isGraphicQueued: boolean
+  /**
+   * §15 (U4 · R15) — what the compliance check decided, so the caller can tell the operator.
+   *
+   * Returned rather than announced from inside the pipeline because `generateContentForRun` has a
+   * run id and a Supabase client and NO conversation: the chat notice needs the trusted task
+   * context the effect handler holds, which is the same one `settleFailedPipelineRun` uses.
+   *
+   * Absent when the piece is not an article, or when KTD6's flag is off. A `violated` verdict here
+   * is a piece that WAS SAVED and is blocked at publish — never a failure.
+   */
+  guideline?: {
+    verdict: GuidelineVerdict
+    /** The rules the final verdict named, with the list each came from. */
+    violations: RedLineViolation[]
+    /** Deterministic length violations, which no judge ruled on. */
+    lengthViolations: ArticleLengthViolation[]
+    /** Did a repair run, and did it stick? Null when no repair was attempted. */
+    repair: { attempted: boolean; accepted: boolean; outcome: string } | null
+  }
 }
 
 /**
@@ -654,7 +693,8 @@ export async function generateContentForRun(
       *,
       lens_versions!runs_lens_version_id_fkey (
         id, version_number, json_payload, is_definitive, lens_type,
-        writer_target_article_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
+        writer_target_article_words, writer_article_min_words, writer_article_max_words,
+        writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words,
         writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled,
         writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture,
         writer_constraints_confirmed_at, writer_constraints_confirmed_by,
@@ -755,8 +795,21 @@ export async function generateContentForRun(
   // because the marker is absent rather than present-with-an-empty-record.
   let slopFilterMetadata: unknown | undefined
   let writerDiagnosticsMetadata: Record<string, unknown> | undefined
-  /** Detect-only red-line verdict, written onto the run beside the other seam records. */
-  let redLineCheckMetadata: RedLineCheckRecord | undefined
+  /**
+   * §15 (U4/U5) — the verdict the publish gate reads, and the record behind it.
+   *
+   * These go onto SERVER-MANAGED COLUMNS on `content_outputs`, not onto `runs.metadata` where the
+   * detect-only `red_line_check` record used to live. `runs.metadata` is client-writable under
+   * `runs_update_own`, which is exactly why no gate, guard or precondition may read it — and this
+   * verdict is now read by a gate. The old key is retired rather than dual-written: two records of
+   * one judgement is two things to drift, and the one a client can edit must not be either of them.
+   */
+  let guidelineVerdict: GuidelineVerdict | undefined
+  let guidelineCheckRecord: GuidelineCheckRecord | undefined
+  /** The EXACT text the verdict was made about — the hash's input (KTD13). */
+  let guidelineJudgedBody: string | undefined
+  /** Deterministic length violations, folded into the chat notice beside the judged ones. */
+  let guidelineLengthViolations: ArticleLengthViolation[] = []
 
   const rawMetadata = run.metadata && typeof run.metadata === 'object' && !Array.isArray(run.metadata)
     ? run.metadata as Record<string, unknown>
@@ -1591,36 +1644,16 @@ Transform this storyboard into publish-ready content that matches the creator's 
         bodyRan = seamResult.skipped === null
         slopFilterMetadata = seamResult.metadata
 
-        // RED LINES — DETECT-ONLY (see `red-line-check.ts` for the measurement this exists to make).
+        // ⚠ THE §15 COMPLIANCE CHECK USED TO SIT HERE, AND THAT WAS THE WRONG SEAM (KTD12).
         //
-        // Judged on the body that SHIPS, so it runs after enforcement and the filter have had their
-        // edits, and before the Sources footnote is appended — the client's rules are about the
-        // prose, not about our provenance block.
+        // The article-requirements validate/repair block below rewrites this same body, so a
+        // verdict taken here describes text that never shipped. While the check blocked nothing
+        // that was merely a wrong row. Now that a verdict gates publishing and the clearance
+        // recomputes its hash over the SHIPPING body, judging here would make every clearance
+        // return a version mismatch and no blocked piece could ever be unblocked.
         //
-        // The record is the whole point and it blocks nothing. Across five measured runs the writer
-        // honoured an unfakeable red line three times, with the instruction verifiably present in
-        // the prompt every time; a prompt hoist did not move it. Nobody yet knows the true rate on
-        // real prose rules, or the judge's own error rate, so refusing an article on this would be
-        // declining a client's paid work on an uncalibrated instrument.
-        //
-        // NEVER allowed to end the run. `checkRedLines` does not throw by contract, and this catch
-        // is the second belt: a judge outage costs a row, never an article. That ordering is the
-        // lesson from the telemetry that took chat down — anything on the hot path that is not the
-        // work itself must be unable to stop the work.
-        if (isArticleTextFormat) {
-          try {
-            const shippedBody = resolveArticleBody(parsed)?.body ?? ''
-            redLineCheckMetadata = await checkRedLines({
-              body: shippedBody,
-              redLines: extractRedLines(brandContext),
-            })
-          } catch (error) {
-            console.error('[red-line-check] check did not run', {
-              runId,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          }
-        }
+        // It now runs after that repair and before the canonical Sources append. Do not move it
+        // back, and do not add a second call here.
       }
 
       // A SPOKEN body — `script.segments[].script`. `resolveArticleBody` does not reach this shape,
@@ -1772,6 +1805,116 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // §15 COMPLIANCE — the judge, one repair, and a re-judge (U4 · R6, R7, R9, R10, R11).
+    //
+    // WHY HERE (KTD12). This is the first point at which the article body is FINAL: constraint
+    // enforcement, the anti-slop filter and the article-requirements repair have all had their
+    // edits, and the canonical Sources append has not happened yet. The client's rules are about
+    // the prose, not about our provenance block — and the clearance recomputes its hash over the
+    // shipping body, so a verdict about any earlier text would make every clearance a version
+    // mismatch and no blocked piece could ever be unblocked.
+    //
+    // NOTHING IN THIS BLOCK MAY END THE RUN (R11). The article-requirements arm above throws on a
+    // bad repair; this one keeps the original body and carries a `violated` verdict forward. The
+    // outer try/catch is the second belt behind `checkGuidelineCompliance`'s never-throws contract
+    // and `repairGuidelineViolations`'s: a judge outage costs a record, never an article.
+    // ─────────────────────────────────────────────────────────────────────────────────────────
+    if (isArticleTextFormat) {
+      try {
+        const enforcementLive = isGuidelineEnforcementEnabledForWorkspace(run.client_workspace_id ?? null)
+        if (!enforcementLive) {
+          // KTD6 — the flag gates the JUDGE, the REPAIR and the BLOCK together. Gating only the
+          // block would leave a falsely-flagged article still being rewritten by a model with no
+          // operator lever. Logged so a fleet-wide disablement is visible rather than inferred
+          // from a block rate that fell to zero.
+          console.warn('[guideline-check] disabled by GUIDELINE_ENFORCEMENT_* — no judge, no repair, no verdict', {
+            runId,
+            workspaceId: run.client_workspace_id ?? null,
+          })
+        } else {
+          const strictRules = extractStrictGuidelineRules(brandContext)
+          const resolvedForJudge = resolveArticleBody(parsed)
+          const judgedBody = resolvedForJudge?.body ?? ''
+
+          // R21 / KTD16 — rules that have muted themselves. A no-op read (returns an empty set
+          // without querying) until an operator sets `GUIDELINE_RULE_MUTE_THRESHOLD`, which is the
+          // state this ships in: the plan leaves the number to the week-three measurement, and a
+          // guessed threshold would mute rules on no evidence.
+          const mutedRules = await loadMutedGuidelineRules(client as never, run.client_workspace_id ?? null)
+
+          const pass = await runGuidelineCheckPass({
+            body: judgedBody,
+            rules: strictRules,
+            articleBand: writerConstraints.articleLength ?? null,
+            protectedTopic,
+            maxTokens,
+            deps: {
+              mutedRules,
+              // The last provenance veto, run HERE because only the pipeline can see the whole
+              // structured payload. It must be a recorded REFUSAL rather than the throw the
+              // post-seam assertion below would raise — a throw at this point would discard a
+              // perfectly publishable original over a repair we simply decline to take.
+              vetoRepairedBody: (candidate) => {
+                if (!resolvedForJudge) return null
+                const candidatePayload = replaceArticleBody(parsed, resolvedForJudge, candidate)
+                return hasUntrustedSourcesMarker(candidatePayload)
+                  ? 'the repaired payload carried a Sources block'
+                  : null
+              },
+            },
+          })
+
+          if (pass.bodyChanged && resolvedForJudge) {
+            parsed = replaceArticleBody(parsed, resolvedForJudge, pass.body) as typeof parsed
+          }
+          guidelineVerdict = pass.verdict
+          guidelineCheckRecord = pass.record
+          guidelineJudgedBody = pass.body
+          guidelineLengthViolations = pass.lengthViolations
+        }
+      } catch (error) {
+        // ⚠ THE CATCH MUST WRITE A VERDICT, NOT MERELY SWALLOW (R7, KTD7).
+        //
+        // `checkGuidelineCompliance` and `repairGuidelineViolations` both have never-throws
+        // contracts; this is the belt behind them, for everything else in the block — the rule
+        // extractor, the muted-rule read, `replaceArticleBody`, an out-of-memory stringify.
+        //
+        // Logging and leaving `guidelineVerdict` undefined USED TO BE the whole of this catch, and
+        // it was wrong the moment U6 shipped: no verdict means a post-migration NULL on the row,
+        // which the publish gate refuses as `guideline_unjudged` — and that refusal is NOT
+        // clearable. A CHECK that failed would have blocked the piece permanently, which is
+        // precisely the fail-closed behaviour KTD7 rejects ("a bad hour at the provider must not
+        // become an outage in every client's publishing").
+        //
+        // So a thrown check records `judge_failed`, which publishes. The piece is saved, the row
+        // says plainly that no judgement happened, and U10 counts it in the judge-failure share
+        // rather than the block rate.
+        const message = error instanceof Error ? error.message : String(error)
+        console.error('[guideline-check] check did not run', { runId, error: message })
+        const failedAt = new Date().toISOString()
+        guidelineVerdict = 'judge_failed'
+        guidelineJudgedBody = resolveArticleBody(parsed)?.body ?? ''
+        guidelineLengthViolations = []
+        guidelineCheckRecord = {
+          final: {
+            outcome: 'judge_failed',
+            redLineCount: 0,
+            categoriesChecked: [],
+            violations: [],
+            model: 'not-reached',
+            latencyMs: 0,
+            checkedAt: failedAt,
+            failureReason: `the §15 check threw: ${message.slice(0, 300)}`,
+          },
+          preRepair: null,
+          repair: null,
+          unenforcedCountable: [],
+          judgedAt: failedAt,
+        }
+      }
+    }
+
     // The anti-slop seam and requirements repair are model-backed mutators. Re-check the complete
     // structured payload after all of them and immediately before the only canonical append, so an
     // injected Sources heading is still rejected at the provenance boundary.
@@ -1846,6 +1989,26 @@ Transform this storyboard into publish-ready content that matches the creator's 
     hasNonSocialSource(provenanceSources),
   )
 
+  // ─── §15 verdict + judged-body hash, on the SAME insert (U5 · KTD13) ───
+  //
+  // THE ID IS GENERATED HERE rather than left to the column default, and that is what makes the
+  // binding atomic. The hash is over `<output id>\n<judged body>`, so without the id up front the
+  // verdict would have to land first and the hash in a follow-up UPDATE — and a crash between the
+  // two writes leaves a verdict with no hash, which the gate refuses. Fail-closed, but a piece
+  // stranded for an infrastructure reason. One write, one row, no window.
+  //
+  // The hash is the whole binding: `content_outputs_update_own` grants the run's own publisher a
+  // direct UPDATE over PostgREST, so no amount of patching edit routes could tie a verdict to a
+  // body. The gate honours a verdict only while it still hash-matches, which is a property of the
+  // data rather than a promise about which routes were patched.
+  const contentOutputId = randomUUID()
+  insertPayload.id = contentOutputId
+  if (guidelineVerdict !== undefined) {
+    insertPayload.guideline_verdict = guidelineVerdict
+    insertPayload.guideline_verdict_body_hash = gateBodyHash(contentOutputId, guidelineJudgedBody ?? '')
+    insertPayload.guideline_check = guidelineCheckRecord ?? null
+  }
+
   // Insert content output
   const { data: insertedRow, error: contentError } = await client
     .from('content_outputs')
@@ -1868,22 +2031,18 @@ Transform this storyboard into publish-ready content that matches the creator's 
   const metadataRecord = metadataBase && typeof metadataBase === 'object' && !Array.isArray(metadataBase)
     ? metadataBase as Record<string, unknown>
     : {}
-  // The red-line verdict rides the SAME funnel as the other seam records, and is spread on last so
-  // it survives regardless of which of the two branches above produced the base. A run that
-  // filtered nothing and recorded no writer diagnostics still persists its verdict — the whole
-  // value of a detect-only pass is that it is present on every article, including the quiet ones.
-  const metadataWithDiagnostics = writerDiagnosticsMetadata
+  // ⚠ THE §15 VERDICT NO LONGER RIDES THIS FUNNEL, and the `red_line_check` key it used to write is
+  // RETIRED rather than dual-written.
+  //
+  // `runs.metadata` is client-writable under `runs_update_own` — the comment directly above says so,
+  // and says no gate may read the record as evidence. That was fine while the verdict blocked
+  // nothing. It is now read by a publish gate, so it moved to the server-managed
+  // `content_outputs.guideline_*` columns, where a trigger refuses every non-service write. Keeping
+  // a copy here would give the same judgement two homes, one of them forgeable, and the next
+  // argument about a verdict would start by asking which copy is real.
+  const metadataToPersist = writerDiagnosticsMetadata
     ? { ...metadataRecord, writer_diagnostics: writerDiagnosticsMetadata }
     : slopFilterMetadata
-  const metadataToPersist = redLineCheckMetadata
-    ? {
-        ...(metadataWithDiagnostics && typeof metadataWithDiagnostics === 'object'
-          && !Array.isArray(metadataWithDiagnostics)
-          ? metadataWithDiagnostics as Record<string, unknown>
-          : metadataRecord),
-        red_line_check: redLineCheckMetadata,
-      }
-    : metadataWithDiagnostics
   if (metadataToPersist !== undefined) {
     const { error: metadataError } = await client
       .from('runs')
@@ -2083,6 +2242,22 @@ Transform this storyboard into publish-ready content that matches the creator's 
     isCarousel: isCarouselFormat,
     isAudio: isAudioFormat,
     isGraphicQueued: queuedForImage,
+    ...(guidelineVerdict !== undefined
+      ? {
+          guideline: {
+            verdict: guidelineVerdict,
+            violations: guidelineCheckRecord?.final.violations ?? [],
+            lengthViolations: guidelineLengthViolations,
+            repair: guidelineCheckRecord?.repair
+              ? {
+                  attempted: guidelineCheckRecord.repair.attempted,
+                  accepted: guidelineCheckRecord.repair.accepted,
+                  outcome: guidelineCheckRecord.repair.outcome,
+                }
+              : null,
+          },
+        }
+      : {}),
   }
 }
 

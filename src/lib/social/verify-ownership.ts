@@ -4,6 +4,17 @@ import type { ContentOutputDetails } from '@/types/content-output'
 export type { ContentOutputDetails }
 
 /**
+ * ⚠ BOTH SELECTS BELOW ARE HAND-WRITTEN COLUMN LISTS BEHIND A DOUBLE CAST
+ * (`rest as unknown as ContentOutputDetails`). A gate column absent from a select arrives as
+ * `undefined`, reads as null, and PUBLISHES — with no type error and no failing test. The
+ * codebase already carries this warning on `content_class`; `guideline_verdict`,
+ * `guideline_verdict_body_hash` and `created_at` are on the same footing. If you add a publish
+ * gate that reads a column, add the column to BOTH lists here and to
+ * `src/app/api/content-feed/[id]/publish/route.ts`, and pin it in
+ * `__tests__/lib/content/gate-read-select-coverage.test.ts`.
+ */
+
+/**
  * Shared IDOR guard for social posting routes.
  *
  * Verifies that the given content_output row exists and belongs to the user
@@ -84,6 +95,8 @@ export async function verifyContentOutputOwnership(
         sources,
         research_derived,
         content_class,
+        guideline_verdict,
+        guideline_verdict_body_hash,
         review_status,
         created_at,
         runs!inner(publisher_id)
@@ -138,6 +151,8 @@ export async function verifyContentOutputWorkspace(
         sources,
         research_derived,
         content_class,
+        guideline_verdict,
+        guideline_verdict_body_hash,
         review_status,
         created_at
       `,

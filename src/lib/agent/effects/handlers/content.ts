@@ -113,6 +113,8 @@ export interface ContentEffectCapabilities {
     isCarousel?: boolean
     isAudio?: boolean
     contentData?: Record<string, unknown>
+    /** §15 (R15) — the compliance verdict, announced in chat by the wrapper below. */
+    guideline?: GuidelineChatNotice
   }>
   runCompliance: (
     input: {
@@ -294,6 +296,86 @@ export async function settleFailedPipelineRun(
     })
   } catch (noticeError) {
     console.error('[content effect] failure notice not persisted:', noticeError)
+  }
+}
+
+/**
+ * §15 R15 / KTD15 — what the operator is told when a strict rule broke.
+ *
+ * Announced HERE rather than from inside the pipeline for the same reason `settleFailedPipelineRun`
+ * is: `generateContentForRun` has a run id and a Supabase client and NO conversation. The trusted
+ * task context lives on this side, and the workspace/task ids on the message row come from it —
+ * never from anything the model supplied.
+ *
+ * BEST-EFFORT, ALWAYS. The piece is already persisted when this runs. A failed insert here is a
+ * lost notice, and the plan is explicit that a lost notice never undoes a saved piece — so every
+ * failure route is swallowed after logging. It also announces ONLY a violation: a `compliant`,
+ * `not_applicable` or `judge_failed` verdict is a non-event and narrating it would train the
+ * operator to ignore the one message that matters.
+ *
+ * ⚠ CHAT IS NOT THE ONLY SURFACE, deliberately (KTD15). An unattended automation run has no
+ * conversation to announce into, so a blocked piece would be invisible until someone attempted a
+ * publish. The content feed carries the same verdict (U10); this is the announcement, not the
+ * record.
+ */
+export interface GuidelineChatNotice {
+  verdict: string
+  violations: Array<{ redLine: string; reason: string; category: string | null }>
+  lengthViolations: Array<{ code: string; actual: number; max?: number; min?: number }>
+  repair: { attempted: boolean; accepted: boolean; outcome: string } | null
+}
+
+export async function postGuidelineNotice(
+  context: AgentEffectHandlerContext,
+  client: SupabaseClient,
+  guideline: GuidelineChatNotice | undefined,
+): Promise<void> {
+  if (!guideline || guideline.verdict !== 'violated') return
+  const conversationId = context.task.conversationId
+  if (!conversationId) return
+
+  const quoted = guideline.violations.map((v) => {
+    const list = v.category === 'things_we_never_do' ? 'things we never do' : 'red lines'
+    return `- ${list}: \u201C${v.redLine}\u201D${v.reason ? ` \u2014 ${v.reason}` : ''}`
+  })
+  for (const v of guideline.lengthViolations) {
+    quoted.push(
+      v.code === 'article_words_over'
+        ? `- article length: ${v.actual} words, over this publication\u2019s ${v.max}-word maximum`
+        : `- article length: ${v.actual} words, under this publication\u2019s ${v.min}-word minimum`,
+    )
+  }
+
+  // The repair is stated plainly in all three of its shapes, because "we tried and it did not
+  // stick" and "we did not try" are different facts and the operator acts differently on each.
+  const repairLine = !guideline.repair || !guideline.repair.attempted
+    ? 'No correction was attempted.'
+    : guideline.repair.accepted
+      ? 'A correction was applied and the rule is still broken.'
+      : guideline.repair.outcome === 'fidelity_refused'
+        ? 'A correction was written but rejected because it would have changed a fact, so the original text was kept.'
+        : `A correction was attempted and did not complete (${guideline.repair.outcome}), so the original text was kept.`
+
+  try {
+    await client.from('agent_messages').insert({
+      conversation_id: conversationId,
+      workspace_id: context.workspaceId,
+      task_id: context.task.id,
+      role: 'agent',
+      message_type: 'text',
+      content:
+        `The piece was saved, but it breaks this publication\u2019s own standing rules and is held back `
+        + `from publishing until someone on the A47 team clears it.\n\n${quoted.join('\n')}\n\n${repairLine}`,
+      metadata: {
+        guideline_violation: {
+          verdict: guideline.verdict,
+          rules: guideline.violations.map((v) => v.redLine),
+          repair: guideline.repair,
+        },
+      },
+    })
+  } catch (noticeError) {
+    console.error('[guideline-check] violation notice not persisted:', noticeError)
   }
 }
 
@@ -769,7 +851,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       })
     },
     async generateContent(input) {
-      return await operations.generateContent(input)
+      const result = await operations.generateContent(input)
+      // R15 — tell the operator, in the conversation that produced the piece, that a strict rule
+      // broke and whether the repair fixed it. BEST-EFFORT AND AFTER THE FACT: the piece is already
+      // saved by the time this runs, and `postGuidelineNotice` swallows its own failures, so a lost
+      // notice can never undo a persisted article.
+      await postGuidelineNotice(input.context, serviceClientFromContext(input.context), result.guideline)
+      return result
     },
     async runCompliance(input) {
       return await operations.runCompliance(input)

@@ -4,6 +4,7 @@ import {
   CONTENT_PIPELINE_OPERATIONS,
   createContentEffectHandlers,
   resolveGenerationLensId,
+  postGuidelineNotice,
   resolveResearchPosture,
   settleFailedPipelineRun,
   type ContentEffectCapabilities,
@@ -306,6 +307,8 @@ describe('content effect handlers', () => {
             json_payload: null,
             created_at: null,
             writer_target_article_words: null,
+            writer_article_min_words: null,
+            writer_article_max_words: null,
             writer_max_sentence_words: 20,
             writer_max_paragraph_sentences: 4,
             writer_max_paragraph_words: 45,
@@ -819,5 +822,106 @@ describe('a failing pipeline operation routes through the settle path', () => {
 
     expect(api.markFailed).toHaveBeenCalledOnce()
     expect(api.getPriorCheckpoint).not.toHaveBeenCalled()
+  })
+})
+
+
+/**
+ * §15 R15 / KTD15 — the operator notice.
+ *
+ * Best-effort ALWAYS: the piece is persisted before this runs, and the plan is explicit that a lost
+ * notice never undoes a saved piece. The other property under test is what it stays SILENT about —
+ * announcing a compliant verdict would train the operator to ignore the one message that matters.
+ */
+describe('postGuidelineNotice', () => {
+  function stubClient(failInsert = false) {
+    const inserts: Array<Record<string, unknown>> = []
+    const client = {
+      from() {
+        return {
+          async insert(values: Record<string, unknown>) {
+            inserts.push(values)
+            if (failInsert) throw new Error('insert exploded')
+            return { error: null }
+          },
+        }
+      },
+    }
+    return { client, inserts }
+  }
+
+  const VIOLATED = {
+    verdict: 'violated',
+    violations: [
+      { redLine: 'Never call anything a game-changer.', reason: 'It does, twice.', category: 'red_lines' },
+      { redLine: 'Never name a minor.', reason: 'A 14-year-old is named.', category: 'things_we_never_do' },
+    ],
+    lengthViolations: [{ code: 'article_words_over', actual: 1100, max: 800 }],
+    repair: { attempted: true, accepted: false, outcome: 'fidelity_refused' },
+  }
+
+  it('names every broken rule, its list, and what the repair did', async () => {
+    const { client, inserts } = stubClient()
+    await postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      VIOLATED,
+    )
+    expect(inserts).toHaveLength(1)
+    const content = inserts[0].content as string
+    expect(content).toContain('Never call anything a game-changer.')
+    expect(content).toContain('Never name a minor.')
+    expect(content).toContain('red lines')
+    expect(content).toContain('things we never do')
+    // The countable rule no judge ruled on is announced too, with its numbers.
+    expect(content).toContain('1100 words')
+    expect(content).toContain('800-word maximum')
+    // And whether the repair resolved it — the operator acts differently on each of the three.
+    expect(content).toMatch(/rejected because it would have changed a fact/i)
+    // It says the piece was SAVED. A notice that reads like a failure sends the operator looking
+    // for content that is sitting right there, blocked.
+    expect(content).toMatch(/saved/i)
+    // The workspace and task ids come from the trusted context, never from the model.
+    expect(inserts[0].workspace_id).toBeDefined()
+    expect(inserts[0].task_id).toBeDefined()
+  })
+
+  it.each(['compliant', 'judge_failed', 'not_applicable'])('says NOTHING for a %s verdict', async (v) => {
+    const { client, inserts } = stubClient()
+    await postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      { ...VIOLATED, verdict: v },
+    )
+    expect(inserts).toEqual([])
+  })
+
+  it('says nothing when the check did not run at all', async () => {
+    const { client, inserts } = stubClient()
+    await postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      undefined,
+    )
+    expect(inserts).toEqual([])
+  })
+
+  it('SWALLOWS an insert failure — a lost notice never undoes a saved piece', async () => {
+    const { client } = stubClient(true)
+    await expect(postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      VIOLATED,
+    )).resolves.toBeUndefined()
+  })
+
+  it('distinguishes "no correction was attempted" from "a correction did not stick"', async () => {
+    const { client, inserts } = stubClient()
+    await postGuidelineNotice(
+      context('generate_full_pipeline', 'generate-content', {}, effects({})),
+      client as never,
+      { ...VIOLATED, repair: null },
+    )
+    expect(inserts[0].content as string).toMatch(/No correction was attempted/i)
   })
 })

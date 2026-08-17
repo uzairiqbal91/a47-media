@@ -1,4 +1,5 @@
 import type { ContentClass } from '@/lib/content/content-class'
+import type { GuidelineCheckRecord, GuidelineVerdict } from '@/lib/content/guideline-verdict'
 import type { CarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 import type { CarouselStyleContract } from '@/lib/content/carousel-style-contract'
 import type { CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
@@ -54,6 +55,25 @@ export interface ContentOutputDetails {
    * closed. Every gate-read select MUST include `created_at` so the grandfather never fails open.
    */
   created_at?: string | null
+  /**
+   * §15 compliance verdict (U5 / R12) — server-managed, written by the generation pipeline.
+   *
+   * `violated` and `stale_after_violation` REFUSE at every publish surface. A missing field on a
+   * gate-read select arrives as `undefined`, reads as NULL, and PUBLISHES — behind the double cast
+   * in `verify-ownership.ts` that makes the omission invisible to `tsc` and to every test. Every
+   * gate-read select MUST name `guideline_verdict`, `guideline_verdict_body_hash` and
+   * `created_at`. This is the same warning `content_class` carries, for the same reason, on the
+   * same rows.
+   */
+  guideline_verdict?: GuidelineVerdict | null
+  /**
+   * sha256 over `<id>\n<judged body>` (KTD13). The gate honours `guideline_verdict` only while
+   * this still matches the current body, which is what stops an owner swapping the text over
+   * PostgREST and keeping a `compliant` verdict. MUST be on every gate-read select.
+   */
+  guideline_verdict_body_hash?: string | null
+  /** The diagnostic record behind the verdict. Read by the counts surface, never by the gate. */
+  guideline_check?: GuidelineCheckRecord | null
   /**
    * Editorial review state (`draft` | `approved` | `rejected` | `published`).
    * The workspace/Mission Control publish path gates on it so a staff operator

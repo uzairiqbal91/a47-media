@@ -17,6 +17,37 @@ import {
 
 export const runtime = 'nodejs'
 
+/**
+ * §15 U4 step 6 — this route DECLARES its budget instead of inheriting the platform default.
+ *
+ * The whole generation runs here. The automation cron's own `maxDuration` is irrelevant to it: that
+ * cron dispatches in seconds and the work happens on this invocation, so sizing from the cron's
+ * number would have been sizing from the wrong clock.
+ *
+ * THE WORST-CASE SEAM SUM, stated rather than estimated, for one article on a workspace with
+ * strict §15 rules and every stage firing:
+ *
+ *   constraint enforcement (`enforceConstraints`, up to 4 model passes)      ~120s
+ *   anti-slop filter                                                          ~30s
+ *   article-requirements repair (its own declared timeout)                    240s
+ *   §15 judge (45s timeout)                                                    45s
+ *   §15 repair (120s timeout)                                                 120s
+ *   §15 re-judge (45s timeout)                                                 45s
+ *   hero image, post-completion but inside the invocation                    ~120s
+ *   ─────────────────────────────────────────────────────────────────────────────
+ *                                                                            ~720s
+ *
+ * 800 is that sum with a small margin, and it is inside Vercel's 300s-default-but-configurable
+ * ceiling for this plan (Fluid Compute allows up to 800s on Pro). The §15 chain adds ~210s to a
+ * worst case that was already ~510s — which is why the route needed a declared number at all: on
+ * the platform default it would now be killed mid-repair, and a kill after the judge but before the
+ * insert loses a generated article, which is the one outcome R11 forbids.
+ *
+ * The typical added time is ~90s (one judge call on a compliant piece is ~15s; the 210s figure is
+ * the every-stage-fires tail).
+ */
+export const maxDuration = 800
+
 type RouteDependencies = {
   verifyRequest?: (request: Request) => Promise<VerifiedAgentEffectIdentity>
   execute?: typeof executeDefaultAgentEffectCommand

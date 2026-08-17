@@ -78,6 +78,8 @@ const SUGGESTION = {
   openingSummaryBulletCount: 3,
   openingSummaryMaxWordsPerBullet: 35,
   researchPosture: 'evergreen' as const,
+  articleMinWords: null,
+  articleMaxWords: null,
 }
 
 const CONFIRMED: ConfirmedWriterConstraints = {
@@ -93,6 +95,8 @@ const CONFIRMED: ConfirmedWriterConstraints = {
   openingSummaryBulletCount: 3,
   openingSummaryMaxWordsPerBullet: 35,
   researchPosture: 'evergreen',
+  articleMinWords: null,
+  articleMaxWords: null,
   confirmedAt: '2026-08-07T00:00:00Z',
   confirmedByName: 'Andre',
 }
@@ -107,6 +111,8 @@ const LEGACY_CONFIRMED = {
   confirmedAt: '2026-08-07T00:00:00Z',
   confirmedByName: 'Andre',
   confirmationCoverage: 'legacy',
+  articleMinWords: null,
+  articleMaxWords: null,
 } as const
 
 const UNCONFIRMED: WriterConstraintsState = {
@@ -398,8 +404,81 @@ describe('confirming posts exactly the approved values', () => {
       opening_summary_bullet_count: 3,
       opening_summary_max_words_per_bullet: 35,
       research_posture: 'evergreen',
+      // §15 U9 — an untouched, empty band posts as null on both bounds: "this publication states
+      // no length". NOT 0, and not a house number nobody chose.
+      article_min_words: null,
+      article_max_words: null,
     })
     await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
+  })
+
+  it('surfaces a §15 disagreement beside the boxes, quoting the client (R5, F3)', () => {
+    // Daman Markets' §15 said 20-word sentences while their confirmed constraint said 25, and
+    // `enforceConstraints` rewrote their prose to satisfy 25 for weeks. A warning nobody reads was
+    // explicitly rejected as the fix — the number has to reach the confirmation an operator looks at.
+    renderCard({
+      state: {
+        ...UNCONFIRMED,
+        confirmed: CONFIRMED, // maxSentenceWords: 22
+        statedLimits: {
+          articleMinWords: null,
+          articleMaxWords: null,
+          maxSentenceWords: { value: 20, line: 'Do not use sentences over 20 words.' },
+          maxParagraphWords: null,
+          maxParagraphSentences: null,
+          openingSummaryMaxWordsPerBullet: null,
+        },
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+
+    const text = document.body.textContent ?? ''
+    expect(text).toMatch(/§15 states different numbers/i)
+    expect(text).toContain('Do not use sentences over 20 words.')
+    // It SURFACES; it does not resolve. The box still holds what was confirmed.
+    expect(words().value).toBe('22')
+  })
+
+  it('clears the §15 notice as soon as the operator sets the stated value', () => {
+    renderCard({
+      state: {
+        ...UNCONFIRMED,
+        confirmed: CONFIRMED,
+        statedLimits: {
+          articleMinWords: null,
+          articleMaxWords: null,
+          maxSentenceWords: { value: 20, line: 'Do not use sentences over 20 words.' },
+          maxParagraphWords: null,
+          maxParagraphSentences: null,
+          openingSummaryMaxWordsPerBullet: null,
+        },
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+    fireEvent.change(words(), { target: { value: '20' } })
+    expect(document.body.textContent ?? '').not.toMatch(/§15 states different numbers/i)
+  })
+
+  it('shows no notice at all when the workspace has no approved guideline', () => {
+    renderCard({ state: { ...UNCONFIRMED, confirmed: CONFIRMED } })
+    fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
+    expect(document.body.textContent ?? '').not.toMatch(/§15 states different numbers/i)
+  })
+
+  it('posts the article band the operator typed', () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.change(screen.getByLabelText(/minimum article words/i), { target: { value: '600' } })
+    fireEvent.change(screen.getByLabelText(/maximum article words/i), { target: { value: '800' } })
+    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+
+    return waitFor(() => {
+      const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+      const body = JSON.parse(init.body as string)
+      expect(body.article_min_words).toBe(600)
+      expect(body.article_max_words).toBe(800)
+    })
   })
 
   it('keeps a half-typed number instead of destroying it', () => {
@@ -556,6 +635,8 @@ describe('confirming posts exactly the approved values', () => {
             openingSummaryEnabled: false,
             openingSummaryMaxWordsPerBullet: 28,
             researchPosture: 'current_news',
+            articleMinWords: null,
+            articleMaxWords: null,
             confirmedAt: '2026-08-07T06:00:00Z',
           },
         }}

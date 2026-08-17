@@ -63,6 +63,9 @@ export interface ApprovedLensVersion {
   /** Row creation time — the onboarding Definitive badge renders the promoted version's date. */
   created_at?: string | null
   writer_target_article_words?: number | null
+  /** §15 U9 — the confirmed ARTICLE word band. Both nullable; both must be in every select. */
+  writer_article_min_words?: number | null
+  writer_article_max_words?: number | null
   writer_max_sentence_words?: number | null
   writer_max_paragraph_sentences?: number | null
   writer_max_paragraph_words?: number | null
@@ -111,7 +114,7 @@ export type ApprovedLensResolution =
  * the property composition would have given for free.
  */
 const VERSION_COLUMNS =
-  'id, version_number, is_definitive, lens_type, json_payload, created_at, writer_target_article_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled, writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
+  'id, version_number, is_definitive, lens_type, json_payload, created_at, writer_target_article_words, writer_article_min_words, writer_article_max_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled, writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
 
 /**
  * Resolve the approved version of `lensId`.
@@ -200,7 +203,7 @@ export async function resolveApprovedLensVersion(
  * cost that would make someone "optimize" this read into a wrong one later.
  */
 export const DEFINITIVE_BATCH_COLUMNS =
-  'lens_id, id, version_number, writer_target_article_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled, writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
+  'lens_id, id, version_number, writer_target_article_words, writer_article_min_words, writer_article_max_words, writer_max_sentence_words, writer_max_paragraph_sentences, writer_max_paragraph_words, writer_forbid_body_questions, writer_forbid_body_exclamations, writer_opening_summary_enabled, writer_opening_summary_bullet_count, writer_opening_summary_max_words_per_bullet, writer_research_posture, writer_constraints_confirmed_at, writer_constraints_confirmed_by, writer_constraints_confirmed_by_name'
 
 export interface DefinitiveVersionsByLens {
   /** The definitive `lens_versions` row per lens id, writer columns riding along. */

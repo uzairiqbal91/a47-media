@@ -319,6 +319,19 @@ export interface ResolvedWriterConstraints {
    * "state no length" — so there is no third state to get wrong.
    */
   targetArticleWords?: number | null
+  /**
+   * The CONFIRMED article word band (§15 U9), or null when this publication confirmed none.
+   *
+   * Distinct from {@link targetArticleWords} beside it, and the distinction is the whole point: a
+   * target is what the writer is ASKED for and nothing reads back; a band is what the finished
+   * piece is COUNTED against. Run `3d522cf0` asked for 700 and shipped ~1,100, which is why
+   * correcting a client's stored target could never on its own honour their stated cap.
+   *
+   * Gated on a confirmation, unlike the target: a band REFUSES a client's article at publish, and
+   * refusing on a number nobody agreed to is the thing `HOUSE_DEFAULT_CONSTRAINTS` exists to
+   * prevent. Absent and null mean the same thing — check nothing.
+   */
+  articleLength?: { min: number | null; max: number | null } | null
 }
 
 /**

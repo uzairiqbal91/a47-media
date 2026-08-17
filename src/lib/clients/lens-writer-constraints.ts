@@ -62,6 +62,10 @@ import {
   type DerivedConstraints,
   type ResolvedWriterConstraints,
 } from '@/lib/lens/writer-constraints'
+import type {
+  GuidelineCountableLimits,
+  GuidelineLimit,
+} from './guideline-countable-limits'
 
 /**
  * The current constraint values an operator supplies. Nothing else — every attribution field is
@@ -82,6 +86,15 @@ export interface WriterConstraintValues {
   openingSummaryBulletCount: number
   openingSummaryMaxWordsPerBullet: number
   researchPosture: ResearchPosture
+  /**
+   * The confirmed ARTICLE word band (§15 U9), or nulls for "this publication states no length".
+   *
+   * Both bounds are optional on the request and default to null, so a confirmation written before
+   * these columns existed — and a card the operator did not touch — clears nothing and confirms
+   * nothing. A band is only in force once a person put a number in it.
+   */
+  articleMinWords: number | null
+  articleMaxWords: number | null
 }
 
 /** The four fields the original confirmation flow stored before article requirements existed. */
@@ -97,6 +110,20 @@ interface WriterConstraintConfirmationAttribution {
   versionNumber: number
   confirmedAt: string
   confirmedByName: string | null
+}
+
+/**
+ * The confirmed ARTICLE word band, read as its OWN all-or-nothing group (§15 U9 step 2).
+ *
+ * ⚠ DELIBERATELY NOT PART OF THE FIVE MIGRATED FIELDS. `readConfirmationFromRow` reads those five
+ * as one group that THROWS on a mixed set. Every already-confirmed row on production has the five
+ * present and these two NULL, so folding them in would make every live confirmation "mixed" and
+ * break generation for every confirmed client the moment the columns landed — with locally passing
+ * tests, because the fixtures are fully populated. Its own group, its own rule.
+ */
+export interface ConfirmedArticleWordBand {
+  articleMinWords: number | null
+  articleMaxWords: number | null
 }
 
 /** A current confirmation: every writing and article-requirement field was reviewed together. */
@@ -116,7 +143,8 @@ export interface ConfirmedWriterConstraints extends WriterConstraintValues {
  */
 export interface LegacyConfirmedWriterConstraints
   extends LegacyWriterConstraintValues,
-    WriterConstraintConfirmationAttribution {
+    WriterConstraintConfirmationAttribution,
+    ConfirmedArticleWordBand {
   confirmationCoverage: 'legacy'
 }
 
@@ -165,6 +193,12 @@ export const WRITER_CONSTRAINT_COLUMNS = [
   // list's own comment describes. It is NOT written by `buildConfirmationPatch`: the confirmation
   // card owns the four voice rules, while length is seeded from samples and edited on its own route.
   'writer_target_article_words',
+  // §15 U9 — the CONFIRMED article word band, the thing `validateArticleLength` counts against.
+  // Distinct from the target above: a target is what we ask the writer for, a band is what we check
+  // the finished piece against. Written by `buildConfirmationPatch` (unlike the target) because a
+  // band that refuses a client's article IS an attestation — somebody has to have agreed to it.
+  'writer_article_min_words',
+  'writer_article_max_words',
   'writer_max_sentence_words',
   'writer_max_paragraph_sentences',
   'writer_max_paragraph_words',
@@ -220,6 +254,8 @@ export function buildConfirmationPatch(
     writer_opening_summary_bullet_count: values.openingSummaryBulletCount,
     writer_opening_summary_max_words_per_bullet: values.openingSummaryMaxWordsPerBullet,
     writer_research_posture: values.researchPosture,
+    writer_article_min_words: values.articleMinWords,
+    writer_article_max_words: values.articleMaxWords,
     writer_constraints_confirmed_at: new Date().toISOString(),
     writer_constraints_confirmed_by: attribution.confirmedByUserId,
     writer_constraints_confirmed_by_name: attribution.confirmedByName,
@@ -250,6 +286,8 @@ export function validateWriterConstraintValues(input: {
   openingSummaryBulletCount?: unknown
   openingSummaryMaxWordsPerBullet?: unknown
   researchPosture?: unknown
+  articleMinWords?: unknown
+  articleMaxWords?: unknown
 }): ValidateResult {
   const band = (
     raw: unknown,
@@ -305,6 +343,30 @@ export function validateWriterConstraintValues(input: {
     return { ok: false, error: 'researchPosture must be evergreen or current_news' }
   }
 
+  // The article band (§15 U9). BOTH bounds are optional and default to null — a card the operator
+  // did not fill in confirms no band, which is a real answer meaning "this publication states no
+  // length". Rejected rather than clamped, on the same reasoning as every band above: storing a
+  // number nobody chose, under a heading that will shortly claim this publication asked for it, is
+  // the defect confirmation exists to remove.
+  const optionalBand = (
+    raw: unknown,
+    label: string,
+  ): { ok: true; value: number | null } | { ok: false; error: string } => {
+    if (raw === undefined || raw === null) return { ok: true, value: null }
+    const checked = band(raw, label, PLAUSIBLE_ARTICLE_WORDS)
+    return checked.ok ? { ok: true, value: checked.value } : checked
+  }
+  const articleMin = optionalBand(input.articleMinWords, 'articleMinWords')
+  if (!articleMin.ok) return articleMin
+  const articleMax = optionalBand(input.articleMaxWords, 'articleMaxWords')
+  if (!articleMax.ok) return articleMax
+  // A floor above the cap is a band no article can satisfy: every piece violates, forever, and the
+  // operator clears each one by hand. The database refuses it too — this is the message that says
+  // WHY, rather than a 23514 surfacing as a 500.
+  if (articleMin.value !== null && articleMax.value !== null && articleMin.value > articleMax.value) {
+    return { ok: false, error: 'articleMinWords must not exceed articleMaxWords' }
+  }
+
   return {
     ok: true,
     values: {
@@ -317,6 +379,8 @@ export function validateWriterConstraintValues(input: {
       openingSummaryBulletCount: input.openingSummaryBulletCount,
       openingSummaryMaxWordsPerBullet: openingSummaryWords.value,
       researchPosture: input.researchPosture,
+      articleMinWords: articleMin.value,
+      articleMaxWords: articleMax.value,
     },
   }
 }
@@ -536,6 +600,12 @@ export function resolveWriterConstraints(row: unknown): ResolvedWriterConstraint
     confirmedForVersionId: parsed.versionId,
     targetArticleWords: readTargetArticleWords(record),
   }
+  // §15 U9 — the band rides on ANY confirmation coverage, legacy included, because it is read as
+  // its own group. A client who confirmed the four voice rules in June and a word band today has
+  // both in force; making the band wait for a `complete` confirmation would silently check nothing.
+  if (parsed.articleMinWords !== null || parsed.articleMaxWords !== null) {
+    resolved.articleLength = { min: parsed.articleMinWords, max: parsed.articleMaxWords }
+  }
   if (parsed.confirmationCoverage === 'complete') {
     resolved.articleRequirements = toArticleRequirements(parsed)
     resolved.researchPosture = parsed.researchPosture
@@ -653,6 +723,36 @@ function readConfirmationFromRow(row: Record<string, unknown>): WriterConstraint
     forbidBodyExclamations: exclamations,
   }
 
+  // ─── The ARTICLE BAND: its own all-or-nothing group (§15 U9) ───
+  //
+  // Read BEFORE the five-field group and independently of it, so a row confirmed months ago (five
+  // present, band NULL) stays a valid `complete` confirmation. Both null → no band confirmed. A
+  // mixed or wrongly-typed pair is treated as NO BAND rather than thrown: a band's only power is
+  // to refuse an article at publish, and refusing every article of a client whose row is half
+  // written is a worse answer than checking nothing. That asymmetry with the five is deliberate —
+  // the five are attestations the writer acts on, this is a check the gate acts on.
+  const rawMin = row.writer_article_min_words
+  const rawMax = row.writer_article_max_words
+  const articleBand: ConfirmedArticleWordBand = {
+    articleMinWords: typeof rawMin === 'number' && Number.isFinite(rawMin) ? Math.round(rawMin) : null,
+    articleMaxWords: typeof rawMax === 'number' && Number.isFinite(rawMax) ? Math.round(rawMax) : null,
+  }
+  if (
+    articleBand.articleMinWords !== null
+    && articleBand.articleMaxWords !== null
+    && articleBand.articleMinWords > articleBand.articleMaxWords
+  ) {
+    // Unsatisfiable by construction. The database refuses it, so reaching here means the row
+    // predates the CHECK — drop the band rather than block every article this client ever writes.
+    console.error('[writer-constraints] article word band has a floor above its cap; ignoring it', {
+      versionId,
+      min: articleBand.articleMinWords,
+      max: articleBand.articleMaxWords,
+    })
+    articleBand.articleMinWords = null
+    articleBand.articleMaxWords = null
+  }
+
   const migratedValues = [
     paragraphWords,
     openingSummaryEnabled,
@@ -664,6 +764,7 @@ function readConfirmationFromRow(row: Record<string, unknown>): WriterConstraint
     return {
       ...legacyValues,
       ...attribution,
+      ...articleBand,
       confirmationCoverage: 'legacy',
     }
   }
@@ -683,6 +784,7 @@ function readConfirmationFromRow(row: Record<string, unknown>): WriterConstraint
   return {
     ...legacyValues,
     ...attribution,
+    ...articleBand,
     confirmationCoverage: 'complete',
     maxParagraphWords: paragraphWords,
     openingSummaryEnabled,
@@ -700,17 +802,37 @@ function readConfirmationFromRow(row: Record<string, unknown>): WriterConstraint
  * output is allowed to travel to; the dotted edge in the plan's design diagram is this function
  * having no counterpart on the consumer side.
  */
-export function prefillFromExtraction(extracted: DerivedConstraints | null): WriterConstraintValues {
+export function prefillFromExtraction(
+  extracted: DerivedConstraints | null,
+  /**
+   * The countable limits stated in the client's own §15 (R4, F3).
+   *
+   * OUTRANKS the lens extraction wherever it states a value, and the precedence is the point: the
+   * lens extraction is a regex over synthesised prose that is wrong on 24 of 45 realistic lines,
+   * while this is the client writing their own rule in their own document. Where §15 states
+   * nothing, the extraction (then the house default) fills in exactly as before.
+   *
+   * It still only PRE-FILLS. Nothing here is in force until a person confirms it.
+   */
+  stated?: GuidelineCountableLimits | null,
+): WriterConstraintValues {
   const source = extracted ?? HOUSE_DEFAULT_CONSTRAINTS
+  const from = (limit: GuidelineLimit | null | undefined, fallback: number): number =>
+    limit ? limit.value : fallback
   return {
-    maxSentenceWords: source.maxSentenceWords,
-    maxParagraphSentences: source.maxParagraphSentences,
-    maxParagraphWords: 100,
+    maxSentenceWords: from(stated?.maxSentenceWords, source.maxSentenceWords),
+    maxParagraphSentences: from(stated?.maxParagraphSentences, source.maxParagraphSentences),
+    maxParagraphWords: from(stated?.maxParagraphWords, 100),
     forbidBodyQuestions: source.forbidBodyQuestions,
     forbidBodyExclamations: source.forbidBodyExclamations,
     openingSummaryEnabled: false,
     openingSummaryBulletCount: 3,
-    openingSummaryMaxWordsPerBullet: 35,
+    openingSummaryMaxWordsPerBullet: from(stated?.openingSummaryMaxWordsPerBullet, 35),
     researchPosture: 'evergreen',
+    // NO house default for the band: an unstated band is `null`, which checks nothing. Filling one
+    // in would hold a client to a word cap they never agreed to, on a gate that refuses publishing
+    // — the `HOUSE_DEFAULT_CONSTRAINTS` mistake in the one place it would actually cost a client.
+    articleMinWords: stated?.articleMinWords?.value ?? null,
+    articleMaxWords: stated?.articleMaxWords?.value ?? null,
   }
 }

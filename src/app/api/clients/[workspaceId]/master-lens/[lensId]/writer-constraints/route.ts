@@ -113,6 +113,8 @@ export async function POST(request: NextRequest, { params }: Params) {
     opening_summary_max_words_per_bullet?: unknown
     research_posture?: unknown
     target_article_words?: unknown
+    article_min_words?: unknown
+    article_max_words?: unknown
   }
 
   // Shape-checked HERE rather than left to PostgREST. A non-uuid string reaches the database, raises
@@ -132,6 +134,10 @@ export async function POST(request: NextRequest, { params }: Params) {
     openingSummaryBulletCount: body.opening_summary_bullet_count,
     openingSummaryMaxWordsPerBullet: body.opening_summary_max_words_per_bullet,
     researchPosture: body.research_posture,
+    // §15 U9 — both bounds OPTIONAL. Absent or null confirms no band, which checks nothing; the
+    // validator refuses anything else outside PLAUSIBLE_ARTICLE_WORDS rather than clamping it.
+    articleMinWords: body.article_min_words,
+    articleMaxWords: body.article_max_words,
   })
   if (!validated.ok) {
     return NextResponse.json({ error: validated.error }, { status: 400 })

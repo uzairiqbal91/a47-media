@@ -40,6 +40,8 @@ function makeClient(
 ) {
   const normalizedVersions = versions.map((version) => ({
     writer_target_article_words: null,
+    writer_article_min_words: null,
+    writer_article_max_words: null,
     writer_max_sentence_words: null,
     writer_max_paragraph_sentences: null,
     writer_max_paragraph_words: null,

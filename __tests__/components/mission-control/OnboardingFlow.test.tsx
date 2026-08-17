@@ -165,6 +165,8 @@ function flowProps(
           openingSummaryBulletCount: 3,
           openingSummaryMaxWordsPerBullet: 35,
           researchPosture: 'evergreen',
+          articleMinWords: null,
+          articleMaxWords: null,
         },
         suggestedFields: [],
       },
