@@ -2,6 +2,7 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import Link from 'next/link'
 import { FAQ_ENTRIES, GETTING_STARTED_STEPS } from '@/lib/help/faq-entries'
+import { FAQChatWidget } from '@/components/help/FAQChatWidget'
 
 export default async function HelpPage() {
   const supabase = await createClient()
@@ -15,7 +16,8 @@ export default async function HelpPage() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto">
+    <>
+      <div className="max-w-5xl mx-auto">
       <div className="mb-8">
         <h1 className="text-3xl font-bold text-foreground mb-2">
           Help & Documentation
@@ -119,6 +121,8 @@ export default async function HelpPage() {
           </a>
         </div>
       </div>
-    </div>
+      </div>
+      <FAQChatWidget />
+    </>
   )
 }

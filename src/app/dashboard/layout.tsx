@@ -4,7 +4,6 @@ import { Toaster } from 'sonner'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
-import { FAQChatWidget } from '@/components/help/FAQChatWidget'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
@@ -73,8 +72,6 @@ export default async function DashboardLayout({
       </div>
 
       <DashboardRouteGuard isUnlocked={isUnlocked} />
-
-      <FAQChatWidget />
 
       <Toaster position="bottom-right" richColors closeButton />
     </div>

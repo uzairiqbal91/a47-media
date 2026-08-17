@@ -13,10 +13,11 @@ import {
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
-import { Settings, User, LogOut, Zap, Menu } from 'lucide-react'
+import { LogOut, Zap, Menu } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { NavSheetContent } from '@/components/dashboard/NavSheetContent'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { accountMenuItems } from '@/lib/dashboard/nav-items'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
@@ -44,9 +45,11 @@ const PAGE_TITLES: Record<string, string> = {
   '/dashboard/handbook': 'Template Handbook',
   '/dashboard/help': 'Help & Docs',
   '/dashboard/ai-images': 'AI Images',
+  '/dashboard/ai-voice': 'AI Voice',
+  '/dashboard/library': 'Library',
 }
 
-function getPageTitle(pathname: string | null): string {
+export function getPageTitle(pathname: string | null): string {
   if (!pathname) return 'Dashboard'
   if (PAGE_TITLES[pathname]) return PAGE_TITLES[pathname]
   const match = Object.entries(PAGE_TITLES).find(
@@ -85,7 +88,11 @@ export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps)
   const avatarDropdown = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="relative h-9 w-9 rounded-full p-0">
+        <Button
+          variant="ghost"
+          className="relative h-9 w-9 rounded-full p-0"
+          aria-label="Open account menu"
+        >
           <Avatar className="h-9 w-9 cursor-pointer border border-border">
             <AvatarFallback className="bg-secondary text-white text-xs font-bold">
               {initials}
@@ -99,14 +106,15 @@ export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps)
           <p className="text-xs text-muted-foreground truncate">{user.email}</p>
         </div>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => router.push('/dashboard/settings')}>
-          <User className="mr-2 h-4 w-4" />
-          Profile
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => router.push('/dashboard/settings')}>
-          <Settings className="mr-2 h-4 w-4" />
-          Settings
-        </DropdownMenuItem>
+        {accountMenuItems.map((item) => {
+          const Icon = item.icon
+          return (
+            <DropdownMenuItem key={item.href} onClick={() => router.push(item.href)}>
+              <Icon className="mr-2 h-4 w-4" />
+              {item.label}
+            </DropdownMenuItem>
+          )
+        })}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onClick={handleSignOut}
