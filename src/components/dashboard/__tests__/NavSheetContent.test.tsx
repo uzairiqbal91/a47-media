@@ -10,16 +10,26 @@ import { NavSheetContent } from '../NavSheetContent'
 
 vi.mock('next/navigation', () => ({ usePathname: () => '/dashboard/ai-videos' }))
 
-const CREATOR_TOOLS = ['AI Videos', 'AI Images', 'AI Avatars', 'Story Studio', 'Reels', 'Settings']
-const RETIRED_OPS = ['Dashboard', 'Create', 'Templates', 'Automations', 'Clients']
+const PRIMARY_NAV = ['Image', 'Video', 'Voice', 'Library']
+const REMOVED_FROM_SIDEBAR = ['Settings', 'Help', 'AI Avatars', 'Story Studio', 'Reels', 'Create']
+const RETIRED_OPS = ['Dashboard', 'Templates', 'Automations', 'Clients']
 
-describe('NavSheetContent — two-tier persona nav', () => {
-  it('shows only the five creator tools + Settings for a non-staff user (no ops, no Mission Control)', () => {
+describe('NavSheetContent — simplified navigation', () => {
+  it('shows the public tools in the exact order without deprecated sidebar entries', () => {
     render(<NavSheetContent isStaff={false} />)
-    for (const label of CREATOR_TOOLS) {
-      expect(screen.getByRole('link', { name: label })).toBeInTheDocument()
-    }
+
+    const links = screen.getAllByRole('link')
+      .map((link) => link.textContent?.trim())
+      .filter(Boolean)
+
+    expect(links.filter((label) => PRIMARY_NAV.includes(label as string))).toEqual(PRIMARY_NAV)
+    expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
+
+    for (const label of REMOVED_FROM_SIDEBAR) {
+      expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
+    }
+
     for (const label of RETIRED_OPS) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
@@ -27,7 +37,7 @@ describe('NavSheetContent — two-tier persona nav', () => {
 
   it('adds Mission Control for a staff user — keyed on isStaff alone', () => {
     render(<NavSheetContent isStaff />)
-    for (const label of CREATOR_TOOLS) {
+    for (const label of PRIMARY_NAV) {
       expect(screen.getByRole('link', { name: label })).toBeInTheDocument()
     }
     const missionControl = screen.getByRole('link', { name: 'Mission Control' })
