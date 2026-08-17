@@ -63,11 +63,11 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
   return (
     <section className="bg-card border rounded-lg p-5 mb-8">
       <h2 className="font-display text-base font-semibold text-foreground mb-1">
-        Chat preferences
+        Memory
       </h2>
       <p className="font-sans text-xs text-muted-foreground mb-4">
-        Saved when someone says remember / from now on / always / never in chat.
-        The agent can confirm in the same turn. Delete a line here to undo.
+        Desk habits saved from chat when someone says remember / from now on / always / never.
+        Custom Instructions above stays the note you type yourself. Delete a line here to undo.
       </p>
 
       {loading ? (

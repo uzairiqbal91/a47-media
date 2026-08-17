@@ -14,6 +14,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: v
 vi.mock('../WorkspaceProvider', () => ({
   useWorkspace: () => ({
     workspace: { id: 'ws-1', name: 'Client' },
+    viewerName: 'Andre',
     bumpFeedRefresh: vi.fn(),
     setPendingGeneration: vi.fn(),
     setActiveConversationId: vi.fn(),
