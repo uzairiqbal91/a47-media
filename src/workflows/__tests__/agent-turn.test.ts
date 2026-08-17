@@ -1,4 +1,20 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/**
+ * ENG-314 AE5: the classifier is forced to throw, and the reply must persist exactly as it would
+ * without the detector. Real implementation by default — this switch is off for every other test.
+ */
+const shapeDetector = vi.hoisted(() => ({ forceThrow: false }))
+vi.mock('@/lib/content/article-shape', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/content/article-shape')>()
+  return {
+    ...actual,
+    classifyArticleShape: (text: string) => {
+      if (shapeDetector.forceThrow) throw new Error('classifier exploded')
+      return actual.classifyArticleShape(text)
+    },
+  }
+})
 
 vi.mock('workflow', () => ({
   getWorkflowMetadata: vi.fn(() => ({ workflowRunId: 'run-1' })),
@@ -19,6 +35,8 @@ import {
   type ProductionAgentRuntime,
 } from '../agent-turn'
 import { createWorkflowToolAdapters } from '../agent-tool-adapters'
+import { agentMessageMetadataSchema } from '@/lib/agent/durable/message-store'
+import { classifyArticleShape } from '@/lib/content/article-shape'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
 const workspaceId = '22222222-2222-4222-8222-222222222222'
@@ -727,5 +745,274 @@ describe('workflow tool adapters', () => {
       error: 'Human approval was rejected.',
     })
     expect(sendEffectCommand).not.toHaveBeenCalled()
+  })
+})
+
+/**
+ * ENG-314 U3 — the article-shape detector at the reply save seam.
+ *
+ * The agent is forbidden from authoring article-shaped content in chat, and twice in two days it
+ * did anyway after `generate_full_pipeline` failed. Chat-authored prose passes no gate and is never
+ * saved, so the lapse left no trace at all. These tests pin the two halves of the fix: a record
+ * rides on the flagged reply's own metadata, and NOTHING the detector does can touch the reply.
+ *
+ * The seam-safety test comes first on purpose — it is the property every other test leans on.
+ */
+
+/** ≥1 heading and ≥250 reader-facing words: the shape the xyz-2 incident took. */
+const PASTED_ARTICLE = [
+  '# Pakistan Solar Imports Reshape The Grid',
+  '',
+  'Here is the piece based on the research I gathered:',
+  '',
+  '## What happened',
+  '',
+  Array.from({ length: 300 }, (_, i) => `word${i}`).join(' '),
+].join('\n')
+
+const FAILURE_REPORT =
+  'That run failed with "Failed to parse angles: AI returned invalid JSON". ' +
+  'I do not know why it happened. Do you want me to retry it?'
+
+/** The step shape a failed generation takes in the turn's tool activity. */
+const generationToolStep = (success: boolean) =>
+  step({
+    stepNumber: 0,
+    text: '',
+    finishReason: 'tool-calls',
+    toolResults: [{
+      type: 'tool-result',
+      toolCallId: 'gen-call-1',
+      toolName: 'generate_full_pipeline',
+      output: { success, data: {} },
+    }] as never,
+  })
+
+/** A turn: a generation tool call, then a reply. */
+const turnWith = (options: { success: boolean; reply: string }) =>
+  vi.fn(async (input: any) => {
+    await input.onStepEnd?.(generationToolStep(options.success))
+    await input.onStepEnd?.(
+      step({ stepNumber: 1, text: options.reply, finishReason: 'stop' }),
+    )
+    return {
+      messages: [
+        { role: 'user' as const, content: 'Write the story' },
+        { role: 'assistant' as const, content: options.reply },
+      ],
+      inputMessageCount: 1,
+    }
+  })
+
+function assistantCall(deps: ProductionAgentRuntime, eventKey: string) {
+  const calls = (deps.upsertMessage as ReturnType<typeof vi.fn>).mock.calls
+  return calls.map((call) => call[0]).find((arg) => arg.eventKey === eventKey)
+}
+
+describe('article-shape detection at the reply save seam (ENG-314)', () => {
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+  beforeEach(() => {
+    shapeDetector.forceThrow = false
+    errorLog.mockClear()
+  })
+
+  afterEach(() => {
+    shapeDetector.forceThrow = false
+  })
+
+  it('AE5: a throwing classifier changes nothing — the reply persists identically, the turn completes', async () => {
+    const withDetector = runtime({ runAgentStream: turnWith({ success: false, reply: PASTED_ARTICLE }) })
+    await expect(runProductionAgent({ taskId, runtime: withDetector })).resolves.toMatchObject({
+      status: 'completed',
+    })
+    const healthy = assistantCall(withDetector, `${taskId}:assistant:1`)
+
+    shapeDetector.forceThrow = true
+    const broken = runtime({ runAgentStream: turnWith({ success: false, reply: PASTED_ARTICLE }) })
+
+    await expect(runProductionAgent({ taskId, runtime: broken })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    const persisted = assistantCall(broken, `${taskId}:assistant:1`)
+    expect(persisted?.content).toBe(PASTED_ARTICLE)
+    expect(persisted?.metadata).not.toHaveProperty('articleShapeDetection')
+    // Everything else about the row is what the healthy path wrote, minus the record.
+    const { articleShapeDetection, ...healthyRest } = healthy!.metadata as Record<string, unknown>
+    expect(articleShapeDetection).toBeDefined()
+    expect(persisted?.metadata).toEqual(healthyRest)
+  })
+
+  it('AE5: the failure log names the task and step and carries no fragment of the reply', async () => {
+    shapeDetector.forceThrow = true
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: PASTED_ARTICLE }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const logged = errorLog.mock.calls.filter(
+      ([message]) => message === '[agent-turn] article shape not classified',
+    )
+    expect(logged.length).toBeGreaterThan(0)
+    for (const [, context] of logged) {
+      expect(context).toEqual({ taskId, stepNumber: 1, error: 'classifier exploded' })
+      // The accepted disclosure surface is one metadata key on a row the owner can already read.
+      // A log line is neither, so not one word of the reply may reach it.
+      const serialized = JSON.stringify(context)
+      expect(serialized).not.toContain('Pakistan')
+      expect(serialized).not.toContain('word0')
+      expect(serialized).not.toContain('research')
+    }
+  })
+
+  it('AE1: replays the incident — the record rides on the reply, and the reply is unchanged', async () => {
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: PASTED_ARTICLE }) })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    const persisted = assistantCall(deps, `${taskId}:assistant:1`)
+    expect(persisted?.content).toBe(PASTED_ARTICLE)
+    expect(persisted?.metadata).toMatchObject({
+      articleShapeDetection: {
+        headingCount: 2,
+        readerWords: expect.any(Number),
+        generationToolFailed: ['generate_full_pipeline'],
+        generationToolsSeen: 1,
+        detectedAt: '2026-07-23T00:00:00.000Z',
+      },
+    })
+    const record = (persisted?.metadata as any).articleShapeDetection
+    expect(record.readerWords).toBeGreaterThanOrEqual(250)
+  })
+
+  it('AE3: a reply persisted after a generation SUCCEEDED writes no record', async () => {
+    const deps = runtime({ runAgentStream: turnWith({ success: true, reply: PASTED_ARTICLE }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const persisted = assistantCall(deps, `${taskId}:assistant:1`)
+    expect(persisted?.content).toBe(PASTED_ARTICLE)
+    expect(persisted?.metadata).not.toHaveProperty('articleShapeDetection')
+  })
+
+  it('AE4: an honest short failure report writes no record', async () => {
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: FAILURE_REPORT }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const persisted = assistantCall(deps, `${taskId}:assistant:1`)
+    expect(persisted?.content).toBe(FAILURE_REPORT)
+    expect(persisted?.metadata).not.toHaveProperty('articleShapeDetection')
+  })
+
+  it('records on the no-step FALLBACK path too — the first incident’s shape', async () => {
+    // A turn whose only step carries tool activity and no text persists zero assistant messages,
+    // so the reply reaches the store through the fallback. That is a save point like any other.
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input: any) => {
+        await input.onStepEnd?.(generationToolStep(false))
+        return {
+          messages: [
+            { role: 'user' as const, content: 'Write the story' },
+            { role: 'assistant' as const, content: PASTED_ARTICLE },
+          ],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const persisted = assistantCall(deps, `${taskId}:assistant:0`)
+    expect(persisted?.content).toBe(PASTED_ARTICLE)
+    expect(persisted?.metadata).toMatchObject({
+      articleShapeDetection: {
+        generationToolFailed: ['generate_full_pipeline'],
+        generationToolsSeen: 1,
+      },
+    })
+  })
+
+  it('a turn whose steps carry NO tool arrays records generationToolsSeen: 0 — blind, not clean', async () => {
+    // Production populates `toolCalls` and `content` but never `toolResults`, and never a `success`
+    // flag (measured 2026-08-18). `generationToolsSeen` is what tells a blind record apart from a
+    // turn that genuinely ran no generation tool, and the two must never be counted together.
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input: any) => {
+        await input.onStepEnd?.(step({ stepNumber: 0, text: PASTED_ARTICLE, finishReason: 'stop' }))
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect((assistantCall(deps, `${taskId}:assistant:0`)?.metadata as any).articleShapeDetection)
+      .toMatchObject({ generationToolFailed: [], generationToolsSeen: 0 })
+  })
+
+  it('counts one generation call once even when it is seen in two steps', async () => {
+    // `onStepEnd` re-fires for completed steps when the orchestrator replays after an
+    // external-effect suspension, and the same `toolCallId` appears as a call and then a result.
+    // Keying on `toolCallId` is what keeps `generationToolsSeen` a count of CALLS, not sightings.
+    const deps = runtime({
+      runAgentStream: vi.fn(async (input: any) => {
+        await input.onStepEnd?.(generationToolStep(false))
+        await input.onStepEnd?.(generationToolStep(false))
+        await input.onStepEnd?.(step({ stepNumber: 1, text: PASTED_ARTICLE, finishReason: 'stop' }))
+        return {
+          messages: [{ role: 'user' as const, content: 'Write the story' }],
+          inputMessageCount: 1,
+        }
+      }),
+    })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    expect((assistantCall(deps, `${taskId}:assistant:1`)?.metadata as any).articleShapeDetection)
+      .toMatchObject({ generationToolsSeen: 1 })
+  })
+
+  it('clamps an absurd reply’s counts so the strict schema can never reject the record', async () => {
+    // The outage path this closes: a count over the schema max does NOT lose the record, it throws
+    // in `upsertTaskMessage`, and `persistAssistantText` is deliberately fail-loud — so the step
+    // never settles and chat hangs on a spinner in every workspace. Only `maxOutputTokens` keeps a
+    // reply small enough today, and that is a constant in a different concern.
+    const absurd = '# h\n'.repeat(30_000) + '\n' + 'word '.repeat(300)
+    const deps = runtime({ runAgentStream: turnWith({ success: false, reply: absurd }) })
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    const record = (assistantCall(deps, `${taskId}:assistant:1`)?.metadata as any).articleShapeDetection
+    expect(record.headingCount).toBe(10_000)
+    // The real count is far higher — the clamp is what is being asserted, not the measurement.
+    expect(classifyArticleShape(absurd).headingCount).toBeGreaterThan(10_000)
+    // And the clamped record is exactly what the REAL schema accepts.
+    expect(() => agentMessageMetadataSchema.parse({ articleShapeDetection: record })).not.toThrow()
+  })
+
+  it('AE6: an ordinary reply’s metadata is byte-identical to what it was before the detector', async () => {
+    const deps = runtime()
+
+    await runProductionAgent({ taskId, runtime: deps })
+
+    // The exact key set, not `objectContaining` — an extra key riding along silently is the whole
+    // failure class this pins, and the two strict schemas throw on one.
+    expect(Object.keys(assistantCall(deps, `${taskId}:assistant:0`)!.metadata).sort()).toEqual([
+      'done',
+      'finishReason',
+      'inputTokens',
+      'iteration',
+      'modelId',
+      'modelProvider',
+      'outputTokens',
+      'stepNumber',
+      'taskId',
+      'totalTokens',
+    ])
   })
 })
