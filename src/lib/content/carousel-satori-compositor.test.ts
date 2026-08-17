@@ -1,0 +1,95 @@
+// @vitest-environment node
+// jsdom is a separate realm: the typed array @vercel/og hands to sharp fails sharp's input check
+// (see hero-render.smoke.test.ts, which documents the same artifact). Production is plain Node.
+import { describe, expect, it } from 'vitest'
+import sharp from 'sharp'
+import { composeSatoriCarouselSlide } from './carousel-satori-compositor'
+import type { CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
+
+const W = 540
+const H = 675
+
+const archetype = {
+  id: 'cover', role: 'cover', mediaMode: 'full_bleed', imageHeightPercent: 0, imageInsetPx: 0,
+  imageRadiusPx: 0, textAlign: 'left', contentTopGapPx: 16, backgroundTreatment: 'solid',
+  headingFamily: 'sans', headingWeight: 700, headingUppercase: false, headingSizePx: 40,
+  headingLineHeight: 1.1, bodyWeight: 500, gradientAnchorXPercent: 50, gradientAnchorYPercent: 100,
+  gradientRadiusPercent: 80, gradientOpacity: 0.5,
+  slots: {} as never, colors: { background: '#101418', foreground: '#ffffff', accent: '#4fd1b5' },
+} as unknown as CarouselSlideArchetype
+
+function slot(overrides: Partial<CarouselTextSlotContract> = {}): CarouselTextSlotContract {
+  return {
+    presence: 'required',
+    box: { x: 0.08, y: 0.62, width: 0.84, height: 0.2 },
+    align: 'left', verticalAlign: 'top',
+    targetLines: 2, minLines: 1, maxLines: 3, minWords: 1, maxWords: 40,
+    overflow: 'rewrite',
+    ...overrides,
+  } as CarouselTextSlotContract
+}
+
+const theme = { background: '#101418', foreground: '#ffffff', accent: '#4fd1b5' }
+
+describe('composeSatoriCarouselSlide', () => {
+  it('renders headline with a colored highlight run, body, and returns both composite and clean bg', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Why Gold Rises When the Dollar Falls', body: 'A five-decade inverse relationship.', highlightPhrase: 'Dollar Falls' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 } }),
+      theme, width: W, height: H,
+    })
+    const meta = await sharp(result.composite).metadata()
+    expect([meta.width, meta.height]).toEqual([W, H])
+    expect(result.metrics.headline!.lines).toBeGreaterThan(0)
+    expect(result.metrics.body!.lines).toBeGreaterThan(0)
+    expect(result.metrics.highlightRun).toBe('rendered')
+    // The clean background must NOT contain the text — composite and bg differ.
+    expect(Buffer.compare(result.composite, result.background)).not.toBe(0)
+  })
+
+  it('centered slots fall back to whole-headline color instead of mis-positioned runs', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Gold and the Dollar', highlightPhrase: 'Dollar' },
+      archetype, headlineSlot: slot({ align: 'center' }), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.highlightRun).toBe('fallback_whole_headline')
+  })
+
+  it('shrinks then truncates copy that cannot fit the slot, and records it', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'An extremely long headline that keeps going well past any reasonable slot capacity for a single line' },
+      archetype, headlineSlot: slot({ maxLines: 1, targetLines: 1 }), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.headline!.truncated).toBe(true)
+    expect(result.metrics.headline!.fitScale).toBeLessThan(1)
+  })
+
+  it('composites a logo at its measured aspect (wide mark stays wide)', async () => {
+    const wideLogo = await sharp({ create: { width: 400, height: 80, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    const withLogo = await composeSatoriCarouselSlide({
+      slide: { headline: 'Headline' }, archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H, logo: wideLogo,
+    })
+    // A 5:1 logo at 16% width lands ~86x17px at (56,48): sample inside → red; below its height → not red.
+    const raw = await sharp(withLogo.composite).raw().toBuffer({ resolveWithObject: true })
+    const px = (x: number, y: number) => {
+      const i = (y * raw.info.width + x) * raw.info.channels
+      return [raw.data[i], raw.data[i + 1], raw.data[i + 2]]
+    }
+    expect(px(60, 52)[0]).toBeGreaterThan(200)     // inside the logo → red
+    expect(px(60, 52)[1]).toBeLessThan(80)
+    expect(px(60, 90)[0]).toBeLessThan(120)        // a squished square logo would still be red here
+  })
+
+  it('empty copy renders background-only without throwing', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: '' }, archetype, headlineSlot: slot(), bodySlot: slot(),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.headline).toBeNull()
+    expect(result.metrics.body).toBeNull()
+    expect((await sharp(result.composite).metadata()).width).toBe(W)
+  })
+})
