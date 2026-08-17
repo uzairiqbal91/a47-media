@@ -34,9 +34,16 @@ interface LearningRuleFixture {
   failure_signature: string
 }
 
+interface ChatPreferenceFixture {
+  client_workspace_id: string
+  rule_text: string
+  signature: string
+}
+
 interface TestState {
   workspaceRules: LearningRuleFixture[]
   platformSignals: Array<Record<string, unknown>>
+  chatPreferences: ChatPreferenceFixture[]
 }
 
 interface QueryRecord {
@@ -53,6 +60,11 @@ function makeClient(state: TestState) {
         (row) =>
           row.client_workspace_id === filters.client_workspace_id &&
           row.status === filters.status,
+      )
+    }
+    if (table === 'workspace_chat_preferences') {
+      return state.chatPreferences.filter(
+        (row) => row.client_workspace_id === filters.client_workspace_id,
       )
     }
     if (table === 'platform_learning_signals') return state.platformSignals
@@ -134,6 +146,7 @@ describe('workspace agent context platform-learning isolation', () => {
         },
       ],
       platformSignals: [],
+      chatPreferences: [],
     }
     const { client, queries } = makeClient(state)
 
@@ -157,6 +170,31 @@ describe('workspace agent context platform-learning isolation', () => {
       learningQueries.every(
         (query) => query.filters.client_workspace_id === WORKSPACE_B_ID,
       ),
+    ).toBe(true)
+  })
+
+  it('does not inject another workspace’s chat preferences into this prompt', async () => {
+    const state: TestState = {
+      workspaceRules: [],
+      platformSignals: [],
+      chatPreferences: [
+        {
+          client_workspace_id: WORKSPACE_A_ID,
+          rule_text: 'Always default to LinkedIn carousel.',
+          signature: 'default_format_linkedin',
+        },
+      ],
+    }
+    const { client, queries } = makeClient(state)
+    const prompt = await buildAgentSystemPrompt(WORKSPACE_B_ID, 'actor-1', client)
+
+    expect(prompt).not.toContain('Always default to LinkedIn carousel.')
+    expect(prompt).toContain('remember_desk_habit')
+    expect(prompt).toContain('Never say you cannot remember between conversations')
+    const prefQueries = queries.filter((query) => query.table === 'workspace_chat_preferences')
+    expect(prefQueries.length).toBeGreaterThan(0)
+    expect(
+      prefQueries.every((query) => query.filters.client_workspace_id === WORKSPACE_B_ID),
     ).toBe(true)
   })
 })

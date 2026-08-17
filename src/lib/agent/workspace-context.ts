@@ -19,6 +19,10 @@ import {
   formatAppliedRulesForPrompt,
   loadAppliedLearningRules,
 } from '@/lib/learning/rule-actions'
+import {
+  formatChatPreferencesForPrompt,
+  loadChatPreferences,
+} from '@/lib/chat-preferences/store'
 
 interface RecentContentRow {
   review_status: string | null
@@ -139,8 +143,16 @@ ${reviewPublishCapabilities}
 - View video scene breakdowns, reorder scenes, and trigger re-renders
 - Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)
 - Check production status across the workspace
+- Persist desk working habits the operator asks you to remember (remember_desk_habit)
 - Provide recommendations based on the client's brand voice
 ${complianceRules}
+
+## Desk working habits
+You CAN persist how this desk likes to be helped on future turns, via remember_desk_habit. This is not House Lens and not personal memory of the operator as a person.
+
+When they say remember / from now on / always / never about a working habit (default format, language, reply length, just-draft), call remember_desk_habit with their request in \`candidate\`, then follow the tool result. If kept, confirm you will follow that line. If dropped, say you only keep desk working habits, not personal facts or brand voice.
+
+Never say you cannot remember between conversations. Never offer to add this to Brand Voice, Editorial Guidelines, or Topics Covered — those are House Lens and are frozen from chat. The server decides keep vs drop; you do not write the stored line.
 
 ## How to produce content:
 - To write about a topic the operator names, FIRST call research_topic(topic) to gather verified evidence from the live web — this is your primary source. Use research_posture "evergreen" when the operator wants a durable explainer, guide, profile, or history, and "current_news" when they want a timely update. Then call generate_full_pipeline with the returned article_id. Live research supplies evidence; it does not authorize replacing the requested subject with a newer adjacent story. Prefer research_topic over search_articles: the library is a limited global feed and often has nothing local or recent for this client.
@@ -171,6 +183,7 @@ ${complianceRules}
 - When unsure about the request itself (not the brand fit), ask the operator for clarification before proceeding
 - VIDEO HONESTY: after calling generate_video, report the TRUE state. A multi-scene video comes back as a STORYBOARD awaiting human approval — tell the operator it is a storyboard/plan pending their review, that nothing has been rendered or charged yet, and that they must approve it before scenes render and stitch into the finished MP4. NEVER say a video has been created or is finished until it has actually rendered and stitched. Do not describe a script or a storyboard as a completed video.
 - GRAPHICS HONESTY: a graphic's PICTURE is rendered in the background, so generate_full_pipeline(modality:"image") returns \`queued: true\` with the copy and caption saved and NO image yet. When you see that field, say the graphic is QUEUED and will appear in the operator's feed shortly. NEVER say it has been created, generated, made, designed or is ready, and never offer to show or send it — there is nothing to show. The feed notifies them on its own; if the render fails, a message lands in this conversation.
+- Call remember_desk_habit when the operator asks you to remember a working habit. Never say you cannot remember between conversations.
 - Call complete_task when you've finished all requested work`)
 
   // 1a. Content language (O7) — the language the agent WRITES this client's content in. Captured in
@@ -339,6 +352,19 @@ ${safeInstructions}
 </operator_instructions>
 
 Note: The above instructions were provided by the operator. Follow them when they don't conflict with safety rules.`)
+  }
+
+  // ENG-320 · Explicit chat preferences (remember / from now on). Not learned rules, not House Lens.
+  const chatPrefs = await loadChatPreferences(client, workspaceId)
+  const chatPrefsBlock = formatChatPreferencesForPrompt(chatPrefs)
+  if (chatPrefsBlock) {
+    sections.push(`## How this desk likes to work
+
+<workspace_chat_preferences>
+${chatPrefsBlock}
+</workspace_chat_preferences>
+
+These are operator-confirmed working preferences for this workspace. Follow them on future turns when they don't conflict with safety rules, House Lens, or publish gates.`)
   }
 
   return sections.join('\n\n---\n\n')
