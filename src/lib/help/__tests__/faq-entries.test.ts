@@ -15,10 +15,10 @@ import {
   faqEntryText,
   bulletsFrom,
 } from '../faq-entries'
+import { HELP_CHAT_SUGGESTIONS } from '@/components/help/FAQChatWidget'
 import {
   renderVideoModels,
   renderPricingTiers,
-  renderContentCosts,
   renderImageModels,
   renderImageCosts,
   visibleVideoModels,
@@ -29,7 +29,6 @@ function escapeForRegExp(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 import { PRICING_TIERS } from '@/lib/credits/constants'
-import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import { AI_VIDEO_MODELS } from '@/lib/ai/ai-video-models'
 
 const allText = FAQ_ENTRIES.map(faqEntryText).join('\n')
@@ -47,17 +46,6 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     const entry = FAQ_ENTRIES.find((e) => /buy more credits/i.test(e.question))
     expect(entry).toBeDefined()
     expect(entry!.bullets).toEqual(pricingBullets)
-  })
-
-  it('carry per-format content costs matching CONTENT_CREDIT_COSTS', () => {
-    const costBullets = renderContentCosts().split('\n').map((l) => l.replace(/^- /, ''))
-    const entry = FAQ_ENTRIES.find((e) => /content workflow outputs cost/i.test(e.question))
-    expect(entry).toBeDefined()
-    expect(entry!.bullets).toEqual(costBullets)
-    for (const [format, cost] of Object.entries(CONTENT_CREDIT_COSTS)) {
-      const label = format.charAt(0).toUpperCase() + format.slice(1)
-      expect(allText).toContain(`${label} output: ${cost}`)
-    }
   })
 
   it('name no video model that renderVideoModels() excludes as hidden', () => {
@@ -108,6 +96,18 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(allText.toLowerCase()).not.toContain('hackathon')
     expect(allText.toLowerCase()).not.toContain('figma')
   })
+
+  it('offers voice and Library help without retired newsroom products', () => {
+    expect(FAQ_ENTRIES.some((entry) => entry.question === 'How do I generate voice?')).toBe(true)
+    expect(FAQ_ENTRIES.some((entry) => entry.question === 'Where can I find past generations?')).toBe(true)
+    expect(allText).not.toMatch(/avatar|story studio|reels|house lens|content workflow/i)
+  })
+
+  it('describes credits using only the three visible media types', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.question === 'What are credits and how do they work?')
+    expect(entry?.answer).toMatch(/images, videos, and voiceovers/i)
+    expect(entry?.answer).not.toMatch(/avatar|stor(?:y|ies)|reels|content workflow/i)
+  })
 })
 
 describe('FAQ entries — structural integrity after the extraction', () => {
@@ -154,6 +154,24 @@ describe('FAQ entries — structural integrity after the extraction', () => {
   it('the getting-started pricing pointer tracks the cheapest tier in the constant', () => {
     const text = GETTING_STARTED_STEPS.map((s) => s.description).join('\n')
     expect(text).toContain(`$${PRICING_TIERS[0].price} for ${PRICING_TIERS[0].credits} credits`)
+  })
+
+  it('starts with Image, Video, Voice, Library, then credit management', () => {
+    expect(GETTING_STARTED_STEPS.map((step) => step.link)).toEqual([
+      '/dashboard/ai-images',
+      '/dashboard/ai-videos',
+      '/dashboard/ai-voice',
+      '/dashboard/library',
+      '/dashboard/settings',
+    ])
+  })
+
+  it('uses only visible self-serve tasks in chat suggestions', () => {
+    expect(HELP_CHAT_SUGGESTIONS).toEqual([
+      'How do I generate an image?',
+      'How do I create a voiceover?',
+      'Where are my generations saved?',
+    ])
   })
 })
 
