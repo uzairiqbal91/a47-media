@@ -54,34 +54,40 @@ export function ImageCard({ image, onClick, onDelete, onRetry }: Props) {
   if (!image.image_url) return null
 
   return (
-    <div
-      className="relative rounded-[4px] overflow-hidden bg-muted cursor-pointer group"
-      onClick={onClick}
-    >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src={image.image_url}
-        alt={image.prompt.slice(0, 80)}
-        loading="lazy"
-        className="w-full h-auto block transition-transform duration-200 group-hover:scale-105"
-      />
+    <div className="relative rounded-[4px] overflow-hidden bg-muted group">
+      <button
+        type="button"
+        aria-label={`Open image: ${image.prompt}`}
+        onClick={onClick}
+        className="block w-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={image.image_url}
+          alt={image.prompt.slice(0, 80)}
+          loading="lazy"
+          className="w-full h-auto block transition-transform duration-200 group-hover:scale-105"
+        />
 
-      <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-medium bg-black/60 text-white z-10">
-        {image.model === 'gpt-image-2'
-          ? `GPT · ${image.quality ?? 'medium'}`
-          : image.model === SEEDREAM_PRO_MODEL
-            ? 'Seedream 5.0 Pro'
-            : 'Seedream'}
-      </span>
+        <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-medium bg-black/60 text-white z-10">
+          {image.model === 'gpt-image-2'
+            ? `GPT · ${image.quality ?? 'medium'}`
+            : image.model === SEEDREAM_PRO_MODEL
+              ? 'Seedream 5.0 Pro'
+              : 'Seedream'}
+        </span>
+      </button>
 
-      <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-colors duration-200 flex items-end">
-        <div className="w-full p-2 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+      <div className="pointer-events-none absolute inset-0 bg-black/0 group-hover:bg-black/40 group-focus-within:bg-black/40 transition-colors duration-200 flex items-end">
+        <div className="pointer-events-auto w-full p-2 flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200">
           <button
+            type="button"
+            aria-label="Download image"
             onClick={(e) => {
               e.stopPropagation()
               downloadFile(image.image_url!, `ai-image-${image.id.slice(0, 8)}.png`)
             }}
-            className="p-1.5 rounded bg-white/20 hover:bg-white/40 text-white transition-colors"
+            className="p-1.5 rounded bg-white/20 hover:bg-white/40 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             title="Download"
           >
             <Download className="h-3.5 w-3.5" />

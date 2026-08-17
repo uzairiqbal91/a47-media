@@ -212,6 +212,25 @@ describe('MediaLibrary', () => {
     expect(open).toHaveBeenCalledWith(VIDEO.video_url, '_blank', 'noopener,noreferrer')
   })
 
+  it('opens a completed image and reveals Download for keyboard users', async () => {
+    const user = userEvent.setup()
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    mockJsonOnce({ images: [IMAGE] })
+    render(<MediaLibrary />)
+    await screen.findByText(IMAGE.prompt)
+
+    const card = screen.getByRole('button', { name: `Open image: ${IMAGE.prompt}` })
+    card.focus()
+    await user.keyboard('{Enter}')
+    expect(open).toHaveBeenCalledWith(IMAGE.image_url, '_blank', 'noopener,noreferrer')
+
+    const download = screen.getByRole('button', { name: 'Download image' })
+    await user.tab()
+    expect(download).toHaveFocus()
+    expect(download.parentElement).toHaveClass('group-focus-within:opacity-100')
+    expect(download).toHaveClass('focus-visible:ring-2')
+  })
+
   it('keeps retired tools and Create out of tab and card labels', async () => {
     mockJsonOnce({ images: [IMAGE] })
     render(<MediaLibrary />)
