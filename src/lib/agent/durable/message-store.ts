@@ -35,6 +35,71 @@ const safeResultSchema = z.strictObject({
   url: z.string().url().max(2048).optional(),
 })
 
+/**
+ * The tools that produce a saved `content_output` — the CLOSED set the article-shape detector may
+ * name in a record.
+ *
+ * A closed enum, not a free string: `articleShapeDetection` rides on a browser-readable row, and an
+ * open field would let whatever the model happened to call a tool persist to it verbatim.
+ */
+export const GENERATION_TOOL_NAMES = [
+  'generate_full_pipeline',
+  'generate_video',
+  'generate_avatar',
+] as const
+export type GenerationToolName = (typeof GENERATION_TOOL_NAMES)[number]
+
+/**
+ * ENG-314: an agent reply that had ARTICLE SHAPE in a turn where no generation tool had succeeded.
+ *
+ * Non-blocking and after-the-fact — the reply is delivered unchanged whether or not this key rides
+ * along. It exists so the prohibition in the system prompt is MEASURABLE: today a chat-authored
+ * article leaves no trace at all, so nobody can say whether the rule holds.
+ *
+ * There is deliberately no success boolean. It could never be `true` on a written record — the
+ * record is only written when no generation succeeded — so the field would be a constant.
+ * `generationToolsSeen` carries the useful half instead: `0` on a record means the detector could
+ * not see the turn's tool activity, which is a DIFFERENT claim from "this turn ran no generation
+ * tool", and the two must not be summed together in a count.
+ *
+ * `headingCount` and `readerWords` are stored on every record because the thresholds in
+ * `article-shape.ts` are a first calibration. If they are wrong, these columns are the evidence.
+ */
+/**
+ * The counts' ceilings, SHARED with the producer so the two cannot drift.
+ *
+ * These are not decoration. This schema is `strictObject` and `parseMessage` calls `.parse()`, and
+ * `persistAssistantText` is deliberately NOT wrapped — so a count over its max does not lose a
+ * record, it throws inside `onStepEnd`, the step never settles, and chat hangs on a spinner in every
+ * workspace. That is the same outage the telemetry keys caused.
+ *
+ * `MAX_CONTENT_LENGTH` permits a 100,000-character reply, which is ~25,000 `# x` headings — well
+ * over any ceiling worth declaring here. Nothing produces one today only because `maxOutputTokens`
+ * is 4,096 in `agent-turn.ts`, and a bound in this file must not depend on a constant in that one.
+ * So the producer clamps to exactly these numbers: a count is diagnostic, and a clamped count still
+ * reads as "enormous", which is all the recalibration needs.
+ */
+export const ARTICLE_SHAPE_MAX_HEADING_COUNT = 10_000
+export const ARTICLE_SHAPE_MAX_READER_WORDS = 1_000_000
+export const ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN = 100
+
+const articleShapeDetectionSchema = z.strictObject({
+  headingCount: z.number().int().min(0).max(ARTICLE_SHAPE_MAX_HEADING_COUNT),
+  readerWords: z.number().int().min(0).max(ARTICLE_SHAPE_MAX_READER_WORDS),
+  generationToolFailed: z.array(z.enum(GENERATION_TOOL_NAMES)).max(GENERATION_TOOL_NAMES.length),
+  generationToolsSeen: z.number().int().min(0).max(ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN),
+  detectedAt: z.string().datetime({ offset: true }),
+})
+
+/**
+ * The record's shape, DERIVED from the schema rather than restated.
+ *
+ * The producer in `agent-turn.ts` is typed by this, so a field renamed or dropped here is a compile
+ * error at the write site instead of a `strictObject` throw inside `onStepEnd` — which is the same
+ * seam, and the same silent-spinner outage, as the telemetry keys.
+ */
+export type ArticleShapeDetection = z.infer<typeof articleShapeDetectionSchema>
+
 /** Every key here is browser-readable through agent_messages RLS. */
 export const agentMessageMetadataSchema = z.strictObject({
   clientRequestId: z.string().uuid().optional(),
@@ -61,6 +126,10 @@ export const agentMessageMetadataSchema = z.strictObject({
   message: z.string().max(4000).optional(),
   sources: z.array(sourceSchema).max(20).optional(),
   result: safeResultSchema.optional(),
+  // DECLARED HERE, IN THE BASE, ON PURPOSE. `agentTaskEventMetadataSchema` spreads this shape, so a
+  // key added here reaches both stores; a key added only to that one reaches only that one, and
+  // that direction is what took production chat down when `toolActivityCount` shipped.
+  articleShapeDetection: articleShapeDetectionSchema.optional(),
 })
 
 const nonBlankString = (max: number) => z.string().min(1).max(max)
