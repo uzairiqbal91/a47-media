@@ -28,6 +28,22 @@ function input(photo = 'https://assets.example/photo.webp', logo = 'https://asse
 const variant = { id: 'variant-1', method: 'ai_reference' as const, imageUrls: ['https://assets.example/seedream.png'] }
 
 describe('buildEditableCarouselDocument', () => {
+  it('U4: prefers the persisted clean background over the flattened fallback for layered variants', () => {
+    const base = input('', '')
+    base.slides[0].resolvedImageUrl = undefined
+    const layered = {
+      id: 'variant-2', method: 'html_css' as const, imageUrls: ['https://assets.example/composite.png'],
+      renderMetadata: { layout_metrics: [{ position: 1, backgroundUrl: 'https://assets.example/slide-1-bg.png' }] },
+    }
+    const doc = buildEditableCarouselDocument({ input: base, variant: layered })
+    const bg = doc.slides[0].elements.find((el) => el.id === 'slide-1-background')
+    expect(bg?.type).toBe('image')
+    expect(bg && 'src' in bg ? bg.src : undefined).toBe('https://assets.example/slide-1-bg.png')
+    expect(bg?.box).toEqual({ x: 0, y: 0, width: 1, height: 1 })
+    expect(doc.warnings).not.toContain('flattened_ai_artwork_used_as_export_fallback')
+    expect(doc.reasonCodes ?? []).not.toContain('clean_source_photo_missing')
+  })
+
   it('builds a layered document from structured copy and clean brand assets', () => {
     const document = buildEditableCarouselDocument({ input: input(), variant })
     expect(document.classification).toBe('layered')

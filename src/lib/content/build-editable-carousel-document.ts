@@ -101,9 +101,20 @@ export function buildEditableCarouselDocument(params: {
       : detectedHeadingFont.toLocaleLowerCase() !== selectedHeadingFont.toLocaleLowerCase()
     if (headingSubstituted) warnings.add('heading_font_substitution')
     const cleanPhoto = slide.resolvedImageUrl?.trim()
+    // U4: the satori renderer persists each slide's CLEAN text-free background and records it on
+    // layout metrics. It is DURABLE (uploaded public URL) where resolvedImageUrl is ephemeral
+    // (data URLs never persisted), so stored_only exports prefer it — the flattened-artwork
+    // fallback remains only for legacy/ai_reference variants.
+    const metricsList = Array.isArray(variant.renderMetadata?.layout_metrics)
+      ? variant.renderMetadata.layout_metrics as Array<Record<string, unknown>>
+      : []
+    const storedMetric = metricsList.find((candidate) => Number(candidate?.position) === slide.position)
+    const persistedBackground = typeof storedMetric?.backgroundUrl === 'string'
+      ? storedMetric.backgroundUrl.trim() || undefined
+      : undefined
     const selectedAiArtwork = variant.method === 'ai_reference' ? variant.imageUrls[index]?.trim() : undefined
-    const useFlattenedFallback = !cleanPhoto && Boolean(selectedAiArtwork)
-    if (!cleanPhoto) reasonCodes.add('clean_source_photo_missing')
+    const useFlattenedFallback = !cleanPhoto && !persistedBackground && Boolean(selectedAiArtwork)
+    if (!cleanPhoto && !persistedBackground) reasonCodes.add('clean_source_photo_missing')
     if (useFlattenedFallback) warnings.add('flattened_ai_artwork_used_as_export_fallback')
     if (!input.theme.brandMarkUrl?.trim()) reasonCodes.add('workspace_logo_missing')
     if (layout && layout.confidence < 0.7) reasonCodes.add('layout_confidence_low')
@@ -132,7 +143,14 @@ export function buildEditableCarouselDocument(params: {
       : detectedPanel
     const elements: EditableCarouselElement[] = []
 
-    if (cleanPhoto) {
+    if (persistedBackground) {
+      elements.push({
+        id: `slide-${slide.position}-background`, name: 'Clean background', type: 'image',
+        src: persistedBackground, box: { x: 0, y: 0, width: 1, height: 1 }, zIndex: 0,
+        locked: false, origin: 'detected', warnings: [],
+        fit: 'cover', objectPosition: '50% 50%', alt: slide.headline,
+      })
+    } else if (cleanPhoto) {
       elements.push({
         id: `slide-${slide.position}-photo`, name: 'Content photo', type: 'image', src: cleanPhoto,
         box: mediaBox, zIndex: 0, locked: false, origin: 'operator', warnings: [],
