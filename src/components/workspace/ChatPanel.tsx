@@ -50,7 +50,6 @@ interface DbMessage {
   message_type: string
   content: string
   metadata: Record<string, unknown> | null
-  senderName?: string | null
 }
 
 function mapDbMessage(m: DbMessage): ChatMessageData {
@@ -61,7 +60,6 @@ function mapDbMessage(m: DbMessage): ChatMessageData {
     role: m.role === 'agent' ? 'agent' : m.role === 'user' ? 'user' : 'system',
     messageType,
     content: m.content,
-    senderName: m.senderName ?? null,
     // A tool_call loaded from history is a COMPLETED past action — flag it done so it never renders
     // as a perpetual spinner after a page refresh (the persisted content is "Calling <tool>").
     metadata:
@@ -285,7 +283,7 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
 }
 
 export function ChatPanel() {
-  const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
+  const { workspace, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
   /**
    * ENG-214 — the rendered list is composed, not owned:
    *   dbMessages  authoritative persisted rows (history load + end-of-turn reconcile)
@@ -853,23 +851,19 @@ export function ChatPanel() {
     }))
     clientRequestIdRef.current = crypto.randomUUID()
 
-    // The thumbnails ride on metadata because their URLs are local to this tab; the sender's name
-    // does too, since the SDK owns the user bubble from here on.
-    const metadata: ChatUserMessageMetadata = {
-      senderName: viewerName ?? null,
-      ...(readyAttachments.length > 0
-        ? {
-            attachments: readyAttachments.map((attachment) => ({
-              path: attachment.path,
-              name: attachment.name,
-              url: attachment.previewUrl,
-            })),
-          }
-        : {}),
-    }
+    // Thumbnails ride on metadata because their URLs are local to this tab; the SDK owns the bubble.
+    const metadata: ChatUserMessageMetadata | undefined = readyAttachments.length > 0
+      ? {
+          attachments: readyAttachments.map((attachment) => ({
+            path: attachment.path,
+            name: attachment.name,
+            url: attachment.previewUrl,
+          })),
+        }
+      : undefined
 
     await chat.sendMessage({ text: displayText, metadata })
-  }, [attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
+  }, [attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming])
 
   const handleStop = useCallback(async () => {
     const taskId = activeTask?.taskId

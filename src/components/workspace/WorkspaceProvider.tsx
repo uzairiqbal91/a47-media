@@ -8,8 +8,6 @@ import { useInFlightRunWatcher } from './useInFlightRunWatcher'
 export interface WorkspaceContextValue {
   workspace: WorkspaceWithRelations
   stats: WorkspaceContentStats | null
-  /** The current viewer's display name — labels their own optimistic chat bubble (R11). */
-  viewerName?: string | null
   /** Bumped by the chat when the agent finishes a turn so the feed refetches without a page refresh. */
   feedRefreshKey: number
   bumpFeedRefresh: () => void
@@ -60,12 +58,10 @@ export const ADOPTED_RUN_GENERATION = '__adopted_run__'
 export function WorkspaceProvider({
   workspace,
   stats,
-  viewerName,
   children,
 }: {
   workspace: WorkspaceWithRelations
   stats: WorkspaceContentStats | null
-  viewerName?: string | null
   children: React.ReactNode
 }) {
   const [feedRefreshKey, setFeedRefreshKey] = useState(0)
@@ -171,7 +167,6 @@ export function WorkspaceProvider({
       value={{
         workspace,
         stats,
-        viewerName,
         feedRefreshKey,
         bumpFeedRefresh,
         pendingGeneration,

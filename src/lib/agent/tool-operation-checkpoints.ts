@@ -193,5 +193,6 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   watch_video: {
     analyze_video: z.object({ completed: z.literal(true) }).strict(),
   },
+  remember_desk_habit: {},
   complete_task: {},
 }

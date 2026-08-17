@@ -113,13 +113,11 @@ function toolRow(
 /**
  * Panel-owned fields that ride on a sent message's `UIMessage.metadata`.
  *
- * The SDK owns the user bubble once `sendMessage` is called, but the sender's display name and the
- * attachment thumbnails are ours — the thumbnails in particular are local blob/signed URLs that
- * exist only in this tab, and are never part of what the server streams back. Passing them through
- * `metadata` is how they survive the hop into the SDK's list.
+ * The SDK owns the user bubble once `sendMessage` is called, but attachment thumbnails are ours —
+ * local blob/signed URLs that exist only in this tab, and are never part of what the server streams
+ * back. Passing them through `metadata` is how they survive the hop into the SDK's list.
  */
 export interface ChatUserMessageMetadata {
-  senderName?: string | null
   attachments?: unknown
 }
 
@@ -149,7 +147,6 @@ export function uiMessagesToChatMessages(
           role: 'user',
           messageType: 'text',
           content: text,
-          ...(meta?.senderName === undefined ? {} : { senderName: meta.senderName }),
           ...(meta?.attachments ? { metadata: { attachments: meta.attachments } } : {}),
         })
       }

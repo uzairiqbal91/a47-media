@@ -51,6 +51,14 @@ describe('AgentTaskStatus', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
+  it('shows Thinking from the live label before a durable task exists', () => {
+    const { container } = render(<AgentTaskStatus task={null} label="Thinking" />)
+
+    expect(screen.getByText('Thinking')).toBeInTheDocument()
+    expect(container.querySelector('[data-message-id="task-status-pending"]')).toBeTruthy()
+    expect(container.querySelector('.rounded-xl')).toBeTruthy()
+  })
+
   it('prefers the live streaming label when provided', () => {
     render(<AgentTaskStatus
       task={{

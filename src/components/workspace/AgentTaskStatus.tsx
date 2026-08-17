@@ -20,20 +20,25 @@ export function AgentTaskStatus({
   task: ActiveAgentTaskSnapshot | null
   label?: string | null
 }) {
-  if (!task) return null
-  if (HIDDEN_STATUSES.has(task.status)) return null
+  if (task && HIDDEN_STATUSES.has(task.status)) return null
 
-  const needsAttention = task.status === 'needs_reconciliation'
+  const liveLabel = label?.trim() || null
+  const progress = task
+    ? formatAgentTaskProgress({
+        status: task.status,
+        currentStage: task.currentStage,
+        statusReason: task.statusReason,
+      })
+    : null
+  const text = liveLabel || progress?.primary || null
+  if (!text) return null
+
+  const needsAttention = task?.status === 'needs_reconciliation'
   const Icon = needsAttention ? AlertCircle : Loader2
-  const { primary, secondary } = formatAgentTaskProgress({
-    status: task.status,
-    currentStage: task.currentStage,
-    statusReason: task.statusReason,
-  })
-  const text = (label && label.trim()) || primary
+  const secondary = progress?.secondary
 
   return (
-    <div className="flex justify-start" data-message-id={`task-status-${task.taskId}`}>
+    <div className="flex justify-start" data-message-id={`task-status-${task?.taskId ?? 'pending'}`}>
       <div className="max-w-[85%] px-3.5 py-2.5 bg-card border border-black/10 rounded-xl text-xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <Icon className={`h-3.5 w-3.5 flex-shrink-0 ${needsAttention ? 'text-destructive' : 'text-primary animate-spin'}`} />

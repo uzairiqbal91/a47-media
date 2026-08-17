@@ -21,6 +21,7 @@ export const EXPECTED_AGENT_TOOLS = [
   'reframe_as_opinion',
   'read_image_url',
   'watch_video',
+  'remember_desk_habit',
   'complete_task',
 ] as const
 

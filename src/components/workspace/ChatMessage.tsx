@@ -108,8 +108,6 @@ export interface ChatMessageData {
   content: string
   metadata?: Record<string, unknown>
   createdAt?: string
-  /** Human sender's display name (R11) — set on 'user' messages, null on agent/tool/system. */
-  senderName?: string | null
 }
 
 interface ChatMessageProps {
@@ -192,9 +190,6 @@ function UserMessage({
     : []
   return (
     <div className="flex flex-col items-end gap-1" data-message-id={message.id}>
-      {message.senderName && (
-        <span className="text-[11px] text-muted-foreground pr-1.5">{message.senderName}</span>
-      )}
       {message.content && (
         <div className="max-w-[85%] px-4 py-3 bg-primary text-white rounded-2xl rounded-br-sm text-[13px] leading-relaxed">
           {message.content}

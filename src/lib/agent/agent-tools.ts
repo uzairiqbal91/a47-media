@@ -71,6 +71,7 @@ import {
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
 } from './watch-video'
+import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
 import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import {
   assertExecutedRouteMatches,
@@ -654,6 +655,15 @@ export async function executeAgentTool(
 
       case 'watch_video':
         return await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
+
+      case 'remember_desk_habit':
+        return await executeRememberDeskHabit(
+          validatedArgs,
+          workspaceId,
+          userId,
+          serviceClient,
+          conversationId,
+        )
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: validatedArgs.summary } }
@@ -2088,6 +2098,65 @@ async function executeResolvePartialVideo(
       remaining: render.remaining ?? 0,
       message: 'Retry started — only the failed scenes re-render, in the background. Check get_video_assembly later.',
     },
+  }
+}
+
+/** Server-authored notes the talking agent must follow after remember_desk_habit. */
+const REMEMBER_OPERATOR_NOTES = {
+  recorded:
+    'Saved. Confirm you will follow this on future turns. Do not say you cannot remember. Do not offer Brand Voice.',
+  duplicate:
+    'Already saved. Confirm you will keep following it. Do not say you cannot remember.',
+  dropped:
+    'Not saved. You only keep desk working habits (format, language, just-draft), not personal facts or House Lens. Say that plainly. Do not claim you cannot remember between conversations. Do not offer Brand Voice, Editorial Guidelines, or Topics Covered.',
+} as const
+
+async function executeRememberDeskHabit(
+  args: Record<string, unknown>,
+  workspaceId: string,
+  userId: string,
+  serviceClient: SupabaseClient,
+  conversationId?: string | null,
+): Promise<ToolExecutionResult> {
+  const candidate = typeof args.candidate === 'string' ? args.candidate : ''
+  const outcome = await recordExplicitPreference({
+    client: serviceClient,
+    workspaceId,
+    actorUserId: userId,
+    conversationId: conversationId ?? null,
+    candidate,
+  })
+
+  switch (outcome.status) {
+    case 'recorded':
+    case 'duplicate':
+      return {
+        success: true,
+        data: {
+          kept: true,
+          status: outcome.status,
+          rule_text: outcome.rule_text,
+          signature: outcome.signature,
+          drop_reason: '',
+          operator_note: REMEMBER_OPERATOR_NOTES[outcome.status],
+        },
+      }
+    case 'dropped':
+      return {
+        success: true,
+        data: {
+          kept: false,
+          status: 'dropped',
+          rule_text: '',
+          signature: '',
+          drop_reason: outcome.drop_reason,
+          operator_note: REMEMBER_OPERATOR_NOTES.dropped,
+        },
+      }
+    default: {
+      const exhaustive: never = outcome
+      return { success: false, error: `Unhandled remember outcome: ${String(exhaustive)}` }
+    }
   }
 }
 

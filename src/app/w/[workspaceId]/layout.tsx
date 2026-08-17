@@ -45,7 +45,7 @@ export default async function WorkspaceLayout({
   // and credits in parallel. The detail query is owner-bound by RLS; a staff
   // user opening a colleague's workspace gets 0 rows here and falls through to
   // the staff service-client lookup below (cross-staff visibility).
-  const [workspaceResult, sidebarRows, creditsResult, viewerResult] = await Promise.all([
+  const [workspaceResult, sidebarRows, creditsResult] = await Promise.all([
     supabase
       .from('client_workspaces')
       .select(WORKSPACE_DETAIL_SELECT)
@@ -54,13 +54,7 @@ export default async function WorkspaceLayout({
       .maybeSingle(),
     listStaffClientWorkspaces(user.id),
     getCreditsWithAutoInit(user.id, supabase),
-    // The viewer's own display name — labels their optimistic chat bubble (R11); matches the name the
-    // conversations/messages API resolves from `publishers`. Self-read, RLS-safe; null → unlabelled.
-    supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
   ])
-
-  const viewer = viewerResult.data as { display_name?: string | null; name?: string | null } | null
-  const viewerName = viewer?.display_name || viewer?.name || null
 
   let workspace = workspaceResult.data
 
@@ -125,7 +119,7 @@ export default async function WorkspaceLayout({
 
             <WorkspaceTabs workspaceId={workspaceId} />
 
-            <WorkspaceProvider workspace={workspace} stats={stats} viewerName={viewerName}>
+            <WorkspaceProvider workspace={workspace} stats={stats}>
               <div className="flex-1 flex overflow-hidden">
                 {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
                 <ChatPanelWrapper workspaceId={workspaceId} />

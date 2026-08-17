@@ -14,7 +14,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/components/workspace/WorkspaceProvider', () => ({
   useWorkspace: () => ({
     workspace: { id: 'workspace-1', name: 'Acme' },
-    viewerName: 'Ada',
     bumpFeedRefresh: mocks.bumpFeedRefresh,
     setPendingGeneration: mocks.setPendingGeneration,
     setActiveConversationId: mocks.setActiveConversationId,
@@ -119,7 +118,6 @@ describe('ChatPanel durable workflow integration', () => {
           message_type: 'text',
           content: 'Existing',
           metadata: null,
-          senderName: 'Ada',
         }] })
       }
       if (url.endsWith('/conversations/conversation-1/active-task')) {
@@ -651,9 +649,9 @@ describe('ChatPanel durable workflow integration', () => {
   /**
    * ENG-214 — the turn's attachments are pinned for the request (the live list is cleared the moment
    * Send is pressed, and the transport builds its body asynchronously), while the local thumbnail
-   * and the sender's name ride the message metadata because the server never streams them back.
+   * rides the message metadata because the server never streams it back.
    */
-  it('pins the turn attachments for the request and keeps the sender on the bubble', async () => {
+  it('pins the turn attachments for the request and keeps the thumbnail on the bubble', async () => {
     mocks.uploadChatAttachment.mockResolvedValue({
       ok: true,
       path: 'agent-chat-attachments/workspace-1/att-1.png',
@@ -680,7 +678,6 @@ describe('ChatPanel durable workflow integration', () => {
       { path: 'agent-chat-attachments/workspace-1/att-1.png', name: 'ref.png' },
     ])
     expect(await screen.findByText('Use this reference')).toBeInTheDocument()
-    expect(screen.getAllByText('Ada').length).toBeGreaterThan(0)
   })
 
   it('does not let an old Stop response clear a newly opened task', async () => {
