@@ -289,10 +289,17 @@ export function buildEditableCarouselDocument(params: {
     }
   })
 
-  const unavailableReasons = [...reasonCodes].some((reason) => reason !== 'clean_source_photo_missing')
+  // A missing workspace logo means there is nothing to PLACE, not that reconstruction is unsafe —
+  // blocking here made every empty-brand-kit workspace unexportable (found live 2026-08-17 on the
+  // first layered export: Daman has no logo, so 'unavailable' fired despite 7/7 clean backgrounds).
+  // Both codes stay REPORTED on the document; neither blocks.
+  const NON_BLOCKING_REASONS = new Set(['clean_source_photo_missing', 'workspace_logo_missing'])
+  const unavailableReasons = [...reasonCodes].some((reason) => !NON_BLOCKING_REASONS.has(reason))
+  // 'layered' may carry ZERO reason codes (manifest schema refinement) — any surviving
+  // non-blocking code (missing photo, missing logo) downgrades to 'partial', which exports.
   const classification = unavailableReasons
     ? 'unavailable' as const
-    : reasonCodes.has('clean_source_photo_missing')
+    : reasonCodes.size > 0
       ? 'partial' as const
       : 'layered' as const
   return parseEditableCarouselDocument({

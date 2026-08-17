@@ -135,9 +135,9 @@ describe('buildEditableCarouselDocument', () => {
     expect(document.slides[0].elements.some((element) => element.name === 'Workspace primary logo')).toBe(false)
   })
 
-  it('blocks layered classification when the workspace logo is absent', () => {
+  it('a missing workspace logo downgrades to partial — reported, never blocking (2026-08-17)', () => {
     const document = buildEditableCarouselDocument({ input: input('https://assets.example/photo.webp', ''), variant })
-    expect(document.classification).toBe('unavailable')
+    expect(document.classification).toBe('partial')
     expect(document.reasonCodes).toContain('workspace_logo_missing')
   })
 
