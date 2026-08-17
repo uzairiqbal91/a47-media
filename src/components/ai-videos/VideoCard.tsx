@@ -22,16 +22,26 @@ interface Props {
   onClick: () => void
 }
 
-function CardShell({ onClick, className, children }: { onClick: () => void; className?: string; children: React.ReactNode }) {
+function CardShell({ onClick, label, className, children }: { onClick: () => void; label: string; className?: string; children: React.ReactNode }) {
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-label={label}
       className={cn(
         'rounded-lg overflow-hidden bg-card border border-border cursor-pointer',
         'hover:border-editorial-ink/40',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
         'transition-all duration-300',
         className
       )}
       onClick={onClick}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onClick()
+        }
+      }}
     >
       {children}
     </div>
@@ -56,26 +66,20 @@ function MetadataBadges({ video }: { video: AiVideoGeneration }) {
 }
 
 export function VideoCard({ video, onClick }: Props) {
-  // Processing state — shimmer card with spinner
   if (video.status === 'pending' || video.status === 'processing' || video.status === 'downloading') {
     return <ProcessingCard video={video} onClick={onClick} />
   }
 
-  // Failed state
   if (video.status === 'failed') {
     return <FailedCard video={video} onClick={onClick} />
   }
 
-  // Cancelled state
   if (video.status === 'cancelled') {
     return <CancelledCard video={video} onClick={onClick} />
   }
 
-  // Completed state
   return <CompletedCard video={video} onClick={onClick} />
 }
-
-// ── Processing Card ──────────────────────────────────────────
 
 function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const [elapsed, setElapsed] = useState('')
@@ -88,7 +92,7 @@ function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick:
   }, [video.created_at])
 
   return (
-    <CardShell onClick={onClick} className="bg-muted border-transparent">
+    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} className="bg-muted border-transparent">
       <div className="aspect-video relative animate-pulse bg-muted">
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
           <Loader2 className="h-6 w-6 text-muted-foreground animate-spin" />
@@ -111,13 +115,11 @@ function ProcessingCard({ video, onClick }: { video: AiVideoGeneration; onClick:
   )
 }
 
-// ── Failed Card ──────────────────────────────────────────────
-
 function FailedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const { label } = categorizeVideoError(video.error_message, video.model)
 
   return (
-    <CardShell onClick={onClick} className="bg-destructive/5 border-destructive/20">
+    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} className="bg-destructive/5 border-destructive/20">
       <div className="aspect-video relative flex flex-col items-center justify-center gap-1 p-4">
         <AlertCircle className="h-6 w-6 text-destructive" />
         <p className="text-xs text-destructive text-center line-clamp-2">{label}</p>
@@ -135,11 +137,9 @@ function FailedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () 
   )
 }
 
-// ── Cancelled Card ───────────────────────────────────────────
-
 function CancelledCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   return (
-    <CardShell onClick={onClick} className="opacity-60">
+    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} className="opacity-60">
       <div className="aspect-video relative flex items-center justify-center">
         <XIcon className="h-6 w-6 text-muted-foreground/40" />
       </div>
@@ -156,8 +156,6 @@ function CancelledCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
   )
 }
 
-// ── Completed Card ───────────────────────────────────────────
-
 function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: () => void }) {
   const thumbRef = useRef<HTMLVideoElement>(null)
   // Pin URL on mount so background reupload URL swap doesn't restart playback
@@ -166,7 +164,7 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
   if (!pinnedUrl) return null
 
   return (
-    <CardShell onClick={onClick} className="group">
+    <CardShell onClick={onClick} label={`Open video: ${video.prompt}`} className="group">
       <div
         className="aspect-video relative"
         onMouseEnter={() => { thumbRef.current?.play().catch(() => {}) }}
@@ -185,7 +183,6 @@ function CompletedCard({ video, onClick }: { video: AiVideoGeneration; onClick: 
           preload="metadata"
           className="w-full h-full object-cover"
         />
-        {/* Hover overlay with play icon */}
         <div className="absolute inset-0 bg-black/0 group-hover:bg-black/40 transition-all duration-300 flex items-center justify-center pointer-events-none">
           <svg
             className="h-8 w-8 text-white opacity-0 group-hover:opacity-100 transition-opacity duration-300"
