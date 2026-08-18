@@ -113,6 +113,8 @@ interface SynthesizeOptions {
   language?: string
   instructions?: string
   optimizeInstructions?: boolean
+  /** Optional absolute deadline. Omitted by legacy callers to preserve their behavior. */
+  deadlineMs?: number
 }
 
 interface SynthesizeResult {
@@ -134,6 +136,7 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
     language = 'English',
     instructions,
     optimizeInstructions = true,
+    deadlineMs,
   } = options
 
   const apiKey = process.env.DASHSCOPE_API_KEY
@@ -154,7 +157,7 @@ export async function synthesizeSpeech(options: SynthesizeOptions): Promise<Synt
     },
   }
 
-  return synthesizeTTS(requestBody, apiKey)
+  return synthesizeTTS(requestBody, apiKey, deadlineMs)
 }
 
 /**
@@ -165,8 +168,10 @@ export async function synthesizeCloneSpeech(options: {
   text: string
   dashscopeVoiceId: string
   model?: string
+  /** Optional absolute deadline shared by every fetch and caller-owned chunk. */
+  deadlineMs?: number
 }): Promise<SynthesizeResult> {
-  const { text, dashscopeVoiceId, model = CLONE_TTS_MODEL } = options
+  const { text, dashscopeVoiceId, model = CLONE_TTS_MODEL, deadlineMs } = options
 
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
@@ -181,7 +186,7 @@ export async function synthesizeCloneSpeech(options: {
     },
   }
 
-  return synthesizeTTS(requestBody, apiKey)
+  return synthesizeTTS(requestBody, apiKey, deadlineMs)
 }
 
 /**
@@ -223,12 +228,21 @@ export async function synthesizeSpeechWithConfig(
  */
 async function synthesizeTTS(
   requestBody: Record<string, unknown>,
-  apiKey: string
+  apiKey: string,
+  deadlineMs?: number,
 ): Promise<SynthesizeResult> {
   let lastError: Error | null = null
 
+  const deadlineSignal = (): AbortSignal | undefined => {
+    if (deadlineMs === undefined) return undefined
+    const remainingMs = deadlineMs - Date.now()
+    if (remainingMs <= 0) throw new Error('[dashscope-timeout] Voice synthesis timed out.')
+    return AbortSignal.timeout(remainingMs)
+  }
+
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
+      const requestSignal = deadlineSignal()
       const response = await fetch(DASHSCOPE_ENDPOINT, {
         method: 'POST',
         headers: {
@@ -236,6 +250,7 @@ async function synthesizeTTS(
           'Authorization': `Bearer ${apiKey}`,
         },
         body: JSON.stringify(requestBody),
+        ...(requestSignal ? { signal: requestSignal } : {}),
       })
 
       if (!response.ok) {
@@ -251,7 +266,10 @@ async function synthesizeTTS(
       }
 
       // Download the WAV binary immediately before URL expires
-      const audioResponse = await fetch(audioUrl)
+      const downloadSignal = deadlineSignal()
+      const audioResponse = downloadSignal
+        ? await fetch(audioUrl, { signal: downloadSignal })
+        : await fetch(audioUrl)
       if (!audioResponse.ok) {
         throw new Error(`Failed to download audio WAV: ${audioResponse.status}`)
       }
@@ -263,11 +281,30 @@ async function synthesizeTTS(
         requestId: data.request_id || '',
       }
     } catch (error) {
+      const errorName = typeof error === 'object' && error !== null && 'name' in error
+        ? String(error.name)
+        : ''
       lastError = error instanceof Error ? error : new Error(String(error))
-      console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed:`, lastError.message)
+      if (
+        deadlineMs !== undefined
+        && (
+          errorName === 'TimeoutError'
+          || errorName === 'AbortError'
+          || lastError.message.includes('[dashscope-timeout]')
+          || Date.now() >= deadlineMs
+        )
+      ) {
+        throw new Error('[dashscope-timeout] Voice synthesis timed out.')
+      }
+      // Provider payloads may echo input or identifiers. Keep logs classifiable
+      // without copying their text into a consumer-adjacent server log.
+      console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`)
 
       if (attempt < MAX_RETRIES - 1) {
         const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt)
+        if (deadlineMs !== undefined && deadlineMs - Date.now() <= delay) {
+          throw new Error('[dashscope-timeout] Voice synthesis timed out.')
+        }
         await new Promise(resolve => setTimeout(resolve, delay))
       }
     }

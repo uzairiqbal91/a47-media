@@ -5,58 +5,150 @@
  * Previously lived in dashscope-tts.ts; extracted for proper module separation.
  */
 
-/**
- * Concatenate multiple WAV buffers into a single valid WAV file.
- * Strips headers from subsequent files and rewrites the combined header.
- * Assumes all WAV files share the same format (sample rate, bit depth, channels).
- */
-export function concatenateWavBuffers(buffers: ArrayBuffer[]): ArrayBuffer {
-  if (buffers.length === 0) throw new Error('No WAV buffers to concatenate')
-  if (buffers.length === 1) return buffers[0]
+const PCM_WAV_HEADER_BYTES = 44
 
-  const WAV_HEADER_SIZE = 44
+export interface PcmWavInfo {
+  audioFormat: 1
+  channels: number
+  sampleRate: number
+  byteRate: number
+  blockAlign: number
+  bitsPerSample: number
+  dataOffset: number
+  dataSize: number
+}
 
-  // Extract raw audio data (skip 44-byte header) from each buffer
-  const audioChunks = buffers.map(buf => {
-    const view = new Uint8Array(buf)
-    // Verify it's a WAV file (starts with "RIFF")
-    if (view[0] !== 0x52 || view[1] !== 0x49 || view[2] !== 0x46 || view[3] !== 0x46) {
-      // Not a standard WAV — return entire buffer as-is
-      return view
-    }
-    return view.slice(WAV_HEADER_SIZE)
-  })
+function fourCc(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3])
+}
 
-  const totalDataSize = audioChunks.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+/** Parse the format and payload coordinates of an uncompressed PCM WAV file. */
+export function parsePcmWav(buffer: ArrayBuffer): PcmWavInfo {
+  if (buffer.byteLength < 12) throw new Error('Invalid PCM WAV: header is incomplete')
 
-  // Copy the header from the first WAV file and update sizes
-  const firstHeader = new Uint8Array(buffers[0]).slice(0, WAV_HEADER_SIZE)
-  const result = new Uint8Array(WAV_HEADER_SIZE + totalDataSize)
-
-  // Copy header
-  result.set(firstHeader, 0)
-
-  // Update RIFF chunk size (bytes 4-7): total file size - 8
-  const riffSize = WAV_HEADER_SIZE + totalDataSize - 8
-  result[4] = riffSize & 0xff
-  result[5] = (riffSize >> 8) & 0xff
-  result[6] = (riffSize >> 16) & 0xff
-  result[7] = (riffSize >> 24) & 0xff
-
-  // Update data sub-chunk size (bytes 40-43): total audio data size
-  result[40] = totalDataSize & 0xff
-  result[41] = (totalDataSize >> 8) & 0xff
-  result[42] = (totalDataSize >> 16) & 0xff
-  result[43] = (totalDataSize >> 24) & 0xff
-
-  // Copy all audio data chunks after the header
-  let offset = WAV_HEADER_SIZE
-  for (const chunk of audioChunks) {
-    result.set(chunk, offset)
-    offset += chunk.byteLength
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  if (fourCc(bytes, 0) !== 'RIFF' || fourCc(bytes, 8) !== 'WAVE') {
+    throw new Error('Invalid PCM WAV: RIFF/WAVE header is missing')
   }
 
-  return result.buffer
+  let format: Omit<PcmWavInfo, 'dataOffset' | 'dataSize'> | null = null
+  let dataOffset = -1
+  let dataSize = -1
+
+  for (let offset = 12; offset + 8 <= buffer.byteLength;) {
+    const chunkId = fourCc(bytes, offset)
+    const chunkSize = view.getUint32(offset + 4, true)
+    const payloadOffset = offset + 8
+    const payloadEnd = payloadOffset + chunkSize
+    if (payloadEnd > buffer.byteLength) throw new Error(`Invalid PCM WAV: ${chunkId} chunk is truncated`)
+
+    if (chunkId === 'fmt ' && format === null) {
+      if (chunkSize < 16) throw new Error('Invalid PCM WAV: fmt chunk is incomplete')
+      const audioFormat = view.getUint16(payloadOffset, true)
+      if (audioFormat !== 1) throw new Error('Invalid PCM WAV: only uncompressed PCM WAV is supported')
+      format = {
+        audioFormat,
+        channels: view.getUint16(payloadOffset + 2, true),
+        sampleRate: view.getUint32(payloadOffset + 4, true),
+        byteRate: view.getUint32(payloadOffset + 8, true),
+        blockAlign: view.getUint16(payloadOffset + 12, true),
+        bitsPerSample: view.getUint16(payloadOffset + 14, true),
+      }
+    } else if (chunkId === 'data' && dataOffset === -1) {
+      dataOffset = payloadOffset
+      dataSize = chunkSize
+    }
+
+    offset = payloadEnd + (chunkSize % 2)
+  }
+
+  if (!format) throw new Error('Invalid PCM WAV: fmt chunk is missing')
+  if (dataOffset === -1) throw new Error('Invalid PCM WAV: data chunk is missing')
+  if (
+    format.channels < 1
+    || format.sampleRate < 1
+    || format.bitsPerSample < 1
+    || format.bitsPerSample % 8 !== 0
+  ) {
+    throw new Error('Invalid PCM WAV: format values are invalid')
+  }
+
+  const expectedBlockAlign = format.channels * (format.bitsPerSample / 8)
+  const expectedByteRate = format.sampleRate * expectedBlockAlign
+  if (format.blockAlign !== expectedBlockAlign || format.byteRate !== expectedByteRate) {
+    throw new Error('Invalid PCM WAV: PCM data layout is inconsistent')
+  }
+  if (dataSize % format.blockAlign !== 0) {
+    throw new Error('Invalid PCM WAV: data chunk is not frame-aligned')
+  }
+
+  return { ...format, dataOffset, dataSize }
+}
+
+/** Fractional audio duration from the WAV's declared byte rate and data bytes. */
+export function wavDurationSec(buffer: ArrayBuffer): number {
+  const wav = parsePcmWav(buffer)
+  return wav.dataSize / wav.byteRate
+}
+
+function formatsMatch(first: PcmWavInfo, next: PcmWavInfo): boolean {
+  return first.audioFormat === next.audioFormat
+    && first.channels === next.channels
+    && first.sampleRate === next.sampleRate
+    && first.byteRate === next.byteRate
+    && first.blockAlign === next.blockAlign
+    && first.bitsPerSample === next.bitsPerSample
+}
+
+function writeFourCc(bytes: Uint8Array, offset: number, value: string): void {
+  for (let index = 0; index < 4; index++) bytes[offset + index] = value.charCodeAt(index)
+}
+
+function createPcmWav(format: PcmWavInfo, dataSize: number): ArrayBuffer {
+  const result = new ArrayBuffer(PCM_WAV_HEADER_BYTES + dataSize + (dataSize % 2))
+  const bytes = new Uint8Array(result)
+  const view = new DataView(result)
+
+  writeFourCc(bytes, 0, 'RIFF')
+  view.setUint32(4, result.byteLength - 8, true)
+  writeFourCc(bytes, 8, 'WAVE')
+  writeFourCc(bytes, 12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, format.audioFormat, true)
+  view.setUint16(22, format.channels, true)
+  view.setUint32(24, format.sampleRate, true)
+  view.setUint32(28, format.byteRate, true)
+  view.setUint16(32, format.blockAlign, true)
+  view.setUint16(34, format.bitsPerSample, true)
+  writeFourCc(bytes, 36, 'data')
+  view.setUint32(40, dataSize, true)
+  return result
+}
+
+/** Concatenate only format-compatible PCM WAV payloads into one canonical WAV. */
+export function concatenateWavBuffers(buffers: ArrayBuffer[]): ArrayBuffer {
+  if (buffers.length === 0) throw new Error('No WAV buffers to concatenate')
+
+  const parsed = buffers.map(parsePcmWav)
+  const format = parsed[0]
+  if (parsed.some((wav) => !formatsMatch(format, wav))) {
+    throw new Error('PCM WAV format mismatch: chunks cannot be concatenated')
+  }
+  if (buffers.length === 1) return buffers[0]
+
+  const totalDataSize = parsed.reduce((sum, wav) => sum + wav.dataSize, 0)
+  const result = createPcmWav(format, totalDataSize)
+  const bytes = new Uint8Array(result)
+
+  let outputOffset = PCM_WAV_HEADER_BYTES
+  for (let index = 0; index < buffers.length; index++) {
+    const wav = parsed[index]
+    bytes.set(new Uint8Array(buffers[index], wav.dataOffset, wav.dataSize), outputOffset)
+    outputOffset += wav.dataSize
+  }
+
+  return result
 }
 
 /**
@@ -65,32 +157,9 @@ export function concatenateWavBuffers(buffers: ArrayBuffer[]): ArrayBuffer {
  * so the silence matches the TTS output format exactly.
  */
 export function generateSilence(referenceWav: ArrayBuffer, durationSeconds: number): ArrayBuffer {
-  const view = new DataView(referenceWav)
-
-  // Read format from WAV header
-  const numChannels = view.getUint16(22, true)
-  const sampleRate = view.getUint32(24, true)
-  const bitsPerSample = view.getUint16(34, true)
-
-  const bytesPerSample = bitsPerSample / 8
-  const dataSize = Math.round(sampleRate * numChannels * bytesPerSample * durationSeconds)
-
-  // Build a minimal WAV file with silence (zero-filled data)
-  const WAV_HEADER_SIZE = 44
-  const buffer = new ArrayBuffer(WAV_HEADER_SIZE + dataSize)
-  const out = new DataView(buffer)
-  const bytes = new Uint8Array(buffer)
-
-  // Copy the 44-byte header from the reference WAV (preserves format fields)
-  bytes.set(new Uint8Array(referenceWav, 0, WAV_HEADER_SIZE))
-
-  // Fix RIFF chunk size
-  out.setUint32(4, WAV_HEADER_SIZE + dataSize - 8, true)
-  // Fix data sub-chunk size
-  out.setUint32(40, dataSize, true)
-
-  // Data portion is already zero-filled (silence)
-  return buffer
+  const format = parsePcmWav(referenceWav)
+  const frames = Math.round(format.sampleRate * durationSeconds)
+  return createPcmWav(format, frames * format.blockAlign)
 }
 
 /**

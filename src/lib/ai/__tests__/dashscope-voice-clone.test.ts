@@ -1,6 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { deleteDashScopeVoice, registerVoiceClone } from '../dashscope-tts'
+import {
+  deleteDashScopeVoice,
+  registerVoiceClone,
+  synthesizeCloneSpeech,
+  synthesizeSpeech,
+  synthesizeSpeechWithConfig,
+} from '../dashscope-tts'
+
+function synthesisApiResponse(onJson?: () => void) {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => {
+      onJson?.()
+      return { output: { audio: { url: 'https://audio.example/result.wav' } }, request_id: 'request-1' }
+    },
+  } as Response
+}
+
+function audioResponse() {
+  return {
+    ok: true,
+    status: 200,
+    arrayBuffer: async () => new ArrayBuffer(44),
+  } as Response
+}
 
 describe('registerVoiceClone deadline', () => {
   beforeEach(() => {
@@ -64,5 +89,113 @@ describe('registerVoiceClone deadline', () => {
       text: async () => 'API key not found in configuration',
     } as Response)
     await expect(deleteDashScopeVoice('provider-1')).rejects.toMatchObject({ code: 'AUTH' })
+  })
+})
+
+describe('DashScope synthesis deadline compatibility', () => {
+  beforeEach(() => {
+    vi.stubEnv('DASHSCOPE_API_KEY', 'test-key')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it('keeps the legacy stock, clone, and config call shapes free of implicit deadlines', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(synthesisApiResponse())
+      .mockResolvedValueOnce(audioResponse())
+      .mockResolvedValueOnce(synthesisApiResponse())
+      .mockResolvedValueOnce(audioResponse())
+      .mockResolvedValueOnce(synthesisApiResponse())
+      .mockResolvedValueOnce(audioResponse())
+    vi.stubGlobal('fetch', fetchMock)
+
+    await synthesizeSpeech({ text: 'Stock legacy call' })
+    await synthesizeCloneSpeech({ text: 'Clone legacy call', dashscopeVoiceId: 'provider-1' })
+    await synthesizeSpeechWithConfig('Config legacy call', { type: 'stock', voiceId: 'Cherry' })
+
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init).not.toEqual(expect.objectContaining({ signal: expect.anything() }))
+    }
+  })
+
+  it('uses the remaining absolute deadline for both synthesis and audio download fetches', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(synthesisApiResponse())
+      .mockResolvedValueOnce(audioResponse())
+    vi.stubGlobal('fetch', fetchMock)
+    const deadlineMs = Date.now() + 30_000
+
+    await synthesizeCloneSpeech({
+      text: 'Deadline-aware call',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs,
+    })
+
+    expect(timeoutSpy).toHaveBeenCalledTimes(2)
+    expect(timeoutSpy.mock.calls.every(([remaining]) => remaining > 0 && remaining <= 30_000)).toBe(true)
+    expect(fetchMock.mock.calls[0][1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(fetchMock.mock.calls[1][1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  })
+
+  it('does not start synthesis after an opted-in deadline is exhausted', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeCloneSpeech({
+      text: 'Too late',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs: Date.now() - 1,
+    })).rejects.toThrow(/\[dashscope-timeout\]/)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('does not begin the audio download when the shared deadline expires after synthesis', async () => {
+    let now = 1_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const fetchMock = vi.fn().mockResolvedValueOnce(synthesisApiResponse(() => { now = 2_001 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeCloneSpeech({
+      text: 'One budget',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs: 2_000,
+    })).rejects.toThrow(/\[dashscope-timeout\]/)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a retry whose backoff cannot fit inside the remaining deadline', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      text: async () => 'temporary provider failure',
+    } as Response)
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeCloneSpeech({
+      text: 'No retry budget',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs: 1_500,
+    })).rejects.toThrow(/\[dashscope-timeout\]/)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('translates an opted-in fetch abort to a tagged timeout without retrying', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new DOMException('provider detail', 'AbortError'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeCloneSpeech({
+      text: 'Abort',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs: Date.now() + 30_000,
+    })).rejects.toThrow(/^\[dashscope-timeout\]/)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
