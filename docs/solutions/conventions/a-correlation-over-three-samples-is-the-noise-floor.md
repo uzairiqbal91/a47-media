@@ -54,7 +54,7 @@ A 738-word piece dropped it; a 298-word one kept it. **Length explains nothing.*
 
 **Correct the artifact of the wrong theory, in place.** The hoist was kept: the structural argument stands on its own, since a client's absolute rule should not be the last bullet of an appendix. But its own header now records that it is mitigation with no demonstrated effect, and that length was disproved. **A fix that outlives its rationale must carry the correction, or the next reader inherits the discarded theory as fact** — from the very file that is the evidence of the error.
 
-**When prompting cannot move it, the lever is verification.** Four in seven, and no wording changed that. That is not a prompting problem; it is a verification problem, which is a different kind of answer than the correlation suggested. The check ships **detect-only**, with four outcomes kept distinct so its own rate stays honest:
+**When prompting cannot move it, the lever is verification.** Four in seven, and no wording changed that. That is not a prompting problem; it is a verification problem, which is a different kind of answer than the correlation suggested. The check shipped **detect-only** and has since been promoted to a publish gate (§15 U2 — `src/lib/content/red-line-check.ts:4`, "WHAT CHANGED WHEN THIS STOPPED BEING DETECT-ONLY"); the four outcomes were kept distinct from the start so its own rate stays honest either way:
 
 ```ts
 export type RedLineOutcome = 'not_applicable' | 'judge_failed' | 'compliant' | 'violated'
@@ -68,6 +68,13 @@ export type RedLineOutcome = 'not_applicable' | 'judge_failed' | 'compliant' | '
 There is a second cost, sharper than the wasted work. **A wrong theory that is specific makes the wrong thing measurable.** "Length" sent attention to word counts and prompt placement, and away from the only question that mattered: is the instruction honoured at all. The canary is what broke that framing — an unfakeable literal cannot be partially satisfied or generously read, so it produces a number nobody can argue with.
 
 Detect-only is the discipline that follows, not timidity. Nobody yet knows the true rate on a real prose rule ("don't pick sides on corruption scandals"), the judge's own error rate, or what a false flag looks like on one. Turning an uncalibrated instrument into a refusal would decline a client's paid article on evidence that has never been checked — and this repo has had to withdraw a finding for exactly that reason before.
+
+**It now enforces, and the reason is worth keeping.** What changed was the *disposition*, not the
+calibration: a `violated` verdict saves the piece and makes publishing wait for a named human, so the
+still-unmeasured false-flag rate costs an operator clearance rather than an article, and a two-switch
+env flag turns the judge, the repair and the block off together (`src/lib/content/red-line-check.ts:44-57`).
+Detect-only is the right posture for a gate that would *destroy* work; it is not automatically the right
+posture for one that only *delays* it.
 
 ## When to Apply
 
@@ -87,12 +94,12 @@ the mechanism. It is kept because the structural argument stands on its own — 
 it was shown to work.
 ```
 
-**The measurement that will decide enforcement**, deliberately deferred by about a week of production traffic:
-
-```sql
-select metadata->'red_line_check'->>'outcome', count(*)
-from runs where metadata ? 'red_line_check' group by 1
-```
+**The measurement that decided enforcement — and the key it no longer lives on.** The
+`runs.metadata->'red_line_check'` record this doc originally pointed at is **retired**: the §15
+verdict moved to the server-managed `content_outputs.guideline_verdict` / `guideline_check` columns
+because `runs.metadata` is client-writable under `runs_update_own` and a gate now reads the verdict
+(`src/lib/automation/pipeline.ts:828`, `:2263`). `pipeline-guideline-seam.test.ts:203` asserts the old
+key must not come back, so the query this doc used to carry returns zero rows by design.
 
 Spot-check a sample of `violated` verdicts by hand before acting on the rate — the instrument is new, and its own error rate is part of what is being measured.
 
@@ -103,3 +110,4 @@ Spot-check a sample of `violated` verdicts by hand before acting on the rate —
 - [`a-harness-that-mirrors-production-inherits-the-bug-it-measures.md`](a-harness-that-mirrors-production-inherits-the-bug-it-measures.md) — report the delta and the absolute separately. 2/3 → 2/4 is the case where only the absolutes make the answer visible.
 - [`a-registered-rule-is-not-a-rule-that-can-act.md`](a-registered-rule-is-not-a-rule-that-can-act.md) — the detect-only lineage this check continues.
 - [`a-repair-layer-is-a-liability-on-a-judge.md`](a-repair-layer-is-a-liability-on-a-judge.md) — the parser inside this check, and why a lost verdict is worse for a measurement than a wrong one.
+- [`a-prohibition-that-lives-only-in-prompt-text-is-a-request-not-a-constraint.md`](a-prohibition-that-lives-only-in-prompt-text-is-a-request-not-a-constraint.md) — the options this doc's "a better prompt vs. a check on the output" framing leaves out: declare the rule in the input schema, or derive it server-side so disobedience is irrelevant. It cites the 2-of-3 → 2-of-4 result here as why its own four instances decide placement without establishing a rate.
