@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { sniffRasterImage } from '@/lib/agent/chat-attachments'
 
 const MAX_SIZE = 5 * 1024 * 1024 // 5MB
 const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp']
@@ -14,9 +15,8 @@ export async function POST(request: NextRequest) {
     }
 
     const formData = await request.formData()
-    const file = formData.get('file') as File | null
-
-    if (!file) {
+    const file = formData.get('file')
+    if (!(file instanceof File)) {
       return NextResponse.json({ error: 'No file provided' }, { status: 400 })
     }
 
@@ -24,17 +24,13 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'File must be under 5MB' }, { status: 400 })
     }
 
-    if (!ALLOWED_TYPES.includes(file.type)) {
+    const buffer = Buffer.from(await file.arrayBuffer())
+    const sniffed = sniffRasterImage(buffer)
+    if (!sniffed || !ALLOWED_TYPES.includes(sniffed.mime)) {
       return NextResponse.json({ error: 'File must be PNG, JPEG, or WebP' }, { status: 400 })
     }
 
-    const extMap: Record<string, string> = {
-      'image/png': 'png',
-      'image/jpeg': 'jpg',
-      'image/webp': 'webp',
-    }
-    const ext = extMap[file.type] || 'png'
-    const filePath = `${user.id}/avatar.${ext}`
+    const filePath = `${user.id}/avatar.${sniffed.ext}`
 
     // Delete old avatar files (might be different extension)
     const { data: existingFiles } = await supabase.storage
@@ -47,13 +43,10 @@ export async function POST(request: NextRequest) {
     }
 
     // Upload new avatar
-    const arrayBuffer = await file.arrayBuffer()
-    const uint8Array = new Uint8Array(arrayBuffer)
-
     const { error: uploadError } = await supabase.storage
       .from('profile-avatars')
-      .upload(filePath, uint8Array, {
-        contentType: file.type,
+      .upload(filePath, buffer, {
+        contentType: sniffed.mime,
         upsert: true,
       })
 
