@@ -1,0 +1,436 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Loader2, MoreHorizontal, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
+
+const POLL_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const
+const PREVIEW_EVENT = 'a47:voice-preview'
+
+export interface VoiceLibraryProps {
+  voices: StudioClonedVoice[]
+  pendingCloneName: string | null
+  pendingCloneId?: string | null
+  activeCloneId: string | null
+  onSelect(id: string): void
+  onCreate(name?: string): void
+  onChanged(): Promise<void>
+  onDeleteStarted?(id: string): void
+  onDeleted?(id: string): void
+  onDeleteFailed?(id: string): void
+}
+
+function isSafeVoice(value: unknown, id: string): value is StudioClonedVoice {
+  if (!value || typeof value !== 'object') return false
+  const voice = value as Partial<StudioClonedVoice>
+  return voice.id === id
+    && typeof voice.name === 'string'
+    && ['registering', 'ready', 'failed', 'deleting'].includes(voice.status ?? '')
+    && (voice.sampleDurationSeconds === null || typeof voice.sampleDurationSeconds === 'number')
+    && (voice.sampleUrl === null || typeof voice.sampleUrl === 'string')
+    && typeof voice.creditsCharged === 'number'
+    && typeof voice.creditsRefunded === 'boolean'
+    && (voice.errorCode === null || ['validation', 'provider', 'timeout', 'insufficient_credits', 'credit_indeterminate'].includes(voice.errorCode ?? ''))
+    && (voice.errorMessage === null || typeof voice.errorMessage === 'string')
+    && typeof voice.createdAt === 'string'
+}
+
+function failureCopy(voice: StudioClonedVoice) {
+  if (voice.errorCode === 'credit_indeterminate') {
+    return "We're checking your credit charge; our team has been notified."
+  }
+  if (voice.creditsCharged === 0) return 'No credits were charged.'
+  if (voice.creditsRefunded) return `${voice.creditsCharged} credits returned.`
+  return `The ${voice.creditsCharged}-credit charge could not be returned automatically. Our team has been notified.`
+}
+
+function failureReason(voice: StudioClonedVoice) {
+  if (voice.errorCode === 'validation') return 'The sample was not accepted. Try a clearer recording.'
+  if (voice.errorCode === 'timeout') return 'Creation took too long to confirm.'
+  if (voice.errorCode === 'insufficient_credits') return 'There were not enough credits to create this voice.'
+  if (voice.errorCode === 'credit_indeterminate') return 'Creation could not be confirmed.'
+  return 'This voice could not be created.'
+}
+
+function revokeIfObjectUrl(url: string | null) {
+  if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+}
+
+export function VoiceLibrary({
+  voices,
+  pendingCloneName,
+  pendingCloneId = null,
+  activeCloneId,
+  onSelect,
+  onCreate,
+  onChanged,
+  onDeleteStarted,
+  onDeleted,
+  onDeleteFailed,
+}: VoiceLibraryProps) {
+  const [localVoices, setLocalVoices] = useState(voices)
+  const [renameVoice, setRenameVoice] = useState<StudioClonedVoice | null>(null)
+  const [renameName, setRenameName] = useState('')
+  const [deleteVoice, setDeleteVoice] = useState<StudioClonedVoice | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [playingId, setPlayingId] = useState<string | null>(null)
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const audioUrlRef = useRef<string | null>(null)
+  const previewRetryRef = useRef<{ id: string; failedUrl: string } | null>(null)
+  const deletingIdsRef = useRef(new Set<string>())
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    setLocalVoices(voices.filter((voice) => !deletingIdsRef.current.has(voice.id)))
+  }, [voices])
+
+  const releaseAudio = useCallback(() => {
+    const audio = audioRef.current
+    audioRef.current = null
+    if (audio) {
+      audio.onended = null
+      audio.onerror = null
+      audio.pause()
+    }
+    revokeIfObjectUrl(audioUrlRef.current)
+    audioUrlRef.current = null
+    if (mountedRef.current) setPlayingId(null)
+  }, [])
+
+  useEffect(() => {
+    const handleAnotherPreview = (event: Event) => {
+      const token = (event as CustomEvent<string>).detail
+      if (playingId && token !== `clone:${playingId}`) releaseAudio()
+    }
+    window.addEventListener(PREVIEW_EVENT, handleAnotherPreview)
+    return () => window.removeEventListener(PREVIEW_EVENT, handleAnotherPreview)
+  }, [playingId, releaseAudio])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      releaseAudio()
+    }
+  }, [releaseAudio])
+
+  const registeringKey = useMemo(
+    () => localVoices.filter((voice) => voice.status === 'registering').map((voice) => voice.id).sort().join(','),
+    [localVoices],
+  )
+
+  useEffect(() => {
+    if (!registeringKey) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let attempt = 0
+    let inFlight = false
+
+    const schedule = () => {
+      if (cancelled || attempt >= POLL_DELAYS_MS.length) return
+      timer = setTimeout(async () => {
+        if (cancelled) return
+        if (document.visibilityState === 'hidden') {
+          timer = null
+          return
+        }
+        if (inFlight) {
+          schedule()
+          return
+        }
+        inFlight = true
+        try {
+          await onChanged()
+        } catch {
+          // A later bounded attempt may recover; lifecycle copy stays controlled.
+        } finally {
+          inFlight = false
+          attempt += 1
+          schedule()
+        }
+      }, POLL_DELAYS_MS[attempt])
+    }
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || cancelled || inFlight || attempt >= POLL_DELAYS_MS.length) return
+      if (timer) clearTimeout(timer)
+      timer = null
+      void onChanged().catch(() => undefined).finally(() => {
+        attempt += 1
+        schedule()
+      })
+    }
+
+    schedule()
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [onChanged, registeringKey])
+
+  const togglePreview = useCallback((voice: StudioClonedVoice) => {
+    if (voice.status !== 'ready' || !voice.sampleUrl) return
+    setPreviewError(null)
+    if (playingId === voice.id) {
+      releaseAudio()
+      return
+    }
+    window.dispatchEvent(new CustomEvent(PREVIEW_EVENT, { detail: `clone:${voice.id}` }))
+    releaseAudio()
+    const sourceUrl = voice.sampleUrl
+    const audio = new Audio(sourceUrl)
+    const clearIfCurrent = () => {
+      if (audioRef.current === audio) releaseAudio()
+    }
+    const refreshIfCurrent = () => {
+      if (audioRef.current !== audio) return
+      previewRetryRef.current = { id: voice.id, failedUrl: sourceUrl }
+      releaseAudio()
+      if (mountedRef.current) setPreviewError(`Refreshing the preview for ${voice.name}.`)
+      void onChanged()
+    }
+    audio.onended = clearIfCurrent
+    audio.onerror = refreshIfCurrent
+    audioRef.current = audio
+    audioUrlRef.current = sourceUrl
+    setPlayingId(voice.id)
+    void audio.play().catch(refreshIfCurrent)
+  }, [onChanged, playingId, releaseAudio])
+
+  useEffect(() => {
+    const retry = previewRetryRef.current
+    if (!retry) return
+    const refreshed = localVoices.find((voice) => voice.id === retry.id)
+    if (refreshed?.status !== 'ready' || !refreshed.sampleUrl || refreshed.sampleUrl === retry.failedUrl) return
+    previewRetryRef.current = null
+    setPreviewError(null)
+    togglePreview(refreshed)
+  }, [localVoices, togglePreview])
+
+  const openRename = (voice: StudioClonedVoice) => {
+    setError(null)
+    setRenameVoice(voice)
+    setRenameName(voice.name)
+  }
+
+  const saveRename = async () => {
+    if (!renameVoice) return
+    const name = renameName.trim()
+    if (!name || name.length > 100) {
+      setError('Use a voice name that is 1–100 characters.')
+      return
+    }
+    setBusyId(renameVoice.id)
+    setError(null)
+    try {
+      const response = await fetch(`/api/voices/${renameVoice.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      })
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok || !isSafeVoice(body.voice, renameVoice.id)) {
+        setError(`Could not rename ${renameVoice.name}. Try again.`)
+        return
+      }
+      setLocalVoices((current) => current.map((voice) => voice.id === body.voice.id ? body.voice : voice))
+      setRenameVoice(null)
+      await onChanged().catch(() => undefined)
+    } catch {
+      setError(`Could not rename ${renameVoice.name}. Try again.`)
+    } finally {
+      if (mountedRef.current) setBusyId(null)
+    }
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteVoice) return
+    const removed = deleteVoice
+    if (playingId === removed.id) releaseAudio()
+    deletingIdsRef.current.add(removed.id)
+    setLocalVoices((current) => current.filter((voice) => voice.id !== removed.id))
+    onDeleteStarted?.(removed.id)
+    setDeleteVoice(null)
+    setBusyId(removed.id)
+    setError(null)
+
+    try {
+      const response = await fetch(`/api/voices/${removed.id}`, { method: 'DELETE' })
+      if (!response.ok && response.status !== 404) {
+        throw new Error('delete failed')
+      }
+      deletingIdsRef.current.delete(removed.id)
+      onDeleted?.(removed.id)
+      await onChanged().catch(() => undefined)
+    } catch {
+      deletingIdsRef.current.delete(removed.id)
+      if (mountedRef.current) {
+        setLocalVoices((current) => current.some((voice) => voice.id === removed.id)
+          ? current
+          : [...current, removed].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)))
+        setError(`Could not delete ${removed.name}. The voice was restored; try again.`)
+        onDeleteFailed?.(removed.id)
+      }
+    } finally {
+      if (mountedRef.current) setBusyId(null)
+    }
+  }
+
+  const hasCards = localVoices.length > 0 || Boolean(pendingCloneName)
+
+  return (
+    <section aria-labelledby="my-voices-heading" className="min-w-0 space-y-3 overflow-x-hidden">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 id="my-voices-heading" className="font-display text-lg font-medium text-foreground">My Voices</h2>
+          <p className="text-xs text-muted-foreground">Reusable voices created from your samples.</p>
+        </div>
+        <Button type="button" variant="ghost" onClick={() => onCreate()} className="min-h-[44px] px-3 text-primary">
+          <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" /> New clone
+        </Button>
+      </div>
+
+      {error && !renameVoice && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {previewError && <p role="alert" className="text-sm text-muted-foreground">{previewError}</p>}
+
+      {!hasCards && (
+        <div className="min-w-0 rounded-sm border border-editorial-rule bg-card p-4">
+          <p className="text-sm font-medium text-foreground">Create a reusable voice from a clear 10–60 second sample.</p>
+          <p className="mt-1 text-xs text-muted-foreground">Creation costs 5 credits once. Voiceover generation keeps its normal word price.</p>
+          <Button type="button" onClick={() => onCreate()} className="mt-3 min-h-[44px] w-full whitespace-normal sm:w-auto">
+            Create your first voice — 5 credits
+          </Button>
+        </div>
+      )}
+
+      {hasCards && (
+        <div className="grid min-w-0 grid-cols-1 gap-2">
+          {pendingCloneName && !localVoices.some((voice) => voice.id === pendingCloneId) && (
+            <div data-clone-id={pendingCloneId ?? undefined} className="flex min-w-0 items-center gap-3 rounded-sm border border-editorial-rule bg-card p-3">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium text-foreground">{pendingCloneName}</p>
+                <p className="text-xs text-muted-foreground">Starting voice creation…</p>
+              </div>
+            </div>
+          )}
+
+          {localVoices.map((voice) => {
+            const selected = voice.status === 'ready' && activeCloneId === voice.id
+            return (
+              <article
+                key={voice.id}
+                data-clone-id={voice.id}
+                className={`flex min-w-0 flex-col gap-3 rounded-sm border bg-card p-3 sm:flex-row sm:items-center ${selected ? 'border-primary' : 'border-editorial-rule'}`}
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-sm font-medium text-foreground">{voice.name}</p>
+                  {voice.status === 'registering' && <p className="text-xs text-muted-foreground">Creating · Usually ready in under a minute.</p>}
+                  {voice.status === 'deleting' && <p className="text-xs text-muted-foreground">Deleting…</p>}
+                  {voice.status === 'ready' && <p className="text-xs text-muted-foreground">{selected ? 'Selected' : 'Ready to use'}</p>}
+                  {voice.status === 'failed' && (
+                    <div className="space-y-1">
+                      <p className="text-xs text-destructive">{failureReason(voice)}</p>
+                      <p className="text-xs text-muted-foreground">{failureCopy(voice)}</p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex min-w-0 flex-wrap items-center gap-1 sm:shrink-0">
+                  {voice.status === 'ready' && (
+                    <Button
+                      type="button"
+                      variant={selected ? 'default' : 'outline'}
+                      aria-label={`Select ${voice.name}`}
+                      aria-pressed={selected}
+                      onClick={() => onSelect(voice.id)}
+                      className="min-h-[44px] min-w-[44px]"
+                    >
+                      {selected ? 'Selected' : 'Select'}
+                    </Button>
+                  )}
+                  {voice.status === 'ready' && voice.sampleUrl && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      aria-label={`${playingId === voice.id ? 'Pause' : 'Play'} ${voice.name} sample`}
+                      onClick={() => togglePreview(voice)}
+                      className="h-11 w-11 p-0"
+                    >
+                      {playingId === voice.id ? <Pause className="h-4 w-4" aria-hidden="true" /> : <Play className="h-4 w-4" aria-hidden="true" />}
+                    </Button>
+                  )}
+                  {voice.status === 'failed' && (
+                    <Button type="button" variant="outline" onClick={() => onCreate(voice.name)} aria-label={`Try another sample for ${voice.name}`} className="min-h-[44px] whitespace-normal">
+                      Try another sample
+                    </Button>
+                  )}
+                  {(voice.status === 'ready' || voice.status === 'failed') && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button type="button" variant="ghost" aria-label={`More actions for ${voice.name}`} className="h-11 w-11 p-0" disabled={busyId === voice.id}>
+                          {busyId === voice.id ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <MoreHorizontal className="h-4 w-4" aria-hidden="true" />}
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => openRename(voice)} className="min-h-[44px]"><Pencil aria-hidden="true" /> Rename</DropdownMenuItem>
+                        <DropdownMenuItem onSelect={() => { setError(null); setDeleteVoice(voice) }} className="min-h-[44px] text-destructive focus:text-destructive"><Trash2 aria-hidden="true" /> Delete</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
+                </div>
+              </article>
+            )
+          })}
+        </div>
+      )}
+
+      <Dialog open={Boolean(renameVoice)} onOpenChange={(open) => { if (!open) setRenameVoice(null) }}>
+        <DialogContent className="max-w-md [&>button]:h-11 [&>button]:w-11">
+          <DialogHeader>
+            <DialogTitle className="font-display font-medium">Rename voice</DialogTitle>
+            <DialogDescription>The display name changes; the voice itself is not recreated or charged again.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="voice-library-name">Voice name</Label>
+            <Input id="voice-library-name" value={renameName} onChange={(event) => setRenameName(event.target.value)} maxLength={100} />
+          </div>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setRenameVoice(null)} className="min-h-[44px]">Cancel</Button>
+            <Button type="button" onClick={saveRename} disabled={busyId === renameVoice?.id} className="min-h-[44px]">Save name</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(deleteVoice)} onOpenChange={(open) => { if (!open) setDeleteVoice(null) }}>
+        <DialogContent className="max-w-md [&>button]:h-11 [&>button]:w-11">
+          <DialogHeader>
+            <DialogTitle className="font-display font-medium">Delete {deleteVoice?.name}?</DialogTitle>
+            <DialogDescription>
+              This is permanent. Any workspace using this voice will unlink and fall back to its stock voice. Deletion does not refund the 5-credit creation charge.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setDeleteVoice(null)} className="min-h-[44px]">Cancel</Button>
+            <Button type="button" variant="destructive" onClick={confirmDelete} className="min-h-[44px] whitespace-normal">
+              Delete {deleteVoice?.name} permanently
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </section>
+  )
+}

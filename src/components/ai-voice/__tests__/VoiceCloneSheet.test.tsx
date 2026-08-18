@@ -94,6 +94,7 @@ function Harness(props: Partial<React.ComponentProps<typeof VoiceCloneSheet>> = 
       <button type="button" onClick={() => setOpen(true)}>Open clone sheet</button>
       <VoiceCloneSheet
         open={open}
+        initialName={props.initialName}
         onOpenChange={(next) => {
           setOpen(next)
           props.onOpenChange?.(next)
@@ -157,6 +158,12 @@ afterEach(() => {
 })
 
 describe('VoiceCloneSheet guided flow', () => {
+  it('starts a failed-clone retry with the prior display name but no prior sample', () => {
+    renderSheet({ initialName: 'Maya' })
+    expect(screen.getByLabelText(/voice name/i)).toHaveValue('Maya')
+    expect(screen.queryByText(/maya\.mp3/i)).not.toBeInTheDocument()
+  })
+
   it('does not call the API before the final action', async () => {
     const user = userEvent.setup()
     renderSheet()

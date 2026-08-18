@@ -1,75 +1,175 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { AudioLines, Loader2, Play, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { VoiceCloneSheet, type VoiceCloneCreateAttempt, type VoiceCloneCreateResult } from './VoiceCloneSheet'
 import { VoiceHistoryList } from './VoiceHistoryList'
+import { VoiceLibrary } from './VoiceLibrary'
 import {
   AI_VOICE_MODELS,
   ILMU_TTS_MODEL,
+  STUDIO_CLONE_LIMITS,
   billableWords,
   calculateVoiceCreditCost,
   maxCharsFor,
   type AiVoiceGeneration,
   type VoiceWithSample,
 } from '@/lib/ai/ai-voice-models'
-import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
+import type { StudioClonedVoice, StudioVoiceSelection } from '@/lib/ai/voice-clones'
+
+const PREVIEW_EVENT = 'a47:voice-preview'
 
 interface VoiceStudioProps {
-  voices: VoiceWithSample[]
-  initialClones?: StudioClonedVoice[]
+  stockVoices: VoiceWithSample[]
+  initialClones: StudioClonedVoice[]
   initialGenerations: AiVoiceGeneration[]
 }
 
-export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
+function safeVoice(value: unknown): value is StudioClonedVoice {
+  if (!value || typeof value !== 'object') return false
+  const voice = value as Partial<StudioClonedVoice>
+  return typeof voice.id === 'string'
+    && typeof voice.name === 'string'
+    && ['registering', 'ready', 'failed', 'deleting'].includes(voice.status ?? '')
+    && (voice.sampleDurationSeconds === null || typeof voice.sampleDurationSeconds === 'number')
+    && (voice.sampleUrl === null || typeof voice.sampleUrl === 'string')
+    && typeof voice.creditsCharged === 'number'
+    && typeof voice.creditsRefunded === 'boolean'
+    && (voice.errorCode === null || ['validation', 'provider', 'timeout', 'insufficient_credits', 'credit_indeterminate'].includes(voice.errorCode ?? ''))
+    && (voice.errorMessage === null || typeof voice.errorMessage === 'string')
+    && typeof voice.createdAt === 'string'
+}
+
+function revokeIfObjectUrl(url: string | null) {
+  if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
+}
+
+export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: VoiceStudioProps) {
+  const firstStock = useMemo<StudioVoiceSelection>(() => ({
+    type: 'stock', model: ILMU_TTS_MODEL, voiceId: stockVoices[0]?.id ?? 'voice_1',
+  }), [stockVoices])
   const [generations, setGenerations] = useState<AiVoiceGeneration[]>(initialGenerations)
+  const [clones, setClones] = useState<StudioClonedVoice[]>(initialClones)
+  const [selection, setSelection] = useState<StudioVoiceSelection>(firstStock)
   const [text, setText] = useState('')
-  const [model] = useState(ILMU_TTS_MODEL) // single model at launch; the picker shell is ready for more
-  const [voiceId, setVoiceId] = useState(voices[0]?.id ?? 'voice_1')
   const [submitting, setSubmitting] = useState(false)
   const [playingSample, setPlayingSample] = useState<string | null>(null)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [sheetInitialName, setSheetInitialName] = useState('')
+  const [pendingClone, setPendingClone] = useState<VoiceCloneCreateAttempt | null>(null)
   const sampleAudioRef = useRef<HTMLAudioElement | null>(null)
+  const sampleUrlRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+  const refreshEpochRef = useRef(0)
+  const selectionRevisionRef = useRef(0)
+  const autoSelectRef = useRef<{ cloneId: string; revision: number } | null>(null)
+  const deletionRestoreRef = useRef<{ cloneId: string; revision: number } | null>(null)
 
-  const maxChars = maxCharsFor(model)
-  // The SAME measure the server bills on. Using `countWords` here while the route
-  // charges `billableWords` would show "1 credit" and take 7 for a spaceless script.
-  const wordCount = useMemo(() => billableWords(model, text), [model, text])
-  const creditCost = wordCount > 0 ? calculateVoiceCreditCost(model, wordCount) : 0
-  // Measured on the TRIMMED length, matching what the route caps — otherwise
-  // trailing newlines block a script the server would have accepted.
+  const maxChars = selection.type === 'clone' ? STUDIO_CLONE_LIMITS.maxInputChars : maxCharsFor(selection.model)
+  const wordCount = useMemo(() => billableWords(ILMU_TTS_MODEL, text), [text])
+  const creditCost = wordCount > 0 ? calculateVoiceCreditCost(ILMU_TTS_MODEL, wordCount) : 0
   const trimmedLength = text.trim().length
   const overCap = trimmedLength > maxChars
   const canSubmit = !submitting && wordCount > 0 && !overCap
 
-  // Nothing else stops a preview: the element lives in a ref, not the DOM, so
-  // navigating away mid-clip left it playing over whatever page came next.
+  useEffect(() => setClones(initialClones), [initialClones])
+
+  const stopStockPreview = useCallback(() => {
+    const audio = sampleAudioRef.current
+    sampleAudioRef.current = null
+    if (audio) {
+      audio.onended = null
+      audio.onerror = null
+      audio.pause()
+    }
+    revokeIfObjectUrl(sampleUrlRef.current)
+    sampleUrlRef.current = null
+    if (mountedRef.current) setPlayingSample(null)
+  }, [])
+
   useEffect(() => {
+    mountedRef.current = true
     return () => {
-      sampleAudioRef.current?.pause()
-      sampleAudioRef.current = null
+      mountedRef.current = false
+      stopStockPreview()
+      refreshEpochRef.current += 1
+    }
+  }, [stopStockPreview])
+
+  useEffect(() => {
+    const handleAnotherPreview = (event: Event) => {
+      const token = (event as CustomEvent<string>).detail
+      if (playingSample && token !== `stock:${playingSample}`) stopStockPreview()
+    }
+    window.addEventListener(PREVIEW_EVENT, handleAnotherPreview)
+    return () => window.removeEventListener(PREVIEW_EVENT, handleAnotherPreview)
+  }, [playingSample, stopStockPreview])
+
+  const reconcileAutoSelection = useCallback((nextVoices: StudioClonedVoice[]) => {
+    const pending = autoSelectRef.current
+    if (!pending) return
+    const voice = nextVoices.find((item) => item.id === pending.cloneId)
+    if (voice?.status === 'ready') {
+      if (selectionRevisionRef.current === pending.revision) setSelection({ type: 'clone', cloneId: voice.id })
+      autoSelectRef.current = null
+    } else if (voice?.status === 'failed') {
+      autoSelectRef.current = null
     }
   }, [])
+
+  const refreshVoices = useCallback(async () => {
+    const epoch = ++refreshEpochRef.current
+    try {
+      const response = await fetch('/api/voices')
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok || !Array.isArray(body.voices)) throw new Error('refresh failed')
+      const nextVoices = body.voices.filter(safeVoice)
+      if (!mountedRef.current || epoch !== refreshEpochRef.current) return
+      setClones(nextVoices)
+      reconcileAutoSelection(nextVoices)
+    } catch {
+      if (mountedRef.current && epoch === refreshEpochRef.current) {
+        toast.error('Could not refresh your voices. We will keep trying safely.')
+      }
+    }
+  }, [reconcileAutoSelection])
+
+  useEffect(() => {
+    if (selection.type !== 'clone') return
+    const selected = clones.find((voice) => voice.id === selection.cloneId)
+    if (!selected || selected.status !== 'ready') setSelection(firstStock)
+  }, [clones, firstStock, selection])
+
+  const selectStock = (voiceId: string) => {
+    selectionRevisionRef.current += 1
+    setSelection({ type: 'stock', model: ILMU_TTS_MODEL, voiceId })
+  }
+
+  const selectClone = (cloneId: string) => {
+    selectionRevisionRef.current += 1
+    setSelection({ type: 'clone', cloneId })
+  }
 
   const toggleSample = (voice: VoiceWithSample) => {
     if (!voice.sampleUrl) return
     if (playingSample === voice.id) {
-      sampleAudioRef.current?.pause()
-      setPlayingSample(null)
+      stopStockPreview()
       return
     }
-    sampleAudioRef.current?.pause()
-    const audio = new Audio(voice.sampleUrl)
-    // Every callback checks it is still the CURRENT element before clearing the
-    // indicator. Switching pills quickly otherwise let the superseded clip's late
-    // `onerror`/rejected `play()` turn off the pill for the one now playing.
+    window.dispatchEvent(new CustomEvent(PREVIEW_EVENT, { detail: `stock:${voice.id}` }))
+    stopStockPreview()
+    const sourceUrl = voice.sampleUrl
+    const audio = new Audio(sourceUrl)
     const clearIfCurrent = () => {
-      if (sampleAudioRef.current === audio) setPlayingSample(null)
+      if (sampleAudioRef.current === audio) stopStockPreview()
     }
     audio.onended = clearIfCurrent
     audio.onerror = clearIfCurrent
     sampleAudioRef.current = audio
+    sampleUrlRef.current = sourceUrl
     setPlayingSample(voice.id)
     void audio.play().catch(clearIfCurrent)
   }
@@ -78,18 +178,18 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
     if (!canSubmit) return
     setSubmitting(true)
     try {
-      const res = await fetch('/api/ai-voice', {
+      const response = await fetch('/api/ai-voice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, model, voiceId }),
+        body: JSON.stringify({ text, voice: selection }),
       })
-      const body = await res.json().catch(() => ({}))
-      if (!res.ok) {
+      const body = await response.json().catch(() => ({}))
+      if (!response.ok) {
         toast.error(body.error ?? 'Generation failed')
         return
       }
-      setGenerations((prev) => [{ ...body.generation, audioUrl: body.audioUrl }, ...prev])
-      setText('') // clear for the next job — the script lives on in the library entry
+      setGenerations((current) => [{ ...body.generation, audioUrl: body.audioUrl }, ...current])
+      setText('')
       toast.success('Voiceover ready')
     } catch {
       toast.error('Network error — nothing was generated')
@@ -98,144 +198,159 @@ export function VoiceStudio({ voices, initialGenerations }: VoiceStudioProps) {
     }
   }
 
-  const handleDelete = async (id: string) => {
-    // Snapshot only the ROW being removed, never the whole array.
-    //
-    // The rollback used to restore a `generations` value captured in this
-    // closure, which silently discarded anything added since — a generate that
-    // completed during the request, or another row a concurrent delete had
-    // already removed. Reinserting the single row via a functional update leaves
-    // every other concurrent change intact.
-    const removed = generations.find((g) => g.id === id)
-    setGenerations((g) => g.filter((x) => x.id !== id))
-
+  const handleDeleteGeneration = async (id: string) => {
+    const removed = generations.find((generation) => generation.id === id)
+    setGenerations((current) => current.filter((generation) => generation.id !== id))
     let ok = false
     try {
-      const res = await fetch(`/api/ai-voice/${id}`, { method: 'DELETE' })
-      // A 404 means it is already gone — restoring it would resurrect a row that no
-      // longer exists and that every retry would 404 on again.
-      ok = res.ok || res.status === 404
+      const response = await fetch(`/api/ai-voice/${id}`, { method: 'DELETE' })
+      ok = response.ok || response.status === 404
       if (!ok) {
-        const body = await res.json().catch(() => ({}))
+        const body = await response.json().catch(() => ({}))
         toast.error(body.error ?? 'Could not delete that generation')
       }
     } catch {
       toast.error('Network error — the voiceover was not deleted')
     }
-
     if (!ok && removed) {
-      setGenerations((g) =>
-        g.some((x) => x.id === id)
-          ? g
-          : [...g, removed].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
-      )
+      setGenerations((current) => current.some((generation) => generation.id === id)
+        ? current
+        : [...current, removed].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)))
     }
   }
 
-  const modelConfig = AI_VOICE_MODELS[model]
+  const openCreate = (name = '') => {
+    setSheetInitialName(name)
+    setSheetOpen(true)
+  }
 
-  // KTD4 — no creation sheet and no lifecycle change here. This studio is already a
-  // centred single column with the form above the history and a synchronous generate,
-  // so U10 is sizing only: `<main>`'s own `px-4` is the phone gutter, and the 24px of
-  // inner padding would otherwise leave 240px of content on a 320px screen.
+  const handleCreateStarted = (attempt: VoiceCloneCreateAttempt) => {
+    setPendingClone(attempt)
+    autoSelectRef.current = { cloneId: attempt.cloneId, revision: selectionRevisionRef.current }
+  }
+
+  const handleCreated = (voice: StudioClonedVoice) => {
+    setPendingClone((pending) => pending?.cloneId === voice.id ? null : pending)
+    reconcileAutoSelection([voice])
+    setClones((current) => {
+      return current.some((item) => item.id === voice.id)
+        ? current.map((item) => item.id === voice.id ? voice : item)
+        : [voice, ...current]
+    })
+  }
+
+  const handleCreateFinished = (result: VoiceCloneCreateResult) => {
+    setPendingClone((pending) => pending?.cloneId === result.cloneId ? null : pending)
+    if (result.outcome === 'definitive-failure') autoSelectRef.current = null
+    void refreshVoices()
+  }
+
+  const handleSheetOpenChange = (open: boolean) => {
+    setSheetOpen(open)
+    if (!open) void refreshVoices()
+  }
+
+  const handleCloneDeleted = (id: string) => {
+    if (deletionRestoreRef.current?.cloneId === id) deletionRestoreRef.current = null
+    setClones((current) => current.filter((voice) => voice.id !== id))
+    if (selection.type === 'clone' && selection.cloneId === id) setSelection(firstStock)
+  }
+
+  const handleCloneDeleteStarted = (id: string) => {
+    if (selection.type !== 'clone' || selection.cloneId !== id) return
+    deletionRestoreRef.current = { cloneId: id, revision: selectionRevisionRef.current }
+    setSelection(firstStock)
+  }
+
+  const handleCloneDeleteFailed = (id: string) => {
+    const restore = deletionRestoreRef.current
+    deletionRestoreRef.current = null
+    if (restore?.cloneId === id && restore.revision === selectionRevisionRef.current) {
+      setSelection({ type: 'clone', cloneId: id })
+    }
+  }
+
+  const modelConfig = AI_VOICE_MODELS[ILMU_TTS_MODEL]
+
   return (
     <div className="mx-auto max-w-3xl space-y-6 p-0 lg:space-y-8 lg:p-6">
       <header>
-        <h1 className="font-serif text-2xl text-foreground flex items-center gap-2">
-          <AudioLines className="h-6 w-6" aria-hidden="true" />
-          AI Voice
+        <h1 className="flex items-center gap-2 font-display text-2xl font-medium text-foreground">
+          <AudioLines className="h-6 w-6" aria-hidden="true" /> AI Voice
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Turn text into voice. 1 credit ≈ 1 minute of speech ({modelConfig.wordsPerCredit} words).
         </p>
       </header>
 
-      {/* Model picker — one entry at launch, shell ready for more */}
       <section>
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Model</div>
+        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Model</div>
         <div className="inline-flex items-center gap-1.5 rounded-full border border-primary bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary">
-          {modelConfig.name}
+          {selection.type === 'clone' ? 'Cloned voice' : modelConfig.name}
         </div>
       </section>
 
-      {/* Voice picker with sample playback */}
-      <section>
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Voice</div>
-        <div className="flex flex-wrap gap-2">
-          {voices.map((v) => (
-            // R4 — the pill and both of its controls reach 44px on touch and keep
-            // their cursor-sized boxes from `lg` up.
-            <div
-              key={v.id}
-              className={`inline-flex min-h-[44px] items-center gap-1 rounded-full border pl-3 pr-1.5 py-1 text-xs transition lg:min-h-0 ${
-                voiceId === v.id
-                  ? 'border-primary bg-primary/10 text-primary font-medium'
-                  : 'border-editorial-rule text-muted-foreground hover:border-foreground/40'
-              }`}
-            >
-              <button
-                type="button"
-                onClick={() => setVoiceId(v.id)}
-                aria-pressed={voiceId === v.id}
-                className="min-h-[44px] py-0.5 lg:min-h-0"
-              >
-                {v.label}
-              </button>
-              {v.sampleUrl && (
-                <button
-                  type="button"
-                  aria-label={`Play ${v.label} sample`}
-                  onClick={() => toggleSample(v)}
-                  className="flex h-11 w-11 items-center justify-center rounded-full p-1 hover:bg-primary/10 lg:h-auto lg:w-auto"
-                >
-                  {playingSample === v.id
-                    ? <Square className="h-3 w-3" aria-hidden="true" />
-                    : <Play className="h-3 w-3" aria-hidden="true" />}
-                </button>
-              )}
-            </div>
-          ))}
+      <VoiceLibrary
+        voices={clones}
+        pendingCloneName={pendingClone?.name ?? null}
+        pendingCloneId={pendingClone?.cloneId ?? null}
+        activeCloneId={selection.type === 'clone' ? selection.cloneId : null}
+        onSelect={selectClone}
+        onCreate={openCreate}
+        onChanged={refreshVoices}
+        onDeleteStarted={handleCloneDeleteStarted}
+        onDeleted={handleCloneDeleted}
+        onDeleteFailed={handleCloneDeleteFailed}
+      />
+
+      <section aria-labelledby="stock-voices-heading">
+        <h2 id="stock-voices-heading" className="mb-2 font-display text-lg font-medium text-foreground">Stock Voices</h2>
+        <div className="flex min-w-0 flex-wrap gap-2">
+          {stockVoices.map((voice) => {
+            const selected = selection.type === 'stock' && selection.voiceId === voice.id
+            return (
+              <div key={voice.id} className={`inline-flex min-h-[44px] items-center gap-1 rounded-full border py-1 pl-3 pr-1.5 text-xs transition lg:min-h-0 ${
+                selected ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-editorial-rule text-muted-foreground hover:border-foreground/40'
+              }`}>
+                <button type="button" onClick={() => selectStock(voice.id)} aria-pressed={selected} className="min-h-[44px] py-0.5 lg:min-h-0">{voice.label}</button>
+                {voice.sampleUrl && (
+                  <button type="button" aria-label={`${playingSample === voice.id ? 'Pause' : 'Play'} ${voice.label} sample`} onClick={() => toggleSample(voice)} className="flex h-11 w-11 items-center justify-center rounded-full p-1 hover:bg-primary/10 lg:h-auto lg:w-auto">
+                    {playingSample === voice.id ? <Square className="h-3 w-3" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
+                  </button>
+                )}
+              </div>
+            )
+          })}
         </div>
       </section>
 
-      {/* Script */}
       <section>
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Script</div>
-        <Textarea
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…"
-          minRows={8}
-          maxRows={24}
-          expandLabel="Edit script"
-        />
-        {/* Wraps below `sm`: the word/character line and the credit cost do not fit on
-            one row at 320px, and `justify-between` would otherwise squeeze both. */}
+        <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Script</div>
+        <Textarea value={text} onChange={(event) => setText(event.target.value)} placeholder="Paste or write the script to voice — Bahasa Melayu, English, or both…" minRows={8} maxRows={24} expandLabel="Edit script" />
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className={overCap ? 'text-destructive' : ''}>
-            {wordCount.toLocaleString()} words · {trimmedLength.toLocaleString()}/{maxChars.toLocaleString()} characters
-            {overCap && ' — over the model limit'}
+            {wordCount.toLocaleString()} words · {trimmedLength.toLocaleString()}/{maxChars.toLocaleString()} characters{overCap && ' — over the model limit'}
           </span>
-          <span data-testid="credit-cost" className="font-medium text-foreground">
-            {creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '—'}
-          </span>
+          <span data-testid="credit-cost" className="font-medium text-foreground">{creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '—'}</span>
         </div>
       </section>
 
-      {/* KTD4 — generation is synchronous here, so this in-place spinner IS the feedback
-          mechanism. `aria-busy` states it for anything not reading the label. */}
       <Button onClick={handleGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
-        {submitting ? (
-          <>
-            <Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-            Generating… long scripts can take a few minutes
-          </>
-        ) : (
-          `Generate voiceover${creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`
-        )}
+        {submitting
+          ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
+          : `Generate voiceover${creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`}
       </Button>
 
-      <VoiceHistoryList generations={generations} voices={voices} onDelete={handleDelete} />
+      <VoiceHistoryList generations={generations} voices={stockVoices} onDelete={handleDeleteGeneration} />
+
+      <VoiceCloneSheet
+        open={sheetOpen}
+        initialName={sheetInitialName}
+        onOpenChange={handleSheetOpenChange}
+        onCreateStarted={handleCreateStarted}
+        onCreated={handleCreated}
+        onCreateFinished={handleCreateFinished}
+      />
     </div>
   )
 }

@@ -110,7 +110,7 @@ export default async function AiVoicePage() {
   return (
     <>
       <LowCreditBanner />
-      <VoiceStudio voices={voices} initialClones={clones} initialGenerations={generations} />
+      <VoiceStudio stockVoices={voices} initialClones={clones} initialGenerations={generations} />
     </>
   )
 }

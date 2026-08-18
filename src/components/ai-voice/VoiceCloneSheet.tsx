@@ -49,6 +49,8 @@ export interface VoiceCloneCreateResult {
 
 export interface VoiceCloneSheetProps {
   open: boolean
+  /** Pre-fills a failed clone's display name; audio is always captured again. */
+  initialName?: string
   onOpenChange(open: boolean): void
   /** Called once per durable attempt, before its first request, for an optimistic library card. */
   onCreateStarted(attempt: VoiceCloneCreateAttempt): void
@@ -170,13 +172,14 @@ function safeFailure(
 
 export function VoiceCloneSheet({
   open,
+  initialName = '',
   onOpenChange,
   onCreateStarted,
   onCreated,
   onCreateFinished,
 }: VoiceCloneSheetProps) {
   const [step, setStep] = useState<CloneStep>('name')
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initialName)
   const [sample, setSample] = useState<Sample | null>(null)
   const [transcript, setTranscript] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -201,6 +204,7 @@ export function VoiceCloneSheet({
   const mountedRef = useRef(true)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const openRef = useRef(open)
+  const wasOpenRef = useRef(open)
   openRef.current = open
 
   const resetCapture = useCallback((updateState = true) => {
@@ -255,16 +259,22 @@ export function VoiceCloneSheet({
     retainedAttemptRef.current = null
     resetCapture()
     setStep('name')
-    setName('')
+    setName(initialName)
     setTranscript('')
     setError(null)
     setSubmitting(false)
     setRetainedAttempt(null)
-  }, [resetCapture])
+  }, [initialName, resetCapture])
 
   useEffect(() => {
     if (!open) resetSheet()
   }, [open, resetSheet])
+
+  useEffect(() => {
+    const opening = open && !wasOpenRef.current
+    wasOpenRef.current = open
+    if (opening) setName(initialName)
+  }, [initialName, open])
 
   useEffect(() => {
     if (open) return

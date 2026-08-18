@@ -106,6 +106,9 @@ describe('AI Voice server page clone loading', () => {
     render(await AiVoicePage())
     expect(screen.getByTestId('voice-studio')).toBeInTheDocument()
 
+    expect(studioProps?.stockVoices).toEqual(expect.any(Array))
+    expect(studioProps).not.toHaveProperty('voices')
+
     expect(cloneEq).toHaveBeenCalledWith('publisher_id', USER_ID)
     expect(createSignedUrls).toHaveBeenCalledWith([ownedPath], 3600)
     expect(studioProps?.initialClones).toEqual([

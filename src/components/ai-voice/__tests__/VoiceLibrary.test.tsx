@@ -1,0 +1,228 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
+import { VoiceLibrary } from '../VoiceLibrary'
+
+const play = vi.fn(async () => undefined)
+const pause = vi.fn()
+const audioInstances: MockAudio[] = []
+
+class MockAudio {
+  src: string
+  onended: (() => void) | null = null
+  onerror: (() => void) | null = null
+  play = play
+  pause = pause
+
+  constructor(src: string) {
+    this.src = src
+    audioInstances.push(this)
+  }
+}
+
+function clone(overrides: Partial<StudioClonedVoice> = {}): StudioClonedVoice {
+  return {
+    id: 'clone-1', name: 'Maya', status: 'ready', sampleDurationSeconds: 24,
+    sampleUrl: 'https://signed.example/maya', creditsCharged: 5, creditsRefunded: false,
+    errorCode: null, errorMessage: null, createdAt: '2026-08-18T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function renderLibrary(
+  voices: StudioClonedVoice[] = [],
+  overrides: Partial<React.ComponentProps<typeof VoiceLibrary>> = {},
+) {
+  const props: React.ComponentProps<typeof VoiceLibrary> = {
+    voices,
+    pendingCloneName: null,
+    activeCloneId: null,
+    onSelect: vi.fn(),
+    onCreate: vi.fn(),
+    onChanged: vi.fn(async () => undefined),
+    ...overrides,
+  }
+  return { ...render(<VoiceLibrary {...props} />), props }
+}
+
+describe('VoiceLibrary', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    audioInstances.length = 0
+    vi.stubGlobal('Audio', MockAudio)
+    vi.stubGlobal('fetch', vi.fn())
+  })
+
+  it('shows the five-credit first-voice empty state without hiding the rest of the studio', () => {
+    renderLibrary([])
+    expect(screen.getByRole('button', { name: /create your first voice — 5 credits/i })).toBeVisible()
+    expect(screen.getByText(/10–60 second sample/i)).toBeVisible()
+  })
+
+  it('renders a distinct local creating card', () => {
+    renderLibrary([], { pendingCloneName: 'Maya', pendingCloneId: 'clone-new' })
+    expect(screen.getByText('Maya')).toBeVisible()
+    expect(screen.getByText(/starting voice creation/i)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+  })
+
+  it('never allows a registering clone to be selected', () => {
+    renderLibrary([clone({ status: 'registering', sampleUrl: null })])
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(screen.getByText(/usually ready in under a minute/i)).toBeVisible()
+  })
+
+  it.each([
+    [true, '5 credits returned'],
+    [false, 'could not be returned automatically'],
+  ])('renders only verified refund copy', (creditsRefunded, copy) => {
+    renderLibrary([clone({ status: 'failed', sampleUrl: null, creditsCharged: 5, creditsRefunded, errorCode: 'provider' })])
+    expect(screen.getByText(new RegExp(copy, 'i'))).toBeVisible()
+  })
+
+  it('uses uncertain-charge copy for credit_indeterminate', () => {
+    renderLibrary([clone({ status: 'failed', sampleUrl: null, errorCode: 'credit_indeterminate' })])
+    expect(screen.getByText(/checking your credit charge/i)).toBeVisible()
+    expect(screen.queryByText(/credits returned/i)).not.toBeInTheDocument()
+  })
+
+  it('uses no-charge copy only for a verified zero charge', () => {
+    renderLibrary([clone({ status: 'failed', sampleUrl: null, creditsCharged: 0, errorCode: 'validation' })])
+    expect(screen.getByText(/no credits were charged/i)).toBeVisible()
+  })
+
+  it('selects only a ready clone by its stable record ID', async () => {
+    const onSelect = vi.fn()
+    renderLibrary([clone()], { onSelect })
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    expect(onSelect).toHaveBeenCalledWith('clone-1')
+  })
+
+  it('never renders provider errors, IDs, paths, or transcripts', () => {
+    renderLibrary([clone({
+      status: 'failed', sampleUrl: null, errorCode: 'provider',
+      errorMessage: 'DashScope provider-secret at user/path.wav transcript: private words',
+    })])
+    expect(document.body.textContent).not.toMatch(/DashScope|provider-secret|path\.wav|private words/i)
+  })
+
+  it('renames with PATCH and lets the safe server response win without changing the ID', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      json: async () => ({ voice: clone({ name: 'News host' }) }),
+    })
+    renderLibrary([clone()], { activeCloneId: 'clone-1' })
+
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /rename/i }))
+    const input = screen.getByRole('textbox', { name: /voice name/i })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Client draft')
+    await userEvent.click(screen.getByRole('button', { name: /save name/i }))
+
+    await waitFor(() => expect(screen.getByText('News host')).toBeVisible())
+    expect(fetch).toHaveBeenCalledWith('/api/voices/clone-1', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ name: 'Client draft' }),
+    }))
+    expect(screen.getByRole('button', { name: /select news host/i })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('warns deletion is permanent, unlinks workspaces, and does not refund creation credits', async () => {
+    renderLibrary([clone()])
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    expect(screen.getByText(/workspace.*unlink/i)).toBeVisible()
+    expect(screen.getByText(/does not refund.*5-credit creation charge/i)).toBeVisible()
+    expect(screen.getByRole('button', { name: /delete maya permanently/i })).toHaveClass('min-h-[44px]')
+  })
+
+  it('removes a deleted clone and reports its stable ID', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: true, status: 200, json: async () => ({ success: true }) })
+    const onDeleted = vi.fn()
+    renderLibrary([clone()], { onDeleted })
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
+    await waitFor(() => expect(screen.queryByText('Maya')).not.toBeInTheDocument())
+    expect(onDeleted).toHaveBeenCalledWith('clone-1')
+  })
+
+  it('restores an optimistically removed clone and its selection after delete failure', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: false, status: 502, json: async () => ({ error: 'provider path leaked' }),
+    })
+    renderLibrary([clone()], { activeCloneId: 'clone-1' })
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /select maya/i })).toHaveAttribute('aria-pressed', 'true'))
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not delete maya/i)
+    expect(document.body.textContent).not.toContain('provider path leaked')
+  })
+
+  it('retries a failed clone with its display name and a fresh sample flow', async () => {
+    const onCreate = vi.fn()
+    renderLibrary([clone({ status: 'failed', sampleUrl: null, errorCode: 'validation', creditsCharged: 0 })], { onCreate })
+    await userEvent.click(screen.getByRole('button', { name: /try another sample for maya/i }))
+    expect(onCreate).toHaveBeenCalledWith('Maya')
+  })
+
+  it('plays one preview at a time and cleans up on switch and unmount', async () => {
+    const view = renderLibrary([
+      clone(),
+      clone({ id: 'clone-2', name: 'Rafi', sampleUrl: 'https://signed.example/rafi' }),
+    ])
+    await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
+    await userEvent.click(screen.getByRole('button', { name: /play rafi sample/i }))
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(pause).toHaveBeenCalledTimes(1)
+    view.unmount()
+    expect(pause).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes and retries an expired signed preview without exposing its URL', async () => {
+    const onChanged = vi.fn(async () => undefined)
+    const view = renderLibrary([clone()], { onChanged })
+    await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
+    act(() => audioInstances[0].onerror?.())
+    await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(screen.getByRole('alert')).toHaveTextContent(/refreshing the preview/i)
+    expect(document.body.textContent).not.toContain('https://signed.example/maya')
+    view.rerender(
+      <VoiceLibrary
+        {...view.props}
+        voices={[clone({ sampleUrl: 'https://signed.example/maya-refreshed' })]}
+      />,
+    )
+    await waitFor(() => expect(play).toHaveBeenCalledTimes(2))
+  })
+
+  it('uses bounded polling for durable registering rows and stops after unmount', async () => {
+    vi.useFakeTimers()
+    const onChanged = vi.fn(async () => undefined)
+    const view = renderLibrary([clone({ status: 'registering', sampleUrl: null })], { onChanged })
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(onChanged.mock.calls.length).toBeGreaterThan(0)
+    expect(onChanged.mock.calls.length).toBeLessThanOrEqual(6)
+    const callsAtUnmount = onChanged.mock.calls.length
+    view.unmount()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(onChanged).toHaveBeenCalledTimes(callsAtUnmount)
+    vi.useRealTimers()
+  })
+
+  it('never starts a duplicate poll while the previous refresh is unresolved', async () => {
+    vi.useFakeTimers()
+    let finishRefresh: (() => void) | undefined
+    const onChanged = vi.fn(() => new Promise<void>((resolve) => { finishRefresh = resolve }))
+    const view = renderLibrary([clone({ status: 'registering', sampleUrl: null })], { onChanged })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    finishRefresh?.()
+    view.unmount()
+    vi.useRealTimers()
+  })
+})
