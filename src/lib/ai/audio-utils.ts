@@ -31,19 +31,29 @@ export function parsePcmWav(buffer: ArrayBuffer): PcmWavInfo {
   if (fourCc(bytes, 0) !== 'RIFF' || fourCc(bytes, 8) !== 'WAVE') {
     throw new Error('Invalid PCM WAV: RIFF/WAVE header is missing')
   }
+  const riffEnd = 8 + view.getUint32(4, true)
+  if (riffEnd !== buffer.byteLength) {
+    throw new Error('Invalid PCM WAV: declared RIFF size does not match the buffer boundary')
+  }
 
   let format: Omit<PcmWavInfo, 'dataOffset' | 'dataSize'> | null = null
   let dataOffset = -1
   let dataSize = -1
 
-  for (let offset = 12; offset + 8 <= buffer.byteLength;) {
+  let offset = 12
+  while (offset < riffEnd) {
+    if (offset + 8 > riffEnd) {
+      throw new Error('Invalid PCM WAV: trailing structural bytes do not form a complete chunk')
+    }
     const chunkId = fourCc(bytes, offset)
     const chunkSize = view.getUint32(offset + 4, true)
     const payloadOffset = offset + 8
     const payloadEnd = payloadOffset + chunkSize
-    if (payloadEnd > buffer.byteLength) throw new Error(`Invalid PCM WAV: ${chunkId} chunk is truncated`)
+    const paddedEnd = payloadEnd + (chunkSize % 2)
+    if (paddedEnd > riffEnd) throw new Error(`Invalid PCM WAV: ${chunkId} chunk is truncated`)
 
-    if (chunkId === 'fmt ' && format === null) {
+    if (chunkId === 'fmt ') {
+      if (format !== null) throw new Error('Invalid PCM WAV: duplicate fmt chunk')
       if (chunkSize < 16) throw new Error('Invalid PCM WAV: fmt chunk is incomplete')
       const audioFormat = view.getUint16(payloadOffset, true)
       if (audioFormat !== 1) throw new Error('Invalid PCM WAV: only uncompressed PCM WAV is supported')
@@ -55,12 +65,13 @@ export function parsePcmWav(buffer: ArrayBuffer): PcmWavInfo {
         blockAlign: view.getUint16(payloadOffset + 12, true),
         bitsPerSample: view.getUint16(payloadOffset + 14, true),
       }
-    } else if (chunkId === 'data' && dataOffset === -1) {
+    } else if (chunkId === 'data') {
+      if (dataOffset !== -1) throw new Error('Invalid PCM WAV: duplicate data chunk')
       dataOffset = payloadOffset
       dataSize = chunkSize
     }
 
-    offset = payloadEnd + (chunkSize % 2)
+    offset = paddedEnd
   }
 
   if (!format) throw new Error('Invalid PCM WAV: fmt chunk is missing')
@@ -135,7 +146,6 @@ export function concatenateWavBuffers(buffers: ArrayBuffer[]): ArrayBuffer {
   if (parsed.some((wav) => !formatsMatch(format, wav))) {
     throw new Error('PCM WAV format mismatch: chunks cannot be concatenated')
   }
-  if (buffers.length === 1) return buffers[0]
 
   const totalDataSize = parsed.reduce((sum, wav) => sum + wav.dataSize, 0)
   const result = createPcmWav(format, totalDataSize)
@@ -217,6 +227,18 @@ export function chunkTextForTTS(text: string, maxChars = 500): string[] {
       // Fallback: split at last space
       const lastSpace = segment.lastIndexOf(' ')
       splitAt = lastSpace > 0 ? lastSpace + 1 : maxChars
+      // JavaScript indexes UTF-16 code units. A hard split after a high
+      // surrogate would leave half the code point in each provider request.
+      if (
+        splitAt < remaining.length
+        && splitAt > 0
+        && remaining.charCodeAt(splitAt - 1) >= 0xd800
+        && remaining.charCodeAt(splitAt - 1) <= 0xdbff
+        && remaining.charCodeAt(splitAt) >= 0xdc00
+        && remaining.charCodeAt(splitAt) <= 0xdfff
+      ) {
+        splitAt -= 1
+      }
     }
 
     chunks.push(remaining.slice(0, splitAt).trim())

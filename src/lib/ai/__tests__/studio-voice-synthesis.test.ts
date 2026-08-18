@@ -13,6 +13,7 @@ import {
   synthesizeStudioVoice,
 } from '../studio-voice-synthesis'
 import {
+  chunkTextForTTS,
   concatenateWavBuffers,
   generateSilence,
   parsePcmWav,
@@ -71,6 +72,24 @@ function pcmWav({
   view.setUint32(dataOffset + 4, dataBytes, true)
   bytes.fill(0x3f, dataOffset + 8)
   return buffer
+}
+
+function appendRiffChunk(
+  wav: ArrayBuffer,
+  chunkId: string,
+  payload: Uint8Array,
+  includeInDeclaredSize = true,
+): ArrayBuffer {
+  const paddedPayloadBytes = payload.byteLength + (payload.byteLength % 2)
+  const result = new ArrayBuffer(wav.byteLength + 8 + paddedPayloadBytes)
+  const bytes = new Uint8Array(result)
+  const view = new DataView(result)
+  bytes.set(new Uint8Array(wav))
+  writeFourCc(bytes, wav.byteLength, chunkId)
+  view.setUint32(wav.byteLength + 4, payload.byteLength, true)
+  bytes.set(payload, wav.byteLength + 8)
+  if (includeInDeclaredSize) view.setUint32(4, result.byteLength - 8, true)
+  return result
 }
 
 function expectStudioError(error: unknown, code: StudioVoiceSynthesisError['code']) {
@@ -255,6 +274,48 @@ describe('canonical PCM WAV helpers', () => {
     expect(wavDurationSec(silence)).toBe(0.25)
   })
 
+  it('rejects a duplicate fmt chunk instead of accepting an ambiguous format', () => {
+    const duplicateFmt = appendRiffChunk(pcmWav(), 'fmt ', new Uint8Array(pcmWav(), 20, 16))
+    expect(() => parsePcmWav(duplicateFmt)).toThrow(/duplicate fmt/i)
+  })
+
+  it('rejects a duplicate data chunk instead of silently dropping later audio', () => {
+    const duplicateData = appendRiffChunk(pcmWav(), 'data', new Uint8Array([1, 2, 3, 4]))
+    expect(() => concatenateWavBuffers([pcmWav(), duplicateData])).toThrow(/duplicate data/i)
+  })
+
+  it('rejects a chunk physically present outside the declared RIFF boundary', () => {
+    const outsideRiff = appendRiffChunk(pcmWav(), 'JUNK', new Uint8Array([1, 2, 3, 4]), false)
+    expect(() => parsePcmWav(outsideRiff)).toThrow(/RIFF/i)
+  })
+
+  it('rejects trailing structural bytes outside the declared RIFF boundary', () => {
+    const wav = pcmWav()
+    const withTrailingBytes = new Uint8Array(wav.byteLength + 4)
+    withTrailingBytes.set(new Uint8Array(wav))
+    writeFourCc(withTrailingBytes, wav.byteLength, 'JUNK')
+    expect(() => parsePcmWav(withTrailingBytes.buffer)).toThrow(/RIFF/i)
+  })
+
+  it('validates malformed single-buffer concatenation input', () => {
+    const truncated = pcmWav({ dataBytes: 4 })
+    new DataView(truncated).setUint32(40, 8, true)
+    expect(() => concatenateWavBuffers([truncated])).toThrow(/truncated/i)
+  })
+
+  it('canonicalizes one valid WAV while preserving its duration and audio bytes', () => {
+    const input = pcmWav({ dataBytes: 4_800, junkBytes: 5 })
+    const output = concatenateWavBuffers([input])
+    const view = new DataView(output)
+
+    expect(output.byteLength).toBe(4_844)
+    expect(view.getUint32(4, true)).toBe(4_836)
+    expect(String.fromCharCode(...new Uint8Array(output, 36, 4))).toBe('data')
+    expect(view.getUint32(40, true)).toBe(4_800)
+    expect(new Uint8Array(output, 44, 4)).toEqual(new Uint8Array([0x3f, 0x3f, 0x3f, 0x3f]))
+    expect(wavDurationSec(output)).toBe(0.1)
+  })
+
   it('rejects a non-PCM WAV instead of treating its payload as concatenable PCM', () => {
     const wav = pcmWav()
     new DataView(wav).setUint16(20, 3, true)
@@ -271,5 +332,24 @@ describe('canonical PCM WAV helpers', () => {
     })()],
   ])('rejects a %s mismatch during concatenation', (_field, mismatched) => {
     expect(() => concatenateWavBuffers([pcmWav(), mismatched])).toThrow(/PCM WAV/i)
+  })
+})
+
+describe('Unicode-safe TTS chunking', () => {
+  it.each([
+    ['emoji', `A${'😀'.repeat(300)}`],
+    ['supplementary CJK', `文${'𠀀'.repeat(300)}`],
+  ])('does not split a %s surrogate pair at the hard 500-unit boundary', (_label, input) => {
+    const chunks = chunkTextForTTS(input, 500)
+
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.every((chunk) => chunk.length <= 500)).toBe(true)
+    expect(chunks.join('')).toBe(input)
+    for (const chunk of chunks) {
+      const firstCodeUnit = chunk.charCodeAt(0)
+      const lastCodeUnit = chunk.charCodeAt(chunk.length - 1)
+      expect(firstCodeUnit >= 0xdc00 && firstCodeUnit <= 0xdfff).toBe(false)
+      expect(lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff).toBe(false)
+    }
   })
 })
