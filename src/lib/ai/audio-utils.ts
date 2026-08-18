@@ -200,6 +200,9 @@ export function interleaveWithSilence(
  * Splits at sentence boundaries when possible.
  */
 export function chunkTextForTTS(text: string, maxChars = 500): string[] {
+  if (!Number.isInteger(maxChars) || maxChars < 2) {
+    throw new RangeError('TTS maxChars must be an integer of at least 2')
+  }
   if (text.length <= maxChars) return [text]
 
   const chunks: string[] = []
@@ -239,6 +242,10 @@ export function chunkTextForTTS(text: string, maxChars = 500): string[] {
       ) {
         splitAt -= 1
       }
+    }
+
+    if (splitAt <= 0) {
+      throw new Error('TTS chunking could not make forward progress')
     }
 
     chunks.push(remaining.slice(0, splitAt).trim())

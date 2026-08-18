@@ -336,6 +336,28 @@ describe('canonical PCM WAV helpers', () => {
 })
 
 describe('Unicode-safe TTS chunking', () => {
+  it('rejects maxChars of 1 at the public boundary', () => {
+    expect(() => chunkTextForTTS('x', 1)).toThrow(/integer.*at least 2/i)
+  })
+
+  it.each([
+    ['zero', 0],
+    ['negative', -1],
+    ['fractional', 2.5],
+    ['NaN', Number.NaN],
+    ['infinite', Number.POSITIVE_INFINITY],
+  ])('rejects a %s maxChars value', (_label, maxChars) => {
+    expect(() => chunkTextForTTS('x', maxChars)).toThrow(/integer.*at least 2/i)
+  })
+
+  it('chunks emoji normally at the minimum complete-code-point boundary', () => {
+    const input = '😀'.repeat(2)
+    const chunks = chunkTextForTTS(input, 2)
+
+    expect(chunks).toEqual(['😀', '😀'])
+    expect(chunks.join('')).toBe(input)
+  })
+
   it.each([
     ['emoji', `A${'😀'.repeat(300)}`],
     ['supplementary CJK', `文${'𠀀'.repeat(300)}`],
