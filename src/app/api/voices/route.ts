@@ -18,6 +18,8 @@ import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 const BUCKET = 'voice-clone-samples'
 const PROVIDER_BUDGET_MS = 100_000
+// Longer than this route can stay alive, and equal to the stranded-work cron cadence.
+const SAMPLE_UPLOAD_LEASE_MS = 5 * 60 * 1000
 const COST = VOICE_CLONE_COST
 const SELECT = [
   'id', 'publisher_id', 'name', 'preferred_name', 'dashscope_voice_id', 'dashscope_model',
@@ -204,12 +206,14 @@ export async function POST(request: Request) {
 
   let path = row.ref_audio_path
   if (!path) {
-    if (row.error_message !== VOICE_CLONE_CREATION_MARKER) {
+    if (row.error_message !== VOICE_CLONE_CREATION_MARKER
+      && row.error_message !== VOICE_CLONE_SAMPLE_UPLOAD_MARKER) {
       return failResponse(service, row, 409, 'Voice sample upload is already in progress.')
     }
-    const claim = await service.rpc('claim_voice_clone_sample_upload', {
+    const claim = await service.rpc('claim_or_reclaim_voice_clone_sample_upload', {
       p_clone_id: cloneId,
       p_publisher_id: user.id,
+      p_stale_before: new Date(Date.now() - SAMPLE_UPLOAD_LEASE_MS).toISOString(),
     })
     if (claim.error || !claim.data) {
       if (claim.error) console.error(`[voices] sample upload claim failed for clone ${cloneId}:`, claim.error)

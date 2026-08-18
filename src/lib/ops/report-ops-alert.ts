@@ -13,6 +13,8 @@
  *     quietly-incrementing resolved row is invisible). An 'acked' row stays acked. The reopen is
  *     CAS'd on `status` so a concurrent ack/resolve between the read and the write can't be lost;
  *     a persistent flip-storm force-reopens after bounded retries — a live problem MUST be visible.
+ *   - Returns whether an alert write durably landed. Existing fire-and-forget callers may ignore it;
+ *     leased callers use false to release their claim for retry.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 
@@ -33,7 +35,7 @@ export interface OpsAlertReport {
 export async function reportOpsAlert(
   serviceClient: SupabaseClient,
   report: OpsAlertReport,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const nowIso = new Date().toISOString()
 
@@ -43,7 +45,7 @@ export async function reportOpsAlert(
     const bumpExisting = async (
       existing: { id: string; occurrence_count: number | null; status?: string | null },
       depth = 0,
-    ): Promise<void> => {
+    ): Promise<boolean> => {
       const { data: updated, error: updateError } = await serviceClient
         .from('ops_alerts')
         .update({
@@ -58,7 +60,7 @@ export async function reportOpsAlert(
         .select('id')
       if (updateError) {
         console.error('[reportOpsAlert] alert update failed:', updateError.message)
-        return
+        return false
       }
       if ((updated?.length ?? 0) === 0) {
         // Status changed under us. Re-read + re-apply against the fresh snapshot, bounded. On a
@@ -66,7 +68,7 @@ export async function reportOpsAlert(
         // (unconditional by id): a still-live problem MUST be visible.
         if (depth < CAS_REOPEN_RETRIES) {
           const { data: fresh } = await readExisting()
-          if (fresh) await bumpExisting(fresh, depth + 1)
+          return fresh ? bumpExisting(fresh, depth + 1) : false
         } else {
           const { error: forceError } = await serviceClient
             .from('ops_alerts')
@@ -79,8 +81,10 @@ export async function reportOpsAlert(
             })
             .eq('id', existing.id)
           if (forceError) console.error('[reportOpsAlert] alert force-reopen failed:', forceError.message)
+          return !forceError
         }
       }
+      return true
     }
 
     const readExisting = () =>
@@ -95,12 +99,11 @@ export async function reportOpsAlert(
     if (readError) {
       // Missing table (pre-DDL) lands here too — one log line, never a throw.
       console.error('[reportOpsAlert] alert read failed (alert dropped):', readError.message)
-      return
+      return false
     }
 
     if (existing) {
-      await bumpExisting(existing)
-      return
+      return bumpExisting(existing)
     }
 
     const { error: insertError } = await serviceClient.from('ops_alerts').insert({
@@ -116,15 +119,19 @@ export async function reportOpsAlert(
         const { data: winner, error: retryError } = await readExisting()
         if (retryError || !winner) {
           console.error('[reportOpsAlert] alert race-retry failed:', retryError?.message ?? 'row vanished')
+          return false
         } else {
-          await bumpExisting(winner)
+          return bumpExisting(winner)
         }
       } else {
         console.error('[reportOpsAlert] alert insert failed (alert dropped):', insertError.message)
+        return false
       }
     }
+    return true
   } catch (err) {
     // Absolute backstop: alerting must never break (or mask) the calling path.
     console.error('[reportOpsAlert] threw (alert dropped):', err instanceof Error ? err.message : err)
+    return false
   }
 }

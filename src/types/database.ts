@@ -6131,6 +6131,24 @@ export type Database = {
         Args: { p_clone_id: string; p_publisher_id: string }
         Returns: boolean
       }
+      claim_or_reclaim_voice_clone_sample_upload: {
+        Args: { p_clone_id: string; p_publisher_id: string; p_stale_before: string }
+        Returns: boolean
+      }
+      claim_stale_voice_clone_provider_alerts: {
+        Args: {
+          p_alert_claim_stale_before: string
+          p_limit?: number
+          p_provider_stale_before: string
+        }
+        Returns: {
+          attempt_marker: string
+          attempt_updated_at: string
+          id: string
+          preferred_name: string
+          publisher_id: string
+        }[]
+      }
       refund_credit: {
         Args: {
           p_description?: string

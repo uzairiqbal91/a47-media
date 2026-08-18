@@ -214,6 +214,103 @@ describe('consumer voice clone credit migration', () => {
     expect(privileges).toEqual({ anon: false, authenticated: false, service_role: true })
   })
 
+  it('keeps the recovery claim and stale-alert batch service-only', async () => {
+    const privileges = await asAdmin((db) => db.query<{
+      proname: string
+      anon: boolean
+      authenticated: boolean
+      service_role: boolean
+    }>(
+      `SELECT p.proname,
+         has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+         has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated,
+         has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_role
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public'
+         AND p.proname IN (
+           'claim_or_reclaim_voice_clone_sample_upload',
+           'claim_stale_voice_clone_provider_alerts'
+         )
+       ORDER BY p.proname`,
+    ))
+    expect(privileges.rows).toEqual([
+      {
+        proname: 'claim_or_reclaim_voice_clone_sample_upload',
+        anon: false,
+        authenticated: false,
+        service_role: true,
+      },
+      {
+        proname: 'claim_stale_voice_clone_provider_alerts',
+        anon: false,
+        authenticated: false,
+        service_role: true,
+      },
+    ])
+  })
+
+  it('rejects a fresh sample claim but atomically reclaims it after the lease expires', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const publisherId = await seedUser(db)
+      const { rows: [clone] } = await db.query<{ id: string }>(
+        `INSERT INTO cloned_voices
+           (publisher_id, name, preferred_name, status, credits_charged, error_message)
+         VALUES ($1, 'Maya', 'a47_lease', 'registering', 0, 'voice_clone_sample_upload_started')
+         RETURNING id`,
+        [publisherId],
+      )
+      return { publisherId, cloneId: clone.id }
+    })
+    const result = await asRole('service_role', fixture.publisherId, async (db) => {
+      const fresh = await db.query<{ claim_or_reclaim_voice_clone_sample_upload: boolean }>(
+        `SELECT claim_or_reclaim_voice_clone_sample_upload($1, $2, now() - interval '5 minutes')`,
+        [fixture.cloneId, fixture.publisherId],
+      )
+      await db.query(`UPDATE cloned_voices SET updated_at = now() - interval '10 minutes' WHERE id = $1`, [fixture.cloneId])
+      const stale = await db.query<{ claim_or_reclaim_voice_clone_sample_upload: boolean }>(
+        `SELECT claim_or_reclaim_voice_clone_sample_upload($1, $2, now() - interval '5 minutes')`,
+        [fixture.cloneId, fixture.publisherId],
+      )
+      return { fresh: fresh.rows[0].claim_or_reclaim_voice_clone_sample_upload, stale: stale.rows[0].claim_or_reclaim_voice_clone_sample_upload }
+    })
+    expect(result).toEqual({ fresh: false, stale: true })
+  })
+
+  it('claims stale provider alerts in durable pages so the second page advances past 25', async () => {
+    const publisherId = await asAdmin(async (db) => {
+      const id = await seedUser(db)
+      await db.query(
+        `INSERT INTO cloned_voices
+           (publisher_id, name, preferred_name, status, credits_charged, error_message, updated_at)
+         SELECT $1, 'Maya', 'a47_page_' || n, 'registering', 0,
+                'provider_registration_started', now() - interval '30 minutes'
+           FROM generate_series(1, 30) AS n`,
+        [id],
+      )
+      return id
+    })
+    const pages = await asRole('service_role', publisherId, async (db) => {
+      const first = await db.query(
+        `SELECT * FROM claim_stale_voice_clone_provider_alerts(
+           now() - interval '15 minutes', now() - interval '5 minutes', 25
+         )`,
+      )
+      const second = await db.query(
+        `SELECT * FROM claim_stale_voice_clone_provider_alerts(
+           now() - interval '15 minutes', now() - interval '5 minutes', 25
+         )`,
+      )
+      const markers = await db.query<{ count: string }>(
+        `SELECT count(*) FROM cloned_voices
+          WHERE publisher_id = $1 AND error_message = 'provider_reconciliation_alerting'`,
+        [publisherId],
+      )
+      return { first: first.rowCount, second: second.rowCount, claimed: Number(markers.rows[0].count) }
+    })
+    expect(pages).toEqual({ first: 25, second: 5, claimed: 30 })
+  })
+
   it('atomically grants one sample-upload claim while a concurrent caller waits', async () => {
     const fixture = await asAdmin(async (db) => {
       const publisherId = await seedUser(db)

@@ -20,5 +20,8 @@ lifecycle marker, known provider voice ID, and the required action.
 The existing `reap-stranded-tasks` cron now detects stale provider-attempt markers and emits this alert
 without waiting for another POST. Task 3 overlaps only by consuming the exported lifecycle markers to
 reconcile ledger/provider/storage state and perform cleanup; it should reuse this detection surface
-rather than add a second scan. The post-provider/pre-coordinate-persistence crash window cannot be made
+rather than add a second scan. The cron leases rows through `provider_reconciliation_alerting`, moves
+successful deliveries to `provider_reconciliation_alerted`, and returns failed deliveries to the attempt
+marker; an expired alerting lease is reclaimable after five minutes. Sample-upload claims use the same
+five-minute lease rule, which is longer than the route's lifetime. The post-provider/pre-coordinate-persistence crash window cannot be made
 fully idempotent until DashScope offers a supported deterministic-name lookup or create idempotency key.

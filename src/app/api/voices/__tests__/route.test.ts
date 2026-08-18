@@ -217,7 +217,7 @@ beforeEach(() => {
   deductResult = { data: 25, error: null }
   mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
   mockRpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
-    if (name === 'claim_voice_clone_sample_upload') {
+    if (name === 'claim_voice_clone_sample_upload' || name === 'claim_or_reclaim_voice_clone_sample_upload') {
       if (sampleClaimBarrier) {
         await new Promise<void>((resolve) => {
           sampleClaimWaiters.push(resolve)
@@ -225,12 +225,16 @@ beforeEach(() => {
         })
       }
       const row = rows.get(String(args.p_clone_id))
+      const staleClaim = row?.error_message === 'voice_clone_sample_upload_started'
+        && typeof args.p_stale_before === 'string'
+        && String(row.updated_at) < args.p_stale_before
       if (row && row.publisher_id === args.p_publisher_id
         && row.status === 'registering'
-        && row.error_message === 'voice_clone_creation_started'
+        && (row.error_message === 'voice_clone_creation_started' || staleClaim)
         && !row.ref_audio_path
         && !row.dashscope_voice_id) {
         row.error_message = 'voice_clone_sample_upload_started'
+        row.updated_at = new Date().toISOString()
         return { data: true, error: null }
       }
       return { data: false, error: null }
@@ -520,9 +524,45 @@ describe('POST /api/voices', () => {
     expect(rows.get(CLONE_ID)?.status).toBe('ready')
   })
 
+  it('keeps a fresh sample-upload claim in progress without uploading or enrolling', async () => {
+    rows.set(CLONE_ID, cloneRow({
+      error_message: 'voice_clone_sample_upload_started',
+      ref_audio_path: null,
+      updated_at: new Date().toISOString(),
+    }))
+
+    const response = await POST(cloneRequest())
+
+    expect(response.status).toBe(409)
+    expect(objects.size).toBe(0)
+    expect(mockRegister).not.toHaveBeenCalled()
+    expect(mockDeduct).not.toHaveBeenCalled()
+  })
+
+  it('atomically reclaims one stale post-claim crash and creates one provider voice', async () => {
+    rows.set(CLONE_ID, cloneRow({
+      error_message: 'voice_clone_sample_upload_started',
+      ref_audio_path: null,
+      updated_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+    }))
+    sampleClaimBarrier = true
+
+    const [first, second] = await Promise.all([POST(cloneRequest()), POST(cloneRequest())])
+
+    expect([first.status, second.status]).toContain(200)
+    expect(mockRegister).toHaveBeenCalledTimes(1)
+    expect(mockDeduct).toHaveBeenCalledTimes(1)
+    expect(objects.size).toBe(1)
+    expect(rows.get(CLONE_ID)?.status).toBe('ready')
+  })
+
   it('never overwrites an existing object while resuming a missing-path clone', async () => {
     const path = `${USER_ID}/clones/${CLONE_ID}/original.mp3`
-    rows.set(CLONE_ID, cloneRow({ error_message: 'voice_clone_creation_started', ref_audio_path: null }))
+    rows.set(CLONE_ID, cloneRow({
+      error_message: 'voice_clone_sample_upload_started',
+      ref_audio_path: null,
+      updated_at: new Date(Date.now() - 10 * 60_000).toISOString(),
+    }))
     objects.set(`voice-clone-samples/${path}`, new Uint8Array([9, 9, 9]))
 
     const response = await POST(cloneRequest())

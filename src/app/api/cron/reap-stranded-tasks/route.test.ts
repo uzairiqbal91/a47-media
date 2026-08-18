@@ -136,6 +136,40 @@ function makeClient() {
   Object.assign(state, concurrentRunStates)
 
   return {
+    async rpc(name: string, args: Record<string, unknown>) {
+      if (name !== 'claim_stale_voice_clone_provider_alerts') {
+        return { data: null, error: { message: `unexpected RPC ${name}` } }
+      }
+      const providerCutoff = String(args.p_provider_stale_before)
+      const alertCutoff = String(args.p_alert_claim_stale_before)
+      const limit = Number(args.p_limit)
+      const candidates = strandedCloneAttempts
+        .filter((row) => row.status === 'registering' && row.dashscope_voice_id === null)
+        .filter((row) => (
+          row.error_message === 'provider_registration_started' && String(row.updated_at) < providerCutoff
+        ) || (
+          row.error_message === 'provider_reconciliation_alerting' && String(row.updated_at) < alertCutoff
+        ))
+        .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
+        .slice(0, limit)
+      const now = new Date().toISOString()
+      return {
+        data: candidates.map((row) => {
+          const attemptUpdatedAt = row.updated_at
+          const attemptMarker = row.error_message
+          row.error_message = 'provider_reconciliation_alerting'
+          row.updated_at = now
+          return {
+            id: row.id,
+            publisher_id: row.publisher_id,
+            preferred_name: row.preferred_name,
+            attempt_marker: attemptMarker,
+            attempt_updated_at: attemptUpdatedAt,
+          }
+        }),
+        error: null,
+      }
+    },
     from(table: string) {
       const sweep: Sweep = { table, filters: [], update: null }
       sweeps.push(sweep)
@@ -244,6 +278,10 @@ function makeClient() {
               if (filter.op === 'eq') rows = rows.filter((row) => row[filter.column] === filter.value)
               if (filter.op === 'is') rows = rows.filter((row) => row[filter.column] === filter.value)
               if (filter.op === 'lt') rows = rows.filter((row) => String(row[filter.column]) < String(filter.value))
+            }
+            if (sweep.update) {
+              for (const row of rows) Object.assign(row, sweep.update)
+              return Promise.resolve(onOk({ data: rows, error: null }))
             }
             const order = sweep.filters.find((f) => f.op === 'order' && f.column === 'updated_at')
             if (order) rows = [...rows].sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
@@ -386,7 +424,7 @@ beforeEach(() => {
   mockRefundVoice.mockReset()
   mockRefundVoice.mockResolvedValue(true)
   mockReportOps.mockReset()
-  mockReportOps.mockResolvedValue(undefined)
+  mockReportOps.mockResolvedValue(true)
   process.env.CRON_SECRET = SECRET
 })
 afterEach(() => {
@@ -1091,6 +1129,75 @@ describe('consumer voice-clone provider-attempt detection', () => {
         runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
       }),
     })
+  })
+
+  it('advances beyond the oldest 25 stale attempts without alerting successful claims twice', async () => {
+    strandedCloneAttempts = Array.from({ length: 30 }, (_, index) => ({
+      id: `clone-${index}`,
+      publisher_id: 'publisher-1',
+      preferred_name: `a47_batch_${index}`,
+      status: 'registering',
+      error_message: 'provider_registration_started',
+      dashscope_voice_id: null,
+      updated_at: minutesAgo(60 - index),
+    }))
+
+    const first = await GET(req(`Bearer ${SECRET}`))
+    const second = await GET(req(`Bearer ${SECRET}`))
+
+    expect((await first.json()).reaped.cloneProviderAttemptsAlerted).toBe(25)
+    expect((await second.json()).reaped.cloneProviderAttemptsAlerted).toBe(5)
+    expect(mockReportOps).toHaveBeenCalledTimes(30)
+    expect(new Set(mockReportOps.mock.calls.map((call) => call[1].dedupeKey)).size).toBe(30)
+    expect(strandedCloneAttempts.every((row) => row.error_message === 'provider_reconciliation_alerted')).toBe(true)
+  })
+
+  it('returns a failed alert claim to the retryable marker and delivers it on the next tick', async () => {
+    strandedCloneAttempts = [{
+      id: 'clone-alert-retry',
+      publisher_id: 'publisher-1',
+      preferred_name: 'a47_alert_retry',
+      status: 'registering',
+      error_message: 'provider_registration_started',
+      dashscope_voice_id: null,
+      updated_at: minutesAgo(30),
+    }]
+    mockReportOps.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    const first = await GET(req(`Bearer ${SECRET}`))
+    expect((await first.json()).reaped.cloneProviderAttemptsAlerted).toBe(0)
+    expect(strandedCloneAttempts[0].error_message).toBe('provider_registration_started')
+
+    const second = await GET(req(`Bearer ${SECRET}`))
+    expect((await second.json()).reaped.cloneProviderAttemptsAlerted).toBe(1)
+    expect(strandedCloneAttempts[0].error_message).toBe('provider_reconciliation_alerted')
+    expect(mockReportOps).toHaveBeenCalledTimes(2)
+  })
+
+  it('reclaims an expired alert-delivery lease but leaves a fresh claim alone', async () => {
+    strandedCloneAttempts = [{
+      id: 'clone-alert-crash',
+      publisher_id: 'publisher-1',
+      preferred_name: 'a47_alert_crash',
+      status: 'registering',
+      error_message: 'provider_reconciliation_alerting',
+      dashscope_voice_id: null,
+      updated_at: minutesAgo(10),
+    }, {
+      id: 'clone-alert-live',
+      publisher_id: 'publisher-1',
+      preferred_name: 'a47_alert_live',
+      status: 'registering',
+      error_message: 'provider_reconciliation_alerting',
+      dashscope_voice_id: null,
+      updated_at: minutesAgo(2),
+    }]
+
+    const response = await GET(req(`Bearer ${SECRET}`))
+
+    expect((await response.json()).reaped.cloneProviderAttemptsAlerted).toBe(1)
+    expect(strandedCloneAttempts[0].error_message).toBe('provider_reconciliation_alerted')
+    expect(strandedCloneAttempts[1].error_message).toBe('provider_reconciliation_alerting')
   })
 })
 

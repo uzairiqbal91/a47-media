@@ -32,7 +32,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
-import { VOICE_CLONE_PROVIDER_ATTEMPT_MARKER } from '@/lib/ai/voice-clones'
+import {
+  VOICE_CLONE_PROVIDER_ALERTED_MARKER,
+  VOICE_CLONE_PROVIDER_ALERTING_MARKER,
+  VOICE_CLONE_PROVIDER_ATTEMPT_MARKER,
+} from '@/lib/ai/voice-clones'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import {
@@ -148,6 +152,7 @@ const STRANDED_VOICE_BATCH = envInt('STRANDED_VOICE_BATCH', 25)
 /** Detect only: Task 3 owns reconciliation, cleanup, and any proven-credit refund. */
 const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES', 15) * 60 * 1000
 const STRANDED_CLONE_PROVIDER_BATCH = envInt('STRANDED_CLONE_PROVIDER_BATCH', 25)
+const STRANDED_CLONE_ALERT_LEASE_MS = 5 * 60 * 1000
 
 /** The `generating` runs sweep, bounded for the same reason. */
 const STRANDED_RUNS_BATCH = envInt('STRANDED_RUNS_BATCH', 100)
@@ -421,21 +426,21 @@ export async function GET(request: NextRequest) {
    */
   let cloneProviderAttemptsAlerted = 0
   const cloneProviderCutoff = new Date(Date.now() - STRANDED_CLONE_PROVIDER_AFTER_MS).toISOString()
-  const { data: strandedCloneAttempts, error: cloneAttemptReadError } = await client
-    .from('cloned_voices')
-    .select('id, publisher_id, preferred_name, error_message, updated_at')
-    .eq('status', 'registering')
-    .eq('error_message', VOICE_CLONE_PROVIDER_ATTEMPT_MARKER)
-    .is('dashscope_voice_id', null)
-    .lt('updated_at', cloneProviderCutoff)
-    .order('updated_at', { ascending: true })
-    .limit(STRANDED_CLONE_PROVIDER_BATCH)
+  const alertLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_ALERT_LEASE_MS).toISOString()
+  const { data: strandedCloneAttempts, error: cloneAttemptReadError } = await client.rpc(
+    'claim_stale_voice_clone_provider_alerts',
+    {
+      p_provider_stale_before: cloneProviderCutoff,
+      p_alert_claim_stale_before: alertLeaseCutoff,
+      p_limit: STRANDED_CLONE_PROVIDER_BATCH,
+    },
+  )
 
   if (cloneAttemptReadError) {
     console.error('[reap-stranded] voice-clone provider-attempt read failed:', cloneAttemptReadError.message)
   }
   for (const row of strandedCloneAttempts ?? []) {
-    await reportOpsAlert(client, {
+    const alerted = await reportOpsAlert(client, {
       kind: 'voice_clone_provider_reconciliation',
       dedupeKey: row.preferred_name,
       message: `Provider enrollment ${row.preferred_name} requires reconciliation`,
@@ -443,12 +448,27 @@ export async function GET(request: NextRequest) {
         cloneId: row.id,
         publisherId: row.publisher_id,
         preferredName: row.preferred_name,
-        lifecycleMarker: row.error_message,
+        lifecycleMarker: row.attempt_marker,
         action: 'Search DashScope by preferred_name, then attach or delete the result before retrying.',
         runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
       },
     })
-    cloneProviderAttemptsAlerted++
+    const retryTimestamp = new Date(Date.parse(cloneProviderCutoff) - 1).toISOString()
+    const { error: finishAlertError } = await client
+      .from('cloned_voices')
+      .update({
+        error_message: alerted ? VOICE_CLONE_PROVIDER_ALERTED_MARKER : VOICE_CLONE_PROVIDER_ATTEMPT_MARKER,
+        updated_at: alerted ? new Date().toISOString() : retryTimestamp,
+      })
+      .eq('id', row.id)
+      .eq('publisher_id', row.publisher_id)
+      .eq('status', 'registering')
+      .eq('error_message', VOICE_CLONE_PROVIDER_ALERTING_MARKER)
+      .is('dashscope_voice_id', null)
+    if (finishAlertError) {
+      console.error(`[reap-stranded] voice-clone alert finalization failed for ${row.id}:`, finishAlertError.message)
+    }
+    if (alerted) cloneProviderAttemptsAlerted++
   }
 
   /**
