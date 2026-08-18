@@ -64,9 +64,15 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const sampleUrlRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
   const refreshEpochRef = useRef(0)
+  const refreshAbortRef = useRef<AbortController | null>(null)
+  const refreshCycleRef = useRef<{
+    promise: Promise<void>
+    resolve: () => void
+    running: boolean
+    queued: boolean
+  } | null>(null)
   const selectionRevisionRef = useRef(0)
   const autoSelectRef = useRef<{ cloneId: string; revision: number } | null>(null)
-  const deletionRestoreRef = useRef<{ cloneId: string; revision: number } | null>(null)
 
   const maxChars = selection.type === 'clone' ? STUDIO_CLONE_LIMITS.maxInputChars : maxCharsFor(selection.model)
   const wordCount = useMemo(() => billableWords(ILMU_TTS_MODEL, text), [text])
@@ -96,6 +102,11 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       mountedRef.current = false
       stopStockPreview()
       refreshEpochRef.current += 1
+      refreshAbortRef.current?.abort()
+      refreshAbortRef.current = null
+      const cycle = refreshCycleRef.current
+      refreshCycleRef.current = null
+      cycle?.resolve()
     }
   }, [stopStockPreview])
 
@@ -120,10 +131,12 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     }
   }, [])
 
-  const refreshVoices = useCallback(async () => {
+  const runVoiceRefresh = useCallback(async () => {
     const epoch = ++refreshEpochRef.current
+    const controller = new AbortController()
+    refreshAbortRef.current = controller
     try {
-      const response = await fetch('/api/voices')
+      const response = await fetch('/api/voices', { signal: controller.signal })
       const body = await response.json().catch(() => ({}))
       if (!response.ok || !Array.isArray(body.voices)) throw new Error('refresh failed')
       const nextVoices = body.voices.filter(safeVoice)
@@ -131,11 +144,47 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       setClones(nextVoices)
       reconcileAutoSelection(nextVoices)
     } catch {
-      if (mountedRef.current && epoch === refreshEpochRef.current) {
+      if (!controller.signal.aborted && mountedRef.current && epoch === refreshEpochRef.current) {
         toast.error('Could not refresh your voices. We will keep trying safely.')
       }
+    } finally {
+      if (refreshAbortRef.current === controller) refreshAbortRef.current = null
     }
   }, [reconcileAutoSelection])
+
+  const refreshVoices = useCallback((): Promise<void> => {
+    const activeCycle = refreshCycleRef.current
+    if (activeCycle) {
+      // Same-tick callers share the scheduled request. Callers arriving during the
+      // request collapse into one trailing refresh for the newest durable state.
+      if (activeCycle.running) activeCycle.queued = true
+      return activeCycle.promise
+    }
+
+    let resolveCycle: () => void = () => undefined
+    const promise = new Promise<void>((resolve) => { resolveCycle = resolve })
+    const cycle = { promise, resolve: resolveCycle, running: false, queued: false }
+    refreshCycleRef.current = cycle
+
+    queueMicrotask(() => {
+      if (refreshCycleRef.current !== cycle || !mountedRef.current) {
+        cycle.resolve()
+        return
+      }
+      cycle.running = true
+      void (async () => {
+        do {
+          cycle.queued = false
+          await runVoiceRefresh()
+        } while (mountedRef.current && refreshCycleRef.current === cycle && cycle.queued)
+      })().finally(() => {
+        if (refreshCycleRef.current === cycle) refreshCycleRef.current = null
+        cycle.resolve()
+      })
+    })
+
+    return promise
+  }, [runVoiceRefresh])
 
   useEffect(() => {
     if (selection.type !== 'clone') return
@@ -251,23 +300,13 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   }
 
   const handleCloneDeleted = (id: string) => {
-    if (deletionRestoreRef.current?.cloneId === id) deletionRestoreRef.current = null
     setClones((current) => current.filter((voice) => voice.id !== id))
     if (selection.type === 'clone' && selection.cloneId === id) setSelection(firstStock)
   }
 
   const handleCloneDeleteStarted = (id: string) => {
     if (selection.type !== 'clone' || selection.cloneId !== id) return
-    deletionRestoreRef.current = { cloneId: id, revision: selectionRevisionRef.current }
     setSelection(firstStock)
-  }
-
-  const handleCloneDeleteFailed = (id: string) => {
-    const restore = deletionRestoreRef.current
-    deletionRestoreRef.current = null
-    if (restore?.cloneId === id && restore.revision === selectionRevisionRef.current) {
-      setSelection({ type: 'clone', cloneId: id })
-    }
   }
 
   const modelConfig = AI_VOICE_MODELS[ILMU_TTS_MODEL]
@@ -300,7 +339,6 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
         onChanged={refreshVoices}
         onDeleteStarted={handleCloneDeleteStarted}
         onDeleted={handleCloneDeleted}
-        onDeleteFailed={handleCloneDeleteFailed}
       />
 
       <section aria-labelledby="stock-voices-heading">
@@ -309,12 +347,12 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
           {stockVoices.map((voice) => {
             const selected = selection.type === 'stock' && selection.voiceId === voice.id
             return (
-              <div key={voice.id} className={`inline-flex min-h-[44px] items-center gap-1 rounded-full border py-1 pl-3 pr-1.5 text-xs transition lg:min-h-0 ${
-                selected ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-editorial-rule text-muted-foreground hover:border-foreground/40'
+              <div key={voice.id} className={`inline-flex min-h-[44px] items-center gap-1 rounded-full border py-1 pl-3 pr-1.5 text-xs transition ${
+                selected ? 'border-primary bg-primary/10 font-medium text-primary' : 'border-border text-muted-foreground hover:border-foreground/40'
               }`}>
-                <button type="button" onClick={() => selectStock(voice.id)} aria-pressed={selected} className="min-h-[44px] py-0.5 lg:min-h-0">{voice.label}</button>
+                <button type="button" onClick={() => selectStock(voice.id)} aria-pressed={selected} className="min-h-[44px] min-w-[44px] py-0.5">{voice.label}</button>
                 {voice.sampleUrl && (
-                  <button type="button" aria-label={`${playingSample === voice.id ? 'Pause' : 'Play'} ${voice.label} sample`} onClick={() => toggleSample(voice)} className="flex h-11 w-11 items-center justify-center rounded-full p-1 hover:bg-primary/10 lg:h-auto lg:w-auto">
+                  <button type="button" aria-label={`${playingSample === voice.id ? 'Pause' : 'Play'} ${voice.label} sample`} onClick={() => toggleSample(voice)} className="flex h-11 w-11 items-center justify-center rounded-full p-1 hover:bg-primary/10">
                     {playingSample === voice.id ? <Square className="h-3 w-3" aria-hidden="true" /> : <Play className="h-3 w-3" aria-hidden="true" />}
                   </button>
                 )}

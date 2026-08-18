@@ -107,10 +107,10 @@ describe('VoiceLibrary', () => {
     expect(document.body.textContent).not.toMatch(/DashScope|provider-secret|path\.wav|private words/i)
   })
 
-  it('renames with PATCH and lets the safe server response win without changing the ID', async () => {
+  it('renames with PATCH, preserves the signed preview across a null PATCH URL, and keeps the ID', async () => {
     ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
-      json: async () => ({ voice: clone({ name: 'News host' }) }),
+      json: async () => ({ voice: clone({ name: 'News host', sampleUrl: null }) }),
     })
     renderLibrary([clone()], { activeCloneId: 'clone-1' })
 
@@ -126,6 +126,7 @@ describe('VoiceLibrary', () => {
       method: 'PATCH', body: JSON.stringify({ name: 'Client draft' }),
     }))
     expect(screen.getByRole('button', { name: /select news host/i })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /play news host sample/i })).toBeVisible()
   })
 
   it('warns deletion is permanent, unlinks workspaces, and does not refund creation credits', async () => {
@@ -148,16 +149,21 @@ describe('VoiceLibrary', () => {
     expect(onDeleted).toHaveBeenCalledWith('clone-1')
   })
 
-  it('restores an optimistically removed clone and its selection after delete failure', async () => {
+  it('keeps durable deleting truth and stock fallback after cleanup fails', async () => {
+    const onChanged = vi.fn(async () => undefined)
+    const onDeleteStarted = vi.fn()
     ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: false, status: 502, json: async () => ({ error: 'provider path leaked' }),
     })
-    renderLibrary([clone()], { activeCloneId: 'clone-1' })
+    renderLibrary([clone()], { activeCloneId: 'clone-1', onChanged, onDeleteStarted })
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
     await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /select maya/i })).toHaveAttribute('aria-pressed', 'true'))
-    expect(screen.getByRole('alert')).toHaveTextContent(/could not delete maya/i)
+    await waitFor(() => expect(screen.getByRole('button', { name: /retry cleanup for maya/i })).toBeVisible())
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(screen.getByText(/deletion cleanup needs another try/i)).toBeVisible()
+    expect(onDeleteStarted).toHaveBeenCalledWith('clone-1')
+    expect(onChanged).toHaveBeenCalledTimes(1)
     expect(document.body.textContent).not.toContain('provider path leaked')
   })
 
@@ -181,7 +187,7 @@ describe('VoiceLibrary', () => {
     expect(pause).toHaveBeenCalledTimes(2)
   })
 
-  it('refreshes and retries an expired signed preview without exposing its URL', async () => {
+  it('allows only one automatic signed-preview refresh across changing URLs', async () => {
     const onChanged = vi.fn(async () => undefined)
     const view = renderLibrary([clone()], { onChanged })
     await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
@@ -196,19 +202,46 @@ describe('VoiceLibrary', () => {
       />,
     )
     await waitFor(() => expect(play).toHaveBeenCalledTimes(2))
+    act(() => audioInstances[1].onerror?.())
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/select play to try again/i))
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    view.rerender(
+      <VoiceLibrary
+        {...view.props}
+        voices={[clone({ sampleUrl: 'https://signed.example/maya-third' })]}
+      />,
+    )
+    expect(play).toHaveBeenCalledTimes(2)
+    await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
+    expect(play).toHaveBeenCalledTimes(3)
   })
 
-  it('uses bounded polling for durable registering rows and stops after unmount', async () => {
+  it('uses exactly six terminal polling attempts and stops after unmount', async () => {
     vi.useFakeTimers()
     const onChanged = vi.fn(async () => undefined)
     const view = renderLibrary([clone({ status: 'registering', sampleUrl: null })], { onChanged })
-    await vi.advanceTimersByTimeAsync(31_000)
-    expect(onChanged.mock.calls.length).toBeGreaterThan(0)
-    expect(onChanged.mock.calls.length).toBeLessThanOrEqual(6)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(onChanged).toHaveBeenCalledTimes(6)
     const callsAtUnmount = onChanged.mock.calls.length
     view.unmount()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(onChanged).toHaveBeenCalledTimes(callsAtUnmount)
+    vi.useRealTimers()
+  })
+
+  it('coalesces a visibility storm into one poll attempt and one timer', async () => {
+    vi.useFakeTimers()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    const onChanged = vi.fn(async () => undefined)
+    const view = renderLibrary([clone({ status: 'registering', sampleUrl: null })], { onChanged })
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(onChanged).not.toHaveBeenCalled()
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    for (let index = 0; index < 12; index += 1) document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(onChanged).toHaveBeenCalledTimes(1)
+    view.unmount()
     vi.useRealTimers()
   })
 
@@ -224,5 +257,42 @@ describe('VoiceLibrary', () => {
     finishRefresh?.()
     view.unmount()
     vi.useRealTimers()
+  })
+
+  it('keeps every library action at least 44px without desktop shrink overrides', async () => {
+    renderLibrary([clone()])
+    const actions = [
+      screen.getByRole('button', { name: /new clone/i }),
+      screen.getByRole('button', { name: /select maya/i }),
+      screen.getByRole('button', { name: /play maya sample/i }),
+      screen.getByRole('button', { name: /more actions for maya/i }),
+    ]
+    for (const action of actions) {
+      expect(action.className).toMatch(/(?:min-h-\[44px\]|h-11)/)
+      expect(action.className).not.toMatch(/lg:(?:min-h-0|h-auto|w-auto)/)
+    }
+  })
+
+  it('keeps the 320px library, menu, and dialog structurally overflow-safe', async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 320 })
+    renderLibrary([clone()])
+    const section = screen.getByRole('heading', { name: 'My Voices' }).closest('section')
+    const card = document.querySelector('article[data-clone-id="clone-1"]')
+    expect(section).toHaveClass('min-w-0', 'overflow-x-hidden')
+    expect(card).toHaveClass('min-w-0', 'flex-col')
+    expect(section?.innerHTML).not.toMatch(/(?:min-w|w)-\[(?!44px)/)
+
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    expect(screen.getByRole('menuitem', { name: /rename/i })).toHaveClass('min-h-[44px]')
+    await userEvent.click(screen.getByRole('menuitem', { name: /rename/i }))
+    expect(screen.getByRole('dialog')).toHaveClass('w-full', 'max-w-md')
+    expect(screen.getByRole('textbox', { name: /voice name/i })).toHaveClass('min-h-[44px]')
+  })
+
+  it('uses the product semantic border token throughout the library', () => {
+    renderLibrary([clone()])
+    const section = screen.getByRole('heading', { name: 'My Voices' }).closest('section')
+    expect(section?.innerHTML).not.toContain('border-editorial-rule')
+    expect(document.querySelector('article[data-clone-id="clone-1"]')).toHaveClass('border-border')
   })
 })
