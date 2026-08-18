@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { toast } from 'sonner'
 import { Loader2, Mic } from 'lucide-react'
 import { Label } from '@/components/ui/label'
@@ -11,15 +12,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { VoiceManager } from '@/components/voices/VoiceManager'
-import type { ClonedVoice } from '@/types/database'
+import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
 
 /**
  * Brand Setup · Cloned voices (dashboard-consolidation, Jul 2026 — R8/R9).
  *
- * Folds cloned-voice management into the workspace Brand Setup: link a READY cloned voice to THIS
+ * Links a READY cloned voice to THIS
  * workspace's brand kit (`brand_kits.cloned_voice_id`, the field the agent reads via
- * `loadBrandIdentity().tts`), and create/manage/remove clones inline via the reused {@link VoiceManager}.
+ * `loadBrandIdentity().tts`). Clone creation and management live only in AI Voice.
  *
  * Cloned-voice list scoping is publisher-level (`/api/voices`) by design: a staff publisher's clones
  * are theirs to link into any of their workspaces. Stock voices are untouched — they stay in the
@@ -29,23 +29,10 @@ import type { ClonedVoice } from '@/types/database'
 const NONE = '__none__'
 
 export function WorkspaceClonedVoices({ workspaceId }: { workspaceId: string }) {
-  const [voices, setVoices] = useState<ClonedVoice[]>([])
+  const [voices, setVoices] = useState<StudioClonedVoice[]>([])
   const [linkedId, setLinkedId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-
-  const loadVoices = useCallback(async () => {
-    try {
-      const res = await fetch('/api/voices')
-      if (res.ok) {
-        const data = await res.json()
-        const list: ClonedVoice[] = data.voices || data || []
-        setVoices(Array.isArray(list) ? list : [])
-      }
-    } catch (err) {
-      console.error('[WorkspaceClonedVoices] load voices error:', err)
-    }
-  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -57,7 +44,7 @@ export function WorkspaceClonedVoices({ workspaceId }: { workspaceId: string }) 
         ])
         if (!cancelled && voicesRes.ok) {
           const data = await voicesRes.json()
-          const list: ClonedVoice[] = data.voices || data || []
+          const list: StudioClonedVoice[] = data.voices || data || []
           setVoices(Array.isArray(list) ? list : [])
         }
         if (!cancelled && kitRes.ok) {
@@ -111,7 +98,10 @@ export function WorkspaceClonedVoices({ workspaceId }: { workspaceId: string }) 
       </div>
       <p className="font-sans text-sm text-muted-foreground">
         Link one of your cloned voices as this workspace&apos;s brand voice — the agent uses it for
-        narration. Create and manage your clones below.
+        narration. Create, rename, and delete voices in{' '}
+        <Link href="/dashboard/ai-voice" className="font-medium text-primary hover:text-primary/80">
+          AI Voice
+        </Link>.
       </p>
 
       <div className="max-w-sm space-y-1.5">
@@ -139,12 +129,10 @@ export function WorkspaceClonedVoices({ workspaceId }: { workspaceId: string }) 
         )}
         {!loading && readyVoices.length === 0 && (
           <p className="font-sans text-xs text-muted-foreground">
-            No ready cloned voices yet — create one below to link it.
+            No ready cloned voices yet. Create one in AI Voice, then return here to link it.
           </p>
         )}
       </div>
-
-      <VoiceManager onVoicesChanged={loadVoices} />
     </section>
   )
 }

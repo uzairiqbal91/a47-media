@@ -75,6 +75,40 @@ describe('VoiceHistoryList refund state', () => {
   })
 })
 
+describe('VoiceHistoryList voice snapshots and downloads', () => {
+  it('keeps the cloned voice label after the clone is renamed or deleted', () => {
+    show(gen({ voice_id: 'clone-1', voice_label: 'Maya' }))
+
+    expect(screen.getByText(/Maya · 2 words/)).toBeInTheDocument()
+  })
+
+  it('falls back to the stock roster for a legacy row without a snapshot', () => {
+    show(gen({ voice_label: null }))
+
+    expect(screen.getByText(/Female 1 · 2 words/)).toBeInTheDocument()
+  })
+
+  it('falls back to the stored voice id when a legacy voice is no longer in the roster', () => {
+    show(gen({ voice_id: 'legacy-voice', voice_label: null }))
+
+    expect(screen.getByText(/legacy-voice · 2 words/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['publisher/generation.wav', 'Download WAV', 'voiceover-gen-1.wav'],
+    ['publisher/generation.mp3', 'Download MP3', 'voiceover-gen-1.mp3'],
+  ])('uses the stored output extension for %s', (storagePath, label, filename) => {
+    show(gen({
+      status: 'completed',
+      storage_path: storagePath,
+      audioUrl: 'https://signed.example/audio',
+      error_message: null,
+    }))
+
+    expect(screen.getByLabelText(label)).toHaveAttribute('download', filename)
+  })
+})
+
 /**
  * ENG-303 U10 — the library has to read on a phone without losing a control (R23).
  *

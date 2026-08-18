@@ -15,9 +15,11 @@ import {
   type AiVoiceGeneration,
   type VoiceWithSample,
 } from '@/lib/ai/ai-voice-models'
+import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
 
 interface VoiceStudioProps {
   voices: VoiceWithSample[]
+  initialClones?: StudioClonedVoice[]
   initialGenerations: AiVoiceGeneration[]
 }
 
