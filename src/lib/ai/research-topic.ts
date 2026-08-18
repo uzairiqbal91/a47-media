@@ -13,9 +13,28 @@ import {
   verifySources,
   createByteBudget,
   EXCERPT_MAX_CHARS,
+  MAX_BATCH_BYTES,
+  PER_SOURCE_TIMEOUT_MS,
+  type ByteBudget,
   type VerifiedSource,
   type VerifySourcesResult,
 } from '@/lib/ai/verify-sources'
+import {
+  NEWS_DEFAULT_WINDOW_DAYS,
+  formatDateInTimezone,
+  nextLadderStep,
+  resolveTimezone,
+  windowStartDate,
+  windowStartInstant,
+  type WindowDays,
+} from '@/lib/ai/recency-window'
+// Type-only in the other direction — `research-ranking.ts` imports `SearchedSource` from here with
+// `import type`, which is erased, so this pair has no runtime cycle.
+import {
+  rankSearchedSurvivors,
+  researchRecencySourceRecords,
+  type RankedSource,
+} from '@/lib/ai/research-ranking'
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
 import { readOperatorUrls, type OperatorUrlRead } from '@/lib/ai/read-operator-url'
@@ -130,6 +149,26 @@ export interface ResearchedArticle {
     excerpt_chars: number
     pinned?: true
   }>
+  /**
+   * ENG-335 R12 — the recency window this run actually searched under, present on EVERY success.
+   *
+   * Not only on widened runs: the agent has to be able to answer "how far back did you look?" on a
+   * follow-up turn, and it has to be able to size a `widen_search` request against a real number
+   * rather than a guess. A field that appears only when something went unusually is a field the model
+   * cannot reason about when nothing did.
+   */
+  recency: {
+    /** Days the operator's words asked for. Null means no window bound this search. */
+    requested_days: number | null
+    /** Days the search finished on — larger than `requested_days` exactly when it widened. */
+    effective_days: number | null
+    widened: boolean
+    /** Newest publish date seen among the candidates, dated or not. Null when nothing was dated. */
+    newest_source_date: string | null
+    posture: ResearchPosture
+    /** True when the operator's own time words forced news mode over the workspace default (R13). */
+    forced_news: boolean
+  }
   /** URLs the operator supplied that were read and pinned, in paste order. Empty for a plain topic. */
   pinned_urls: string[]
   /**
@@ -230,6 +269,13 @@ interface TavilySearchOptions {
   includeRawContent?: boolean
   /** Drop results whose relevance `score` is below this floor. Results with NO score are kept. */
   scoreFloor?: number
+  /**
+   * ENG-335 R6 — the window's date floor as `YYYY-MM-DD`. Opt-in per caller and spread in
+   * conditionally, so the brand-research request stays byte-for-byte what it was: a soft
+   * prompt-level preference for recent coverage is not a substitute for a real date bound, but
+   * neither may the bound leak onto a caller that never asked for one.
+   */
+  startDate?: string | null
 }
 
 /**
@@ -251,8 +297,41 @@ export async function tavilySearch(
   topic: 'general' | 'news' = 'general',
   options: TavilySearchOptions = {},
 ): Promise<WebSource[] | null> {
+  return (await tavilySearchWithStatus(query, topic, options)).sources
+}
+
+/**
+ * Why an outage and an empty window cannot share one `null` (ENG-335 KTD3).
+ *
+ * `tavilySearch` collapses "no API key", "the request failed", and "the search legitimately matched
+ * nothing" into a single `null`. That was harmless while every caller's next move was the same — fall
+ * through to Grok — and became load-bearing the moment the widening ladder existed: an EMPTY WINDOW
+ * is precisely the ladder's trigger and must widen, while a DOWN PROVIDER must not climb four rungs
+ * of a ladder it cannot answer. Same value, opposite correct behaviours.
+ *
+ * So the status comes out separately and `tavilySearch` stays exactly what it was for every existing
+ * caller, including the byte-identical brand-research request.
+ */
+export type TavilySearchStatus =
+  /** Results came back. */
+  | 'ok'
+  /** The provider answered and matched nothing — for a windowed search, an empty window. */
+  | 'empty'
+  /** No key, a transport failure, or a non-2xx — the provider did not answer at all. */
+  | 'unavailable'
+
+export interface TavilySearchOutcome {
+  sources: WebSource[] | null
+  status: TavilySearchStatus
+}
+
+export async function tavilySearchWithStatus(
+  query: string,
+  topic: 'general' | 'news' = 'general',
+  options: TavilySearchOptions = {},
+): Promise<TavilySearchOutcome> {
   const key = process.env.TAVILY_API_KEY
-  if (!key) return null
+  if (!key) return { sources: null, status: 'unavailable' }
   try {
     const resp = await fetch(TAVILY_ENDPOINT, {
       method: 'POST',
@@ -264,11 +343,12 @@ export async function tavilySearch(
         topic,
         // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
         ...(options.includeRawContent ? { include_raw_content: true } : {}),
+        ...(options.startDate ? { start_date: options.startDate } : {}),
       }),
       // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
       signal: AbortSignal.timeout(TAVILY_TIMEOUT_MS),
     })
-    if (!resp.ok) return null
+    if (!resp.ok) return { sources: null, status: 'unavailable' }
     const data = (await resp.json()) as {
       results?: Array<{
         title?: string
@@ -297,9 +377,11 @@ export async function tavilySearch(
         ...(typeof r.score === 'number' ? { score: r.score } : {}),
         key_facts: [],
       }))
-    return sources.length > 0 ? sources : null
+    return sources.length > 0
+      ? { sources, status: 'ok' }
+      : { sources: null, status: 'empty' }
   } catch {
-    return null
+    return { sources: null, status: 'unavailable' }
   }
 }
 
@@ -325,11 +407,17 @@ function isHttpUrl(value: unknown): value is string {
  */
 async function grokSearch(
   topic: string,
-  options: { timeout?: number; maxRetries?: number; posture?: ResearchPosture } = {},
+  options: {
+    timeout?: number
+    maxRetries?: number
+    posture?: ResearchPosture
+    /** ENG-335 R6 — the effective window as concrete dates. Null/absent when no window binds. */
+    window?: { startDate: string; endDate: string } | null
+  } = {},
 ): Promise<WebSource[] | null> {
-  const { posture = 'current_news', ...completionOptions } = options
+  const { posture = 'current_news', window, ...completionOptions } = options
   const raw = await callOpenRouter(
-    topicResearchSystemPrompt(posture),
+    topicResearchSystemPrompt(posture, window),
     `Research this topic thoroughly: ${topic}`,
     // Bounded per-caller: the research route passes a short timeout + a single retry so a Tavily
     // outage that falls through here fails FAST and graceful; brand deep-research passes nothing and
@@ -377,18 +465,77 @@ type VerifyResearchCandidates = (args: {
   topic: string
   model: string
   budget?: Parameters<typeof verifySources>[0]['budget']
+  /** ENG-335 KTD3 — the caller's absolute deadline, threaded down as an abort + a per-source cap. */
+  signal?: AbortSignal
+  perSourceTimeoutMs?: number
 }) => Promise<VerifySourcesResult>
 
 interface VerifiedResearchFallbackDeps {
-  tavily: typeof tavilySearch
+  tavily: typeof tavilySearchWithStatus
   grok: typeof grokSearch
   verify: VerifyResearchCandidates
 }
 
+/**
+ * ENG-335 — a survivor plus the two facts the ranking and the audit record need about WHERE it came
+ * from (R9, R10 / KTD4).
+ *
+ * `provider` separates the primary and fallback populations: R9's undated rules bind only the primary
+ * provider's results, and ENG-338 has to be able to tell one population from the other in the
+ * persisted record. `providerIndex` is captured BEFORE any re-ordering — it is the frozen baseline
+ * the study measures our ranking against, so it must be the provider's own position, not ours.
+ */
+export interface SearchedSource extends VerifiedSource {
+  provider: 'tavily' | 'grok'
+  providerIndex: number
+}
+
+/** What a caller asks the search to run under (R6). Every field is the caller's, none is inferred. */
+export interface ResearchWindowRequest {
+  /** What the operator's words asked for, in days. Null means no window at all. */
+  requestedDays: WindowDays
+  /** What the search STARTS at, after the model's widen clamp has been applied. */
+  effectiveDays: WindowDays
+  /** The IANA zone the date floor is computed in (R14). */
+  timezone: string
+  /** Injected clock — the whole window is testable at a fixed instant. */
+  now: Date
+}
+
+/** What the search reports back about the window it actually ran under (R12). */
+export interface ResearchWindowOutcome {
+  requestedDays: WindowDays
+  effectiveDays: WindowDays
+  /** True when the ladder had to climb — the operator must be told (R5, R12). */
+  widened: boolean
+  /** The newest publish date SEEN, survivor or not. Null when nothing dated was ever returned. */
+  newestSourceDate: string | null
+  /** The ladder ran all the way to its unbounded rung and still found nothing. */
+  ladderExhausted: boolean
+  /** The deadline or the byte budget stopped the ladder before its last rung. */
+  stoppedEarly: boolean
+}
+
 export interface VerifiedResearchFallbackResult {
-  verified: VerifiedSource[]
+  verified: SearchedSource[]
   /** True when at least one backend returned candidates and verification completed definitively. */
   hadDefinitiveVerdict: boolean
+  window: ResearchWindowOutcome
+}
+
+/** The identity two ladder rungs compare candidates on, so a rerun does not re-judge the same page. */
+function judgeKey(url: string): string {
+  return canonicalizePastedUrl(url) || url
+}
+
+/** Newest of two ISO-ish date strings, tolerating the garbage a provider can put in the field. */
+function newerDate(a: string | null, b: string | null | undefined): string | null {
+  if (!b) return a
+  const parsed = Date.parse(b)
+  if (Number.isNaN(parsed)) return a
+  if (!a) return b
+  const current = Date.parse(a)
+  return Number.isNaN(current) || parsed > current ? b : a
 }
 
 /**
@@ -397,38 +544,77 @@ export interface VerifiedResearchFallbackResult {
  * try Grok before reporting no survivors. Both attempts spend the SAME byte budget, preserving the
  * per-invocation network bound.
  *
+ * ── ENG-335: the window and the widening ladder (R5, R6 / KTD3) ──
+ * The search now runs under a real date bound, and an EMPTY WINDOW WIDENS INSIDE THIS CALL rather
+ * than being handed back to the model to retry. Three existing facts make model-driven retry-as-widen
+ * unworkable: `checkRateLimit` counts calls (five per minute per user), every successful call
+ * persists a new `news` row and moves the turn's recorded article identity, and the model gets no
+ * retry signal it could branch on. So the ladder is server-side and bounded here.
+ *
+ * WHAT EACH RUNG COSTS. A rung re-runs only the SEARCH — cheap, one HTTP call. Verification is the
+ * expensive half (up to eight fetches of attacker-chosen pages plus eight judge calls), so it is the
+ * half the deadline and the byte budget gate, and a URL judged at one rung is never re-judged at a
+ * wider one. That asymmetry is why the ladder can afford to climb at all.
+ *
+ * WHAT A STOP OWES THE OPERATOR. Stopping early must not degrade into "nothing found": before it
+ * reports, the ladder runs ONE unbounded search-only probe purely to learn the newest date that
+ * exists. "Nothing in the last 48 hours; the newest coverage is from March 2025" is a usable answer.
+ * "No sources" is the answer that let a 17-month-old story pass as recent in the first place.
+ *
  * Exported only to make the provider transition independently regression-testable.
  */
 export async function findVerifiedResearchSources(
   query: string,
   topic: string,
-  budget: Parameters<typeof verifySources>[0]['budget'],
+  budget: ByteBudget,
   // Posture is REQUIRED, not defaulted. This helper replaced an inline call site that already
   // varied the Tavily search type, the score floor and the Grok prompt by posture; a default here
   // would have let an evergreen request be researched as breaking news with no visible symptom.
   posture: ResearchPosture,
+  // The window and the deadline are required for the same reason, one ticket later: a defaulted
+  // window is an unwindowed search wearing the shape of a windowed one, and a defaulted deadline is
+  // a ladder that does not know which route's ceiling it is climbing under.
+  window: ResearchWindowRequest,
+  deadlineAt: number,
   deps: VerifiedResearchFallbackDeps = {
-    tavily: tavilySearch,
+    tavily: tavilySearchWithStatus,
     grok: grokSearch,
     verify: verifySources,
   },
 ): Promise<VerifiedResearchFallbackResult> {
   let hadDefinitiveVerdict = false
+  let newestSourceDate: string | null = null
+  const judged = new Set<string>()
+
+  const noteDates = (candidates: readonly WebSource[]): void => {
+    for (const candidate of candidates) {
+      newestSourceDate = newerDate(newestSourceDate, candidate.published_date)
+    }
+  }
 
   const verifyProvider = async (
     provider: 'tavily' | 'grok',
     candidates: WebSource[] | null,
-  ): Promise<VerifiedSource[]> => {
+    indexOf: (candidate: WebSource) => number | undefined,
+  ): Promise<SearchedSource[]> => {
     if (!candidates?.length) {
       console.info('[researchTopic] provider returned no candidates', { provider })
       return []
     }
 
+    // The verify half is the only half that spends real money and real wall clock, so it is the only
+    // half the deadline binds. `verifySources` already accepts both knobs (an abort signal that does
+    // not cover dns.lookup, plus a per-source deadline that does).
+    const remainingMs = deadlineAt - Date.now()
     const result = await deps.verify({
       candidates,
       topic,
       model: HAIKU_MODEL,
       budget,
+      signal: AbortSignal.timeout(Math.max(1_000, remainingMs)),
+      ...(remainingMs < PER_SOURCE_TIMEOUT_MS
+        ? { perSourceTimeoutMs: Math.max(1_000, remainingMs) }
+        : {}),
     })
     if (!result.outage) hadDefinitiveVerdict = true
 
@@ -440,24 +626,98 @@ export async function findVerifiedResearchSources(
       outage: result.outage,
       urls: candidates.map((candidate) => candidate.url),
     })
-    return result.verified
+    // The provider's own position where we can identify the candidate, and otherwise the position it
+    // came back in. NOT `?? 0`: zero is a REAL position, so a fallback of zero silently collides with
+    // the provider's first result and reorders the set around it.
+    return result.verified.map((sv, index) => ({
+      ...sv,
+      provider,
+      providerIndex: indexOf(sv.candidate) ?? index,
+    }))
   }
 
-  const tavilyCandidates = await deps.tavily(
+  const searchAt = async (days: WindowDays) => await deps.tavily(
     query,
     posture === 'evergreen' ? 'general' : 'news',
     {
       includeRawContent: true,
       ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
+      startDate: windowStartDate(days, window.timezone, window.now),
     },
   )
-  const tavilyVerified = await verifyProvider('tavily', tavilyCandidates)
-  if (tavilyVerified.length > 0) {
-    return { verified: tavilyVerified, hadDefinitiveVerdict }
+
+  /** Is there budget left to VERIFY another round? Search itself is never gated on this. */
+  const canVerifyMore = () => budget.used < MAX_BATCH_BYTES && Date.now() < deadlineAt
+
+  let effectiveDays = window.effectiveDays
+  let widened = false
+  let stoppedEarly = false
+  let ladderExhausted = false
+  let providerUnavailable = false
+  let verified: SearchedSource[] = []
+
+  for (;;) {
+    const outcome = await searchAt(effectiveDays)
+    if (outcome.status === 'unavailable') {
+      // The provider did not answer. Climbing a ladder it cannot answer would spend four rungs to
+      // learn the same thing, so hand straight to the fallback at the window we are on (KTD3).
+      providerUnavailable = true
+      break
+    }
+    const candidates = outcome.sources ?? []
+    if (candidates.length > 0) {
+      noteDates(candidates)
+      const positions = new Map(candidates.map((candidate, index) => [candidate.url, index]))
+      const fresh = candidates.filter((candidate) => !judged.has(judgeKey(candidate.url)))
+      if (fresh.length > 0) {
+        if (!canVerifyMore()) {
+          stoppedEarly = true
+          break
+        }
+        for (const candidate of fresh) judged.add(judgeKey(candidate.url))
+        verified = await verifyProvider('tavily', fresh, (c) => positions.get(c.url))
+        if (verified.length > 0) break
+      }
+    }
+
+    const next = nextLadderStep(effectiveDays)
+    if (next === undefined) {
+      ladderExhausted = true
+      break
+    }
+    if (!canVerifyMore()) {
+      stoppedEarly = true
+      break
+    }
+    effectiveDays = next
+    widened = true
+  }
+
+  // R5's honesty clause. A stop that never reached the unbounded rung still owes the operator the
+  // date of the newest thing that exists — one search, no verification, no budget spent on fetches.
+  if (verified.length === 0 && effectiveDays !== null && !providerUnavailable) {
+    const probe = await searchAt(null)
+    if (probe.sources?.length) noteDates(probe.sources)
+  }
+
+  if (verified.length > 0) {
+    return {
+      verified,
+      hadDefinitiveVerdict,
+      window: {
+        requestedDays: window.requestedDays,
+        effectiveDays,
+        widened,
+        newestSourceDate,
+        ladderExhausted: false,
+        stoppedEarly: false,
+      },
+    }
   }
 
   console.info('[researchTopic] falling back to Grok', {
-    reason: tavilyCandidates?.length ? 'zero_verified_survivors' : 'no_candidates',
+    reason: providerUnavailable ? 'provider_unavailable' : 'zero_verified_survivors',
+    effectiveDays,
   })
   let grokCandidates: WebSource[] | null = null
   try {
@@ -465,14 +725,58 @@ export async function findVerifiedResearchSources(
       timeout: GROK_FALLBACK_TIMEOUT_MS,
       maxRetries: 1,
       posture,
+      // R6 — the fallback gets the window as CONCRETE DATES in its prompt, not the soft "prefer
+      // recent" line it used to carry. A prompt-level preference is not a date bound; that is the
+      // whole finding this ticket rests on.
+      window: grokWindowInstruction(effectiveDays, window),
     })
   } catch (error) {
     console.warn('[researchTopic] Grok fallback failed', {
       error: error instanceof Error ? error.message : 'unknown_error',
     })
   }
-  const grokVerified = await verifyProvider('grok', grokCandidates)
-  return { verified: grokVerified, hadDefinitiveVerdict }
+  if (grokCandidates?.length) noteDates(grokCandidates)
+
+  // The fallback has no date parameter, so the window is enforced on its RESULTS: a dated result
+  // outside the window is dropped. An UNDATED one survives (R9's explicit exemption) — Grok returns
+  // almost nothing dated, so dropping undated results here would delete the fallback entirely and
+  // turn every Tavily miss into a refusal.
+  const windowFloor = windowStartInstant(effectiveDays, window.now)
+  const inWindow = grokCandidates?.filter((candidate) => {
+    if (!windowFloor || !candidate.published_date) return true
+    const published = Date.parse(candidate.published_date)
+    return Number.isNaN(published) || published >= windowFloor.getTime()
+  }) ?? null
+
+  const grokPositions = new Map((inWindow ?? []).map((candidate, index) => [candidate.url, index]))
+  const grokVerified = await verifyProvider('grok', inWindow, (c) => grokPositions.get(c.url))
+  return {
+    verified: grokVerified,
+    hadDefinitiveVerdict,
+    window: {
+      requestedDays: window.requestedDays,
+      effectiveDays,
+      widened,
+      newestSourceDate,
+      ladderExhausted: grokVerified.length === 0 && ladderExhausted,
+      stoppedEarly: grokVerified.length === 0 && stoppedEarly,
+    },
+  }
+}
+
+/**
+ * The window as two concrete dates for the fallback's prompt, or null when nothing binds.
+ *
+ * Dates rather than "the last N days" because the model has no reliable idea what today is — the
+ * same root cause this whole ticket addresses, one layer along.
+ */
+function grokWindowInstruction(
+  days: WindowDays,
+  window: ResearchWindowRequest,
+): { startDate: string; endDate: string } | null {
+  const startDate = windowStartDate(days, window.timezone, window.now)
+  if (!startDate) return null
+  return { startDate, endDate: formatDateInTimezone(window.now, window.timezone) }
 }
 
 /**
@@ -844,11 +1148,63 @@ export function buildCorroborationQuery(topic: string, pinned: VerifiedSource[])
     : query
 }
 
+/**
+ * R5's terminal message: the ladder ran out and nothing survived.
+ *
+ * NAMES TWO THINGS the old string named neither of: how far back we actually looked, and the date of
+ * the newest thing that exists on the topic. "We couldn't verify reliable sources" is true of a
+ * genuinely uncovered subject and equally true of a subject whose coverage is simply older than the
+ * operator asked for — and only the second is something they can act on. This is the same shape as
+ * the pinned-read refusal above: say what happened, then say what they can do.
+ */
+function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): string {
+  const looked = outcome.effectiveDays === null
+    ? 'with no date limit at all'
+    : `going back ${outcome.effectiveDays} day${outcome.effectiveDays === 1 ? '' : 's'}`
+  const widened = outcome.widened && outcome.requestedDays !== null
+    ? ` (widened from the ${outcome.requestedDays}-day window you asked for)`
+    : ''
+  const newest = outcome.newestSourceDate
+    ? ` The newest coverage I could find anywhere is dated ${outcome.newestSourceDate}.`
+    : ' Nothing dated came back at all, so I cannot say how old the available coverage is.'
+  return (
+    `I searched ${looked}${widened} and could not verify a single reliable source on "${topic}".`
+    + `${newest} Tell the operator that plainly — do NOT present older coverage as recent — and offer `
+    + 'either a wider window (`widen_search`) or a more specific description of the subject.'
+  )
+}
+
 export async function researchTopicToArticle(params: {
   topic: string
   posture?: ResearchPosture
   userId: string
   serviceClient: SupabaseClient
+  /**
+   * ENG-335 KTD3 — an ABSOLUTE epoch-ms deadline, set by each caller from its OWN route cap.
+   *
+   * Required, and deliberately not defaulted: the widening ladder re-runs the search several times
+   * inside one call, so "how long may this take" stops being a property of the pipeline and becomes a
+   * property of the surface calling it (agent chat's 180s tool timeout under a 300s route; the Studio
+   * search route's 120s). A default here would be one of those numbers silently applied to the other.
+   */
+  deadlineAt: number
+  /**
+   * ENG-335 R3/R6 — the window to search under.
+   *
+   * OMITTED and EXPLICITLY NULL mean different things. Omitted (no operator message to read time
+   * words from) falls back to the posture default — 7 days for news, none for evergreen. A present
+   * object with `requestedDays: null` is a caller stating that NO window binds, which is what the
+   * Studio search box does for a topic carrying no time words (R16).
+   */
+  recency?: {
+    requestedDays: WindowDays
+    effectiveDays: WindowDays
+    timezone: string
+    /** R13 — the operator's own time words forced news mode for this call. Recorded, not decided here. */
+    forcedNews?: boolean
+    /** Injected clock. */
+    now?: Date
+  }
   /**
    * Operator-pasted source URLs (ENG-176 U5 / KTD15). Read BEFORE any search runs, pinned into the
    * cited set in paste order, and never displaced by retrieval. Absent for a plain topic request, in
@@ -873,6 +1229,18 @@ export async function researchTopicToArticle(params: {
 
   const topic = sanitizeForPrompt(params.topic, 200)
   const posture: ResearchPosture = params.posture === 'evergreen' ? 'evergreen' : 'current_news'
+  // ENG-335 — resolve the window once, here, so every path below (search, ranking, the persisted
+  // audit record, the report back to the model) reads the SAME numbers. A caller that supplied no
+  // recency block gets the posture default; one that supplied `requestedDays: null` gets no window.
+  const now = params.recency?.now ?? new Date()
+  const recencyTimezone = resolveTimezone(params.recency?.timezone)
+  const requestedWindowDays: WindowDays = params.recency
+    ? params.recency.requestedDays
+    : (posture === 'evergreen' ? null : NEWS_DEFAULT_WINDOW_DAYS)
+  const startingWindowDays: WindowDays = params.recency
+    ? params.recency.effectiveDays
+    : requestedWindowDays
+  const forcedNews = params.recency?.forcedNews === true
   if (topic.length < 3) {
     return {
       ok: false,
@@ -988,6 +1356,21 @@ export async function researchTopicToArticle(params: {
   const searchSlots = Math.max(0, MAX_CITED_SOURCES - pinned.length)
 
   let searchedSurvivors: VerifiedSource[] = []
+  /** The ranked searched survivors, carrying their component scores for the audit record (R10). */
+  let rankedSearched: RankedSource[] = []
+  /**
+   * What the window actually did. Defaults to the un-searched case — a run whose cited set was
+   * filled entirely by the operator's pasted URLs never searched at all, so its window neither bound
+   * anything nor widened, and reporting a widening that never happened would be a lie about the run.
+   */
+  let windowOutcome: ResearchWindowOutcome = {
+    requestedDays: requestedWindowDays,
+    effectiveDays: startingWindowDays,
+    widened: false,
+    newestSourceDate: null,
+    ladderExhausted: false,
+    stoppedEarly: false,
+  }
   if (searchSlots > 0) {
     // Sanitised before it reaches a search prompt. `buildCorroborationQuery` derives this from the
     // PINNED EXCERPT — attacker-authored post text — and `grokSearch` interpolates its argument into
@@ -1002,14 +1385,33 @@ export async function researchTopicToArticle(params: {
       // Same budget the pinned reads drew from — see `fetchBudget` above.
       fetchBudget,
       posture,
+      {
+        requestedDays: requestedWindowDays,
+        effectiveDays: startingWindowDays,
+        timezone: recencyTimezone,
+        now,
+      },
+      params.deadlineAt,
     )
-    searchedSurvivors = searchResult.verified
+    windowOutcome = searchResult.window
+    // ENG-335 R7/R9/R11 — the ONE re-ordering, on the searched array only, BEFORE the cut below.
+    // Nothing after `selectCitedSurvivors` may reorder, re-filter or re-cap: array position is how
+    // the writer's `[n]` and the reader's `n.` line up (#601), so a later reorder desynchronises them.
+    rankedSearched = rankSearchedSurvivors(searchResult.verified, {
+      posture,
+      effectiveDays: searchResult.window.effectiveDays,
+      now,
+    })
+    searchedSurvivors = rankedSearched
     if (searchedSurvivors.length === 0 && !hasPinned) {
       if (!searchResult.hadDefinitiveVerdict) return outageResult()
       return {
         ok: false,
         reason: 'no_survivors',
-        error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
+        // R5's terminal case: a refusal that names the ladder outcome and the newest thing that
+        // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
+        // sources" is the answer that let a 17-month-old story pass as recent.
+        error: describeEmptyWindow(searchResult.window, topic),
         status: 422,
       }
     }
@@ -1146,6 +1548,29 @@ export async function researchTopicToArticle(params: {
     publisher_id: params.userId,
     search_keyword: topic,
     research_posture: posture,
+    // ENG-335 R10/KTD6 — the audit record: the window this run searched under plus every searched
+    // source's component scores and the provider's own ordering position.
+    //
+    // ITS OWN COLUMN, never inside `news.sources`. Three separate layers would eat it there: the
+    // `normalizeSources` whitelist silently drops unknown keys on the copy into
+    // `content_outputs.sources`, `message-store.ts`'s strict source schema THROWS on them, and
+    // `pipeline.ts` stringifies `news.sources` straight into generation prompts — so a score would
+    // reach the writer as if it were evidence.
+    //
+    // ADVISORY BY CONSTRUCTION: nothing may gate on this column. It exists so ENG-338 can run its
+    // ranking study on real production data, and so any citation's position can be explained after
+    // the fact.
+    research_recency: {
+      window: {
+        requested_days: windowOutcome.requestedDays,
+        effective_days: windowOutcome.effectiveDays,
+        widened: windowOutcome.widened,
+        newest_source_date: windowOutcome.newestSourceDate,
+        posture,
+        forced_news: forcedNews,
+      },
+      sources: researchRecencySourceRecords(rankedSearched),
+    },
   })
 
   if (insertError) {
@@ -1181,6 +1606,14 @@ export async function researchTopicToArticle(params: {
       summary,
       deep_research_article: synthesizedArticle,
       sources,
+      recency: {
+        requested_days: windowOutcome.requestedDays,
+        effective_days: windowOutcome.effectiveDays,
+        widened: windowOutcome.widened,
+        newest_source_date: windowOutcome.newestSourceDate,
+        posture,
+        forced_news: forcedNews,
+      },
       pinned_urls: pinned.map((sv) => sv.candidate.url),
       ...(pinnedThin.length > 0 ? { thin_urls: pinnedThin } : {}),
       ...(unreadUrls.length > 0 ? { unread_urls: unreadUrls } : {}),

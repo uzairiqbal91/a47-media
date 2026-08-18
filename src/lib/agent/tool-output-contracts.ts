@@ -47,6 +47,22 @@ const carouselStyleContractOutputSchema = z.object({
  * deleted before the model ever sees it, which is exactly how the queued-graphic markers went
  * missing while the prompt kept pointing at them.
  */
+/**
+ * ENG-335 R12 — the per-run recency window the model reads.
+ *
+ * Declared once and used by both contract layers below, so the two cannot drift into disagreeing
+ * about which fields survive — the exact failure mode this pair of layers keeps producing.
+ */
+const recencyWindowOutputSchema = z.object({
+  requested_days: z.number().nullable(),
+  effective_days: z.number().nullable(),
+  widened: z.boolean(),
+  newest_source_date: z.string().nullable(),
+  posture: z.enum(['evergreen', 'current_news']),
+  forced_news: z.boolean(),
+  note: z.string().max(8_000),
+})
+
 const articleIdRescueOutputSchema = z.object({
   corrected: z.literal(true),
   reason: z.enum(ARTICLE_ID_RESCUE_REASONS),
@@ -74,6 +90,23 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     summary: z.string(),
     source_count: z.number().int().nonnegative(),
     sources: z.array(sourceOutputSchema),
+    // ENG-335 R12 — the window report, declared HERE and in `TOOL_SAFE_OUTPUT_CONTRACTS` below. A
+    // field in only one of the two is deleted before the model sees it while the prompt keeps
+    // pointing at it; that is how the queued-graphic markers went missing.
+    //
+    // Optional because a durable replay of a `research` checkpoint written before the field existed
+    // legitimately carries no window — not because the block is sometimes uninteresting.
+    recency: recencyWindowOutputSchema.optional(),
+    // ENG-335 KD8 / KTD9 — the five advisory fields BOTH producers have always emitted and both
+    // contract layers have always stripped, while three separate prompt rules pointed at them by
+    // name ("REPORT BOTH HALVES", the `unverified_reason` rule, KTD21's thin-read metadata). The
+    // recency block would have joined them silently; co-fixing them is the same one-line change in
+    // the same two places.
+    read_urls: z.array(z.string()).optional(),
+    unread_urls: z.array(z.string()).optional(),
+    thin_urls: z.array(z.string()).optional(),
+    unverified_reason: z.string().optional(),
+    unverified_note: z.string().optional(),
   })),
   search_articles: outputSchema(z.object({
     articles: z.array(z.looseObject({
@@ -342,6 +375,23 @@ const safeSource = safeObject({
   url: safeUrl,
   title: safeOptional(safeShortText),
   source_name: safeOptional(safeShortText),
+  // ENG-335 KTD9 — the source's OWN publish date. It has always been produced (`research-topic.ts`
+  // carries it through to the citation-only projection) and always deleted here, which made the
+  // prompt's standing rule — "describe it as recent only when source dates support that claim" —
+  // literally unsatisfiable: the model was told to check dates it could not see. Adding it costs one
+  // short string per source and is the whole reason the recency block can be trusted downstream.
+  published_date: safeOptional(safeShortText),
+})
+
+/** The window report's safe shape — the strict twin of `recencyWindowOutputSchema` (R12/KTD7). */
+const safeRecencyWindow = safeObject({
+  requested_days: safeNullable(safeNumber),
+  effective_days: safeNullable(safeNumber),
+  widened: safeBoolean,
+  newest_source_date: safeNullable(safeShortText),
+  posture: safeValue(z.enum(['evergreen', 'current_news'])),
+  forced_news: safeBoolean,
+  note: safeText,
 })
 const safeArticleSummary = safeObject({
   id: safeId,
@@ -481,6 +531,14 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     summary: safeText,
     source_count: safeCount,
     sources: safeArray(safeSource),
+    // ENG-335 — declared here AND in TOOL_OUTPUT_SCHEMAS. This layer projects and then re-validates
+    // strictly, so a field declared in only one of the two is still deleted before the model sees it.
+    recency: safeOptional(safeRecencyWindow),
+    read_urls: safeOptional(safeArray(safeUrl, 20)),
+    unread_urls: safeOptional(safeArray(safeUrl, 20)),
+    thin_urls: safeOptional(safeArray(safeUrl, 20)),
+    unverified_reason: safeOptional(safeStatus),
+    unverified_note: safeOptional(safeText),
   })),
   search_articles: safeOutputContract(safeObject({
     articles: safeArray(safeArticleSummary),

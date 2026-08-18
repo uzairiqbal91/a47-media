@@ -53,6 +53,7 @@ vi.mock('../../executor', async (importOriginal) => {
   return { ...actual, clientForAgentEffectHandler: () => fakeClient() }
 })
 
+import { createTurnRecencyState } from '@/lib/agent/agent-tools'
 import { createDefaultContentEffectCapabilities } from '../content'
 import type { AgentEffectHandlerContext } from '../../executor'
 
@@ -89,14 +90,32 @@ function context(): AgentEffectHandlerContext {
 }
 
 /** An explicit posture keeps `resolveResearchPosture` from reading lens tables this fake has no rows for. */
-function research(sourceUrls: string[] = []) {
+function research(
+  sourceUrls: string[] = [],
+  overrides: {
+    explicitPosture?: 'current_news' | 'evergreen'
+    widenSearch?: 'week' | 'month' | 'year' | 'all'
+  } = {},
+) {
   return createDefaultContentEffectCapabilities().research({
     topic: 'Malaysia DAP convention',
     sourceUrls,
-    explicitPosture: 'current_news',
+    explicitPosture: overrides.explicitPosture ?? 'current_news',
+    ...(overrides.widenSearch ? { widenSearch: overrides.widenSearch } : {}),
     client: fakeClient(),
     context: context(),
   })
+}
+
+/** Seed the turn's persisted state as it would look after `initialState` read the operator message. */
+function seedTurnState(message: string, timezone = 'Asia/Kuala_Lumpur') {
+  dbState.turnState = {
+    urls: { urls: [] },
+    research: { outcome: null, articleId: null },
+    recency: {
+      ...createTurnRecencyState(message, timezone, new Date('2026-08-18T04:00:00.000Z')),
+    },
+  }
 }
 
 beforeEach(() => {
@@ -104,6 +123,16 @@ beforeEach(() => {
   dbState.turnState = undefined
   dbState.saved = null
 })
+
+/** ENG-335 — every successful research result now carries the window it searched under. */
+const TEST_RECENCY = {
+  requested_days: 7,
+  effective_days: 7,
+  widened: false,
+  newest_source_date: null,
+  posture: 'current_news' as const,
+  forced_news: false,
+}
 
 describe('durable research — recording the article identity (ENG-334 U2)', () => {
   it('saves the created article’s identity alongside the outcome', async () => {
@@ -114,7 +143,7 @@ describe('durable research — recording the article identity (ENG-334 U2)', () 
         title: 'DAP convention',
         summary: 'S',
         sources: [{ url: 'https://reuters.com/x', title: 'T' }],
-        pinned_urls: [],
+        pinned_urls: [], recency: TEST_RECENCY,
       },
     })
 
@@ -141,14 +170,14 @@ describe('durable research — recording the article identity (ENG-334 U2)', () 
     const second = '2beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21'
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: RESEARCHED, title: 'A', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [] },
+      article: { news_id: RESEARCHED, title: 'A', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [], recency: TEST_RECENCY },
     })
     await research()
     expect(dbState.saved).toMatchObject({ research: { articleId: RESEARCHED } })
 
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: second, title: 'B', summary: 'S', sources: [{ url: 'https://b.com' }], pinned_urls: [] },
+      article: { news_id: second, title: 'B', summary: 'S', sources: [{ url: 'https://b.com' }], pinned_urls: [], recency: TEST_RECENCY },
     })
     await research()
 
@@ -160,9 +189,102 @@ describe('durable research — recording the article identity (ENG-334 U2)', () 
     // `persistedTurnStateSchema`, this write would throw and no research would ever settle.
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [] },
+      article: { news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [], recency: TEST_RECENCY },
     })
 
     await expect(research()).resolves.toMatchObject({ articleId: RESEARCHED })
+  })
+})
+
+/**
+ * ENG-335 U7, durable half — the same window decision as the inline producer, from the same turn
+ * state and through the same clamp.
+ *
+ * The inline copy is in `research-outcome-state.test.ts`. Both exist because live chat runs the
+ * DURABLE handler: a window only the inline path applies is a window production never sees, which is
+ * the exact shape of the bug ENG-334 found in this same pair of producers.
+ */
+describe('ENG-335 U7 — the recency window in the durable producer', () => {
+  function okResult() {
+    return {
+      ok: true,
+      article: {
+        news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: 'https://a.com' }],
+        pinned_urls: [], recency: TEST_RECENCY,
+      },
+    }
+  }
+
+  it('derives the window from the operator message carried on the turn state', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('write an article on the recent malaysia DAP convention')
+
+    await research()
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      recency: expect.objectContaining({
+        requestedDays: 30,
+        effectiveDays: 30,
+        forcedNews: true,
+        timezone: 'Asia/Kuala_Lumpur',
+      }),
+    }))
+  })
+
+  it('AE6 — the SAME clamp: widen_search month over a 48-hour window gives 30 days', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('the latest on the malaysia DAP convention')
+
+    await research([], { widenSearch: 'month' })
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      recency: expect.objectContaining({ requestedDays: 2, effectiveDays: 30 }),
+    }))
+  })
+
+  it('AE7 — time words force news mode over the WORKSPACE-approved evergreen posture', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('the latest on the malaysia DAP convention')
+
+    await research([], { explicitPosture: 'evergreen' })
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      posture: 'current_news',
+      recency: expect.objectContaining({ requestedDays: 2, forcedNews: true }),
+    }))
+  })
+
+  it('leaves an evergreen turn with no time words unwindowed', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('write an explainer on the malaysian palm oil industry')
+
+    await research([], { explicitPosture: 'evergreen' })
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      posture: 'evergreen',
+      recency: expect.objectContaining({ requestedDays: null, effectiveDays: null, forcedNews: false }),
+    }))
+  })
+
+  it('records the searched window back onto the persisted turn state', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: {
+        news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [],
+        recency: { ...TEST_RECENCY, requested_days: 2, effective_days: 30, widened: true },
+      },
+    })
+    seedTurnState('the latest on the malaysia DAP convention')
+
+    await research()
+
+    expect(dbState.saved).toMatchObject({ recency: { effectiveDays: 30 } })
+  })
+
+  it('returns the window on the checkpoint, so persist_article can rebuild the report on replay', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+    seedTurnState('the latest on the malaysia DAP convention')
+
+    await expect(research()).resolves.toMatchObject({ recency: TEST_RECENCY })
   })
 })
