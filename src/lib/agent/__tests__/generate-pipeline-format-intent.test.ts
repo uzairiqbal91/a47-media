@@ -63,31 +63,43 @@ beforeEach(() => {
 
 describe('#369 tool schema', () => {
   it('generate_full_pipeline exposes a FREE-FORM format_description (no enum) + a modality machinery enum', () => {
+    // ENG-343 — this used to read `parameters.oneOf` and pick a branch. The discriminated union is
+    // gone: it serialized with no top-level `type` or `required` for the model to read, and its
+    // rejections named nothing. Every claim below is the same claim, made against the one flat
+    // object; the text→text_kind rule it used to get from the branch shape now rides an if/then
+    // (asserted at the wire in `tool-schema-wire-contract.test.ts`).
     const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
     expect(def).toBeTruthy()
-    const variants = def!.function.parameters.oneOf as Array<{
-      properties: Record<string, { type: string; enum?: string[]; const?: string }>
+    const parameters = def!.function.parameters as {
+      oneOf?: unknown
+      properties: Record<string, { type?: string; enum?: string[] }>
       required: string[]
-    }>
-    const text = variants.find((variant) => variant.properties.modality.const === 'text')!
-    const media = variants.find((variant) => variant.properties.modality.enum?.includes('image'))!
+      if?: unknown
+      then?: unknown
+    }
+    expect(parameters.oneOf).toBeUndefined()
+    const properties = parameters.properties
     // The format is free-form text, NOT a fixed 5-enum.
-    expect(text.properties.format_description.type).toBe('string')
-    expect(text.properties.format_description.enum).toBeUndefined()
+    expect(properties.format_description.type).toBe('string')
+    expect(properties.format_description.enum).toBeUndefined()
     // modality selects the machinery, not the exact format. 'video' is intentionally absent — the
     // full pipeline has no video render leg; real videos go through generate_video (U4).
-    expect(text.properties.modality.const).toBe('text')
-    expect(media.properties.modality.enum).toEqual(['carousel', 'audio', 'image'])
-    expect(media.properties.modality.enum).not.toContain('video')
-    expect(text.properties.text_kind.enum).toEqual(['article', 'non_article'])
-    expect(text.required).toContain('format_description')
-    expect(text.required).toContain('text_kind')
-    expect(media.required).not.toContain('text_kind')
-    // ENG-197's carousel controls sit on the shared v2 shape, so they appear on BOTH variants.
-    // Asserted on `media` because that is the branch a carousel request actually validates against.
-    expect(media.properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
-    expect(media.properties.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
-    expect(media.required).not.toContain('carousel_fidelity_mode')
+    expect(properties.modality.enum).toEqual(['text', 'carousel', 'audio', 'image'])
+    expect(properties.modality.enum).not.toContain('video')
+    expect(properties.text_kind.enum).toEqual(['article', 'non_article'])
+    expect(parameters.required).toContain('format_description')
+    // text_kind is required CONDITIONALLY now, so it is absent from the unconditional list and
+    // present in the `then` — a carousel call must not be told to supply it.
+    expect(parameters.required).not.toContain('text_kind')
+    expect(parameters.if).toEqual({ properties: { modality: { const: 'text' } }, required: ['modality'] })
+    expect(parameters.then).toEqual({ required: ['text_kind'] })
+    // ENG-197's carousel controls sit on the shared v2 shape.
+    expect(properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
+    expect(properties.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
+    expect(parameters.required).not.toContain('carousel_fidelity_mode')
+    // ENG-343 — the craft-direction box the model kept inventing.
+    expect(properties.instructions.type).toBe('string')
+    expect(parameters.required).not.toContain('instructions')
   })
 
   it('requires text_kind only for newly issued text commands', () => {

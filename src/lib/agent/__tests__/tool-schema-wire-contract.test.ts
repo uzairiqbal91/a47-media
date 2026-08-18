@@ -226,8 +226,20 @@ describe('tool schema wire contract', () => {
       const generated = validate({ ...base, avatar_source: 'generated' })
       expect(generated.ok).toBe(false)
       expect(generated.errorText).toContain('portrait_url')
-      // The `allOf` pair, not `if/then/else`: a preset call must never be told about portrait_url.
       expect(preset.errorText).not.toContain('portrait_url')
+    })
+
+    it('names avatar_source — not a coordinate of one branch — when the source is missing', () => {
+      // This is what buys the `allOf` pair over `if/then/else`. With an `else`, a call that omits
+      // `avatar_source` falls through to the generated branch and is told to supply `portrait_url`,
+      // which is advice about a source it never chose.
+      const validate = compile(wireSchema('generate_avatar'))
+      const result = validate({ script: 'Hello there.', voice_slug: 'narrator' })
+
+      expect(result.ok).toBe(false)
+      expect(result.errorText).toContain('avatar_source')
+      expect(result.errorText).not.toContain('portrait_url')
+      expect(result.errorText).not.toContain('preset_id')
     })
 
     it('names the missing coordinate on an edit_carousel_image selection', () => {
@@ -250,6 +262,13 @@ describe('tool schema wire contract', () => {
       const bbox = validate({ ...base, selection: { type: 'bbox', x1: 1, y1: 2, x2: 3 } })
       expect(bbox.ok).toBe(false)
       expect(bbox.errorText).toContain('y2')
+
+      // Same reason as generate_avatar's pair: a selection with no `type` must be told about
+      // `type`, not sent to fill in the coordinates of a kind it never named.
+      const untyped = validate({ ...base, selection: { x: 10, y: 20 } })
+      expect(untyped.ok).toBe(false)
+      expect(untyped.errorText).toContain('type')
+      expect(untyped.errorText).not.toContain('x1')
     })
 
     it('leaves the bounding-box ordering rule on the executor side, where it already ran', () => {

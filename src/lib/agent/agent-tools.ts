@@ -1351,6 +1351,16 @@ async function executeGenerateFullPipeline(
   const formatDescription = String(args.format_description ?? '')
     .trim()
     .slice(0, INTENT_BOUNDS.descriptionMaxChars)
+  // ENG-343 — the craft direction, bounded for the same reason the description is.
+  //
+  // This is the SECOND place a `formatIntent` is built. Production chat does not reach it for
+  // `generate_full_pipeline`: the tool is `external_effect`, so `agent-tool-adapters.ts` routes it
+  // to the durable executor and `prepareInputFromArgs` in `effects/handlers/content.ts` builds the
+  // intent instead. Threaded here anyway — a field present on one construction site and absent on
+  // the other is precisely how craft direction went missing in the first place.
+  const craftInstructions = String(args.instructions ?? '')
+    .trim()
+    .slice(0, INTENT_BOUNDS.instructionsMaxChars)
   if (!formatDescription) {
     return {
       success: false,
@@ -1443,6 +1453,7 @@ async function executeGenerateFullPipeline(
     formatIntent = {
       modality,
       description: formatDescription,
+      ...(craftInstructions ? { instructions: craftInstructions } : {}),
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
     }
@@ -1483,6 +1494,7 @@ async function executeGenerateFullPipeline(
     formatIntent = {
       modality,
       description: formatDescription,
+      ...(craftInstructions ? { instructions: craftInstructions } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
       ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
       ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
