@@ -198,8 +198,12 @@ describe('the page is a renderer, not a third copy of the facts', () => {
     expect(pageSource).not.toContain('GPT Image')
   })
 
-  it('does not render the deprecated floating help chat widget', () => {
-    expect(pageSource).not.toContain('FAQChatWidget')
-    expect(fs.existsSync(path.join(process.cwd(), 'src/components/help/FAQChatWidget.tsx'))).toBe(false)
+  it('mounts the Help Assistant on the help page, not the dashboard shell', () => {
+    expect(pageSource).toContain('FAQChatWidget')
+    const layoutSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/app/dashboard/layout.tsx'),
+      'utf8',
+    )
+    expect(layoutSource).not.toContain('FAQChatWidget')
   })
 })
