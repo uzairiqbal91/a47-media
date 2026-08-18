@@ -24,26 +24,33 @@ class FakeAudio {
 class FakeMediaRecorder {
   static supported = new Set(['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'])
   static instances: FakeMediaRecorder[] = []
+  static throwOnConstruct = false
+  static throwOnStart = false
+  static throwOnStop = false
   static isTypeSupported = vi.fn((type: string) => FakeMediaRecorder.supported.has(type))
 
   mimeType: string
   state: RecordingState = 'inactive'
   ondataavailable: ((event: BlobEvent) => void) | null = null
   onstop: (() => void) | null = null
+  onerror: ((event: Event) => void) | null = null
 
   constructor(
     readonly stream: MediaStream,
     options?: MediaRecorderOptions,
   ) {
+    if (FakeMediaRecorder.throwOnConstruct) throw new DOMException('construction failed')
     this.mimeType = options?.mimeType ?? ''
     FakeMediaRecorder.instances.push(this)
   }
 
   start() {
+    if (FakeMediaRecorder.throwOnStart) throw new DOMException('start failed')
     this.state = 'recording'
   }
 
   stop() {
+    if (FakeMediaRecorder.throwOnStop) throw new DOMException('stop failed')
     if (this.state === 'inactive') return
     this.state = 'inactive'
     this.ondataavailable?.({ data: new Blob(['recorded'], { type: this.mimeType }) } as BlobEvent)
@@ -133,6 +140,9 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response(200, { voice: voice() })))
   FakeMediaRecorder.instances = []
   FakeMediaRecorder.supported = new Set(['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'])
+  FakeMediaRecorder.throwOnConstruct = false
+  FakeMediaRecorder.throwOnStart = false
+  FakeMediaRecorder.throwOnStop = false
 })
 
 afterEach(() => {
@@ -264,7 +274,7 @@ describe('VoiceCloneSheet capture', () => {
     expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled()
   })
 
-  it('rejects reliable browser recordings shorter than 10 seconds or longer than 60 seconds', async () => {
+  it('rejects a short recording and auto-stops an exact 60-second recording as valid', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     const first = makeStream()
@@ -274,15 +284,62 @@ describe('VoiceCloneSheet capture', () => {
     await goToCapture(user)
 
     await user.click(screen.getByRole('button', { name: 'Record' }))
-    await vi.advanceTimersByTimeAsync(9_000)
+    await act(async () => vi.advanceTimersByTimeAsync(9_000))
     await user.click(screen.getByRole('button', { name: 'Stop recording' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Record at least 10 seconds')
     expect(screen.getByText('Step 2 of 3')).toBeVisible()
 
     await user.click(screen.getByRole('button', { name: 'Record' }))
-    await vi.advanceTimersByTimeAsync(61_000)
-    expect(screen.getByRole('alert')).toHaveTextContent('Record no more than 60 seconds')
-    expect(screen.getByText('Step 2 of 3')).toBeVisible()
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('Step 3 of 3')).toBeVisible()
+    expect(screen.getByText('Recording — 60 seconds')).toBeVisible()
+  })
+
+  it('cleans up and keeps Upload usable when MediaRecorder.start throws', async () => {
+    const user = userEvent.setup()
+    const { stream, stop } = makeStream()
+    mockGetUserMedia.mockResolvedValue(stream)
+    FakeMediaRecorder.throwOnStart = true
+    renderSheet()
+    await goToCapture(user)
+
+    await user.click(screen.getByRole('button', { name: 'Record' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/recording could not start/i)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled()
+  })
+
+  it('cleans up and keeps Upload usable after a MediaRecorder runtime error', async () => {
+    const user = userEvent.setup()
+    const { stream, stop } = makeStream()
+    mockGetUserMedia.mockResolvedValue(stream)
+    renderSheet()
+    await goToCapture(user)
+    await user.click(screen.getByRole('button', { name: 'Record' }))
+
+    await act(async () => FakeMediaRecorder.instances[0]?.onerror?.(new Event('error')))
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/recording stopped unexpectedly/i)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled()
+  })
+
+  it('cleans up and keeps Upload usable when MediaRecorder.stop throws', async () => {
+    const user = userEvent.setup()
+    const { stream, stop } = makeStream()
+    mockGetUserMedia.mockResolvedValue(stream)
+    renderSheet()
+    await goToCapture(user)
+    await user.click(screen.getByRole('button', { name: 'Record' }))
+    FakeMediaRecorder.throwOnStop = true
+
+    await user.click(screen.getByRole('button', { name: 'Stop recording' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/recording stopped unexpectedly/i)
+    expect(stop).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: 'Upload' })).toBeEnabled()
   })
 
   it.each([
@@ -375,24 +432,26 @@ describe('VoiceCloneSheet cleanup and accessibility', () => {
     expect(mockRevokeObjectURL).toHaveBeenCalledWith(url)
   })
 
-  it('does not let stale asynchronous cleanup stop a newer microphone stream', async () => {
+  it('ignores a queued stale recorder callback without stopping a newer microphone stream', async () => {
     const user = userEvent.setup()
-    let resolveFirst!: (stream: MediaStream) => void
-    const firstPromise = new Promise<MediaStream>((resolve) => { resolveFirst = resolve })
     const first = makeStream()
     const second = makeStream()
-    mockGetUserMedia.mockReturnValueOnce(firstPromise).mockResolvedValueOnce(second.stream)
+    mockGetUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(second.stream)
     renderSheet()
     await goToCapture(user)
     await user.click(screen.getByRole('button', { name: 'Record' }))
+    const staleStop = FakeMediaRecorder.instances[0]?.onstop
+    const staleData = FakeMediaRecorder.instances[0]?.ondataavailable
     await user.click(screen.getByRole('button', { name: 'Close' }))
     await user.click(screen.getByRole('button', { name: 'Open clone sheet' }))
     await goToCapture(user)
     await user.click(screen.getByRole('button', { name: 'Record' }))
 
-    await act(async () => resolveFirst(first.stream))
+    await act(async () => {
+      staleData?.({ data: new Blob(['stale'], { type: 'audio/webm' }) } as BlobEvent)
+      staleStop?.()
+    })
 
-    expect(first.stop).toHaveBeenCalledOnce()
     expect(second.stop).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Stop recording' })).toBeVisible()
   })
@@ -439,15 +498,89 @@ describe('VoiceCloneSheet create contract', () => {
       .mockResolvedValueOnce(response(200, { voice: voice() }))
     renderSheet({ onCreateStarted })
     await goToReview(user)
+    await user.type(screen.getByLabelText(/transcript/i), 'Original words')
 
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/could not confirm/i)
+    expect(screen.getByLabelText(/transcript/i)).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Replace sample' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Remove sample' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Play sample' })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: 'Retry “Maya” — 5 credits' }))
 
     const ids = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('clone_id'))
     expect(ids).toEqual([CLONE_ID, CLONE_ID])
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('name'))).toEqual(['Maya', 'Maya'])
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('ref_text'))).toEqual(['Original words', 'Original words'])
+    const audios = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('audio'))
+    expect(audios.map((audio) => (audio as File).name)).toEqual(['maya.mp3', 'maya.mp3'])
+    expect(audios[1]).toBe(audios[0])
     expect(crypto.randomUUID).toHaveBeenCalledOnce()
     expect(onCreateStarted).toHaveBeenCalledOnce()
+  })
+
+  it('isolates a late ambiguous response after close from a reopened fresh attempt', async () => {
+    const user = userEvent.setup()
+    let resolveFirst!: (value: Response) => void
+    const firstRequest = new Promise<Response>((resolve) => { resolveFirst = resolve })
+    vi.mocked(fetch)
+      .mockReturnValueOnce(firstRequest)
+      .mockResolvedValueOnce(response(200, { voice: voice({ id: SECOND_CLONE_ID, name: 'Nova' }) }))
+    const onCreateFinished = vi.fn()
+    renderSheet({ onCreateFinished })
+    await goToReview(user)
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'Open clone sheet' }))
+    await user.type(screen.getByLabelText(/voice name/i), 'Nova')
+
+    await act(async () => resolveFirst(response(502, { error: 'raw provider error' })))
+
+    expect(screen.getByLabelText(/voice name/i)).toHaveValue('Nova')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await uploadSample(user, new File(['new'], 'nova.wav', { type: 'audio/wav' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Nova” — 5 credits' }))
+    const ids = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('clone_id'))
+    expect(ids).toEqual([CLONE_ID, SECOND_CLONE_ID])
+    expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' })
+  })
+
+  it('uses a new clone ID after a definitive failure', async () => {
+    const user = userEvent.setup()
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(response(422, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'validation' }) }))
+      .mockResolvedValueOnce(response(200, { voice: voice({ id: SECOND_CLONE_ID }) }))
+    renderSheet()
+    await goToReview(user)
+
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await screen.findByText(/sample was not accepted/i)
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+
+    const ids = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('clone_id'))
+    expect(ids).toEqual([CLONE_ID, SECOND_CLONE_ID])
+  })
+
+  it('uses a new clone ID after cancelling a retained ambiguous attempt', async () => {
+    const user = userEvent.setup()
+    vi.mocked(fetch)
+      .mockRejectedValueOnce(new TypeError('connection lost'))
+      .mockResolvedValueOnce(response(200, { voice: voice({ id: SECOND_CLONE_ID, name: 'Nova' }) }))
+    renderSheet()
+    await goToReview(user)
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await screen.findByText(/could not confirm/i)
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'Open clone sheet' }))
+    await goToCapture(user, 'Nova')
+    await uploadSample(user, new File(['new'], 'nova.wav', { type: 'audio/wav' }))
+
+    await user.click(screen.getByRole('button', { name: 'Create “Nova” — 5 credits' }))
+
+    const ids = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('clone_id'))
+    expect(ids).toEqual([CLONE_ID, SECOND_CLONE_ID])
   })
 
   it('maps a successful safe response, closes, cleans up, and reports completion', async () => {
@@ -469,6 +602,7 @@ describe('VoiceCloneSheet create contract', () => {
 
   it.each([
     [402, { required: 5, voice: voice({ status: 'failed', creditsCharged: 0 }) }, /need 5 credits.*not charged/i, 'definitive-failure'],
+    [200, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'insufficient_credits', errorMessage: 'safe' }) }, /need 5 credits.*not charged/i, 'definitive-failure'],
     [422, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'validation', errorMessage: 'safe' }) }, /sample was not accepted.*not charged/i, 'definitive-failure'],
     [502, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'timeout', errorMessage: 'safe' }) }, /provider response is being checked/i, 'ambiguous'],
     [502, { voice: voice({ status: 'failed', creditsCharged: 5, creditsRefunded: true, errorCode: 'provider' }) }, /5 credits were refunded/i, 'definitive-failure'],
@@ -488,6 +622,23 @@ describe('VoiceCloneSheet create contract', () => {
     expect(screen.queryByText(/raw provider secret|request xyz/i)).not.toBeInTheDocument()
     expect(onCreated).toHaveBeenCalledWith(body.voice)
     expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome })
+  })
+
+  it('never uses refund language for a charged row that is still registering', async () => {
+    const user = userEvent.setup()
+    const onCreateFinished = vi.fn()
+    vi.mocked(fetch).mockResolvedValue(response(409, {
+      voice: voice({ status: 'registering', creditsCharged: 5, creditsRefunded: true, errorCode: 'provider' }),
+    }))
+    renderSheet({ onCreateFinished })
+    await goToReview(user)
+
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(/still in progress/i)
+    expect(alert).not.toHaveTextContent(/refund/i)
+    expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' })
   })
 
   it('uses generic retry copy and keeps the optimistic clone for an untrusted malformed response', async () => {

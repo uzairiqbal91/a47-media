@@ -28,6 +28,13 @@ type Sample =
   | { source: 'recording'; file: File; durationSeconds: number; previewUrl: string }
   | { source: 'upload'; file: File; durationSeconds: null; previewUrl: string }
 
+interface RetainedAttempt {
+  cloneId: string
+  name: string
+  file: File
+  transcript: string
+}
+
 export interface VoiceCloneCreateAttempt {
   cloneId: string
   name: string
@@ -75,6 +82,7 @@ function isStudioClonedVoice(value: unknown): value is StudioClonedVoice {
     && typeof candidate.creditsRefunded === 'boolean'
     && (candidate.errorCode === null || candidate.errorCode === 'validation'
       || candidate.errorCode === 'provider' || candidate.errorCode === 'timeout'
+      || candidate.errorCode === 'insufficient_credits'
       || candidate.errorCode === 'credit_indeterminate')
     && (candidate.errorMessage === null || typeof candidate.errorMessage === 'string')
     && typeof candidate.createdAt === 'string'
@@ -100,7 +108,7 @@ function safeFailure(
   status: number,
   voice: StudioClonedVoice | null,
 ): { message: string; outcome: Exclude<VoiceCloneCreateOutcome, 'created'> } {
-  if (status === 402) {
+  if (status === 402 || voice?.errorCode === 'insufficient_credits') {
     return {
       message: `You need ${VOICE_CLONE_COST} credits to create a voice. You were not charged.`,
       outcome: 'definitive-failure',
@@ -118,13 +126,19 @@ function safeFailure(
       outcome: 'ambiguous',
     }
   }
-  if (voice && voice.creditsCharged >= VOICE_CLONE_COST && voice.creditsRefunded) {
+  if (voice?.status === 'registering' || voice?.status === 'deleting') {
+    return {
+      message: 'Voice creation is still in progress. Keep this clone in your library for updates.',
+      outcome: 'ambiguous',
+    }
+  }
+  if (voice?.status === 'failed' && voice.creditsCharged >= VOICE_CLONE_COST && voice.creditsRefunded) {
     return {
       message: `Voice creation failed. Your ${VOICE_CLONE_COST} credits were refunded.`,
       outcome: 'definitive-failure',
     }
   }
-  if (voice && voice.creditsCharged >= VOICE_CLONE_COST && !voice.creditsRefunded) {
+  if (voice?.status === 'failed' && voice.creditsCharged >= VOICE_CLONE_COST && !voice.creditsRefunded) {
     return {
       message: 'Voice creation failed and your refund is still being checked. Keep this clone in your library for updates.',
       outcome: 'ambiguous',
@@ -170,7 +184,7 @@ export function VoiceCloneSheet({
   const [recordingDuration, setRecordingDuration] = useState(0)
   const [isPlaying, setIsPlaying] = useState(false)
   const [submitting, setSubmitting] = useState(false)
-  const [hasRetainedAttempt, setHasRetainedAttempt] = useState(false)
+  const [retainedAttempt, setRetainedAttempt] = useState<RetainedAttempt | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -181,10 +195,13 @@ export function VoiceCloneSheet({
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const previewUrlRef = useRef<string | null>(null)
   const captureEpochRef = useRef(0)
-  const attemptIdRef = useRef<string | null>(null)
+  const retainedAttemptRef = useRef<RetainedAttempt | null>(null)
   const submittingRef = useRef(false)
+  const requestEpochRef = useRef(0)
   const mountedRef = useRef(true)
   const returnFocusRef = useRef<HTMLElement | null>(null)
+  const openRef = useRef(open)
+  openRef.current = open
 
   const resetCapture = useCallback((updateState = true) => {
     captureEpochRef.current += 1
@@ -194,7 +211,12 @@ export function VoiceCloneSheet({
     if (recorder && recorder.state !== 'inactive') {
       recorder.ondataavailable = null
       recorder.onstop = null
-      recorder.stop()
+      recorder.onerror = null
+      try {
+        recorder.stop()
+      } catch {
+        // Track and timer cleanup below remains mandatory after recorder failure.
+      }
     }
 
     const stream = streamRef.current
@@ -228,15 +250,16 @@ export function VoiceCloneSheet({
   }, [])
 
   const resetSheet = useCallback(() => {
+    requestEpochRef.current += 1
+    submittingRef.current = false
+    retainedAttemptRef.current = null
     resetCapture()
     setStep('name')
     setName('')
     setTranscript('')
     setError(null)
-    if (!submittingRef.current) {
-      attemptIdRef.current = null
-      setHasRetainedAttempt(false)
-    }
+    setSubmitting(false)
+    setRetainedAttempt(null)
   }, [resetCapture])
 
   useEffect(() => {
@@ -294,8 +317,15 @@ export function VoiceCloneSheet({
     timerRef.current = null
     setIsRecording(false)
     const recorder = recorderRef.current
-    if (recorder && recorder.state !== 'inactive') recorder.stop()
-  }, [])
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop()
+      } catch {
+        resetCapture()
+        setError('Recording stopped unexpectedly. Try Record again, or use Upload.')
+      }
+    }
+  }, [resetCapture])
 
   const startRecording = async () => {
     resetCapture()
@@ -373,14 +403,29 @@ export function VoiceCloneSheet({
       setError(null)
       setStep('review')
     }
+    recorder.onerror = () => {
+      if (epoch !== captureEpochRef.current) return
+      resetCapture()
+      setError('Recording stopped unexpectedly. Try Record again, or use Upload.')
+    }
 
-    recorder.start()
+    try {
+      recorder.start()
+    } catch {
+      if (epoch === captureEpochRef.current) {
+        resetCapture()
+        setError('Recording could not start. Try Record again, or use Upload.')
+      } else {
+        stream.getTracks().forEach((track) => track.stop())
+      }
+      return
+    }
     setIsRecording(true)
     setRecordingDuration(0)
     timerRef.current = setInterval(() => {
       elapsedRef.current += 1
       setRecordingDuration(elapsedRef.current)
-      if (elapsedRef.current > VOICE_CLONE_MAX_SECONDS) finishRecording()
+      if (elapsedRef.current >= VOICE_CLONE_MAX_SECONDS) finishRecording()
     }, 1000)
   }
 
@@ -438,20 +483,26 @@ export function VoiceCloneSheet({
       return
     }
 
-    let cloneId = attemptIdRef.current
-    if (!cloneId) {
-      cloneId = crypto.randomUUID()
-      attemptIdRef.current = cloneId
-      setHasRetainedAttempt(true)
-      onCreateStarted({ cloneId, name })
+    let attempt = retainedAttemptRef.current
+    if (!attempt) {
+      attempt = {
+        cloneId: crypto.randomUUID(),
+        name,
+        file: sample.file,
+        transcript: transcript.trim(),
+      }
+      retainedAttemptRef.current = attempt
+      setRetainedAttempt(attempt)
+      onCreateStarted({ cloneId: attempt.cloneId, name: attempt.name })
     }
 
     const form = new FormData()
-    form.set('clone_id', cloneId)
-    form.set('name', name)
-    form.set('audio', sample.file)
-    if (transcript.trim()) form.set('ref_text', transcript.trim())
+    form.set('clone_id', attempt.cloneId)
+    form.set('name', attempt.name)
+    form.set('audio', attempt.file)
+    if (attempt.transcript) form.set('ref_text', attempt.transcript)
 
+    const requestEpoch = ++requestEpochRef.current
     submittingRef.current = true
     setSubmitting(true)
     setError(null)
@@ -473,24 +524,30 @@ export function VoiceCloneSheet({
 
       if (response.ok && safeVoice?.status === 'ready') {
         outcome = 'created'
-        resetCapture()
-        onOpenChange(false)
+        if (requestEpoch === requestEpochRef.current && openRef.current) {
+          resetCapture()
+          onOpenChange(false)
+        }
         return
       }
 
       const failure = safeFailure(response.status, safeVoice)
       outcome = failure.outcome
-      setError(failure.message)
+      if (requestEpoch === requestEpochRef.current && openRef.current) setError(failure.message)
     } catch {
-      if (mountedRef.current) setError(AMBIGUOUS_RESULT)
-    } finally {
-      onCreateFinished({ cloneId, outcome })
-      if (outcome !== 'ambiguous') {
-        attemptIdRef.current = null
-        setHasRetainedAttempt(false)
+      if (requestEpoch === requestEpochRef.current && openRef.current && mountedRef.current) {
+        setError(AMBIGUOUS_RESULT)
       }
-      submittingRef.current = false
-      if (mountedRef.current) setSubmitting(false)
+    } finally {
+      onCreateFinished({ cloneId: attempt.cloneId, outcome })
+      if (requestEpoch === requestEpochRef.current) {
+        if (outcome !== 'ambiguous') {
+          retainedAttemptRef.current = null
+          setRetainedAttempt(null)
+        }
+        submittingRef.current = false
+        if (mountedRef.current) setSubmitting(false)
+      }
     }
   }
 
@@ -597,7 +654,7 @@ export function VoiceCloneSheet({
               )}
 
               {sample && (
-                <SampleReview sample={sample} isPlaying={isPlaying} onPlay={playOrPause} onRemove={removeSample} />
+                <SampleReview sample={sample} isPlaying={isPlaying} locked={false} onPlay={playOrPause} onRemove={removeSample} />
               )}
             </div>
           )}
@@ -609,7 +666,7 @@ export function VoiceCloneSheet({
                 <p className="mt-1 font-display text-xl font-medium text-foreground">{name}</p>
               </div>
 
-              <SampleReview sample={sample} isPlaying={isPlaying} onPlay={playOrPause} onRemove={removeSample} />
+              <SampleReview sample={sample} isPlaying={isPlaying} locked={retainedAttempt !== null} onPlay={playOrPause} onRemove={removeSample} />
 
               <div className="space-y-2">
                 <Label htmlFor="clone-transcript">Transcript (optional)</Label>
@@ -620,6 +677,7 @@ export function VoiceCloneSheet({
                   id="clone-transcript"
                   value={transcript}
                   onChange={(event) => setTranscript(event.target.value)}
+                  disabled={retainedAttempt !== null}
                   aria-describedby="clone-transcript-help"
                   rows={4}
                   placeholder="Type what is spoken in the sample."
@@ -640,7 +698,7 @@ export function VoiceCloneSheet({
               type="button"
               variant="outline"
               className="min-h-[44px]"
-              disabled={submitting}
+              disabled={submitting || retainedAttempt !== null}
               onClick={() => {
                 setError(null)
                 setStep(step === 'review' ? 'capture' : 'name')
@@ -659,7 +717,7 @@ export function VoiceCloneSheet({
             <Button type="button" className="min-h-[44px]" disabled={submitting} onClick={submit}>
               {submitting
                 ? 'Creating voice…'
-                : `${hasRetainedAttempt ? 'Retry' : 'Create'} “${name}” — ${VOICE_CLONE_COST} credits`}
+                : `${retainedAttempt ? 'Retry' : 'Create'} “${retainedAttempt?.name ?? name}” — ${VOICE_CLONE_COST} credits`}
             </Button>
           )}
         </SheetFooter>
@@ -671,11 +729,13 @@ export function VoiceCloneSheet({
 function SampleReview({
   sample,
   isPlaying,
+  locked,
   onPlay,
   onRemove,
 }: {
   sample: Sample
   isPlaying: boolean
+  locked: boolean
   onPlay(): void
   onRemove(): void
 }) {
@@ -691,12 +751,12 @@ function SampleReview({
           : 'The provider checks uploaded samples during creation.'}
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
-        <Button type="button" variant="outline" className="min-h-[44px]" onClick={onPlay}>
+        <Button type="button" variant="outline" className="min-h-[44px]" disabled={locked} onClick={onPlay}>
           {isPlaying ? <Pause className="mr-2 h-4 w-4" aria-hidden="true" /> : <Play className="mr-2 h-4 w-4" aria-hidden="true" />}
           {isPlaying ? 'Pause sample' : 'Play sample'}
         </Button>
-        <Button type="button" variant="outline" className="min-h-[44px]" onClick={onRemove}>Remove sample</Button>
-        <Button type="button" variant="ghost" className="min-h-[44px]" onClick={onRemove}>Replace sample</Button>
+        <Button type="button" variant="outline" className="min-h-[44px]" disabled={locked} onClick={onRemove}>Remove sample</Button>
+        <Button type="button" variant="ghost" className="min-h-[44px]" disabled={locked} onClick={onRemove}>Replace sample</Button>
       </div>
     </div>
   )

@@ -423,7 +423,7 @@ export interface ClonedVoice {
   sample_duration_seconds: number | null
   credits_charged: number
   credits_refunded: boolean
-  error_code: 'validation' | 'provider' | 'timeout' | 'credit_indeterminate' | null
+  error_code: 'validation' | 'provider' | 'timeout' | 'insufficient_credits' | 'credit_indeterminate' | null
   error_message: string | null
   created_at: string
   updated_at: string

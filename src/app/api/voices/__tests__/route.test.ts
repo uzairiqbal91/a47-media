@@ -387,6 +387,23 @@ describe('POST /api/voices', () => {
     expect(mockRefundClone).not.toHaveBeenCalled()
   })
 
+  it('preserves a safe insufficient-credit code when the same clone ID is replayed', async () => {
+    deductResult = { data: null, error: { message: 'Insufficient credits' } }
+
+    const first = await POST(cloneRequest())
+    const second = await POST(cloneRequest())
+    const firstBody = await first.json()
+    const secondBody = await second.json()
+
+    expect(first.status).toBe(402)
+    expect(second.status).toBe(200)
+    expect(firstBody.voice).toMatchObject({ status: 'failed', errorCode: 'insufficient_credits' })
+    expect(secondBody.voice).toMatchObject({ status: 'failed', errorCode: 'insufficient_credits' })
+    expect(JSON.stringify(secondBody)).not.toMatch(/provider-secret|Insufficient credits/)
+    expect(mockRegister).toHaveBeenCalledOnce()
+    expect(mockDeduct).toHaveBeenCalledOnce()
+  })
+
   it('does not remove provider or storage when the insufficient-credit failure transition cannot be persisted', async () => {
     deductResult = { data: null, error: { message: 'Insufficient credits' } }
     failFailedUpdate = true

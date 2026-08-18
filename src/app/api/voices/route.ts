@@ -355,7 +355,7 @@ export async function POST(request: Request) {
       const insufficient = debit.error?.message?.includes('Insufficient credits') ?? false
       const failed = await transition(service, cloneId, user.id,
         { status: 'registering', marker: VOICE_CLONE_PROVIDER_SUCCEEDED_MARKER, provider: row.dashscope_voice_id, path: row.ref_audio_path },
-        { status: 'failed', credits_charged: 0, error_code: insufficient ? null : 'credit_indeterminate',
+        { status: 'failed', credits_charged: 0, error_code: insufficient ? 'insufficient_credits' : 'credit_indeterminate',
           error_message: insufficient ? 'insufficient_credits' : VOICE_CLONE_CREDIT_RECONCILIATION_MARKER })
       if (!failed.row) {
         await opsLifecycle(service, row, insufficient ? 'insufficient-credit state' : 'credit-reconciliation state', failed.error)

@@ -20,6 +20,7 @@ export type StudioCloneErrorCode =
   | 'validation'
   | 'provider'
   | 'timeout'
+  | 'insufficient_credits'
   | 'credit_indeterminate'
   | null
 
@@ -85,6 +86,7 @@ const ERROR_MESSAGES: Record<Exclude<StudioCloneErrorCode, null>, string> = {
   validation: 'The voice sample could not be validated.',
   provider: 'The voice provider could not create this clone.',
   timeout: 'Voice cloning timed out. Please try again.',
+  insufficient_credits: `You need ${VOICE_CLONE_COST} credits to create a voice.`,
   credit_indeterminate: "We're checking your credit charge. Our team has been notified.",
 }
 
@@ -96,6 +98,7 @@ function safeStatus(status: string): StudioCloneStatus {
 
 function safeErrorCode(errorCode: string | null): StudioCloneErrorCode {
   return errorCode === 'validation' || errorCode === 'provider' || errorCode === 'timeout'
+    || errorCode === 'insufficient_credits'
     || errorCode === 'credit_indeterminate'
     ? errorCode
     : null

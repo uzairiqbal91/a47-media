@@ -69,4 +69,20 @@ describe('voice clone contract', () => {
     expect(mapped.status).toBe('deleting')
     expect(mapped.errorMessage).toBeNull()
   })
+
+  it('maps insufficient credit to controlled consumer copy', () => {
+    const mapped = mapStudioClonedVoice({
+      id: 'clone-3',
+      name: 'Maya',
+      status: 'failed',
+      sample_duration_seconds: 24,
+      credits_charged: 0,
+      credits_refunded: false,
+      error_code: 'insufficient_credits',
+      created_at: '2026-08-18T00:00:00.000Z',
+    }, null)
+
+    expect(mapped.errorCode).toBe('insufficient_credits')
+    expect(mapped.errorMessage).toBe('You need 5 credits to create a voice.')
+  })
 })
