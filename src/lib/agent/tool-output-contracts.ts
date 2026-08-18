@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import type { AgentToolName } from './tool-registry-types'
 
 const failureOutputSchema = z.object({
@@ -37,6 +38,39 @@ const carouselStyleContractOutputSchema = z.object({
   warning: z.string().max(1_000).nullable(),
 })
 
+/**
+ * ENG-334 — the server used a different article from the one the arguments named (or named none).
+ *
+ * Machine-readable, like the queued-graphic markers: the system prompt tells the model to relay
+ * `articleIdRescue.note`, and a rule that points at a field needs the field to survive both contract
+ * layers. Declared here AND in `TOOL_SAFE_OUTPUT_CONTRACTS` below — a field in only one of the two is
+ * deleted before the model ever sees it, which is exactly how the queued-graphic markers went
+ * missing while the prompt kept pointing at them.
+ */
+/**
+ * ENG-335 R12 — the per-run recency window the model reads.
+ *
+ * Declared once and used by both contract layers below, so the two cannot drift into disagreeing
+ * about which fields survive — the exact failure mode this pair of layers keeps producing.
+ */
+const recencyWindowOutputSchema = z.object({
+  requested_days: z.number().nullable(),
+  effective_days: z.number().nullable(),
+  widened: z.boolean(),
+  newest_source_date: z.string().nullable(),
+  posture: z.enum(['evergreen', 'current_news']),
+  forced_news: z.boolean(),
+  note: z.string().max(8_000),
+})
+
+const articleIdRescueOutputSchema = z.object({
+  corrected: z.literal(true),
+  reason: z.enum(ARTICLE_ID_RESCUE_REASONS),
+  suppliedArticleId: z.string().nullable(),
+  articleId: z.string(),
+  note: z.string().max(8_000),
+})
+
 function outputSchema<D extends z.ZodTypeAny>(
   data: D,
   options?: { completed?: boolean },
@@ -56,6 +90,23 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     summary: z.string(),
     source_count: z.number().int().nonnegative(),
     sources: z.array(sourceOutputSchema),
+    // ENG-335 R12 — the window report, declared HERE and in `TOOL_SAFE_OUTPUT_CONTRACTS` below. A
+    // field in only one of the two is deleted before the model sees it while the prompt keeps
+    // pointing at it; that is how the queued-graphic markers went missing.
+    //
+    // Optional because a durable replay of a `research` checkpoint written before the field existed
+    // legitimately carries no window — not because the block is sometimes uninteresting.
+    recency: recencyWindowOutputSchema.optional(),
+    // ENG-335 KD8 / KTD9 — the five advisory fields BOTH producers have always emitted and both
+    // contract layers have always stripped, while three separate prompt rules pointed at them by
+    // name ("REPORT BOTH HALVES", the `unverified_reason` rule, KTD21's thin-read metadata). The
+    // recency block would have joined them silently; co-fixing them is the same one-line change in
+    // the same two places.
+    read_urls: z.array(z.string()).optional(),
+    unread_urls: z.array(z.string()).optional(),
+    thin_urls: z.array(z.string()).optional(),
+    unverified_reason: z.string().optional(),
+    unverified_note: z.string().optional(),
   })),
   search_articles: outputSchema(z.object({
     articles: z.array(z.looseObject({
@@ -83,6 +134,7 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     status: z.literal('queued').optional(),
     note: z.string().max(8_000).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
+    articleIdRescue: articleIdRescueOutputSchema.optional(),
   })),
   edit_carousel_image: outputSchema(z.object({
     contentOutputId: z.string(),
@@ -156,10 +208,12 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   })),
   generate_video: outputSchema(z.looseObject({
     route: z.enum(['multi_scene', 'avatar', 'single_scene']),
+    articleIdRescue: articleIdRescueOutputSchema.optional(),
   })),
   generate_avatar: outputSchema(z.object({
     id: z.string(),
     status: z.string(),
+    articleIdRescue: articleIdRescueOutputSchema.optional(),
   })),
   get_avatar_status: outputSchema(z.looseObject({
     id: z.string(),
@@ -196,6 +250,14 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     source_url: z.string(),
     model: z.string(),
     note: z.string(),
+  })),
+  remember_desk_habit: outputSchema(z.object({
+    kept: z.boolean(),
+    status: z.enum(['recorded', 'duplicate', 'dropped']),
+    rule_text: z.string(),
+    signature: z.string(),
+    drop_reason: z.string(),
+    operator_note: z.string(),
   })),
   complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
 }
@@ -313,6 +375,23 @@ const safeSource = safeObject({
   url: safeUrl,
   title: safeOptional(safeShortText),
   source_name: safeOptional(safeShortText),
+  // ENG-335 KTD9 — the source's OWN publish date. It has always been produced (`research-topic.ts`
+  // carries it through to the citation-only projection) and always deleted here, which made the
+  // prompt's standing rule — "describe it as recent only when source dates support that claim" —
+  // literally unsatisfiable: the model was told to check dates it could not see. Adding it costs one
+  // short string per source and is the whole reason the recency block can be trusted downstream.
+  published_date: safeOptional(safeShortText),
+})
+
+/** The window report's safe shape — the strict twin of `recencyWindowOutputSchema` (R12/KTD7). */
+const safeRecencyWindow = safeObject({
+  requested_days: safeNullable(safeNumber),
+  effective_days: safeNullable(safeNumber),
+  widened: safeBoolean,
+  newest_source_date: safeNullable(safeShortText),
+  posture: safeValue(z.enum(['evergreen', 'current_news'])),
+  forced_news: safeBoolean,
+  note: safeText,
 })
 const safeArticleSummary = safeObject({
   id: safeId,
@@ -374,21 +453,39 @@ const safeVideoSceneDetails = safeObject({
   caption: safeOptional(safeShortText),
   confidence: safeOptional(safeNullable(safeNumber)),
 })
+/**
+ * The safe-projection twin of `articleIdRescueOutputSchema`. Both layers or the field is deleted:
+ * this contract projects first and then re-validates strictly, so a key declared in only one of them
+ * never reaches the model — while the system prompt goes on telling it to relay the field.
+ */
+const safeArticleIdRescueShape = safeObject({
+  corrected: safeValue(z.literal(true)),
+  reason: safeValue(z.enum(ARTICLE_ID_RESCUE_REASONS)),
+  suppliedArticleId: safeNullable(safeId),
+  articleId: safeId,
+  note: safeText,
+})
+
 const safeGenerateVideo: SafeShape = {
   projection: z.discriminatedUnion('route', [
     z.object({
       route: z.literal('avatar'),
       id: safeId.projection,
       status: safeAvatarStatus.projection,
+      // ENG-334 — declared on EVERY route: `generate_video` picks its route at runtime, and a
+      // disclosure that survives on two of three is a disclosure the operator sometimes never hears.
+      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
     }),
     z.object({
       route: z.literal('single_scene'),
       generationId: safeId.projection,
+      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
     }),
     z.object({
       route: z.literal('multi_scene'),
       needsReview: z.literal(true),
       contentOutputId: safeId.projection,
+      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
       sceneCount: safeCount.projection,
       reason: safeShortText.projection,
       message: safeText.projection,
@@ -398,6 +495,9 @@ const safeGenerateVideo: SafeShape = {
         route: value.route,
         generationId: value.id,
         status: value.status,
+        // Carried explicitly: this transform REBUILDS the avatar payload, so a field merely declared
+        // above would be dropped here and never reach the strict layer.
+        ...(value.articleIdRescue ? { articleIdRescue: value.articleIdRescue } : {}),
       }
     : value),
   strict: z.discriminatedUnion('route', [
@@ -405,15 +505,18 @@ const safeGenerateVideo: SafeShape = {
       route: z.literal('avatar'),
       generationId: safeId.strict,
       status: safeAvatarStatus.strict,
+      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
     }).strict(),
     z.object({
       route: z.literal('single_scene'),
       generationId: safeId.strict,
+      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
     }).strict(),
     z.object({
       route: z.literal('multi_scene'),
       needsReview: z.literal(true),
       contentOutputId: safeId.strict,
+      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
       sceneCount: safeCount.strict,
       reason: safeShortText.strict,
       message: safeText.strict,
@@ -428,6 +531,14 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     summary: safeText,
     source_count: safeCount,
     sources: safeArray(safeSource),
+    // ENG-335 — declared here AND in TOOL_OUTPUT_SCHEMAS. This layer projects and then re-validates
+    // strictly, so a field declared in only one of the two is still deleted before the model sees it.
+    recency: safeOptional(safeRecencyWindow),
+    read_urls: safeOptional(safeArray(safeUrl, 20)),
+    unread_urls: safeOptional(safeArray(safeUrl, 20)),
+    thin_urls: safeOptional(safeArray(safeUrl, 20)),
+    unverified_reason: safeOptional(safeStatus),
+    unverified_note: safeOptional(safeText),
   })),
   search_articles: safeOutputContract(safeObject({
     articles: safeArray(safeArticleSummary),
@@ -461,6 +572,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       reasonCode: safeStatus,
       warning: safeNullable(safeString(1_000)),
     })),
+    articleIdRescue: safeOptional(safeArticleIdRescueShape),
   })),
   edit_carousel_image: safeOutputContract(safeObject({
     contentOutputId: safeId,
@@ -527,6 +639,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   generate_avatar: safeOutputContract(safeObject({
     id: safeId,
     status: safeStatus,
+    articleIdRescue: safeOptional(safeArticleIdRescueShape),
   })),
   get_avatar_status: safeOutputContract(safeObject({
     id: safeId,
@@ -589,6 +702,14 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     source_url: safeUrl,
     model: safeStatus,
     note: safeText,
+  })),
+  remember_desk_habit: safeOutputContract(safeObject({
+    kept: safeValue(z.boolean()),
+    status: safeValue(z.enum(['recorded', 'duplicate', 'dropped'])),
+    rule_text: safeString(200),
+    signature: safeString(64),
+    drop_reason: safeString(120),
+    operator_note: safeString(400),
   })),
   complete_task: safeOutputContract(
     safeObject({ summary: safeString(4_000) }),

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { toast } from 'sonner'
 import type { AgentConfig } from '@/lib/workspace/workspace-types'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
+import { ChatPreferencesPanel } from '@/components/workspace/ChatPreferencesPanel'
 
 const FORMAT_OPTIONS = [
   { value: 'carousel', label: 'Carousel' },
@@ -186,6 +187,8 @@ export default function WorkspaceConfigPage() {
           </span>
         </div>
       </section>
+
+      <ChatPreferencesPanel workspaceId={workspace.id} />
 
       <div className="flex justify-end">
         <Button onClick={handleSave} disabled={saving} className="min-w-[120px]">

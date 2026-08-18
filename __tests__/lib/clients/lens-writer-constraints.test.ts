@@ -17,6 +17,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   COLUMNS_NOT_WRITTEN_BY_CONFIRMATION,
+  confirmingWouldArmRequirements,
   WRITER_CONSTRAINT_COLUMNS,
   WRITER_CONSTRAINT_SELECT,
   buildConfirmationPatch,
@@ -791,5 +792,37 @@ describe('extraction pre-fills the operator and reaches nothing else (R5)', () =
     expect(resolveWriterConstraints(unconfirmedRow()).constraints.maxSentenceWords).toBe(
       HOUSE_DEFAULTS.maxSentenceWords,
     )
+  })
+})
+
+/**
+ * ENG-326 R11 / KTD6 — "would confirming ARM the structure checker?"
+ *
+ * The card asks for a separate tick when this is true. Getting the predicate wrong in either
+ * direction is a real cost: too eager and every save nags (and a nag people click through is worse
+ * than none), too shy and the one class of client where confirming changes behaviour gets no warning
+ * at all — which is exactly what happened to Daman Markets, whose confirmation was on record and
+ * whose checker was dormant.
+ */
+describe('confirmingWouldArmRequirements', () => {
+  it('is FALSE for a complete confirmation — the checker already runs, nothing new is switched on', () => {
+    expect(confirmingWouldArmRequirements({ versionId: 'v1', confirmationCoverage: 'complete' })).toBe(false)
+  })
+
+  it('is TRUE for a LEGACY confirmation — non-null, and not armed', () => {
+    // `state.confirmed === null` would answer FALSE here and show no consent prompt. This is the
+    // case the whole predicate exists for.
+    expect(confirmingWouldArmRequirements({ versionId: 'v1', confirmationCoverage: 'legacy' })).toBe(true)
+  })
+
+  it('is TRUE when the promoted version carries no confirmation', () => {
+    expect(confirmingWouldArmRequirements({ versionId: 'v1', confirmationCoverage: null })).toBe(true)
+  })
+
+  it('is TRUE when the promoted-version read failed — fail toward asking for consent', () => {
+    // Arming a checker on the strength of a read that did not work is the one outcome worth
+    // preventing; an unnecessary tick costs a click.
+    expect(confirmingWouldArmRequirements(null)).toBe(true)
+    expect(confirmingWouldArmRequirements(undefined)).toBe(true)
   })
 })

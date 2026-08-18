@@ -159,6 +159,34 @@ export interface AppliedWriterConstraints {
 }
 
 /**
+ * Would confirming ARM the article-requirements checker for this client? (ENG-326 R11, KTD6)
+ *
+ * ─── WHY THIS QUESTION NEEDS ITS OWN CONSENT ───
+ *
+ * The five migrated fields are a CAPABILITY SWITCH: their presence — not their value — selects a
+ * code path. {@link resolveWriterConstraints} attaches `articleRequirements` only when coverage is
+ * `complete`, and that field is what makes the pipeline check paragraph length, opening summaries and
+ * bullet caps on every future article. So one click on "Confirm constraints" writes five numbers AND
+ * starts a checker that has never run for this client. On 2026-08-17 that combination destroyed three
+ * of Daman Markets' articles in thirteen minutes.
+ *
+ * ─── WHY `confirmationCoverage !== 'complete'` AND NOT `confirmed === null` ───
+ *
+ * A LEGACY confirmation is non-null and NOT armed: it predates the migrated columns, so all five are
+ * NULL and the checker does not run. Daman was exactly that — a real confirmation on record, with the
+ * checker dormant. Testing for "no confirmation" would have shown no consent prompt to the one class
+ * of client where confirming changes behaviour.
+ *
+ * A NULL or missing `applied` means the promoted-version read failed. That resolves TRUE — ask for
+ * consent — because the alternative is arming a checker on the strength of a read that did not work.
+ */
+export function confirmingWouldArmRequirements(
+  applied: AppliedWriterConstraints | null | undefined,
+): boolean {
+  return applied?.confirmationCoverage !== 'complete'
+}
+
+/**
  * The read's THREE-way result (KTD7).
  *
  * `unconfirmed` and `read_failed` are different answers and must not be collapsed. House defaults

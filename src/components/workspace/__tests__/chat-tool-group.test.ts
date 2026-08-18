@@ -195,6 +195,12 @@ describe('toolStepDetail', () => {
     )
   })
 
+  it('shows the remember candidate', () => {
+    expect(toolStepDetail('remember_desk_habit', { candidate: 'Always default to LinkedIn carousel.' })).toBe(
+      'Always default to LinkedIn carousel.',
+    )
+  })
+
   it('truncates a long subject to one line', () => {
     const detail = toolStepDetail('generate_avatar', { script: 'x'.repeat(200) })
     expect(detail).toHaveLength(60)

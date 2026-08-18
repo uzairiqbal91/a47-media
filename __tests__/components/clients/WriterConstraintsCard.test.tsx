@@ -153,6 +153,29 @@ function renderCard(
   )
 }
 
+/**
+ * The ENG-326 arming acknowledgment, when the card is asking for it.
+ *
+ * `renderCard`'s default `applied` is `confirmationCoverage: null` — a client whose structure
+ * checker is NOT armed, which is the state every confirmed client on the fleet was in on
+ * 2026-08-18. So the click-through cases below all pass through the consent tick, and would fail if
+ * the tick stopped gating the button.
+ */
+const armingAcknowledgment = () =>
+  screen.queryByRole('checkbox', { name: /start being checked on every article/i }) as
+    | HTMLInputElement
+    | null
+
+/** Tick the arming acknowledgment if the card asks for one, then confirm. */
+function confirmConstraints() {
+  const acknowledgment = armingAcknowledgment()
+  if (acknowledgment) fireEvent.click(acknowledgment)
+  fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+}
+
+const confirmButton = () =>
+  screen.getByRole('button', { name: /confirm constraints/i }) as HTMLButtonElement
+
 const words = () => screen.getByLabelText(/max words per sentence/i) as HTMLInputElement
 const sentences = () => screen.getByLabelText(/max sentences per paragraph/i) as HTMLInputElement
 const questionsToggle = () =>
@@ -385,7 +408,7 @@ describe('confirming posts exactly the approved values', () => {
 
     fireEvent.change(words(), { target: { value: '12' } })
     fireEvent.click(exclamationsToggle())
-    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    confirmConstraints()
 
     await waitFor(() => expect(fetch).toHaveBeenCalled())
     const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
@@ -471,7 +494,7 @@ describe('confirming posts exactly the approved values', () => {
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
     fireEvent.change(screen.getByLabelText(/minimum article words/i), { target: { value: '600' } })
     fireEvent.change(screen.getByLabelText(/maximum article words/i), { target: { value: '800' } })
-    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    confirmConstraints()
 
     return waitFor(() => {
       const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
@@ -522,7 +545,7 @@ describe('confirming posts exactly the approved values', () => {
     renderCard()
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
     fireEvent.change(words(), { target: { value: '12' } })
-    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    confirmConstraints()
 
     await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
     const text = document.body.textContent ?? ''
@@ -554,7 +577,7 @@ describe('confirming posts exactly the approved values', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
     fireEvent.change(words(), { target: { value: '12' } })
-    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    confirmConstraints()
 
     // The re-generate lands first: a new version, nothing confirmed against it.
     rerender(
@@ -593,7 +616,7 @@ describe('confirming posts exactly the approved values', () => {
     const { rerender } = renderCard()
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
     fireEvent.change(words(), { target: { value: '12' } })
-    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    confirmConstraints()
     await waitFor(() => expect(document.body.textContent).toContain('12 words per sentence'))
 
     // A refresh delivers a LATER confirmation for the same version.
@@ -670,7 +693,7 @@ describe('confirming posts exactly the approved values', () => {
     renderCard()
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
     fireEvent.change(words(), { target: { value: '12' } })
-    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    confirmConstraints()
     await waitFor(() => expect(refreshSpy).toHaveBeenCalled())
 
     fireEvent.click(screen.getByRole('button', { name: /change these constraints/i }))
@@ -702,7 +725,7 @@ describe('confirming posts exactly the approved values', () => {
     } as Response)
     renderCard()
     fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
-    fireEvent.click(screen.getByRole('button', { name: /confirm constraints/i }))
+    confirmConstraints()
 
     await waitFor(() => expect(toastSpy.error).toHaveBeenCalled())
     expect(toastSpy.success).not.toHaveBeenCalled()
@@ -818,5 +841,153 @@ describe('the card re-syncs when the version underneath it changes (R4)', () => 
     )
 
     expect(words().value).toBe('9')
+  })
+})
+
+/**
+ * ENG-326 R10–R13 — confirming DISCLOSES what it starts enforcing, and newly arming the structure
+ * checker takes its own tick.
+ *
+ * The incident this closes: on 2026-08-17 one click on this button wrote five numbers AND switched on
+ * a checker that had never run for that client, whose repair then destroyed three finished articles.
+ * Nothing on the card said the button did the second thing. `CONCEPTS.md`'s "Capability switch" entry
+ * names the rule — a field whose PRESENCE selects a code path gets its own consent.
+ */
+describe('the enforcement notice and the arming consent (ENG-326)', () => {
+  it('states what confirming starts enforcing, in consequences rather than mechanics (R10, R12)', () => {
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+
+    expect(screen.getByText(/what these rules do once confirmed/i)).toBeTruthy()
+    expect(screen.getByText(/every future article for this client is checked/i)).toBeTruthy()
+    // The sentence nobody could have guessed from a form full of numbers — and the one that says the
+    // work is never lost (R1).
+    expect(screen.getByText(/saved as written and flagged for a human to read/i)).toBeTruthy()
+    expect(screen.getByText(/nothing is blocked from publishing/i)).toBeTruthy()
+  })
+
+  it.each([
+    ['a legacy confirmation — non-null yet NOT armed, which was Daman’s exact state', 'legacy'],
+    ['no confirmation on the promoted version', null],
+  ] as const)('disables confirm until the tick when coverage is %s', (_label, coverage) => {
+    renderCard({ applied: { versionId: 'ver-1', confirmationCoverage: coverage } })
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+
+    const acknowledgment = armingAcknowledgment()
+    expect(acknowledgment).toBeTruthy()
+    expect(confirmButton().disabled).toBe(true)
+    fireEvent.click(confirmButton())
+    expect(fetch).not.toHaveBeenCalled()
+
+    fireEvent.click(acknowledgment!)
+    expect(confirmButton().disabled).toBe(false)
+  })
+
+  it('asks for the tick when the promoted-version read FAILED (applied null) — fail toward asking', () => {
+    renderCard({ applied: null })
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    expect(armingAcknowledgment()).toBeTruthy()
+    expect(confirmButton().disabled).toBe(true)
+  })
+
+  it('does NOT ask an already-armed client to tick again (R11)', () => {
+    // The behaviour is already on for a `complete` client, so there is nothing new to consent to —
+    // and a tick on every save is a tick people learn to click through.
+    renderCard({ applied: { versionId: 'ver-1', confirmationCoverage: 'complete' } })
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+
+    expect(armingAcknowledgment()).toBeNull()
+    expect(confirmButton().disabled).toBe(false)
+  })
+
+  it('forgets the tick on Cancel — consent is per sitting, not per session', () => {
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.click(armingAcknowledgment()!)
+    expect(confirmButton().disabled).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+
+    expect(armingAcknowledgment()!.checked).toBe(false)
+    expect(confirmButton().disabled).toBe(true)
+  })
+
+  it('forgets the tick when the version changes underneath the card', () => {
+    // A re-generate replaces the version without unmounting this card. A tick carried across it would
+    // arm a checker against prose the operator never read.
+    const { rerender } = render(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-1"
+        currentVersionNumber={2}
+        state={UNCONFIRMED}
+        applied={{ versionId: 'ver-1', confirmationCoverage: null }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    fireEvent.click(armingAcknowledgment()!)
+
+    rerender(
+      <WriterConstraintsCard
+        workspaceId="w1"
+        lensId="lens-1"
+        currentVersionId="ver-2"
+        currentVersionNumber={3}
+        state={UNCONFIRMED}
+        applied={{ versionId: 'ver-1', confirmationCoverage: null }}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    expect(armingAcknowledgment()!.checked).toBe(false)
+    expect(confirmButton().disabled).toBe(true)
+  })
+
+  it('leaves the §15 disagreement notice exactly as it was (R13)', () => {
+    renderCard({
+      state: {
+        ...UNCONFIRMED,
+        statedLimits: {
+          maxSentenceWords: { value: 20, line: 'Sentences run to 20 words.' },
+          maxParagraphWords: null,
+          maxParagraphSentences: null,
+          openingSummaryMaxWordsPerBullet: null,
+          articleMinWords: null,
+          articleMaxWords: null,
+        },
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+
+    // Both notices, side by side: the amber one is about the NUMBERS disagreeing, the new one is
+    // about what confirming DOES. Neither replaces the other.
+    expect(screen.getByText(/this client’s §15 states different numbers/i)).toBeTruthy()
+    expect(screen.getByText(/what these rules do once confirmed/i)).toBeTruthy()
+  })
+
+  it('adds NO field to the request — the tick is a UI gate, not a payload (KTD6)', async () => {
+    vi.mocked(fetch).mockResolvedValue({ ok: true, json: async () => ({}) } as Response)
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: /review and confirm constraints/i }))
+    confirmConstraints()
+
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    const [, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit]
+    expect(Object.keys(JSON.parse(init.body as string)).sort()).toEqual([
+      'article_max_words',
+      'article_min_words',
+      'forbid_body_exclamations',
+      'forbid_body_questions',
+      'max_paragraph_sentences',
+      'max_paragraph_words',
+      'max_sentence_words',
+      'opening_summary_bullet_count',
+      'opening_summary_enabled',
+      'opening_summary_max_words_per_bullet',
+      'research_posture',
+      'version_id',
+    ])
   })
 })

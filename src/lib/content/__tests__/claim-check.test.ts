@@ -16,6 +16,7 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Source } from '@/lib/content/sources'
+import { formatSourceFootnote } from '@/lib/content/sources'
 
 const judgeMock = vi.fn()
 vi.mock('@/lib/ai/grounded-judge', async (orig) => {
@@ -345,6 +346,58 @@ describe('U4 — per-source excerpt budget (ENG-135)', () => {
     expect(set.excerptChars).toEqual([50])
     expect(set.text).not.toContain('Outlet: A')
     expect(set.text).not.toContain('Outlet: B')
+  })
+
+  // ── ENG-287: the writer's [n] and the reader's n. must name the SAME source ──────────────────
+  //
+  // `buildVerifiedSet` frames the writer's evidence `[n] Outlet: …`; `formatSourceFootnote` ships the
+  // reader `n. <label> — <url>`. They are computed by different functions over different subsets, so
+  // nothing but these tests holds them to one referent.
+
+  it('numbers a survivor by its position in the SOURCE ARRAY, not among the survivors', () => {
+    // B has no excerpt, so the writer's evidence block holds only A and C. Numbering by survivor
+    // position would label C `[2]` while the reader's footnote calls it `3.` — an in-text `[2]` would
+    // then point the reader at B.
+    const sources: Source[] = [
+      { url: 'https://a.example/1', source_name: 'Alpha', excerpt: 'alpha evidence', excerpt_v: 2 },
+      { url: 'https://b.example/2', source_name: 'Bravo', excerpt_v: 2 },
+      { url: 'https://c.example/3', source_name: 'Charlie', excerpt: 'charlie evidence', excerpt_v: 2 },
+    ]
+    const set = buildVerifiedSet(sources, MAX_MULTI_SOURCE_BODY_LENGTH)
+
+    expect(set.count).toBe(2)
+    expect(set.text).toContain('[1] Outlet: Alpha')
+    expect(set.text).toContain('[3] Outlet: Charlie')
+    expect(set.text).not.toContain('[2]')
+  })
+
+  it('every writer index resolves to the same outlet the reader footnote prints at that number', () => {
+    // The invariant itself, checked against the real footnote formatter rather than a restatement of
+    // it — a hand-written expectation would drift the moment either numbering changed.
+    const sources: Source[] = [
+      { url: 'https://a.example/1', source_name: 'Alpha', excerpt: 'a', excerpt_v: 2 },
+      { url: 'https://b.example/2', source_name: 'Bravo', excerpt_v: 2 },
+      { url: 'https://c.example/3', source_name: 'Charlie', excerpt: 'c', excerpt_v: 2 },
+      { url: 'https://d.example/4', source_name: 'Delta', excerpt: 'd', excerpt_v: 2 },
+    ]
+    const footnote = formatSourceFootnote(sources)
+    const readerAt = new Map(
+      [...footnote.matchAll(/^(\d+)\. ([^—]+) — /gm)].map((m) => [Number(m[1]), m[2]!.trim()]),
+    )
+    const writerAt = [...buildVerifiedSet(sources, MAX_MULTI_SOURCE_BODY_LENGTH).text
+      .matchAll(/\[(\d+)\] Outlet: (.+)$/gm)].map((m) => [Number(m[1]), m[2]!.trim()] as const)
+
+    expect(writerAt.length).toBe(3)
+    for (const [n, outlet] of writerAt) expect(readerAt.get(n)).toBe(outlet)
+  })
+
+  it('is BYTE-IDENTICAL when every source carries an excerpt — the calibration cannot shift', () => {
+    // The whole production corpus is in this state (73/73 live outputs, measured 2026-08-18), so this
+    // pins the claim that ENG-171's measured false-flag/detection pair is untouched by the fix: with no
+    // gaps, array position and survivor position are equal and the judge reads the same bytes.
+    const set = buildVerifiedSet(sourceSet(5, 200), MAX_MULTI_SOURCE_BODY_LENGTH)
+    for (let i = 0; i < 5; i++) expect(set.text).toContain(`[${i + 1}] Outlet: Outlet ${i}`)
+    expect(set.count).toBe(5)
   })
 })
 

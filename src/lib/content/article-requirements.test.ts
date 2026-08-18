@@ -3,12 +3,19 @@ import { marked } from 'marked'
 
 import type { ArticleRequirements } from '@/lib/lens/writer-constraints'
 import {
+  buildArticleRequirementsCheck,
   countArticleWords,
   openingSummaryClaimsArePreserved,
   readerFacingProseIsPreserved,
   validateArticleLength,
   validateArticleRequirements,
+  MAX_REQUIREMENTS_REFUSED_CANDIDATE_CHARS,
 } from './article-requirements'
+import {
+  isArticleRequirementsFlagged,
+  isMissingArticleRequirementsColumn,
+  requirementsFlaggedFilterStatuses,
+} from './article-requirements-flag'
 
 const DAMAN_REQUIREMENTS: ArticleRequirements = {
   maxParagraphWords: 45,
@@ -399,10 +406,11 @@ describe('readerFacingProseIsPreserved', () => {
  * `3d522cf0` asked for 700 words and shipped roughly 1,100. These assertions are the counting.
  *
  * Note what is NOT here: any assertion that a length violation reaches the article-requirements
- * repair. It must not (KTD9) — that arm gates on byte-identical reader-facing prose and throws when
- * a repair fails it, and a 1,100-to-800-word cut cannot preserve prose, so routing length there
- * would DISCARD the piece. The type separation is the guard, and the pipeline test is where the
- * disposition is proven.
+ * repair. It must not (KTD9) — that arm gates on byte-identical reader-facing prose, and a
+ * 1,100-to-800-word cut cannot preserve prose, so every length repair would be refused there. Since
+ * ENG-326 that no longer discards the piece; it would instead stamp every long article
+ * `repair_failed` for good, with no repair able to clear it. The type separation is the guard, and
+ * the pipeline test is where the disposition is proven.
  */
 describe('validateArticleLength', () => {
   const body = (words: number) => Array.from({ length: words }, (_, i) => `word${i}`).join(' ')
@@ -470,5 +478,93 @@ describe('countArticleWords', () => {
 
   it('never throws on markdown it cannot parse', () => {
     expect(() => countArticleWords('| broken | table\n|---\n| a')).not.toThrow()
+  })
+})
+
+/**
+ * ENG-326 — the record that replaced the throw.
+ *
+ * The shape matters more than it looks: every field exists because its absence made a specific
+ * question unanswerable from the row. `refusedCandidate` is the postmortem's rule (without the
+ * rejected text, "the comparator over-fires" and "the writer genuinely violates" stay equally
+ * consistent with everything on disk); `describesBody` exists because the §15 arm can replace the
+ * body AFTER this stamp is made.
+ */
+describe('buildArticleRequirementsCheck', () => {
+  it('defaults every optional field to its nothing-to-say value', () => {
+    const record = buildArticleRequirementsCheck({ status: 'passed', describesBody: 'original' })
+    expect(record).toEqual({
+      status: 'passed',
+      initialViolations: [],
+      remainingViolations: [],
+      refusedBy: [],
+      repairFinishReason: null,
+      refusedCandidate: null,
+      failureReason: null,
+      describesBody: 'original',
+      checkedAt: expect.any(String),
+    })
+  })
+
+  it('caps the refused candidate rather than storing an unbounded body', () => {
+    const record = buildArticleRequirementsCheck({
+      status: 'repair_failed',
+      describesBody: 'original',
+      refusedCandidate: 'x'.repeat(MAX_REQUIREMENTS_REFUSED_CANDIDATE_CHARS + 5_000),
+    })
+    expect(record.refusedCandidate).toHaveLength(MAX_REQUIREMENTS_REFUSED_CANDIDATE_CHARS)
+  })
+
+  it('copies the violation arrays rather than aliasing the caller’s', () => {
+    // The pipeline holds `initialViolations` in a mutable local across the whole arm; a stored
+    // record that aliased it would change under a later assignment.
+    const initial = validateArticleRequirements('word '.repeat(80), DAMAN_REQUIREMENTS)
+    const record = buildArticleRequirementsCheck({
+      status: 'repair_failed',
+      describesBody: 'original',
+      initialViolations: initial,
+    })
+    initial.length = 0
+    expect(record.initialViolations.length).toBeGreaterThan(0)
+  })
+})
+
+describe('the flag vocabulary the feed reads', () => {
+  it('flags only repair_failed and unchecked', () => {
+    expect(isArticleRequirementsFlagged('repair_failed')).toBe(true)
+    expect(isArticleRequirementsFlagged('unchecked')).toBe(true)
+    // AE2 — a passed or repaired piece is recorded, never surfaced as needing a look.
+    expect(isArticleRequirementsFlagged('passed')).toBe(false)
+    expect(isArticleRequirementsFlagged('repaired')).toBe(false)
+    expect(isArticleRequirementsFlagged(null)).toBe(false)
+    expect(isArticleRequirementsFlagged(undefined)).toBe(false)
+    // An unknown future value degrades to "not flagged" rather than to a badge nobody can explain.
+    expect(isArticleRequirementsFlagged('something_new')).toBe(false)
+  })
+
+  it('maps only its own filter value, leaving every other status alone', () => {
+    expect(requirementsFlaggedFilterStatuses('requirements_flagged')).toEqual(['repair_failed', 'unchecked'])
+    expect(requirementsFlaggedFilterStatuses('draft')).toBeNull()
+    expect(requirementsFlaggedFilterStatuses('awaiting_guideline_clearance')).toBeNull()
+    expect(requirementsFlaggedFilterStatuses(null)).toBeNull()
+  })
+
+  it('recognises both missing-column shapes, and nothing else', () => {
+    expect(isMissingArticleRequirementsColumn({
+      code: 'PGRST204',
+      message: "Could not find the 'article_requirements_status' column of 'content_outputs' in the schema cache",
+    })).toBe(true)
+    expect(isMissingArticleRequirementsColumn({
+      code: '42703',
+      message: 'column content_outputs.article_requirements_check does not exist',
+    })).toBe(true)
+    // A 42703 about a DIFFERENT column is a different bug: dropping our keys and retrying would
+    // hide it behind a second identical failure.
+    expect(isMissingArticleRequirementsColumn({
+      code: '42703',
+      message: 'column content_outputs.guideline_verdict does not exist',
+    })).toBe(false)
+    expect(isMissingArticleRequirementsColumn({ code: '23505', message: 'duplicate key' })).toBe(false)
+    expect(isMissingArticleRequirementsColumn(null)).toBe(false)
   })
 })

@@ -34,6 +34,8 @@ function makeClient(
   b.from = (t: string) => { table = t; return b }
   b.select = () => b
   b.eq = () => b
+  // ENG-334: the pre-selected-article lookup now applies the editorial / own-publisher filter.
+  b.or = () => b
   b.is = () => b
   b.maybeSingle = async () => {
     if (table === 'editorial_guidelines' && opts.guidelineThrows) throw opts.guidelineThrows

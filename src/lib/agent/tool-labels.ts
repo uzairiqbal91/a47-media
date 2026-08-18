@@ -21,5 +21,6 @@ export const TOOL_LABELS: Record<AgentToolName, string> = {
   reframe_as_opinion: 'Reframing as opinion',
   read_image_url: 'Reading the image',
   watch_video: 'Watching the video',
+  remember_desk_habit: 'Saving a desk habit',
   complete_task: 'Wrapping up',
 }

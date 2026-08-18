@@ -1,6 +1,7 @@
 import { WorkflowAgent, type ModelCallStreamPart } from '@ai-sdk/workflow'
 import { isStepCount, type ModelMessage, type StepResult } from 'ai'
 import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } from 'workflow'
+import { start } from 'workflow/api'
 import { z } from 'zod'
 
 import {
@@ -18,9 +19,16 @@ import {
   type MarkTaskTerminalInput,
 } from '@/lib/agent/durable/task-store'
 import {
+  ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN,
+  ARTICLE_SHAPE_MAX_HEADING_COUNT,
+  ARTICLE_SHAPE_MAX_READER_WORDS,
+  GENERATION_TOOL_NAMES,
   upsertTaskMessage,
+  type ArticleShapeDetection,
+  type GenerationToolName,
   type UpsertTaskMessageInput,
 } from '@/lib/agent/durable/message-store'
+import { classifyArticleShape } from '@/lib/content/article-shape'
 import {
   createApprovalStore,
   type CreateApprovalInput,
@@ -51,6 +59,11 @@ import {
   type WorkspaceActorResult,
 } from '@/lib/workspace/resolve-workspace-actor'
 import {
+  looksLikeExplicitRemember,
+  rememberDeskHabitHandledInMessages,
+} from '@/lib/chat-preferences/detect'
+import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
+import {
   createWorkflowToolAdapters,
   type ExecuteLocalWorkflowTool,
   type PrepareWorkflowApproval,
@@ -58,6 +71,7 @@ import {
   type SendWorkflowEffectCommand,
   type WaitForSubmittedWorkflowEffect,
 } from './agent-tool-adapters'
+import { preferenceNapWorkflow } from './preference-nap'
 
 const AGENT_MODEL = 'anthropic/claude-sonnet-4.5'
 const MAX_CONVERSATION_MESSAGES = 20
@@ -131,6 +145,7 @@ export interface ProductionAgentRuntime {
     conversationId: string,
     userInstruction: string,
   ) => Promise<string | null>
+  enqueuePreferenceNap: (input: PreferenceNapInput) => Promise<{ started: boolean }>
   upsertMessage: (input: UpsertTaskMessageInput) => Promise<unknown>
   appendEvent: (input: AppendTaskEventInput) => Promise<unknown>
   markTaskTerminal: (input: MarkTaskTerminalInput) => Promise<boolean>
@@ -219,6 +234,121 @@ function toolActivityForStep(step: WorkflowAgentStep): {
   for (const call of (step.toolCalls ?? []) as unknown[]) absorb(call)
   for (const result of (step.toolResults ?? []) as unknown[]) absorb(result)
   return [...merged.values()]
+}
+
+function isGenerationTool(name: string | undefined): name is GenerationToolName {
+  return (GENERATION_TOOL_NAMES as readonly string[]).includes(name ?? '')
+}
+
+type GenerationActivitySnapshot = {
+  generationSucceeded: boolean
+  failedGenerationTools: GenerationToolName[]
+  generationToolsSeen: number
+}
+
+/**
+ * What the turn's own tool activity says about generation — ENG-314's exemption (R7).
+ *
+ * A reply persisted after a generation tool SUCCEEDED is exempt from the article-shape record: the
+ * operator has a real saved piece, so headed prose in the same turn is a summary of it, not a
+ * substitute for it. There is nothing in the schema to ask instead — `agent_tasks` and `runs` have
+ * no linkage, and the reaper sweeps them independently — so the answer has to come from the turn.
+ *
+ * THIS LIVES IN THE ORCHESTRATOR SCOPE, and it must. It is rebuilt from zero on every replay and
+ * refilled by the replayed `onStepEnd` calls, which is exactly why it survives an
+ * `external_effect` suspension: `onStepEnd` is a raw function passed to `agent.stream()`, so by
+ * `docs/solutions/integration-issues/workflow-devkit-step-arg-serialization-rejects-function-options.md`
+ * it cannot be crossing a `'use step'` boundary — the stream loop runs in the orchestrating
+ * generator, which replays. Nothing here crosses a boundary; nothing here is `'use step'`.
+ *
+ * MEASURED ON PRODUCTION, 2026-08-18 — READ THIS BEFORE TRUSTING `generationSucceeded`:
+ * across all 99 `agent_step_completed` rows carrying `toolSourceCounts`, every tool-bearing step
+ * reported `{content: 1, toolCalls: 1, toolResults: 0}`, and all 58 `tool_step_result` rows carry
+ * `toolName` with NO `success` key at all. So today the runtime hands `onStepEnd` the tool's NAME
+ * but never its OUTCOME: `generationSucceeded` is always false in production and
+ * `failedGenerationTools` is always empty, no matter what actually happened.
+ *
+ * That is why `generationToolsSeen` is on the record and why the count query must read it. A record
+ * with `generationToolsSeen > 0` and an empty `generationToolFailed` is the blind case — the turn
+ * called a generation tool and the detector could not see how it ended — not evidence that the tool
+ * failed. Widening the outcome signal means teaching `toolResultIdentity` a source that production
+ * actually populates; the records are what will show whether that is worth doing.
+ */
+function createGenerationActivityAccumulator() {
+  // Keyed by `toolCallId`, so the same call seen as a `tool-call` in one step and a `tool-result`
+  // in the next counts once, and a replayed step does not inflate the count.
+  const generationCalls = new Map<string, GenerationToolName>()
+  const failed = new Set<GenerationToolName>()
+  let succeeded = false
+
+  return {
+    absorb(activity: ReturnType<typeof toolActivityForStep>): void {
+      for (const entry of activity) {
+        if (!isGenerationTool(entry.toolName)) continue
+        generationCalls.set(entry.toolCallId, entry.toolName)
+        if (entry.success === true) succeeded = true
+        if (entry.success === false) failed.add(entry.toolName)
+      }
+    },
+    snapshot(): GenerationActivitySnapshot {
+      return {
+        generationSucceeded: succeeded,
+        failedGenerationTools: [...failed],
+        generationToolsSeen: generationCalls.size,
+      }
+    },
+  }
+}
+
+/**
+ * The article-shape record for a reply, or nothing — ENG-314 (R8, KTD4).
+ *
+ * A DETECTOR MAY NEVER END A TURN. This is the same blast radius as the telemetry block below: it
+ * runs inside the agent's `onStepEnd`, so anything thrown here escapes into the workflow, the step
+ * never settles, and the task sits at `running` forever showing the operator a spinner. Every
+ * failure mode here resolves to "write no record and deliver the reply" — a missing record is a
+ * gap in a measurement, a thrown one is an outage.
+ *
+ * THE CATCH NEVER LOGS THE REPLY. Not the text, not an excerpt, not the classified string: the
+ * accepted disclosure surface for this feature is one metadata key on a row the workspace owner can
+ * already read (KD5). Logs have a wider audience and a longer retention than that, and the text in
+ * question is a client's draft prose.
+ */
+function articleShapeMetadata(input: {
+  text: string
+  activity: GenerationActivitySnapshot
+  taskId: string
+  stepNumber: number
+  now: () => Date
+}): { articleShapeDetection?: ArticleShapeDetection } {
+  try {
+    if (input.activity.generationSucceeded) return {}
+    const shape = classifyArticleShape(input.text)
+    if (!shape.isArticleShaped) return {}
+    // CLAMPED TO THE SCHEMA'S OWN CEILINGS, not to what a reply is expected to contain. An
+    // out-of-range count would not lose the record — it would throw in the strict schema, and
+    // `persistAssistantText` is fail-loud, so the step would never settle and chat would hang.
+    // A measurement must not be able to do that; the clamp is what makes it structurally unable to.
+    return {
+      articleShapeDetection: {
+        headingCount: Math.min(shape.headingCount, ARTICLE_SHAPE_MAX_HEADING_COUNT),
+        readerWords: Math.min(shape.readerWords, ARTICLE_SHAPE_MAX_READER_WORDS),
+        generationToolFailed: input.activity.failedGenerationTools,
+        generationToolsSeen: Math.min(
+          input.activity.generationToolsSeen,
+          ARTICLE_SHAPE_MAX_GENERATION_TOOLS_SEEN,
+        ),
+        detectedAt: input.now().toISOString(),
+      },
+    }
+  } catch (error) {
+    console.error('[agent-turn] article shape not classified', {
+      taskId: input.taskId,
+      stepNumber: input.stepNumber,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return {}
+  }
 }
 
 async function bindWorkflowRunFromStep(
@@ -311,6 +441,21 @@ async function generateConversationTitleFromDatabase(
     .update({ title })
     .eq('id', conversationId)
   return title
+}
+
+async function enqueuePreferenceNapFromStep(
+  input: PreferenceNapInput,
+): Promise<{ started: boolean }> {
+  'use step'
+  if (!looksLikeExplicitRemember(input.userMessage)) return { started: false }
+  try {
+    await start(preferenceNapWorkflow, [input])
+    return { started: true }
+  } catch (error) {
+    throw new RetryableError(
+      error instanceof Error ? error.message : 'preference nap start failed',
+    )
+  }
 }
 
 async function runWorkflowAgentStream(
@@ -561,8 +706,15 @@ async function persistWorkflowStep(input: {
   runtime: ProductionAgentRuntime
   task: ProductionTaskRow
   step: WorkflowAgentStep
+  // REQUIRED, not optional. An omitted accumulator would classify every reply blind while looking
+  // exactly like a turn that ran no generation tool — the one confusion the record is built to
+  // prevent. The type is what stops a second call site from being wired without it.
+  generationActivity: ReturnType<typeof createGenerationActivityAccumulator>
 }): Promise<number> {
   const activity = toolActivityForStep(input.step)
+  // Before the early return below, and before the reply is classified: a step with no text still
+  // carries the tool activity the NEXT reply — and the no-step fallback — is judged against.
+  input.generationActivity.absorb(activity)
 
   // TWO OBJECTS, TWO SCHEMAS, ON PURPOSE.
   //
@@ -658,7 +810,18 @@ async function persistWorkflowStep(input: {
     content: input.step.text,
     outputIndex: input.step.stepNumber,
     done: input.step.finishReason !== 'tool-calls',
-    metadata: messageMetadata,
+    metadata: {
+      ...messageMetadata,
+      // Spreads to NOTHING when the reply is not article-shaped, so an ordinary reply's stored
+      // metadata is byte-identical to what it was before this detector existed.
+      ...articleShapeMetadata({
+        text: input.step.text,
+        activity: input.generationActivity.snapshot(),
+        taskId: input.task.id,
+        stepNumber: input.step.stepNumber,
+        now: input.runtime.now,
+      }),
+    },
   })
   return 1
 }
@@ -675,6 +838,7 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     loadHistory: (conversationId) => loadHistoryFromDatabase(conversationId),
     generateConversationTitle: (conversationId, userInstruction) =>
       generateConversationTitleFromDatabase(conversationId, userInstruction),
+    enqueuePreferenceNap: (input) => enqueuePreferenceNapFromStep(input),
     upsertMessage: (input) => upsertTaskMessageFromStep(input),
     appendEvent: (input) => appendTaskEventFromStep(input),
     markTaskTerminal: (input) => markTaskTerminalFromStep(input),
@@ -878,6 +1042,7 @@ export async function runProductionAgent(input: {
     activeWindowStartedAt = runtime.now().getTime()
 
     let persistedAssistantCount = 0
+    const generationActivity = createGenerationActivityAccumulator()
     const result = await runtime.runAgentStream({
       ...loaded,
       writable: input.writable,
@@ -886,6 +1051,7 @@ export async function runProductionAgent(input: {
           runtime,
           task: loaded.task,
           step,
+          generationActivity,
         })
       },
       waitForSubmittedEffect: async (effect) => {
@@ -916,6 +1082,15 @@ export async function runProductionAgent(input: {
         content,
         outputIndex: index,
         done: index === assistantTexts.length - 1,
+        // The fallback is a save point like any other, so it is a detector seam like any other —
+        // a turn that persisted zero steps is exactly the shape the first incident took.
+        metadata: articleShapeMetadata({
+          text: content,
+          activity: generationActivity.snapshot(),
+          taskId: loaded.task.id,
+          stepNumber: index,
+          now: runtime.now,
+        }),
       })
       persistedAssistantCount += 1
     }
@@ -924,6 +1099,14 @@ export async function runProductionAgent(input: {
         loaded.task.conversationId,
         loaded.userInstruction,
       ).catch(() => null)
+    }
+    if (!rememberDeskHabitHandledInMessages(result.messages)) {
+      await runtime.enqueuePreferenceNap({
+        workspaceId: loaded.task.workspaceId,
+        actorUserId: loaded.task.actorUserId,
+        userMessage: loaded.userInstruction,
+        conversationId: loaded.task.conversationId,
+      }).catch(() => null)
     }
     await runtime.markTaskTerminal({
       taskId: input.taskId,

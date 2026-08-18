@@ -33,9 +33,11 @@ vi.mock('@/lib/api/rate-limit', () => ({
 }))
 
 import {
+  createTurnRecencyState,
+  createTurnResearchState,
   executeAgentTool,
   resolveArticleSources,
-  createTurnResearchState,
+  type TurnRecencyState,
   type TurnResearchState,
 } from '@/lib/agent/agent-tools'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -60,7 +62,11 @@ const LIVE_SOURCE = { url: 'https://reuters.com/world/story', title: 'Story', so
 /** Drive `research_topic` through the real dispatcher with a shared turn-state holder, returning it so
  *  the test can inspect what the SERVER recorded. `serviceClient` is only forwarded to the mocked
  *  research call, so a bare stub suffices. */
-async function runResearch(turn: TurnResearchState, args: Record<string, unknown> = { topic: 'lim guan eng graft trial' }) {
+async function runResearch(
+  turn: TurnResearchState,
+  args: Record<string, unknown> = { topic: 'lim guan eng graft trial' },
+  recency?: TurnRecencyState,
+) {
   return executeAgentTool(
     'research_topic',
     args,
@@ -68,7 +74,7 @@ async function runResearch(turn: TurnResearchState, args: Record<string, unknown
     USER,
     {} as unknown as SupabaseClient,
     null,
-    { research: turn },
+    { research: turn, ...(recency ? { recency } : {}) },
   )
 }
 
@@ -83,11 +89,21 @@ beforeEach(() => {
   })
 })
 
+/** ENG-335 — every successful research result now carries the window it searched under. */
+const TEST_RECENCY = {
+  requested_days: 7,
+  effective_days: 7,
+  widened: false,
+  newest_source_date: null,
+  posture: 'current_news' as const,
+  forced_news: false,
+}
+
 describe('U10 — research_topic records the outcome from server state', () => {
   it('carries an explicit evergreen posture into the direct research dispatcher', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
     })
 
     await runResearch(createTurnResearchState(), {
@@ -103,7 +119,7 @@ describe('U10 — research_topic records the outcome from server state', () => {
   it('records the factual outcome when research ran and returned survivors', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
     })
     const turn = createTurnResearchState()
     expect(turn.outcome).toBeNull()
@@ -158,7 +174,7 @@ describe('U10 — research_topic records the outcome from server state', () => {
 
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
     })
     await runResearch(turn, { topic: 'verified topic A' })
     expect(turn.outcome).toBe('factual')
@@ -173,6 +189,117 @@ describe('U10 — research_topic records the outcome from server state', () => {
 
     // Stays 'factual' — factual content IS available this turn from topic A.
     expect(turn.outcome).toBe('factual')
+  })
+})
+
+/**
+ * ENG-334 U2 — the same holder records the researched article's IDENTITY, so generation never has to
+ * depend on the model retyping a 36-character UUID correctly.
+ */
+describe('ENG-334 U2 — research_topic records the article identity', () => {
+  it('records the identity of a factual success', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+    })
+    const turn = createTurnResearchState()
+    expect(turn.articleId).toBeNull()
+
+    await runResearch(turn)
+
+    expect(turn.articleId).toBe(ARTICLE_ID)
+  })
+
+  it('AE10: a social-only success records the identity and leaves the outcome unverified', async () => {
+    // The rescue must not launder the trust classification: the article exists, so it can be rescued
+    // to, but the piece is still `unverified` and still blocked at publish.
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: {
+        news_id: ARTICLE_ID,
+        title: 'T',
+        summary: 'S',
+        sources: [{ url: 'https://x.com/someone/status/1', title: 'Post', source_name: 'X' }],
+        pinned_urls: [], recency: TEST_RECENCY,
+        unverified_reason: 'social_only',
+      },
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn)
+
+    expect(turn.outcome).toBe('unverified')
+    expect(turn.articleId).toBe(ARTICLE_ID)
+  })
+
+  it('AE9: a no-survivors research records NO identity — no news row was created', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: false,
+      reason: 'no_survivors',
+      error: 'Could not verify any sources for this topic.',
+      status: 422,
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn)
+
+    expect(turn.outcome).toBe('unverified')
+    expect(turn.articleId).toBeNull() // nothing recorded → nothing to rescue to
+  })
+
+  it('records NO identity on a backend outage', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: false,
+      reason: 'backend_unavailable',
+      error: 'Research is temporarily unavailable.',
+      status: 503,
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn)
+
+    expect(turn.articleId).toBeNull()
+  })
+
+  it('AE8 (KD8): two successful researches leave the SECOND identity recorded', async () => {
+    // The opposite rule from `outcome`'s stickiness, and deliberately so: the latest identity is the
+    // one the model was most recently shown, so that is what an omitted or wrong id resolves to.
+    const turn = createTurnResearchState()
+    const SECOND = 'news-second'
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'A', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+    })
+    await runResearch(turn, { topic: 'topic A' })
+    expect(turn.articleId).toBe(ARTICLE_ID)
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: SECOND, title: 'B', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+    })
+    await runResearch(turn, { topic: 'topic B' })
+
+    expect(turn.articleId).toBe(SECOND)
+  })
+
+  it('a LATER failed research does not erase an earlier success\u2019s identity', async () => {
+    const turn = createTurnResearchState()
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'A', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+    })
+    await runResearch(turn, { topic: 'topic A' })
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: false,
+      reason: 'no_survivors',
+      error: 'Could not verify any sources for this topic.',
+      status: 422,
+    })
+    await runResearch(turn, { topic: 'topic B' })
+
+    expect(turn.articleId).toBe(ARTICLE_ID)
   })
 })
 
@@ -246,7 +373,7 @@ describe('U10 — the outcome is not writable from a tool argument (R21)', () =>
     // recorded outcome follows the RESEARCH RESULT, not the arguments.
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
     })
     const turn = createTurnResearchState()
 
@@ -284,5 +411,132 @@ describe('U10 — the outcome is not writable from a tool argument (R21)', () =>
 
     expect(creative.researchDerived).toBe(false)
     expect(factual.researchDerived).toBe(true)
+  })
+})
+
+/**
+ * ENG-335 U7 — the window and the posture the search runs with are decided from the TURN STATE, not
+ * from the model's arguments.
+ *
+ * Same shape as the U10 rules above and for the same reason: the operator's raw message is the only
+ * trusted statement of intent, and a tool argument is the model's paraphrase of it. `widen_search` is
+ * the one thing the model may say about the window, and it can only widen.
+ */
+describe('ENG-335 U7 — the recency window in the inline producer', () => {
+  const NOW = new Date('2026-08-18T04:00:00.000Z')
+
+  function okResult() {
+    return {
+      ok: true,
+      article: {
+        news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE],
+        pinned_urls: [], recency: TEST_RECENCY,
+      },
+    }
+  }
+
+  const recencyFor = (message: string) => createTurnRecencyState(message, 'Asia/Kuala_Lumpur', NOW)
+
+  it('derives the window from the operator MESSAGE, not from the tool argument', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+
+    await runResearch(
+      createTurnResearchState(),
+      // The model has already laundered the time words out of the topic string — which is precisely
+      // why the window cannot be read from here.
+      { topic: 'malaysia DAP convention' },
+      recencyFor('write an article on the recent malaysia DAP convention'),
+    )
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      recency: expect.objectContaining({ requestedDays: 30, effectiveDays: 30, forcedNews: true }),
+    }))
+  })
+
+  it('AE6 — widen_search WIDENS a 48-hour window to 30 days', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+
+    await runResearch(
+      createTurnResearchState(),
+      { topic: 'malaysia DAP convention', widen_search: 'month' },
+      recencyFor('the latest on the malaysia DAP convention'),
+    )
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      recency: expect.objectContaining({ requestedDays: 2, effectiveDays: 30 }),
+    }))
+  })
+
+  it('R4 — a widen token NARROWER than the operator asked for has no effect', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+
+    await runResearch(
+      createTurnResearchState(),
+      { topic: 'malaysia DAP convention', widen_search: 'week' },
+      recencyFor('the recent malaysia DAP convention'),
+    )
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      recency: expect.objectContaining({ requestedDays: 30, effectiveDays: 30 }),
+    }))
+  })
+
+  it("AE7 — time words force news mode over the model's own evergreen argument", async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+
+    await runResearch(
+      createTurnResearchState(),
+      { topic: 'malaysia DAP convention', research_posture: 'evergreen' },
+      recencyFor('the latest on the malaysia DAP convention'),
+    )
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      posture: 'current_news',
+      recency: expect.objectContaining({ requestedDays: 2, forcedNews: true }),
+    }))
+  })
+
+  it('AE5 — no time words leaves an evergreen request evergreen and unwindowed', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+
+    await runResearch(
+      createTurnResearchState(),
+      { topic: 'malaysia palm oil history', research_posture: 'evergreen' },
+      recencyFor('write an explainer on the malaysian palm oil industry'),
+    )
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      posture: 'evergreen',
+      recency: expect.objectContaining({ requestedDays: null, effectiveDays: null, forcedNews: false }),
+    }))
+  })
+
+  it('records the window it searched under back onto the turn state, monotonically', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: {
+        news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [],
+        recency: { ...TEST_RECENCY, requested_days: 2, effective_days: 30, widened: true },
+      },
+    })
+    const recency = recencyFor('the latest on the malaysia DAP convention')
+
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention' }, recency)
+    expect(recency.effectiveDays).toBe(30)
+
+    // A second, narrower call this turn must not re-tighten what the operator was already told.
+    researchTopicMock.mockResolvedValue(okResult())
+    await runResearch(createTurnResearchState(), { topic: 'something else' }, recency)
+    expect(recency.effectiveDays).toBe(30)
+  })
+
+  it('a caller with no turn recency still gets the posture default, never an unbounded search', async () => {
+    researchTopicMock.mockResolvedValue(okResult())
+
+    await runResearch(createTurnResearchState(), { topic: 'malaysia DAP convention' })
+
+    expect(researchTopicMock).toHaveBeenCalledWith(expect.objectContaining({
+      recency: expect.objectContaining({ requestedDays: 7, effectiveDays: 7 }),
+    }))
   })
 })

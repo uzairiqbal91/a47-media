@@ -50,6 +50,55 @@ function assertText(value: string, field: string, maxLength: number): void {
   if (!value.trim() || value.length > maxLength) throw new Error(`${field} is invalid`)
 }
 
+
+/**
+ * ENG-335 KTD1 — stamp the workspace's IANA timezone onto the new turn's input, beside `message`.
+ *
+ * WHY HERE AND NOT WHERE THE WINDOW IS COMPUTED. `initialState()` in `turn-state-store.ts` derives
+ * the recency window synchronously, with no Supabase client — that is what lets it run on the load
+ * path's schema-fallback without an await. It therefore cannot read `publishers.timezone` itself, so
+ * the zone has to already be sitting in the row it reads. Stamping it once, at creation, also makes
+ * the fallback re-derivation reproducible: re-reading the publisher's zone later would silently
+ * re-date an in-flight turn if the workspace changed it mid-run.
+ *
+ * ONLY ON CREATE. `create_agent_turn` is idempotent on the client request id, so a retry returns the
+ * existing task — re-stamping it would overwrite a zone the turn already started in.
+ *
+ * BEST-EFFORT. A failure here costs a UTC day boundary, which `resolveTimezone` already treats as
+ * the documented fallback; failing the turn over it would trade a wrong-by-hours window for no reply
+ * at all. It is logged rather than swallowed, because a workspace whose zone never lands is a real
+ * (if minor) defect and an invisible one is unfixable.
+ */
+async function stampWorkspaceTimezone(
+  db: AgentTaskStoreClient,
+  taskId: string,
+  actorUserId: string,
+): Promise<void> {
+  try {
+    const { data: publisher } = await db
+      .from('publishers')
+      .select('timezone')
+      .eq('id', actorUserId)
+      .maybeSingle()
+    const timezone = (publisher as { timezone?: string | null } | null)?.timezone
+    if (!timezone) return
+    const { data: task } = await db
+      .from('agent_tasks')
+      .select('input')
+      .eq('id', taskId)
+      .single()
+    const input = task?.input && typeof task.input === 'object' && !Array.isArray(task.input)
+      ? task.input as Record<string, unknown>
+      : {}
+    await db.from('agent_tasks').update({ input: { ...input, timezone } }).eq('id', taskId)
+  } catch (error) {
+    console.warn('[task-store] workspace timezone not stamped; recency windows fall back to UTC', {
+      taskId,
+      error: error instanceof Error ? error.message : 'unknown_error',
+    })
+  }
+}
+
 export function createTaskStore(client?: AgentTaskStoreClient) {
   async function service(): Promise<AgentTaskStoreClient> {
     return client ?? createServiceClient()
@@ -76,6 +125,7 @@ export function createTaskStore(client?: AgentTaskStoreClient) {
       }>>, 'create agent turn')
       const row = result[0]
       if (!row) throw new Error('create agent turn: no row returned')
+      if (row.created) await stampWorkspaceTimezone(db, row.task_id, parsed.actorUserId)
       return {
         id: row.task_id,
         conversationId: row.conversation_id,

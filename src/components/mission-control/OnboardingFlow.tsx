@@ -23,6 +23,7 @@ import {
 } from '@/components/clients/WorkspaceCompletionBanner'
 import { Lock } from 'lucide-react'
 import { WORKSPACE_LOCKED_REFUSAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
+import { GuidelineNeverApprovedBanner } from '@/components/clients/GuidelineNeverApprovedBanner'
 import type { AppliedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 
 /**
@@ -56,6 +57,10 @@ export interface OnboardingFlowProps {
    * `unlock-gate-moves-to-lens.test.ts` polices exactly that).
    */
   showLockedNotice?: boolean
+  /** ENG-316 (R2) — the client's current guideline draft is not approved, so the agent runs
+   *  without it. Server-derived on every page load from the SILENT classifier (KTD1/KTD4), never
+   *  inferred here: this component cannot see the guideline's approval state. */
+  guidelineNeverApproved?: boolean
   workspaceName: string
   basics: {
     workspaceId: string
@@ -145,6 +150,7 @@ function OnboardingSection({
 
 export function OnboardingFlow({
   showLockedNotice = false,
+  guidelineNeverApproved = false,
   workspaceName,
   basics,
   pipeline,
@@ -224,6 +230,8 @@ export function OnboardingFlow({
             </p>
           </div>
         )}
+        {/* ENG-316 (R2) — above the fold, on the page where the Approve action lives. */}
+        {guidelineNeverApproved && <GuidelineNeverApprovedBanner />}
       </div>
 
       <OnboardingSection

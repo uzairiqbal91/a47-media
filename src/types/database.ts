@@ -3801,6 +3801,7 @@ export type Database = {
           podcast_text: string | null
           publisher_id: string | null
           research_posture: string | null
+          research_recency: Json | null
           search_keyword: string | null
           search_tsv: unknown
           signal: string | null
@@ -3835,6 +3836,7 @@ export type Database = {
           podcast_text?: string | null
           publisher_id?: string | null
           research_posture?: string | null
+          research_recency?: Json | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null
@@ -3869,6 +3871,7 @@ export type Database = {
           podcast_text?: string | null
           publisher_id?: string | null
           research_posture?: string | null
+          research_recency?: Json | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null

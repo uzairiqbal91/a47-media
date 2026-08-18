@@ -98,8 +98,9 @@ its partner asserts a genuinely changed year **still does** — so the trailing-
 could not have blinded the comparator without one of the two turning red. That pair is the exact
 shape run 1 got right; the pairs it was missing are the ones below.
 
-Read that comment carefully, though, because it overstates its own boundary: four specificity
-checks already sit *above* the line it draws. Grouping by intent is a comment, not a structure — a
+Read that comment carefully, though, because it overstates its own boundary: **five** specificity
+checks already sit *above* the line it draws (`:84`, `:93`, `:118`, `:143`, `:151`), six if you
+count `identical text moves nothing` at `:64`. Grouping by intent is a comment, not a structure — a
 reader infers a clean split the file does not have. If the split is worth naming, make it
 countable, or the section header becomes one more thing that reads cleaner than it is.
 
@@ -159,7 +160,8 @@ The harness computes and persists `upperBound95 = 3 / changed` (currently `0.075
 zero moved → parity holds and ENG-245 unblocks. Run 1's zero granted that licence. The corrected
 run reports 4, so the same rule fires the other way, and ENG-245 shipped with every pattern
 detect-only — `src/lib/content/slop/config.ts` is `detectOnly: PATTERN_IDS`, pinned by two tests in
-`src/lib/content/slop/claim-check-parity.test.ts` including an independent-literal tripwire
+an independent-literal tripwire in two separate files — `src/lib/content/slop/claim-check-parity.test.ts:301`
+and `src/lib/content/slop/human-corpus.test.ts:182` —
 `expect(SHIPPED_SLOP_CONFIG.detectOnly.length).toBe(31)`.
 
 **A one-sided gate is worse than no gate.** An ungated comparator reporting "0 moved" is visibly
@@ -189,7 +191,7 @@ line exists to surface as *untested*.
 ENG-250 did not repair the comparator; it added an independent check one level up —
 `furniture-parity.ts` compares the LINK SET as anchor→target pairs, so an enforcement pass that
 swaps `[KITCO]` for `[CNBC]` is refused as a changed link even though the attribution arm cannot
-see it (`judged-content.ts:100-101`). Note precisely what that buys and what it does not: the
+see it (`judged-content.ts:148-149`). Note precisely what that buys and what it does not: the
 enforcement gate is covered; **this measurement instrument is still blind** (re-verified
 2026-08-08), so any future run of the stage-1 comparator carries the same false negative.
 
@@ -320,7 +322,7 @@ judgedContent('Gold held near the highs, according to Reuters.').attributions  =
 judgedContent('Reuters reported that gold held near the highs.').attributions  =>  []
 ```
 
-**SWEPT** at 2026-08-08: `PRE_VERB_ATTRIBUTION_RE` (`judged-content.ts:126`) reads the speaker
+**SWEPT** at 2026-08-08: `PRE_VERB_ATTRIBUTION_RE` (`judged-content.ts:205`) reads the speaker
 before the verb, and the second line now returns `["reuters"]`. The residual bound is an active
 verb outside that finite list, and it errs toward over-reporting — the fail-safe direction for
 both consumers.
@@ -360,12 +362,20 @@ belongs in the census as its own mechanism.
 
 ## Related
 
+- [`a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md`](a-catalog-probe-does-not-prove-postgrest-can-read-the-column.md)
+  — §2 of that doc is this doc's §2 in the database domain: `information_schema` answers a question
+  about Postgres while the app talks to PostgREST, exactly as the extractor's own visible set
+  answers a question about the extractor while the judge reads something wider.
+- [`a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md`](a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md)
+  — the mechanism this census does not cover: an instrument that is entirely sound, whose
+  *surrounding inference* was drawn from the fixture rather than from a writer.
+
 - `docs/analysis/2026-08-06-claim-check-parity-prereg.md` — the pre-registration, run 1's
   superseded conclusion retained verbatim, the amendment, and the residual defect list.
 - `docs/analysis/claim-check-parity-stage1-results.json` — `configName:
   eng245-enforcement-candidate` (a config that does not ship), `changed: 40`, `moved: 4`,
   `upperBound95: 0.075`.
-- `scripts/claim-check-parity-stage1.ts` — the comparator, its 20-check `selftest()`, the coverage
+- `scripts/claim-check-parity-stage1.ts` — the comparator, its 22-check `selftest()`, the coverage
   line, and gate 2, which fails the run if no body changed.
 - `src/lib/content/slop/lens-constraints-rules.ts` — the ten KNOWN GAPS, grouped by direction and
   annotated in place as they close (`:90-130`). Enforcement ultimately shipped WITHOUT narrowing

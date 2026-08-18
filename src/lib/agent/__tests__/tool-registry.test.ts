@@ -20,7 +20,26 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     title: 't',
     summary: 's',
     source_count: 1,
-    sources: [{ url: 'https://example.com', title: 'Source', source_name: 'Example' }],
+    // ENG-335 KTD9 — `published_date` is part of the citation projection now. It was always produced
+    // and always stripped here, which made the prompt's "describe it as recent only when source dates
+    // support that claim" rule unsatisfiable: the model was told to check a date it could not see.
+    sources: [{
+      url: 'https://example.com',
+      title: 'Source',
+      source_name: 'Example',
+      published_date: '2026-08-18',
+    }],
+    // ENG-335 R12 — the window report rides on every success, so it belongs in the shape the
+    // exhaustive contract suites below round-trip.
+    recency: {
+      requested_days: 2,
+      effective_days: 30,
+      widened: true,
+      newest_source_date: '2026-08-01',
+      posture: 'current_news',
+      forced_news: true,
+      note: 'Nothing was published in the requested window; the search widened.',
+    },
   },
   search_articles: {
     articles: [{ id: 'a', title: 't', summary: 's', date: '2026-07-23' }],
@@ -154,6 +173,14 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     model: 'google/gemini',
     note: 'Ephemeral.',
   },
+  remember_desk_habit: {
+    kept: true,
+    status: 'recorded',
+    rule_text: 'Default to LinkedIn carousel.',
+    signature: 'default_format_linkedin',
+    drop_reason: '',
+    operator_note: 'Saved. Confirm you will follow this on future turns.',
+  },
   complete_task: { summary: 'done' },
 }
 
@@ -169,7 +196,7 @@ function injectUnknownFields(value: unknown): unknown {
 }
 
 describe('production agent tool registry', () => {
-  it('is the exact duplicate-free 21-tool inventory', () => {
+  it('is the exact duplicate-free 22-tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
@@ -242,6 +269,34 @@ describe('production agent tool registry', () => {
     expect(pipeline.inputSchema.safeParse(legacyTextArgs).success).toBe(false)
     expect(pipeline.replayInputSchemas[1]?.safeParse(legacyTextArgs).success).toBe(true)
     expect(pipeline.replayInputSchemas[2]).toBeUndefined()
+  })
+
+  it('ENG-334: accepts a v2 call that OMITS article_id, and still accepts one that carries it (R2, R8)', () => {
+    // The widening has to be one-directional. Every v2 call already recorded in the effect ledger
+    // carries `article_id`; if making it optional broke any of them, a durable replay would fail
+    // validation on work that had already run.
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const base = { modality: 'text', text_kind: 'article', format_description: 'A concise article' }
+
+    expect(pipeline.inputSchema.safeParse(base).success).toBe(true)
+    expect(pipeline.inputSchema.safeParse({ ...base, article_id: 'article-1' }).success).toBe(true)
+    expect(pipeline.inputSchema.safeParse({
+      modality: 'carousel',
+      format_description: 'A five-slide explainer',
+    }).success).toBe(true)
+  })
+
+  it('ENG-334: leaves the v1 replay schema REQUIRING article_id (R8)', () => {
+    // `legacyPipelineInputSchema` exists to replay v1 calls exactly as they were recorded. Widening
+    // it too would change how already-settled work decodes, for no benefit — nothing emits v1.
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const legacyWithout = { modality: 'text', format_description: 'A concise article' }
+
+    expect(pipeline.replayInputSchemas[1]?.safeParse(legacyWithout).success).toBe(false)
+    expect(pipeline.replayInputSchemas[1]?.safeParse({
+      ...legacyWithout,
+      article_id: 'article-1',
+    }).success).toBe(true)
   })
 
   it('rejects a whitespace-only v2 format description before it can erase structured article intent', () => {
@@ -487,6 +542,105 @@ describe('production agent tool registry', () => {
     }
   })
 
+  /**
+   * ENG-334 — the disclosure has to survive BOTH output-contract layers.
+   *
+   * `renderSafeResult` projects and then re-validates strictly, so a field declared in only one of
+   * `TOOL_OUTPUT_SCHEMAS` / `TOOL_SAFE_OUTPUT_CONTRACTS` is deleted before the model ever sees it —
+   * which is exactly how the queued-graphic markers went missing while the system prompt kept
+   * pointing at them. The prompt now points at `articleIdRescue.note` the same way.
+   */
+  it('lets the article-id rescue disclosure through both pipeline output layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const articleIdRescue = {
+      corrected: true,
+      reason: 'wrong_id',
+      suppliedArticleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f22',
+      articleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21',
+      note: 'The article_id you passed matched no article available to this client.',
+    }
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Text',
+        reviewStatus: 'pending_review',
+        confidenceScore: 88,
+        article: 'DAP convention',
+        gatedForApproval: false,
+        articleIdRescue,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  it('accepts the omitted-id fill, whose supplied id is null, through the same layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Text',
+        reviewStatus: 'pending_review',
+        confidenceScore: 88,
+        article: 'DAP convention',
+        gatedForApproval: false,
+        articleIdRescue: {
+          corrected: true,
+          reason: 'omitted_id',
+          suppliedArticleId: null,
+          articleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21',
+          note: 'No article_id was passed.',
+        },
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  it('lets the rescue disclosure through on EVERY generate_video route, and on generate_avatar', () => {
+    // `generate_video` picks its route at runtime and the safe contract REBUILDS the avatar payload
+    // in a transform, so a field that survives on two routes of three is one the operator sometimes
+    // never hears about.
+    const articleIdRescue = {
+      corrected: true,
+      reason: 'omitted_id',
+      suppliedArticleId: null,
+      articleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21',
+      note: 'The server used the article research created in this message.',
+    }
+    const video = getAgentToolRegistration('generate_video')!
+    const routes: Array<Record<string, unknown>> = [
+      { route: 'avatar', id: 'gen-1', status: 'processing', articleIdRescue },
+      { route: 'single_scene', generationId: 'gen-1', articleIdRescue },
+      {
+        route: 'multi_scene',
+        needsReview: true,
+        contentOutputId: 'output-1',
+        sceneCount: 3,
+        reason: 'long script',
+        message: 'Storyboard is awaiting review.',
+        articleIdRescue,
+      },
+    ]
+
+    for (const data of routes) {
+      const result = { success: true, data }
+      expect(video.outputSchema.safeParse(result).success, String(data.route)).toBe(true)
+      const rendered = video.renderSafeResult(result) as { data: Record<string, unknown> }
+      expect(rendered.data.articleIdRescue, String(data.route)).toEqual(articleIdRescue)
+    }
+
+    const avatar = getAgentToolRegistration('generate_avatar')!
+    const avatarResult = { success: true, data: { id: 'gen-1', status: 'processing', articleIdRescue } }
+    expect(avatar.outputSchema.safeParse(avatarResult).success).toBe(true)
+    expect((avatar.renderSafeResult(avatarResult) as { data: Record<string, unknown> }).data.articleIdRescue)
+      .toEqual(articleIdRescue)
+  })
+
   it('keeps version-1 research checkpoints compatible with pre-posture ledger rows', () => {
     const registration = getAgentToolRegistration('research_topic')!
     const legacy = {
@@ -499,6 +653,94 @@ describe('production agent tool registry', () => {
       expect(contract.schema.safeParse(checkpoint).success).toBe(true)
       expect(contract.renderSafeCheckpoint(checkpoint)).toEqual(checkpoint)
     }
+  })
+
+  /**
+   * ENG-335 — the recency window survives the durable checkpoint in BOTH directions.
+   *
+   * Forward: a checkpoint carrying the window must parse and render, or `persist_article` cannot
+   * rebuild the report the prompt tells the model to relay. Backward: the test above proves a
+   * checkpoint written before this field still replays, which is what keeps an in-flight turn alive
+   * across the deploy.
+   */
+  it('carries the recency window through the research checkpoint', () => {
+    const registration = getAgentToolRegistration('research_topic')!
+    const recency = {
+      requested_days: 2,
+      effective_days: 30,
+      widened: true,
+      newest_source_date: '2026-08-01',
+      posture: 'current_news',
+      forced_news: true,
+    }
+    const withWindow = {
+      research: { articleId: 'article-1', sourceIds: ['source-1'], researchPosture: 'current_news', recency },
+      persist_article: { articleId: 'article-1', researchPosture: 'current_news', recency },
+    }
+
+    for (const [operationKey, checkpoint] of Object.entries(withWindow)) {
+      const contract = registration.operationCheckpoints[operationKey]!
+      expect(contract.schema.safeParse(checkpoint).success, operationKey).toBe(true)
+      expect(contract.renderSafeCheckpoint(checkpoint)).toEqual(checkpoint)
+    }
+  })
+
+  /**
+   * ENG-335 R12/KTD7 — the widened window survives BOTH output-contract layers.
+   *
+   * The same assertion `articleIdRescue` gets above, for the same reason: `renderSafeResult` projects
+   * and then re-validates strictly, so a field declared in only one of the two layers is deleted
+   * before the model sees it while the prompt keeps pointing at it.
+   */
+  it('lets a widened recency window and the five advisory fields through both output layers', () => {
+    const research = getAgentToolRegistration('research_topic')!
+    const result = {
+      success: true,
+      data: {
+        ...SAFE_SUCCESS_DATA.research_topic as object,
+        read_urls: ['https://example.com/read'],
+        unread_urls: ['https://example.com/unread'],
+        thin_urls: ['https://example.com/thin'],
+        unverified_reason: 'social_only',
+        unverified_note: 'Every source for this piece is a social post.',
+      },
+    }
+
+    expect(research.outputSchema.safeParse(result).success).toBe(true)
+    expect(research.renderSafeResult(result)).toEqual(result)
+  })
+
+  it('R2 — the research tool description carries no year for the model to copy into a query', () => {
+    const research = getAgentToolRegistration('research_topic')!
+    const input = z.toJSONSchema(research.inputSchema) as {
+      properties?: Record<string, { description?: string; enum?: string[] }>
+    }
+
+    // The old example was "Malaysia 2026 budget housing measures". The model has never been told what
+    // year it is, so an example with one taught it to guess — and on 2026-08-17 it guessed wrong and
+    // returned a 17-month-old story that every downstream layer accepted.
+    expect(input.properties?.topic?.description ?? '').not.toMatch(/\b(19|20)\d{2}\b/)
+    expect(research.description).not.toMatch(/\b(19|20)\d{2}\b/)
+    // And the widen token is an ENUM, not a number — a number can arrive as the string "7" across
+    // the durable step boundary, and no repair hook exists or may be added.
+    expect(input.properties?.widen_search?.enum).toEqual(['week', 'month', 'year', 'all'])
+  })
+
+  it('every previously valid research_topic call still validates — widen_search is a pure widening', () => {
+    const research = getAgentToolRegistration('research_topic')!
+    const recorded = [
+      { topic: 'Malaysia budget housing measures' },
+      { topic: 'Malaysia budget', research_posture: 'evergreen' },
+      { topic: 'Malaysia budget', source_urls: ['https://example.com/a'] },
+      { topic: 'Malaysia budget', research_posture: 'current_news', source_urls: ['https://example.com/a'] },
+    ]
+
+    for (const call of recorded) {
+      expect(research.inputSchema.safeParse(call).success, JSON.stringify(call)).toBe(true)
+    }
+    expect(research.inputSchema.safeParse({ topic: 'Malaysia budget', widen_search: 'month' }).success).toBe(true)
+    // An unknown token is rejected rather than silently coerced into a window nobody asked for.
+    expect(research.inputSchema.safeParse({ topic: 'Malaysia budget', widen_search: 'decade' }).success).toBe(false)
   })
 
   it('uses a distinct, meaningful output contract for every tool', () => {
@@ -516,7 +758,7 @@ describe('production agent tool registry', () => {
     }
   })
 
-  it('validates representative success and invalid success results for all 21 tools', () => {
+  it('validates representative success and invalid success results for all 22 tools', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const envelope = {
         success: true,
@@ -732,6 +974,7 @@ describe('production agent tool registry', () => {
           url: 'https://example.com',
           title: 'Source',
           source_name: 'Example',
+          published_date: '2026-08-18',
           providerPayload: { raw: true },
           credentialLabel: 'internal',
         }],

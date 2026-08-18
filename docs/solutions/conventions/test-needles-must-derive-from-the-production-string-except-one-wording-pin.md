@@ -36,6 +36,11 @@ related_components:
 > `git show 481cc458:<path>`. Where an in-tree comment's own arithmetic did not reconcile with what
 > was measured, this doc says so rather than repeating it — see
 > [What the in-tree narrative gets wrong](#what-the-in-tree-narrative-gets-wrong).
+>
+> On `main` today the two most-cited lines have moved: `CONSTRAINTS_HEADING` is at
+> `src/lib/lens/writer-constraints.ts:579-580`, and `CONFIRMED_HEADING` — added post-basis by
+> PR #529 — at `:529`. The `__tests__/lib/lens/writer-constraints.test.ts:284` cite in Rule 4 is
+> deliberately *not* basis-pinned; it describes the post-basis tree and still resolves on `main`.
 
 ## Context
 
@@ -303,7 +308,10 @@ diff`, which reports a no-op as applied whenever the tree is already dirty.
 ### 5. The pre-commit grep
 
 ```bash
-# after renaming a needle, from the repo root — expect zero hits
+# after renaming a needle, from the repo root — expect zero hits, UNLESS the old spelling has
+# since been revived elsewhere. It has here: `### STRUCTURED CONSTRAINTS` came back in PR #529 as
+# the prefix of CONFIRMED_HEADING (src/lib/lens/writer-constraints.ts:529), so a hit count of zero
+# is no longer the test for this particular string — read each hit and decide which heading it means.
 grep -rn 'OLD SPELLING' __tests__/ src/
 
 # the higher-value one: enumerate assertions that cannot tell you when they stop working
@@ -338,6 +346,10 @@ written by hand next to the thing it describes, with nothing keeping the two in 
   and the test file is never opened.
 - [Deriving from a constant proves provenance, not truth](../best-practices/deriving-from-a-constant-proves-provenance-not-truth.md)
   — the direct counterweight to Rule 1, reconciled by Rule 4's single pin.
+- [A mutation probe must vouch for the tree it measured and the test that caught it](a-mutation-probe-must-vouch-for-the-tree-it-measured.md)
+  — the driver-side companion to Rule 5. Example 4's warning that `git diff` reports a no-op as
+  applied on a dirty tree is one instance of its rule; it also covers restoring from a copy rather
+  than `git checkout --`, and deciding RED by the failing test's *name* rather than the exit code.
 - [A gate proven non-vacuous by mutation testing can still be vacuous](a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md)
   — nearest neighbour on the assertion side; its "mutation coverage is evidence of non-vacuity,
   never of completeness" predicts this failure without naming it. Its four mechanisms are all

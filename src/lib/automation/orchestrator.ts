@@ -26,6 +26,10 @@ import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-vari
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
 import { readFormatIntent, type FormatIntent } from '@/lib/content/format-intent'
+// ENG-334 — the accessibility predicate and the self-correcting not-found text live with the
+// rescue helper so this lookup and the rescue probe can never disagree about what "accessible"
+// means. A miss at one layer that resolves at the other would silently skip the rescue.
+import { accessibleArticleFilter, articleNotFoundGuidance } from '@/lib/agent/article-id-rescue'
 
 // ─── Types ───
 
@@ -466,18 +470,30 @@ export async function prepareRun(
   }
 
   if (articleNewsId) {
-    // Pre-selected article — validate it exists
+    // Pre-selected article — validate it exists AND that this publisher may use it.
+    //
+    // ENG-334 (R10/KTD7): the accessibility filter is new here. This lookup was a bare
+    // `.eq('news_id', …)`, so an article sitting in another client's private workspace resolved
+    // perfectly well and got generated from — the media path has always applied this predicate, and
+    // the two disagreeing is also what would let an article the rescue probe scored as a MISS
+    // resolve one layer later, silently skipping the rescue. Both agent callers pass the acting
+    // user as `publisherId`; the automation path reaches articles through `selectionCriteria`, not
+    // this branch, so no non-agent surface changes.
     const { data: existingArticle, error: articleError } = await client
       .from('news')
       .select('news_id, title, summary, search_keyword, research_posture')
       .eq('news_id', articleNewsId)
+      .or(accessibleArticleFilter(publisherId))
       .single()
 
     if (articleError && !isNoRowsError(articleError)) {
       throw new PrepareRunReadError('Article could not be read; retry the run')
     }
     if (!existingArticle) {
-      throw new Error(`Article not found: ${articleNewsId}`)
+      // ENG-334 (R7): the bare `Article not found: <id>` gave the model nothing to act on, so in the
+      // incident it retried the identical mistyped id twice and then told the operator it was "a
+      // backend issue". Nothing was down. This message names the recovery instead.
+      throw new Error(articleNotFoundGuidance(articleNewsId))
     }
     article = existingArticle
   } else if (selectionCriteria) {

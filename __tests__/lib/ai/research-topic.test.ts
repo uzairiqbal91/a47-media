@@ -151,6 +151,13 @@ beforeEach(() => {
   verifierPassesAll() // default: all retrieved candidates verify (overridden in the U3 suite)
 })
 
+/**
+ * ENG-335 — every `researchTopicToArticle` call now carries its caller's own absolute deadline. Two
+ * minutes out is generous enough that no unit test ever trips the ladder's budget stop by accident;
+ * the tests that DO exercise a stop set their own.
+ */
+const TEST_DEADLINE_AT = Date.now() + 120_000
+
 describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
   it('uses non-recency Grok fallback instructions for evergreen research', async () => {
     vi.mocked(callOpenRouter)
@@ -158,6 +165,7 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
       .mockResolvedValueOnce(OIL_UAE_SYNTH)
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: OIL_UAE,
       posture: 'evergreen',
       userId: 'u',
@@ -176,6 +184,7 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026 housing measures',
       userId: 'user-1',
       serviceClient: serviceClient(cap),
@@ -202,6 +211,7 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
 
   it('rejects a too-short topic without calling the model', async () => {
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'ab',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -214,6 +224,7 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
     vi.mocked(callOpenRouter).mockResolvedValueOnce('[]') // Grok returns nothing; no Tavily key
     const cap: { insert?: Record<string, unknown> } = {}
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'an extremely obscure nonexistent subject',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -248,6 +259,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: OIL_UAE,
       posture: 'evergreen',
       userId: 'u',
@@ -286,6 +298,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     vi.mocked(callOpenRouter).mockResolvedValueOnce(currentNewsSynthesis('Malaysia Budget 2026'))
 
     await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       posture: 'current_news',
       userId: 'u',
@@ -313,6 +326,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: "Malaysia's economic outlook 2026",
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -342,6 +356,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
       .mockResolvedValueOnce(currentNewsSynthesis('Malaysia Budget 2026'))
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -1202,6 +1217,7 @@ describe('protected-topic adherence', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: OIL_UAE,
       posture: 'evergreen',
       userId: 'u',
@@ -1219,6 +1235,7 @@ describe('protected-topic adherence', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: OIL_UAE,
       posture: 'evergreen',
       userId: 'u',
@@ -1244,6 +1261,7 @@ The research explains the technical context around watermarking AI-generated tex
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic,
       posture: 'current_news',
       userId: 'u',
@@ -1277,6 +1295,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'placenta smoothie miracle cure',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1297,6 +1316,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1331,6 +1351,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1379,6 +1400,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1401,6 +1423,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
       .mockResolvedValueOnce(SYNTH_MD)
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -1425,6 +1448,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
       .mockResolvedValueOnce(SYNTH_MD)
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -1467,6 +1491,7 @@ describe('citation freshness dates (#360.1 / U6)', () => {
     vi.mocked(callOpenRouter).mockResolvedValueOnce(currentNewsSynthesis('Malaysia economy this week'))
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia economy this week',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -1732,6 +1757,7 @@ describe('ENG-170 U2 — the writer drafts from the VERIFIED excerpt, not the se
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'yen intervention',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1933,6 +1959,7 @@ describe('ENG-170 R2 — set parity: the writer reads the same SOURCES the gate 
     vi.mocked(verifySources).mockResolvedValue({ verified: survivors, rejected: [], outage: false })
     const cap: { insert?: Record<string, unknown> } = {}
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'yen intervention',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -2084,6 +2111,7 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
         .mockResolvedValueOnce(currentNewsSynthesis('the minister diagnosis story, as a how-to explainer')) // step 2: synthesis
     }
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'the minister diagnosis story, as a how-to explainer',
       sourceUrls,
       userId: 'user-1',
@@ -2217,6 +2245,7 @@ describe('ENG-176 U7 — every refusal names its cause, and none substitutes sea
   async function run(topic: string, sourceUrls: string[] = []) {
     const cap: { insert?: Record<string, unknown> } = {}
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic,
       sourceUrls,
       userId: 'user-1',
@@ -2358,6 +2387,7 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
       .mockResolvedValueOnce(RESEARCH_JSON)
       .mockResolvedValueOnce(currentNewsSynthesis('a how-to explainer from this post'))
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'a how-to explainer from this post',
       sourceUrls: [POST],
       userId: 'user-1',
@@ -2444,5 +2474,220 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
     if (result.ok) return
     expect(result.reason).toBe('pinned_read_failed')
     expect(insert).toBeUndefined()
+  })
+})
+
+/**
+ * ENG-335 — the recency window, end to end through the research engine.
+ *
+ * The unit-level mapping lives in `src/lib/ai/__tests__/recency-window.test.ts` and the ladder's
+ * mechanics in `research-provider-fallback.test.ts`. What this suite proves is the WIRING: that the
+ * window reaches the provider as a real date bound, that the audit record is written beside
+ * `news.sources` rather than inside it, and that a run that finds nothing says how far back it looked.
+ */
+describe('ENG-335 — the recency window reaches the search and the row', () => {
+  const NOW = new Date('2026-08-18T04:00:00.000Z')
+
+  beforeEach(() => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    verifierPassesAll()
+  })
+
+  /** A Tavily response with one dated result, and a fetch mock that records every request body. */
+  function tavilyFetch(published = 'Sat, 15 Aug 2026 09:00:00 GMT') {
+    return vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [{
+          title: 'DAP convention',
+          url: 'https://thestar.com.my/dap',
+          content: 'the convention opened',
+          raw_content: 'the convention opened on Saturday with a full agenda',
+          published_date: published,
+          score: 0.9,
+        }],
+      }),
+    }))
+  }
+
+  it('R6 — the window arrives at Tavily as a real start_date, in the workspace timezone', async () => {
+    const fetchMock = tavilyFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'Asia/Kuala_Lumpur', forcedNews: true, now: NOW },
+    })
+
+    expect(tavilyBody(fetchMock).start_date).toBe('2026-07-19')
+    // AE7 — a forced-news turn searches the NEWS index, where results carry dates at all.
+    expect(tavilyBody(fetchMock).topic).toBe('news')
+    vi.unstubAllGlobals()
+  })
+
+  it('omits start_date entirely when no window binds, and leaves searchWeb byte-identical', async () => {
+    const fetchMock = tavilyFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'Malaysia palm oil industry history',
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: null, effectiveDays: null, timezone: 'UTC', now: NOW },
+    })
+
+    expect(tavilyBody(fetchMock)).not.toHaveProperty('start_date')
+    vi.unstubAllGlobals()
+
+    // The brand-research primitive must be untouched by all of this — its recall is shared, and the
+    // request is asserted key-for-key rather than "does not contain start_date".
+    const brandFetch = tavilyFetch()
+    vi.stubGlobal('fetch', brandFetch)
+    await searchWeb('competitor positioning')
+    expect(tavilyBody(brandFetch)).toEqual({
+      query: 'competitor positioning',
+      search_depth: 'advanced',
+      max_results: 8,
+      topic: 'general',
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it('R10 — the audit record lands in its OWN column, with scores and the provider order', async () => {
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    const record = cap.insert?.research_recency as {
+      window: Record<string, unknown>
+      sources: Array<Record<string, unknown>>
+    }
+    expect(record.window).toEqual({
+      requested_days: 30,
+      effective_days: 30,
+      widened: false,
+      newest_source_date: 'Sat, 15 Aug 2026 09:00:00 GMT',
+      posture: 'current_news',
+      // KD6 — the operator's own time words forced news mode for this turn.
+      forced_news: true,
+    })
+    expect(record.sources).toHaveLength(1)
+    expect(record.sources[0]).toMatchObject({
+      url: 'https://thestar.com.my/dap',
+      provider: 'tavily',
+      provider_index: 0,
+      undated: false,
+    })
+    for (const key of ['recency', 'authority', 'depth', 'total']) {
+      expect(typeof record.sources[0][key], key).toBe('number')
+    }
+    vi.unstubAllGlobals()
+  })
+
+  it('KTD6 — no score leaks into news.sources, which stays exactly the shape it was', async () => {
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    const persisted = cap.insert?.sources as Array<Record<string, unknown>>
+    // `normalizeSources` whitelists on the copy hop, `message-store`'s source schema THROWS on an
+    // unknown key, and `pipeline.ts` stringifies this array straight into a generation prompt. A
+    // ranking score in here would reach the writer as though it were evidence.
+    expect(Object.keys(persisted[0]).sort()).toEqual([
+      'excerpt', 'excerpt_hash', 'excerpt_v', 'final_url', 'published_date', 'source_name', 'title', 'url',
+    ])
+    vi.unstubAllGlobals()
+  })
+
+  it('R12 — a successful result reports the window it searched under', async () => {
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.article.recency).toEqual({
+      requested_days: 30,
+      effective_days: 30,
+      widened: false,
+      newest_source_date: 'Sat, 15 Aug 2026 09:00:00 GMT',
+      posture: 'current_news',
+      forced_news: true,
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it("R5's terminal case — the refusal names how far back it looked and the newest thing found", async () => {
+    // The window search is empty at every rung; the final unbounded probe finds one stale story.
+    let call = 0
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      call += 1
+      const body = JSON.parse(init.body) as { start_date?: string }
+      return {
+        ok: true,
+        json: async () => ({
+          results: body.start_date
+            ? []
+            : [{
+                title: 'DAP convention 2025',
+                url: 'https://thestar.com.my/dap-2025',
+                content: 'old',
+                published_date: '2025-03-16T00:00:00.000Z',
+                score: 0.9,
+              }],
+        }),
+      }
+    }))
+    // Both the Grok fallback (retrieval) and any synthesis are unavailable — nothing survives.
+    vi.mocked(callOpenRouter).mockResolvedValue('[]')
+    vi.mocked(verifySources).mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 2, effectiveDays: 2, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('no_survivors')
+    // The whole point of the ticket, in one string: not "no sources", but how far back we looked and
+    // what the newest thing that exists actually is.
+    expect(result.error).toMatch(/no date limit at all|going back/)
+    expect(result.error).toContain('2025-03-16')
+    expect(call).toBeGreaterThan(1)
+    vi.unstubAllGlobals()
   })
 })

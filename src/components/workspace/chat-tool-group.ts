@@ -152,6 +152,8 @@ export function toolStepDetail(toolName: string, args: unknown, result?: unknown
       return host(a.url)
     case 'complete_task':
       return trim(a.summary)
+    case 'remember_desk_habit':
+      return trim(a.candidate)
     default:
       return undefined
   }

@@ -212,6 +212,18 @@ describe('every content_outputs insert site sets content_class', () => {
 // of the gate being added. Each publish/gate select must name content_class (or select '*').
 
 describe('every gate-read select includes content_class', () => {
+  /**
+   * ⚠ DO NOT ADD `article_requirements_status` / `article_requirements_check` TO THIS LIST'S RULE.
+   *
+   * ENG-326's two columns look like these (server-managed, written by the same pipeline insert,
+   * guarded by the same trigger) and carry the OPPOSITE instruction: `repair_failed` means a piece
+   * shipped with a known structure violation and a human should read it (KD3, R8, KTD3). No publish
+   * surface may read them — there is no clearance path, so a refusal on this flag could never be
+   * cleared, and a piece that is fine to publish would be stuck for good.
+   *
+   * `__tests__/api/content-feed/requirements-flag.test.ts` asserts the inverse of this suite for
+   * them: that no gate-read file names them at all.
+   */
   const gateReadFiles = [
     'src/lib/social/verify-ownership.ts', // social/post + x + all three linkedin routes
     'src/lib/agent/agent-tools.ts', // executePublishContent gate select
