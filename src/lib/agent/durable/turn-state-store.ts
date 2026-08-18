@@ -2,9 +2,11 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { z } from 'zod'
 
 import {
+  createTurnRecencyState,
   createTurnResearchState,
   createTurnUrlState,
   type AgentToolContext,
+  type TurnRecencyState,
   type TurnResearchState,
   type TurnUrlState,
 } from '@/lib/agent/agent-tools'
@@ -26,28 +28,64 @@ const persistedTurnStateSchema = z.strictObject({
     // nullable so a row persisted before this field existed still loads with its outcome intact.
     articleId: z.string().trim().min(1).max(500).nullable().optional(),
   }),
+  // ENG-335 — declared HERE, in the same commit that first writes it, for the reason spelled out on
+  // `articleId` above: this schema validates BOTH ends of `agent_tasks.input.turnState`, so an
+  // undeclared key fails the save and a rejected load silently wipes the turn. Optional at the top
+  // level so a row persisted before the field existed still loads with its urls and research intact.
+  recency: z.strictObject({
+    timeWordsPresent: z.boolean(),
+    // Bounded at a decade: `requestedDays` is derived from the operator's own phrase ("since 1990"),
+    // so it is attacker-influenced arithmetic, not a fixed enum.
+    requestedDays: z.number().int().min(1).max(3_650).nullable(),
+    matchedPhrase: z.string().trim().max(200).nullable().optional(),
+    timezone: z.string().trim().min(1).max(100),
+    // `null` is UNBOUNDED (the ladder's last rung); absent is "no research has run yet". Both are
+    // real states and the schema must admit each — see `TurnRecencyState`.
+    effectiveDays: z.number().int().min(1).max(3_650).nullable().optional(),
+  }).optional(),
 })
 
 type TaskInput = Record<string, unknown> & {
   message?: unknown
+  /**
+   * The workspace's IANA timezone, stamped onto the task's input at turn creation (KTD1).
+   *
+   * It lives beside `message` rather than being read here so `initialState` stays synchronous and
+   * client-free, and so a schema-fallback re-derivation resolves the SAME zone the turn started in
+   * — re-reading `publishers.timezone` at fallback time would silently re-date a turn if the
+   * workspace changed zone mid-run.
+   */
+  timezone?: unknown
   turnState?: unknown
 }
 
 export type PersistedAgentTurnState = Readonly<{
   urls: TurnUrlState
   research: TurnResearchState
+  recency: TurnRecencyState
 }>
 
 function initialState(input: TaskInput): PersistedAgentTurnState {
+  const message = typeof input.message === 'string' ? input.message : ''
   return {
-    urls: createTurnUrlState(typeof input.message === 'string' ? input.message : ''),
+    urls: createTurnUrlState(message),
     research: createTurnResearchState(),
+    recency: createTurnRecencyState(
+      message,
+      typeof input.timezone === 'string' ? input.timezone : null,
+    ),
   }
 }
 
 function parseState(input: TaskInput): PersistedAgentTurnState {
   const parsed = persistedTurnStateSchema.safeParse(input.turnState)
-  return parsed.success ? parsed.data : initialState(input)
+  if (!parsed.success) return initialState(input)
+  // A row persisted before ENG-335 carries no `recency` at all. Re-derive it from the SAME stamped
+  // input the turn started with rather than leaving it absent: a missing window would silently
+  // return the tool to its pre-ticket unbounded behaviour, which is the bug, not a safe default.
+  return parsed.data.recency
+    ? parsed.data as PersistedAgentTurnState
+    : { ...parsed.data, recency: initialState(input).recency }
 }
 
 async function loadTaskInput(
@@ -106,5 +144,6 @@ export function agentToolContextFromTurnState(
     toolCallId: toolCallId ?? null,
     urls: state.urls,
     research: state.research,
+    recency: state.recency,
   }
 }

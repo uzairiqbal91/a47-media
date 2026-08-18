@@ -136,6 +136,24 @@ const articleIdRescueSchema = z.strictObject({
 /** The record's shape, derived from the schema so a rename is a compile error at the write site. */
 export type ArticleIdRescueRecord = z.infer<typeof articleIdRescueSchema>
 
+/**
+ * ENG-335 R5/R12 — one queryable row per run whose recency window had to WIDEN.
+ *
+ * Written at the moment of the widening, from the search's own outcome — never inferred later from a
+ * `news` row, whose `date` is stamped at research time rather than at source-publish time and so
+ * makes a re-generated old story look fresh. Both windows ride along because the PAIR is what makes
+ * a widening legible after the fact: "asked for 2, searched 30" is the finding, not either number.
+ */
+const researchRecencySchema = z.strictObject({
+  requestedDays: z.number().int().min(1).max(3_650).nullable(),
+  effectiveDays: z.number().int().min(1).max(3_650).nullable(),
+  newestSourceDate: z.string().trim().max(100).nullable(),
+  posture: z.enum(['evergreen', 'current_news']),
+  forcedNews: z.boolean(),
+})
+
+export type ResearchRecencyRecord = z.infer<typeof researchRecencySchema>
+
 /** Every key here is browser-readable through agent_messages RLS. */
 export const agentMessageMetadataSchema = z.strictObject({
   clientRequestId: z.string().uuid().optional(),
@@ -169,6 +187,11 @@ export const agentMessageMetadataSchema = z.strictObject({
   // ENG-334 — same reason as the key above it: declared in the BASE so the task-event store, which
   // spreads this shape, can carry the rescue record `appendTaskEvent` writes.
   articleIdRescue: articleIdRescueSchema.optional(),
+  // ENG-335 — the widened-window audit record, and the third key to be declared in the BASE for the
+  // same reason: `agentTaskEventMetadataSchema` SPREADS this shape, so a key added here reaches both
+  // stores and a key added only to that one reaches only that one. That second direction is what
+  // took production chat down when `toolActivityCount` shipped.
+  researchRecency: researchRecencySchema.optional(),
 })
 
 const nonBlankString = (max: number) => z.string().min(1).max(max)

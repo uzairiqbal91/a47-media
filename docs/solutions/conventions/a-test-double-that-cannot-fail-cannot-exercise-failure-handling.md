@@ -124,6 +124,11 @@ that function produced it.** Call the real renderer in the test and feed it the 
 fixture row claims to hold. Same for a `vi.mock` factory: a shape production no longer has is
 invisible until the production signature moves, and then it fails for the wrong reason.
 
+Producible is not the same as produced: a fixture the renderer *could* have written still names no
+path that writes it, so a reproduction claim, a frequency estimate, or a runbook drawn from it needs
+a write-site grep instead —
+[`a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md`](a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md).
+
 ## Why This Matters
 
 Neither gap is visible to assertion review. The tests looked correct, named the right race, and passed.

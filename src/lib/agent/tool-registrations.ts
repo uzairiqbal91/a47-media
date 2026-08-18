@@ -1,4 +1,6 @@
 import { z } from 'zod'
+
+import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import {
   calculateAvatarCreditCost,
   MAX_AVATAR_DURATION_SECONDS,
@@ -144,8 +146,13 @@ export function createAgentToolRegistry(
       description:
         'Research a topic with LIVE WEB SEARCH and create a source article for content generation. Live research gathers verified evidence; it does not automatically turn the operator\'s subject into a breaking-news story. This is your PRIMARY way to source content for any topic the operator names, including evergreen, local, niche, or very recent subjects. Returns an article_id to pass to generate_full_pipeline.',
       inputSchema: z.object({
+        // ENG-335 R2 — NO YEAR IN THE EXAMPLE. The old example ("Malaysia 2026 budget housing
+        // measures") taught the model to bake a year into the query, and the model has never been
+        // told what year it is: on 2026-08-17 it guessed, guessed wrong, and the search dutifully
+        // returned a 17-month-old story. Time bounds now come from the recency window the server
+        // derives from the operator's own message, never from this string.
         topic: z.string().trim().min(3).max(200).describe(
-          'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news".',
+          'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia budget housing measures", not "trending news". Do NOT put a year or a date in here; the server bounds the search by date on its own.',
         ),
         source_urls: z.array(workflowHttpUrl('An operator-pasted source URL to pin during research'))
           .max(10)
@@ -153,7 +160,23 @@ export function createAgentToolRegistry(
           .describe('Operator-pasted source URLs that research must read and preserve as sources.'),
         research_posture: z.enum(['evergreen', 'current_news'])
           .optional()
-          .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news.'),
+          .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news. Does NOT remove a date window: if the operator used time words, the search stays in news mode with their window.'),
+        /**
+         * ENG-335 R4/KTD2 — the model may WIDEN the server's window, never narrow it.
+         *
+         * A STABLE-TOKEN ENUM, not a number of days, and that is not a style choice: the durable
+         * runtime serialises a step's tool arguments and no repair hook exists or may be added (one
+         * took production chat down across the step-serialization boundary), so the schema itself has
+         * to accept exactly what the model sends. An enum cannot arrive as the string `"7"` the way a
+         * number can. Optional with NO default — a pure schema widening, so every previously recorded
+         * `research_topic` call still validates (the same argument that made `article_id` optional).
+         *
+         * Named deliberately unlike `search_articles`' `recency_days`, which is a different tool's
+         * different knob on a different corpus.
+         */
+        widen_search: z.enum(WIDEN_TOKENS)
+          .optional()
+          .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',

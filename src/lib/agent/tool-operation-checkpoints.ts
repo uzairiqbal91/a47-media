@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { recencyWindowReportSchema } from '@/lib/agent/recency-window-fields'
+
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import type { AgentToolName } from './tool-registry-types'
 
@@ -89,10 +91,16 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       articleId: checkpointId,
       sourceIds: checkpointIdList,
       researchPosture: researchPosture.optional(),
+      // ENG-335 — OPTIONAL for replay compatibility, exactly as `researchPosture` above it is: a
+      // `research` checkpoint written before this field existed must still replay into
+      // `persist_article`, or an in-flight turn dies on a field it never wrote. This schema is
+      // `.strict()`, so the field ALSO has to be declared here in the same change that writes it.
+      recency: recencyWindowReportSchema.optional(),
     }).strict(),
     persist_article: z.object({
       articleId: checkpointId,
       researchPosture: researchPosture.optional(),
+      recency: recencyWindowReportSchema.optional(),
     }).strict(),
   },
   search_articles: {},

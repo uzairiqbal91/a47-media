@@ -458,3 +458,50 @@ describe('the flag is NOT a publish gate (R8, KTD3, AE4)', () => {
     expect(read('src/app/api/content-feed/[id]/edit-text/route.ts')).toContain('article_requirements_status')
   })
 })
+
+/**
+ * ENG-335 R10 / KTD6 — `news.research_recency` joins the same structural guard, for the same reason.
+ *
+ * It is an advisory column on a table whose SIBLING columns are read by publish gates: `sources`,
+ * `research_posture` and `source_type` all feed real refusals. A consistency sweep that added
+ * `research_recency` to a gate's select would convert "here is why this source ranked third" into a
+ * publish block with no clearance path — the ranking is a measurement, and a measurement that can
+ * refuse a piece stops being one.
+ */
+describe('news.research_recency is advisory and can never become a gate (ENG-335 R10)', () => {
+  const readSource = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8')
+
+  it.each([
+    'src/lib/content/publish-sources.ts', // the sources publish gate
+    'src/lib/content/claim-check.ts', // the publish-time claim check
+    'src/lib/content/content-class.ts', // factual / factual_unverified / creative
+    'src/lib/social/verify-ownership.ts', // the five social publish surfaces
+    'src/lib/agent/agent-tools.ts', // executePublishContent's gate select
+    'src/app/api/content-feed/[id]/publish/route.ts',
+    'src/app/api/social/wordpress/publish/route.ts',
+  ])('%s does not read research_recency', (rel) => {
+    expect(readSource(rel)).not.toContain('research_recency')
+  })
+
+  it('nothing outside the declared writer/type set names the column at all', () => {
+    // An ALLOWLIST, for the reason the sibling guard above gives: the failure mode is a file nobody
+    // thought to check, so a new reader has to be added here on purpose — which is the moment to ask
+    // whether it gates anything.
+    const allowed = new Set([
+      'src/lib/ai/research-topic.ts', // the only writer
+      'src/types/database.ts', // the row type
+    ])
+    const found = execFileSync('git', ['grep', '-l', 'research_recency', '--', 'src'], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+    })
+      .split('\n')
+      .filter(Boolean)
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.includes('__tests__/'))
+    expect(found.filter((path) => !allowed.has(path))).toEqual([])
+  })
+
+  it('the writer still writes it — an allowlist proves nothing if the producer dropped the column', () => {
+    expect(readSource('src/lib/ai/research-topic.ts')).toContain('research_recency:')
+  })
+})

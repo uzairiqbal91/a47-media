@@ -302,3 +302,68 @@ describe('articleIdRescue metadata', () => {
     ).toThrow()
   })
 })
+
+/**
+ * ENG-335's `researchRecency`, through BOTH real schemas.
+ *
+ * Third key in a row declared in the BASE message schema rather than only in the event schema, and
+ * the reason has not changed: `agentTaskEventMetadataSchema` SPREADS the base, so a key added only to
+ * the event schema reaches only the event store — the direction that took production chat down when
+ * `toolActivityCount` shipped, because `parseEvent` calls `.parse()` inside `onStepEnd` and an
+ * unknown key throws where nothing settles the step.
+ *
+ * The object below is byte-for-byte what `recordRecencyWidening` hands `appendTaskEvent`.
+ */
+const RESEARCH_RECENCY_EVENT = {
+  taskId: '2bc7009a-cc65-49ec-8f16-f4ea9649c0ce',
+  toolCallId: 'toolu_bdrk_01HmkLr8fpTmS52s2Keavy4f',
+  researchRecency: {
+    requestedDays: 2,
+    effectiveDays: 30,
+    newestSourceDate: '2026-08-01',
+    posture: 'current_news',
+    forcedNews: true,
+  },
+}
+
+describe('researchRecency metadata (ENG-335)', () => {
+  it('ACCEPTS the exact object the widening recorder writes', () => {
+    expect(() => agentTaskEventMetadataSchema.parse(RESEARCH_RECENCY_EVENT)).not.toThrow()
+  })
+
+  it('round-trips through the BASE message schema, which is where it is declared', () => {
+    const parsed = agentMessageMetadataSchema.parse(RESEARCH_RECENCY_EVENT)
+    expect(parsed.researchRecency).toEqual(RESEARCH_RECENCY_EVENT.researchRecency)
+  })
+
+  it('accepts an UNBOUNDED effective window and an unknown newest date', () => {
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({
+        ...RESEARCH_RECENCY_EVENT,
+        researchRecency: {
+          ...RESEARCH_RECENCY_EVENT.researchRecency,
+          effectiveDays: null,
+          newestSourceDate: null,
+        },
+      }),
+    ).not.toThrow()
+  })
+
+  it('REJECTS an undeclared sibling key inside the record', () => {
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({
+        ...RESEARCH_RECENCY_EVENT,
+        researchRecency: { ...RESEARCH_RECENCY_EVENT.researchRecency, operatorMessage: 'the latest X' },
+      }),
+    ).toThrow()
+  })
+
+  it('REJECTS an unknown posture — the field is a closed set and the row is browser-readable', () => {
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({
+        ...RESEARCH_RECENCY_EVENT,
+        researchRecency: { ...RESEARCH_RECENCY_EVENT.researchRecency, posture: 'breaking' },
+      }),
+    ).toThrow()
+  })
+})

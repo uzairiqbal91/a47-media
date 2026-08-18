@@ -61,12 +61,12 @@ export const MAX_SOURCE_BYTES = 1_000_000 // 1 MB
 
 /** Batch-wide byte budget shared across the pool, so a batch of hostile hosts cannot each spend the
  *  full per-source cap and collectively OOM the function. */
-const MAX_BATCH_BYTES = 4_000_000 // 4 MB
+export const MAX_BATCH_BYTES = 4_000_000 // 4 MB
 
 /** Per-item timeout covering fetch AND dns.lookup. `init.signal` does not cover `dns.lookup`, so the
  *  work is additionally wrapped in a race against this deadline (a hostile nameserver can stall the
  *  resolve indefinitely otherwise). */
-const PER_SOURCE_TIMEOUT_MS = 15_000
+export const PER_SOURCE_TIMEOUT_MS = 15_000
 
 /**
  * Bounded excerpt of the JUDGED text persisted for the publish-time claim check (R23).
@@ -299,8 +299,15 @@ export interface VerifySourcesArgs {
 
 // ── Internal helpers ──────────────────────────────────────────────────────────────────────────────
 
-/** Shared batch byte budget — one mutable counter across the pool. */
-interface ByteBudget {
+/**
+ * Shared batch byte budget — one mutable counter across the pool.
+ *
+ * EXPORTED for ENG-335's widening ladder, which re-runs the search several times inside one tool call
+ * and has to know how much of the per-invocation cap is already spent before it verifies another
+ * round. Reading `used` is the only thing outside this module may do with it; the counter is written
+ * here alone.
+ */
+export interface ByteBudget {
   used: number
 }
 
