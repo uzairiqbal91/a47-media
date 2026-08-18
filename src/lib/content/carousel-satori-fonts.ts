@@ -44,40 +44,51 @@ export function ensureCarouselDisplayFonts(): void {
 }
 
 /**
- * Family category → registered face, mirroring the old @font-face mapping
- * (`carousel-font-registry`): condensed → Bebas, heavy → Saira, serif → Newsreader,
- * sans/monospace → Montserrat (no embedded mono; Montserrat is the honest default).
+ * Family category → registered face. condensed → Bebas, heavy → Saira; serif/sans/mono →
+ * Montserrat. Newsreader-Variable is satori-unparseable (fvar) and must NEVER join the
+ * shared overlay cache — serif stays on Montserrat until a static instance ships.
  */
 export function carouselFamilyFor(category: string | undefined): string {
   ensureCarouselDisplayFonts()
   if (category === 'condensed_sans') return BEBAS
   if (category === 'heavy_sans') return SAIRA
-  // serif: Newsreader-Variable is satori-unparseable (fvar) — Montserrat until a static instance ships.
   return OVERLAY_FONT_FAMILY
 }
 
+export type UploadedHeadingFontResult =
+  | { status: 'used'; name: string }
+  | { status: 'unusable' }
+  | { status: 'absent' }
+
 /**
  * Register a workspace-uploaded heading face carried on the theme as a data URL.
- * Returns the usable family name, or null (bad payload / not TTF-OTF base64) — the caller
- * falls back to the category face and REPORTS `uploaded_font_unusable`.
+ * Bundled/catalog faces (including Newsreader-Variable) and variable uploads are skipped —
+ * they must not join overlay-text-layer's process-wide cache. Bad TTF/OTF payloads return
+ * `unusable` so the caller can report the fallback.
  */
 export function registerUploadedHeadingFont(
   dataUrl: string | undefined,
   resolvedName: string | undefined,
-): string | null {
-  if (!dataUrl || !resolvedName) return null
-  if (hasOverlayFont(resolvedName)) return resolvedName
+  options?: {
+    variable?: boolean
+    source?: 'workspace_upload' | 'system_catalog' | 'bundled'
+  },
+): UploadedHeadingFontResult {
+  if (!dataUrl || !resolvedName) return { status: 'absent' }
+  if (options?.source && options.source !== 'workspace_upload') return { status: 'absent' }
+  if (options?.variable) return { status: 'unusable' }
+  if (hasOverlayFont(resolvedName)) return { status: 'used', name: resolvedName }
   const match = /^data:font\/(?:ttf|otf|truetype|opentype)(?:;[^,]*)?;base64,(.+)$/i.exec(dataUrl)
-  if (!match) return null
+  if (!match) return { status: 'unusable' }
   try {
     const bytes = Buffer.from(match[1], 'base64')
-    if (bytes.length < 12) return null
+    if (bytes.length < 12) return { status: 'unusable' }
     registerOverlayFonts([
       { name: resolvedName, data: toArrayBuffer(bytes), weight: 400 },
       { name: resolvedName, data: toArrayBuffer(bytes), weight: 700 },
     ])
-    return resolvedName
+    return { status: 'used', name: resolvedName }
   } catch {
-    return null
+    return { status: 'unusable' }
   }
 }

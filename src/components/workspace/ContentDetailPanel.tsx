@@ -346,6 +346,7 @@ function CarouselDetail({
   const [variants, setVariants] = useState(renderVariants)
   const [exportingVariant, setExportingVariant] = useState<string | null>(null)
   const [partialExportVariants, setPartialExportVariants] = useState<Set<string>>(() => new Set())
+  const [exportReasonCodes, setExportReasonCodes] = useState<Record<string, string[]>>({})
   const [exportClassifications, setExportClassifications] = useState<Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>>({})
   const [exportFontReports, setExportFontReports] = useState<Record<string, Array<{
     slide: number; role: string; detected: string; selected: string; match: boolean;
@@ -370,6 +371,12 @@ function CarouselDetail({
         }
         if (classification === 'partial') {
           setPartialExportVariants((current) => new Set(current).add(selectedExportVariantId))
+        }
+        if (Array.isArray(data.reasonCodes)) {
+          setExportReasonCodes((current) => ({
+            ...current,
+            [selectedExportVariantId]: data.reasonCodes.filter((code: unknown) => typeof code === 'string'),
+          }))
         }
       })
       .catch(() => {
@@ -592,6 +599,7 @@ function CarouselDetail({
           onSelect={selectVariant}
           exportingVariant={exportingVariant}
           partialExportVariants={partialExportVariants}
+          exportReasonCodes={exportReasonCodes}
           exportClassifications={exportClassifications}
           exportFontReports={exportFontReports}
           onExport={downloadCanvaPptx}
@@ -680,12 +688,20 @@ function CarouselDetail({
   )
 }
 
+function partialExportHint(reasonCodes: string[]): string {
+  if (reasonCodes.length > 0 && reasonCodes.every((reason) => reason === 'workspace_logo_missing')) {
+    return 'No workspace logo to place; other layers stay editable.'
+  }
+  return 'Flattened artwork remains; editable overlays are separate.'
+}
+
 function CarouselVariantComparison({
   variants,
   selectingVariant,
   onSelect,
   exportingVariant,
   partialExportVariants,
+  exportReasonCodes,
   exportClassifications,
   exportFontReports,
   onExport,
@@ -695,6 +711,7 @@ function CarouselVariantComparison({
   onSelect: (variant: CarouselRenderVariant) => Promise<void>
   exportingVariant: string | null
   partialExportVariants: Set<string>
+  exportReasonCodes: Record<string, string[]>
   exportClassifications: Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>
   exportFontReports: Record<string, Array<{
     slide: number; role: string; detected: string; selected: string; match: boolean;
@@ -795,7 +812,7 @@ function CarouselVariantComparison({
                   </Button>
                   {partialExportVariants.has(variant.id) && (
                     <span className="max-w-[210px] text-right text-[10px] leading-tight text-amber-700">
-                      Flattened artwork remains; editable overlays are separate.
+                      {partialExportHint(exportReasonCodes[variant.id] ?? [])}
                     </span>
                   )}
                   {fontMismatch && (

@@ -60,8 +60,8 @@ export function isCarouselRenderMethod(value: unknown): value is CarouselRenderM
 /**
  * An explicitly selected AI model is an instruction to render AI pixels, not
  * merely a provider preference. An omitted method resolves downstream to the
- * ai_reference default (Seedream 5.0 Pro); an explicit non-auto model implies
- * ai_reference so the choice is never silently ignored.
+ * layered html_css default; an explicit non-auto model implies ai_reference so
+ * the choice is never silently ignored.
  */
 export function resolveCarouselRenderMethod(
   method: unknown,
@@ -110,7 +110,7 @@ export interface FormatIntent {
    * from an accidental count mismatch.
    */
   carouselStyleMismatchAcknowledged?: boolean
-  /** Pixel-production strategy. Omitted resolves to the ai_reference default (Seedream 5.0 Pro); html_css runs only when explicitly requested. */
+  /** Pixel-production strategy. Omitted resolves to the layered html_css default; ai_reference (Seedream 5.0 Pro) runs when explicitly requested. */
   carouselRenderMethod?: CarouselRenderMethod
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
   carouselImageModel?: CarouselAiImageModel

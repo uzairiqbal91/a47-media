@@ -1,13 +1,13 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { composeSatoriCarouselSlide } from '@/lib/content/carousel-satori-compositor'
+import { composeSatoriCarouselSlide, layoutSatoriSlideText, DEFAULT_LAYERED_LOGO_BOX } from '@/lib/content/carousel-satori-compositor'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
 import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
+import { CAROUSEL_AI_MAX_CONCURRENCY } from '@/lib/content/carousel-ai-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { onContentEdited } from '@/lib/compliance/gate'
-import { buildCarouselSlideHtml } from '@/lib/content/carousel-html'
 import {
   headingFontRequestForCategory,
   loadApprovedCarouselFont,
@@ -684,9 +684,11 @@ export async function loadHtmlCarouselContext(
   }))
 
   const unresolvedSlides = slideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
-  // Image generation is provider-heavy. Serial fallback avoids several missing slides competing
-  // for the same OpenRouter capacity and timing out together.
-  const aiAssets = await mapWithConcurrency(unresolvedSlides, 1, async (slide) => {
+  // Explicit models (gpt-image-2 on the layered path, seedream on ai_reference) use the shared
+  // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
+  // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
+  const assetConcurrency = options.contentAssetModel ? CAROUSEL_AI_MAX_CONCURRENCY : 1
+  const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide) => {
     const fallbackReason: CarouselRenderSlide['asset']['reasonCode'] =
       realImageCandidates.length < slide.position
         ? 'research_source_limit_exhausted'
@@ -958,24 +960,31 @@ export async function renderHtmlCarouselForRun(
       >
 
       const slideBackground = await backgroundBufferFor(slide)
-      let compose: Awaited<ReturnType<typeof composeSatoriCarouselSlide>> | undefined
+      const logoBox = context.input.styleProfile.referenceSequence.find(
+        (entry) => entry.position === slide.position,
+      )?.layout?.logoSlot?.box ?? DEFAULT_LAYERED_LOGO_BOX
+      const composeParams = () => ({
+        slide: {
+          headline: slide.headline,
+          body: slide.body,
+          highlightPhrase: slide.highlightPhrase,
+          eyebrow: slide.eyebrow,
+        },
+        archetype: copySlots.archetype,
+        headlineSlot: copySlots.headline,
+        bodySlot: copySlots.body,
+        theme,
+        width: context.input.width,
+        height: context.input.height,
+        background: slideBackground,
+        logo,
+        logoBox,
+      })
       while (true) {
-        compose = await composeSatoriCarouselSlide({
-          slide: { headline: slide.headline, body: slide.body, highlightPhrase: slide.highlightPhrase },
-          archetype: copySlots.archetype,
-          headlineSlot: copySlots.headline,
-          bodySlot: copySlots.body,
-          theme,
-          width: context.input.width,
-          height: context.input.height,
-          background: slideBackground,
-          logo,
-        })
-        const rendered = compose.metrics
+        const laidOut = layoutSatoriSlideText(composeParams())
+        const rendered = laidOut.metrics
         metric = {
-          // Embedded/registered buffers cannot fail to load the way remote @font-face could; the
-          // honest signal for a missing brand face is fontsUsed/uploadedFont on the layout metric.
-          headingFontLoaded: true,
+          headingFontLoaded: rendered.uploadedFont !== 'unusable',
           bodyFontLoaded: true,
           bodyBoldFontLoaded: true,
           accentFontLoaded: true,
@@ -988,6 +997,8 @@ export async function renderHtmlCarouselForRun(
           headlineOverflow: rendered.headline?.truncated ?? false,
           bodyOverflow: rendered.body?.truncated ?? false,
           slotMetrics: undefined,
+          fontsUsed: rendered.fontsUsed,
+          uploadedFont: rendered.uploadedFont,
         }
 
         const siblingSlides = context.input.slides.filter((candidate) => candidate.position !== slide.position)
@@ -1067,27 +1078,24 @@ export async function renderHtmlCarouselForRun(
         copyFitStatus,
         copyFitReasons: lastReasons,
         copyRewriteAttempts: rewriteAttempts,
-        fontsUsed: compose?.metrics.fontsUsed,
-        uploadedFont: compose?.metrics.uploadedFont,
       }
       if (copyFitStatus === 'blocked') {
         await saveSlideUrls(context, urls, serviceClient, layoutMetrics.filter(Boolean), 'rendering')
         continue
       }
+      const compose = await composeSatoriCarouselSlide(composeParams())
       const stamp = Date.now()
       // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a
       // text-free media layer instead of the flattened fallback. Best-effort — a bg upload failure
       // degrades the export, never the render.
-      if (compose) {
-        const bgPath = `Graphic/${runId}/html-slide-${index + 1}-bg-${stamp}.png`
-        const { error: bgError } = await serviceClient.storage.from('A47').upload(bgPath, compose.background, {
-          contentType: 'image/png',
-          upsert: true,
-        })
-        if (bgError) console.warn(`[html-carousel] slide ${index + 1} clean-bg upload failed:`, bgError.message)
-        else layoutMetrics[index].backgroundUrl = serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl
-      }
-      const png = compose!.composite
+      const bgPath = `Graphic/${runId}/html-slide-${index + 1}-bg-${stamp}.png`
+      const { error: bgError } = await serviceClient.storage.from('A47').upload(bgPath, compose.background, {
+        contentType: 'image/png',
+        upsert: true,
+      })
+      if (bgError) console.warn(`[html-carousel] slide ${index + 1} clean-bg upload failed:`, bgError.message)
+      else layoutMetrics[index].backgroundUrl = serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl
+      const png = compose.composite
       const path = `Graphic/${runId}/html-slide-${index + 1}-${stamp}.png`
       const { error } = await serviceClient.storage.from('A47').upload(path, png, {
         contentType: 'image/png',

@@ -121,10 +121,15 @@ export function registerOverlayFonts(
   faces: Array<{ name: string; data: ArrayBuffer; weight: 400 | 700; style?: 'normal' }>,
 ): void {
   const cache = loadOverlayFonts()
+  const next = cache.slice()
+  let mutated = false
   for (const face of faces) {
-    if (cache.some((existing) => existing.name === face.name && existing.weight === face.weight)) continue
-    cache.push({ name: face.name, data: face.data, weight: face.weight, style: face.style ?? 'normal' })
+    if (next.some((existing) => existing.name === face.name && existing.weight === face.weight)) continue
+    next.push({ name: face.name, data: face.data, weight: face.weight, style: face.style ?? 'normal' })
+    mutated = true
   }
+  // Copy-on-write so an in-flight ImageResponse keeps the list it was constructed with.
+  if (mutated) fontsCache = next
 }
 
 /** True when a face is already registered — lets callers report an honest fallback instead of
@@ -188,7 +193,8 @@ let renderChain: Promise<unknown> = Promise.resolve()
 
 async function toPng(root: React.ReactElement, width: number, height: number): Promise<Buffer> {
   const run = async () => {
-    const resp = new ImageResponse(root, { width, height, fonts: loadOverlayFonts() })
+    const fonts = loadOverlayFonts().slice()
+    const resp = new ImageResponse(root, { width, height, fonts })
     return Buffer.from(await resp.arrayBuffer())
   }
   const next = renderChain.then(run, run)

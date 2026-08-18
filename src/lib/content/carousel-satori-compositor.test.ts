@@ -3,7 +3,9 @@
 // (see hero-render.smoke.test.ts, which documents the same artifact). Production is plain Node.
 import { describe, expect, it } from 'vitest'
 import sharp from 'sharp'
-import { composeSatoriCarouselSlide } from './carousel-satori-compositor'
+import { composeSatoriCarouselSlide, DEFAULT_LAYERED_LOGO_BOX, layoutSatoriSlideText } from './carousel-satori-compositor'
+import { registerUploadedHeadingFont } from './carousel-satori-fonts'
+import { hasOverlayFont } from './overlay-text-layer'
 import type { CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
 
 const W = 540
@@ -66,21 +68,22 @@ describe('composeSatoriCarouselSlide', () => {
     expect(result.metrics.headline!.fitScale).toBeLessThan(1)
   })
 
-  it('composites a logo at its measured aspect (wide mark stays wide)', async () => {
+  it('composites a logo at measured aspect inside the Canva export box', async () => {
     const wideLogo = await sharp({ create: { width: 400, height: 80, channels: 4, background: '#ff0000' } }).png().toBuffer()
     const withLogo = await composeSatoriCarouselSlide({
       slide: { headline: 'Headline' }, archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
-      theme, width: W, height: H, logo: wideLogo,
+      theme, width: W, height: H, logo: wideLogo, logoBox: DEFAULT_LAYERED_LOGO_BOX,
     })
-    // A 5:1 logo at 16% width lands ~86x17px at (56,48): sample inside → red; below its height → not red.
     const raw = await sharp(withLogo.composite).raw().toBuffer({ resolveWithObject: true })
     const px = (x: number, y: number) => {
       const i = (y * raw.info.width + x) * raw.info.channels
       return [raw.data[i], raw.data[i + 1], raw.data[i + 2]]
     }
-    expect(px(60, 52)[0]).toBeGreaterThan(200)     // inside the logo → red
-    expect(px(60, 52)[1]).toBeLessThan(80)
-    expect(px(60, 90)[0]).toBeLessThan(120)        // a squished square logo would still be red here
+    const left = Math.round(DEFAULT_LAYERED_LOGO_BOX.x * W)
+    const top = Math.round(DEFAULT_LAYERED_LOGO_BOX.y * H)
+    expect(px(left + 4, top + 4)[0]).toBeGreaterThan(200)
+    expect(px(left + 4, top + 4)[1]).toBeLessThan(80)
+    expect(px(left + 4, top + 40)[0]).toBeLessThan(120)
   })
 
   it('empty copy renders background-only without throwing', async () => {
@@ -111,11 +114,51 @@ describe('U2 — brand fonts', () => {
     const result = await composeSatoriCarouselSlide({
       slide: { headline: 'Gold Explainer' },
       archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
-      theme: { ...theme, headingFontDataUrl: 'data:font/woff2;base64,AAAA', headingFontResolvedName: 'ClientFace' },
+      theme: {
+        ...theme,
+        headingFontDataUrl: 'data:font/woff2;base64,AAAA',
+        headingFontResolvedName: 'ClientFace',
+        fontProvenance: { heading: { source: 'workspace_upload' } as never },
+      },
       width: W, height: H,
     })
     expect(result.metrics.uploadedFont).toBe('unusable')
     expect(result.metrics.fontsUsed.headline).toBe('Montserrat')
+  })
+
+  it('does not register bundled Newsreader-Variable into the shared overlay cache', () => {
+    const dataUrl = `data:font/ttf;base64,${Buffer.alloc(32).toString('base64')}`
+    const result = registerUploadedHeadingFont(dataUrl, 'Newsreader', {
+      variable: true,
+      source: 'bundled',
+    })
+    expect(result).toEqual({ status: 'absent' })
+    expect(hasOverlayFont('Newsreader')).toBe(false)
+    const laidOut = layoutSatoriSlideText({
+      slide: { headline: 'Serif Headline' },
+      archetype: { ...archetype, headingFamily: 'serif' } as never,
+      headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme: {
+        ...theme,
+        headingFontDataUrl: dataUrl,
+        headingFontResolvedName: 'Newsreader',
+        headingFontVariable: true,
+        fontProvenance: { heading: { source: 'bundled' } as never },
+      },
+      width: W, height: H,
+    })
+    expect(laidOut.metrics.uploadedFont).toBe('absent')
+    expect(laidOut.metrics.fontsUsed.headline).toBe('Montserrat')
+  })
+
+  it('a variable workspace upload is unusable and does not join the cache', () => {
+    const dataUrl = `data:font/ttf;base64,${Buffer.alloc(32).toString('base64')}`
+    const result = registerUploadedHeadingFont(dataUrl, 'ClientVariable', {
+      variable: true,
+      source: 'workspace_upload',
+    })
+    expect(result).toEqual({ status: 'unusable' })
+    expect(hasOverlayFont('ClientVariable')).toBe(false)
   })
 
   it('concurrent renders with different families do not corrupt the glyph cache (mutex)', async () => {
