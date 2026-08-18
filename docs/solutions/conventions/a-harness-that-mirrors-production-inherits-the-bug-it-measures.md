@@ -150,8 +150,10 @@ const persistedSources = verification.verified
   .slice(0, 5)                                                               // judged: at most 5
 ```
 
-After: one cut, one array, both consumers. `selectCitedSurvivors` and `MAX_CITED_SOURCES` live in
-`src/lib/ai/research-topic.ts`; the harness imports the same helper rather than restating it.
+After: one cut, one array, both consumers. `selectCitedSurvivors` lives in
+`src/lib/ai/research-topic.ts:558`; `MAX_CITED_SOURCES` lives in `src/lib/content/source-budget.ts:46`
+and is re-exported from `research-topic.ts:523`. The harness imports the helper rather than restating
+it (`scripts/corpus-parity-harness.ts:108`, `:332-334`).
 
 **How the two claims were re-reported.**
 
@@ -166,6 +168,12 @@ the writer and the gate might read different evidence. Does the harness give the
 the same evidence?"* Asking that of the instrument, not just of production, takes one minute.
 
 ## Related
+
+- ENG-275 / commit `7adf9f00` (PR #557, 2026-08-09) — the same "writer and gate read different
+  evidence" defect recurring at the `pipeline.ts` seam two weeks later. Its diff is guidance #2 in
+  the wild: fixing production meant patching two *other* harnesses holding their own copy of the cut
+  (`scripts/enforcement-parity-recheck.ts`, `scripts/voice-fidelity-baseline.ts`). A copied cut
+  drifts even after the bug it inherited is fixed.
 
 - [llm-judge-verdicts-are-not-deterministic-measure-rates](llm-judge-verdicts-are-not-deterministic-measure-rates.md)
   — the measurement discipline this harness implements: fixed evidence, n≥3, control every trial,

@@ -144,6 +144,11 @@ A GREEN licenses one sentence: "with this file in this state, nothing in the sel
 Whether the file was in the state you believe, and whether the thing that failed was the thing you
 named, are separate questions the probe answers only if you make it.
 
+The most common over-claim made from a green is a causal one. A suite that is green and
+mutation-proven still carries no evidence about *which production path* produces the state its
+fixtures construct — see
+[`a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md`](a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md).
+
 ## Why This Matters
 
 Non-vacuity claims are load-bearing here. They go into PR bodies, review verdicts, and this corpus,
@@ -162,7 +167,7 @@ was checking. Here the instrument built to catch that class of defect has the sa
 R36 originally carried both — a structural guard whose regex could not match its target, *and* the
 harness bug that would have hidden it. Review caught the guard; the harness bug outlived it by a
 round. (Both are fixed on `main`: the merged guard's patterns are asserted against their own
-fixture at `__tests__/components/mission-control/OnboardingFlow.test.tsx:439-440`.)
+fixture at `__tests__/components/mission-control/OnboardingFlow.test.tsx:492-493`.)
 
 It is not a first offence. In the PR #517 review a `git checkout` reverted uncommitted fix work
 mid-session; that time a stash happened to be holding it and the agent caught the mistake
@@ -239,11 +244,11 @@ under `-t` isolation settled it:
  Tests  1 failed | 13 skipped (14)          <- a DIFFERENT test caught it
 ```
 
-The intended test at `__tests__/components/mission-control/OnboardingFlow.test.tsx:242` was
-genuinely vacuous; its sibling at `:224` was failing for its own reasons and reddening the file.
+The intended test at `__tests__/components/mission-control/OnboardingFlow.test.tsx:295` was
+genuinely vacuous; its sibling at `:277` was failing for its own reasons and reddening the file.
 *Why* it was vacuous is a separate lesson, written up in
 [`a-presence-assertion-cannot-tell-active-from-animating-out.md`](../best-practices/a-presence-assertion-cannot-tell-active-from-animating-out.md)
-— `wizard-accordion.tsx:187-201` wraps step content in `AnimatePresence`, so a step that just went
+— `wizard-accordion.tsx:185-199` wraps step content in `AnimatePresence`, so a step that just went
 inactive stays mounted through its exit animation and `toBeInTheDocument()` cannot tell "active"
 from "animating out." What matters here is that a file-level exit code could not distinguish the two
 tests, and the label printed was a string I had supplied rather than a fact observed.
@@ -268,8 +273,8 @@ The tree is known-good at start, a missing anchor aborts, and a RED names the te
 
 The same discipline belongs inside the tests, not only around them. The R36 structural guard ships
 with a checked-in fixture of the source it is supposed to reject
-(`__tests__/components/mission-control/OnboardingFlow.test.tsx:404-419`) and a test asserting the
-patterns match that fixture (`:436-441`) before the real guard at `:443` asserts they do not match
+(`__tests__/components/mission-control/OnboardingFlow.test.tsx:445-472`) and a test asserting the
+patterns match that fixture (`:489-494`) before the real guard at `:496` asserts they do not match
 `PipelineStepper.tsx`. Without the fixture, a pattern matching nothing at all passes just as
 happily — which is how R36 first shipped it.
 
