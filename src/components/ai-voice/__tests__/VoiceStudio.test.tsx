@@ -197,6 +197,84 @@ describe('VoiceStudio', () => {
     expect(document.body.textContent).not.toContain('private provider failure')
   })
 
+  it('never revives a deleting clone when a pre-delete list request returns cached ready state', async () => {
+    let resolveStaleList: ((value: unknown) => void) | undefined
+    let resolveAuthoritativeList: ((value: unknown) => void) | undefined
+    let listCalls = 0
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices/clone-1' && options?.method === 'DELETE') {
+        return Promise.resolve({ ok: false, status: 502, json: async () => ({ error: 'private cleanup detail' }) })
+      }
+      if (url === '/api/voices') {
+        listCalls += 1
+        return new Promise((resolve) => {
+          if (listCalls === 1) resolveStaleList = resolve
+          else resolveAuthoritativeList = resolve
+        })
+      }
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup([], [READY_CLONE])
+
+    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(listCalls).toBe(1)
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+
+    resolveStaleList?.({ ok: true, status: 200, json: async () => ({ voices: [READY_CLONE] }) })
+    await waitFor(() => expect(listCalls).toBe(2))
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+
+    resolveAuthoritativeList?.({
+      ok: true,
+      status: 200,
+      json: async () => ({ voices: [{ ...READY_CLONE, status: 'deleting', sampleUrl: null }] }),
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: /retry cleanup for maya/i })).toBeVisible())
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('private cleanup detail')
+  })
+
+  it('keeps the delete tombstone through stale ready state after successful cleanup', async () => {
+    let resolveStaleList: ((value: unknown) => void) | undefined
+    let resolveAuthoritativeList: ((value: unknown) => void) | undefined
+    let listCalls = 0
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices/clone-1' && options?.method === 'DELETE') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) })
+      }
+      if (url === '/api/voices') {
+        listCalls += 1
+        return new Promise((resolve) => {
+          if (listCalls === 1) resolveStaleList = resolve
+          else resolveAuthoritativeList = resolve
+        })
+      }
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup([], [READY_CLONE])
+
+    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
+
+    resolveStaleList?.({ ok: true, status: 200, json: async () => ({ voices: [READY_CLONE] }) })
+    await waitFor(() => expect(listCalls).toBe(2))
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+
+    resolveAuthoritativeList?.({ ok: true, status: 200, json: async () => ({ voices: [] }) })
+    await waitFor(() => expect(screen.queryByText('Maya')).not.toBeInTheDocument())
+  })
+
   it('keeps the script composer visible while My Voices is empty or creating', async () => {
     setup()
     expect(screen.getByText('My Voices')).toBeVisible()
@@ -265,31 +343,46 @@ describe('VoiceStudio', () => {
     expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
   })
 
-  it('serializes simultaneous refresh requests and runs at most one trailing refresh', async () => {
+  it('bounds an event storm to one active and one trailing refresh before a new cycle', async () => {
     let resolveFirst: ((value: unknown) => void) | undefined
     let resolveSecond: ((value: unknown) => void) | undefined
+    let resolveThird: ((value: unknown) => void) | undefined
     let listCalls = 0
     ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
       if (url !== '/api/voices') return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
       listCalls += 1
-      return listCalls === 1
-        ? new Promise((resolve) => { resolveFirst = resolve })
-        : new Promise((resolve) => { resolveSecond = resolve })
+      return new Promise((resolve) => {
+        if (listCalls === 1) resolveFirst = resolve
+        else if (listCalls === 2) resolveSecond = resolve
+        else resolveThird = resolve
+      })
     })
     setup()
 
-    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
-    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
-    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
-    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    const triggerRefresh = async () => {
+      await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+      await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    }
+    await triggerRefresh()
+    await triggerRefresh()
+    await triggerRefresh()
     expect(listCalls).toBe(1)
 
     resolveFirst?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'First' }] }) })
     await waitFor(() => expect(listCalls).toBe(2))
+    await triggerRefresh()
+    await triggerRefresh()
+    await triggerRefresh()
+    expect(listCalls).toBe(2)
     resolveSecond?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'Newest' }] }) })
     await waitFor(() => expect(screen.getByText('Newest')).toBeVisible())
+    await waitFor(() => expect(listCalls).toBe(2))
     expect(screen.queryByText('First')).not.toBeInTheDocument()
-    expect(screen.getByText('Newest')).toBeVisible()
+
+    await triggerRefresh()
+    await waitFor(() => expect(listCalls).toBe(3))
+    resolveThird?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'Later' }] }) })
+    await waitFor(() => expect(screen.getByText('Later')).toBeVisible())
   })
 
   it('deduplicates sheet success close and finish into one list request', async () => {
@@ -339,8 +432,9 @@ describe('VoiceStudio', () => {
  * in-place spinner is still the feedback mechanism and still says so out loud.
  *
  * `Test expectation`: padding, tab-bar clearance and legibility at 320px are CSS-only
- * outcomes, unassertable under jsdom with `css: false` — the Verification Contract's
- * viewport sweep covers them.
+ * outcomes, unassertable under jsdom with `css: false`. Real layout proof belongs to
+ * the Task 9 browser walkthrough; this suite only asserts structural overflow guards
+ * and touch-target classes under jsdom.
  */
 describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
   beforeEach(() => {

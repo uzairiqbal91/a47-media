@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { VoiceCloneSheet, type VoiceCloneCreateAttempt, type VoiceCloneCreateResult } from './VoiceCloneSheet'
 import { VoiceHistoryList } from './VoiceHistoryList'
-import { VoiceLibrary } from './VoiceLibrary'
+import { VoiceLibrary, type VoiceLibraryRefreshResult } from './VoiceLibrary'
 import {
   AI_VOICE_MODELS,
   ILMU_TTS_MODEL,
@@ -66,11 +66,17 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const refreshEpochRef = useRef(0)
   const refreshAbortRef = useRef<AbortController | null>(null)
   const refreshCycleRef = useRef<{
-    promise: Promise<void>
-    resolve: () => void
+    promise: Promise<VoiceLibraryRefreshResult>
+    resolve: (result: VoiceLibraryRefreshResult) => void
     running: boolean
     queued: boolean
+    requestsStarted: number
   } | null>(null)
+  const refreshRequestIdRef = useRef(0)
+  const deletionTombstonesRef = useRef(new Map<string, {
+    voice: StudioClonedVoice
+    afterRequestId: number
+  }>())
   const selectionRevisionRef = useRef(0)
   const autoSelectRef = useRef<{ cloneId: string; revision: number } | null>(null)
 
@@ -81,7 +87,20 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const overCap = trimmedLength > maxChars
   const canSubmit = !submitting && wordCount > 0 && !overCap
 
-  useEffect(() => setClones(initialClones), [initialClones])
+  useEffect(() => {
+    setClones(() => {
+      const next = initialClones.map((voice) => {
+        const tombstone = deletionTombstonesRef.current.get(voice.id)
+        return tombstone ? { ...tombstone.voice, status: 'deleting' as const, sampleUrl: null } : voice
+      })
+      for (const [id, tombstone] of deletionTombstonesRef.current) {
+        if (!next.some((voice) => voice.id === id)) {
+          next.push({ ...tombstone.voice, status: 'deleting', sampleUrl: null })
+        }
+      }
+      return next
+    })
+  }, [initialClones])
 
   const stopStockPreview = useCallback(() => {
     const audio = sampleAudioRef.current
@@ -106,7 +125,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       refreshAbortRef.current = null
       const cycle = refreshCycleRef.current
       refreshCycleRef.current = null
-      cycle?.resolve()
+      cycle?.resolve({ ok: false, voices: [] })
+      deletionTombstonesRef.current.clear()
     }
   }, [stopStockPreview])
 
@@ -131,55 +151,75 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     }
   }, [])
 
-  const runVoiceRefresh = useCallback(async () => {
+  const runVoiceRefresh = useCallback(async (): Promise<VoiceLibraryRefreshResult> => {
     const epoch = ++refreshEpochRef.current
+    const requestId = ++refreshRequestIdRef.current
     const controller = new AbortController()
     refreshAbortRef.current = controller
     try {
       const response = await fetch('/api/voices', { signal: controller.signal })
       const body = await response.json().catch(() => ({}))
       if (!response.ok || !Array.isArray(body.voices)) throw new Error('refresh failed')
-      const nextVoices = body.voices.filter(safeVoice)
-      if (!mountedRef.current || epoch !== refreshEpochRef.current) return
+      const nextVoices: StudioClonedVoice[] = body.voices.filter(safeVoice)
+      if (!mountedRef.current || epoch !== refreshEpochRef.current) return { ok: false, voices: [] }
+
+      for (const [id, tombstone] of deletionTombstonesRef.current) {
+        const serverIndex = nextVoices.findIndex((voice) => voice.id === id)
+        const serverVoice = serverIndex >= 0 ? nextVoices[serverIndex] : undefined
+        const isPostDeleteResponse = requestId > tombstone.afterRequestId
+        if (isPostDeleteResponse && (!serverVoice || serverVoice.status !== 'ready')) {
+          deletionTombstonesRef.current.delete(id)
+          continue
+        }
+        const deletingVoice = { ...tombstone.voice, status: 'deleting' as const, sampleUrl: null }
+        if (serverIndex >= 0) nextVoices[serverIndex] = deletingVoice
+        else nextVoices.unshift(deletingVoice)
+      }
+
       setClones(nextVoices)
       reconcileAutoSelection(nextVoices)
+      return { ok: true, voices: nextVoices }
     } catch {
       if (!controller.signal.aborted && mountedRef.current && epoch === refreshEpochRef.current) {
         toast.error('Could not refresh your voices. We will keep trying safely.')
       }
+      return { ok: false, voices: [] }
     } finally {
       if (refreshAbortRef.current === controller) refreshAbortRef.current = null
     }
   }, [reconcileAutoSelection])
 
-  const refreshVoices = useCallback((): Promise<void> => {
+  const refreshVoices = useCallback((): Promise<VoiceLibraryRefreshResult> => {
     const activeCycle = refreshCycleRef.current
     if (activeCycle) {
       // Same-tick callers share the scheduled request. Callers arriving during the
       // request collapse into one trailing refresh for the newest durable state.
-      if (activeCycle.running) activeCycle.queued = true
+      if (activeCycle.running && activeCycle.requestsStarted < 2) activeCycle.queued = true
       return activeCycle.promise
     }
 
-    let resolveCycle: () => void = () => undefined
-    const promise = new Promise<void>((resolve) => { resolveCycle = resolve })
-    const cycle = { promise, resolve: resolveCycle, running: false, queued: false }
+    let resolveCycle: (result: VoiceLibraryRefreshResult) => void = () => undefined
+    const promise = new Promise<VoiceLibraryRefreshResult>((resolve) => { resolveCycle = resolve })
+    const cycle = { promise, resolve: resolveCycle, running: false, queued: false, requestsStarted: 0 }
     refreshCycleRef.current = cycle
 
     queueMicrotask(() => {
       if (refreshCycleRef.current !== cycle || !mountedRef.current) {
-        cycle.resolve()
+        cycle.resolve({ ok: false, voices: [] })
         return
       }
       cycle.running = true
       void (async () => {
+        let result: VoiceLibraryRefreshResult = { ok: false, voices: [] }
         do {
           cycle.queued = false
-          await runVoiceRefresh()
-        } while (mountedRef.current && refreshCycleRef.current === cycle && cycle.queued)
-      })().finally(() => {
+          cycle.requestsStarted += 1
+          result = await runVoiceRefresh()
+        } while (mountedRef.current && refreshCycleRef.current === cycle && cycle.queued && cycle.requestsStarted < 2)
+        return result
+      })().then((result) => {
         if (refreshCycleRef.current === cycle) refreshCycleRef.current = null
-        cycle.resolve()
+        cycle.resolve(result)
       })
     })
 
@@ -305,8 +345,17 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   }
 
   const handleCloneDeleteStarted = (id: string) => {
-    if (selection.type !== 'clone' || selection.cloneId !== id) return
-    setSelection(firstStock)
+    const voice = clones.find((item) => item.id === id)
+    if (voice) {
+      deletionTombstonesRef.current.set(id, {
+        voice: { ...voice, status: 'deleting', sampleUrl: null },
+        afterRequestId: refreshRequestIdRef.current,
+      })
+      setClones((current) => current.map((item) => item.id === id
+        ? { ...item, status: 'deleting', sampleUrl: null }
+        : item))
+    }
+    if (selection.type === 'clone' && selection.cloneId === id) setSelection(firstStock)
   }
 
   const modelConfig = AI_VOICE_MODELS[ILMU_TTS_MODEL]

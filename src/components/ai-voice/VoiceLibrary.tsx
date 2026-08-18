@@ -23,9 +23,14 @@ export interface VoiceLibraryProps {
   activeCloneId: string | null
   onSelect(id: string): void
   onCreate(name?: string): void
-  onChanged(): Promise<void>
+  onChanged(): Promise<VoiceLibraryRefreshResult>
   onDeleteStarted?(id: string): void
   onDeleted?(id: string): void
+}
+
+export interface VoiceLibraryRefreshResult {
+  ok: boolean
+  voices: StudioClonedVoice[]
 }
 
 function isSafeVoice(value: unknown, id: string): value is StudioClonedVoice {
@@ -86,7 +91,6 @@ export function VoiceLibrary({
   const [cleanupFailures, setCleanupFailures] = useState<Set<string>>(() => new Set())
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const audioUrlRef = useRef<string | null>(null)
-  const previewRetryRef = useRef<{ id: string; failedUrl: string } | null>(null)
   const previewAttemptRef = useRef<{ id: string; automaticRefreshUsed: boolean } | null>(null)
   const deletingIdsRef = useRef(new Set<string>())
   const mountedRef = useRef(true)
@@ -110,7 +114,6 @@ export function VoiceLibrary({
     audioUrlRef.current = null
     if (clearAttempt) {
       previewAttemptRef.current = null
-      previewRetryRef.current = null
     }
     if (mountedRef.current) setPlayingId(null)
   }, [])
@@ -185,7 +188,7 @@ export function VoiceLibrary({
     }
   }, [onChanged, registeringKey])
 
-  const startPreview = useCallback((voice: StudioClonedVoice) => {
+  const startPreview = useCallback(function playVoice(voice: StudioClonedVoice) {
     if (voice.status !== 'ready' || !voice.sampleUrl) return
     window.dispatchEvent(new CustomEvent(PREVIEW_EVENT, { detail: `clone:${voice.id}` }))
     releaseAudio(false)
@@ -199,16 +202,26 @@ export function VoiceLibrary({
       const attempt = previewAttemptRef.current
       releaseAudio(false)
       if (!attempt || attempt.id !== voice.id || attempt.automaticRefreshUsed) {
-        previewRetryRef.current = null
+        previewAttemptRef.current = null
         if (mountedRef.current) setPreviewError(`Preview unavailable for ${voice.name}. Select Play to try again.`)
         return
       }
       attempt.automaticRefreshUsed = true
-      previewRetryRef.current = { id: voice.id, failedUrl: sourceUrl }
       if (mountedRef.current) setPreviewError(`Refreshing the preview for ${voice.name}.`)
-      void onChanged().catch(() => {
-        previewRetryRef.current = null
-        if (mountedRef.current) setPreviewError(`Preview unavailable for ${voice.name}. Select Play to try again.`)
+      void onChanged().then((result) => {
+        if (!mountedRef.current || previewAttemptRef.current !== attempt) return
+        const refreshed = result.ok ? result.voices.find((item) => item.id === voice.id) : undefined
+        if (refreshed?.status !== 'ready' || !refreshed.sampleUrl || refreshed.sampleUrl === sourceUrl) {
+          previewAttemptRef.current = null
+          setPreviewError(`Preview unavailable for ${voice.name}. Select Play to try again.`)
+          return
+        }
+        setPreviewError(null)
+        playVoice(refreshed)
+      }).catch(() => {
+        if (!mountedRef.current || previewAttemptRef.current !== attempt) return
+        previewAttemptRef.current = null
+        setPreviewError(`Preview unavailable for ${voice.name}. Select Play to try again.`)
       })
     }
     audio.onended = clearIfCurrent
@@ -229,16 +242,6 @@ export function VoiceLibrary({
     previewAttemptRef.current = { id: voice.id, automaticRefreshUsed: false }
     startPreview(voice)
   }
-
-  useEffect(() => {
-    const retry = previewRetryRef.current
-    if (!retry) return
-    const refreshed = localVoices.find((voice) => voice.id === retry.id)
-    if (refreshed?.status !== 'ready' || !refreshed.sampleUrl || refreshed.sampleUrl === retry.failedUrl) return
-    previewRetryRef.current = null
-    setPreviewError(null)
-    startPreview(refreshed)
-  }, [localVoices, startPreview])
 
   const openRename = (voice: StudioClonedVoice) => {
     setError(null)

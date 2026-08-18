@@ -40,7 +40,7 @@ function renderLibrary(
     activeCloneId: null,
     onSelect: vi.fn(),
     onCreate: vi.fn(),
-    onChanged: vi.fn(async () => undefined),
+    onChanged: vi.fn(async () => ({ ok: true, voices })),
     ...overrides,
   }
   return { ...render(<VoiceLibrary {...props} />), props }
@@ -150,7 +150,7 @@ describe('VoiceLibrary', () => {
   })
 
   it('keeps durable deleting truth and stock fallback after cleanup fails', async () => {
-    const onChanged = vi.fn(async () => undefined)
+    const onChanged = vi.fn(async () => ({ ok: true, voices: [clone({ status: 'deleting', sampleUrl: null })] }))
     const onDeleteStarted = vi.fn()
     ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: false, status: 502, json: async () => ({ error: 'provider path leaked' }),
@@ -187,30 +187,43 @@ describe('VoiceLibrary', () => {
     expect(pause).toHaveBeenCalledTimes(2)
   })
 
-  it('allows only one automatic signed-preview refresh across changing URLs', async () => {
-    const onChanged = vi.fn(async () => undefined)
-    const view = renderLibrary([clone()], { onChanged })
+  it('ends preview recovery when the signed-URL refresh request fails', async () => {
+    const onChanged = vi.fn(async () => ({ ok: false, voices: [] }))
+    renderLibrary([clone()], { onChanged })
     await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
     act(() => audioInstances[0].onerror?.())
-    await waitFor(() => expect(onChanged).toHaveBeenCalled())
-    expect(screen.getByRole('alert')).toHaveTextContent(/refreshing the preview/i)
-    expect(document.body.textContent).not.toContain('https://signed.example/maya')
-    view.rerender(
-      <VoiceLibrary
-        {...view.props}
-        voices={[clone({ sampleUrl: 'https://signed.example/maya-refreshed' })]}
-      />,
-    )
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/select play to try again/i))
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(onChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['the same URL', [clone()]],
+    ['a missing URL', [clone({ sampleUrl: null })]],
+    ['a missing clone', []],
+  ])('ends preview recovery when refresh returns %s', async (_case, refreshedVoices) => {
+    const onChanged = vi.fn(async () => ({ ok: true, voices: refreshedVoices }))
+    renderLibrary([clone()], { onChanged })
+    await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
+    act(() => audioInstances[0].onerror?.())
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/select play to try again/i))
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(onChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows one automatic replay with a changed URL, then requires explicit retry', async () => {
+    const onChanged = vi.fn(async () => ({
+      ok: true,
+      voices: [clone({ sampleUrl: 'https://signed.example/maya-refreshed' })],
+    }))
+    renderLibrary([clone()], { onChanged })
+    await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
+    act(() => audioInstances[0].onerror?.())
     await waitFor(() => expect(play).toHaveBeenCalledTimes(2))
+    expect(audioInstances[1].src).toBe('https://signed.example/maya-refreshed')
     act(() => audioInstances[1].onerror?.())
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/select play to try again/i))
     expect(onChanged).toHaveBeenCalledTimes(1)
-    view.rerender(
-      <VoiceLibrary
-        {...view.props}
-        voices={[clone({ sampleUrl: 'https://signed.example/maya-third' })]}
-      />,
-    )
     expect(play).toHaveBeenCalledTimes(2)
     await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
     expect(play).toHaveBeenCalledTimes(3)
@@ -218,7 +231,7 @@ describe('VoiceLibrary', () => {
 
   it('uses exactly six terminal polling attempts and stops after unmount', async () => {
     vi.useFakeTimers()
-    const onChanged = vi.fn(async () => undefined)
+    const onChanged = vi.fn(async () => ({ ok: true, voices: [clone({ status: 'registering', sampleUrl: null })] }))
     const view = renderLibrary([clone({ status: 'registering', sampleUrl: null })], { onChanged })
     await vi.advanceTimersByTimeAsync(120_000)
     expect(onChanged).toHaveBeenCalledTimes(6)
@@ -232,7 +245,7 @@ describe('VoiceLibrary', () => {
   it('coalesces a visibility storm into one poll attempt and one timer', async () => {
     vi.useFakeTimers()
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
-    const onChanged = vi.fn(async () => undefined)
+    const onChanged = vi.fn(async () => ({ ok: true, voices: [clone({ status: 'registering', sampleUrl: null })] }))
     const view = renderLibrary([clone({ status: 'registering', sampleUrl: null })], { onChanged })
     await vi.advanceTimersByTimeAsync(5_000)
     expect(onChanged).not.toHaveBeenCalled()
@@ -248,7 +261,9 @@ describe('VoiceLibrary', () => {
   it('never starts a duplicate poll while the previous refresh is unresolved', async () => {
     vi.useFakeTimers()
     let finishRefresh: (() => void) | undefined
-    const onChanged = vi.fn(() => new Promise<void>((resolve) => { finishRefresh = resolve }))
+    const onChanged = vi.fn(() => new Promise<{ ok: true; voices: StudioClonedVoice[] }>((resolve) => {
+      finishRefresh = () => resolve({ ok: true, voices: [clone({ status: 'registering', sampleUrl: null })] })
+    }))
     const view = renderLibrary([clone({ status: 'registering', sampleUrl: null })], { onChanged })
     await vi.advanceTimersByTimeAsync(1_000)
     expect(onChanged).toHaveBeenCalledTimes(1)
