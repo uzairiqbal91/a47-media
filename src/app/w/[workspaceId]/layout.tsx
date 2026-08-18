@@ -11,6 +11,8 @@ import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceEr
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
+import { resolveGuidelineNeverApprovedBanner } from '@/lib/brand/guideline-approval-banner'
+import { GuidelineNeverApprovedBanner } from '@/components/clients/GuidelineNeverApprovedBanner'
 
 const WORKSPACE_DETAIL_SELECT = `
   *,
@@ -45,7 +47,7 @@ export default async function WorkspaceLayout({
   // and credits in parallel. The detail query is owner-bound by RLS; a staff
   // user opening a colleague's workspace gets 0 rows here and falls through to
   // the staff service-client lookup below (cross-staff visibility).
-  const [workspaceResult, sidebarRows, creditsResult, viewerResult] = await Promise.all([
+  const [workspaceResult, sidebarRows, creditsResult, viewerResult, staffResult] = await Promise.all([
     supabase
       .from('client_workspaces')
       .select(WORKSPACE_DETAIL_SELECT)
@@ -57,6 +59,14 @@ export default async function WorkspaceLayout({
     // The viewer's own display name — labels their optimistic chat bubble (R11); matches the name the
     // conversations/messages API resolves from `publishers`. Self-read, RLS-safe; null → unlabelled.
     supabase.from('publishers').select('display_name, name').eq('id', user.id).maybeSingle(),
+    // ENG-316 (U3) — staffness for EVERY viewer, not only the cross-staff fallback below.
+    //
+    // That fallback answers a narrower question: "is this staff opening someone ELSE's workspace",
+    // because it only runs when the owner-bound query returned nothing. Staff frequently OWN the
+    // workspaces they created, and those viewers take the owner fast path — so a banner keyed on
+    // the fallback's signal would be invisible to exactly the operators it is for. The fallback now
+    // reuses this answer rather than asking again.
+    supabase.rpc('is_staff', { uid: user.id }),
   ])
 
   const viewer = viewerResult.data as { display_name?: string | null; name?: string | null } | null
@@ -64,13 +74,14 @@ export default async function WorkspaceLayout({
 
   let workspace = workspaceResult.data
 
+  const isStaffViewer = staffResult.data === true
+
   // Staff cross-access: if the owner-bound query returned nothing, allow any
   // is_staff user to open a non-archived client workspace via the verified
   // service client (RLS on client_workspaces stays single-owner — the bypass
   // lives at this boundary). Mirrors `createStaffWorkspaceSession`.
   if (!workspace) {
-    const { data: isStaff } = await supabase.rpc('is_staff', { uid: user.id })
-    if (isStaff === true) {
+    if (isStaffViewer) {
       const service = await createServiceClient()
       const { data: staffWorkspace } = await service
         .from('client_workspaces')
@@ -99,6 +110,15 @@ export default async function WorkspaceLayout({
     redirect(`/mission-control/onboard/${workspaceId}?locked=master_lens`)
   }
 
+  // ENG-316 (R2 · KD4) — staff-eyes-only. The client who owns this workspace never sees it: the
+  // never-approved nag is the operator's to act on. A non-staff viewer short-circuits before any
+  // read, so the client's own workspace load pays nothing for it.
+  const showGuidelineNeverApprovedBanner = await resolveGuidelineNeverApprovedBanner({
+    workspaceId,
+    isStaff: isStaffViewer,
+    serviceClient: createServiceClient,
+  })
+
   const creditBalance = creditsResult
 
   const sidebarWorkspaces = sidebarRows.map((ws) => ({
@@ -124,6 +144,10 @@ export default async function WorkspaceLayout({
             />
 
             <WorkspaceTabs workspaceId={workspaceId} />
+
+            {showGuidelineNeverApprovedBanner && (
+              <GuidelineNeverApprovedBanner className="mx-4 mt-3" />
+            )}
 
             <WorkspaceProvider workspace={workspace} stats={stats} viewerName={viewerName}>
               <div className="flex-1 flex overflow-hidden">
