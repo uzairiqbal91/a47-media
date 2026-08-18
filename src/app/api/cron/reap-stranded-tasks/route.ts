@@ -32,7 +32,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { refundCloneCredits } from '@/lib/credits/refund-clone-credits'
+import { deleteDashScopeVoice, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import {
+  VOICE_CLONE_CREDIT_RECONCILIATION_MARKER,
   VOICE_CLONE_PROVIDER_ALERTED_MARKER,
   VOICE_CLONE_PROVIDER_ALERTING_MARKER,
   VOICE_CLONE_PROVIDER_ATTEMPT_MARKER,
@@ -154,12 +157,34 @@ const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES
 const STRANDED_CLONE_PROVIDER_BATCH = envInt('STRANDED_CLONE_PROVIDER_BATCH', 25)
 const STRANDED_CLONE_ALERT_LEASE_MS = 5 * 60 * 1000
 
+/** Cleanup work is leased separately from provider-attempt reconciliation. */
+const STRANDED_CLONE_BATCH = envInt('STRANDED_CLONE_BATCH', 25)
+const STRANDED_CLONE_CLAIM_LEASE_MS = 5 * 60 * 1000
+const VOICE_CLONE_TIMEOUT = 'clone_registration_timeout'
+const VOICE_CLONE_BUCKET = 'voice-clone-samples'
+
+type StrandedCloneClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string | null
+  ref_audio_path: string | null
+  credits_charged: number
+  credits_refunded: boolean
+  debit_confirmed: boolean
+  claim_marker: string
+}
+
 /** The `generating` runs sweep, bounded for the same reason. */
 const STRANDED_RUNS_BATCH = envInt('STRANDED_RUNS_BATCH', 100)
 
 const STRANDED_ERROR =
   'Stranded: the function was killed before it could write a terminal status (usually the 300s ' +
   'serverless ceiling). Released automatically so it stops holding a concurrency slot.'
+
+function isStorageObjectNotFound(error: unknown): boolean {
+  const value = error as { status?: number; statusCode?: number | string; code?: string }
+  return value?.status === 404 || Number(value?.statusCode) === 404 || value?.code === 'not_found'
+}
 
 export async function GET(request: NextRequest) {
   // The `!cronSecret` arm is the load-bearing half, and it is the repo's standing pattern (see
@@ -538,6 +563,124 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  /**
+   * Interrupted clone registrations run after the existing AI Voice refund sweep so provider
+   * cleanup can never delay the cron's established money-return path. The RPC both selects and
+   * moves each row to a failed lease under `FOR UPDATE SKIP LOCKED`; no external effect below is
+   * driven by a stale registering-row read.
+   *
+   * Provider-attempt rows without an ID are intentionally absent from this claim. DashScope has no
+   * lookup/idempotency contract for that crash window, so the alert claim above remains their only
+   * automated action and no refund can imply that provider cleanup succeeded.
+   */
+  let cloneRegistrationsFailed = 0
+  let cloneRefunded = 0
+  let cloneRefundFailed = 0
+  let cloneCleanupFailed = 0
+  let cloneCreditUnconfirmed = 0
+  const cloneCutoff = new Date(Date.now() - STRANDED_VOICE_AFTER_MS).toISOString()
+  const cloneClaimLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_CLAIM_LEASE_MS).toISOString()
+  const { data: strandedClones, error: cloneClaimError } = await client.rpc('claim_stale_voice_clone_reaps', {
+    p_stale_before: cloneCutoff,
+    p_claim_stale_before: cloneClaimLeaseCutoff,
+    p_limit: STRANDED_CLONE_BATCH,
+  })
+
+  if (cloneClaimError) {
+    console.error('[reap-stranded] voice-clone reap claim failed:', cloneClaimError.message)
+  }
+
+  // Rows are independent and already leased. Running a bounded page concurrently keeps 25 provider
+  // deletions inside this endpoint's 60-second budget instead of making their latencies additive.
+  await Promise.all(((strandedClones ?? []) as StrandedCloneClaim[]).map(async (row) => {
+    let cleanupError: unknown = null
+
+    if (row.dashscope_voice_id) {
+      try {
+        await deleteDashScopeVoice(row.dashscope_voice_id)
+      } catch (error) {
+        if (!isDashScopeVoiceNotFound(error)) cleanupError = error
+      }
+    }
+
+    if (row.ref_audio_path) {
+      if (!row.ref_audio_path.startsWith(`${row.publisher_id}/`)) {
+        cleanupError ??= new Error('Sample path is outside the publisher prefix')
+      } else {
+        const removed = await client.storage.from(VOICE_CLONE_BUCKET).remove([row.ref_audio_path])
+        if (removed.error && !isStorageObjectNotFound(removed.error)) cleanupError ??= removed.error
+      }
+    }
+
+    if (cleanupError) {
+      cloneCleanupFailed++
+      await reportOpsAlert(client, {
+        kind: 'voice_clone_cleanup_failure',
+        dedupeKey: row.id,
+        message: `Voice clone ${row.id} has interrupted-registration cleanup remaining`,
+        context: {
+          publisherId: row.publisher_id,
+          providerVoiceId: row.dashscope_voice_id,
+          samplePath: row.ref_audio_path,
+          error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
+        },
+      })
+      return
+    }
+
+    const charged = row.credits_charged ?? 0
+    const needsRefund = !row.credits_refunded && charged > 0
+    let errorCode = 'timeout'
+    let errorMessage = VOICE_CLONE_TIMEOUT
+
+    if (needsRefund && !row.debit_confirmed) {
+      const alerted = await reportOpsAlert(client, {
+        kind: 'voice_clone_credit_reconciliation',
+        dedupeKey: row.id,
+        message: `Voice clone ${row.id} has an unconfirmed stored charge`,
+        context: { publisherId: row.publisher_id, amount: charged, phase: 'interrupted-registration-reap' },
+      })
+      if (!alerted) return
+      cloneCreditUnconfirmed++
+      errorCode = 'credit_indeterminate'
+      errorMessage = VOICE_CLONE_CREDIT_RECONCILIATION_MARKER
+    } else if (needsRefund) {
+      const refunded = await refundCloneCredits(client, row.id, row.publisher_id, charged, 'timeout')
+      if (!refunded) {
+        // refundCloneCredits has already emitted the durable refund-failure alert. Keeping the lease
+        // marker makes the row reclaimable after expiry without exposing it as successfully closed.
+        cloneRefundFailed++
+        return
+      }
+      cloneRefunded++
+    }
+
+    const { data: finalized, error: finishError } = await client
+      .from('cloned_voices')
+      .update({
+        error_code: errorCode,
+        error_message: errorMessage,
+        dashscope_voice_id: null,
+        ref_audio_path: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', row.id)
+      .eq('publisher_id', row.publisher_id)
+      .eq('status', 'failed')
+      // The refund RPC updates this row's `updated_at`, so a timestamp cannot fence finalization.
+      // The per-claim token survives that legitimate side effect and rejects an expired worker after
+      // another tick reclaims the lease.
+      .eq('error_message', row.claim_marker)
+      .select('id')
+      .maybeSingle()
+
+    if (finishError) {
+      console.error(`[reap-stranded] voice-clone finalization failed for ${row.id}:`, finishError.message)
+    } else if (finalized) {
+      cloneRegistrationsFailed++
+    }
+  }))
+
   const reapedTasks = tasks?.length ?? 0
   if (
     reapedTasks ||
@@ -552,7 +695,12 @@ export async function GET(request: NextRequest) {
     queuedGraphicsUnresolved ||
     voiceRefunded ||
     voiceRefundFailed ||
-    cloneProviderAttemptsAlerted
+    cloneProviderAttemptsAlerted ||
+    cloneRegistrationsFailed ||
+    cloneRefunded ||
+    cloneRefundFailed ||
+    cloneCleanupFailed ||
+    cloneCreditUnconfirmed
   ) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
@@ -577,6 +725,11 @@ export async function GET(request: NextRequest) {
       // Not routine: the user is still out of pocket and a refund alert was raised.
       voiceRefundFailed,
       cloneProviderAttemptsAlerted,
+      cloneRegistrationsFailed,
+      cloneRefunded,
+      cloneRefundFailed,
+      cloneCleanupFailed,
+      cloneCreditUnconfirmed,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
       queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
@@ -605,6 +758,11 @@ export async function GET(request: NextRequest) {
       voiceRefunded,
       voiceRefundFailed,
       cloneProviderAttemptsAlerted,
+      cloneRegistrationsFailed,
+      cloneRefunded,
+      cloneRefundFailed,
+      cloneCleanupFailed,
+      cloneCreditUnconfirmed,
     },
   })
 }

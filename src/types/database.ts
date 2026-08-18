@@ -6149,6 +6149,24 @@ export type Database = {
           publisher_id: string
         }[]
       }
+      claim_stale_voice_clone_reaps: {
+        Args: {
+          p_claim_stale_before: string
+          p_limit?: number
+          p_stale_before: string
+        }
+        Returns: {
+          claim_marker: string
+          credits_charged: number
+          credits_refunded: boolean
+          dashscope_voice_id: string | null
+          debit_confirmed: boolean
+          id: string
+          preferred_name: string
+          publisher_id: string
+          ref_audio_path: string | null
+        }[]
+      }
       refund_credit: {
         Args: {
           p_description?: string

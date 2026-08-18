@@ -83,11 +83,25 @@ let voiceWrites: { id: unknown; update: Record<string, unknown>; matched: boolea
 let voiceWriteError: { message: string } | null = null
 /** Provider-attempt rows left by a hard crash after DashScope accepted the request. */
 let strandedCloneAttempts: Record<string, unknown>[] = []
+/** Rows visible to the atomic stale-registration claim. */
+let strandedCloneReaps: Record<string, unknown>[] = []
+let cloneFinishWrites: { id: unknown; update: Record<string, unknown>; matched: boolean }[] = []
+let cloneStorageRemovals: string[][] = []
+let cloneStorageError: Record<string, unknown> | null = null
 /** Calls to refundVoiceCredits, and what each returned. */
 const mockRefundVoice = vi.fn()
+const mockRefundClone = vi.fn()
+const mockDeleteCloneProvider = vi.fn()
 const mockReportOps = vi.fn()
 vi.mock('@/lib/credits/refund-voice-credits', () => ({
   refundVoiceCredits: (...args: unknown[]) => mockRefundVoice(...args),
+}))
+vi.mock('@/lib/credits/refund-clone-credits', () => ({
+  refundCloneCredits: (...args: unknown[]) => mockRefundClone(...args),
+}))
+vi.mock('@/lib/ai/dashscope-tts', () => ({
+  deleteDashScopeVoice: (...args: unknown[]) => mockDeleteCloneProvider(...args),
+  isDashScopeVoiceNotFound: (error: unknown) => (error as { code?: string })?.code === 'VOICE_NOT_FOUND',
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({
   reportOpsAlert: (...args: unknown[]) => mockReportOps(...args),
@@ -137,38 +151,88 @@ function makeClient() {
 
   return {
     async rpc(name: string, args: Record<string, unknown>) {
-      if (name !== 'claim_stale_voice_clone_provider_alerts') {
-        return { data: null, error: { message: `unexpected RPC ${name}` } }
+      if (name === 'claim_stale_voice_clone_reaps') {
+        const staleBefore = String(args.p_stale_before)
+        const leaseBefore = String(args.p_claim_stale_before)
+        const limit = Number(args.p_limit)
+        const eligible = strandedCloneReaps
+          .filter((row) => (
+            row.status === 'registering'
+            && String(row.updated_at) < staleBefore
+            && (
+              row.dashscope_voice_id !== null
+              || row.error_message === 'voice_clone_creation_started'
+              || row.error_message === 'voice_clone_sample_upload_started'
+            )
+          ) || (
+            row.status === 'failed'
+            && String(row.error_message).startsWith('voice_clone_reaper_claimed:')
+            && String(row.updated_at) < leaseBefore
+          ))
+          .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)) || String(a.id).localeCompare(String(b.id)))
+          .slice(0, limit)
+        const claimedAt = new Date().toISOString()
+        return {
+          data: eligible.map((row) => {
+            row.status = 'failed'
+            row.error_code = 'timeout'
+            const claimMarker = `voice_clone_reaper_claimed:${String(row.id)}:${Date.now()}`
+            row.error_message = claimMarker
+            row.updated_at = claimedAt
+            return {
+              id: row.id,
+              publisher_id: row.publisher_id,
+              dashscope_voice_id: row.dashscope_voice_id,
+              ref_audio_path: row.ref_audio_path,
+              credits_charged: row.credits_charged,
+              credits_refunded: row.credits_refunded,
+              debit_confirmed: row.debit_confirmed ?? false,
+              claim_marker: claimMarker,
+            }
+          }),
+          error: null,
+        }
       }
-      const providerCutoff = String(args.p_provider_stale_before)
-      const alertCutoff = String(args.p_alert_claim_stale_before)
-      const limit = Number(args.p_limit)
-      const candidates = strandedCloneAttempts
-        .filter((row) => row.status === 'registering' && row.dashscope_voice_id === null)
-        .filter((row) => (
-          row.error_message === 'provider_registration_started' && String(row.updated_at) < providerCutoff
-        ) || (
-          row.error_message === 'provider_reconciliation_alerting' && String(row.updated_at) < alertCutoff
-        ))
-        .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
-        .slice(0, limit)
-      const now = new Date().toISOString()
-      return {
-        data: candidates.map((row) => {
-          const attemptUpdatedAt = row.updated_at
-          const attemptMarker = row.error_message
-          row.error_message = 'provider_reconciliation_alerting'
-          row.updated_at = now
-          return {
-            id: row.id,
-            publisher_id: row.publisher_id,
-            preferred_name: row.preferred_name,
-            attempt_marker: attemptMarker,
-            attempt_updated_at: attemptUpdatedAt,
-          }
-        }),
-        error: null,
+      if (name === 'claim_stale_voice_clone_provider_alerts') {
+        const providerCutoff = String(args.p_provider_stale_before)
+        const alertCutoff = String(args.p_alert_claim_stale_before)
+        const limit = Number(args.p_limit)
+        const candidates = strandedCloneAttempts
+          .filter((row) => row.status === 'registering' && row.dashscope_voice_id === null)
+          .filter((row) => (
+            row.error_message === 'provider_registration_started' && String(row.updated_at) < providerCutoff
+          ) || (
+            row.error_message === 'provider_reconciliation_alerting' && String(row.updated_at) < alertCutoff
+          ))
+          .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
+          .slice(0, limit)
+        const now = new Date().toISOString()
+        return {
+          data: candidates.map((row) => {
+            const attemptUpdatedAt = row.updated_at
+            const attemptMarker = row.error_message
+            row.error_message = 'provider_reconciliation_alerting'
+            row.updated_at = now
+            return {
+              id: row.id,
+              publisher_id: row.publisher_id,
+              preferred_name: row.preferred_name,
+              attempt_marker: attemptMarker,
+              attempt_updated_at: attemptUpdatedAt,
+            }
+          }),
+          error: null,
+        }
       }
+      return { data: null, error: { message: `unexpected RPC ${name}` } }
+    },
+    storage: {
+      from: () => ({
+        remove: async (paths: string[]) => {
+          cloneStorageRemovals.push(paths)
+          return { data: null, error: cloneStorageError }
+        },
+      }),
     },
     from(table: string) {
       const sweep: Sweep = { table, filters: [], update: null }
@@ -206,6 +270,22 @@ function makeClient() {
           return graphicOutputs[String(runIdFilter?.value)] ?? null
         }
         if (sweep.table === 'agent_conversations') return conversationRows[0] ?? null
+        if (sweep.table === 'cloned_voices' && sweep.update) {
+          const rows = [...strandedCloneAttempts, ...strandedCloneReaps]
+          const matched = rows.find((row) => sweep.filters.every((filter) => {
+            if (filter.op === 'eq') return row[filter.column] === filter.value
+            if (filter.op === 'is') return row[filter.column] === filter.value
+            return true
+          }))
+          cloneFinishWrites.push({
+            id: sweep.filters.find((f) => f.op === 'eq' && f.column === 'id')?.value,
+            update: sweep.update,
+            matched: !!matched,
+          })
+          if (!matched) return null
+          Object.assign(matched, sweep.update)
+          return { id: matched.id }
+        }
         if (sweep.table === 'runs' && sweep.update) {
           // A terminal CAS, matched against the row's MODELLED state. Every `eq` the caller supplied
           // has to still describe the row; otherwise the write matched nothing and the caller must
@@ -273,14 +353,19 @@ function makeClient() {
         single: () => Promise.resolve({ data: singleRow(), error: null }),
         then: (onOk: (v: unknown) => unknown) => {
           if (sweep.table === 'cloned_voices') {
-            let rows = strandedCloneAttempts
+            let rows = [...strandedCloneAttempts, ...strandedCloneReaps]
             for (const filter of sweep.filters) {
               if (filter.op === 'eq') rows = rows.filter((row) => row[filter.column] === filter.value)
               if (filter.op === 'is') rows = rows.filter((row) => row[filter.column] === filter.value)
               if (filter.op === 'lt') rows = rows.filter((row) => String(row[filter.column]) < String(filter.value))
             }
             if (sweep.update) {
-              for (const row of rows) Object.assign(row, sweep.update)
+              for (const row of rows) {
+                const claimedAt = sweep.filters.find((f) => f.op === 'eq' && f.column === 'updated_at')?.value
+                const matched = claimedAt === undefined || row.updated_at === claimedAt
+                cloneFinishWrites.push({ id: row.id, update: sweep.update, matched })
+                if (matched) Object.assign(row, sweep.update)
+              }
               return Promise.resolve(onOk({ data: rows, error: null }))
             }
             const order = sweep.filters.find((f) => f.op === 'order' && f.column === 'updated_at')
@@ -421,8 +506,16 @@ beforeEach(() => {
   voiceWrites = []
   voiceWriteError = null
   strandedCloneAttempts = []
+  strandedCloneReaps = []
+  cloneFinishWrites = []
+  cloneStorageRemovals = []
+  cloneStorageError = null
   mockRefundVoice.mockReset()
   mockRefundVoice.mockResolvedValue(true)
+  mockRefundClone.mockReset()
+  mockRefundClone.mockResolvedValue(true)
+  mockDeleteCloneProvider.mockReset()
+  mockDeleteCloneProvider.mockResolvedValue('request-1')
   mockReportOps.mockReset()
   mockReportOps.mockResolvedValue(true)
   process.env.CRON_SECRET = SECRET
@@ -1198,6 +1291,192 @@ describe('consumer voice-clone provider-attempt detection', () => {
     expect((await response.json()).reaped.cloneProviderAttemptsAlerted).toBe(1)
     expect(strandedCloneAttempts[0].error_message).toBe('provider_reconciliation_alerted')
     expect(strandedCloneAttempts[1].error_message).toBe('provider_reconciliation_alerting')
+  })
+})
+
+describe('consumer voice-clone interrupted-registration sweep', () => {
+  const cloneRow = (over: Record<string, unknown> = {}) => ({
+    id: 'clone-stale',
+    publisher_id: 'pub-1',
+    status: 'registering',
+    error_code: null,
+    error_message: 'voice_clone_creation_started',
+    dashscope_voice_id: null,
+    ref_audio_path: 'pub-1/clones/clone-stale/original.mp3',
+    credits_charged: 0,
+    credits_refunded: false,
+    debit_confirmed: false,
+    updated_at: minutesAgo(30),
+    ...over,
+  })
+  const run = () => GET(req(`Bearer ${SECRET}`))
+
+  it('claims only stale registering work and never touches a fresh or ready clone', async () => {
+    strandedCloneReaps = [
+      cloneRow(),
+      cloneRow({ id: 'clone-fresh', updated_at: minutesAgo(2) }),
+      cloneRow({ id: 'clone-ready', status: 'ready', updated_at: minutesAgo(30) }),
+    ]
+
+    const response = await run()
+
+    expect((await response.json()).reaped).toMatchObject({ cloneRegistrationsFailed: 1 })
+    expect(strandedCloneReaps.find((row) => row.id === 'clone-stale')).toMatchObject({
+      status: 'failed', error_code: 'timeout', error_message: 'clone_registration_timeout',
+    })
+    expect(strandedCloneReaps.find((row) => row.id === 'clone-fresh')?.status).toBe('registering')
+    expect(strandedCloneReaps.find((row) => row.id === 'clone-ready')?.status).toBe('ready')
+  })
+
+  it('persists failed before external cleanup and refunds only a proven stored debit', async () => {
+    const row = cloneRow({
+      dashscope_voice_id: 'provider-1',
+      error_message: 'voice_clone_debit_confirmed',
+      credits_charged: 5,
+      debit_confirmed: true,
+    })
+    strandedCloneReaps = [row]
+    mockDeleteCloneProvider.mockImplementationOnce(async () => {
+      expect(row.status).toBe('failed')
+      expect(String(row.error_message)).toMatch(/^voice_clone_reaper_claimed:/)
+      return 'request-1'
+    })
+    // The real refund RPC updates cloned_voices.updated_at. The cleanup lease must use its own token,
+    // or a successful refund invalidates the reaper's timestamp fence before finalization.
+    mockRefundClone.mockImplementationOnce(async () => {
+      row.updated_at = new Date(Date.now() + 1_000).toISOString()
+      return true
+    })
+
+    const response = await run()
+
+    expect(mockDeleteCloneProvider).toHaveBeenCalledWith('provider-1')
+    expect(cloneStorageRemovals).toEqual([['pub-1/clones/clone-stale/original.mp3']])
+    expect(mockRefundClone).toHaveBeenCalledWith(expect.anything(), 'clone-stale', 'pub-1', 5, 'timeout')
+    expect((await response.json()).reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneRefunded: 1 })
+    expect(row).toMatchObject({ status: 'failed', error_code: 'timeout', error_message: 'clone_registration_timeout' })
+  })
+
+  it('treats provider and storage absence as idempotent cleanup success', async () => {
+    strandedCloneReaps = [cloneRow({ dashscope_voice_id: 'already-gone' })]
+    mockDeleteCloneProvider.mockRejectedValueOnce({ code: 'VOICE_NOT_FOUND' })
+    cloneStorageError = { statusCode: 404 }
+
+    const response = await run()
+
+    expect((await response.json()).reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneCleanupFailed: 0 })
+    expect(strandedCloneReaps[0].error_message).toBe('clone_registration_timeout')
+  })
+
+  it('keeps auth/config provider cleanup failures leased and retryable without refunding', async () => {
+    strandedCloneReaps = [cloneRow({
+      dashscope_voice_id: 'provider-1', credits_charged: 5, debit_confirmed: true,
+    })]
+    mockDeleteCloneProvider.mockRejectedValueOnce({ code: 'AUTH' })
+
+    const response = await run()
+
+    expect((await response.json()).reaped).toMatchObject({ cloneCleanupFailed: 1, cloneRefunded: 0 })
+    expect(strandedCloneReaps[0].status).toBe('failed')
+    expect(String(strandedCloneReaps[0].error_message)).toMatch(/^voice_clone_reaper_claimed:/)
+    expect(mockRefundClone).not.toHaveBeenCalled()
+    expect(mockReportOps).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      kind: 'voice_clone_cleanup_failure', dedupeKey: 'clone-stale',
+    }))
+  })
+
+  it('refuses to service-delete a sample outside the publisher prefix', async () => {
+    strandedCloneReaps = [cloneRow({ ref_audio_path: 'other-user/clones/clone-stale/original.mp3' })]
+
+    const response = await run()
+
+    expect(cloneStorageRemovals).toEqual([])
+    expect((await response.json()).reaped.cloneCleanupFailed).toBe(1)
+    expect(String(strandedCloneReaps[0].error_message)).toMatch(/^voice_clone_reaper_claimed:/)
+    expect(mockReportOps).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      kind: 'voice_clone_cleanup_failure',
+      context: expect.objectContaining({ samplePath: 'other-user/clones/clone-stale/original.mp3' }),
+    }))
+  })
+
+  it.each([
+    ['zero charge', 0, false],
+    ['unconfirmed charge', 5, false],
+  ])('does not refund a %s', async (_label, creditsCharged, debitConfirmed) => {
+    strandedCloneReaps = [cloneRow({ credits_charged: creditsCharged, debit_confirmed: debitConfirmed })]
+
+    const response = await run()
+
+    expect(mockRefundClone).not.toHaveBeenCalled()
+    const body = await response.json()
+    if (creditsCharged === 0) {
+      expect(body.reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneCreditUnconfirmed: 0 })
+      expect(strandedCloneReaps[0].error_code).toBe('timeout')
+    } else {
+      expect(body.reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneCreditUnconfirmed: 1 })
+      expect(strandedCloneReaps[0]).toMatchObject({ error_code: 'credit_indeterminate', error_message: 'credit_indeterminate' })
+    }
+  })
+
+  it('leaves a confirmed refund failure retryable and succeeds after its lease expires', async () => {
+    const row = cloneRow({ credits_charged: 5, debit_confirmed: true })
+    strandedCloneReaps = [row]
+    mockRefundClone.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    const first = await run()
+    expect((await first.json()).reaped).toMatchObject({ cloneRefundFailed: 1, cloneRegistrationsFailed: 0 })
+    expect(String(row.error_message)).toMatch(/^voice_clone_reaper_claimed:/)
+
+    row.updated_at = minutesAgo(10)
+    const second = await run()
+    expect((await second.json()).reaped).toMatchObject({ cloneRefunded: 1, cloneRegistrationsFailed: 1 })
+    expect(mockRefundClone).toHaveBeenCalledTimes(2)
+    expect(row.error_message).toBe('clone_registration_timeout')
+  })
+
+  it('grants concurrent cron ticks only one active cleanup/refund claim', async () => {
+    strandedCloneReaps = [cloneRow({ credits_charged: 5, debit_confirmed: true })]
+
+    const [first, second] = await Promise.all([run(), run()])
+    const totals = [await first.json(), await second.json()]
+      .reduce((sum, body) => sum + body.reaped.cloneRegistrationsFailed, 0)
+
+    expect(totals).toBe(1)
+    expect(mockRefundClone).toHaveBeenCalledTimes(1)
+    expect(cloneStorageRemovals).toHaveLength(1)
+  })
+
+  it('advances through bounded pages instead of starving rows after the first 25', async () => {
+    strandedCloneReaps = Array.from({ length: 30 }, (_, index) => cloneRow({
+      id: `clone-page-${index}`,
+      ref_audio_path: null,
+      updated_at: minutesAgo(60 - index),
+    }))
+
+    const first = await run()
+    const second = await run()
+
+    expect((await first.json()).reaped.cloneRegistrationsFailed).toBe(25)
+    expect((await second.json()).reaped.cloneRegistrationsFailed).toBe(5)
+    expect(strandedCloneReaps.every((row) => row.error_message === 'clone_registration_timeout')).toBe(true)
+  })
+
+  it('leaves provider-attempt-without-ID rows to the existing reconciliation alert pipeline', async () => {
+    const uncertain = cloneRow({ error_message: 'provider_registration_started' })
+    strandedCloneReaps = [uncertain]
+    strandedCloneAttempts = [{
+      ...uncertain,
+      preferred_name: 'a47_uncertain',
+    }]
+
+    const response = await run()
+
+    expect((await response.json()).reaped).toMatchObject({
+      cloneRegistrationsFailed: 0,
+      cloneProviderAttemptsAlerted: 1,
+    })
+    expect(mockRefundClone).not.toHaveBeenCalled()
+    expect(mockDeleteCloneProvider).not.toHaveBeenCalled()
   })
 })
 
