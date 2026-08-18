@@ -49,10 +49,11 @@ export const staffOnlyNavItems: readonly NavItem[] = [
   { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
 ]
 
-/** The creator tools remain available directly on mobile; staff reach Mission Control via More. */
+/** Home plus the four creator surfaces. Staff reach Mission Control via More. */
 export const PINNED_NAV_HREFS: readonly string[] = [
-  '/dashboard/ai-videos',
+  '/dashboard',
   '/dashboard/ai-images',
+  '/dashboard/ai-videos',
   '/dashboard/ai-voice',
   '/dashboard/library',
 ]

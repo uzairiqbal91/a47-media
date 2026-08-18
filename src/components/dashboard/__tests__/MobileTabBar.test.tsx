@@ -29,11 +29,12 @@ beforeEach(() => {
 })
 
 describe('nav partition', () => {
-  it('pins the four creator tools', () => {
+  it('pins Home and the four creator tools', () => {
     const { pinned } = partitionNavItems(false)
     expect(pinned.map((item) => item.label)).toEqual([
-      'Video',
+      'Home',
       'Image',
+      'Video',
       'Voice',
       'Library',
     ])
@@ -88,11 +89,11 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument()
   })
 
-  it('renders the four pinned tools without an empty More menu', () => {
+  it('renders Home and the four creator tools without an empty More menu', () => {
     render(<MobileTabBar />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
-    for (const label of ['Video', 'Image', 'Voice', 'Library']) {
+    for (const label of ['Home', 'Image', 'Video', 'Voice', 'Library']) {
       expect(within(bar).getByRole('link', { name: label })).toBeInTheDocument()
     }
     expect(within(bar).queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
@@ -119,6 +120,13 @@ describe('MobileTabBar', () => {
     mockPathname = '/dashboard/ai-videos/some-run'
     render(<MobileTabBar />)
     expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('does not mark Home active on another dashboard route', () => {
+    mockPathname = '/dashboard/ai-images'
+    render(<MobileTabBar />)
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('reports More as active for the staff-only overflow destination', () => {
