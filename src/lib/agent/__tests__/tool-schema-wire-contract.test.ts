@@ -59,6 +59,19 @@ describe('tool schema wire contract', () => {
     expect((require_(here) as { version: string }).version).toBe('8.20.0')
   })
 
+  it('compiles the WHOLE registry on ONE Ajv instance, the way the runtime does', () => {
+    // `resolveSerializableTools` creates a single `new Ajv()` and compiles every tool against it in
+    // one pass. Compiling each tool on its own instance — which the helper below does, for isolated
+    // error text — cannot see a collision between two schemas sharing a key or an `$id`, and a
+    // collision there throws once and takes down every tool call in the app, not just its own.
+    const ajv = new Ajv()
+    expect(() => {
+      for (const registration of AGENT_TOOL_REGISTRY) {
+        ajv.compile(asSchema(registration.inputSchema).jsonSchema as Record<string, unknown>)
+      }
+    }).not.toThrow()
+  })
+
   it('compiles EVERY registered tool under a bare new Ajv()', () => {
     // ajv 8 runs in strict mode by default and THROWS at compile time on an unknown or misplaced
     // keyword — `if` with no sibling `then`, `errorMessage`, `discriminator` without the option.
