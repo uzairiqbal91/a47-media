@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { registerVoiceClone } from '../dashscope-tts'
+import { deleteDashScopeVoice, registerVoiceClone } from '../dashscope-tts'
 
 describe('registerVoiceClone deadline', () => {
   beforeEach(() => {
@@ -29,7 +29,21 @@ describe('registerVoiceClone deadline', () => {
       mimeType: 'audio/mpeg',
       preferredName: 'a47_baLOwTUr4thA',
       deadlineMs: Date.now() - 1,
-    })).rejects.toThrow('[dashscope-timeout]')
+    })).rejects.toMatchObject({ code: 'TIMEOUT' })
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('classifies a confirmed provider 404 as voice-not-found', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'absent' } as Response)
+    await expect(deleteDashScopeVoice('provider-1')).rejects.toMatchObject({ code: 'VOICE_NOT_FOUND' })
+  })
+
+  it('does not classify auth/config copy containing "not found" as voice-not-found', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      text: async () => 'API key not found in configuration',
+    } as Response)
+    await expect(deleteDashScopeVoice('provider-1')).rejects.toMatchObject({ code: 'AUTH' })
   })
 })

@@ -6123,6 +6123,10 @@ export type Database = {
         }
         Returns: number
       }
+      claim_voice_clone_provider_attempt: {
+        Args: { p_clone_id: string; p_publisher_id: string }
+        Returns: boolean
+      }
       refund_credit: {
         Args: {
           p_description?: string

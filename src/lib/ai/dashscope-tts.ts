@@ -337,6 +337,30 @@ interface RegisterVoiceResult {
   requestId: string
 }
 
+export type DashScopeVoiceErrorCode =
+  | 'VOICE_NOT_FOUND'
+  | 'AUTH'
+  | 'CONFIG'
+  | 'VALIDATION'
+  | 'TIMEOUT'
+  | 'PROVIDER'
+
+export class DashScopeVoiceCloneError extends Error {
+  constructor(
+    public readonly code: DashScopeVoiceErrorCode,
+    message: string,
+    public readonly status?: number,
+    options?: ErrorOptions,
+  ) {
+    super(message, options)
+    this.name = 'DashScopeVoiceCloneError'
+  }
+}
+
+export function isDashScopeVoiceNotFound(error: unknown): boolean {
+  return error instanceof DashScopeVoiceCloneError && error.code === 'VOICE_NOT_FOUND'
+}
+
 interface ListVoicesResult {
   voices: DashScopeVoiceInfo[]
   totalCount: number
@@ -374,7 +398,7 @@ export async function registerVoiceClone(options: {
 
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
-    throw new Error('DASHSCOPE_API_KEY is not configured')
+    throw new DashScopeVoiceCloneError('CONFIG', 'DASHSCOPE_API_KEY is not configured')
   }
 
   // Convert to base64 data URI
@@ -395,7 +419,7 @@ export async function registerVoiceClone(options: {
   }
 
   const remainingMs = deadlineMs - Date.now()
-  if (remainingMs <= 0) throw new Error('[dashscope-timeout] Voice enrollment deadline exhausted.')
+  if (remainingMs <= 0) throw new DashScopeVoiceCloneError('TIMEOUT', 'Voice enrollment deadline exhausted.')
 
   let response: Response
   try {
@@ -412,24 +436,28 @@ export async function registerVoiceClone(options: {
     })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'TimeoutError') {
-      throw new Error('[dashscope-timeout] Voice enrollment timed out.')
+      throw new DashScopeVoiceCloneError('TIMEOUT', 'Voice enrollment timed out.', undefined, { cause: error })
     }
-    throw error
+    throw new DashScopeVoiceCloneError('PROVIDER', 'Voice enrollment request failed.', undefined, { cause: error })
   }
 
   if (!response.ok) {
     const errorBody = await response.text().catch(() => '')
-    const tag = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429
-      ? '[dashscope-validation] '
-      : ''
-    throw new Error(`${tag}DashScope voice registration error ${response.status}: ${errorBody}`)
+    const code: DashScopeVoiceErrorCode = response.status === 401 || response.status === 403
+      ? 'AUTH'
+      : response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429
+        ? 'VALIDATION'
+        : response.status === 408 || response.status === 504
+          ? 'TIMEOUT'
+          : 'PROVIDER'
+    throw new DashScopeVoiceCloneError(code, `DashScope voice registration error ${response.status}: ${errorBody}`, response.status)
   }
 
   const data = await response.json()
   const voiceId = data?.output?.voice
 
   if (!voiceId) {
-    throw new Error(`DashScope voice registration failed: ${JSON.stringify(data)}`)
+    throw new DashScopeVoiceCloneError('PROVIDER', `DashScope voice registration returned no voice: ${JSON.stringify(data)}`)
   }
 
   return {
@@ -491,7 +519,7 @@ export async function listDashScopeVoices(options?: {
 export async function deleteDashScopeVoice(voiceId: string): Promise<string> {
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
-    throw new Error('DASHSCOPE_API_KEY is not configured')
+    throw new DashScopeVoiceCloneError('CONFIG', 'DASHSCOPE_API_KEY is not configured')
   }
 
   const requestBody = {
@@ -513,7 +541,11 @@ export async function deleteDashScopeVoice(voiceId: string): Promise<string> {
 
   if (!response.ok) {
     const errorBody = await response.text().catch(() => '')
-    throw new Error(`DashScope delete voice error ${response.status}: ${errorBody}`)
+    if (response.status === 404) {
+      throw new DashScopeVoiceCloneError('VOICE_NOT_FOUND', 'DashScope voice does not exist.', response.status)
+    }
+    const code: DashScopeVoiceErrorCode = response.status === 401 || response.status === 403 ? 'AUTH' : 'PROVIDER'
+    throw new DashScopeVoiceCloneError(code, `DashScope delete voice error ${response.status}: ${errorBody}`, response.status)
   }
 
   const data = await response.json()

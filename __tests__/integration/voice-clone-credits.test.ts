@@ -5,6 +5,7 @@ import {
   asAdmin,
   asRole,
   closePool,
+  getPool,
   pgErrorCode,
   seedUser,
 } from './db'
@@ -179,6 +180,65 @@ describe('consumer voice clone credit migration', () => {
     expect(privileges).toEqual({ anon: false, authenticated: false, service_role: true })
   })
 
+  it('allows only service_role to execute the provider-attempt claim RPC', async () => {
+    const { rows: [privileges] } = await asAdmin((db) => db.query<{
+      anon: boolean
+      authenticated: boolean
+      service_role: boolean
+    }>(
+      `SELECT
+         has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+         has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated,
+         has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_role
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.proname = 'claim_voice_clone_provider_attempt'`,
+    ))
+    expect(privileges).toEqual({ anon: false, authenticated: false, service_role: true })
+  })
+
+  it('atomically grants one provider-attempt claim while a concurrent caller waits', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const publisherId = await seedUser(db)
+      const { rows: [clone] } = await db.query<{ id: string }>(
+        `INSERT INTO cloned_voices
+           (publisher_id, name, preferred_name, status, credits_charged, ref_audio_path, error_message)
+         VALUES ($1, 'Maya', 'a47_atomic', 'registering', 0, $2, 'voice_clone_creation_started')
+         RETURNING id`,
+        [publisherId, `${publisherId}/clones/atomic/original.mp3`],
+      )
+      return { publisherId, cloneId: clone.id }
+    })
+    const first = await getPool().connect()
+    const second = await getPool().connect()
+    try {
+      await first.query('BEGIN')
+      await first.query('SET LOCAL ROLE service_role')
+      await second.query('BEGIN')
+      await second.query('SET LOCAL ROLE service_role')
+      await first.query('SELECT id FROM cloned_voices WHERE id = $1 FOR UPDATE', [fixture.cloneId])
+      const waitingClaim = second.query<{ claim_voice_clone_provider_attempt: boolean }>(
+        'SELECT claim_voice_clone_provider_attempt($1, $2)',
+        [fixture.cloneId, fixture.publisherId],
+      )
+      const winner = await first.query<{ claim_voice_clone_provider_attempt: boolean }>(
+        'SELECT claim_voice_clone_provider_attempt($1, $2)',
+        [fixture.cloneId, fixture.publisherId],
+      )
+      await first.query('COMMIT')
+      const loser = await waitingClaim
+      expect(winner.rows[0].claim_voice_clone_provider_attempt).toBe(true)
+      expect(loser.rows[0].claim_voice_clone_provider_attempt).toBe(false)
+      expect((await second.query('SELECT error_message FROM cloned_voices WHERE id = $1', [fixture.cloneId])).rows[0])
+        .toEqual({ error_message: 'provider_registration_started' })
+    } finally {
+      await first.query('ROLLBACK').catch(() => {})
+      await second.query('ROLLBACK').catch(() => {})
+      first.release()
+      second.release()
+    }
+  })
+
   it('refunds the stored charge exactly once only when a matching debit exists', async () => {
     const fixture = await seedClone()
 
@@ -253,5 +313,21 @@ describe('consumer voice clone credit migration', () => {
       return { refunded: clone.rows[0].credits_refunded, balance: credits.rows[0].balance }
     })
     expect(state).toEqual({ refunded: false, balance: 20 })
+  })
+
+  it('unlinks a brand kit through the real ON DELETE SET NULL foreign key', async () => {
+    const fixture = await seedClone('ready')
+    const brandKitId = await asAdmin(async (db) => {
+      const { rows: [kit] } = await db.query<{ id: string }>(
+        'INSERT INTO brand_kits (publisher_id, cloned_voice_id) VALUES ($1, $2) RETURNING id',
+        [fixture.publisherId, fixture.cloneId],
+      )
+      return kit.id
+    })
+    const linked = await asRole('service_role', fixture.publisherId, async (db) => {
+      await db.query('DELETE FROM cloned_voices WHERE id = $1 AND publisher_id = $2', [fixture.cloneId, fixture.publisherId])
+      return db.query<{ cloned_voice_id: string | null }>('SELECT cloned_voice_id FROM brand_kits WHERE id = $1', [brandKitId])
+    })
+    expect(linked.rows[0]).toEqual({ cloned_voice_id: null })
   })
 })

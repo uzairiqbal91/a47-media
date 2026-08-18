@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { deleteDashScopeVoice } from '@/lib/ai/dashscope-tts'
+import { deleteDashScopeVoice, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import { mapStudioClonedVoice, type StudioClonedVoiceServerRow } from '@/lib/ai/voice-clones'
 
 const CLONE_BUCKET = 'voice-clone-samples'
@@ -16,9 +16,9 @@ type CloneRow = StudioClonedVoiceServerRow & {
   ref_audio_path: string | null
 }
 
-function isMissingError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return /(?:\b404\b|not[ -]?found|does not exist|no such)/i.test(message)
+function isStorageObjectNotFound(error: unknown): boolean {
+  const value = error as { status?: number; statusCode?: number | string; code?: string }
+  return value?.status === 404 || Number(value?.statusCode) === 404 || value?.code === 'not_found'
 }
 
 async function actor() {
@@ -95,15 +95,19 @@ export async function DELETE(
     try {
       await deleteDashScopeVoice(voice.dashscope_voice_id)
     } catch (error) {
-      if (!isMissingError(error)) {
+      if (!isDashScopeVoiceNotFound(error)) {
         console.error(`[voices] provider delete failed for clone ${id}:`, error)
         return NextResponse.json({ error: 'Voice cleanup is temporarily unavailable. Please retry.' }, { status: 502 })
       }
     }
   }
   if (voice.ref_audio_path) {
+    if (!voice.ref_audio_path.startsWith(`${user.id}/`)) {
+      console.error(`[voices] refusing unowned sample path for deleting clone ${id}`)
+      return NextResponse.json({ error: 'Voice sample cleanup requires operator review.' }, { status: 502 })
+    }
     const { error } = await service.storage.from(CLONE_BUCKET).remove([voice.ref_audio_path])
-    if (error && !isMissingError(error)) {
+    if (error && !isStorageObjectNotFound(error)) {
       console.error(`[voices] sample delete failed for clone ${id}:`, error)
       return NextResponse.json({ error: 'Voice cleanup is temporarily unavailable. Please retry.' }, { status: 502 })
     }

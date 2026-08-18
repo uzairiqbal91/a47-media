@@ -47,7 +47,10 @@ vi.mock('@/lib/supabase/server', () => ({
   createClient: async () => ({ auth: { getUser: mockGetUser } }),
   createServiceClient: async () => serviceClient,
 }))
-vi.mock('@/lib/ai/dashscope-tts', () => ({ deleteDashScopeVoice: (...args: unknown[]) => mockDeleteProvider(...args) }))
+vi.mock('@/lib/ai/dashscope-tts', () => ({
+  deleteDashScopeVoice: (...args: unknown[]) => mockDeleteProvider(...args),
+  isDashScopeVoiceNotFound: (error: unknown) => (error as { code?: string })?.code === 'VOICE_NOT_FOUND',
+}))
 
 import { DELETE, PATCH } from '../[id]/route'
 
@@ -126,12 +129,29 @@ describe('DELETE /api/voices/:id', () => {
   })
 
   it('treats provider not-found as success and deletes the row after storage is absent', async () => {
-    mockDeleteProvider.mockRejectedValue(new Error('DashScope delete voice error 404: voice not found'))
+    mockDeleteProvider.mockRejectedValue(Object.assign(new Error('Voice is absent'), { code: 'VOICE_NOT_FOUND' }))
     const response = await DELETE(request, context())
     expect(response.status).toBe(200)
     expect(mockRemove).toHaveBeenCalledWith([`${USER_ID}/clones/clone-1/original.mp3`])
     expect(rows.has('clone-1')).toBe(false)
     expect(deleteCount).toBe(1)
+  })
+
+  it('does not swallow an auth failure whose message happens to contain "not found"', async () => {
+    mockDeleteProvider.mockRejectedValue(Object.assign(new Error('API key not found in configuration'), { code: 'AUTH' }))
+    const response = await DELETE(request, context())
+    expect(response.status).toBe(502)
+    expect(mockRemove).not.toHaveBeenCalled()
+    expect(rows.get('clone-1')?.status).toBe('deleting')
+  })
+
+  it('quarantines a legacy sample path outside the owned publisher prefix', async () => {
+    rows.set('clone-1', row({ ref_audio_path: 'other-user/stolen.mp3' }))
+    const response = await DELETE(request, context())
+    expect(response.status).toBe(502)
+    expect(mockDeleteProvider).toHaveBeenCalledOnce()
+    expect(mockRemove).not.toHaveBeenCalled()
+    expect(rows.get('clone-1')).toMatchObject({ status: 'deleting', ref_audio_path: 'other-user/stolen.mp3' })
   })
 
   it('successful row deletion relies on ON DELETE SET NULL to clear workspace links', async () => {
