@@ -21,6 +21,14 @@ import {
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
+import { isSourceClass } from '@/lib/content/sources'
+import { MAX_CITED_SOURCES } from '@/lib/content/source-budget'
+import {
+  parseSourceQualityReport,
+  recordSourceQualityDrops,
+  sourceQualityFields,
+  type SourceQualityReport,
+} from '@/lib/agent/source-quality-fields'
 import {
   WIDEN_TOKEN_DAYS,
   clampWindowDays,
@@ -202,6 +210,10 @@ export interface ContentEffectCapabilities {
     researchPosture: ResearchPosture
     /** ENG-335 R12 — carried onto the checkpoint so `persistArticle` can rebuild the window report. */
     recency: RecencyWindowReport
+    /** ENG-276 R11 — the gate's report, carried for the same reason and through the same layers. */
+    sourceQuality: SourceQualityReport
+    /** ENG-276 — the run's searched-slot target, so the rebuilt note can size "thin" correctly. */
+    searchFillTarget: number
   }>
   persistArticle: (
     input: {
@@ -217,11 +229,21 @@ export interface ContentEffectCapabilities {
        * the block on exactly the runs that were retried.
        */
       recency?: RecencyWindowReport
+      /** ENG-276 R11 — the gate's report, threaded from the `research` checkpoint for the same reason. */
+      sourceQuality?: SourceQualityReport
+      /** ENG-276 — the run's searched-slot target, so a replayed note sizes "thin" correctly. */
+      searchFillTarget?: number
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
   ) => Promise<{
-    checkpoint: { articleId: string; researchPosture: ResearchPosture; recency?: RecencyWindowReport }
+    checkpoint: {
+      articleId: string
+      researchPosture: ResearchPosture
+      recency?: RecencyWindowReport
+      sourceQuality?: SourceQualityReport
+      searchFillTarget?: number
+    }
     result: unknown
   }>
   review: (
@@ -492,6 +514,11 @@ function citationOnlySource(source: unknown): Record<string, unknown> {
     ...(typeof row.title === 'string' ? { title: row.title } : {}),
     ...(typeof row.source_name === 'string' ? { source_name: row.source_name } : {}),
     ...(typeof row.published_date === 'string' ? { published_date: row.published_date } : {}),
+    // ENG-276 R7/KTD7 — the durable twin of the citation projection in `research-topic.ts`. The
+    // schemas mark this optional, so a producer that omits it fails SILENTLY: the durable path would
+    // show the operator five unlabelled sources while the inline path labelled one of them a press
+    // release, and nothing would go red. Both producers emit, or neither should declare.
+    ...(isSourceClass(row.source_class) ? { source_class: row.source_class } : {}),
   }
 }
 
@@ -946,6 +973,12 @@ export function createContentEffectHandlers(
           // Optional on the way through: a `research` checkpoint written before ENG-335 carries no
           // window, and a replay of one must still persist its article rather than throw.
           recency: parseRecencyWindowReport(research.recency),
+          // ENG-276 — optional on the way through for the same reason `recency` is: a `research`
+          // checkpoint written before this field existed must still persist its article.
+          sourceQuality: parseSourceQualityReport(research.sourceQuality),
+          searchFillTarget: typeof research.searchFillTarget === 'number'
+            ? research.searchFillTarget
+            : undefined,
           client,
           context,
         })
@@ -1289,11 +1322,20 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         workspaceId: input.context.workspaceId,
         toolCallId: input.context.command.toolCallId,
       })
+      // ENG-276 R6 — the same best-effort, idempotent shape as the widening record above it, and for
+      // the same reason: the question "how often does the gate fire, and on what?" needs a row.
+      await recordSourceQualityDrops(result.article.source_quality, {
+        taskId: input.context.task.id,
+        workspaceId: input.context.workspaceId,
+        toolCallId: input.context.command.toolCallId,
+      })
       return {
         articleId: result.article.news_id,
         sourceIds: result.article.sources.map((source) => source.url),
         researchPosture,
         recency: result.article.recency,
+        sourceQuality: result.article.source_quality,
+        searchFillTarget: result.article.search_fill_target,
       }
     },
     async persistArticle(input) {
@@ -1313,6 +1355,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           articleId: article.news_id,
           researchPosture: input.researchPosture,
           ...(input.recency ? { recency: input.recency } : {}),
+          ...(input.sourceQuality ? { sourceQuality: input.sourceQuality } : {}),
+          ...(input.searchFillTarget === undefined ? {} : { searchFillTarget: input.searchFillTarget }),
         },
         result: {
           success: true,
@@ -1329,6 +1373,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // emits, from the same module, so the model sees an identical window report whichever
             // producer ran. Absent only when replaying a checkpoint written before the field existed.
             ...(input.recency ? recencyWindowFields(input.recency) : {}),
+            // ENG-276 R11 — DURABLE/INLINE PARITY, same rule. `searchFillTarget` defaults to
+            // `MAX_CITED_SOURCES` only when replaying a checkpoint that predates it: a wrong-but-
+            // plausible target on a legacy replay is better than dropping the whole block, and a
+            // legacy replay by definition had no pinned URLs recorded to subtract.
+            ...(input.sourceQuality
+              ? sourceQualityFields(input.sourceQuality, input.searchFillTarget ?? MAX_CITED_SOURCES)
+              : {}),
           },
         },
       }

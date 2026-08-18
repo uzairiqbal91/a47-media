@@ -16,6 +16,18 @@ import {
 } from '../../executor'
 import { PrepareRunReadError } from '@/lib/automation/orchestrator'
 
+/**
+ * ENG-276 — a run whose quality gate removed nothing. The ordinary case, so it is the shared default;
+ * a test about the gate's own reporting overrides it.
+ */
+const CLEAN_SOURCE_QUALITY = {
+  dropped_count: 0,
+  reasons: [] as const,
+  refill_ran: false,
+  refill_skipped_no_budget: false,
+  final_searched_count: 3,
+}
+
 const TASK_ID = '10000000-0000-4000-8000-000000000001'
 const EFFECT_ID = '20000000-0000-4000-8000-000000000002'
 const RUN_ID = '30000000-0000-4000-8000-000000000003'
@@ -150,6 +162,9 @@ function capabilities(): ContentEffectCapabilities {
         posture: 'current_news' as const,
         forced_news: false,
       },
+      // ENG-276 — every successful research now also returns what the quality gate removed.
+      sourceQuality: CLEAN_SOURCE_QUALITY,
+      searchFillTarget: 5,
     })),
     persistArticle: vi.fn(async (input) => ({
       checkpoint: { articleId: 'article-1', researchPosture: input.researchPosture },
@@ -653,6 +668,8 @@ describe('content effect handlers', () => {
         posture: 'evergreen',
         forced_news: false,
       },
+      sourceQuality: CLEAN_SOURCE_QUALITY,
+      searchFillTarget: 5,
     })
     const handlers = createContentEffectHandlers(caps)
     const researchApi = effects({})

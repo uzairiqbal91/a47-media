@@ -63,6 +63,7 @@ import { deriveMediaContentClass, type ContentClass } from '@/lib/content/conten
 import { scoreContent } from './confidence-scorer'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
+import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import {
   articleIdRescueFields,
   resolveArticleIdWithRescue,
@@ -1189,6 +1190,13 @@ async function executeResearchTopic(
     workspaceId,
     toolCallId: context?.toolCallId,
   })
+  // ENG-276 R6 — the same shape for the gate's own record: best-effort, idempotent, never awaited
+  // into the result's success. Emitted from BOTH producers so the measurement covers both runtimes.
+  await recordSourceQualityDrops(result.article.source_quality, {
+    taskId: context?.agentTaskId,
+    workspaceId,
+    toolCallId: context?.toolCallId,
+  })
 
   // ENG-176 U6 — only a URL this call actually READ AND PINNED is cleared, and the list comes from
   // the reader's own result rather than from `args.source_urls`. A URL the model named but that never
@@ -1217,6 +1225,10 @@ async function executeResearchTopic(
       // ENG-335 R12 — the window report, on EVERY success. Same module the durable producer emits,
       // so the model sees an identical block whichever path ran.
       ...recencyWindowFields(result.article.recency),
+      // ENG-276 R8/R11 — the gate's report, on EVERY success. Same module the durable producer emits,
+      // so the model sees an identical block whichever path ran; a field emitted by only one producer
+      // is a field that appears and disappears depending on which runtime handled the turn.
+      ...sourceQualityFields(result.article.source_quality, result.article.search_fill_target),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and
       // (2) the chat UI, which renders them as clickable citations under the reply. The shape is

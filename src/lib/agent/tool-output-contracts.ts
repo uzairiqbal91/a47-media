@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
+import { SOURCE_CLASSES } from '@/lib/content/sources'
+import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
 
 const failureOutputSchema = z.object({
@@ -12,6 +14,10 @@ const sourceOutputSchema = z.looseObject({
   url: z.string(),
   title: z.string().optional(),
   source_name: z.string().optional(),
+  // ENG-276 R7/KTD7 — declared HERE and in the safe projection below, following the `published_date`
+  // precedent. This layer is loose, so the field would survive it either way; the SAFE layer is
+  // strict and would delete it, and a field that reaches only one of the two never reaches the model.
+  source_class: z.enum(SOURCE_CLASSES).optional(),
 })
 const statusValue = z.union([z.string(), z.number(), z.boolean(), z.null()])
 const looseStatusObject = z.record(z.string(), statusValue)
@@ -63,6 +69,21 @@ const recencyWindowOutputSchema = z.object({
   note: z.string().max(8_000),
 })
 
+/**
+ * ENG-276 R8/R11 — the per-run source-quality report the model reads.
+ *
+ * Declared once and used by both contract layers below, so the two cannot drift into disagreeing
+ * about which fields survive — the exact failure mode this pair of layers keeps producing.
+ */
+const sourceQualityOutputSchema = z.object({
+  dropped_count: z.number(),
+  reasons: z.array(z.enum(SOURCE_DROP_REASONS)),
+  refill_ran: z.boolean(),
+  refill_skipped_no_budget: z.boolean(),
+  final_searched_count: z.number(),
+  note: z.string().max(8_000),
+})
+
 const articleIdRescueOutputSchema = z.object({
   corrected: z.literal(true),
   reason: z.enum(ARTICLE_ID_RESCUE_REASONS),
@@ -97,6 +118,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     // Optional because a durable replay of a `research` checkpoint written before the field existed
     // legitimately carries no window — not because the block is sometimes uninteresting.
     recency: recencyWindowOutputSchema.optional(),
+    // ENG-276 R11 — same pairing rule as `recency` above: declared HERE and in
+    // `TOOL_SAFE_OUTPUT_CONTRACTS` below, or the model never sees it. Optional for the same reason
+    // too — a durable replay of a `research` checkpoint written before the field existed carries no
+    // report, which is not the same as a run that dropped nothing.
+    source_quality: sourceQualityOutputSchema.optional(),
     // ENG-335 KD8 / KTD9 — the five advisory fields BOTH producers have always emitted and both
     // contract layers have always stripped, while three separate prompt rules pointed at them by
     // name ("REPORT BOTH HALVES", the `unverified_reason` rule, KTD21's thin-read metadata). The
@@ -381,6 +407,11 @@ const safeSource = safeObject({
   // literally unsatisfiable: the model was told to check dates it could not see. Adding it costs one
   // short string per source and is the whole reason the recency block can be trusted downstream.
   published_date: safeOptional(safeShortText),
+  // ENG-276 R7/KTD7 — the structured label, so the model can tell the operator "one of these is the
+  // company's own announcement" instead of presenting five sources as five independent reports. A
+  // closed enum rather than `safeShortText`: the value is server-derived, and validating it as the
+  // enum is what keeps a hand-edited legacy row from rendering an unknown class into a reply.
+  source_class: safeOptional(safeValue(z.enum(SOURCE_CLASSES))),
 })
 
 /** The window report's safe shape — the strict twin of `recencyWindowOutputSchema` (R12/KTD7). */
@@ -393,6 +424,16 @@ const safeRecencyWindow = safeObject({
   forced_news: safeBoolean,
   note: safeText,
 })
+/** The gate report's safe shape — the strict twin of `sourceQualityOutputSchema` (R11/KTD10). */
+const safeSourceQuality = safeObject({
+  dropped_count: safeCount,
+  reasons: safeArray(safeValue(z.enum(SOURCE_DROP_REASONS)), SOURCE_DROP_REASONS.length),
+  refill_ran: safeBoolean,
+  refill_skipped_no_budget: safeBoolean,
+  final_searched_count: safeCount,
+  note: safeText,
+})
+
 const safeArticleSummary = safeObject({
   id: safeId,
   title: safeShortText,
@@ -534,6 +575,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     // ENG-335 — declared here AND in TOOL_OUTPUT_SCHEMAS. This layer projects and then re-validates
     // strictly, so a field declared in only one of the two is still deleted before the model sees it.
     recency: safeOptional(safeRecencyWindow),
+    source_quality: safeOptional(safeSourceQuality),
     read_urls: safeOptional(safeArray(safeUrl, 20)),
     unread_urls: safeOptional(safeArray(safeUrl, 20)),
     thin_urls: safeOptional(safeArray(safeUrl, 20)),

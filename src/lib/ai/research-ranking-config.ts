@@ -24,6 +24,8 @@ export type RankingWeights = Readonly<{
   recency: number
   authority: number
   depth: number
+  /** ENG-276 R4/KTD6 — how much of the score topic ABOUTNESS is worth. */
+  relevance: number
 }>
 
 /**
@@ -34,13 +36,67 @@ export type RankingWeights = Readonly<{
  * measured score floor (the ticket's D7) is deliberately absent: it needs `general`-mode score
  * distribution measurement first, and until then depth and authority carry evergreen quality.
  *
- * The three weights sum to 1 for every posture, which is what makes a total score comparable across
+ * The weights sum to 1 for every posture, which is what makes a total score comparable across
  * postures and gives ENG-338 a meaningful scale. There is a test on that sum.
+ *
+ * ── ENG-276 R4/KTD6: relevance joins as a fourth component, taking a FLAT 20% from the other three ──
+ * The three shipped weights are scaled by 0.8 and relevance takes the freed 0.2. That is deliberate
+ * arithmetic, not a fresh re-weighting: it leaves the RELATIVE ordering of recency, authority and
+ * depth exactly as ENG-335 shipped it, so a change in a source's position is attributable to the new
+ * component rather than to a silent re-tuning of the old ones — the precondition for ENG-338 being
+ * able to say anything about either.
+ *
+ * It also makes {@link relevanceWeightRenormalized} exact rather than approximate: divide the three
+ * survivors of a `judge_failed` source by 0.8 and you land back on 0.6/0.3/0.1 and 0/0.5/0.5 — the
+ * shipped weights, to the digit. A source the judge could not read is scored precisely as it would
+ * have been before this ticket existed, which is what KTD5's "contributes no relevance term" means.
+ *
+ * 0.2 is enough to matter and not enough to dominate: the gap between `on_topic` (1.0) and
+ * `tangential` (0.4) is worth 0.12 of total score, which outweighs the aggregator penalty (0.048 in
+ * news posture) and stays below a full day of recency decay inside a 48-hour window. Borderline
+ * material sinks; it does not vanish, and nothing outranks a genuinely better source on aboutness
+ * alone. Starting values, per KTD6 — configuration to be measured, not a call-site constant.
  */
 export const RESEARCH_RANKING_WEIGHTS: Readonly<Record<ResearchPosture, RankingWeights>> = Object.freeze({
-  current_news: Object.freeze({ recency: 0.6, authority: 0.3, depth: 0.1 }),
-  evergreen: Object.freeze({ recency: 0, authority: 0.5, depth: 0.5 }),
+  current_news: Object.freeze({ recency: 0.48, authority: 0.24, depth: 0.08, relevance: 0.2 }),
+  evergreen: Object.freeze({ recency: 0, authority: 0.4, depth: 0.4, relevance: 0.2 }),
 })
+
+/**
+ * R4/KTD6 — what each relevance verdict is worth as a [0,1] component score.
+ *
+ * `judge_failed` is deliberately ABSENT rather than mapped to a number. There is no number that is
+ * honest here: 0 punishes a source for an outage on our side, and 1 credits it with an aboutness
+ * nobody established. The renormalization below is the only correct answer, and leaving the key out
+ * of this table is what makes forgetting that a type error rather than a silent mis-score.
+ */
+export const RELEVANCE_COMPONENT_SCORES = Object.freeze({
+  on_topic: 1,
+  tangential: 0.4,
+})
+
+/**
+ * The three surviving weights when a source has NO relevance verdict (KTD5).
+ *
+ * Renormalized, not zeroed. Zeroing the relevance term would drop a `judge_failed` source's total by
+ * up to 0.2 against every judged peer — a rank penalty for OUR outage, applied to a source that
+ * already cleared the fail-closed substantiation gate. Renormalizing scores it on the evidence that
+ * does exist, which is the same thing "contributes no relevance term" says in prose.
+ */
+export function relevanceWeightRenormalized(
+  weights: RankingWeights,
+): Readonly<{ recency: number; authority: number; depth: number }> {
+  const remaining = weights.recency + weights.authority + weights.depth
+  // A posture whose non-relevance weights all round to zero cannot be renormalized; fall back to the
+  // raw weights so the score is 0 rather than NaN. Not reachable with the shipped table, and a NaN
+  // total would silently sort to the end of the array rather than fail.
+  if (remaining <= 0) return { recency: weights.recency, authority: weights.authority, depth: weights.depth }
+  return {
+    recency: weights.recency / remaining,
+    authority: weights.authority / remaining,
+    depth: weights.depth / remaining,
+  }
+}
 
 /**
  * R9 — at or below this window, an UNDATED searched source from the primary provider is dropped
@@ -106,6 +162,24 @@ export const AGGREGATOR_HOSTS: readonly string[] = Object.freeze([
   'inshorts.com',
   'allsides.com',
   'memeorandum.com',
+])
+
+/**
+ * ENG-276 KTD7 — path fragments that mark a page as a company press release on ANY host.
+ *
+ * The wire-host list above catches the distributors; these catch the same content republished under
+ * a publisher's own domain or served from a company newsroom, which is where the label is most
+ * needed: a release on `prnewswire.com` at least looks like one, while the same text at
+ * `example.com/press-release/q3-results` reads as reporting.
+ */
+export const PRESS_RELEASE_PATH_HINTS: readonly string[] = Object.freeze([
+  '/press-release',
+  '/press-releases',
+  '/pressrelease',
+  '/news-release',
+  '/newsrelease',
+  '/media-release',
+  '/press/release',
 ])
 
 /** Path fragments that mark a page as a roundup rather than a report, whatever the host. */

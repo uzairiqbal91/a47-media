@@ -229,6 +229,26 @@ function entryFraming(index: number, outlet: string): string {
 }
 
 /**
+ * ENG-276 R7/KTD7 — the outlet label, with the source's CLASS appended when it has one.
+ *
+ * The judge already treats these labels as meaningful identity data (`considerSourceLabels`), which
+ * is what lets it check that an attribution in the body matches a source that actually said it. This
+ * adds the second half of that check: not only WHO spoke, but in what capacity. A body that writes
+ * "a study found" against an excerpt from the subject's own release is the audited APME FX failure,
+ * and until now the judge had no way to see the difference.
+ *
+ * Appended to the OUTLET, not spliced into the excerpt: the excerpt is the verified evidence and must
+ * stay byte-identical to the persisted string. Unlabelled sources render exactly as before, so every
+ * piece already measured against the ENG-171 corpus produces the same prompt it always did.
+ */
+function outletLabel(source: Source): string {
+  const outlet =
+    scrubStructural(source.source_name || source.title || '').trim().slice(0, MAX_OUTLET_LABEL_CHARS) ||
+    'unknown outlet'
+  return source.source_class ? `${outlet} (${source.source_class.replace(/_/g, ' ')})` : outlet
+}
+
+/**
  * Build the untrusted verified-set block: each source's outlet name + the excerpt that was verified
  * from it. This is the attacker-influenced page text; it goes in `judgeGrounded`'s wrapped slot.
  * Only sources that actually carry an excerpt are included — an entry with no verified excerpt has
@@ -255,9 +275,7 @@ export function buildVerifiedSet(sources: Source[], budget: number): VerifiedSet
   sources.forEach((s, sourceIndex) => {
     const excerpt = scrubStructural(typeof s.excerpt === 'string' ? s.excerpt : '').trim()
     if (!excerpt) return
-    const outlet =
-      scrubStructural(s.source_name || s.title || '').trim().slice(0, MAX_OUTLET_LABEL_CHARS) ||
-      'unknown outlet'
+    const outlet = outletLabel(s)
     // `Number.isFinite`, NOT a bare `typeof === 'number'`: NaN IS a number, and `NaN >= 2` is false,
     // so a NaN would read as legacy evidence and take the U5 skip — i.e. it would OPEN the gate. This
     // repo has already shipped that exact bug class once (the NaN `CONTENT_CLASS_MIGRATION_TS`

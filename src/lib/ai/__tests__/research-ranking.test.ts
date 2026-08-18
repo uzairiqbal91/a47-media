@@ -8,6 +8,7 @@ import {
   recencyScore,
   researchRecencySourceRecords,
   scoreSearchedSource,
+  undatedDropRecords,
 } from '@/lib/ai/research-ranking'
 import type { SearchedSource } from '@/lib/ai/research-topic'
 import { EXCERPT_MAX_CHARS, MIN_EXCERPT_CHARS } from '@/lib/content/source-budget'
@@ -22,6 +23,9 @@ function searched(options: {
   provider?: 'tavily' | 'grok'
   providerIndex?: number
   excerptVersion?: number
+  /** ENG-276 — the gate's verdict. Defaults to `on_topic`, the ordinary case. */
+  relevance?: SearchedSource['relevance']
+  sourceClass?: SearchedSource['sourceClass']
 }): SearchedSource {
   const excerpt = 'x'.repeat(options.excerptChars ?? EXCERPT_MAX_CHARS)
   return {
@@ -37,6 +41,9 @@ function searched(options: {
     score: 9,
     provider: options.provider ?? 'tavily',
     providerIndex: options.providerIndex ?? 0,
+    headSlice: excerpt,
+    relevance: options.relevance ?? { verdict: 'on_topic', score: 9 },
+    ...(options.sourceClass ? { sourceClass: options.sourceClass } : {}),
   }
 }
 
@@ -237,9 +244,25 @@ describe('the persisted audit rows (R10 / KTD6)', () => {
       recency: expect.any(Number),
       authority: expect.any(Number),
       depth: expect.any(Number),
+      // ENG-276 R4/KTD6 — the fourth component is persisted too, so ENG-338's study stays
+      // reproducible from the audit record alone rather than needing the judge re-run.
+      relevance: expect.any(Number),
       total: expect.any(Number),
       undated: false,
     }])
+  })
+
+  it('ENG-276 — an UNJUDGED source persists relevance as null, never as a zero', () => {
+    // The distinction ENG-338 depends on. A zero would read as "measured, maximally off-topic"; the
+    // truth is "never measured", and a study that averaged those zeros in would understate the
+    // relevance of every corpus that hit a judge outage.
+    const source = searched({
+      url: 'https://a.example/1',
+      published: NOW.toISOString(),
+      relevance: { verdict: 'judge_failed', score: null },
+    })
+    const ranked = rankSearchedSurvivors([source], { posture: 'current_news', effectiveDays: 30, now: NOW })
+    expect(researchRecencySourceRecords(ranked)[0].relevance).toBeNull()
   })
 
   it('separates the primary and fallback populations, which is what the study compares', () => {
@@ -250,5 +273,118 @@ describe('the persisted audit rows (R10 / KTD6)', () => {
     })
 
     expect(researchRecencySourceRecords(ranked).map((r) => r.provider).sort()).toEqual(['grok', 'tavily'])
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// ENG-276 U3 — relevance as the fourth ranking component (R4 / KTD6)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+describe('ENG-276 U3 — relevance as a ranking component (R4 / KTD6)', () => {
+  /** Two sources identical in every shipped component, differing only in relevance verdict. */
+  const pair = (a: SearchedSource['relevance'], b: SearchedSource['relevance']) => [
+    searched({ url: 'https://a.example/1', published: NOW.toISOString(), providerIndex: 0, relevance: a }),
+    searched({ url: 'https://b.example/1', published: NOW.toISOString(), providerIndex: 1, relevance: b }),
+  ]
+
+  it('KD1 — a tangential source ranks BELOW an on-topic one at equal recency, authority and depth', () => {
+    const [onTopic, tangential] = pair({ verdict: 'on_topic', score: 9 }, { verdict: 'tangential', score: 4 })
+    // Deliberately handed to the ranker tangential-FIRST, so a pass cannot be input order surviving.
+    const ranked = rankSearchedSurvivors([tangential, onTopic], {
+      posture: 'current_news', effectiveDays: 30, now: NOW,
+    })
+    expect(urls(ranked)).toEqual(['https://a.example/1', 'https://b.example/1'])
+    expect(ranked[0].ranking.total).toBeGreaterThan(ranked[1].ranking.total)
+  })
+
+  it('the same holds under evergreen posture, where recency contributes nothing', () => {
+    const [onTopic, tangential] = pair({ verdict: 'on_topic', score: 9 }, { verdict: 'tangential', score: 4 })
+    const ranked = rankSearchedSurvivors([tangential, onTopic], {
+      posture: 'evergreen', effectiveDays: null, now: NOW,
+    })
+    expect(urls(ranked)[0]).toBe('https://a.example/1')
+  })
+
+  it('KTD5 — a judge_failed source scores on the RENORMALIZED three, not a zeroed four', () => {
+    // The precise claim, not an inequality: with the shipped table the renormalized weights are
+    // exactly ENG-335's (0.6 / 0.3 / 0.1), so an unjudged source's total equals what it would have
+    // scored before this ticket existed — to the digit.
+    const source = searched({
+      url: 'https://a.example/1',
+      published: NOW.toISOString(),
+      relevance: { verdict: 'judge_failed', score: null },
+    })
+    const [ranked] = rankSearchedSurvivors([source], {
+      posture: 'current_news', effectiveDays: 30, now: NOW,
+    })
+    const { recency, authority, depth } = ranked.ranking
+    expect(ranked.ranking.relevance).toBeNull()
+    expect(ranked.ranking.total).toBeCloseTo(recency * 0.6 + authority * 0.3 + depth * 0.1, 10)
+  })
+
+  it('a judge_failed source is NOT punished — it outranks a tangential peer, as if unjudged', () => {
+    // The failure this guards. Substituting 0 for a missing verdict would sink every source in a run
+    // where the judge was down, below even the material the gate meant to demote. An outage on our
+    // side must not reorder a corpus.
+    const [unjudged, tangential] = pair(
+      { verdict: 'judge_failed', score: null },
+      { verdict: 'tangential', score: 4 },
+    )
+    const ranked = rankSearchedSurvivors([tangential, unjudged], {
+      posture: 'current_news', effectiveDays: 30, now: NOW,
+    })
+    expect(urls(ranked)[0]).toBe('https://a.example/1')
+  })
+
+  it('relevance does not OVERTURN a genuinely better source — a tangential fresh page beats a stale on-topic one', () => {
+    // The other half of KD1: borderline material sinks, it does not vanish, and nothing wins on
+    // aboutness alone. A 20% component that could invert recency in a news window would be a
+    // relevance-first ordering wearing a weighted one's clothes.
+    const stale = searched({
+      url: 'https://stale.example/1',
+      published: new Date(NOW.getTime() - 29 * 24 * 60 * 60 * 1000).toISOString(),
+      relevance: { verdict: 'on_topic', score: 9 },
+    })
+    const fresh = searched({
+      url: 'https://fresh.example/1',
+      published: NOW.toISOString(),
+      providerIndex: 1,
+      relevance: { verdict: 'tangential', score: 4 },
+    })
+    const ranked = rankSearchedSurvivors([stale, fresh], {
+      posture: 'current_news', effectiveDays: 30, now: NOW,
+    })
+    expect(urls(ranked)[0]).toBe('https://fresh.example/1')
+  })
+})
+
+describe('ENG-276 KTD8 — the undated drop is finally audited', () => {
+  const undated = () => searched({ url: 'https://a.example/1', provider: 'tavily' })
+
+  it('records the undated removal the ranker makes silently', () => {
+    const options = { posture: 'current_news' as const, effectiveDays: 2, now: NOW }
+    const sources = [undated()]
+    // The ranker removes it...
+    expect(rankSearchedSurvivors(sources, options)).toHaveLength(0)
+    // ...and the audit builder now says so, which nothing could before.
+    expect(undatedDropRecords(sources, options)).toEqual([
+      { url: 'https://a.example/1', provider: 'tavily', reason: 'undated' },
+    ])
+  })
+
+  it('the two functions agree exactly — a source the ranker KEEPS is never recorded as dropped', () => {
+    // One predicate, two readers. This is the property that keeps the record from drifting into
+    // describing removals that did not happen, which is worse than no record at all.
+    const options = { posture: 'current_news' as const, effectiveDays: 30, now: NOW }
+    const sources = [undated()]
+    expect(rankSearchedSurvivors(sources, options)).toHaveLength(1)
+    expect(undatedDropRecords(sources, options)).toEqual([])
+  })
+
+  it('the fallback provider is never recorded as an undated drop (R9 exempts it)', () => {
+    const options = { posture: 'current_news' as const, effectiveDays: 2, now: NOW }
+    const sources = [searched({ url: 'https://g.example/1', provider: 'grok' })]
+    expect(rankSearchedSurvivors(sources, options)).toHaveLength(1)
+    expect(undatedDropRecords(sources, options)).toEqual([])
   })
 })

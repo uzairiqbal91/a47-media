@@ -687,3 +687,53 @@ describe('U7 — `overridable` is true ONLY for a completed adverse verdict (KTD
     expect(judgeMock).not.toHaveBeenCalled()
   })
 })
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// ENG-276 U4 — the judge is shown WHAT KIND of source spoke (R7 / KTD7)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+describe('ENG-276 — source_class on the judge\'s outlet line', () => {
+  const labelled: Source = {
+    url: 'https://www.prnewswire.com/news-releases/q3',
+    source_name: 'prnewswire.com',
+    excerpt: 'The company said revenue rose 40 percent.',
+    excerpt_v: 2,
+    source_class: 'press_release',
+  }
+  const ordinary: Source = {
+    url: 'https://reuters.com/a',
+    source_name: 'Reuters',
+    excerpt: 'Revenue rose 40 percent, the company said.',
+    excerpt_v: 2,
+  }
+
+  it('appends the class to the outlet, so the judge can tell a statement from a finding', () => {
+    // The audited APME FX failure on the judging side: a body writing "a study found" against an
+    // excerpt from the subject's own release. `considerSourceLabels` already makes the judge treat
+    // these labels as meaningful identity data; this is the second half — not only WHO spoke, but in
+    // what capacity.
+    const set = buildVerifiedSet([labelled], 24_000)
+    expect(set.text).toContain('Outlet: prnewswire.com (press release)')
+  })
+
+  it('an UNLABELLED source renders exactly as before — the ENG-171 corpus is unaffected', () => {
+    // Every piece already measured against that corpus must produce the prompt it always did, or the
+    // measured false-flag/detection pair no longer describes what ships.
+    const set = buildVerifiedSet([ordinary], 24_000)
+    expect(set.text).toContain('Outlet: Reuters\n')
+    expect(set.text).not.toContain('(')
+  })
+
+  it('the EXCERPT is untouched — the label rides the outlet, never the verified evidence', () => {
+    // The excerpt has to stay byte-identical to the persisted string; that identity is what ENG-170
+    // established and what `excerpt_hash` describes.
+    const set = buildVerifiedSet([labelled], 24_000)
+    expect(set.text).toContain(labelled.excerpt as string)
+  })
+
+  it('the citation index still numbers by the CALLER\'s array (ENG-287), label or not', () => {
+    const set = buildVerifiedSet([ordinary, labelled], 24_000)
+    expect(set.text).toContain('[1] Outlet: Reuters')
+    expect(set.text).toContain('[2] Outlet: prnewswire.com (press release)')
+  })
+})
