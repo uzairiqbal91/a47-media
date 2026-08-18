@@ -22,6 +22,15 @@
 - Keep reference audio private and expose only one-hour signed URLs.
 - Do not add dependencies; use the existing Radix Sheet, browser `MediaRecorder`, and audio helpers.
 - The migration is a deploy gate: database columns and `refund_clone_credits` must exist before application code ships.
+- Provision the private Storage bucket through `supabase/infrastructure/`, not a public-schema migration; the local migration replay harness does not create the `storage` schema.
+- Treat `cloned_voices` as a server-managed billing/provider table: revoke authenticated writes and raw-row reads, authenticate with the user client, then perform owned lifecycle operations with the service client and explicit `publisher_id` filters.
+- A clone create request carries a browser-generated clone UUID that is reused on retry. The server uses it as the owned row ID and credit dedupe key so an ambiguous response cannot create a second charge.
+- A refund is valid only when the matching debit transaction exists, and registration recovery must claim an eligible non-ready row before refunding so it cannot race a successful registration.
+- Persist cleanup coordinates before each external side effect, bound clone registration with a deadline/refund headroom, and never surface raw provider error text.
+- Before external deletion, transition a clone out of `ready`; only ready owned rows can be synthesized or linked. Provider/storage absence is idempotent success on deletion retry.
+- AI Voice is the sole clone creation and management surface. Brand Setup remains a ready-clone linker and must not expose the legacy `preferred_name` creator.
+- Use one safe server-row mapper for API and SSR consumers, reuse shared WAV parsing, and apply an explicit clone-specific input/output bound rather than assuming ILMU timing or MP3 size.
+- Source deletion from the old public bucket is an irreversible deployment operation and is not part of local implementation verification without explicit deployment authority.
 
 ---
 
@@ -29,7 +38,8 @@
 
 ### New files
 
-- `supabase/migrations/20260818_consumer_voice_cloning_credits.sql` — private clone-sample bucket, clone charge fields, generation label snapshot, constraints, and the idempotent clone refund RPC.
+- `supabase/migrations/20260818_consumer_voice_cloning_credits.sql` — clone charge fields, generation label snapshot, lifecycle constraints, hardened grants, and the idempotent clone refund RPC.
+- `supabase/infrastructure/20260818_ensure_voice_clone_samples_bucket.sql` — private clone-sample bucket and storage constraints, provisioned before application deployment.
 - `src/lib/ai/voice-clones.ts` — shared five-credit constant, consumer clone types, typed selection contract, and provider-name derivation.
 - `src/lib/ai/__tests__/voice-clones.test.ts` — shared contract and provider-name tests.
 - `src/lib/credits/refund-clone-credits.ts` — service-only refund wrapper and operations alerting.
@@ -61,8 +71,7 @@
 - `src/components/ai-voice/VoiceHistoryList.tsx` — stable clone display-name snapshots.
 - `src/components/ai-voice/__tests__/VoiceStudio.test.tsx` — integration and selection tests.
 - `src/components/ai-voice/__tests__/VoiceHistoryList.test.tsx` — clone label snapshot coverage.
-- `src/components/voices/VoiceManager.tsx` — consume the safe clone response and remove provider-ID display.
-- `src/components/workspace/brand/WorkspaceClonedVoices.tsx` — consume `StudioClonedVoice` without changing workspace linking.
+- `src/components/workspace/brand/WorkspaceClonedVoices.tsx` — consume `StudioClonedVoice` as a ready-clone linker and remove the legacy clone creator without changing workspace linking.
 
 ---
 
