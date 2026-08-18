@@ -6,7 +6,7 @@ import { NextRequest } from 'next/server'
  * credits when wrong (plan U4, KTD5):
  *  - deduct_credits { error } is CHECKED, never inferred from an absent throw
  *  - insufficient credits → 402 and the provider is never called
- *  - any other deduct error → 500 "no credits taken", provider never called
+ *  - any other deduct error → indeterminate 500, provider never called
  *  - provider failure AFTER deduction → full refund, row marked failed
  *  - billing derives from the SERVER's word count, not anything client-sent
  *  - over-cap text is rejected before any spend
@@ -14,8 +14,11 @@ import { NextRequest } from 'next/server'
 
 const mockGetUser = vi.fn()
 const mockRpc = vi.fn()
-const mockSynthesize = vi.fn()
+const mockStudioSynthesis = vi.fn()
 const mockRefund = vi.fn()
+const cloneFilters: Array<[string, unknown]> = []
+let ownedCloneResult: { data: unknown; error: unknown }
+let cloneSelectColumns = ''
 
 // --- table mock: minimal chainable query builder ---------------------------
 const inserted: Record<string, unknown>[] = []
@@ -32,7 +35,26 @@ const mockDelete = vi.fn()
 const mockUpdate = vi.fn()
 const mockRemove = vi.fn()
 
-function tableMock() {
+function tableMock(table: string) {
+  if (table === 'cloned_voices') {
+    const query = {
+      eq: (column: string, value: unknown) => {
+        cloneFilters.push([column, value])
+        return query
+      },
+      not: (column: string, operator: string, value: unknown) => {
+        cloneFilters.push([`${column}.${operator}`, value])
+        return query
+      },
+      maybeSingle: async () => ownedCloneResult,
+    }
+    return {
+      select: (columns: string) => {
+        cloneSelectColumns = columns
+        return query
+      },
+    }
+  }
   return {
     insert: (row: Record<string, unknown>) => {
       inserted.push(row)
@@ -45,7 +67,10 @@ function tableMock() {
       // status-only writes are awaited straight off `.eq()`.
       const terminal: Record<string, unknown> = {
         select: (..._cols: unknown[]) => ({
-          single: async () => completeOverride ?? { data: { id: 'row-1', status: patch.status }, error: null },
+          single: async () => completeOverride ?? {
+            data: { ...inserted[0], id: 'row-1', status: patch.status },
+            error: null,
+          },
         }),
         // plain awaited form (no .select())
         then: (resolve: (v: { error: null }) => void) => resolve({ error: null }),
@@ -90,9 +115,9 @@ vi.mock('@/lib/supabase/server', () => ({
   }),
 }))
 
-vi.mock('@/lib/ai/ilmu-tts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/ai/ilmu-tts')>()),
-  ilmuSynthesize: (...args: unknown[]) => mockSynthesize(...args),
+vi.mock('@/lib/ai/studio-voice-synthesis', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ai/studio-voice-synthesis')>()),
+  synthesizeStudioVoice: (...args: unknown[]) => mockStudioSynthesis(...args),
 }))
 
 vi.mock('@/lib/credits/refund-voice-credits', () => ({
@@ -106,6 +131,7 @@ vi.mock('@/lib/ops/report-provider-quota', () => ({
 
 import { POST, GET } from '../route'
 import { ILMU_TTS_MODEL, billableWords, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
+import { StudioVoiceSynthesisError } from '@/lib/ai/studio-voice-synthesis'
 
 function req(body: unknown) {
   return new NextRequest('http://localhost/api/ai-voice', {
@@ -115,17 +141,39 @@ function req(body: unknown) {
   })
 }
 
-const VALID = { text: 'Selamat pagi semua, ini ujian suara kami.', model: 'ilmu-tts-v2', voiceId: 'voice_1' }
+const STOCK = {
+  text: 'Selamat pagi semua, ini ujian suara kami.',
+  voice: { type: 'stock', model: 'ilmu-tts-v2', voiceId: 'voice_1' },
+}
+const CLONE = {
+  text: 'Selamat pagi.',
+  voice: { type: 'clone', cloneId: 'clone-1' },
+}
+const READY_CLONE = {
+  id: 'clone-1',
+  name: 'Maya',
+  dashscope_voice_id: 'provider-voice-secret',
+  dashscope_model: 'qwen3-tts-vc-2026-01-22',
+}
 
 describe('POST /api/ai-voice', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     inserted.length = 0
+    cloneFilters.length = 0
+    cloneSelectColumns = ''
+    ownedCloneResult = { data: READY_CLONE, error: null }
     insertResult = { data: { id: 'row-1' }, error: null }
     completeOverride = null
     mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
     mockRpc.mockResolvedValue({ data: 10, error: null })
-    mockSynthesize.mockResolvedValue(new ArrayBuffer(32_000))
+    mockStudioSynthesis.mockResolvedValue({
+      audio: new ArrayBuffer(32_000),
+      extension: 'mp3',
+      contentType: 'audio/mpeg',
+      durationSec: null,
+      providerModel: ILMU_TTS_MODEL,
+    })
     mockUpload.mockResolvedValue({ error: null })
     mockCreateSignedUrl.mockResolvedValue({ data: { signedUrl: 'https://signed.example/a.mp3' } })
     mockRemove.mockResolvedValue({ error: null })
@@ -137,29 +185,136 @@ describe('POST /api/ai-voice', () => {
 
   it('401 when unauthenticated', async () => {
     mockGetUser.mockResolvedValue({ data: { user: null }, error: null })
-    const res = await POST(req(VALID))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(401)
     expect(mockRpc).not.toHaveBeenCalled()
   })
 
   it('rejects an unknown model before any spend', async () => {
-    const res = await POST(req({ ...VALID, model: 'gpt-tts' }))
+    const res = await POST(req({ ...STOCK, voice: { ...STOCK.voice, model: 'gpt-tts' } }))
     expect(res.status).toBe(400)
     expect(mockRpc).not.toHaveBeenCalled()
   })
 
   it('rejects an unknown voice before any spend', async () => {
-    const res = await POST(req({ ...VALID, voiceId: 'voice_9' }))
+    const res = await POST(req({ ...STOCK, voice: { ...STOCK.voice, voiceId: 'voice_9' } }))
     expect(res.status).toBe(400)
     expect(mockRpc).not.toHaveBeenCalled()
   })
 
+  it('rejects a browser-supplied clone provider ID before lookup or spend', async () => {
+    const res = await POST(req({
+      text: 'Hi',
+      voice: { type: 'clone', cloneId: 'clone-1', dashscopeVoiceId: 'stolen-provider-id' },
+    }))
+    expect(res.status).toBe(400)
+    expect(cloneFilters).toEqual([])
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['missing', { data: null, error: { code: 'PGRST116' } }],
+    ['foreign', { data: null, error: null }],
+    ['registering', { data: null, error: null }],
+    ['deleting', { data: null, error: null }],
+    ['failed', { data: null, error: null }],
+  ])(
+    'returns the same unavailable response for a %s clone before inserting or charging',
+    async (_scenario, result) => {
+      ownedCloneResult = result
+      const res = await POST(req(CLONE))
+      expect(res.status).toBe(404)
+      expect(await res.json()).toEqual({ error: 'That cloned voice is unavailable.' })
+      expect(inserted).toEqual([])
+      expect(mockRpc).not.toHaveBeenCalled()
+      expect(mockStudioSynthesis).not.toHaveBeenCalled()
+    },
+  )
+
+  it('scopes clone resolution to the caller, ready status, and a non-null provider ID', async () => {
+    await POST(req(CLONE))
+    expect(cloneSelectColumns).toBe('id, name, dashscope_voice_id, dashscope_model')
+    expect(cloneFilters).toEqual([
+      ['id', 'clone-1'],
+      ['publisher_id', 'user-1'],
+      ['status', 'ready'],
+      ['dashscope_voice_id.is', null],
+    ])
+  })
+
+  it('treats a malformed ready clone with no provider ID as unavailable before charging', async () => {
+    ownedCloneResult = { data: { ...READY_CLONE, dashscope_voice_id: null }, error: null }
+    const res = await POST(req(CLONE))
+    expect(res.status).toBe(404)
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
+
+  it('resolves an owned clone server-side and snapshots its display name', async () => {
+    const res = await POST(req(CLONE))
+    expect(res.status).toBe(200)
+    expect(mockStudioSynthesis).toHaveBeenCalledWith(
+      'Selamat pagi.',
+      {
+        type: 'clone',
+        dashscopeVoiceId: READY_CLONE.dashscope_voice_id,
+        model: READY_CLONE.dashscope_model,
+      },
+      expect.any(Number),
+    )
+    expect(inserted[0]).toMatchObject({
+      model: READY_CLONE.dashscope_model,
+      voice_id: 'clone-1',
+      voice_label: 'Maya',
+    })
+    const body = await res.json()
+    expect(body.generation.voice_label).toBe('Maya')
+    expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({
+      p_amount: 1,
+      p_dedupe_id: 'row-1',
+    }))
+    expect(JSON.stringify(mockRpc.mock.calls)).not.toContain(READY_CLONE.dashscope_voice_id)
+  })
+
+  it('snapshots the stock label and routes stock synthesis through the adapter', async () => {
+    await POST(req(STOCK))
+    expect(inserted[0]).toMatchObject({
+      model: ILMU_TTS_MODEL,
+      voice_id: 'voice_1',
+      voice_label: 'Female 1',
+    })
+    expect(mockStudioSynthesis).toHaveBeenCalledWith(
+      STOCK.text,
+      { type: 'stock', voiceId: 'voice_1' },
+      expect.any(Number),
+    )
+  })
+
+  it('rejects clone input over its conservative input cap before inserting or charging', async () => {
+    const res = await POST(req({ ...CLONE, text: 'x'.repeat(6_001) }))
+    expect(res.status).toBe(400)
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+  })
+
+  it('rejects clone input requiring too many chunks before inserting or charging', async () => {
+    const text = Array.from({ length: 12 }, () => `${'x'.repeat(398)}. `).join('').trim()
+    expect(text.length).toBeLessThan(6_000)
+    const res = await POST(req({ ...CLONE, text }))
+    expect(res.status).toBe(400)
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+  })
+
   // Covers AE3
-  it('rejects text over the 10,000-char cap before deduct_credits is called', async () => {
-    const res = await POST(req({ ...VALID, text: 'a '.repeat(5001) + 'x'.repeat(10001) }))
+  it('rejects text over the stock model cap before deduct_credits is called', async () => {
+    const res = await POST(req({ ...STOCK, text: 'a '.repeat(5001) + 'x'.repeat(10001) }))
     expect(res.status).toBe(400)
     expect(mockRpc).not.toHaveBeenCalled()
-    expect(mockSynthesize).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
   })
 
   // Covers AE5
@@ -169,7 +324,7 @@ describe('POST /api/ai-voice', () => {
     // compute the expectation the same way rather than hardcoding 320.
     const expectedWords = billableWords(ILMU_TTS_MODEL, text)
     const expectedCredits = calculateVoiceCreditCost(ILMU_TTS_MODEL, expectedWords)
-    await POST(req({ ...VALID, text, wordCount: 1 }))
+    await POST(req({ ...STOCK, text, wordCount: 1 }))
     expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: expectedCredits }))
     expect(inserted[0]).toMatchObject({ word_count: expectedWords, credits_charged: expectedCredits })
   })
@@ -177,7 +332,7 @@ describe('POST /api/ai-voice', () => {
   // The spaceless-script hole, asserted end-to-end at the route.
   it('does not let a spaceless script buy a full synthesis for one credit', async () => {
     const spaceless = 'x'.repeat(6_000)
-    await POST(req({ ...VALID, text: spaceless }))
+    await POST(req({ ...STOCK, text: spaceless }))
     const charged = (mockRpc.mock.calls[0][1] as { p_amount: number }).p_amount
     expect(charged).toBeGreaterThan(1)
     expect(charged).toBe(calculateVoiceCreditCost(ILMU_TTS_MODEL, billableWords(ILMU_TTS_MODEL, spaceless)))
@@ -185,11 +340,11 @@ describe('POST /api/ai-voice', () => {
 
   it('402 on insufficient credits, names the required amount, provider never called', async () => {
     mockRpc.mockResolvedValue({ data: null, error: { message: 'Insufficient credits' } })
-    const res = await POST(req(VALID))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(402)
     const body = await res.json()
     expect(body.required).toBe(1)
-    expect(mockSynthesize).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
     expect(mockDelete).toHaveBeenCalled() // pending row removed, no orphan
   })
 
@@ -201,28 +356,37 @@ describe('POST /api/ai-voice', () => {
     // p_dedupe_id, the only handle on that charge) and must not promise nothing was
     // taken — it cannot know.
     mockRpc.mockResolvedValue({ data: null, error: { message: 'FK violation somewhere' } })
-    const res = await POST(req(VALID))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(500)
     const body = await res.json()
     expect(body.error).not.toMatch(/no credits were taken/i)
     expect(body.error).toMatch(/notified/i)
-    expect(mockSynthesize).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'validation' }))
   })
 
+  it('does not refund an indeterminate clone generation debit', async () => {
+    mockRpc.mockResolvedValue({ data: null, error: { message: 'network reply lost' } })
+    const res = await POST(req(CLONE))
+    expect(res.status).toBe(500)
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+    expect(mockRefund).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
   // Covers AE4
   it('provider failure after deduction refunds in full and marks the row failed', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
-    const res = await POST(req(VALID))
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'provider')
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'provider' }))
   })
 
   it('a quota failure refunds, is classified quota, and raises ONE provider-deduped ops alert', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] [ilmu-quota] ILMU account cannot be billed'))
-    const res = await POST(req(VALID))
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] [ilmu-quota] ILMU account cannot be billed'))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'quota')
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'quota' }))
@@ -233,20 +397,74 @@ describe('POST /api/ai-voice', () => {
   })
 
   it('an ordinary provider failure does NOT raise a quota alert', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
-    await POST(req(VALID))
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
+    await POST(req(STOCK))
     expect(mockQuotaAlert).not.toHaveBeenCalled()
   })
 
   it('storage upload failure after deduction also refunds', async () => {
     mockUpload.mockResolvedValue({ error: { message: 'bucket unavailable' } })
-    const res = await POST(req(VALID))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledOnce()
   })
 
+  it('uses clone adapter MIME, extension, and duration for the stored WAV', async () => {
+    const audio = new ArrayBuffer(96_044)
+    mockStudioSynthesis.mockResolvedValue({
+      audio,
+      extension: 'wav',
+      contentType: 'audio/wav',
+      durationSec: 3.25,
+      providerModel: READY_CLONE.dashscope_model,
+    })
+    await POST(req(CLONE))
+    expect(mockUpload).toHaveBeenCalledWith(
+      'user-1/row-1.wav',
+      audio,
+      { contentType: 'audio/wav', upsert: true },
+    )
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      storage_path: 'user-1/row-1.wav',
+      duration_sec: 3.25,
+    }))
+  })
+
+  it('keeps stock output as MP3 with its existing duration approximation', async () => {
+    const audio = new ArrayBuffer(32_000)
+    mockStudioSynthesis.mockResolvedValue({
+      audio,
+      extension: 'mp3',
+      contentType: 'audio/mpeg',
+      durationSec: null,
+      providerModel: ILMU_TTS_MODEL,
+    })
+    await POST(req(STOCK))
+    expect(mockUpload).toHaveBeenCalledWith(
+      'user-1/row-1.mp3',
+      audio,
+      { contentType: 'audio/mpeg', upsert: true },
+    )
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ duration_sec: 2 }))
+  })
+
+  it('rejects adapter output above the bucket cap before upload and refunds the confirmed charge', async () => {
+    mockStudioSynthesis.mockResolvedValue({
+      audio: new ArrayBuffer(25 * 1_024 * 1_024 + 1),
+      extension: 'wav',
+      contentType: 'audio/wav',
+      durationSec: 1,
+      providerModel: READY_CLONE.dashscope_model,
+    })
+    const res = await POST(req(CLONE))
+    expect(res.status).toBe(502)
+    expect(mockUpload).not.toHaveBeenCalled()
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'provider')
+    expect((await res.json()).error).toMatch(/too large/i)
+  })
+
   it('happy path: charges, uploads, completes, returns a signed URL', async () => {
-    const res = await POST(req(VALID))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.audioUrl).toContain('https://signed.example')
@@ -257,7 +475,7 @@ describe('POST /api/ai-voice', () => {
   // --- the finalize-UPDATE branch (previously unreachable in these mocks) ----
   it('a failed finalize UPDATE still refunds and removes the orphaned object', async () => {
     completeOverride = { data: null, error: { message: 'update rejected' } }
-    const res = await POST(req(VALID))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledOnce()
     // The audio landed but no row points at it — it must not be left behind.
@@ -266,9 +484,9 @@ describe('POST /api/ai-voice', () => {
 
   // --- refund honesty -------------------------------------------------------
   it('does NOT claim credits were refunded when the refund failed', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
     mockRefund.mockResolvedValue(false)
-    const res = await POST(req(VALID))
+    const res = await POST(req(STOCK))
     const body = await res.json()
     expect(body.refunded).toBe(false)
     expect(body.error).not.toMatch(/have been refunded/i)
@@ -285,48 +503,77 @@ describe('POST /api/ai-voice', () => {
   })
 
   it('claims a refund only when refundVoiceCredits actually reports success', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
     mockRefund.mockResolvedValue(true)
-    const body = await (await POST(req(VALID))).json()
+    const body = await (await POST(req(STOCK))).json()
     expect(body.refunded).toBe(true)
     expect(body.error).toMatch(/have been refunded/i)
   })
 
   // --- classifyError timeout branch ----------------------------------------
   it('classifies a synthesis timeout as timeout, not provider', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] [ilmu-timeout] ILMU synthesis timed out.'))
-    const res = await POST(req(VALID))
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] [ilmu-timeout] ILMU synthesis timed out.'))
+    const res = await POST(req(STOCK))
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'timeout')
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'timeout' }))
   })
 
   it('classifies the out-of-budget refusal as timeout too', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] [ilmu-timeout] ILMU synthesis ran out of time before it could finish.'))
-    await POST(req(VALID))
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] [ilmu-timeout] ILMU synthesis ran out of time before it could finish.'))
+    await POST(req(STOCK))
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'timeout' }))
+  })
+
+  it('maps a clone adapter deadline error to a controlled timeout and refunds', async () => {
+    mockStudioSynthesis.mockRejectedValue(new StudioVoiceSynthesisError('TIMEOUT'))
+    const res = await POST(req(CLONE))
+    expect(res.status).toBe(502)
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'timeout')
+    expect((await res.json()).error).toMatch(/too long|timed out/i)
+  })
+
+  it('maps a clone adapter output-limit error to a controlled message and refunds', async () => {
+    mockStudioSynthesis.mockRejectedValue(new StudioVoiceSynthesisError('OUTPUT_LIMIT'))
+    const res = await POST(req(CLONE))
+    expect(res.status).toBe(502)
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'provider')
+    expect((await res.json()).error).toMatch(/too large/i)
+  })
+
+  it('classifies the trusted DashScope timeout tag without exposing or logging raw provider detail', async () => {
+    mockStudioSynthesis.mockRejectedValue(
+      new Error('[dashscope-timeout] provider-voice-secret internal shard ds-9'),
+    )
+    const res = await POST(req(CLONE))
+    const body = await res.json()
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'timeout' }))
+    expect(body.error).not.toMatch(/provider-voice-secret|ds-9|dashscope/i)
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(
+      /provider-voice-secret|ds-9|dashscope/i,
+    )
   })
 
   // Classification reads our own tag, so vendor prose cannot steer it.
   it('a provider error merely mentioning "timeout" is NOT classified as timeout', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU API error (400): unsupported timeout parameter'))
-    await POST(req(VALID))
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (400): unsupported timeout parameter'))
+    await POST(req(STOCK))
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'provider' }))
   })
 
   // --- the provider gets a deadline, not a fresh per-attempt timeout --------
   it('passes a deadline to the provider so retries cannot outlive the route', async () => {
-    await POST(req(VALID))
-    const opts = mockSynthesize.mock.calls[0][3] as { deadlineMs: number }
-    expect(opts?.deadlineMs).toBeGreaterThan(Date.now())
+    await POST(req(STOCK))
+    const deadlineMs = mockStudioSynthesis.mock.calls[0][2] as number
+    expect(deadlineMs).toBeGreaterThan(Date.now())
     // Must leave headroom under the route's own 300s ceiling for the refund.
-    expect(opts.deadlineMs - Date.now()).toBeLessThan(300_000)
+    expect(deadlineMs - Date.now()).toBeLessThan(300_000)
   })
 
   // --- no provider internals reach the browser ------------------------------
   it('does not echo the upstream provider message to the user', async () => {
-    mockSynthesize.mockRejectedValue(new Error('[non-retryable] ILMU API error (500): internal shard xyz-9 unavailable'))
-    const body = await (await POST(req(VALID))).json()
+    mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500): internal shard xyz-9 unavailable'))
+    const body = await (await POST(req(STOCK))).json()
     expect(body.error).not.toMatch(/shard|xyz-9|ILMU/i)
   })
 })

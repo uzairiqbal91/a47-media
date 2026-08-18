@@ -79,7 +79,7 @@ describe('VoiceStudio', () => {
       status: 200,
       json: async () => ({
         generation: {
-          id: 'gen-1', model: ILMU_TTS_MODEL, voice_id: 'voice_1', input_text: 'Ujian suara.',
+          id: 'gen-1', model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1', input_text: 'Ujian suara.',
           word_count: 2, credits_charged: 1, status: 'completed', storage_path: 'u/gen-1.mp3',
           duration_sec: 2, error_message: null, created_at: new Date().toISOString(), completed_at: new Date().toISOString(),
         },

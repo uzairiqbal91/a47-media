@@ -16,6 +16,13 @@ export const ILMU_TTS_MODEL = 'ilmu-tts-v2'
 
 /** Private storage bucket for generated voiceovers (signed-URL access only). */
 export const AI_VOICE_BUCKET = 'ai-voice'
+/** Mirrors the bucket's 25 MiB hard limit so oversized provider output never reaches upload. */
+export const AI_VOICE_MAX_OUTPUT_BYTES = 25 * 1_024 * 1_024
+
+/** Clone adapter limits, repeated at the route boundary so rejection happens before billing. */
+export const CLONE_GENERATION_MAX_INPUT_CHARS = 6_000
+export const CLONE_GENERATION_CHUNK_CHARS = 500
+export const CLONE_GENERATION_MAX_CHUNKS = 10
 
 /**
  * Wall-clock the route may spend INSIDE the provider call, and the reason it is
@@ -126,6 +133,8 @@ export interface AiVoiceGeneration {
   id: string
   model: string
   voice_id: string
+  /** Display-name snapshot; null only on generations created before snapshots shipped. */
+  voice_label: string | null
   input_text: string
   word_count: number
   credits_charged: number
@@ -159,7 +168,7 @@ export interface AiVoiceGeneration {
  * narrowed, and neither returned `credits_refunded`, which the UI needs.
  */
 export const AI_VOICE_SELECT_COLUMNS =
-  'id, model, voice_id, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
+  'id, model, voice_id, voice_label, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
 
 /** A voice with its public preview URL (joined from voice_samples at page load). */
 export interface VoiceWithSample extends VoiceModelVoice {

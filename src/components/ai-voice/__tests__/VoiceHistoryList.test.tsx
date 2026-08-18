@@ -22,6 +22,7 @@ function gen(over: Partial<AiVoiceGeneration> = {}): AiVoiceGeneration {
     id: 'gen-1',
     model: 'ilmu-tts-v2',
     voice_id: 'voice_1',
+    voice_label: 'Female 1',
     input_text: 'Selamat pagi.',
     word_count: 2,
     credits_charged: 7,

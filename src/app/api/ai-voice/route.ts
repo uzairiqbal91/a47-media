@@ -1,6 +1,6 @@
 /**
  * AI Voice Studio API
- * POST: Generate speech from text (ILMU ilmu-tts-v2), billed per word
+ * POST: Generate speech from text with a stock or owned cloned voice, billed per word
  * GET:  Fetch the caller's generation history with fresh signed URLs
  *
  * Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md (U4)
@@ -15,7 +15,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   AI_VOICE_BUCKET,
+  AI_VOICE_MAX_OUTPUT_BYTES,
+  AI_VOICE_MODELS,
   AI_VOICE_SELECT_COLUMNS,
+  CLONE_GENERATION_CHUNK_CHARS,
+  CLONE_GENERATION_MAX_CHUNKS,
+  CLONE_GENERATION_MAX_INPUT_CHARS,
+  ILMU_TTS_MODEL,
   SYNTHESIS_BUDGET_MS,
   billableWords,
   calculateVoiceCreditCost,
@@ -23,7 +29,14 @@ import {
   isValidVoiceModelId,
   maxCharsFor,
 } from '@/lib/ai/ai-voice-models'
-import { ilmuSynthesize, isIlmuQuotaError } from '@/lib/ai/ilmu-tts'
+import { chunkTextForTTS } from '@/lib/ai/audio-utils'
+import { isIlmuQuotaError } from '@/lib/ai/ilmu-tts'
+import {
+  StudioVoiceSynthesisError,
+  synthesizeStudioVoice,
+  type ResolvedStudioVoice,
+} from '@/lib/ai/studio-voice-synthesis'
+import type { StudioVoiceSelection } from '@/lib/ai/voice-clones'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
@@ -49,8 +62,9 @@ const MP3_BYTES_PER_SECOND = 16_000
  */
 function classifyError(error: unknown): 'quota' | 'timeout' | 'provider' {
   if (isIlmuQuotaError(error)) return 'quota'
+  if (error instanceof StudioVoiceSynthesisError && error.code === 'TIMEOUT') return 'timeout'
   const msg = error instanceof Error ? error.message : String(error)
-  if (msg.includes('[ilmu-timeout]')) return 'timeout'
+  if (msg.includes('[ilmu-timeout]') || msg.includes('[dashscope-timeout]')) return 'timeout'
   return 'provider'
 }
 
@@ -69,6 +83,60 @@ const USER_FACING_ERROR: Record<'quota' | 'timeout' | 'provider', string> = {
   provider: 'Voice generation failed. Please try again.',
 }
 
+const CLONE_UNAVAILABLE_ERROR = 'That cloned voice is unavailable.'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
+  const actual = Object.keys(value).sort()
+  const expected = [...keys].sort()
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index])
+}
+
+function parseVoiceSelection(value: unknown): StudioVoiceSelection | null {
+  if (!isRecord(value)) return null
+
+  if (value.type === 'stock') {
+    if (!hasExactKeys(value, ['type', 'model', 'voiceId'])) return null
+    return typeof value.model === 'string' && typeof value.voiceId === 'string'
+      ? { type: 'stock', model: value.model, voiceId: value.voiceId }
+      : null
+  }
+
+  if (value.type === 'clone') {
+    if (!hasExactKeys(value, ['type', 'cloneId'])) return null
+    return typeof value.cloneId === 'string' && value.cloneId.length > 0
+      ? { type: 'clone', cloneId: value.cloneId }
+      : null
+  }
+
+  return null
+}
+
+function cloneInputError(text: string): string | null {
+  if (text.length > CLONE_GENERATION_MAX_INPUT_CHARS) {
+    return `Text is ${text.length.toLocaleString()} characters — the cloned-voice limit is ${CLONE_GENERATION_MAX_INPUT_CHARS.toLocaleString()}.`
+  }
+  if (chunkTextForTTS(text, CLONE_GENERATION_CHUNK_CHARS).length > CLONE_GENERATION_MAX_CHUNKS) {
+    return 'That cloned-voice script needs too many audio segments. Try shorter paragraphs or sentences.'
+  }
+  return null
+}
+
+function userFacingError(error: unknown, errorCode: 'quota' | 'timeout' | 'provider'): string {
+  if (error instanceof StudioVoiceSynthesisError) {
+    if (error.code === 'OUTPUT_LIMIT') {
+      return 'The generated audio is too large to save. Try a shorter script.'
+    }
+    if (error.code === 'INPUT_LIMIT' || error.code === 'CHUNK_LIMIT') {
+      return 'That cloned-voice script is too long. Try splitting it into shorter pieces.'
+    }
+  }
+  return USER_FACING_ERROR[errorCode]
+}
+
 export async function POST(request: NextRequest) {
   // Anchored once, at the top of the invocation, because every downstream budget
   // is measured against the platform ceiling — not against when the provider call
@@ -83,25 +151,68 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json().catch(() => null)
     const text = typeof body?.text === 'string' ? body.text.trim() : ''
-    const model = typeof body?.model === 'string' ? body.model : ''
-    const voiceId = typeof body?.voiceId === 'string' ? body.voiceId : ''
+    const selection = parseVoiceSelection(body?.voice)
 
     // ---- Validation, all BEFORE any spend --------------------------------
-    if (!isValidVoiceModelId(model)) {
-      return NextResponse.json({ error: `Unknown voice model: ${model}` }, { status: 400 })
-    }
-    if (!isValidVoiceForModel(model, voiceId)) {
-      return NextResponse.json({ error: `Unknown voice for ${model}: ${voiceId}` }, { status: 400 })
+    if (!selection) {
+      return NextResponse.json({ error: 'Invalid voice selection' }, { status: 400 })
     }
     if (!text) {
       return NextResponse.json({ error: 'Text is required' }, { status: 400 })
     }
-    const maxChars = maxCharsFor(model)
-    if (text.length > maxChars) {
-      return NextResponse.json(
-        { error: `Text is ${text.length.toLocaleString()} characters — the limit for this model is ${maxChars.toLocaleString()}.` },
-        { status: 400 }
-      )
+
+    if (selection.type === 'stock') {
+      if (!isValidVoiceModelId(selection.model)) {
+        return NextResponse.json({ error: `Unknown voice model: ${selection.model}` }, { status: 400 })
+      }
+      if (!isValidVoiceForModel(selection.model, selection.voiceId)) {
+        return NextResponse.json({ error: `Unknown voice for ${selection.model}: ${selection.voiceId}` }, { status: 400 })
+      }
+      const maxChars = maxCharsFor(selection.model)
+      if (text.length > maxChars) {
+        return NextResponse.json(
+          { error: `Text is ${text.length.toLocaleString()} characters — the limit for this model is ${maxChars.toLocaleString()}.` },
+          { status: 400 }
+        )
+      }
+    } else {
+      const inputError = cloneInputError(text)
+      if (inputError) return NextResponse.json({ error: inputError }, { status: 400 })
+    }
+
+    const serviceClient = await createServiceClient()
+    let resolvedVoice: ResolvedStudioVoice
+    let model: string
+    let voiceId: string
+    let voiceLabel: string
+
+    if (selection.type === 'stock') {
+      const stockVoice = AI_VOICE_MODELS[selection.model].voices.find((voice) => voice.id === selection.voiceId)!
+      resolvedVoice = { type: 'stock', voiceId: selection.voiceId }
+      model = selection.model
+      voiceId = selection.voiceId
+      voiceLabel = stockVoice.label
+    } else {
+      const { data: clone, error: cloneError } = await serviceClient
+        .from('cloned_voices')
+        .select('id, name, dashscope_voice_id, dashscope_model')
+        .eq('id', selection.cloneId)
+        .eq('publisher_id', user.id)
+        .eq('status', 'ready')
+        .not('dashscope_voice_id', 'is', null)
+        .maybeSingle()
+      if (cloneError || !clone || !clone.dashscope_voice_id) {
+        if (cloneError) console.error('[ai-voice] owned clone lookup failed')
+        return NextResponse.json({ error: CLONE_UNAVAILABLE_ERROR }, { status: 404 })
+      }
+      resolvedVoice = {
+        type: 'clone',
+        dashscopeVoiceId: clone.dashscope_voice_id,
+        model: clone.dashscope_model,
+      }
+      model = clone.dashscope_model
+      voiceId = clone.id
+      voiceLabel = clone.name
     }
 
     // Billing inputs are computed SERVER-SIDE — a client-supplied count is never trusted.
@@ -109,13 +220,11 @@ export async function POST(request: NextRequest) {
     // any text with its spaces removed) is a single whitespace-delimited word, and
     // charging it one credit for a full-length synthesis let one caller drain the
     // shared prepaid provider pool for free.
-    const wordCount = billableWords(model, text)
+    const wordCount = billableWords(ILMU_TTS_MODEL, text)
     if (wordCount === 0) {
       return NextResponse.json({ error: 'Text contains no words' }, { status: 400 })
     }
-    const creditCost = calculateVoiceCreditCost(model, wordCount)
-
-    const serviceClient = await createServiceClient()
+    const creditCost = calculateVoiceCreditCost(ILMU_TTS_MODEL, wordCount)
 
     // ---- Pre-insert the row so its id anchors deduct idempotency ---------
     const { data: row, error: insertError } = await serviceClient
@@ -124,6 +233,7 @@ export async function POST(request: NextRequest) {
         publisher_id: user.id,
         model,
         voice_id: voiceId,
+        voice_label: voiceLabel,
         input_text: text,
         word_count: wordCount,
         char_count: text.length,
@@ -221,18 +331,22 @@ export async function POST(request: NextRequest) {
       }
 
       // The provider gets the remaining budget, not a fresh per-attempt timeout.
-      const audio = await ilmuSynthesize(text, voiceId, 'mp3', { deadlineMs })
+      const synthesis = await synthesizeStudioVoice(text, resolvedVoice, deadlineMs)
+      if (synthesis.audio.byteLength > AI_VOICE_MAX_OUTPUT_BYTES) {
+        throw new StudioVoiceSynthesisError('OUTPUT_LIMIT')
+      }
 
-      const storagePath = `${user.id}/${row.id}.mp3`
+      const storagePath = `${user.id}/${row.id}.${synthesis.extension}`
       const { error: uploadError } = await serviceClient.storage
         .from(AI_VOICE_BUCKET)
-        .upload(storagePath, audio, { contentType: 'audio/mpeg', upsert: true })
+        .upload(storagePath, synthesis.audio, { contentType: synthesis.contentType, upsert: true })
       if (uploadError) {
         throw new Error(`Storage upload failed: ${uploadError.message}`)
       }
       uploadedPath = storagePath
 
-      const durationSec = Math.round((audio.byteLength / MP3_BYTES_PER_SECOND) * 10) / 10
+      const durationSec = synthesis.durationSec
+        ?? Math.round((synthesis.audio.byteLength / MP3_BYTES_PER_SECOND) * 10) / 10
       const { data: completed, error: completeError } = await serviceClient
         .from('ai_voice_generations')
         .update({
@@ -277,8 +391,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ generation: completed, audioUrl: signedUrl })
     } catch (error) {
       const errorCode = classifyError(error)
-      const message = error instanceof Error ? error.message : 'Generation failed'
-      console.error(`[ai-voice] generation ${row.id} failed (${errorCode}):`, message)
+      const safeError = userFacingError(error, errorCode)
+      console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`)
 
       // The object outlived the row's usefulness — drop it before we mark the row
       // failed, so a paid-for orphan is not left behind in a private bucket.
@@ -292,7 +406,7 @@ export async function POST(request: NextRequest) {
       // An empty prepaid pool fails everyone at once — one deduped ops alert (R18),
       // never one per user; the user-facing message stays generic.
       if (errorCode === 'quota') {
-        await reportProviderQuotaExhausted(serviceClient, 'ilmu', message)
+        await reportProviderQuotaExhausted(serviceClient, 'ilmu', safeError)
       }
 
       // The RETURN VALUE is load-bearing. `refundVoiceCredits` resolves false for a
@@ -317,7 +431,7 @@ export async function POST(request: NextRequest) {
           // single renderer of refund state (VoiceHistoryList reads that column), and
           // freezing a verdict here would both duplicate that sentence in the UI and
           // keep asserting "not refunded" forever after an operator remediates.
-          error_message: USER_FACING_ERROR[errorCode].slice(0, 500),
+          error_message: safeError.slice(0, 500),
         })
         .eq('id', row.id)
       if (failedWriteError) {
@@ -328,7 +442,7 @@ export async function POST(request: NextRequest) {
       }
 
       return NextResponse.json(
-        { error: `${USER_FACING_ERROR[errorCode]} ${refundNote}`, refunded },
+        { error: `${safeError} ${refundNote}`, refunded },
         { status: 502 }
       )
     }
