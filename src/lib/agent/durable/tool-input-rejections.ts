@@ -131,6 +131,11 @@ function offendingKeysFor(
 
   const keys: string[] = []
   for (const key of named) {
+    // `agentTaskEventMetadataSchema` requires every entry to be non-empty, and JSON objects can
+    // legitimately carry a `""` key. One of those in the list would make `.parse` throw, the append
+    // would be swallowed, and the whole row — including the keys that DID mean something — would be
+    // lost to a record nobody reads.
+    if (!key.trim()) continue
     if (keys.length >= MAX_KEYS) {
       truncated = true
       break

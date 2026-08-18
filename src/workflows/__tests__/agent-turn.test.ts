@@ -36,6 +36,7 @@ import {
 } from '../agent-turn'
 import { createWorkflowToolAdapters } from '../agent-tool-adapters'
 import { agentMessageMetadataSchema } from '@/lib/agent/durable/message-store'
+import { agentTaskEventMetadataSchema } from '@/lib/agent/durable/task-event-store'
 import { classifyArticleShape } from '@/lib/content/article-shape'
 
 const taskId = '11111111-1111-4111-8111-111111111111'
@@ -1325,5 +1326,48 @@ describe('article-shape detection at the reply save seam (ENG-314)', () => {
       'taskId',
       'totalTokens',
     ])
+  })
+})
+
+describe('tool_input_rejected — payload survivability (ENG-343)', () => {
+  it('drops an empty key name rather than losing the whole row to it', async () => {
+    // JSON objects can carry a `""` key, and `agentTaskEventMetadataSchema` requires every entry to
+    // be non-empty. Without this, one weird key throws inside the append, the swallow catches it,
+    // and the record — including the keys that meant something — is gone.
+    const api = runtime({
+      runAgentStream: streamReturning([
+        {
+          role: 'assistant' as const,
+          content: [{
+            type: 'tool-call',
+            toolCallId: 'call-empty',
+            toolName: 'generate_full_pipeline',
+            input: { modality: 'text', text_kind: 'article', format_description: 'x', '': 1, angle: 'y' },
+          }],
+        },
+        {
+          role: 'tool' as const,
+          content: [{
+            type: 'tool-result',
+            toolCallId: 'call-empty',
+            toolName: 'generate_full_pipeline',
+            output: {
+              type: 'error-text',
+              value: 'Invalid input for tool generate_full_pipeline: AI_TypeValidationError: Type validation failed: Value: {}.\nError message: Error: data must NOT have additional properties',
+            },
+          }],
+        },
+      ]),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = vi.mocked(api.appendEvent).mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.eventType === 'tool_input_rejected')
+    expect(events).toHaveLength(1)
+    expect(events[0].metadata.offendingKeys).toEqual(['angle'])
+    // And the row it produced is one the real schema accepts, not just one the mock swallowed.
+    expect(() => agentTaskEventMetadataSchema.parse(events[0].metadata)).not.toThrow()
   })
 })
