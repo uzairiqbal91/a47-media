@@ -13,6 +13,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
+import { recordEffectiveWindow } from '@/lib/agent/agent-tools'
 import {
   agentToolContextFromTurnState,
   loadAgentTurnState,
@@ -54,6 +55,7 @@ function freshState(): PersistedAgentTurnState {
   return {
     urls: { urls: [] },
     research: { outcome: 'factual', articleId: ARTICLE_ID },
+    recency: { timeWordsPresent: false, requestedDays: null, matchedPhrase: null, timezone: 'UTC' },
   }
 }
 
@@ -74,6 +76,10 @@ describe('persisted turn state — the researched article identity (ENG-334 U1)'
     expect(loaded.research.outcome).toBe('factual')
     expect(loaded.research.articleId ?? null).toBeNull()
     expect(loaded.urls.urls).toEqual([{ url: 'https://example.com/a', state: 'read' }])
+    // ENG-335 — the pre-field row gets its window RE-DERIVED from the same stamped input rather than
+    // being left absent, so an in-flight turn does not silently revert to unbounded search.
+    expect(loaded.recency.requestedDays).toBe(30)
+    expect(loaded.recency.timeWordsPresent).toBe(true)
   })
 
   it('round-trips state saved WITH the identity (AE7)', async () => {
@@ -95,6 +101,7 @@ describe('persisted turn state — the researched article identity (ENG-334 U1)'
     await saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, {
       urls: { urls: [] },
       research: { outcome: null, articleId: null },
+      recency: { timeWordsPresent: false, requestedDays: null, matchedPhrase: null, timezone: 'UTC' },
     })
     const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
 
@@ -108,6 +115,7 @@ describe('persisted turn state — the researched article identity (ENG-334 U1)'
     await expect(saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, {
       urls: { urls: [] },
       research: { outcome: 'factual', articleId: ARTICLE_ID, somethingNobodyDeclared: 1 },
+      recency: { timeWordsPresent: false, requestedDays: null, matchedPhrase: null, timezone: 'UTC' },
     } as unknown as PersistedAgentTurnState)).rejects.toThrow()
   })
 
@@ -116,5 +124,104 @@ describe('persisted turn state — the researched article identity (ENG-334 U1)'
 
     expect(context.research?.articleId).toBe(ARTICLE_ID)
     expect(context.agentTaskId).toBe(TASK_ID)
+  })
+})
+
+describe('persisted turn state — the recency window (ENG-335 U2)', () => {
+  const RECENCY: PersistedAgentTurnState['recency'] = {
+    timeWordsPresent: true,
+    requestedDays: 2,
+    matchedPhrase: 'latest',
+    timezone: 'Asia/Kuala_Lumpur',
+    effectiveDays: 7,
+  }
+
+  it('round-trips a window through save → load without falling back to a fresh state', async () => {
+    const { client, state } = taskClient({ message: 'the latest on the budget', timezone: 'Asia/Kuala_Lumpur' })
+
+    await saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, {
+      urls: { urls: [] },
+      research: { outcome: null, articleId: null },
+      recency: RECENCY,
+    })
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+
+    expect((state.input.turnState as { recency: unknown }).recency).toEqual(RECENCY)
+    expect(loaded.recency).toEqual(RECENCY)
+  })
+
+  it('distinguishes an UNBOUNDED effective window from one that has not run yet', async () => {
+    const { client } = taskClient({ message: 'the latest on the budget' })
+
+    await saveAgentTurnState(client, TASK_ID, WORKSPACE_ID, {
+      urls: { urls: [] },
+      research: { outcome: null, articleId: null },
+      recency: { ...RECENCY, effectiveDays: null },
+    })
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+
+    // `null` is a rung (unbounded); `undefined` is "no research yet". Collapsing them would make a
+    // turn's first call look like one that had already exhausted the ladder.
+    expect(loaded.recency.effectiveDays).toBeNull()
+  })
+
+  it('derives the window from the RAW message, in the stamped timezone', async () => {
+    const { client } = taskClient({
+      message: 'write an article on the recent malaysia DAP convention',
+      timezone: 'Asia/Kuala_Lumpur',
+    })
+
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+
+    expect(loaded.recency.requestedDays).toBe(30)
+    expect(loaded.recency.timezone).toBe('Asia/Kuala_Lumpur')
+  })
+
+  it('falls back to UTC when the input carries no stamped timezone', async () => {
+    const { client } = taskClient({ message: 'what happened today' })
+
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+
+    expect(loaded.recency.timezone).toBe('UTC')
+    expect(loaded.recency.requestedDays).toBe(1)
+  })
+
+  it('a schema-fallback re-parse re-derives the IDENTICAL window from the same stamped input', async () => {
+    const input = { message: 'the latest on the floods', timezone: 'Asia/Dubai' }
+    const { client } = taskClient({ ...input, turnState: { nonsense: true } })
+
+    const first = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+    const second = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+
+    expect(first.recency).toEqual(second.recency)
+    expect(first.recency.requestedDays).toBe(2)
+    expect(first.recency.timezone).toBe('Asia/Dubai')
+  })
+
+  it('two research calls in one turn read the SAME window object — one computation, by reference', async () => {
+    const { client } = taskClient({ message: 'the latest on the floods' })
+    const loaded = await loadAgentTurnState(client, TASK_ID, WORKSPACE_ID)
+
+    const first = agentToolContextFromTurnState(TASK_ID, loaded, 'call-1')
+    const second = agentToolContextFromTurnState(TASK_ID, loaded, 'call-2')
+
+    expect(first.recency).toBe(second.recency)
+    recordEffectiveWindow(first.recency, 30)
+    expect(second.recency?.effectiveDays).toBe(30)
+  })
+
+  it('the effective window is monotonic — a later call may widen it but never narrow it', () => {
+    const state: PersistedAgentTurnState['recency'] = { ...RECENCY, effectiveDays: undefined }
+
+    recordEffectiveWindow(state, 2)
+    expect(state.effectiveDays).toBe(2)
+    recordEffectiveWindow(state, 30)
+    expect(state.effectiveDays).toBe(30)
+    recordEffectiveWindow(state, 7)
+    expect(state.effectiveDays).toBe(30)
+    recordEffectiveWindow(state, null)
+    expect(state.effectiveDays).toBeNull()
+    recordEffectiveWindow(state, 7)
+    expect(state.effectiveDays).toBeNull()
   })
 })

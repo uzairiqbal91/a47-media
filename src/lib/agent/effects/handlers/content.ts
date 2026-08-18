@@ -21,7 +21,25 @@ import {
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { researchTopicToArticle } from '@/lib/ai/research-topic'
-import { markTurnUrl } from '@/lib/agent/agent-tools'
+import {
+  WIDEN_TOKEN_DAYS,
+  clampWindowDays,
+  effectiveResearchPosture,
+  resolveWindowDays,
+  type WidenToken,
+} from '@/lib/ai/recency-window'
+import {
+  parseRecencyWindowReport,
+  recencyWindowFields,
+  recordRecencyWidening,
+  type RecencyWindowReport,
+} from '@/lib/agent/recency-window-fields'
+import {
+  markTurnUrl,
+  recordEffectiveWindow,
+  researchDeadlineMs,
+  turnRecencyDetection,
+} from '@/lib/agent/agent-tools'
 import {
   loadAgentTurnState,
   saveAgentTurnState,
@@ -172,19 +190,39 @@ export interface ContentEffectCapabilities {
       topic: string
       sourceUrls: string[]
       explicitPosture?: ResearchPosture
+      /** ENG-335 R4 — the model's widen token, if it sent one. Widens the window; never narrows it. */
+      widenSearch?: WidenToken
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
-  ) => Promise<{ articleId: string; sourceIds: string[]; researchPosture: ResearchPosture }>
+  ) => Promise<{
+    articleId: string
+    sourceIds: string[]
+    researchPosture: ResearchPosture
+    /** ENG-335 R12 — carried onto the checkpoint so `persistArticle` can rebuild the window report. */
+    recency: RecencyWindowReport
+  }>
   persistArticle: (
     input: {
       articleId: string
       sourceIds: string[]
       researchPosture: ResearchPosture
+      /**
+       * ENG-335 R12/KTD7 — the window report, threaded from the `research` checkpoint.
+       *
+       * It has to come through the checkpoint rather than be re-derived here: `persistArticle` is a
+       * separate durable operation that re-reads the `news` row, and on a replay the search has long
+       * since finished. Re-deriving would either report a window nothing ran under or silently omit
+       * the block on exactly the runs that were retried.
+       */
+      recency?: RecencyWindowReport
       client: SupabaseClient
       context: AgentEffectHandlerContext
     },
-  ) => Promise<{ checkpoint: { articleId: string; researchPosture: ResearchPosture }; result: unknown }>
+  ) => Promise<{
+    checkpoint: { articleId: string; researchPosture: ResearchPosture; recency?: RecencyWindowReport }
+    result: unknown
+  }>
   review: (
     input: {
       contentOutputId: string
@@ -883,11 +921,14 @@ export function createContentEffectHandlers(
         const explicitPosture = postureArg === 'evergreen' || postureArg === 'current_news'
           ? postureArg
           : undefined
+        const widenArg = stringArg(context.command.args, 'widen_search')
+        const widenSearch = widenArg in WIDEN_TOKEN_DAYS ? widenArg as WidenToken : undefined
         return await runCheckpointed(context, {
           run: async () => await capabilities.research({
             topic,
             sourceUrls,
             explicitPosture,
+            widenSearch,
             client,
             context,
           }),
@@ -899,6 +940,9 @@ export function createContentEffectHandlers(
           articleId: requirePrior(research, 'articleId'),
           sourceIds: Array.isArray(research.sourceIds) ? research.sourceIds.map(String) : [],
           researchPosture: research.researchPosture === 'evergreen' ? 'evergreen' : 'current_news',
+          // Optional on the way through: a `research` checkpoint written before ENG-335 carries no
+          // window, and a replay of one must still persist its article rather than throw.
+          recency: parseRecencyWindowReport(research.recency),
           client,
           context,
         })
@@ -1165,7 +1209,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       }
     },
     async research(input) {
-      const researchPosture = await resolveResearchPosture(
+      const resolvedPosture = await resolveResearchPosture(
         input.client,
         input.context.workspaceId,
         input.explicitPosture,
@@ -1175,12 +1219,30 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         input.context.task.id,
         input.context.workspaceId,
       )
+      // ENG-335 KTD10 — the workspace-approved posture resolution above is UNCHANGED; what changes is
+      // that the operator's own time words override its answer for this turn. "The latest X" has to
+      // work in an evergreen workspace, and posture must not be a way around a window the operator
+      // asked for. The same override runs in the inline executor, from the same turn state.
+      const detection = turnRecencyDetection(turnState.recency)
+      const researchPosture = effectiveResearchPosture(detection, resolvedPosture)
+      const requestedWindowDays = resolveWindowDays(detection, researchPosture)
+      // R4 — the SAME clamp the inline producer uses: `max(server, widenToken)`.
+      const effectiveWindowDays = clampWindowDays(requestedWindowDays, input.widenSearch)
+      const now = new Date()
       const result = await researchTopicToArticle({
         topic: input.topic,
         userId: input.context.actorUserId,
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
         posture: researchPosture,
+        deadlineAt: now.getTime() + researchDeadlineMs(),
+        recency: {
+          requestedDays: requestedWindowDays,
+          effectiveDays: effectiveWindowDays,
+          timezone: turnState.recency.timezone,
+          forcedNews: detection.timeWordsPresent,
+          now,
+        },
       })
       if (!result.ok) {
         for (const url of input.sourceUrls) {
@@ -1206,6 +1268,8 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       // branch above returns without a `news` row, so there is nothing to record and no rescue to
       // offer. Last successful research this turn wins (KD8).
       turnState.research.articleId = result.article.news_id
+      // ENG-335 — how far back this call actually looked, recorded monotonically for the turn.
+      recordEffectiveWindow(turnState.recency, result.article.recency.effective_days)
       for (const url of result.article.pinned_urls) {
         markTurnUrl(turnState.urls, url, 'read')
       }
@@ -1215,10 +1279,18 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         input.context.workspaceId,
         turnState,
       )
+      // Best-effort and idempotent — the durable runtime replays this operation, and the key is
+      // derived from the task plus the model's tool-call id so a replay lands on the existing row.
+      await recordRecencyWidening(result.article.recency, {
+        taskId: input.context.task.id,
+        workspaceId: input.context.workspaceId,
+        toolCallId: input.context.command.toolCallId,
+      })
       return {
         articleId: result.article.news_id,
         sourceIds: result.article.sources.map((source) => source.url),
         researchPosture,
+        recency: result.article.recency,
       }
     },
     async persistArticle(input) {
@@ -1234,7 +1306,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
       if (error || !article) throw new Error('Persisted research article could not be loaded.')
       const sources = Array.isArray(article.sources) ? article.sources : []
       return {
-        checkpoint: { articleId: article.news_id, researchPosture: input.researchPosture },
+        checkpoint: {
+          articleId: article.news_id,
+          researchPosture: input.researchPosture,
+          ...(input.recency ? { recency: input.recency } : {}),
+        },
         result: {
           success: true,
           data: {
@@ -1246,6 +1322,10 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             // the fetched page excerpt and its hash; that text must not ride back into the model's next
             // turn, so it is projected out here rather than left to the safe-output renderer.
             sources: sources.map((source) => citationOnlySource(source)),
+            // ENG-335 R12 — DURABLE/INLINE PARITY. This is the same block `executeResearchTopic`
+            // emits, from the same module, so the model sees an identical window report whichever
+            // producer ran. Absent only when replaying a checkpoint written before the field existed.
+            ...(input.recency ? recencyWindowFields(input.recency) : {}),
           },
         },
       }

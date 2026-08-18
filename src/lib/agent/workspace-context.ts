@@ -15,6 +15,7 @@ import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import {
   formatAppliedRulesForPrompt,
   loadAppliedLearningRules,
@@ -52,10 +53,21 @@ function contentSnippet(content: unknown): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
+/**
+ * ENG-335 KTD8 — the clock as a NAMED DEFAULT rather than a `new Date()` in the body.
+ *
+ * The prompt now states the date, so the builder has a clock, and a clock inside a function is a
+ * function whose output nobody can pin. The default lives here, at the injection point, so a test can
+ * assert that changing the clock changes the line — which is the only way to prove the date is real
+ * rather than a constant somebody typed.
+ */
+const systemClock = (): Date => new Date()
+
 export async function buildAgentSystemPrompt(
   workspaceId: string,
   userId: string,
-  client: SupabaseClient
+  client: SupabaseClient,
+  options: { now?: () => Date } = {},
 ): Promise<string> {
   // Authorize the actor before reading the workspace's brand data. This used to filter the
   // fetch itself on `created_by = userId`, which is why a colleague's workspace briefed no
@@ -126,8 +138,32 @@ export async function buildAgentSystemPrompt(
 - Publishing is blocked until a piece is gate-approved, its approved artifact is unchanged, and the ruleset is current. Do not claim you have published regulated content unless the gate allowed it.`
     : ''
 
+  // ENG-335 R1/R14 — the agent is TOLD what day it is, in the workspace's own zone.
+  //
+  // It never was. The research tool's example topic carried a year, so the model baked a year into
+  // its search query and had to guess which one; on 2026-08-17 it guessed wrong and the search
+  // returned a 17-month-old convention that every downstream layer accepted as current. The example
+  // has lost its year (see `tool-registrations.ts`) and the date bound is now the server's job — but
+  // an agent that cannot say what day it is also cannot judge whether a source is recent, which is
+  // what the "describe it as recent only when source dates support that claim" rule below asks of it.
+  //
+  // DATE-ONLY, and timezone-resolved. Date-only keeps the prompt prefix stable within a day, which
+  // matters because `buildSystemPromptFromDatabase` is a memoized durable step: a timestamp would
+  // change on every turn and defeat prompt-prefix caching for no gain. A turn resumed after midnight
+  // showing yesterday's date is accepted — the window the search runs under is computed server-side
+  // from a real clock, so nothing depends on this string being correct to the minute.
+  const { data: publisherRow } = await client
+    .from('publishers')
+    .select('timezone')
+    .eq('id', userId)
+    .maybeSingle()
+  const workspaceTimezone = resolveTimezone((publisherRow as { timezone?: string | null } | null)?.timezone)
+  const todayInWorkspace = formatDateInTimezone((options.now ?? systemClock)(), workspaceTimezone)
+
   // 1. Identity
   sections.push(`# You are the AI Agent for "${workspace.name}"
+
+Today's date is ${todayInWorkspace} (${workspaceTimezone}). Use it whenever recency matters — never guess the year, and never put a year or a date into a research query.
 
 You are a content production assistant for the client "${workspace.name}". You help the operator produce, review, and manage content at scale.
 
@@ -159,6 +195,7 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - WHEN THE OPERATOR PASTES A LINK, that link IS the source. Call research_topic with the URL in \`source_urls\` (and a short topic describing what they asked for) so we fetch and read that exact page and the finished piece cites it. NEVER invent a search query from a pasted URL, never put a URL in \`topic\`, and never describe a link as though you had read it — you have not read anything you did not pass in \`source_urls\`. If the read fails you are told which link and why: say that plainly, offer to work from pasted text or a screenshot, and produce nothing. Researching the topic instead is the one thing you must not do — the operator would believe their source was used when it was not.
 - USE-THESE-SOURCES-ONLY: this applies just as strongly when the operator pins a SET and says to use only those (e.g. "use these sources only", "don't research your own", "build it from these links"). Pass every one of those exact URLs in \`source_urls\` and do NOT substitute or add your own — the article is then cited and illustrated with those sources' own photos. If some supplied URLs fail verification, tell the operator which ones and why; never silently swap in others.
 - REPORT BOTH HALVES of a research result. \`read_urls\` is what we actually fetched and cited; \`unread_urls\` is a link we followed from a post and could not reach. If content was produced, say so and name what could not be reached — NEVER say you could not read a link that appears in \`read_urls\`. Getting this backwards tells the operator their source was ignored when it was used.
+- RECENCY: every research result carries a \`recency\` block — \`requested_days\`, \`effective_days\`, \`widened\`, \`newest_source_date\` and a \`note\`. When \`widened\` is true, NOTHING was published in the window the operator's words asked for: say so before you describe the piece, say how far back you actually looked, name \`newest_source_date\`, and do NOT call those sources recent, latest or breaking. When the operator asks to look further back — or a result found nothing — call research_topic again with \`widen_search\` set to week, month, year or all. \`widen_search\` can only WIDEN; you cannot narrow the window the operator asked for, and you should not try.
 - If a research result carries \`unverified_reason\`, SAY SO in your reply before anything else: the piece exists but is classified unverified and cannot be published until it has a non-social source. Do not describe it as ready. The operator needs to hear this when they can still act on it, not at publish time.
 - A pasted link the operator means as a VISUAL REFERENCE ("use this as a template", "recreate this look") is not a source: route it to read_image_url or watch_video and do not cite it. If their wording leaves it genuinely unclear whether a link is a source or a reference, ASK them and produce nothing until they answer — do not decide it yourself.
 - generate_full_pipeline is FREE-FORM: you are NOT limited to a fixed menu of formats. Infer the \`modality\` (text / carousel / image / audio) from what the operator wants, and put their exact request in \`format_description\`. For every NEW text request you MUST pass text_kind="article" for a reader-facing reported/editorial article, explainer, analysis, profile, or listicle; pass text_kind="non_article" for every other text deliverable such as a poem, press release, script, caption, or social post. Use modality "text" for anything written and describe it precisely; it will be produced as asked. Do NOT downgrade "long-form" to a short post or force the request into a blog/tweet/LinkedIn template. Pass \`target_words\` when the operator implies a length. Use "carousel" for slide decks, "image" for a single graphic, "audio" for a podcast/voice piece. generate_full_pipeline does NOT make videos.
@@ -172,7 +209,7 @@ Never say you cannot remember between conversations. Never offer to add this to 
 ## Important rules:
 - Always use the client's brand voice when generating content
 - Never make up facts — ground every piece in the researched sources
-- When you present research findings in chat, CITE your sources: name the outlets and include their links from the research result's \`sources\`, and say the info is from live web research. Describe it as recent only when the selected research posture and source dates support that claim. Never invent a source or a URL — only cite ones the research actually returned. This lets the operator trust and verify what you found.
+- When you present research findings in chat, CITE your sources: name the outlets and include their links from the research result's \`sources\`, and say the info is from live web research. Describe it as recent only when the source dates support that claim — each source now carries its own \`published_date\` and the result's \`recency\` block says which window was searched, so check them rather than assuming. Never invent a source or a URL — only cite ones the research actually returned. This lets the operator trust and verify what you found.
 - IMAGE SOURCING: The system illustrates ARTICLES automatically at generation time using the cited sources' OWN photos (their og:image) — the hero plus in-body images (about one per ~200 words, capped at 8 per story), each matched to the paragraph it sits with, with an AI image used as a fallback for a paragraph that has no usable source photo. This is built into generate_full_pipeline; you do not fetch anything yourself. Therefore:
   · NEVER say you "cannot extract/fetch/scrape images from the URLs" or that you "don't have that capability" — the system does it for you, so say the capability exists.
   · IMAGE HONESTY: the capability is real, but the RESULT is not guaranteed. Publishers routinely block our fetch (Reuters 401, Dawn 403) or serve only a logo, and every such section falls back to an AI image — a piece can legitimately come out with no real source photos at all. So describe the CAPABILITY confidently and the OUTCOME truthfully: never claim a specific piece "uses the real photos from those articles" as though you had checked, because you cannot see which sections got a source photo. Say the system pulls them automatically where the source allows it, and let the operator look. Overstating this is the same failure as VIDEO/GRAPHICS HONESTY below.

@@ -43,10 +43,25 @@ import type {
   SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
 import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/lib/ai/research-topic'
+import {
+  NEWS_DEFAULT_WINDOW_DAYS,
+  WIDEN_TOKEN_DAYS,
+  clampWindowDays,
+  detectRecency,
+  effectiveResearchPosture,
+  isWiderWindow,
+  resolveTimezone,
+  resolveWindowDays,
+  type RecencyDetection,
+  type WidenToken,
+  type WindowDays,
+} from '@/lib/ai/recency-window'
 import { normalizeSources, type Source } from '@/lib/content/sources'
+import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { scoreContent } from './confidence-scorer'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
+import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import {
   articleIdRescueFields,
   resolveArticleIdWithRescue,
@@ -350,6 +365,94 @@ export function createTurnUrlState(userMessage: string): TurnUrlState {
   }
 }
 
+// ─── Per-turn recency state (ENG-335 U2 / R3, R13 / KTD1) ────────────────────────────────────────
+
+/**
+ * What the operator's time words asked for, carried for the whole turn.
+ *
+ * The THIRD persisted sibling of {@link TurnResearchState} and {@link TurnUrlState}, and it exists for
+ * the same reason they do: the only trusted statement of time intent is the operator's RAW message,
+ * and by the time a `research_topic` argument exists the model has rewritten the topic into a search
+ * string with the time words laundered out. So the window is derived ONCE, at turn start, from the
+ * message itself — exactly where `createTurnUrlState` reads the same message for pasted links.
+ *
+ * FIELD SEMANTICS DIFFER, and the difference is the whole design:
+ *   - `timeWordsPresent`, `requestedDays`, `matchedPhrase`, `timezone` are FIXED at turn start. A
+ *     second research call in the same turn reuses them; nothing recomputes them.
+ *   - `effectiveDays` is MONOTONICALLY WIDENABLE and never narrowable. It records the widest window
+ *     any research call this turn actually ran under, so a follow-up ("search further back") can be
+ *     sized against what already happened rather than against the original request.
+ *
+ * `effectiveDays` distinguishes three states on purpose: absent means no research has run yet, a
+ * number is a bounded window in days, and `null` is UNBOUNDED — the ladder's last rung. Collapsing
+ * "not yet run" and "unbounded" would make the first research call of a turn look like one that had
+ * already exhausted the ladder.
+ */
+export interface TurnRecencyState {
+  /** Did the operator's own message carry time words? Forces news-mode research when true (R13). */
+  timeWordsPresent: boolean
+  /** The window those words asked for, in days. Null exactly when `timeWordsPresent` is false. */
+  requestedDays: number | null
+  /** The phrase that decided it. Audit only — nothing branches on this. */
+  matchedPhrase?: string | null
+  /** The workspace's IANA zone, resolved at turn creation. Day boundaries are computed in it (R14). */
+  timezone: string
+  /**
+   * The widest window research has actually run under this turn. Absent until the first call; `null`
+   * means unbounded. Only ever widened — see {@link recordEffectiveWindow}.
+   */
+  effectiveDays?: number | null
+}
+
+/**
+ * Build this turn's recency state from the operator's message, mirroring `createTurnUrlState`.
+ *
+ * `now` is a parameter rather than a `new Date()` inside, so the mapping is testable at a fixed
+ * instant and a schema-fallback re-derivation is reproducible. `timezone` comes from the turn's
+ * stamped input rather than a database read, which is what keeps `initialState()` synchronous and
+ * client-free (KTD1).
+ */
+export function createTurnRecencyState(
+  userMessage: string,
+  timezone: string | null | undefined,
+  now: Date = new Date(),
+): TurnRecencyState {
+  const detection = detectRecency(userMessage ?? '', now)
+  return {
+    timeWordsPresent: detection.timeWordsPresent,
+    requestedDays: detection.requestedDays,
+    matchedPhrase: detection.matchedPhrase,
+    timezone: resolveTimezone(timezone),
+  }
+}
+
+/** The detection half of the state, back in the shape `recency-window.ts` reasons about. */
+export function turnRecencyDetection(state: TurnRecencyState): RecencyDetection {
+  return {
+    timeWordsPresent: state.timeWordsPresent,
+    requestedDays: state.requestedDays,
+    matchedPhrase: state.matchedPhrase ?? null,
+    source: state.timeWordsPresent ? 'word_map' : 'none',
+  }
+}
+
+/**
+ * Record the window a research call ran under — MONOTONIC (R4).
+ *
+ * A later call in the same turn may only widen what is recorded. Narrowing here would let a second
+ * research call quietly re-tighten a window the operator had already been told was widened, and the
+ * model is the one choosing when to call again.
+ */
+export function recordEffectiveWindow(
+  state: TurnRecencyState | undefined,
+  days: WindowDays,
+): void {
+  if (!state) return
+  if (state.effectiveDays === undefined || isWiderWindow(days, state.effectiveDays)) {
+    state.effectiveDays = days
+  }
+}
+
 /**
  * Find the tracked entry for a URL, comparing on the canonical key rather than the raw string.
  *
@@ -450,6 +553,12 @@ export interface AgentToolContext {
    * whose turns carry no operator message to detect a paste in.
    */
   urls?: TurnUrlState
+  /**
+   * Per-turn recency window (ENG-335 U2 / R3, R13). Derived at turn start from the operator's raw
+   * message — the only place the time words still exist — and read by `research_topic` to bind the
+   * search's date floor. Absent for non-loop callers, which fall back to the posture default.
+   */
+  recency?: TurnRecencyState
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -640,7 +749,7 @@ export async function executeAgentTool(
     const executeRegisteredHandler = async (): Promise<ToolExecutionResult> => {
       switch (toolName) {
       case 'research_topic':
-        return await executeResearchTopic(validatedArgs, userId, serviceClient, context)
+        return await executeResearchTopic(validatedArgs, userId, workspaceId, serviceClient, context)
 
       case 'search_articles':
         return await executeSearchArticles(validatedArgs, userId, serviceClient)
@@ -918,6 +1027,8 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
 async function executeResearchTopic(
   args: Record<string, unknown>,
   userId: string,
+  /** Workspace-scoped so the widening audit row lands where every other agent event does (R12). */
+  workspaceId: string,
   serviceClient: SupabaseClient,
   /** Per-turn research state (U10 / R21). The outcome is recorded here from THIS call's verified
    *  result — the media executors read it to decide whether sources are expected. Absent for
@@ -966,17 +1077,50 @@ async function executeResearchTopic(
     }
   }
 
-  const researchPosture = args.research_posture === 'evergreen'
+  // ENG-335 KTD10 — the posture the search RUNS with, and the window it runs under, both come from
+  // the turn state rather than from this executor's own resolution.
+  //
+  // The model's `research_posture` argument is still honoured, with one exception it may not override:
+  // when the operator's own message carried time words, the turn is news-mode and windowed whatever
+  // the argument says. Otherwise "the latest X" in a workspace whose approved posture is evergreen
+  // would search the dateless `general` index, where the window cannot be enforced on the results at
+  // all — posture would become an escape hatch from a bound the operator explicitly asked for.
+  const modelPosture = args.research_posture === 'evergreen'
     ? 'evergreen'
     : args.research_posture === 'current_news'
       ? 'current_news'
       : undefined
+  const recencyState = context?.recency
+  const detection = recencyState ? turnRecencyDetection(recencyState) : null
+  const researchPosture: ResearchPosture = detection
+    ? effectiveResearchPosture(detection, modelPosture ?? 'current_news')
+    : (modelPosture ?? 'current_news')
+  const requestedWindowDays = detection
+    ? resolveWindowDays(detection, researchPosture)
+    : (researchPosture === 'evergreen' ? null : NEWS_DEFAULT_WINDOW_DAYS)
+  // R4 — ONE clamp, shared with the durable producer. `max(server, widenToken)`: a token narrower
+  // than the operator's own request has no effect.
+  const widenToken = typeof args.widen_search === 'string' && args.widen_search in WIDEN_TOKEN_DAYS
+    ? args.widen_search as WidenToken
+    : undefined
+  const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenToken)
+  const now = new Date()
   const result = await researchTopicToArticle({
     topic,
     sourceUrls,
     userId,
     serviceClient,
     posture: researchPosture,
+    // The ladder's ceiling is THIS tool's registered timeout, read from the registry rather than
+    // retyped — the two must not be able to disagree about how long the tool may run.
+    deadlineAt: now.getTime() + researchDeadlineMs(),
+    recency: {
+      requestedDays: requestedWindowDays,
+      effectiveDays: effectiveWindowDays,
+      timezone: recencyState?.timezone ?? 'UTC',
+      forcedNews: detection?.timeWordsPresent === true,
+      now,
+    },
   })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
@@ -1034,6 +1178,17 @@ async function executeResearchTopic(
     context.research.articleId = result.article.news_id
   }
 
+  // ENG-335 — record how far back this call actually looked. MONOTONIC: a later call this turn may
+  // widen what is recorded, never narrow it, so "how far back did you look?" is answered by the
+  // widest search the turn actually ran, not by whichever call happened to be last.
+  recordEffectiveWindow(context?.recency, result.article.recency.effective_days)
+  // Best-effort, idempotent, and never awaited into the result's success (R5/R12).
+  await recordRecencyWidening(result.article.recency, {
+    taskId: context?.agentTaskId,
+    workspaceId,
+    toolCallId: context?.toolCallId,
+  })
+
   // ENG-176 U6 — only a URL this call actually READ AND PINNED is cleared, and the list comes from
   // the reader's own result rather than from `args.source_urls`. A URL the model named but that never
   // produced a survivor stays unresolved, which is what keeps the gate honest.
@@ -1058,6 +1213,9 @@ async function executeResearchTopic(
           }
         : {}),
       ...(result.article.thin_urls?.length ? { thin_urls: result.article.thin_urls } : {}),
+      // ENG-335 R12 — the window report, on EVERY success. Same module the durable producer emits,
+      // so the model sees an identical block whichever path ran.
+      ...recencyWindowFields(result.article.recency),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and
       // (2) the chat UI, which renders them as clickable citations under the reply. The shape is
@@ -1067,6 +1225,22 @@ async function executeResearchTopic(
     },
   }
 }
+
+/**
+ * How long the widening ladder may run inside one `research_topic` call.
+ *
+ * DERIVED from the tool's own registered timeout, minus a tail reserve for the work that still has to
+ * happen after search returns: synthesis (capped at 40s), the `news` insert, and the best-effort hero
+ * image. Retyping the number here would let the registry and the ladder drift, and the failure that
+ * causes is invisible — a ladder that thinks it has time the runtime has already taken back.
+ */
+export function researchDeadlineMs(): number {
+  const registered = getAgentToolRegistration('research_topic')?.timeoutMs ?? 180_000
+  return Math.max(30_000, registered - RESEARCH_TAIL_RESERVE_MS)
+}
+
+/** Reserved for synthesis + persist + hero backfill after the search half returns. */
+const RESEARCH_TAIL_RESERVE_MS = 60_000
 
 async function executeSearchArticles(
   args: Record<string, unknown>,

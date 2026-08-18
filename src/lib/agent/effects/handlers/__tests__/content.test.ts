@@ -141,6 +141,15 @@ function capabilities(): ContentEffectCapabilities {
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'current_news' as const,
+      // ENG-335 — every successful research now returns the window it searched under.
+      recency: {
+        requested_days: 7,
+        effective_days: 7,
+        widened: false,
+        newest_source_date: null,
+        posture: 'current_news' as const,
+        forced_news: false,
+      },
     })),
     persistArticle: vi.fn(async (input) => ({
       checkpoint: { articleId: 'article-1', researchPosture: input.researchPosture },
@@ -576,11 +585,14 @@ describe('content effect handlers', () => {
       researchApi,
     ))
     expect(researchApi.beginSubmission).not.toHaveBeenCalled()
-    expect(researchApi.markSucceeded).toHaveBeenCalledWith({
+    expect(researchApi.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'current_news',
-    })
+      // ENG-335 — the checkpoint now also carries the window, so `persist_article` can rebuild the
+      // report on replay rather than re-deriving one nothing ran under.
+      recency: expect.objectContaining({ effective_days: 7, widened: false }),
+    }))
 
     vi.mocked(caps.review).mockResolvedValueOnce({
       checkpoint: { contentOutputId: OUTPUT_ID, newStatus: 'refused' },
@@ -633,6 +645,14 @@ describe('content effect handlers', () => {
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'evergreen',
+      recency: {
+        requested_days: null,
+        effective_days: null,
+        widened: false,
+        newest_source_date: null,
+        posture: 'evergreen',
+        forced_news: false,
+      },
     })
     const handlers = createContentEffectHandlers(caps)
     const researchApi = effects({})
@@ -643,11 +663,12 @@ describe('content effect handlers', () => {
       { topic: 'Oil and the UAE', research_posture: 'evergreen' },
       researchApi,
     ))
-    expect(researchApi.markSucceeded).toHaveBeenCalledWith({
+    expect(researchApi.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'evergreen',
-    })
+      recency: expect.objectContaining({ posture: 'evergreen', effective_days: null }),
+    }))
 
     const persistApi = effects({
       research: {
