@@ -479,6 +479,11 @@ describe('news.research_recency is advisory and can never become a gate (ENG-335
     'src/lib/agent/agent-tools.ts', // executePublishContent's gate select
     'src/app/api/content-feed/[id]/publish/route.ts',
     'src/app/api/social/wordpress/publish/route.ts',
+    // ENG-276 — the quality gate WRITES a `dropped` array into this column, so the modules that
+    // decide what to drop are the obvious place a future change would start reading it back.
+    'src/lib/ai/source-quality.ts',
+    'src/lib/ai/research-ranking.ts',
+    'src/lib/agent/source-quality-fields.ts',
   ])('%s does not read research_recency', (rel) => {
     expect(readSource(rel)).not.toContain('research_recency')
   })
@@ -492,6 +497,11 @@ describe('news.research_recency is advisory and can never become a gate (ENG-335
       'src/types/database.ts', // the row type
       // Event name `research_recency_widened` only — not a column read (ENG-335).
       'src/lib/agent/recency-window-fields.ts',
+      // ENG-276: a DOC-COMMENT reference explaining where `DroppedSourceRecord` is persisted to, in a
+      // module that imports nothing at all and therefore cannot read a database. Added on purpose,
+      // and the question the allowlist exists to force was asked: it gates nothing. Writing to this
+      // column is sanctioned — the convention constrains READS ("no gate may ever read it").
+      'src/lib/ai/source-quality-types.ts',
     ])
     const found = execFileSync('git', ['grep', '-l', 'research_recency', '--', 'src'], {
       cwd: process.cwd(),
