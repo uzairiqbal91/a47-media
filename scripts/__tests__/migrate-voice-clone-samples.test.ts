@@ -2,19 +2,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   migrateVoiceCloneSamples,
   parseVoiceCloneSampleMigrationFlags,
-} from '../../scripts/migrate-voice-clone-samples'
+} from '../migrate-voice-clone-samples'
 
 function storageClient(source: Blob, copied: Blob = source) {
   const upload = vi.fn().mockResolvedValue({ error: null })
   const remove = vi.fn().mockResolvedValue({ error: null })
   const sourceDownload = vi.fn().mockResolvedValue({ data: source, error: null })
   const destinationDownload = vi.fn().mockResolvedValue({ data: copied, error: null })
+  const range = vi.fn().mockResolvedValue({
+    data: [{ id: 'clone-1', ref_audio_path: 'publisher/clone-1/sample.wav' }],
+    error: null,
+  })
+  const order = vi.fn().mockReturnValue({ range })
+  const not = vi.fn().mockReturnValue({ order })
   const client = {
     from: vi.fn().mockReturnValue({
-      select: vi.fn().mockResolvedValue({
-        data: [{ id: 'clone-1', ref_audio_path: 'publisher/clone-1/sample.wav' }],
-        error: null,
-      }),
+      select: vi.fn().mockReturnValue({ not }),
     }),
     storage: {
       from: vi.fn((bucket: string) => bucket === 'voice-samples'
@@ -47,6 +50,40 @@ describe('voice clone sample migration', () => {
     }))
     expect(fixture.sourceDownload).not.toHaveBeenCalled()
     expect(fixture.upload).not.toHaveBeenCalled()
+  })
+
+  it('queries every non-null sample path in stable paginated order', async () => {
+    const firstPage = Array.from({ length: 1000 }, (_, index) => ({
+      id: `clone-${String(index).padStart(4, '0')}`,
+      ref_audio_path: `publisher/clone-${index}/sample.wav`,
+    }))
+    const secondPage = [{
+      id: 'clone-1000',
+      ref_audio_path: 'publisher/clone-1000/sample.wav',
+    }]
+    const range = vi.fn()
+      .mockResolvedValueOnce({ data: firstPage, error: null })
+      .mockResolvedValueOnce({ data: secondPage, error: null })
+    const order = vi.fn().mockReturnValue({ range })
+    const not = vi.fn().mockReturnValue({ order })
+    const select = vi.fn().mockReturnValue({ not })
+    const client = {
+      from: vi.fn().mockReturnValue({ select }),
+      storage: { from: vi.fn() },
+    }
+
+    const result = await migrateVoiceCloneSamples(
+      client as never,
+      { apply: false, deleteSource: false },
+      vi.fn(),
+    )
+
+    expect(result).toEqual({ considered: 1001, copied: 0, deleted: 0 })
+    expect(select).toHaveBeenCalledWith('id, ref_audio_path')
+    expect(not).toHaveBeenCalledWith('ref_audio_path', 'is', null)
+    expect(order).toHaveBeenCalledWith('id', { ascending: true })
+    expect(range).toHaveBeenNthCalledWith(1, 0, 999)
+    expect(range).toHaveBeenNthCalledWith(2, 1000, 1999)
   })
 
   it('copies the same path and verifies byte length before optional deletion', async () => {

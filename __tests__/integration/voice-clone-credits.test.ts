@@ -52,6 +52,13 @@ describe('consumer voice clone credit migration', () => {
           file_size_limit bigint,
           allowed_mime_types text[]
         )`)
+        await db.query('ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY')
+        await db.query(`CREATE POLICY "Users can upload cloned voice samples"
+          ON storage.objects FOR INSERT TO authenticated WITH CHECK (true)`)
+        await db.query(`CREATE POLICY "Users can read cloned voice samples"
+          ON storage.objects FOR SELECT TO authenticated USING (true)`)
+        await db.query(`CREATE POLICY "Users can delete cloned voice samples"
+          ON storage.objects FOR DELETE TO authenticated USING (true)`)
         await db.query(sql)
         await db.query(`UPDATE storage.buckets
                            SET public = true, file_size_limit = 1, allowed_mime_types = ARRAY['text/plain']
@@ -64,24 +71,38 @@ describe('consumer voice clone credit migration', () => {
         }>(`SELECT public, file_size_limit, allowed_mime_types
               FROM storage.buckets
              WHERE id = 'voice-clone-samples'`)
-        return result.rows[0]
+        const policies = await db.query<{ policyname: string }>(
+          `SELECT policyname
+             FROM pg_policies
+            WHERE schemaname = 'storage'
+              AND tablename = 'objects'
+              AND policyname IN (
+                'Users can upload cloned voice samples',
+                'Users can read cloned voice samples',
+                'Users can delete cloned voice samples'
+              )`,
+        )
+        return { bucket: result.rows[0], policies: policies.rows }
       } finally {
         await db.query('ROLLBACK')
       }
     })
 
     expect(bucket).toEqual({
-      public: false,
-      file_size_limit: '10485760',
-      allowed_mime_types: [
-        'audio/wav',
-        'audio/x-wav',
-        'audio/mpeg',
-        'audio/mp4',
-        'audio/x-m4a',
-        'audio/webm',
-        'audio/aac',
-      ],
+      bucket: {
+        public: false,
+        file_size_limit: '10485760',
+        allowed_mime_types: [
+          'audio/wav',
+          'audio/x-wav',
+          'audio/mpeg',
+          'audio/mp4',
+          'audio/x-m4a',
+          'audio/webm',
+          'audio/aac',
+        ],
+      },
+      policies: [],
     })
   })
 

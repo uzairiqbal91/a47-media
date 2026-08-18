@@ -4,6 +4,7 @@ import { config } from 'dotenv'
 
 const SOURCE_BUCKET = 'voice-samples'
 const DESTINATION_BUCKET = 'voice-clone-samples'
+const PAGE_SIZE = 1000
 
 const FALLBACK_TYPES: Record<string, string> = {
   wav: 'audio/wav',
@@ -43,13 +44,21 @@ export async function migrateVoiceCloneSamples(
   flags: VoiceCloneSampleMigrationFlags,
   log: (message: string) => void = console.log,
 ): Promise<{ considered: number; copied: number; deleted: number }> {
-  const { data, error } = await client
-    .from('cloned_voices')
-    .select('id, ref_audio_path')
+  const rows: Array<{ id: string; ref_audio_path: string }> = []
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await client
+      .from('cloned_voices')
+      .select('id, ref_audio_path')
+      .not('ref_audio_path', 'is', null)
+      .order('id', { ascending: true })
+      .range(from, from + PAGE_SIZE - 1)
 
-  if (error) throw new Error('failed to read cloned voice sample paths')
+    if (error) throw new Error('failed to read cloned voice sample paths')
+    const page = (data ?? []) as Array<{ id: string; ref_audio_path: string }>
+    rows.push(...page)
+    if (page.length < PAGE_SIZE) break
+  }
 
-  const rows = (data ?? []).filter((row) => row.ref_audio_path)
   let copiedCount = 0
   let deletedCount = 0
 
