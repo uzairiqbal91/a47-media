@@ -490,6 +490,8 @@ describe('news.research_recency is advisory and can never become a gate (ENG-335
     const allowed = new Set([
       'src/lib/ai/research-topic.ts', // the only writer
       'src/types/database.ts', // the row type
+      // Event name `research_recency_widened` only — not a column read (ENG-335).
+      'src/lib/agent/recency-window-fields.ts',
     ])
     const found = execFileSync('git', ['grep', '-l', 'research_recency', '--', 'src'], {
       cwd: process.cwd(),

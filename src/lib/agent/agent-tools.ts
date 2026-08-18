@@ -31,6 +31,7 @@ import {
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
   clampIntentInt,
+  extractSlideCountFromDescription,
   isTextKind,
   isCarouselFidelityMode,
   resolveCarouselRenderMethod,
@@ -1346,7 +1347,10 @@ async function executeGenerateFullPipeline(
   }
 
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  // QA-022: when the model states a count only in prose ("5-slide carousel") and omits
+  // target_slides, recover it from the description — the operator's words beat the preset default.
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+    ?? (modality === 'carousel' ? extractSlideCountFromDescription(formatDescription) : undefined)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
   const textKind = isTextKind(args.text_kind) ? args.text_kind : undefined
   const carouselFidelityMode = isCarouselFidelityMode(args.carousel_fidelity_mode)

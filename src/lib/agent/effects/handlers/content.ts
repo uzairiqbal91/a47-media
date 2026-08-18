@@ -68,6 +68,7 @@ import {
   categoryForModality,
   clampIntentInt,
   CUSTOM_TEXT_SPEC,
+  extractSlideCountFromDescription,
   INTENT_BOUNDS,
   isCarouselFidelityMode,
   isCarouselRenderMethod,
@@ -629,7 +630,9 @@ async function prepareInputFromArgs(
     INTENT_BOUNDS.descriptionMaxChars,
   )
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+    ?? (modality === 'carousel' ? extractSlideCountFromDescription(description) : undefined)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
   const textKind = modality === 'text' && isTextKind(args.text_kind)
     ? args.text_kind

@@ -86,7 +86,7 @@ describe('compileCarouselReferenceLayouts', () => {
 
     const compiled = compileCarouselReferenceLayouts(profile, analysis)
 
-    expect(compiled.layoutAnalysisVersion).toBe(4)
+    expect(compiled.layoutAnalysisVersion).toBe(5)
     expect(compiled.referenceSequence[0].layout).toBeUndefined()
     expect(compiled.referenceSequence[1].layout?.mediaBox).toEqual(
       { x: 0.1685, y: 0.1422, width: 0.663, height: 0.7874 },

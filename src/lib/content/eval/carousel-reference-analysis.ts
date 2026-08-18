@@ -1,7 +1,7 @@
 import sharp from 'sharp'
 import { z } from 'zod'
 
-import { callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
+import { callOpenRouterVision, GEMINI_FLASH_MODEL, parseAIResponse } from '@/lib/ai/openrouter'
 
 const evidenceSchema = z.object({
   source: z.enum(['pixel_segmentation', 'ocr_geometry', 'vision_classification', 'reconciled']),
@@ -804,7 +804,10 @@ export async function analyseReferenceSlide(params: {
       VISION_SYSTEM,
       [{ base64: image.toString('base64'), mimeType: 'image/jpeg' }],
       `Analyse slide ${params.position}. Return slideType, components, and warnings.`,
-      { temperature: 0, maxTokens: 1800, timeout: 90_000 },
+      // Explicit Gemini for measurement (2026-08-17): this call produces the per-position slot
+      // layouts that copy contracts and render guidance consume — the vision default (Maverick)
+      // was inherited from document parsing, not chosen for spatial precision.
+      { temperature: 0, maxTokens: 1800, timeout: 90_000, model: GEMINI_FLASH_MODEL },
     )
     const vision = parseVisionSlideAnalysis(parseAIResponse(raw))
     let components: ReferenceSlideAnalysis['components'] = vision.components.map(

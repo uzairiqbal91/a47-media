@@ -235,6 +235,31 @@ describe('ContentDetailPanel carousel review', () => {
     }))
   })
 
+  it('shows the layered variant by default (U5 un-hid what commit 7 hid)', async () => {
+    const detail = carouselDetailResponse()
+    const htmlVariant: CarouselRenderVariant = {
+      id: 'variant-html', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'html_css', status: 'failed', attemptNumber: 1, isSelected: false,
+      imageUrls: [], qaSnapshot: null, renderMetadata: {},
+      model: null, promptVersion: null, createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }
+    const aiVariant: CarouselRenderVariant = {
+      ...htmlVariant,
+      id: 'variant-ai', method: 'ai_reference', status: 'needs_review',
+      imageUrls: ['https://example.com/ai-1.png'], model: 'seedream-pro',
+    }
+    detail.renderVariants = [htmlVariant, aiVariant]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+    // Both variants list without any opt-in: the layered card first, the AI card beside it.
+    await waitFor(() => expect(screen.getByText('Layered — editable text')).toBeInTheDocument())
+    expect(screen.getByText('AI + selected references')).toBeInTheDocument()
+  })
+
   it('renders both methods on request and lets the operator select the AI-reference output', async () => {
     const detail = carouselDetailResponse()
     const htmlVariant: CarouselRenderVariant = {

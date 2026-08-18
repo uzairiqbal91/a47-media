@@ -217,6 +217,26 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 7 })
   })
 
+  it('QA-022 regression: a count stated only in the description still becomes the slide intent', async () => {
+    // Replays the 2026-08-13 QA failure: the agent wrote "5-slide" into format_description but
+    // omitted target_slides, and the preset default of 7 silently replaced the operator's count.
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description:
+          '5-slide Instagram carousel explaining why gold prices rise when the US dollar falls',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 5 })
+  })
+
   it('requires explicit acknowledgement before accepting a brand-adapted count', async () => {
     const res = await executeAgentTool(
       'generate_full_pipeline',

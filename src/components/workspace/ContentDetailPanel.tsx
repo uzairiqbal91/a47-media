@@ -11,6 +11,7 @@ import { DownloadDocxButton } from '@/components/content-display/DownloadDocxBut
 import { replaceArticleBody, resolveArticleBody } from '@/lib/content/article-body'
 import type { CarouselQaSnapshot, CarouselQaStatus } from '@/lib/content/carousel-qa-snapshot'
 import {
+  carouselStyleContractTitle,
   readCarouselStyleContract,
   type CarouselStyleContract,
 } from '@/lib/content/carousel-style-contract'
@@ -337,12 +338,15 @@ function CarouselDetail({
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
+  // html_css mirrors the pipeline default: the LAYERED renderer (GPT Image 2 background + satori
+  // brand typography) — browser-free, so the old deprecation reason is gone.
   const [method, setMethod] = useState<CarouselRenderMethod>('html_css')
   const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_CAROUSEL_AI_IMAGE_MODEL)
   const [typographyMode, setTypographyMode] = useState<CarouselTypographyMode>(DEFAULT_CAROUSEL_TYPOGRAPHY_MODE)
   const [variants, setVariants] = useState(renderVariants)
   const [exportingVariant, setExportingVariant] = useState<string | null>(null)
   const [partialExportVariants, setPartialExportVariants] = useState<Set<string>>(() => new Set())
+  const [exportReasonCodes, setExportReasonCodes] = useState<Record<string, string[]>>({})
   const [exportClassifications, setExportClassifications] = useState<Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>>({})
   const [exportFontReports, setExportFontReports] = useState<Record<string, Array<{
     slide: number; role: string; detected: string; selected: string; match: boolean;
@@ -367,6 +371,12 @@ function CarouselDetail({
         }
         if (classification === 'partial') {
           setPartialExportVariants((current) => new Set(current).add(selectedExportVariantId))
+        }
+        if (Array.isArray(data.reasonCodes)) {
+          setExportReasonCodes((current) => ({
+            ...current,
+            [selectedExportVariantId]: data.reasonCodes.filter((code: unknown) => typeof code === 'string'),
+          }))
         }
       })
       .catch(() => {
@@ -528,7 +538,7 @@ function CarouselDetail({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
         <div>
           <p className="text-[13px] font-medium">Carousel render method</p>
-          <p className="text-[11px] text-muted-foreground">Use deterministic layout, reference-guided AI, or render both to compare.</p>
+          <p className="text-[11px] text-muted-foreground">Layered (GPT Image 2 background + editable text) is the default; AI whole-slide (Seedream 5.0 Pro) bakes typography into the pixels.</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <select
@@ -538,8 +548,8 @@ function CarouselDetail({
             disabled={renderingAll}
             className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
           >
-            <option value="html_css">HTML/CSS — deterministic</option>
-            <option value="ai_reference">AI + references</option>
+            <option value="html_css">Layered — GPT Image 2 + editable text (default)</option>
+            <option value="ai_reference">AI whole-slide — Seedream 5.0 Pro</option>
             <option value="compare">Compare both</option>
           </select>
           {method !== 'html_css' && (
@@ -589,6 +599,7 @@ function CarouselDetail({
           onSelect={selectVariant}
           exportingVariant={exportingVariant}
           partialExportVariants={partialExportVariants}
+          exportReasonCodes={exportReasonCodes}
           exportClassifications={exportClassifications}
           exportFontReports={exportFontReports}
           onExport={downloadCanvaPptx}
@@ -677,12 +688,20 @@ function CarouselDetail({
   )
 }
 
+function partialExportHint(reasonCodes: string[]): string {
+  if (reasonCodes.length > 0 && reasonCodes.every((reason) => reason === 'workspace_logo_missing')) {
+    return 'No workspace logo to place; other layers stay editable.'
+  }
+  return 'Flattened artwork remains; editable overlays are separate.'
+}
+
 function CarouselVariantComparison({
   variants,
   selectingVariant,
   onSelect,
   exportingVariant,
   partialExportVariants,
+  exportReasonCodes,
   exportClassifications,
   exportFontReports,
   onExport,
@@ -692,6 +711,7 @@ function CarouselVariantComparison({
   onSelect: (variant: CarouselRenderVariant) => Promise<void>
   exportingVariant: string | null
   partialExportVariants: Set<string>
+  exportReasonCodes: Record<string, string[]>
   exportClassifications: Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>
   exportFontReports: Record<string, Array<{
     slide: number; role: string; detected: string; selected: string; match: boolean;
@@ -720,12 +740,12 @@ function CarouselVariantComparison({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-[13px] font-medium">
-                  {variant.method === 'ai_reference' ? 'AI + selected references' : 'HTML/CSS deterministic'}
+                  {variant.method === 'ai_reference' ? 'AI + selected references' : 'Layered — editable text'}
                 </p>
                 <p className="text-[11px] text-muted-foreground">
                   {variant.method === 'ai_reference'
                     ? 'Whole-slide AI output; verify copy and brand fidelity.'
-                    : 'Structured renderer with measured copy-fit and exact fonts.'}
+                    : 'Clean GPT Image 2 background with drawn brand typography — exports to Canva as editable layers.'}
                 </p>
               </div>
               <span className={`rounded-full border px-2 py-0.5 text-[10px] ${
@@ -792,7 +812,7 @@ function CarouselVariantComparison({
                   </Button>
                   {partialExportVariants.has(variant.id) && (
                     <span className="max-w-[210px] text-right text-[10px] leading-tight text-amber-700">
-                      Flattened artwork remains; editable overlays are separate.
+                      {partialExportHint(exportReasonCodes[variant.id] ?? [])}
                     </span>
                   )}
                   {fontMismatch && (
@@ -830,15 +850,10 @@ function CarouselVariantComparison({
 }
 
 function CarouselStyleContractNotice({ contract }: { contract: CarouselStyleContract }) {
-  const adapted = contract.fidelityMode === 'brand_adapted'
   const tone = contract.warning
     ? 'border-amber-300 bg-amber-50 text-amber-950'
     : 'border-emerald-200 bg-emerald-50 text-emerald-950'
-  const title = contract.referenceComplete === false
-    ? 'Partial reference style'
-    : adapted
-      ? 'Brand-adapted slide count'
-      : 'Exact reference slide count'
+  const title = carouselStyleContractTitle(contract)
 
   return (
     <div className={`rounded-xl border p-3 text-[12px] ${tone}`}>

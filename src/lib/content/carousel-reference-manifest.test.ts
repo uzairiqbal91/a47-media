@@ -79,3 +79,100 @@ describe('carousel reference manifests', () => {
     expect(manifest.entries.some((entry) => entry.url.includes('story-not-an-image'))).toBe(false)
   })
 })
+
+describe('role-aware reference mapping', () => {
+  const refUrl = (position: number) => `https://storage.example/ref-${position}.png`
+  const slide = (position: number, role: string) => ({
+    position,
+    kind: 'body',
+    headline: `Slide ${position}`,
+    asset: { assetType: 'ai_fallback', reasonCode: 'no_semantic_image_match' },
+    styleArchetypeRole: role,
+  })
+  /** 7-position reference: cover, five middles (text_editorial), close_cta. */
+  const profileFor = (roles: string[]) => ({
+    slideArchetypes: Array.from(new Set(roles)).map((role) => ({ id: `arch-${role}`, role })),
+    referenceSequence: roles.map((role, index) => ({ position: index + 1, archetypeId: `arch-${role}` })),
+  })
+  const inputWith = (slides: unknown[], roles: string[]): CarouselRenderInput => ({
+    ...input,
+    styleProfile: profileFor(roles) as CarouselRenderInput['styleProfile'],
+    slides: slides as CarouselRenderInput['slides'],
+  })
+  const layoutOf = (manifest: { entries: Array<{ role: string; position?: number }> }) =>
+    manifest.entries.find((entry) => entry.role === 'layout')?.position
+
+  it('7 refs → 5 slides: the closer anchors to the reference close_cta, never a middle', async () => {
+    const roles = ['cover', 'text_editorial', 'text_editorial', 'text_editorial', 'text_editorial', 'text_editorial', 'close_cta']
+    loadStyleUrlsMock.mockResolvedValue(roles.map((_, index) => refUrl(index + 1)))
+
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: inputWith([
+        slide(1, 'cover'),
+        slide(2, 'text_editorial'),
+        slide(3, 'text_editorial'),
+        slide(4, 'text_editorial'),
+        slide(5, 'close_cta'),
+      ], roles),
+      styleReferenceAssetIds: roles.map((_, index) => `asset-${index + 1}`),
+    })
+
+    expect(layoutOf(manifests[0])).toBe(1)   // cover → reference cover
+    expect(layoutOf(manifests[4])).toBe(7)   // closer → reference close_cta (was ref 5, a middle)
+    expect([2, 3, 4, 5, 6]).toContain(layoutOf(manifests[1]))
+    expect(layoutOf(manifests[1])).not.toBe(layoutOf(manifests[2])) // middles cycle, not repeat
+  })
+
+  it('1 partial ref → 7 slides: unanchored slides still receive the reference as style evidence', async () => {
+    loadStyleUrlsMock.mockResolvedValue([refUrl(1)])
+    const roles = ['cover']
+
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: inputWith(
+        [slide(1, 'cover'), ...[2, 3, 4, 5, 6, 7].map((p) => slide(p, 'text_editorial'))],
+        roles,
+      ),
+      styleReferenceAssetIds: ['asset-1'],
+    })
+
+    expect(layoutOf(manifests[0])).toBe(1)
+    for (const manifest of manifests.slice(1)) {
+      expect(manifest.entries.some((entry) => entry.role === 'layout')).toBe(false)
+      expect(manifest.entries).toContainEqual(
+        expect.objectContaining({ role: 'style', url: refUrl(1) }),
+      )
+    }
+  })
+
+  it('7 refs → 7 slides with matching roles keeps position mapping intact', async () => {
+    const roles = ['cover', 'text_editorial', 'text_editorial', 'text_editorial', 'text_editorial', 'text_editorial', 'close_cta']
+    loadStyleUrlsMock.mockResolvedValue(roles.map((_, index) => refUrl(index + 1)))
+
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: inputWith(roles.map((role, index) => slide(index + 1, role)), roles),
+      styleReferenceAssetIds: roles.map((_, index) => `asset-${index + 1}`),
+    })
+
+    expect(manifests.map(layoutOf)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  })
+
+  it('no role information falls back to the original position mapping', async () => {
+    loadStyleUrlsMock.mockResolvedValue([refUrl(1), refUrl(2)])
+
+    const manifests = await buildCarouselReferenceManifests({
+      client: {} as never,
+      input: {
+        ...input,
+        slides: [slide(1, undefined as never), slide(2, undefined as never)] as CarouselRenderInput['slides'],
+      },
+      styleReferenceAssetIds: ['asset-1', 'asset-2'],
+    })
+
+    expect(layoutOf(manifests[0])).toBe(1)
+    expect(layoutOf(manifests[1])).toBe(2)
+    expect(manifests[0].entries).toContainEqual(expect.objectContaining({ role: 'style', url: refUrl(2) }))
+  })
+})

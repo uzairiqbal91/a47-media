@@ -97,8 +97,11 @@ const currentPipelineInputShape = {
   ),
   // ENG-197's carousel controls live on the CURRENT (v2) shape only. `legacyPipelineInputSchema`
   // replays v1 inputs, which predate these fields and must keep validating exactly as they did.
+  // MERGED on rebase 2026-08-17: upstream's numericCount helper (#579 — accepts a quoted numeric
+  // string, models quote numbers) + this branch's ALWAYS-set instruction (QA-022 — the count must
+  // arrive as data, not prose). clampIntentInt already coerces the string form downstream.
   target_slides: numericCount(
-    'Optional slide count for a carousel. With a selected style, exact_reference uses the reference count even when this differs.',
+    'Slide count for a carousel. ALWAYS set this whenever the operator names a count ("5-slide carousel" → 5) — stating it only in format_description is not sufficient. Omit only when no count was stated. With a selected style, exact_reference uses the reference count even when this differs.',
   ).optional(),
   carousel_fidelity_mode: z.enum(['exact_reference', 'brand_adapted']).optional().describe(
     'Selected-style count policy for carousels. exact_reference (default) preserves the selected carousel count and position mapping. brand_adapted honors target_slides by extrapolating the brand design language and is not an exact structural match.',
@@ -107,7 +110,7 @@ const currentPipelineInputShape = {
     'Set true only after the operator explicitly chooses brand_adapted despite being told that a different target_slides count cannot match the selected reference position-for-position.',
   ),
   carousel_render_method: z.enum(['html_css', 'ai_reference', 'compare']).optional().describe(
-    'How carousel pixels should be produced. html_css is deterministic and remains the default; ai_reference generates a whole slide while conditioning on the selected reference images; compare produces both and keeps HTML/CSS selected until the operator chooses otherwise.',
+    'How carousel pixels should be produced. html_css (the LAYERED default) paints a text-free GPT Image 2 background and draws brand typography over it — its Canva export stays editable; ai_reference generates each whole slide with Seedream 5.0 Pro conditioning on the selected references (typography baked into pixels); compare produces both.',
   ),
   carousel_image_model: z.enum(['auto', 'gpt-image-2', 'nano-banana-pro', 'seedream', 'seedream-pro']).optional().describe(
     'Whole-slide AI model for ai_reference or compare. Choose seedream-pro when the operator wants the selected visual references followed closely or expects later point/bounding-box edits. If an explicit non-auto model is provided without carousel_render_method, ai_reference is implied. Explicit selections never silently fall back to another provider.',

@@ -7,6 +7,7 @@ import {
   INTENT_BOUNDS,
   clampIntentInt,
   clampSlideCount,
+  extractSlideCountFromDescription,
   readFormatIntent,
 } from '@/lib/content/format-intent'
 
@@ -139,5 +140,17 @@ describe('format-intent (#369)', () => {
     expect(long?.description).toHaveLength(INTENT_BOUNDS.descriptionMaxChars)
     expect(long?.words).toBeUndefined()
     expect(long?.seconds).toBeUndefined()
+  })
+
+  it('extractSlideCountFromDescription recovers a stated count and ignores outline headings', () => {
+    // The verbatim QA-021/022 description shape: count in prose plus "Slide N:" outline lines.
+    expect(extractSlideCountFromDescription(
+      '5-slide Instagram carousel. Slide 1: hook. Slide 2: explain. Slide 5: CTA.',
+    )).toBe(5)
+    expect(extractSlideCountFromDescription('a carousel with 10 slides about gold')).toBe(10)
+    expect(extractSlideCountFromDescription('Slide 1: hook. Slide 2: body.')).toBeUndefined()
+    expect(extractSlideCountFromDescription('an Instagram carousel about gold')).toBeUndefined()
+    expect(extractSlideCountFromDescription('99-slide carousel')).toBe(INTENT_BOUNDS.maxSlides)
+    expect(extractSlideCountFromDescription(undefined)).toBeUndefined()
   })
 })

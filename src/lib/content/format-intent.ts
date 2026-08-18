@@ -59,8 +59,9 @@ export function isCarouselRenderMethod(value: unknown): value is CarouselRenderM
 
 /**
  * An explicitly selected AI model is an instruction to render AI pixels, not
- * merely a provider preference. Keep legacy/`auto` requests on the existing
- * HTML/CSS default, while making an omitted method safe for explicit models.
+ * merely a provider preference. An omitted method resolves downstream to the
+ * layered html_css default; an explicit non-auto model implies ai_reference so
+ * the choice is never silently ignored.
  */
 export function resolveCarouselRenderMethod(
   method: unknown,
@@ -109,7 +110,7 @@ export interface FormatIntent {
    * from an accidental count mismatch.
    */
   carouselStyleMismatchAcknowledged?: boolean
-  /** Pixel-production strategy. Omitted preserves the existing deterministic HTML/CSS path. */
+  /** Pixel-production strategy. Omitted resolves to the layered html_css default; ai_reference (Seedream 5.0 Pro) runs when explicitly requested. */
   carouselRenderMethod?: CarouselRenderMethod
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
   carouselImageModel?: CarouselAiImageModel
@@ -195,6 +196,21 @@ export function clampIntentInt(v: unknown, max: number): number | undefined {
 /** Final carousel slide count — the render pipeline's hard 1-20 band. */
 export function clampSlideCount(n: number | undefined): number {
   return Math.max(1, Math.min(INTENT_BOUNDS.maxSlides, n ?? 7))
+}
+
+/**
+ * QA-022 (2026-08-13): the agent wrote "5-slide Instagram carousel" into `format_description` but
+ * never set `target_slides`, so the preset default of 7 silently replaced the operator's count.
+ * When the structured field is absent, recover a stated "<N>-slide"/"<N> slides" count from the
+ * description so the operator's words still win. Digit-first only — "Slide 5:" outline headings
+ * never match. Undefined when no count is stated; a stated count clamps to the same 1-20 band an
+ * explicit target_slides gets.
+ */
+export function extractSlideCountFromDescription(description: unknown): number | undefined {
+  if (typeof description !== 'string') return undefined
+  const match = description.match(/(\d{1,2})\s*[-–]?\s*slides?\b/i)
+  if (!match) return undefined
+  return clampIntentInt(Number(match[1]), INTENT_BOUNDS.maxSlides)
 }
 
 /**

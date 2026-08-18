@@ -93,6 +93,10 @@ export async function renderAiReferenceCarouselForRun(params: {
     params.runId,
     params.serviceClient,
     params.expectedWorkspaceId,
+    // Content-asset fallbacks here are only REFERENCES into the whole-slide manifest — generate
+    // them with single-rung Seedream Lite instead of the auto ladder, whose GPT-Image-2 first rung
+    // timed out on 5/5 attempts (~45s each, serial) in the 2026-08-14 live probe.
+    { contentAssetModel: 'seedream' },
   )
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }

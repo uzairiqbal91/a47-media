@@ -331,6 +331,9 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
       const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
       const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
+      // Default = the LAYERED path (GPT Image 2 text-free background + satori brand typography,
+      // browser-free since plan 2026-08-17-001). The 2026-08-13 Puppeteer/Chrome failure is
+      // structurally gone; Seedream Pro whole-slide remains the explicit ai_reference option.
       const method = intent?.carouselRenderMethod ?? 'html_css'
       const render = await renderCarouselVariantsForRun({
         runId,
