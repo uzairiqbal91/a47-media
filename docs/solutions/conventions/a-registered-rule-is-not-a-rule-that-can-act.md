@@ -74,7 +74,7 @@ actionable.
 that default false:
 
 ```ts
-// src/lib/lens/writer-constraints.ts:640
+// src/lib/lens/writer-constraints.ts:736 (HOUSE_DEFAULT_CONSTRAINTS, :733)
 forbidBodyQuestions: false,
 forbidBodyExclamations: false,
 ```
@@ -84,9 +84,9 @@ Both rules return `[]` unconditionally at those defaults.
 **3. Nothing supplies the values that would switch them on.** The rules read per-client thresholds
 from a `lensConstraints` field threaded through `filterText`. At ENG-245, grepping the tree for that
 field returned `config.ts`, `filter.ts`, `lens-constraints-rules.ts` and its test — and no production
-caller; `pipeline.ts` did not pass it. (CLOSED by ENG-250: `src/lib/automation/pipeline.ts:1005` now
+caller; `pipeline.ts` did not pass it. (CLOSED by ENG-250: `src/lib/automation/pipeline.ts:1604` now
 passes `lensConstraints: writerConstraints.constraints` on the text arm, from the one per-artifact
-`resolveWriterConstraints` resolution, and `pipeline-slop-filter.test.ts:171` pins the forward. The
+`resolveWriterConstraints` resolution, and `pipeline-slop-filter.test.ts:211` pins the forward. The
 grep is still the check; it just returns a caller now.)
 
 ### The root cause of the missed check

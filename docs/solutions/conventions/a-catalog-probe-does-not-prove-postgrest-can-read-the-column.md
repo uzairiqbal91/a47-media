@@ -122,9 +122,10 @@ PostgREST rejects the **entire request** with HTTP 400. It does not return rows 
 does not return `a` and `b` and skip `c`. There is no partial result and no graceful degradation.
 
 This is why "we'll migrate shortly after" is not a degraded mode **for an unconditional select** — it
-is an outage. And because `src/lib/lens/approved-lens.ts:113` and `:202` are each a single
-comma-joined string — 18 and 15 columns respectively — one missing name kills every column in that
-select, not just its own.
+is an outage. And because `src/lib/lens/approved-lens.ts:116` (`VERSION_COLUMNS`) and `:205`
+(`DEFINITIVE_BATCH_COLUMNS`) are each a single comma-joined string — 21 and 18 columns as of
+2026-08-18, up from 18 and 15 when this was written — one missing name kills every column in that
+select, not just its own. The literals only ever grow, so the blast radius grows with them.
 
 The scope of that sentence matters, because it has been read as "therefore a seam cannot be built to
 survive a missing column", which is false. PostgREST offers no *automatic* degradation; a caller can
@@ -265,6 +266,11 @@ have been a multi-surface production outage rather than a non-event.
 > [`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
 
 ## Related
+
+- [`a-non-vacuity-gate-cannot-find-a-blind-spot-it-was-drawn-from.md`](a-non-vacuity-gate-cannot-find-a-blind-spot-it-was-drawn-from.md)
+  — the same move in a different domain: §2 there derives a comparator's test cases from what the
+  *downstream consumer* reads rather than from what the instrument extracts, which is §2 here
+  applied to a measurement rather than to a schema.
 
 The ordering rule itself is already stated in these four — this document deliberately does not
 restate it:

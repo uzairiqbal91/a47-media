@@ -22,10 +22,10 @@ symptoms:
   - "The revert is asymmetric and surgical: nulling only the five migrated columns restores `legacy` while the confirmation timestamp, the 600/800 word band and the 20-word sentence cap all stay in force"
 tags: [writer-constraints, capability-switch, prefill-affordance, all-or-nothing-field-group, never-executed-path, enforcement, master-lens, delayed-causality, eng-326]
 related_components:
-  - "src/lib/clients/lens-writer-constraints.ts:659-795 — readConfirmationFromRow, the five-field all-or-nothing group yielding `legacy` vs `complete`"
-  - "src/lib/clients/lens-writer-constraints.ts:609-612 — the only place `resolved.articleRequirements` is ever populated"
-  - "src/lib/automation/pipeline.ts:1751-1925 — the armed validate → repair → re-validate arm. Its terminal throws were removed by ENG-326 (PR #596); every path now records a status and saves the piece"
-  - "src/lib/content/article-requirements.ts:234-237 — readerFacingProseIsPreserved, the acceptance predicate"
+  - "src/lib/clients/lens-writer-constraints.ts:687-823 — readConfirmationFromRow, the five-field all-or-nothing group yielding `legacy` vs `complete`"
+  - "src/lib/clients/lens-writer-constraints.ts:637-640 — the only place `resolved.articleRequirements` is ever populated"
+  - "src/lib/automation/pipeline.ts:1769-1924 — the armed validate → repair → re-validate arm. Its terminal throws were removed by ENG-326 (PR #596); every path now records a status and saves the piece"
+  - "src/lib/content/article-requirements.ts:235-238 — readerFacingProseIsPreserved, the acceptance predicate"
   - "ENG-326 (shipped 2026-08-17, PR #596) — the fix; see an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md"
 ---
 
@@ -55,7 +55,7 @@ and puts their stated numbers in the boxes. It exists for a measured reason, sta
 words while their confirmed constraint said 25, so the enforcement loop was actively rewriting their
 prose to *violate* the client's own guidance.
 
-`prefillFromExtraction` (`src/lib/clients/lens-writer-constraints.ts:805`) lets those stated limits
+`prefillFromExtraction` (`src/lib/clients/lens-writer-constraints.ts:833`) lets those stated limits
 outrank the lens regex extraction. For Daman it worked exactly as designed: the paragraph-words box
 pre-filled with **48**, from a real §15 line — *no paragraph exceeds 48 words*. Correctly read,
 correctly attributed, correctly displayed. The comment beside it is even right on its own terms:
@@ -97,11 +97,11 @@ connected them.
 and `research_posture` together, from one button, in one request.
 
 **2. The reader treats those five as one all-or-nothing group.** `readConfirmationFromRow`
-(`src/lib/clients/lens-writer-constraints.ts:659-795`) collects them into `migratedValues` and
+(`src/lib/clients/lens-writer-constraints.ts:687-823`) collects them into `migratedValues` and
 branches on the *group*, not the members: all five NULL → `confirmationCoverage: 'legacy'`; all five
 present and well-typed → `'complete'`; mixed → **throws**.
 
-**3. `complete` coverage populates `articleRequirements`** — `lens-writer-constraints.ts:609-612`:
+**3. `complete` coverage populates `articleRequirements`** — `lens-writer-constraints.ts:637-640`:
 
 ```ts
 if (parsed.confirmationCoverage === 'complete') {
@@ -113,7 +113,7 @@ if (parsed.confirmationCoverage === 'complete') {
 Nothing else in the file sets that field.
 
 **4. The pipeline gates an entire enforcement arm on that field being truthy** —
-`src/lib/automation/pipeline.ts:1704`:
+`src/lib/automation/pipeline.ts:1769`:
 
 ```ts
 if (isScalarArticleTextFormat && writerConstraints.articleRequirements) {
@@ -135,7 +135,7 @@ This is the part most easily got wrong, including in the first draft of this doc
 precisely.
 
 The arm accepts a repair only if — among other conditions — `readerFacingProseIsPreserved`
-(`src/lib/content/article-requirements.ts:234-237`) holds:
+(`src/lib/content/article-requirements.ts:235-238`) holds:
 
 ```ts
 return openingSummaryClaimsArePreserved(before, after)
@@ -154,20 +154,23 @@ summary bullets remain exact"* (which splits a 46-word paragraph in two) and *"a
 summary to be extracted from distinct body sentences"*. Both passing cases preserve every word.
 
 The trap is that **the repair prompt never asks for a split.** `articleRequirementsRepairPrompt`
-(`pipeline.ts:194-220`) states the cap and says *"Change only what is necessary to satisfy the
+(`pipeline.ts:212-246`) states the cap and says *"Change only what is necessary to satisfy the
 approved article requirements."* A model told to bring a 60-word paragraph under 48 words shortens
 it. Shortening changes words, `residualReaderFacingClaims` differs, and the arm throws. In
 production the model went 0 for 3.
 
 **Contrast with length, where the repo's own "by construction" claim is correct.** A 1,100-to-800-word
 cut *cannot* be done by splitting, because splitting removes no words. That is why the same repository
-already routes §15 length violations away from this arm — `article-requirements.ts:248-252`:
+already routes §15 length violations away from this arm — `article-requirements.ts:249-257`, which
+ENG-326 rewrote rather than deleted:
 
 > Routing a length violation into `validateArticleRequirements` would send it to the repair arm
-> above, and that arm gates on `readerFacingProseIsPreserved` — byte-identical reader-facing prose —
-> and THROWS when the repair fails it. A 1,100-to-800-word cut cannot preserve prose by construction,
-> so every length repair would fail that gate and the piece would be DISCARDED. Discarding a
-> generated piece is the one thing this work may never do (R11).
+> above, and that arm gates on `readerFacingProseIsPreserved` — byte-identical reader-facing prose.
+> A 1,100-to-800-word cut cannot preserve prose by construction, so every length repair would fail
+> that gate. When this was written that meant the piece was DISCARDED. ENG-326 ended the discarding,
+> so the cost has changed rather than disappeared: every over-length article would now be saved
+> carrying a permanent `repair_failed` flag that no repair could ever clear, which makes the flagged
+> queue unworkable and tells an operator nothing they can act on.
 
 The distinction matters for the fix: paragraph-word repair needs a prompt that says *split, do not
 rewrite*, or a comparator that pins claims while freeing wording. Length repair needs a different
@@ -200,7 +203,7 @@ The hazard was written down, correctly, **three times before it fired**:
    imprecision mattered. A gate believed to be *universally* unsatisfiable reads as obviously broken
    and someone eventually fixes it; a gate that is unsatisfiable *only for the strategy the prompt
    elicits* reads as merely strict, and survives.
-2. **`article-requirements.ts:248-252`**, quoted above, written in the same body of work — diagnosing
+2. **`article-requirements.ts:249-257`**, quoted above, written in the same body of work — diagnosing
    the throw precisely and routing the *new* §15 length check around it.
 3. **A plan review the same day** flagged the pattern being re-introduced into a new unit, and the
    correction was, again, to give the new check its own non-discarding repair path.
@@ -216,16 +219,16 @@ per direction."** The article-requirements arm had no test of a repair actually 
 
 Two conditions kept it invisible:
 
-- **No stated coupling.** Nothing on the card, in the route, or at `lens-writer-constraints.ts:609-612`
+- **No stated coupling.** Nothing on the card, in the route, or at `lens-writer-constraints.ts:637-640`
   says "populating these five fields switches on a checker that can discard articles." The coupling is
-  visible only by reading `pipeline.ts:1704` and asking what sets its predicate.
+  visible only by reading `pipeline.ts:1769` and asking what sets its predicate.
 - **No production signal.** With zero armed rows fleet-wide, every test, dogfood and production run
   took the `legacy` branch. **The arm was green because it was unreachable, not because it worked.**
 
 ### The mitigation, and why it was surgical
 
 The revert set only the five migrated fields back to NULL on the affected lens version. Coverage falls
-back to `legacy`, `articleRequirements` is never populated, `pipeline.ts:1704` is false, the arm is
+back to `legacy`, `articleRequirements` is never populated, `pipeline.ts:1769` is false, the arm is
 dark again.
 
 What survived, deliberately:
@@ -233,7 +236,7 @@ What survived, deliberately:
 - **The confirmation timestamp**, still 07:04:10. The operator's attestation is real and was not
   erased; that timestamp plus the original four voice rules is exactly a valid legacy confirmation.
 - **The article word band (600/800) and the sentence cap (20).** The band is read as its own
-  independent group and rides on any coverage including legacy — `lens-writer-constraints.ts:603-608`
+  independent group and rides on any coverage including legacy — `lens-writer-constraints.ts:631-636`
   says so, with the reason: making the band wait for a `complete` confirmation would silently check
   nothing.
 
@@ -252,11 +255,12 @@ As it stood on the morning of the incident (**since reconciled** — see below):
 | Check itself throws | no catch — it ends the run | outer catch records `judge_failed` and publishes |
 | Cost of a bad hour | An article | A record |
 
-The §15 block states its own contract at `pipeline.ts:1818-1821`:
+The §15 block states its own contract at `pipeline.ts:1943-1946` (its middle clause was rewritten by
+ENG-326, once the other arm stopped throwing):
 
-> NOTHING IN THIS BLOCK MAY END THE RUN (R11). The article-requirements arm above throws on a bad
-> repair; this one keeps the original body and carries a `violated` verdict forward… a judge outage
-> costs a record, never an article.
+> NOTHING IN THIS BLOCK MAY END THE RUN (R11). The article-requirements arm above now shares that
+> disposition; this one keeps the original body and carries a `violated` verdict forward… a judge
+> outage costs a record, never an article.
 
 The newer check knew the rule and stated it in prose. The older arm a hundred lines above it violated
 the rule, and for six weeks nobody reconciled them — three written diagnoses each routed the *new* code
@@ -328,6 +332,11 @@ How the fix was built — and the three constraints that made it more than "stop
 - [`a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md`](a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md)
   — already carries the rule that would have caught this ("prove the gate does not refuse the repair it
   exists to permit — one test per direction"). This arm is its unswept counter-example.
+- [`a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md`](a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md)
+  — the general form of this doc's fleet check. Where "count the armed rows, not the deployed code" is
+  stated here as a risk heuristic for one incident, that doc separates it into three questions with
+  three kinds of evidence: does the reader classify the state (tests), which paths write it (a
+  write-site grep), and who is in it today (a production query).
 - [`a-read-site-is-not-a-live-caller.md`](a-read-site-is-not-a-live-caller.md)
   — supplies the base rate this incident inverts: it records the same field group as inert by data. The
   corollary it does not state is the dangerous one — **inert-by-data is not a safety property**, because
