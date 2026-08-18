@@ -669,6 +669,11 @@ The state of an **Effect** that was submitted and whose outcome is unknown — t
 
 The distinction is load-bearing on the money path. Treating an Indeterminate paid Effect as Failed invites a refund for work that may have been delivered and charged; treating it as Succeeded hides a charge for work that never happened. The **Reconciler** therefore escalates an Indeterminate Effect for a human rather than resolving it automatically — detection, not self-healing. A charge in this state is bounded (the Effect's stable identity prevents a retry adding a second one) but not returned.
 
+### Article ID rescue
+The server substituting the article identity it recorded during same-turn research for a model-supplied article ID that matches no accessible article. It fires only on a proven miss — an ID that does resolve is always honored, so deliberately generating from a different article keeps working — and its scope is the turn: research in an earlier turn leaves nothing recorded, and the not-found error carries recovery guidance instead.
+
+A rescue is never silent. The correction is named in the tool result the model reads, and each firing writes a queryable record — the disclosure exists because an agent that cannot see a correction invents its own explanation for what happened, and the record exists because a failure class that leaves no trace cannot be measured.
+
 ## Platform & hosts
 
 ### Gated user
