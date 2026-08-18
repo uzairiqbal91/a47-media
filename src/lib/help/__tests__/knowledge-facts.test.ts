@@ -15,7 +15,8 @@ import {
   renderVideoCosts,
   renderImageModels,
   renderImageCosts,
-  renderAvatarCosts,
+  renderVoiceModels,
+  renderVoiceCosts,
   renderNewAccountBalance,
   renderNav,
   knownRoutes,
@@ -26,11 +27,8 @@ import { PRICING_TIERS, DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
 import { CONTENT_CREDIT_COSTS } from '@/lib/credits/content-costs'
 import { AI_VIDEO_MODELS, calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { AI_IMAGE_MODELS, IMAGE_CREDITS_PER_IMAGE, MAX_BATCH_SIZE } from '@/lib/ai/ai-image-models'
-import {
-  AVATAR_CREDITS_PER_SECOND,
-  AVATAR_PORTRAIT_CREDITS,
-} from '@/lib/ai/ai-avatar-models'
-import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
+import { AI_VOICE_MODELS, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
+import { accountMenuItems, navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 
 const hiddenLabels = Object.values(AI_VIDEO_MODELS)
   .filter((m) => 'hidden' in m && m.hidden === true)
@@ -113,17 +111,21 @@ describe('renderImageModels — surface-scoped', () => {
   })
 })
 
-describe('renderAvatarCosts — a rate, never an invented flat price', () => {
-  it('states the per-audio-second rate and the portrait cost from the constants', () => {
-    const out = renderAvatarCosts()
-    expect(out).toContain(`${AVATAR_CREDITS_PER_SECOND} credits per second of audio`)
-    expect(out).toContain(`${AVATAR_PORTRAIT_CREDITS} credit`)
+describe('AI Voice facts — derived from the model registry', () => {
+  it('lists every selectable model and voice', () => {
+    const out = renderVoiceModels()
+    for (const model of Object.values(AI_VOICE_MODELS)) {
+      expect(out).toContain(model.name)
+      for (const voice of model.voices) expect(out).toContain(voice.label)
+    }
   })
 
-  it('says explicitly that there is no flat per-video price, and names the refund rule', () => {
-    const out = renderAvatarCosts()
-    expect(out).toMatch(/no flat per-video price/i)
-    expect(out).toMatch(/refunded automatically/i)
+  it('states each model’s billing unit and a derived one-unit example', () => {
+    const out = renderVoiceCosts()
+    for (const model of Object.values(AI_VOICE_MODELS)) {
+      expect(out).toContain(`${model.wordsPerCredit} words per credit`)
+      expect(out).toContain(`${calculateVoiceCreditCost(model.id, model.wordsPerCredit)} credit`)
+    }
   })
 })
 
@@ -172,10 +174,17 @@ describe('renderNewAccountBalance', () => {
 })
 
 describe('renderNav — tiering', () => {
-  it('self-serve gets the creator tools and no Mission Control', () => {
+  it('keeps creator tools in primary navigation and Settings/Help in the account menu', () => {
     const out = renderNav('self-serve')
+    const [primary, account] = out.split('\n\nACCOUNT MENU:\n')
+    expect(primary).toContain('PRIMARY NAVIGATION:')
+    expect(account).toBeDefined()
     for (const item of navItems) {
-      expect(out).toContain(`- ${item.label} — ${item.href}`)
+      expect(primary).toContain(`- ${item.label} — ${item.href}`)
+    }
+    for (const item of accountMenuItems) {
+      expect(primary).not.toContain(`- ${item.label} — ${item.href}`)
+      expect(account).toContain(`- ${item.label} — ${item.href}`)
     }
     for (const item of staffOnlyNavItems) {
       expect(out).not.toContain(item.label)
@@ -185,7 +194,8 @@ describe('renderNav — tiering', () => {
 
   it('staff additionally get every staff-only entry', () => {
     const out = renderNav('staff')
-    for (const item of [...navItems, ...staffOnlyNavItems]) {
+    expect(out).toContain('STAFF NAVIGATION:')
+    for (const item of [...navItems, ...accountMenuItems, ...staffOnlyNavItems]) {
       expect(out).toContain(`- ${item.label} — ${item.href}`)
     }
     expect(out).toContain('Mission Control')
@@ -193,12 +203,11 @@ describe('renderNav — tiering', () => {
 })
 
 describe('pathname validation helpers', () => {
-  it('knownRoutes covers every shared nav href plus the help page', () => {
+  it('knownRoutes covers primary and account navigation from their shared data source', () => {
     const routes = knownRoutes('self-serve')
-    for (const item of navItems) {
+    for (const item of [...navItems, ...accountMenuItems]) {
       expect(routes).toContain(item.href)
     }
-    expect(routes).toContain('/dashboard/help')
   })
 
   it('knownRoutes adds staff hrefs for staff and withholds them from self-serve', () => {
@@ -215,9 +224,20 @@ describe('pathname validation helpers', () => {
     expect(knownRoutes()).toEqual(knownRoutes('self-serve'))
   })
 
-  it('maps a known dashboard path to its nav label', () => {
-    expect(navLabelForPath('/dashboard/story-studio')).toBe('Story Studio')
-    expect(navLabelForPath('/dashboard/story-studio/abc-123')).toBe('Story Studio')
+  it('maps primary and account paths to their data-driven labels', () => {
+    expect(navLabelForPath('/dashboard')).toBe('Home')
+    expect(navLabelForPath('/dashboard/ai-images')).toBe('Image')
+    expect(navLabelForPath('/dashboard/ai-videos')).toBe('Video')
+    expect(navLabelForPath('/dashboard/ai-voice')).toBe('Voice')
+    expect(navLabelForPath('/dashboard/library')).toBe('Library')
+    expect(navLabelForPath('/dashboard/settings')).toBe('Settings')
+    expect(navLabelForPath('/dashboard/help')).toBe('Help & docs')
+  })
+
+  it('rejects retired self-serve pathname hints', () => {
+    expect(navLabelForPath('/dashboard/ai-avatars')).toBeNull()
+    expect(navLabelForPath('/dashboard/story-studio')).toBeNull()
+    expect(navLabelForPath('/dashboard/reels')).toBeNull()
   })
 
   // A nav label is the only client-influenced text that reaches the prompt, so it is scoped to
@@ -230,9 +250,9 @@ describe('pathname validation helpers', () => {
   })
 
   it('returns null for anything unrecognized, absolute-looking or not', () => {
-    expect(navLabelForPath('/dashboard/nope')).toBeNull()
+    expect(navLabelForPath('/dashboard/not-a-page')).toBeNull()
     expect(navLabelForPath('https://evil.test')).toBeNull()
-    expect(navLabelForPath('/dashboard/story-studioX')).toBeNull()
+    expect(navLabelForPath('/dashboard/ai-videosX')).toBeNull()
     expect(navLabelForPath('')).toBeNull()
     expect(navLabelForPath(null)).toBeNull()
     expect(navLabelForPath(undefined)).toBeNull()
@@ -248,7 +268,8 @@ describe('renderers are pure', () => {
     expect(renderVideoCosts()).toBe(renderVideoCosts())
     expect(renderImageModels('studio')).toBe(renderImageModels('studio'))
     expect(renderImageCosts()).toBe(renderImageCosts())
-    expect(renderAvatarCosts()).toBe(renderAvatarCosts())
+    expect(renderVoiceModels()).toBe(renderVoiceModels())
+    expect(renderVoiceCosts()).toBe(renderVoiceCosts())
     expect(renderNav('staff')).toBe(renderNav('staff'))
   })
 

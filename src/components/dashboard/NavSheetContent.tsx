@@ -7,13 +7,10 @@ import { A47Logo } from '@/components/brand/A47Logo'
 // The nav arrays live in a plain data module so server-side consumers (the Help Assistant's
 // prompt assembly) can read the live nav without importing this `'use client'` component.
 import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
-
-/** Where the sidebar logo links — the unified landing tool for both personas. */
-const LOGO_HREF = '/dashboard/ai-videos'
+import { DEFAULT_DASHBOARD_ROUTE, isDashboardRouteActive } from '@/lib/dashboard/routes'
 
 function isRouteActive(pathname: string | null, href: string): boolean {
-  if (!pathname) return false
-  return pathname.startsWith(href)
+  return isDashboardRouteActive(pathname, href)
 }
 
 interface NavSheetContentProps {
@@ -28,7 +25,7 @@ interface NavSheetContentProps {
  * Shared nav content used by both the desktop sidebar and mobile Sheet.
  *
  * Two-tier persona model (dashboard-consolidation, Jul 2026):
- *   - Every user sees the four creator tools, Story Studio, Reels, Settings and Help (`navItems`).
+ *   - Every user sees the public creator tools (`navItems`).
  *   - Staff (`isStaff=true`) additionally see Mission Control — the only sidebar
  *     route into the client-workspace surface. This is keyed on `is_staff` ALONE,
  *     independent of the dormant `full_platform_access` flag.
@@ -39,8 +36,7 @@ export function NavSheetContent({
   isStaff = false,
 }: NavSheetContentProps) {
   const pathname = usePathname()
-
-  const visibleItems = isStaff ? [...navItems, ...staffOnlyNavItems] : navItems
+  const navigationGroups = isStaff ? [navItems, staffOnlyNavItems] : [navItems]
 
   return (
     <nav
@@ -54,7 +50,7 @@ export function NavSheetContent({
         showLabels ? 'px-6 py-5' : 'px-6 py-5'
       )}>
         {showLabels ? (
-          <Link href={LOGO_HREF} className="flex items-center gap-3" onClick={onClose}>
+          <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex items-center gap-3" onClick={onClose}>
             <A47Logo variant="icon" className="text-sidebar-foreground flex-shrink-0" />
             <div className="overflow-hidden">
               <h1 className="text-sidebar-foreground font-display text-lg font-bold leading-tight whitespace-nowrap">
@@ -66,7 +62,7 @@ export function NavSheetContent({
             </div>
           </Link>
         ) : (
-          <Link href={LOGO_HREF} className="flex justify-center w-full">
+          <Link href={DEFAULT_DASHBOARD_ROUTE} className="flex justify-center w-full">
             <A47Logo variant="icon" className="text-sidebar-foreground" />
           </Link>
         )}
@@ -74,36 +70,39 @@ export function NavSheetContent({
 
       {/* Nav Items */}
       <div className="flex-1 px-4 py-6 space-y-2">
-        {visibleItems.map((item) => {
-          const active = isRouteActive(pathname, item.href)
-          const Icon = item.icon
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              onClick={onClose}
-              className={cn(
-                'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',
-                active
-                  ? 'bg-primary text-white'
-                  : 'text-white/70 hover:bg-white/10 hover:text-sidebar-foreground',
-                showLabels ? 'justify-start' : 'justify-center'
-              )}
-              title={!showLabels ? item.label : undefined}
-            >
-              <Icon className="h-5 w-5 flex-shrink-0" />
-              {showLabels && (
-                <span className="whitespace-nowrap">{item.label}</span>
-              )}
-            </Link>
-          )
-        })}
+        {navigationGroups.map((items, groupIndex) => (
+          <div
+            key={groupIndex}
+            className={cn('space-y-2', groupIndex > 0 && 'mt-4 pt-4 border-t border-sidebar-border')}
+          >
+            {items.map((item) => {
+              const active = isRouteActive(pathname, item.href)
+              const Icon = item.icon
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={onClose}
+                  aria-current={active ? 'page' : undefined}
+                  className={cn(
+                    'w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all font-medium text-sm',
+                    active
+                      ? 'bg-primary text-white'
+                      : 'text-white/70 hover:bg-white/10 hover:text-sidebar-foreground',
+                    showLabels ? 'justify-start' : 'justify-center'
+                  )}
+                  title={!showLabels ? item.label : undefined}
+                >
+                  <Icon className="h-5 w-5 flex-shrink-0" />
+                  {showLabels && (
+                    <span className="whitespace-nowrap">{item.label}</span>
+                  )}
+                </Link>
+              )
+            })}
+          </div>
+        ))}
       </div>
-
-      {/* The "Need Help?" card that used to sit here is gone (ENG-303). Help is a real
-          nav entry now — see `navItems` — so it renders in the list above like every
-          other destination, and the mobile More sheet can reach it by partitioning
-          one list instead of remembering a card that lived outside it. */}
     </nav>
   )
 }

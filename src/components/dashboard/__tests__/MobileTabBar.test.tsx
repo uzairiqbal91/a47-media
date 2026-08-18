@@ -29,24 +29,20 @@ beforeEach(() => {
 })
 
 describe('nav partition', () => {
-  it('pins exactly the four AI tools', () => {
+  it('pins Home and the four creator tools', () => {
     const { pinned } = partitionNavItems(false)
     expect(pinned.map((item) => item.label)).toEqual([
-      'AI Videos',
-      'AI Images',
-      'AI Avatars',
-      'AI Voice',
+      'Home',
+      'Image',
+      'Video',
+      'Voice',
+      'Library',
     ])
   })
 
-  it('sends everything else to overflow, Help included', () => {
+  it('has no overflow destinations for a non-staff user', () => {
     const { overflow } = partitionNavItems(false)
-    expect(overflow.map((item) => item.label)).toEqual([
-      'Story Studio',
-      'Reels',
-      'Settings',
-      'Help',
-    ])
+    expect(overflow).toEqual([])
   })
 
   it('adds Mission Control to overflow for staff and withholds it otherwise', () => {
@@ -93,21 +89,21 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument()
   })
 
-  it('renders the four pinned tools plus More', () => {
+  it('renders Home and the four creator tools without an empty More menu', () => {
     render(<MobileTabBar />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
-    for (const label of ['AI Videos', 'AI Images', 'AI Avatars', 'AI Voice']) {
+    for (const label of ['Home', 'Image', 'Video', 'Voice', 'Library']) {
       expect(within(bar).getByRole('link', { name: label })).toBeInTheDocument()
     }
-    expect(within(bar).getByRole('button', { name: 'More' })).toBeInTheDocument()
+    expect(within(bar).queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
   })
 
   it('does not put an overflow destination in the bar itself', () => {
     render(<MobileTabBar isStaff />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
-    for (const label of ['Story Studio', 'Reels', 'Settings', 'Help', 'Mission Control']) {
+    for (const label of ['Mission Control']) {
       expect(within(bar).queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
   })
@@ -116,34 +112,41 @@ describe('MobileTabBar', () => {
     mockPathname = '/dashboard/ai-images'
     render(<MobileTabBar />)
 
-    expect(screen.getByRole('link', { name: 'AI Images' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('link', { name: 'AI Videos' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Video' })).not.toHaveAttribute('aria-current')
   })
 
   it('treats a nested route as its tab being active', () => {
     mockPathname = '/dashboard/ai-videos/some-run'
     render(<MobileTabBar />)
-    expect(screen.getByRole('link', { name: 'AI Videos' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('reports More as active when the route is any overflow destination', () => {
-    mockPathname = '/dashboard/story-studio'
+  it('does not mark Home active on another dashboard route', () => {
+    mockPathname = '/dashboard/ai-images'
     render(<MobileTabBar />)
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('reports More as active for the staff-only overflow destination', () => {
+    mockPathname = '/mission-control'
+    render(<MobileTabBar isStaff />)
     expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
-  it('reports More as inactive when the route is a pinned destination', () => {
-    render(<MobileTabBar />)
+  it('reports More as inactive when the route is a pinned destination for staff', () => {
+    render(<MobileTabBar isStaff />)
     expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
   })
 
   it('opens a sheet holding the overflow destinations', async () => {
-    render(<MobileTabBar />)
+    render(<MobileTabBar isStaff />)
 
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
 
     const sheet = await screen.findByRole('dialog')
-    for (const label of ['Story Studio', 'Reels', 'Settings', 'Help']) {
+    for (const label of ['Mission Control']) {
       expect(within(sheet).getByRole('link', { name: new RegExp(label) })).toBeInTheDocument()
     }
   })
@@ -157,22 +160,19 @@ describe('MobileTabBar', () => {
     unmount()
 
     render(<MobileTabBar isStaff={false} />)
-    await userEvent.click(screen.getByRole('button', { name: 'More' }))
-    expect(
-      within(await screen.findByRole('dialog')).queryByRole('link', { name: /Mission Control/ })
-    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
   })
 
   it('closes the More sheet on a route change', async () => {
-    const { rerender } = render(<MobileTabBar />)
+    const { rerender } = render(<MobileTabBar isStaff />)
 
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
 
     // A tap inside the sheet navigates; a sheet still open over the destination
     // reads as a stuck overlay.
-    mockPathname = '/dashboard/settings'
-    rerender(<MobileTabBar />)
+    mockPathname = '/mission-control'
+    rerender(<MobileTabBar isStaff />)
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })

@@ -17,9 +17,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: 'Create AI videos, images, avatars and voiceovers from your phone.',
 
     // R17 — an installed launch must land on an authenticated page. `/` is the marketing
-    // site, and `/dashboard` is a redirect stub; `/dashboard/ai-videos` is where the
-    // sidebar logo already points, so an install opens exactly where a tap on the logo does.
-    start_url: '/dashboard/ai-videos',
+    // site; `/dashboard` is Creator Home, which is also where the sidebar logo points.
+    start_url: '/dashboard',
 
     // R18 — `/`, not `/dashboard`. The auth routes live at `/auth/*`, so a narrower scope
     // would push an expired session out into the browser mid-sign-in and strand the user

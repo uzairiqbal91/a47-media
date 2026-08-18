@@ -12,7 +12,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { DashboardHeader } from '../DashboardHeader'
+import { DashboardHeader, getPageTitle } from '../DashboardHeader'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 const push = vi.fn()
@@ -124,5 +124,36 @@ describe('DashboardHeader — hamburger retired (ENG-303 U2 / R5)', () => {
 
     expect(screen.queryByRole('button', { name: /open menu/i })).not.toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: /main navigation/i })).not.toBeInTheDocument()
+  })
+})
+
+describe('DashboardHeader — account menu', () => {
+  it('navigates to Settings from the avatar menu', async () => {
+    render(<DashboardHeader user={user} />)
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Open account menu' })[0])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Settings' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/settings')
+  })
+
+  it('navigates to Help & docs from the avatar menu without a Profile item', async () => {
+    render(<DashboardHeader user={user} />)
+
+    await userEvent.click(screen.getAllByRole('button', { name: 'Open account menu' })[0])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Help & docs' }))
+
+    expect(push).toHaveBeenCalledWith('/dashboard/help')
+    expect(screen.queryByRole('menuitem', { name: 'Profile' })).not.toBeInTheDocument()
+  })
+})
+
+describe('getPageTitle', () => {
+  it.each([
+    ['/dashboard', 'Home'],
+    ['/dashboard/ai-voice', 'AI Voice'],
+    ['/dashboard/library', 'Library'],
+  ])('returns %s title for %s', (pathname, expectedTitle) => {
+    expect(getPageTitle(pathname)).toBe(expectedTitle)
   })
 })

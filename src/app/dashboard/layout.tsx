@@ -5,7 +5,6 @@ import { DashboardNav } from '@/components/dashboard/DashboardNav'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
-import { FAQChatWidget } from '@/components/help/FAQChatWidget'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { DEFAULT_CREDIT_BALANCE } from '@/lib/credits/constants'
@@ -31,7 +30,7 @@ export default async function DashboardLayout({
 
   // `full_platform_access` is a dormant legacy flag — it no longer gates nav (dashboard-consolidation,
   // Jul 2026). It still keys the client-side route guard, which harmlessly redirects any non-allowlisted
-  // route to AI Videos now that the ops pages are gone.
+  // route to Home now that the ops pages are gone.
   const isUnlocked = publisherResult.data?.full_platform_access ?? false
   const isStaff = publisherResult.data?.is_staff ?? false
 
@@ -81,19 +80,6 @@ export default async function DashboardLayout({
 
       <DashboardRouteGuard isUnlocked={isUnlocked} />
 
-      <FAQChatWidget />
-
-      {/* `sonner` hardcodes `z-index: 999999999` in its own stylesheet, so the only
-          way to bring the toaster into DESIGN.md §7.4's ladder is this inline style —
-          a Tailwind class cannot beat it, and sonner spreads `style` onto the very
-          element that carries the hardcoded value. 60 is the mobile-overlay rung:
-          above modals, so a toast raised from inside the creation sheet still reads.
-
-          `offset` and `mobileOffset` both point at one CSS variable rather than a
-          literal, because sonner switches between them at 600px and the phone
-          treatment runs to 1023px — a literal here would leave a 768px tablet's
-          toasts sitting on the tab bar. The variable holds sonner's own 24px on
-          desktop, so desktop positioning is unchanged. */}
       <Toaster
         position="bottom-right"
         richColors
