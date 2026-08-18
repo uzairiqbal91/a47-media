@@ -238,10 +238,29 @@ unchanged — its own header names this as the intended use. It judges live-clie
 real cost (the baseline run spent $2.83) and needs `NEXT_PUBLIC_SUPABASE_URL`,
 `SUPABASE_SERVICE_ROLE_KEY` and an OpenRouter key. Spending on live client data is an operator call.
 
-**Free precheck first.** `npx tsx scripts/eng275-live-refusal-rate.ts --dry` prints the corpus with no
-judge calls. On 2026-08-09 **zero** live-client bodies were post-`7adf9f00`; nine days have passed, so
-there are probably some now, but this investigation did not verify it and `--dry` answers it for free.
-**If the post-fix corpus is too thin, ENG-277 is not ready — do not run it and read a number off n=3.**
+**Readiness, measured 2026-08-18** (read-only database count, no judge calls, using the script's own
+live-workspace filter — `archived_at IS NULL`, not personal, name not matching `/^xyz/i|/test/i`):
+
+| | 2026-08-09 baseline | 2026-08-18 |
+|---|---|---|
+| live client workspaces | 6 | **7** |
+| judgeable bodies | 37 | **55** |
+| ... generated after `7adf9f00` | **0** | **18** |
+| ... of those, carrying post-fix excerpts (so actually judged) | 0 | **18 — all of them** |
+
+**ENG-277 is now runnable.** 18 post-fix bodies against the baseline's 28, and none of them would take
+`checkClaims`'s silent pre-ENG-135-U3 skip, so the judged denominator is the full 18.
+
+**But read the rate with the concentration in view: 13 of the 18 are Daman Markets**, 4
+`andre-trungphan`, 1 A47 News. The 46.4% baseline spanned six workspaces. A post-fix rate computed on
+this corpus measures Daman Markets more than it measures "live clients", and Daman Markets is the
+workspace whose §15 requires a superscript marker on every factual claim (`slop/furniture-parity.ts:64`)
+— i.e. the client most exposed to exactly the attribution defect being counted. Report the per-workspace
+split alongside the headline, as the baseline did, and do not compare a Daman-dominated 18 against a
+six-workspace 28 as though they were the same instrument.
+
+Reproduce with `npx tsx scripts/eng275-live-refusal-rate.ts --dry` (corpus counts, free); the post-fix
+split above needed one extra read-only query on `content_outputs.created_at` plus `buildVerifiedSet(...).hasPostFixEvidence`.
 
 **The baseline is confounded the moment anything else lands.** Both ENG-276's retrieval changes and any
 attribution fix move the same metric ENG-277 measures. Run it while the writer seam is still
