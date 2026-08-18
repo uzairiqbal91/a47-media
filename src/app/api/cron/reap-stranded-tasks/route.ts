@@ -32,6 +32,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { VOICE_CLONE_PROVIDER_ATTEMPT_MARKER } from '@/lib/ai/voice-clones'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import {
   LAST_CLAIM_AT_PATH,
@@ -142,6 +144,10 @@ const STRANDED_VOICE_AFTER_MS = envInt('STRANDED_VOICE_MINUTES', 15) * 60 * 1000
 
 /** Bounded like the graphics sweep — each row costs a refund RPC plus a write. */
 const STRANDED_VOICE_BATCH = envInt('STRANDED_VOICE_BATCH', 25)
+
+/** Detect only: Task 3 owns reconciliation, cleanup, and any proven-credit refund. */
+const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES', 15) * 60 * 1000
+const STRANDED_CLONE_PROVIDER_BATCH = envInt('STRANDED_CLONE_PROVIDER_BATCH', 25)
 
 /** The `generating` runs sweep, bounded for the same reason. */
 const STRANDED_RUNS_BATCH = envInt('STRANDED_RUNS_BATCH', 100)
@@ -408,6 +414,44 @@ export async function GET(request: NextRequest) {
   }
 
   /**
+   * Consumer voice clones: a hard crash after DashScope accepts enrollment can leave only the
+   * durable pre-call marker. No later POST is required to surface that gap: this existing cron
+   * raises the actionable, deduplicated alert. Task 3 deliberately retains ownership of provider
+   * reconciliation and cleanup, so this overlap stays detection-only.
+   */
+  let cloneProviderAttemptsAlerted = 0
+  const cloneProviderCutoff = new Date(Date.now() - STRANDED_CLONE_PROVIDER_AFTER_MS).toISOString()
+  const { data: strandedCloneAttempts, error: cloneAttemptReadError } = await client
+    .from('cloned_voices')
+    .select('id, publisher_id, preferred_name, error_message, updated_at')
+    .eq('status', 'registering')
+    .eq('error_message', VOICE_CLONE_PROVIDER_ATTEMPT_MARKER)
+    .is('dashscope_voice_id', null)
+    .lt('updated_at', cloneProviderCutoff)
+    .order('updated_at', { ascending: true })
+    .limit(STRANDED_CLONE_PROVIDER_BATCH)
+
+  if (cloneAttemptReadError) {
+    console.error('[reap-stranded] voice-clone provider-attempt read failed:', cloneAttemptReadError.message)
+  }
+  for (const row of strandedCloneAttempts ?? []) {
+    await reportOpsAlert(client, {
+      kind: 'voice_clone_provider_reconciliation',
+      dedupeKey: row.preferred_name,
+      message: `Provider enrollment ${row.preferred_name} requires reconciliation`,
+      context: {
+        cloneId: row.id,
+        publisherId: row.publisher_id,
+        preferredName: row.preferred_name,
+        lifecycleMarker: row.error_message,
+        action: 'Search DashScope by preferred_name, then attach or delete the result before retrying.',
+        runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
+      },
+    })
+    cloneProviderAttemptsAlerted++
+  }
+
+  /**
    * AI Voice: refund first, THEN mark failed.
    *
    * That order is load-bearing. `refund_voice_credits` is made idempotent by
@@ -487,7 +531,8 @@ export async function GET(request: NextRequest) {
     queuedGraphicsSkipped ||
     queuedGraphicsUnresolved ||
     voiceRefunded ||
-    voiceRefundFailed
+    voiceRefundFailed ||
+    cloneProviderAttemptsAlerted
   ) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
@@ -511,6 +556,7 @@ export async function GET(request: NextRequest) {
       voiceRefunded,
       // Not routine: the user is still out of pocket and a refund alert was raised.
       voiceRefundFailed,
+      cloneProviderAttemptsAlerted,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
       queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
@@ -538,6 +584,7 @@ export async function GET(request: NextRequest) {
       queuedGraphicsUnresolved,
       voiceRefunded,
       voiceRefundFailed,
+      cloneProviderAttemptsAlerted,
     },
   })
 }

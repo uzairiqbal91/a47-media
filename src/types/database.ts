@@ -6127,6 +6127,10 @@ export type Database = {
         Args: { p_clone_id: string; p_publisher_id: string }
         Returns: boolean
       }
+      claim_voice_clone_sample_upload: {
+        Args: { p_clone_id: string; p_publisher_id: string }
+        Returns: boolean
+      }
       refund_credit: {
         Args: {
           p_description?: string

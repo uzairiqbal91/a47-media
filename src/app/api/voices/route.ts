@@ -9,6 +9,7 @@ import {
   VOICE_CLONE_CREATION_MARKER, VOICE_CLONE_CREDIT_RECONCILIATION_MARKER,
   VOICE_CLONE_DEBIT_CONFIRMED_MARKER, VOICE_CLONE_MAX_BYTES,
   VOICE_CLONE_PROVIDER_ATTEMPT_MARKER, VOICE_CLONE_PROVIDER_SUCCEEDED_MARKER,
+  VOICE_CLONE_SAMPLE_UPLOAD_MARKER,
   type StudioClonedVoiceServerRow,
 } from '@/lib/ai/voice-clones'
 import { refundCloneCredits } from '@/lib/credits/refund-clone-credits'
@@ -181,7 +182,6 @@ export async function POST(request: Request) {
     console.error('[voices] retry lookup failed:', error)
     return NextResponse.json({ error: 'Could not create voice' }, { status: 500 })
   }
-  let inserted = false
   if (!row) {
     const created = await service.from('cloned_voices').insert({
       id: cloneId, publisher_id: user.id, name, preferred_name: preferredName,
@@ -198,33 +198,51 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Could not create voice' }, { status: 500 })
     }
     row = created.data as unknown as Row
-    inserted = true
   } else if (row.status !== 'registering') {
     return NextResponse.json({ voice: await safe(service, row) })
   }
 
   let path = row.ref_audio_path
   if (!path) {
-    if (!inserted || row.error_message !== VOICE_CLONE_CREATION_MARKER) {
-      await opsProvider(service, row, 'Verify the private sample upload before retrying.')
-      return failResponse(service, row, 409, 'Voice creation is already being reconciled.')
+    if (row.error_message !== VOICE_CLONE_CREATION_MARKER) {
+      return failResponse(service, row, 409, 'Voice sample upload is already in progress.')
     }
+    const claim = await service.rpc('claim_voice_clone_sample_upload', {
+      p_clone_id: cloneId,
+      p_publisher_id: user.id,
+    })
+    if (claim.error || !claim.data) {
+      if (claim.error) console.error(`[voices] sample upload claim failed for clone ${cloneId}:`, claim.error)
+      const winner = await load(service, cloneId, user.id).catch(() => null)
+      if (winner?.status === 'ready' || winner?.status === 'failed' || winner?.status === 'deleting') {
+        return NextResponse.json({ voice: await safe(service, winner) })
+      }
+      return winner
+        ? failResponse(service, winner, 409, 'Voice sample upload is already in progress.')
+        : NextResponse.json({ error: 'Voice sample upload could not start.' }, { status: 502 })
+    }
+    row = (await load(service, cloneId, user.id)) ?? row
     path = `${user.id}/clones/${cloneId}/original.${extension}`
     const uploaded = await service.storage.from(BUCKET).upload(path, buffer, { contentType: mimeType, upsert: false })
     if (uploaded.error) {
       const failed = await transition(service, cloneId, user.id,
-        { status: 'registering', marker: VOICE_CLONE_CREATION_MARKER, provider: null, path: null },
-        { status: 'failed', error_code: 'provider', error_message: 'sample_upload_failed' })
+        { status: 'registering', marker: VOICE_CLONE_SAMPLE_UPLOAD_MARKER, provider: null, path: null },
+        { status: 'failed', ref_audio_path: path, error_code: 'provider', error_message: 'sample_upload_requires_review' })
       if (!failed.row) await opsLifecycle(service, row, 'sample upload failure', failed.error)
+      else await reportOpsAlert(service, {
+        kind: 'voice_clone_cleanup_failure', dedupeKey: cloneId,
+        message: `Voice clone ${cloneId} has an ambiguous private sample upload`,
+        context: { publisherId: user.id, samplePath: path, action: 'Inspect the existing object; never overwrite it.' },
+      })
       return failed.row ? failResponse(service, failed.row, 502, 'Voice sample upload failed. Please try again.')
         : NextResponse.json({ error: 'Voice sample upload failed. Please try again.' }, { status: 502 })
     }
     const persisted = await transition(service, cloneId, user.id,
-      { status: 'registering', marker: VOICE_CLONE_CREATION_MARKER, provider: null, path: null },
-      { ref_audio_path: path })
+      { status: 'registering', marker: VOICE_CLONE_SAMPLE_UPLOAD_MARKER, provider: null, path: null },
+      { ref_audio_path: path, error_message: VOICE_CLONE_CREATION_MARKER })
     if (!persisted.row) {
       const failed = await transition(service, cloneId, user.id,
-        { status: 'registering', marker: VOICE_CLONE_CREATION_MARKER, provider: null, path: null },
+        { status: 'registering', marker: VOICE_CLONE_SAMPLE_UPLOAD_MARKER, provider: null, path: null },
         { status: 'failed', ref_audio_path: path, error_code: 'provider', error_message: 'sample_cleanup_required' })
       if (failed.row) await cleanup(service, failed.row)
       else await opsLifecycle(service, row, 'sample coordinate persistence', persisted.error ?? failed.error)

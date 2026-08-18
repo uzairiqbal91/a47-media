@@ -27,6 +27,8 @@ let releaseInsert: (() => void) | null = null
 let notifyExistingSelect: (() => void) | null = null
 let providerClaimBarrier = false
 let providerClaimWaiters: Array<() => void> = []
+let sampleClaimBarrier = false
+let sampleClaimWaiters: Array<() => void> = []
 let creditProof: Record<string, unknown> | null = null
 let creditProofError: { message: string } | null = null
 let deductResult: { data: number | null; error: { message: string } | null } = { data: 25, error: null }
@@ -133,7 +135,10 @@ const serviceClient = {
   rpc: (...args: unknown[]) => mockRpc(...args),
   storage: {
     from: (bucket: string) => ({
-      upload: async (path: string, bytes: Buffer) => {
+      upload: async (path: string, bytes: Buffer, options?: { upsert?: boolean }) => {
+        if (objects.has(`${bucket}/${path}`) && options?.upsert === false) {
+          return { error: { statusCode: 409, message: 'object already exists' } }
+        }
         objects.set(`${bucket}/${path}`, new Uint8Array(bytes))
         return { error: null }
       },
@@ -205,11 +210,31 @@ beforeEach(() => {
   notifyExistingSelect = null
   providerClaimBarrier = false
   providerClaimWaiters = []
+  sampleClaimBarrier = false
+  sampleClaimWaiters = []
   creditProof = null
   creditProofError = null
   deductResult = { data: 25, error: null }
   mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
   mockRpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+    if (name === 'claim_voice_clone_sample_upload') {
+      if (sampleClaimBarrier) {
+        await new Promise<void>((resolve) => {
+          sampleClaimWaiters.push(resolve)
+          if (sampleClaimWaiters.length === 2) for (const waiter of sampleClaimWaiters) waiter()
+        })
+      }
+      const row = rows.get(String(args.p_clone_id))
+      if (row && row.publisher_id === args.p_publisher_id
+        && row.status === 'registering'
+        && row.error_message === 'voice_clone_creation_started'
+        && !row.ref_audio_path
+        && !row.dashscope_voice_id) {
+        row.error_message = 'voice_clone_sample_upload_started'
+        return { data: true, error: null }
+      }
+      return { data: false, error: null }
+    }
     if (name === 'claim_voice_clone_provider_attempt') {
       if (providerClaimBarrier) {
         await new Promise<void>((resolve) => {
@@ -464,6 +489,54 @@ describe('POST /api/voices', () => {
     expect([first.status, second.status]).toContain(200)
     expect(mockRegister).toHaveBeenCalledTimes(1)
     expect(rows.get(CLONE_ID)).toMatchObject({ status: 'ready', credits_charged: 5 })
+  })
+
+  it('resumes an owned registering clone that crashed before its sample upload', async () => {
+    rows.set(CLONE_ID, cloneRow({ error_message: 'voice_clone_creation_started', ref_audio_path: null }))
+
+    const response = await POST(cloneRequest())
+
+    expect(response.status).toBe(200)
+    expect(rows.get(CLONE_ID)).toMatchObject({
+      status: 'ready',
+      ref_audio_path: `${USER_ID}/clones/${CLONE_ID}/original.mp3`,
+      credits_charged: 5,
+    })
+    expect(mockRegister).toHaveBeenCalledTimes(1)
+    expect(mockDeduct).toHaveBeenCalledTimes(1)
+  })
+
+  it('atomically admits one overlapping retry to upload a missing sample', async () => {
+    rows.set(CLONE_ID, cloneRow({ error_message: 'voice_clone_creation_started', ref_audio_path: null }))
+    sampleClaimBarrier = true
+
+    const [first, second] = await Promise.all([POST(cloneRequest()), POST(cloneRequest())])
+
+    expect([first.status, second.status]).toContain(200)
+    expect([first.status, second.status].filter((status) => status === 409 || status === 200)).toHaveLength(2)
+    expect(mockRegister).toHaveBeenCalledTimes(1)
+    expect(mockDeduct).toHaveBeenCalledTimes(1)
+    expect(objects.size).toBe(1)
+    expect(rows.get(CLONE_ID)?.status).toBe('ready')
+  })
+
+  it('never overwrites an existing object while resuming a missing-path clone', async () => {
+    const path = `${USER_ID}/clones/${CLONE_ID}/original.mp3`
+    rows.set(CLONE_ID, cloneRow({ error_message: 'voice_clone_creation_started', ref_audio_path: null }))
+    objects.set(`voice-clone-samples/${path}`, new Uint8Array([9, 9, 9]))
+
+    const response = await POST(cloneRequest())
+
+    expect(response.status).toBe(502)
+    expect([...objects.get(`voice-clone-samples/${path}`) ?? []]).toEqual([9, 9, 9])
+    expect(rows.get(CLONE_ID)).toMatchObject({
+      status: 'failed',
+      credits_charged: 0,
+      ref_audio_path: path,
+    })
+    expect(mockRegister).not.toHaveBeenCalled()
+    expect(mockDeduct).not.toHaveBeenCalled()
+    expect(mockOpsAlert).toHaveBeenCalled()
   })
 })
 

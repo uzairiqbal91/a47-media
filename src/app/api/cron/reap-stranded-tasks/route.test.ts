@@ -81,10 +81,16 @@ let voiceWrites: { id: unknown; update: Record<string, unknown>; matched: boolea
  * while counting in the wrong place.
  */
 let voiceWriteError: { message: string } | null = null
+/** Provider-attempt rows left by a hard crash after DashScope accepted the request. */
+let strandedCloneAttempts: Record<string, unknown>[] = []
 /** Calls to refundVoiceCredits, and what each returned. */
 const mockRefundVoice = vi.fn()
+const mockReportOps = vi.fn()
 vi.mock('@/lib/credits/refund-voice-credits', () => ({
   refundVoiceCredits: (...args: unknown[]) => mockRefundVoice(...args),
+}))
+vi.mock('@/lib/ops/report-ops-alert', () => ({
+  reportOpsAlert: (...args: unknown[]) => mockReportOps(...args),
 }))
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString()
@@ -206,6 +212,7 @@ function makeClient() {
           return builder
         },
         eq: chain('eq'),
+        is: chain('is'),
         in: chain('in'),
         lt: chain('lt'),
         lte: chain('lte'),
@@ -231,6 +238,17 @@ function makeClient() {
         },
         single: () => Promise.resolve({ data: singleRow(), error: null }),
         then: (onOk: (v: unknown) => unknown) => {
+          if (sweep.table === 'cloned_voices') {
+            let rows = strandedCloneAttempts
+            for (const filter of sweep.filters) {
+              if (filter.op === 'eq') rows = rows.filter((row) => row[filter.column] === filter.value)
+              if (filter.op === 'is') rows = rows.filter((row) => row[filter.column] === filter.value)
+              if (filter.op === 'lt') rows = rows.filter((row) => String(row[filter.column]) < String(filter.value))
+            }
+            const order = sweep.filters.find((f) => f.op === 'order' && f.column === 'updated_at')
+            if (order) rows = [...rows].sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
+            return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
+          }
           if (sweep.table === 'ai_voice_generations') {
             if (sweep.update) {
               // The mark-failed CAS: `.eq('id').in('status', [...])`. Matched against
@@ -364,8 +382,11 @@ beforeEach(() => {
   strandedVoiceStates = {}
   voiceWrites = []
   voiceWriteError = null
+  strandedCloneAttempts = []
   mockRefundVoice.mockReset()
   mockRefundVoice.mockResolvedValue(true)
+  mockReportOps.mockReset()
+  mockReportOps.mockResolvedValue(undefined)
   process.env.CRON_SECRET = SECRET
 })
 afterEach(() => {
@@ -1025,6 +1046,54 @@ describe('the reaper and the graphics queue (KTD4 / ENG-184)', () => {
  * leaves the row pending/processing with the user's credits gone. Every property
  * below was previously asserted only in comments.
  */
+describe('consumer voice-clone provider-attempt detection', () => {
+  it('alerts on a stale hard-crash-shaped provider attempt without waiting for another POST', async () => {
+    strandedCloneAttempts = [{
+      id: 'clone-hard-crash',
+      publisher_id: 'publisher-1',
+      preferred_name: 'a47_crashwindow',
+      status: 'registering',
+      error_message: 'provider_registration_started',
+      dashscope_voice_id: null,
+      updated_at: minutesAgo(20),
+    }, {
+      id: 'clone-still-live',
+      publisher_id: 'publisher-1',
+      preferred_name: 'a47_stilllive',
+      status: 'registering',
+      error_message: 'provider_registration_started',
+      dashscope_voice_id: null,
+      updated_at: minutesAgo(2),
+    }, {
+      id: 'clone-persisted',
+      publisher_id: 'publisher-1',
+      preferred_name: 'a47_persisted',
+      status: 'registering',
+      error_message: 'provider_registration_started',
+      dashscope_voice_id: 'provider-1',
+      updated_at: minutesAgo(20),
+    }]
+
+    const response = await GET(req(`Bearer ${SECRET}`))
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).reaped.cloneProviderAttemptsAlerted).toBe(1)
+    expect(mockReportOps).toHaveBeenCalledWith(expect.anything(), {
+      kind: 'voice_clone_provider_reconciliation',
+      dedupeKey: 'a47_crashwindow',
+      message: 'Provider enrollment a47_crashwindow requires reconciliation',
+      context: expect.objectContaining({
+        cloneId: 'clone-hard-crash',
+        publisherId: 'publisher-1',
+        preferredName: 'a47_crashwindow',
+        lifecycleMarker: 'provider_registration_started',
+        action: expect.stringMatching(/DashScope/),
+        runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
+      }),
+    })
+  })
+})
+
 describe('AI Voice stranded-generation sweep', () => {
   const voiceRow = (over: Record<string, unknown> = {}) => ({
     id: 'gen-1',

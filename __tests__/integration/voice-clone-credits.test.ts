@@ -197,6 +197,65 @@ describe('consumer voice clone credit migration', () => {
     expect(privileges).toEqual({ anon: false, authenticated: false, service_role: true })
   })
 
+  it('allows only service_role to execute the sample-upload claim RPC', async () => {
+    const { rows: [privileges] } = await asAdmin((db) => db.query<{
+      anon: boolean
+      authenticated: boolean
+      service_role: boolean
+    }>(
+      `SELECT
+         has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+         has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated,
+         has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_role
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.proname = 'claim_voice_clone_sample_upload'`,
+    ))
+    expect(privileges).toEqual({ anon: false, authenticated: false, service_role: true })
+  })
+
+  it('atomically grants one sample-upload claim while a concurrent caller waits', async () => {
+    const fixture = await asAdmin(async (db) => {
+      const publisherId = await seedUser(db)
+      const { rows: [clone] } = await db.query<{ id: string }>(
+        `INSERT INTO cloned_voices
+           (publisher_id, name, preferred_name, status, credits_charged, error_message)
+         VALUES ($1, 'Maya', 'a47_sample', 'registering', 0, 'voice_clone_creation_started')
+         RETURNING id`,
+        [publisherId],
+      )
+      return { publisherId, cloneId: clone.id }
+    })
+    const first = await getPool().connect()
+    const second = await getPool().connect()
+    try {
+      await first.query('BEGIN')
+      await first.query('SET LOCAL ROLE service_role')
+      await second.query('BEGIN')
+      await second.query('SET LOCAL ROLE service_role')
+      await first.query('SELECT id FROM cloned_voices WHERE id = $1 FOR UPDATE', [fixture.cloneId])
+      const waitingClaim = second.query<{ claim_voice_clone_sample_upload: boolean }>(
+        'SELECT claim_voice_clone_sample_upload($1, $2)',
+        [fixture.cloneId, fixture.publisherId],
+      )
+      const winner = await first.query<{ claim_voice_clone_sample_upload: boolean }>(
+        'SELECT claim_voice_clone_sample_upload($1, $2)',
+        [fixture.cloneId, fixture.publisherId],
+      )
+      await first.query('COMMIT')
+      const loser = await waitingClaim
+      expect(winner.rows[0].claim_voice_clone_sample_upload).toBe(true)
+      expect(loser.rows[0].claim_voice_clone_sample_upload).toBe(false)
+      expect((await second.query('SELECT error_message FROM cloned_voices WHERE id = $1', [fixture.cloneId])).rows[0])
+        .toEqual({ error_message: 'voice_clone_sample_upload_started' })
+    } finally {
+      await first.query('ROLLBACK').catch(() => {})
+      await second.query('ROLLBACK').catch(() => {})
+      first.release()
+      second.release()
+    }
+  })
+
   it('atomically grants one provider-attempt claim while a concurrent caller waits', async () => {
     const fixture = await asAdmin(async (db) => {
       const publisherId = await seedUser(db)

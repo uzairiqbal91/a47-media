@@ -17,6 +17,8 @@ lifecycle marker, known provider voice ID, and the required action.
 5. If no provider voice exists, move the clone to a controlled failed state and delete its owned sample.
    Resolve the alert only after provider, storage, row lifecycle, and ledger agree.
 
-Task 3's stale-clone reaper can select the exported lifecycle markers from
-`src/lib/ai/voice-clones.ts`. The post-provider/pre-coordinate-persistence crash window cannot be made
+The existing `reap-stranded-tasks` cron now detects stale provider-attempt markers and emits this alert
+without waiting for another POST. Task 3 overlaps only by consuming the exported lifecycle markers to
+reconcile ledger/provider/storage state and perform cleanup; it should reuse this detection surface
+rather than add a second scan. The post-provider/pre-coordinate-persistence crash window cannot be made
 fully idempotent until DashScope offers a supported deterministic-name lookup or create idempotency key.

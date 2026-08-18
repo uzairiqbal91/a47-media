@@ -3,6 +3,7 @@ export const VOICE_CLONE_MIN_SECONDS = 10
 export const VOICE_CLONE_MAX_SECONDS = 60
 export const VOICE_CLONE_MAX_BYTES = 10 * 1024 * 1024
 export const VOICE_CLONE_CREATION_MARKER = 'voice_clone_creation_started'
+export const VOICE_CLONE_SAMPLE_UPLOAD_MARKER = 'voice_clone_sample_upload_started'
 export const VOICE_CLONE_PROVIDER_ATTEMPT_MARKER = 'provider_registration_started'
 export const VOICE_CLONE_PROVIDER_SUCCEEDED_MARKER = 'provider_registration_succeeded'
 export const VOICE_CLONE_DEBIT_CONFIRMED_MARKER = 'voice_clone_debit_confirmed'
