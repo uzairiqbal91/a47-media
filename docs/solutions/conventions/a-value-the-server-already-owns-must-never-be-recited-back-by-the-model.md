@@ -555,8 +555,19 @@ with `reason: omitted_id` — the model omitted the id as newly instructed and t
 the run used exactly that article. The path that killed three consecutive runs the day before now
 completes without the model handling the identifier at all.
 
+That is one run, and it verifies the **server** half. The prompt half of this fix is unenforced by
+construction: the rescue backstops a *wrong* `article_id`, but nothing checks whether the model omits
+the id when told to, and nothing checks whether it relays `articleIdRescue` to the operator (the omit
+and relay instructions in `src/lib/agent/workspace-context.ts`). Both are requests — see
+[`a-prohibition-that-lives-only-in-prompt-text-is-a-request-not-a-constraint.md`](a-prohibition-that-lives-only-in-prompt-text-is-a-request-not-a-constraint.md),
+whose first data point is a tool-description prohibition ignored on its first live production run.
+
 ## Related
 
+- [A prohibition that lives only in prompt text is a request, not a constraint](a-prohibition-that-lives-only-in-prompt-text-is-a-request-not-a-constraint.md)
+  — the generalisation this incident is the worked example of: prompt text, input schema and
+  server-side derivation, priced by what disobedience costs. Read it before answering a wrong
+  argument with a sentence in a tool description.
 - [A raw function cannot cross the durable workflow step boundary](../integration-issues/workflow-devkit-step-arg-serialization-rejects-function-options.md)
   — the reason a repair hook was not on the table, and the source of the load-bearing constraint here:
   in this runtime a correction must be a *declaration*, not a callback. Read it before proposing any
