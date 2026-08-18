@@ -145,6 +145,11 @@ const STOCK = {
   text: 'Selamat pagi semua, ini ujian suara kami.',
   voice: { type: 'stock', model: 'ilmu-tts-v2', voiceId: 'voice_1' },
 }
+const LEGACY_STOCK = {
+  text: STOCK.text,
+  model: 'ilmu-tts-v2',
+  voiceId: 'voice_1',
+}
 const CLONE = {
   text: 'Selamat pagi.',
   voice: { type: 'clone', cloneId: 'clone-1' },
@@ -199,6 +204,52 @@ describe('POST /api/ai-voice', () => {
   it('rejects an unknown voice before any spend', async () => {
     const res = await POST(req({ ...STOCK, voice: { ...STOCK.voice, voiceId: 'voice_9' } }))
     expect(res.status).toBe(400)
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
+
+  it('normalizes the deployed legacy stock request into the typed stock path', async () => {
+    const res = await POST(req(LEGACY_STOCK))
+    expect(res.status).toBe(200)
+    expect(mockStudioSynthesis).toHaveBeenCalledWith(
+      LEGACY_STOCK.text,
+      { type: 'stock', voiceId: 'voice_1' },
+      expect.any(Number),
+    )
+    expect(inserted[0]).toMatchObject({
+      model: ILMU_TTS_MODEL,
+      voice_id: 'voice_1',
+      voice_label: 'Female 1',
+    })
+  })
+
+  it.each([
+    { text: 'Hi', cloneId: 'clone-1' },
+    { text: 'Hi', model: ILMU_TTS_MODEL, voiceId: 'voice_1', cloneId: 'clone-1' },
+    { text: 'Hi', model: ILMU_TTS_MODEL },
+    { text: 'Hi', voiceId: 'voice_1' },
+  ])('rejects malformed or clone-like legacy payload %# before lookup or spend', async (body) => {
+    const res = await POST(req(body))
+    expect(res.status).toBe(400)
+    expect(cloneFilters).toEqual([])
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
+
+  it.each(['dashscopeVoiceId', 'dashscope_voice_id', 'providerVoiceId'])(
+    'rejects a legacy stock payload carrying %s',
+    async (providerKey) => {
+      const res = await POST(req({ ...LEGACY_STOCK, [providerKey]: 'stolen-provider-id' }))
+      expect(res.status).toBe(400)
+      expect(inserted).toEqual([])
+      expect(mockRpc).not.toHaveBeenCalled()
+    },
+  )
+
+  it('rejects a canonical clone payload carrying a provider ID outside the selection', async () => {
+    const res = await POST(req({ ...CLONE, dashscopeVoiceId: 'stolen-provider-id' }))
+    expect(res.status).toBe(400)
+    expect(cloneFilters).toEqual([])
+    expect(inserted).toEqual([])
     expect(mockRpc).not.toHaveBeenCalled()
   })
 

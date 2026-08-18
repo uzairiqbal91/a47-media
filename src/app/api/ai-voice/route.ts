@@ -18,10 +18,8 @@ import {
   AI_VOICE_MAX_OUTPUT_BYTES,
   AI_VOICE_MODELS,
   AI_VOICE_SELECT_COLUMNS,
-  CLONE_GENERATION_CHUNK_CHARS,
-  CLONE_GENERATION_MAX_CHUNKS,
-  CLONE_GENERATION_MAX_INPUT_CHARS,
   ILMU_TTS_MODEL,
+  STUDIO_CLONE_LIMITS,
   SYNTHESIS_BUDGET_MS,
   billableWords,
   calculateVoiceCreditCost,
@@ -74,8 +72,8 @@ function classifyError(error: unknown): 'quota' | 'timeout' | 'provider' {
  * Deliberately fixed strings. The upstream provider's own error text used to be
  * interpolated straight into the 502 body and into `error_message`, which the
  * library renders — so vendor internals, and any text the provider echoed back,
- * reached the browser. The detailed message stays in `console.error` for
- * operators.
+ * reached the browser. Provider adapters log only fixed status/attempt/category
+ * metadata, never raw provider text or user input.
  */
 const USER_FACING_ERROR: Record<'quota' | 'timeout' | 'provider', string> = {
   quota: 'Voice generation is temporarily unavailable. Please try again shortly.',
@@ -115,11 +113,29 @@ function parseVoiceSelection(value: unknown): StudioVoiceSelection | null {
   return null
 }
 
-function cloneInputError(text: string): string | null {
-  if (text.length > CLONE_GENERATION_MAX_INPUT_CHARS) {
-    return `Text is ${text.length.toLocaleString()} characters — the cloned-voice limit is ${CLONE_GENERATION_MAX_INPUT_CHARS.toLocaleString()}.`
+function hasOnlyKeys(value: Record<string, unknown>, allowed: string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key))
+}
+
+function normalizeVoiceSelection(body: unknown): StudioVoiceSelection | null {
+  if (!isRecord(body)) return null
+
+  if ('voice' in body) {
+    if (!hasOnlyKeys(body, ['text', 'voice', 'wordCount'])) return null
+    return parseVoiceSelection(body.voice)
   }
-  if (chunkTextForTTS(text, CLONE_GENERATION_CHUNK_CHARS).length > CLONE_GENERATION_MAX_CHUNKS) {
+
+  if (!hasOnlyKeys(body, ['text', 'model', 'voiceId', 'wordCount'])) return null
+  return typeof body.model === 'string' && typeof body.voiceId === 'string'
+    ? { type: 'stock', model: body.model, voiceId: body.voiceId }
+    : null
+}
+
+function cloneInputError(text: string): string | null {
+  if (text.length > STUDIO_CLONE_LIMITS.maxInputChars) {
+    return `Text is ${text.length.toLocaleString()} characters — the cloned-voice limit is ${STUDIO_CLONE_LIMITS.maxInputChars.toLocaleString()}.`
+  }
+  if (chunkTextForTTS(text, STUDIO_CLONE_LIMITS.chunkChars).length > STUDIO_CLONE_LIMITS.maxChunks) {
     return 'That cloned-voice script needs too many audio segments. Try shorter paragraphs or sentences.'
   }
   return null
@@ -151,7 +167,7 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json().catch(() => null)
     const text = typeof body?.text === 'string' ? body.text.trim() : ''
-    const selection = parseVoiceSelection(body?.voice)
+    const selection = normalizeVoiceSelection(body)
 
     // ---- Validation, all BEFORE any spend --------------------------------
     if (!selection) {

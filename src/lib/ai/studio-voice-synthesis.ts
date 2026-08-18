@@ -1,13 +1,10 @@
-import { ILMU_TTS_MODEL } from './ai-voice-models'
+import {
+  ILMU_TTS_MODEL,
+  STUDIO_CLONE_LIMITS,
+} from './ai-voice-models'
 import { chunkTextForTTS, concatenateWavBuffers, parsePcmWav, wavDurationSec } from './audio-utils'
 import { synthesizeCloneSpeech } from './dashscope-tts'
 import { ilmuSynthesize } from './ilmu-tts'
-
-const CLONE_CHUNK_CHARS = 500
-const CLONE_MAX_INPUT_CHARS = 6_000
-const CLONE_MAX_CHUNKS = 10
-// The private ai-voice bucket allows 25 MiB. Keep one full MiB of upload headroom.
-const CLONE_MAX_OUTPUT_BYTES = 24 * 1_024 * 1_024
 
 export type ResolvedStudioVoice =
   | { type: 'stock'; voiceId: string }
@@ -76,12 +73,12 @@ export async function synthesizeStudioVoice(
     }
   }
 
-  if (text.length > CLONE_MAX_INPUT_CHARS) {
+  if (text.length > STUDIO_CLONE_LIMITS.maxInputChars) {
     throw new StudioVoiceSynthesisError('INPUT_LIMIT')
   }
 
-  const chunks = chunkTextForTTS(text, CLONE_CHUNK_CHARS)
-  if (chunks.length > CLONE_MAX_CHUNKS) {
+  const chunks = chunkTextForTTS(text, STUDIO_CLONE_LIMITS.chunkChars)
+  if (chunks.length > STUDIO_CLONE_LIMITS.maxChunks) {
     throw new StudioVoiceSynthesisError('CHUNK_LIMIT')
   }
 
@@ -115,7 +112,7 @@ export async function synthesizeStudioVoice(
     const prospectiveOutputBytes = buffers.length === 0
       ? audioBuffer.byteLength
       : 44 + combinedDataBytes
-    if (prospectiveOutputBytes > CLONE_MAX_OUTPUT_BYTES) {
+    if (prospectiveOutputBytes > STUDIO_CLONE_LIMITS.maxOutputBytes) {
       throw new StudioVoiceSynthesisError('OUTPUT_LIMIT')
     }
     buffers.push(audioBuffer)
@@ -127,7 +124,7 @@ export async function synthesizeStudioVoice(
   } catch {
     throw new StudioVoiceSynthesisError('INVALID_AUDIO')
   }
-  if (audio.byteLength > CLONE_MAX_OUTPUT_BYTES) {
+  if (audio.byteLength > STUDIO_CLONE_LIMITS.maxOutputBytes) {
     throw new StudioVoiceSynthesisError('OUTPUT_LIMIT')
   }
 

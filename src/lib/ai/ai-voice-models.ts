@@ -19,10 +19,14 @@ export const AI_VOICE_BUCKET = 'ai-voice'
 /** Mirrors the bucket's 25 MiB hard limit so oversized provider output never reaches upload. */
 export const AI_VOICE_MAX_OUTPUT_BYTES = 25 * 1_024 * 1_024
 
-/** Clone adapter limits, repeated at the route boundary so rejection happens before billing. */
-export const CLONE_GENERATION_MAX_INPUT_CHARS = 6_000
-export const CLONE_GENERATION_CHUNK_CHARS = 500
-export const CLONE_GENERATION_MAX_CHUNKS = 10
+/** Shared by the route's pre-debit validation and the synthesis adapter's defense in depth. */
+export const STUDIO_CLONE_LIMITS = {
+  maxInputChars: 6_000,
+  chunkChars: 500,
+  maxChunks: 10,
+  // One MiB below the bucket limit so WAV assembly/upload retains headroom.
+  maxOutputBytes: 24 * 1_024 * 1_024,
+} as const
 
 /**
  * Wall-clock the route may spend INSIDE the provider call, and the reason it is

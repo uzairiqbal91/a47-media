@@ -36,6 +36,20 @@ const FETCH_TIMEOUT_MS = 240_000
  */
 const MIN_ATTEMPT_MS = 15_000
 
+function httpFailureCategory(status: number): string {
+  if (status === 401) return 'authentication'
+  if (status === 402 || status === 403) return 'quota'
+  if (status === 429) return 'rate_limit'
+  if (status >= 500) return 'server'
+  return 'client'
+}
+
+function attemptFailureCategory(error: Error): string {
+  if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'timeout'
+  if (error.message.includes('[non-retryable]')) return 'non_retryable'
+  return 'retryable'
+}
+
 export type IlmuAudioFormat = 'mp3' | 'wav'
 
 export interface IlmuSynthesizeOptions {
@@ -128,8 +142,9 @@ export async function ilmuSynthesize(
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '')
-        // Truncate the upstream body — never log provider payloads verbatim.
-        console.error(`[ILMU TTS] API error ${response.status}: ${errorBody.slice(0, 200)}`)
+        console.error(
+          `[ILMU TTS] request failed (status=${response.status}, category=${httpFailureCategory(response.status)})`,
+        )
 
         if (response.status === 401) {
           throw new Error('[non-retryable] ILMU API key is invalid. Check your ILMU_API_KEY.')
@@ -184,7 +199,9 @@ export async function ilmuSynthesize(
       return buffer
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error))
-      console.error(`[ILMU TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed:`, lastError.message)
+      console.error(
+        `[ILMU TTS] attempt failed (attempt=${attempt + 1}/${MAX_RETRIES}, category=${attemptFailureCategory(lastError)})`,
+      )
 
       if (lastError.message.includes('[non-retryable]')) {
         throw lastError
