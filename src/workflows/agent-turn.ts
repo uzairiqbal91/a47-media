@@ -76,6 +76,7 @@ import {
   collectToolInputRejections,
   TOOL_INPUT_REJECTED,
   toolInputRejectedEventKey,
+  type ToolInputRejection,
 } from '@/lib/agent/durable/tool-input-rejections'
 
 const AGENT_MODEL = 'anthropic/claude-sonnet-4.5'
@@ -870,7 +871,7 @@ async function recordToolInputRejections(input: {
     }
   }
 
-  let rejections: readonly ReturnType<typeof collectToolInputRejections>[number][] = []
+  let rejections: readonly ToolInputRejection[] = []
   try {
     rejections = collectToolInputRejections(input.messages)
   } catch (error) {

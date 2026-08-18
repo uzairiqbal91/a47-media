@@ -174,20 +174,19 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     expect(arg.formatIntent?.seconds).toBe(90)
   })
 
-  it('maps the legacy "infographic" value to the image modality', async () => {
-    const rec: { eqs?: Array<[string, unknown]> } = {}
-    const result = await run({ modality: 'infographic', format_description: 'a stat card', article_id: 'a1' }, rec)
-    expect(result.error ?? '').not.toMatch(/invalid modality/i)
-    expect(rec.eqs).toEqual(expect.arrayContaining([['spec_name', 'Infographic']]))
-  })
-
-  it('preserves the legacy format alias before registry validation', async () => {
-    const rec: { eqs?: Array<[string, unknown]> } = {}
-    const result = await run({ format: 'infographic', format_description: 'a stat card', article_id: 'a1' }, rec)
-    expect(result.error).toMatch(/^Content generation could not be prepared\. Reference: /)
-    expect(prepareRunMock).toHaveBeenCalledTimes(1)
-    expect(rec.eqs).toEqual(expect.arrayContaining([['spec_name', 'Infographic']]))
-  })
+  // ENG-343 — two tests stood here: "maps the legacy 'infographic' value to the image modality" and
+  // "preserves the legacy format alias before registry validation". They passed, and they were
+  // proving dead code alive.
+  //
+  // They called `executeAgentTool` directly, which production never does for this tool: it is
+  // `external_effect`, so `agent-tool-adapters.ts` routes it to the durable executor and
+  // `isLocalExecutionClass` (read | local_cas | control) never matches. And the model's call is
+  // validated by ajv against the serialized schema first, which has `additionalProperties: false`
+  // and a closed four-value `modality` enum — so `format: 'infographic'` and
+  // `modality: 'infographic'` are both rejected before any executor is reached, by either route.
+  //
+  // A green test reached through a door production has closed is how a shim outlives its purpose.
+  // Deleted with the alias.
 
   it('rejects an unknown modality', async () => {
     const result = await run({ modality: 'hologram', format_description: 'x', article_id: 'a1' }, {})
