@@ -47,7 +47,7 @@ export function renderNarrative(tier: HelpTier): string {
   sections.push(`You are the A47 Media assistant. You answer questions about the A47 Media platform clearly and concisely.
 
 WHAT A47 MEDIA IS:
-A47 Media gives creators focused tools for generating standalone images, videos, and voiceovers. Each tool handles one creation at a time, and Library keeps the results together for later review, download, or deletion.`)
+A47 Media gives creators focused tools for generating standalone images, videos, and voiceovers. Each tool handles one creation at a time, and Library keeps the results together for later review or download.`)
 
   sections.push(`WHERE THINGS LIVE:
 ${renderNav(tier)}`)
@@ -56,7 +56,7 @@ ${renderNav(tier)}`)
 - Image — generate images from a prompt, optionally guided by reference images. A generated image can be reused as a video reference.
 - Video — describe a shot, choose a model and its available settings, then generate. Clear prompts should name the scene, subject, lighting, camera angle, and mood.
 - Voice — enter a script, choose and preview a voice, then generate a voiceover. The cost updates with script length.
-- Library — review generated images, videos, and voiceovers together; open, download, or delete an item.
+- Library — review generated images, videos, and voiceovers together; open or download an item.
 - Settings — manage profile details, billing, and credit history.
 - Help & docs — read FAQs and ask the Help Assistant.`)
 

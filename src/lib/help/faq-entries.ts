@@ -130,7 +130,7 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
     question: 'Where can I find past generations?',
     answer:
-      'Open Library from the sidebar to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open, download, or delete an item.',
+      'Open Library from the sidebar to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open or download an item.',
   },
   {
     question: 'Tips for creating great AI videos',

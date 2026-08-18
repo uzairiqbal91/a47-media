@@ -191,7 +191,7 @@ export function MediaLibrary() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
+    <div className="mx-auto w-full max-w-7xl">
       <div className="mb-6">
         <p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">Creative archive</p>
         <h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Library</h1>
@@ -229,7 +229,7 @@ export function MediaLibrary() {
           <VoicePanel key={voiceVersion} state={voice} onRetry={() => void loadTab('voice')} />
         </TabsContent>
       </Tabs>
-    </main>
+    </div>
   )
 }
 
