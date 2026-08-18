@@ -524,6 +524,317 @@ describe('production agent turn', () => {
   })
 })
 
+/**
+ * ENG-343 R5 — the rejection record.
+ *
+ * A schema-rejected tool call reaches no tool, so it produces no `tool_step_result`, and
+ * `buildStepResult` filters it out before `onStepEnd` fires. Before this, ~23% of tool steps were
+ * being rejected and NOTHING recorded a single one of them. These fixtures are the real message
+ * shapes: the assistant message keeps the invalid call with its parsed input, and the paired tool
+ * message carries the SDK's `error-text` result.
+ */
+const REJECTION_TEXT_PREFIX = 'Invalid input for tool generate_full_pipeline: '
+const VALIDATION_FAILURE = 'AI_TypeValidationError: Type validation failed'
+
+/** The exact template `createInvalidToolResult` puts in the messages, ajv fragment and all. */
+function rejectionText(ajvText: string, toolName = 'generate_full_pipeline'): string {
+  return `Invalid input for tool ${toolName}: ${VALIDATION_FAILURE}: Value: {"redacted":true}.\nError message: Error: ${ajvText}`
+}
+
+function rejectedCall(input: {
+  toolCallId: string
+  toolName?: string
+  args: Record<string, unknown> | string
+  errorText: string
+}) {
+  const toolName = input.toolName ?? 'generate_full_pipeline'
+  return [
+    {
+      role: 'assistant' as const,
+      content: [{
+        type: 'tool-call',
+        toolCallId: input.toolCallId,
+        toolName,
+        input: input.args,
+      }],
+    },
+    {
+      role: 'tool' as const,
+      content: [{
+        type: 'tool-result',
+        toolCallId: input.toolCallId,
+        toolName,
+        output: { type: 'error-text', value: input.errorText },
+      }],
+    },
+  ]
+}
+
+function streamReturning(messages: unknown[], steps: Partial<WorkflowAgentStep>[] = []) {
+  return vi.fn(async (input: { onStepEnd?: (step: WorkflowAgentStep) => Promise<void> }) => {
+    for (const overrides of steps) await input.onStepEnd?.(step(overrides))
+    return { messages, inputMessageCount: 1 }
+  }) as unknown as ProductionAgentRuntime['runAgentStream']
+}
+
+function rejectionEvents(api: ProductionAgentRuntime) {
+  return vi.mocked(api.appendEvent).mock.calls
+    .map(([event]) => event)
+    .filter((event) => event.eventType === 'tool_input_rejected')
+}
+
+describe('tool_input_rejected (ENG-343)', () => {
+  it('records one names-only row for a rejected call, with the offending key', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-1',
+        args: { modality: 'text', format_description: 'A short article' },
+        errorText: rejectionText("data must have required property 'text_kind'"),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = rejectionEvents(api)
+    expect(events).toHaveLength(1)
+    expect(events[0].eventKey).toBe(`${taskId}:tool_input_rejected:call-1`)
+    expect(events[0].toolCallId).toBe('call-1')
+    expect(events[0].metadata).toMatchObject({
+      toolName: 'generate_full_pipeline',
+      offendingKeys: ['text_kind'],
+      attempt: 1,
+    })
+    // The one thing these rows must never carry. The SDK's text embeds the whole rejected input.
+    expect(JSON.stringify(events[0].metadata)).not.toContain('Invalid input for tool')
+    expect(JSON.stringify(events[0].metadata)).not.toContain('redacted')
+  })
+
+  it('names a declared field the model got WRONG, not just a missing one', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-2',
+        args: { modality: 'article', format_description: 'A short article' },
+        errorText: rejectionText('data/modality must be equal to one of the allowed values'),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    expect(rejectionEvents(api)[0].metadata).toMatchObject({ offendingKeys: ['modality'] })
+  })
+
+  it('recovers the INVENTED key ajv refuses to name — the whole reason this record exists', async () => {
+    // `errorsText()` renders an additionalProperties failure as "data must NOT have additional
+    // properties" and drops `params.additionalProperty`. The key is recovered from the parsed input
+    // instead: whatever the tool does not declare.
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-3',
+        args: {
+          modality: 'text',
+          text_kind: 'article',
+          format_description: 'A short article',
+          angle_instructions: 'Conversational, four lessons.',
+        },
+        errorText: rejectionText('data must NOT have additional properties'),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const metadata = rejectionEvents(api)[0].metadata as { offendingKeys: string[] }
+    expect(metadata.offendingKeys).toEqual(['angle_instructions'])
+    // The VALUE of the invented key is operator prose and must not ride along with its name.
+    expect(JSON.stringify(metadata)).not.toContain('Conversational')
+  })
+
+  it('counts attempts per tool, and writes one row per call id', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning([
+        ...rejectedCall({
+          toolCallId: 'call-a',
+          args: { modality: 'text', format_description: 'x' },
+          errorText: rejectionText("data must have required property 'text_kind'"),
+        }),
+        ...rejectedCall({
+          toolCallId: 'call-b',
+          args: { modality: 'article', format_description: 'x' },
+          errorText: rejectionText('data/modality must be equal to one of the allowed values'),
+        }),
+      ]),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = rejectionEvents(api)
+    expect(events.map((event) => event.metadata.attempt)).toEqual([1, 2])
+    // Distinct, deterministic keys — the unique index on (task_id, event_key) is what makes a
+    // replayed turn update nothing rather than double-count.
+    expect(new Set(events.map((event) => event.eventKey)).size).toBe(2)
+    expect(events[1].eventKey).toBe(`${taskId}:tool_input_rejected:call-b`)
+  })
+
+  it('records an unparseable input as a FACT, with no invented key list', async () => {
+    // The SDK replaces an unparseable input with `{}` in the assistant message, so the SHAPE cannot
+    // distinguish "sent nothing" from "sent broken JSON". Only the error class can.
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-4',
+        args: {},
+        errorText: 'Invalid input for tool generate_full_pipeline: AI_JSONParseError: JSON parsing failed: Text: {"modality".\nError message: SyntaxError: Expected \',\' or \'}\'',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const metadata = rejectionEvents(api)[0].metadata
+    expect(metadata).toMatchObject({ inputUnparsed: true, attempt: 1 })
+    expect(metadata).not.toHaveProperty('offendingKeys')
+  })
+
+  it('bounds a 300-character invented key to 64 and flags the truncation', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-5',
+        args: { modality: 'text', text_kind: 'article', format_description: 'x', ['k'.repeat(300)]: 1 },
+        errorText: rejectionText('data must NOT have additional properties'),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const metadata = rejectionEvents(api)[0].metadata as { offendingKeys: string[]; keysTruncated: boolean }
+    expect(metadata.offendingKeys[0]).toHaveLength(64)
+    expect(metadata.keysTruncated).toBe(true)
+  })
+
+  it('caps 25 invented keys at 20 and flags it', async () => {
+    const invented = Object.fromEntries(
+      Array.from({ length: 25 }, (_unused, index) => [`invented_${index}`, index]),
+    )
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-6',
+        args: { modality: 'text', text_kind: 'article', format_description: 'x', ...invented },
+        errorText: rejectionText('data must NOT have additional properties'),
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const metadata = rejectionEvents(api)[0].metadata as { offendingKeys: string[]; keysTruncated: boolean }
+    expect(metadata.offendingKeys).toHaveLength(20)
+    expect(metadata.keysTruncated).toBe(true)
+  })
+
+  it('writes nothing for a turn with no rejections', async () => {
+    const api = runtime()
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    expect(rejectionEvents(api)).toHaveLength(0)
+  })
+
+  it('writes nothing for a tool result that merely FAILED — that is not a schema rejection', async () => {
+    // A tool that ran and returned an error already has a `tool_step_result` row. Counting it here
+    // would inflate the rejection rate with executions that reached the tool.
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-7',
+        args: { modality: 'text', text_kind: 'article', format_description: 'x' },
+        errorText: 'Content generation could not be prepared. Reference: abc123',
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    expect(rejectionEvents(api)).toHaveLength(0)
+  })
+
+  it('says so LOUDLY when the steps show rejections but the scan explains none', async () => {
+    // Everything here rests on an SDK message template nobody in this repo owns. Reword it and the
+    // scan goes quiet — and a run of clean zeros reads exactly like a fixed system. So the
+    // fingerprint the step telemetry CAN see becomes a row of its own when the scan finds nothing.
+    const api = runtime({
+      runAgentStream: streamReturning(
+        [{ role: 'user' as const, content: 'Write the story' }],
+        [
+          { stepNumber: 0, finishReason: 'tool-calls', toolResults: [] },
+          { stepNumber: 1, finishReason: 'tool-calls', toolResults: [] },
+        ],
+      ),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = rejectionEvents(api)
+    expect(events).toHaveLength(1)
+    expect(events[0].eventKey).toBe(`${taskId}:tool_input_rejected:could-not-observe`)
+    expect(events[0].metadata).toEqual({ couldNotObserve: true, fingerprintSteps: 2 })
+  })
+
+  it('does not raise could-not-observe when the scan DID explain the fingerprint', async () => {
+    const api = runtime({
+      runAgentStream: streamReturning(
+        rejectedCall({
+          toolCallId: 'call-8',
+          args: { modality: 'text', format_description: 'x' },
+          errorText: rejectionText("data must have required property 'text_kind'"),
+        }),
+        [{ stepNumber: 0, finishReason: 'tool-calls', toolResults: [] }],
+      ),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const events = rejectionEvents(api)
+    expect(events).toHaveLength(1)
+    expect(events[0].metadata).not.toHaveProperty('couldNotObserve')
+  })
+
+  it('R8: a throwing event store loses the record, never the turn', async () => {
+    // The trade this feature makes on purpose. A sustained event-store outage loses rows; it must
+    // not leave a task at `running` forever showing the operator a spinner (ENG-312's symptom).
+    const appendEvent = vi.fn(async (event: { eventType: string }) => {
+      if (event.eventType === 'tool_input_rejected') throw new Error('event store down')
+      return {}
+    })
+    const api = runtime({
+      appendEvent: appendEvent as unknown as ProductionAgentRuntime['appendEvent'],
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-9',
+        args: { modality: 'text', format_description: 'x' },
+        errorText: rejectionText("data must have required property 'text_kind'"),
+      })),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: api })).resolves.toMatchObject({ status: 'completed' })
+    expect(api.markTaskTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'completed' }),
+    )
+  })
+
+  it('never extracts a key name from the rejected input echoed in the error text', async () => {
+    // The SDK's message is `… Value: {the whole input} … Error message: <ajv text>`. Matching key
+    // patterns against the WHOLE string would copy the operator's own words into a row the
+    // workspace can read, dressed up as a field name.
+    const api = runtime({
+      runAgentStream: streamReturning(rejectedCall({
+        toolCallId: 'call-10',
+        args: { modality: 'text', text_kind: 'article', format_description: 'x' },
+        errorText: `Invalid input for tool generate_full_pipeline: ${VALIDATION_FAILURE}: Value: {"format_description":"data/secret_client_name must be equal to one of the allowed values, required property 'leaked_word'"}.\nError message: Error: data must NOT have additional properties`,
+      })),
+    })
+
+    await runProductionAgent({ taskId, runtime: api })
+
+    const serialized = JSON.stringify(rejectionEvents(api)[0].metadata)
+    expect(serialized).not.toContain('secret_client_name')
+    expect(serialized).not.toContain('leaked_word')
+    expect(REJECTION_TEXT_PREFIX.length).toBeGreaterThan(0)
+  })
+})
+
 describe('workflow tool adapters', () => {
   it('requires structured text intent on new pipeline calls and dispatches current tool version 2', async () => {
     const sendEffectCommand = vi.fn(async () => ({

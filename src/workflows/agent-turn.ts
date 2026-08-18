@@ -72,6 +72,11 @@ import {
   type WaitForSubmittedWorkflowEffect,
 } from './agent-tool-adapters'
 import { preferenceNapWorkflow } from './preference-nap'
+import {
+  collectToolInputRejections,
+  TOOL_INPUT_REJECTED,
+  toolInputRejectedEventKey,
+} from '@/lib/agent/durable/tool-input-rejections'
 
 const AGENT_MODEL = 'anthropic/claude-sonnet-4.5'
 const MAX_CONVERSATION_MESSAGES = 20
@@ -826,6 +831,85 @@ async function persistWorkflowStep(input: {
   return 1
 }
 
+/**
+ * ENG-343 R5/R8 — write one row per schema-rejected tool call, and never end a turn doing it.
+ *
+ * ORCHESTRATOR SCOPE, like the `rememberDeskHabitHandledInMessages` scan below it. `result.messages`
+ * is data the generator already holds; nothing here is passed into a `'use step'` call, which is the
+ * boundary a function crossed to take production chat down (ENG-312).
+ *
+ * BEST-EFFORT BY DESIGN, not by omission. `appendEvent` failures are logged and swallowed for the
+ * same reason the step telemetry's are: a telemetry row worth having is never worth a turn. So a
+ * sustained event-store outage loses records, not turns — which is the trade this feature is willing
+ * to make, and the reason the deliberate rejection probe is part of the verification rather than an
+ * inference from clean numbers.
+ *
+ * THE COULD-NOT-OBSERVE ARM IS THE POINT OF THE FUNCTION, not a nicety. Everything here rests on an
+ * SDK message template we do not own. If it is reworded, the scan silently finds nothing and the
+ * dashboards read as a fixed system. So a turn whose STEPS carried the rejection fingerprint
+ * (`finishReason: 'tool-calls'` with no tool activity) while the SCAN found nothing writes a row
+ * saying exactly that.
+ */
+async function recordToolInputRejections(input: {
+  runtime: ProductionAgentRuntime
+  task: ProductionTaskRow
+  messages: readonly unknown[]
+  fingerprintSteps: number
+}): Promise<void> {
+  const append = async (event: AppendTaskEventInput) => {
+    try {
+      await input.runtime.appendEvent(event)
+    } catch (error) {
+      // The error text is never logged: it embeds the whole rejected input, which is the operator's
+      // own words, and logs have a wider audience and a longer retention than the row does.
+      console.error('[agent-turn] tool rejection not recorded', {
+        taskId: input.task.id,
+        eventKey: event.eventKey,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  let rejections: readonly ReturnType<typeof collectToolInputRejections>[number][] = []
+  try {
+    rejections = collectToolInputRejections(input.messages)
+  } catch (error) {
+    console.error('[agent-turn] tool rejection scan failed', {
+      taskId: input.task.id,
+      error: error instanceof Error ? error.message : String(error),
+    })
+  }
+
+  for (const rejection of rejections) {
+    await append({
+      taskId: input.task.id,
+      workspaceId: input.task.workspaceId,
+      eventKey: toolInputRejectedEventKey(input.task.id, rejection.toolCallId),
+      eventType: TOOL_INPUT_REJECTED,
+      toolCallId: rejection.toolCallId,
+      metadata: {
+        toolName: rejection.toolName,
+        toolCallId: rejection.toolCallId,
+        attempt: rejection.attempt,
+        // Spread to nothing when empty, so a row carries a key only when it means something.
+        ...(rejection.offendingKeys.length > 0 ? { offendingKeys: [...rejection.offendingKeys] } : {}),
+        ...(rejection.inputUnparsed ? { inputUnparsed: true } : {}),
+        ...(rejection.keysTruncated ? { keysTruncated: true } : {}),
+      },
+    })
+  }
+
+  if (rejections.length === 0 && input.fingerprintSteps > 0) {
+    await append({
+      taskId: input.task.id,
+      workspaceId: input.task.workspaceId,
+      eventKey: toolInputRejectedEventKey(input.task.id, 'could-not-observe'),
+      eventType: TOOL_INPUT_REJECTED,
+      metadata: { couldNotObserve: true, fingerprintSteps: input.fingerprintSteps },
+    })
+  }
+}
+
 export function createProductionAgentRuntime(): ProductionAgentRuntime {
   return {
     bindWorkflowRun: (taskId, workflowRunId) =>
@@ -1042,11 +1126,19 @@ export async function runProductionAgent(input: {
     activeWindowStartedAt = runtime.now().getTime()
 
     let persistedAssistantCount = 0
+    // The rejection fingerprint, counted where it is visible. A step that asked for a tool and ran
+    // none is the ONLY signal the runtime gives that a call was thrown out — the invalid call itself
+    // is filtered out before this callback sees it. Counted here purely so the post-stream scan can
+    // notice it explained nothing.
+    let rejectionFingerprintSteps = 0
     const generationActivity = createGenerationActivityAccumulator()
     const result = await runtime.runAgentStream({
       ...loaded,
       writable: input.writable,
       onStepEnd: async (step) => {
+        if (step.finishReason === 'tool-calls' && toolActivityForStep(step).length === 0) {
+          rejectionFingerprintSteps += 1
+        }
         persistedAssistantCount += await persistWorkflowStep({
           runtime,
           task: loaded.task,
@@ -1100,6 +1192,12 @@ export async function runProductionAgent(input: {
         loaded.userInstruction,
       ).catch(() => null)
     }
+    await recordToolInputRejections({
+      runtime,
+      task: loaded.task,
+      messages: result.messages,
+      fingerprintSteps: rejectionFingerprintSteps,
+    })
     if (!rememberDeskHabitHandledInMessages(result.messages)) {
       await runtime.enqueuePreferenceNap({
         workspaceId: loaded.task.workspaceId,
