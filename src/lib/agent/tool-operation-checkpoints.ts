@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { recencyWindowReportSchema } from '@/lib/agent/recency-window-fields'
+import { sourceQualityReportSchema } from '@/lib/agent/source-quality-fields'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import type { AgentToolName } from './tool-registry-types'
@@ -96,11 +97,19 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
       // `persist_article`, or an in-flight turn dies on a field it never wrote. This schema is
       // `.strict()`, so the field ALSO has to be declared here in the same change that writes it.
       recency: recencyWindowReportSchema.optional(),
+      // ENG-276 R11 — declared on BOTH checkpoints, following the `recency` precedent directly above:
+      // `research` WRITES it and `persist_article` REBUILDS from it, and a field missing from either
+      // strict schema is deleted between the two while the prompt keeps pointing at it.
+      sourceQuality: sourceQualityReportSchema.optional(),
+      /** The run's searched-slot target, carried so the replayed note can size "thin" correctly. */
+      searchFillTarget: z.number().int().min(0).max(50).optional(),
     }).strict(),
     persist_article: z.object({
       articleId: checkpointId,
       researchPosture: researchPosture.optional(),
       recency: recencyWindowReportSchema.optional(),
+      sourceQuality: sourceQualityReportSchema.optional(),
+      searchFillTarget: z.number().int().min(0).max(50).optional(),
     }).strict(),
   },
   search_articles: {},

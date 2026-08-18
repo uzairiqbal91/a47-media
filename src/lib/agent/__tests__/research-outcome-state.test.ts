@@ -23,6 +23,18 @@ vi.mock('@/lib/agent/tool-policy', async (orig) => {
   const actual = await orig<typeof import('@/lib/agent/tool-policy')>()
   return { ...actual, assertToolEnabled: vi.fn(async () => {}) }
 })
+/**
+ * ENG-276 — a run whose quality gate removed nothing. Present on every success, so it belongs on
+ * every article fixture; a run where the gate DID fire is covered in the ENG-276 suites.
+ */
+const CLEAN_QUALITY = {
+  dropped_count: 0,
+  reasons: [] as const,
+  refill_ran: false,
+  refill_skipped_no_budget: false,
+  final_searched_count: 1,
+}
+
 const researchTopicMock = vi.fn()
 vi.mock('@/lib/ai/research-topic', () => ({
   researchTopicToArticle: (...a: unknown[]) => researchTopicMock(...a),
@@ -103,7 +115,7 @@ describe('U10 — research_topic records the outcome from server state', () => {
   it('carries an explicit evergreen posture into the direct research dispatcher', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
 
     await runResearch(createTurnResearchState(), {
@@ -119,7 +131,7 @@ describe('U10 — research_topic records the outcome from server state', () => {
   it('records the factual outcome when research ran and returned survivors', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     const turn = createTurnResearchState()
     expect(turn.outcome).toBeNull()
@@ -174,7 +186,7 @@ describe('U10 — research_topic records the outcome from server state', () => {
 
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     await runResearch(turn, { topic: 'verified topic A' })
     expect(turn.outcome).toBe('factual')
@@ -200,7 +212,7 @@ describe('ENG-334 U2 — research_topic records the article identity', () => {
   it('records the identity of a factual success', async () => {
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     const turn = createTurnResearchState()
     expect(turn.articleId).toBeNull()
@@ -220,7 +232,7 @@ describe('ENG-334 U2 — research_topic records the article identity', () => {
         title: 'T',
         summary: 'S',
         sources: [{ url: 'https://x.com/someone/status/1', title: 'Post', source_name: 'X' }],
-        pinned_urls: [], recency: TEST_RECENCY,
+        pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5,
         unverified_reason: 'social_only',
       },
     })
@@ -269,14 +281,14 @@ describe('ENG-334 U2 — research_topic records the article identity', () => {
 
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'A', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: ARTICLE_ID, title: 'A', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     await runResearch(turn, { topic: 'topic A' })
     expect(turn.articleId).toBe(ARTICLE_ID)
 
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: SECOND, title: 'B', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: SECOND, title: 'B', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     await runResearch(turn, { topic: 'topic B' })
 
@@ -287,7 +299,7 @@ describe('ENG-334 U2 — research_topic records the article identity', () => {
     const turn = createTurnResearchState()
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'A', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: ARTICLE_ID, title: 'A', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     await runResearch(turn, { topic: 'topic A' })
 
@@ -373,7 +385,7 @@ describe('U10 — the outcome is not writable from a tool argument (R21)', () =>
     // recorded outcome follows the RESEARCH RESULT, not the arguments.
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     const turn = createTurnResearchState()
 
@@ -430,7 +442,7 @@ describe('ENG-335 U7 — the recency window in the inline producer', () => {
       ok: true,
       article: {
         news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE],
-        pinned_urls: [], recency: TEST_RECENCY,
+        pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5,
       },
     }
   }

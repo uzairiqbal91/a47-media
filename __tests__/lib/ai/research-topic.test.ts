@@ -36,6 +36,7 @@ import {
   tavilySearch,
   searchWeb,
   buildSynthesisInput,
+  buildSourceBlock,
   selectCitedSurvivors,
   MAX_CITED_SOURCES,
   RESEARCH_SCORE_FLOOR,
@@ -83,6 +84,9 @@ function survivor(candidate: WebSource, over: Partial<VerifiedSource> = {}): Ver
     // ENG-135 U3: the evidence-contract marker every post-fix survivor carries.
     excerptVersion: 2,
     score: 8,
+    // ENG-276 KTD3 — the paid-placement scan's input. Defaults to the excerpt so a fixture that says
+    // nothing about paid placement reads as a clean page; a test that needs a hit overrides it.
+    headSlice: `verified excerpt for ${candidate.title}`,
     ...over,
   }
 }
@@ -1873,6 +1877,71 @@ Key facts: ${candidate.key_facts?.join('; ')}`
     expect(found).toContain('ZZ_TAVILY_KEY_FACTS_ZZ') // U3's drop reverted
   })
 
+  /**
+   * ENG-276 R7/KTD7 — the block's named fields, ENUMERATED.
+   *
+   * The sentinel test above proves no CANDIDATE field leaks in; this proves the count of named lines
+   * is the one we intend. They are different guards: a new field whose content the SERVER authors
+   * (like `Note:`) is invisible to the sentinel seeder, because the seeder walks the candidate's keys
+   * and a server-derived line has no candidate key to seed. Adding one is legitimate — and it must
+   * still be a deliberate, reviewed act rather than something that lands silently.
+   */
+  const NAMED_BLOCK_FIELDS = ['Title', 'Source', 'URL', 'Note', 'Summary']
+
+  it('the block has exactly the five NAMED fields — a sixth cannot appear silently', () => {
+    const pressRelease: WebSource = {
+      ...FULL_CANDIDATE,
+      url: 'https://www.prnewswire.com/news-releases/x',
+    }
+    const block = buildSourceBlock(
+      survivor(pressRelease, { excerpt: 'our verified text' }),
+      'our verified text',
+    )
+    const labels = block.split('\n').map((line) => line.split(':')[0])
+    expect(labels).toEqual(NAMED_BLOCK_FIELDS)
+  })
+
+  it('ENG-276 — `Note:` carries a SERVER-authored constant, not anything the page supplied', () => {
+    // What makes the fifth field a safe named exception: its content is selected by a closed enum
+    // the server derived from the URL's host, so a page cannot populate it and cannot choose it
+    // beyond the domain it is served from. The removed `Key facts:` line failed exactly this test —
+    // it carried a search provider's summary OF THE PAGE.
+    const pressRelease: WebSource = {
+      ...FULL_CANDIDATE,
+      url: 'https://www.businesswire.com/news/home/x',
+    }
+    const { candidate, sentinels } = seedTavilySentinels(pressRelease)
+    const block = buildSourceBlock(survivor(candidate, { excerpt: 'our verified text' }), 'corpus')
+    expect(block).toContain('Note: company press release')
+    for (const sentinel of sentinels) expect(block).not.toContain(sentinel)
+  })
+
+  it('an ORDINARY source\'s block is byte-identical to before — no empty Note line', () => {
+    // The label is emitted only when a class applies, so every piece already measured against the
+    // ENG-171 corpus produces the prompt it always did.
+    const block = buildSourceBlock(
+      survivor(FULL_CANDIDATE, { excerpt: 'our verified text' }),
+      'our verified text',
+    )
+    expect(block).not.toContain('Note:')
+    expect(block.split('\n').map((line) => line.split(':')[0])).toEqual(['Title', 'Source', 'URL', 'Summary'])
+  })
+
+  it('the page HEAD SLICE never reaches the writer, though it rides on the same struct', () => {
+    // ENG-276 KTD3 carries a raw slice of attacker-controlled page text on `VerifiedSource` for the
+    // paid scan. Every consumer builds from NAMED fields, so it is excluded by construction — this
+    // asserts the construction rather than trusting it.
+    const block = buildSourceBlock(
+      survivor(FULL_CANDIDATE, { excerpt: 'clean corpus', headSlice: 'ZZ_HEAD_SLICE_LEAK_ZZ' }),
+      'clean corpus',
+    )
+    expect(block).not.toContain('ZZ_HEAD_SLICE_LEAK_ZZ')
+    const input = buildSynthesisInput('t', [
+      survivor(FULL_CANDIDATE, { excerpt: 'clean corpus', headSlice: 'ZZ_HEAD_SLICE_LEAK_ZZ' }),
+    ])
+    expect(input).not.toContain('ZZ_HEAD_SLICE_LEAK_ZZ')
+  })
+
   it('a NEWLY ADDED candidate string field is covered without editing this test', () => {
     // Simulates tomorrow's field: the seeder walks the object's keys, so it is seeded and asserted
     // with no change here. Only a field added to the *fixture* and to the *block* would slip, which
@@ -2079,6 +2148,7 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
         excerptHash: `hash-${url}`,
         excerptVersion: 2,
         score: 10,
+        headSlice: excerpt,
       },
       thin: false,
       excerptChars: excerpt.length,
@@ -2305,6 +2375,7 @@ describe('ENG-176 U7 — every refusal names its cause, and none substitutes sea
       { ok: true as const, url: 'https://ok.example/a', source: {
           candidate: { title: 't', url: 'https://ok.example/a', source_name: 'ok.example' },
           finalUrl: 'https://ok.example/a', excerpt: 'read', excerptHash: 'h', excerptVersion: 2, score: 10,
+          headSlice: 'read',
         }, thin: false, excerptChars: 4, outboundLinks: [] },
       failedRead(PASTED, 'empty_body'),
     ])
@@ -2372,6 +2443,7 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
       excerptHash: `hash-${url}`,
       excerptVersion: 2,
       score: 10,
+      headSlice: excerpt,
     }
   }
 

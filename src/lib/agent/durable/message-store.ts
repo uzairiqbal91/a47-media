@@ -1,6 +1,8 @@
 import { createServiceClient } from '@/lib/supabase/service'
 import { z } from 'zod'
 
+import { SOURCE_CLASSES } from '@/lib/content/sources'
+
 export type AgentMessageRole = 'user' | 'agent' | 'system'
 export type AgentMessageStoreClient = Pick<Awaited<ReturnType<typeof createServiceClient>>, 'from'>
 
@@ -25,6 +27,11 @@ const sourceSchema = z.strictObject({
   title: z.string().max(500),
   source_name: z.string().max(200).optional(),
   published_date: z.string().max(100).optional(),
+  // ENG-276 R7/KTD7 — this object is STRICT and THROWS on an unknown key, so the field has to be
+  // declared here BEFORE any producer emits it, not in the same breath. Optional because a record
+  // written before the field existed must still replay, and because most sources carry no class at
+  // all — absent-field semantics, not a migration.
+  source_class: z.enum(SOURCE_CLASSES).optional(),
 })
 
 const safeResultSchema = z.strictObject({

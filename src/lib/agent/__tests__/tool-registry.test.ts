@@ -28,6 +28,10 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       title: 'Source',
       source_name: 'Example',
       published_date: '2026-08-18',
+      // ENG-276 R7/KTD7 — the structured label rides the citation projection, so it belongs in the
+      // shape the exhaustive contract suites below round-trip. A field declared in the schemas but
+      // absent from this fixture is one no layer is ever asked to preserve.
+      source_class: 'press_release',
     }],
     // ENG-335 R12 — the window report rides on every success, so it belongs in the shape the
     // exhaustive contract suites below round-trip.
@@ -39,6 +43,15 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       posture: 'current_news',
       forced_news: true,
       note: 'Nothing was published in the requested window; the search widened.',
+    },
+    // ENG-276 R8/R11 — the gate report rides on every success, for the same reason `recency` does.
+    source_quality: {
+      dropped_count: 2,
+      reasons: ['off_topic', 'paid_placement'],
+      refill_ran: true,
+      refill_skipped_no_budget: false,
+      final_searched_count: 3,
+      note: 'The source quality gate removed 2 sources before writing.',
     },
   },
   search_articles: {
@@ -663,6 +676,45 @@ describe('production agent tool registry', () => {
    * checkpoint written before this field still replays, which is what keeps an in-flight turn alive
    * across the deploy.
    */
+  /**
+   * ENG-276 R11/KTD10 — the gate report survives the durable checkpoint in BOTH directions.
+   *
+   * The `research` operation WRITES it and `persist_article` REBUILDS the block from it, and both
+   * schemas are `.strict()`. A field declared on only one is deleted between the two while the
+   * prompt keeps pointing at it — the ENG-217 failure, one ticket later.
+   */
+  it('carries the source-quality report through BOTH research checkpoints', () => {
+    const registration = getAgentToolRegistration('research_topic')!
+    const sourceQuality = {
+      dropped_count: 2,
+      reasons: ['off_topic', 'paid_placement'],
+      refill_ran: true,
+      refill_skipped_no_budget: false,
+      final_searched_count: 3,
+    }
+    const withReport = {
+      research: {
+        articleId: 'article-1',
+        sourceIds: ['source-1'],
+        researchPosture: 'current_news',
+        sourceQuality,
+        searchFillTarget: 5,
+      },
+      persist_article: {
+        articleId: 'article-1',
+        researchPosture: 'current_news',
+        sourceQuality,
+        searchFillTarget: 5,
+      },
+    }
+
+    for (const [operationKey, checkpoint] of Object.entries(withReport)) {
+      const contract = registration.operationCheckpoints[operationKey]!
+      expect(contract.schema.safeParse(checkpoint).success, operationKey).toBe(true)
+      expect(contract.renderSafeCheckpoint(checkpoint)).toEqual(checkpoint)
+    }
+  })
+
   it('carries the recency window through the research checkpoint', () => {
     const registration = getAgentToolRegistration('research_topic')!
     const recency = {
@@ -975,6 +1027,8 @@ describe('production agent tool registry', () => {
           title: 'Source',
           source_name: 'Example',
           published_date: '2026-08-18',
+          // ENG-276 — the declared label survives; the two undeclared keys beside it do not.
+          source_class: 'press_release',
           providerPayload: { raw: true },
           credentialLabel: 'internal',
         }],

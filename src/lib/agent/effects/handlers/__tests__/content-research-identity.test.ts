@@ -125,6 +125,18 @@ beforeEach(() => {
 })
 
 /** ENG-335 — every successful research result now carries the window it searched under. */
+/**
+ * ENG-276 — a run whose quality gate removed nothing. Present on every success, so it belongs on
+ * every article fixture; a run where the gate DID fire is covered in the ENG-276 suites.
+ */
+const CLEAN_QUALITY = {
+  dropped_count: 0,
+  reasons: [] as const,
+  refill_ran: false,
+  refill_skipped_no_budget: false,
+  final_searched_count: 1,
+}
+
 const TEST_RECENCY = {
   requested_days: 7,
   effective_days: 7,
@@ -143,7 +155,7 @@ describe('durable research — recording the article identity (ENG-334 U2)', () 
         title: 'DAP convention',
         summary: 'S',
         sources: [{ url: 'https://reuters.com/x', title: 'T' }],
-        pinned_urls: [], recency: TEST_RECENCY,
+        pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5,
       },
     })
 
@@ -170,14 +182,14 @@ describe('durable research — recording the article identity (ENG-334 U2)', () 
     const second = '2beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21'
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: RESEARCHED, title: 'A', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: RESEARCHED, title: 'A', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     await research()
     expect(dbState.saved).toMatchObject({ research: { articleId: RESEARCHED } })
 
     researchTopicMock.mockResolvedValueOnce({
       ok: true,
-      article: { news_id: second, title: 'B', summary: 'S', sources: [{ url: 'https://b.com' }], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: second, title: 'B', summary: 'S', sources: [{ url: 'https://b.com' }], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
     await research()
 
@@ -189,7 +201,7 @@ describe('durable research — recording the article identity (ENG-334 U2)', () 
     // `persistedTurnStateSchema`, this write would throw and no research would ever settle.
     researchTopicMock.mockResolvedValue({
       ok: true,
-      article: { news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [], recency: TEST_RECENCY },
+      article: { news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5 },
     })
 
     await expect(research()).resolves.toMatchObject({ articleId: RESEARCHED })
@@ -210,7 +222,7 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
       ok: true,
       article: {
         news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: 'https://a.com' }],
-        pinned_urls: [], recency: TEST_RECENCY,
+        pinned_urls: [], recency: TEST_RECENCY, source_quality: CLEAN_QUALITY, search_fill_target: 5,
       },
     }
   }
@@ -272,6 +284,8 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
       article: {
         news_id: RESEARCHED, title: 'T', summary: 'S', sources: [{ url: 'https://a.com' }], pinned_urls: [],
         recency: { ...TEST_RECENCY, requested_days: 2, effective_days: 30, widened: true },
+        source_quality: CLEAN_QUALITY,
+        search_fill_target: 5,
       },
     })
     seedTurnState('the latest on the malaysia DAP convention')
@@ -285,6 +299,12 @@ describe('ENG-335 U7 — the recency window in the durable producer', () => {
     researchTopicMock.mockResolvedValue(okResult())
     seedTurnState('the latest on the malaysia DAP convention')
 
-    await expect(research()).resolves.toMatchObject({ recency: TEST_RECENCY })
+    // ENG-276 — the checkpoint carries the gate report beside the window, in the camelCase the
+    // checkpoint schema uses. `persist_article` rebuilds BOTH blocks from it on replay.
+    await expect(research()).resolves.toMatchObject({
+      recency: TEST_RECENCY,
+      sourceQuality: CLEAN_QUALITY,
+      searchFillTarget: 5,
+    })
   })
 })

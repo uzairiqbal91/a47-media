@@ -14,7 +14,11 @@ import { LATEST_WINDOW_DAYS } from '@/lib/ai/recency-window'
 describe('research ranking weights (R7 / KTD5)', () => {
   it('every posture weighting sums to exactly 1', () => {
     for (const [posture, weights] of Object.entries(RESEARCH_RANKING_WEIGHTS)) {
-      const total = weights.recency + weights.authority + weights.depth
+      // ENG-276 — summed from the object's OWN VALUES, not from a hand-written list of component
+      // names. A fifth component added tomorrow is included the day it appears; the previous form
+      // (three named terms) silently stopped covering the table the moment `relevance` was added,
+      // and only failed at all because the remaining three no longer reached 1 on their own.
+      const total = Object.values(weights).reduce((sum, weight) => sum + weight, 0)
       expect(total, `${posture} weights must sum to 1`).toBeCloseTo(1, 10)
     }
   })

@@ -17,14 +17,25 @@
  * run without the research pipeline's fetch/judge mocks. Everything here is a pure function of a
  * `VerifiedSource` and a clock.
  *
- * ── What the score is made of (R7, R8, KTD5) ──
- * Three components, each in [0,1], combined by posture weights that sum to 1:
+ * ── What the score is made of (R7, R8, KTD5; ENG-276 R4/KTD6) ──
+ * Four components, each in [0,1], combined by posture weights that sum to 1:
  *   recency   — how far inside the effective window the publish date falls
  *   authority — STRUCTURAL signals only: a machine-readable date, a press-release wire, an
  *               aggregator, a primary/official domain. No outlet tier list of any kind (KD3).
  *   depth     — how much judged text the source actually yielded, on a log curve
+ *   relevance — ENG-276: whether the page is ABOUT the topic or merely mentions it. NULLABLE, and
+ *               that is the whole subtlety: a source whose relevance judge did not complete is
+ *               scored on the other three with their weights renormalized, never on a substituted
+ *               zero, because an outage on our side must not sink evidence that already cleared the
+ *               fail-closed substantiation gate (KTD5).
  * Every component is persisted alongside the window record (R10) so any citation's position can be
  * audited after the fact.
+ *
+ * ── What this module does NOT do (ENG-276 KD1/KTD4) ──
+ * It does not BLOCK on relevance. Clearly off-topic and paid-placement sources are removed upstream,
+ * in the gate that runs between verify and this call, and by the time an array reaches here every
+ * entry is one we intend to keep. The only removal here is R9's undated drop, which predates this
+ * ticket and is now audited by {@link undatedDropRecords}.
  */
 
 import { EXCERPT_MAX_CHARS, MIN_EXCERPT_CHARS } from '@/lib/content/source-budget'
@@ -38,9 +49,12 @@ import {
   PRESS_RELEASE_HOSTS,
   PRIMARY_SOURCE_SECOND_LEVELS,
   PRIMARY_SOURCE_SUFFIXES,
+  RELEVANCE_COMPONENT_SCORES,
   RESEARCH_RANKING_WEIGHTS,
   UNDATED_DROP_MAX_WINDOW_DAYS,
+  relevanceWeightRenormalized,
 } from '@/lib/ai/research-ranking-config'
+import { RELEVANCE_JUDGE_FAILED, type DroppedSourceRecord } from '@/lib/ai/source-quality-types'
 import type { SearchedSource } from '@/lib/ai/research-topic'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 
@@ -50,6 +64,15 @@ export type RankingComponents = Readonly<{
   recency: number
   authority: number
   depth: number
+  /**
+   * ENG-276 R4 — topic aboutness, or NULL when the relevance judge did not complete (KTD5).
+   *
+   * `null` rather than 0. A zero is a score, and a source nobody could judge has not scored zero on
+   * aboutness — it has no aboutness measurement at all. The distinction is load-bearing twice: the
+   * total is computed on renormalized weights when it is null, and the persisted audit record has to
+   * let ENG-338 exclude unjudged sources rather than treat them as maximally off-topic.
+   */
+  relevance: number | null
   total: number
   /** No usable publish date at all — the fact R9's partition and drop key off. */
   undated: boolean
@@ -113,6 +136,21 @@ function isNationalOfficialHost(host: string): boolean {
 }
 
 /**
+ * ENG-276 R4 — the relevance component, or null when there is no verdict to score (KTD5).
+ *
+ * A pure lookup, deliberately: the verdict is a closed enum decided by the judge and this function's
+ * only job is to price it. Anything that is not a scored verdict — `judge_failed` today, any future
+ * addition by construction — returns null and is handled by renormalization rather than by a guessed
+ * number, which is how a new enum member fails loudly instead of silently scoring 0.
+ */
+export function relevanceScore(source: SearchedSource): number | null {
+  const verdict = source.relevance?.verdict
+  if (verdict === undefined || verdict === RELEVANCE_JUDGE_FAILED) return null
+  const score = (RELEVANCE_COMPONENT_SCORES as Record<string, number | undefined>)[verdict]
+  return typeof score === 'number' ? score : null
+}
+
+/**
  * R8 — structural authority. Additive onto a neutral base and clamped, so an outlet that trips no
  * signal is neither rewarded nor punished for being one this codebase has never heard of.
  */
@@ -167,11 +205,24 @@ export function scoreSearchedSource(
   const recency = recencyScore(source, effectiveDays, now)
   const authority = authorityScore(source)
   const depth = depthScore(source)
+  const relevance = relevanceScore(source)
+
+  // ENG-276 KTD6 — an unjudged source is scored on the three components that DO exist, with their
+  // weights renormalized to sum to 1. Multiplying a null relevance by its weight (or substituting 0)
+  // would dock the source up to a fifth of its total for an outage on our side, quietly sinking every
+  // source in a run where the judge was down — which is the silent corpus-thinning KTD5 forbids.
+  const w = relevance === null ? relevanceWeightRenormalized(weights) : weights
+  const total = recency * w.recency
+    + authority * w.authority
+    + depth * w.depth
+    + (relevance === null ? 0 : relevance * weights.relevance)
+
   return {
     recency,
     authority,
     depth,
-    total: recency * weights.recency + authority * weights.authority + depth * weights.depth,
+    relevance,
+    total,
     undated: publishedAt(source) === null,
   }
 }
@@ -241,6 +292,8 @@ export type ResearchRecencySourceRecord = Readonly<{
   recency: number
   authority: number
   depth: number
+  /** ENG-276 — null when the relevance judge did not complete; ENG-338 must exclude, not floor. */
+  relevance: number | null
   total: number
   undated: boolean
 }>
@@ -258,7 +311,39 @@ export function researchRecencySourceRecords(
     recency: round4(source.ranking.recency),
     authority: round4(source.ranking.authority),
     depth: round4(source.ranking.depth),
+    relevance: source.ranking.relevance === null ? null : round4(source.ranking.relevance),
     total: round4(source.ranking.total),
     undated: source.ranking.undated,
   }))
+}
+
+/**
+ * ENG-276 KTD8 — the audit records for the survivors {@link rankSearchedSurvivors} silently removes.
+ *
+ * R9's undated drop has always existed and has never left a trace: a source vanished between verify
+ * and the cut with nothing in the persisted record to say it was ever returned, so "why is this
+ * article citing only two sources?" had no answer. That blind spot is closed HERE rather than by
+ * changing the ranker's return shape, because ENG-338 imports `rankSearchedSurvivors` as the exact
+ * production scorer and a widened signature would fork the study's copy from production's.
+ *
+ * Both functions ask the SAME `isDroppedUndated` predicate — one definition, two readers — so the
+ * records cannot drift from the removals they describe. A separate re-implementation of the
+ * condition is the shape that goes stale silently, and this repo has shipped that twice.
+ */
+export function undatedDropRecords(
+  sources: readonly SearchedSource[],
+  options: { posture: ResearchPosture; effectiveDays: WindowDays; now: Date },
+): DroppedSourceRecord[] {
+  const { posture, effectiveDays, now } = options
+  const records: DroppedSourceRecord[] = []
+  for (const source of sources) {
+    const ranking = scoreSearchedSource(source, posture, effectiveDays, now)
+    if (!isDroppedUndated(source, ranking, posture, effectiveDays)) continue
+    records.push({
+      url: source.finalUrl || source.candidate.url,
+      provider: source.provider,
+      reason: 'undated',
+    })
+  }
+  return records
 }
