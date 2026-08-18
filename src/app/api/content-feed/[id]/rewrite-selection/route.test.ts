@@ -352,7 +352,18 @@ describe('rewrite-selection caller guard (KTD8, R10)', () => {
    * cannot see them reports "human callers only" about a place it never looked. The ignore list is
    * build output and vendored code, which cannot be a caller we own.
    */
-  const IGNORED_DIRS = new Set(['node_modules', '.next', '.git', 'dist', 'build', 'coverage', 'design-ref', '.vercel'])
+  const IGNORED_DIRS = new Set([
+    'node_modules',
+    '.next',
+    '.git',
+    'dist',
+    'build',
+    'coverage',
+    'design-ref',
+    '.vercel',
+    '.worktrees',
+    'worktrees',
+  ])
   /** Any source form that can issue a fetch, not just the two this repo happens to use today. */
   const SCANNED_FILES = /\.(ts|tsx|js|jsx|mjs|cjs)$/
 

@@ -7,17 +7,18 @@ import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-model
 interface VoiceHistoryListProps {
   generations: AiVoiceGeneration[]
   voices: VoiceWithSample[]
-  onDelete: (id: string) => void
+  onDelete?: (id: string) => void
+  showHeading?: boolean
 }
 
-export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistoryListProps) {
+export function VoiceHistoryList({ generations, voices, onDelete, showHeading = true }: VoiceHistoryListProps) {
   // Declared above the empty-list early return — hooks cannot live after it.
   const [expired, setExpired] = useState<Record<string, boolean>>({})
 
   if (generations.length === 0) {
     return (
       <section className="border-t border-editorial-rule pt-6">
-        <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Library</div>
+        {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-2">Library</div>}
         <p className="text-sm text-muted-foreground">Your generated voiceovers appear here.</p>
       </section>
     )
@@ -27,25 +28,24 @@ export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistory
 
   return (
     <section className="border-t border-editorial-rule pt-6">
-      <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>
+      {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
       <ul className="space-y-4">
         {generations.map((g) => (
           <li key={g.id} className="border border-editorial-rule rounded-md p-3 lg:p-4">
             <div className="flex items-start justify-between gap-3">
-              {/* `min-w-0` so a long unbroken script truncates instead of pushing the
-                  delete control off a 320px screen. */}
               <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
                 {g.input_text}
               </p>
-              {/* R4 — 44px on touch, the original icon box from `lg` up. */}
-              <button
-                type="button"
-                aria-label="Delete generation"
-                onClick={() => onDelete(g.id)}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-destructive lg:h-auto lg:w-auto"
-              >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-              </button>
+              {onDelete && (
+                <button
+                  type="button"
+                  aria-label="Delete generation"
+                  onClick={() => onDelete(g.id)}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-destructive lg:h-auto lg:w-auto"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
             </div>
             <div className="mt-1 text-xs text-muted-foreground">
               {voiceLabel(g.voice_id)} · {g.word_count.toLocaleString()} words · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
@@ -65,7 +65,7 @@ export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistory
                   preload="none"
                   src={g.audioUrl}
                   onError={() => setExpired((e) => ({ ...e, [g.id]: true }))}
-                  className="h-9 w-full min-w-0"
+                  className="h-9 w-full"
                 />
                 <a
                   href={g.audioUrl}
@@ -73,7 +73,7 @@ export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistory
                   aria-label="Download MP3"
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-foreground lg:h-auto lg:w-auto"
                 >
-                  <Download className="h-4 w-4" aria-hidden="true" />
+                  <Download className="h-4 w-4" />
                 </a>
               </div>
             )}
