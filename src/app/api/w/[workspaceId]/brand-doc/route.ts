@@ -60,7 +60,14 @@ export async function GET(_request: NextRequest, { params }: Params) {
   // The unified identity (voice + visual identity + palette + reference gallery + APPROVED
   // guideline markdown) and the current structured guideline version, read in parallel.
   const [identity, currentGuidelineVersion, publisherRow] = await Promise.all([
-    loadBrandIdentity(workspaceId, client, { withImageBranding: true }),
+    // ENG-316 · KTD1 — `suppressGuidelineApprovalAlert`: this is the Brand TAB. Someone looking at
+    // a client's brand document is not a generation run, so a never-approved guideline must not
+    // raise the "the agent is generating without it" alert from here. The banner surfaces
+    // (Mission Control onboarding, the workspace view) carry that message instead.
+    loadBrandIdentity(workspaceId, client, {
+      withImageBranding: true,
+      suppressGuidelineApprovalAlert: true,
+    }),
     getCurrentGuidelineVersion(client, { workspaceId }),
     client
       .from('publishers')
