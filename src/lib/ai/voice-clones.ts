@@ -1,0 +1,114 @@
+export const VOICE_CLONE_COST = 5
+export const VOICE_CLONE_MIN_SECONDS = 10
+export const VOICE_CLONE_MAX_SECONDS = 60
+export const VOICE_CLONE_MAX_BYTES = 10 * 1024 * 1024
+
+export type StudioVoiceSelection =
+  | { type: 'stock'; model: string; voiceId: string }
+  | { type: 'clone'; cloneId: string }
+
+export type StudioCloneStatus = 'registering' | 'ready' | 'failed' | 'deleting'
+export type StudioCloneErrorCode =
+  | 'validation'
+  | 'provider'
+  | 'timeout'
+  | 'credit_indeterminate'
+  | null
+
+export interface StudioClonedVoice {
+  id: string
+  name: string
+  status: StudioCloneStatus
+  sampleDurationSeconds: number | null
+  sampleUrl: string | null
+  creditsCharged: number
+  creditsRefunded: boolean
+  errorCode: StudioCloneErrorCode
+  errorMessage: string | null
+  createdAt: string
+}
+
+export interface StudioClonedVoiceServerRow {
+  id: string
+  name: string
+  status: string
+  sample_duration_seconds: number | null
+  credits_charged: number
+  credits_refunded: boolean
+  error_code: string | null
+  created_at: string
+}
+
+const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Fits the provider's 16-character limit while retaining a 12-character base62
+ * namespace (~71 bits). Long division avoids a Node-only crypto dependency so the
+ * shared contract remains safe to import from client components.
+ */
+export function deriveCloneProviderName(cloneId: string): string {
+  if (!UUID_PATTERN.test(cloneId)) {
+    throw new Error('Clone id must be a valid UUID')
+  }
+
+  let hexadecimalDigits = cloneId.replaceAll('-', '').toLowerCase().split('').map((digit) =>
+    Number.parseInt(digit, 16),
+  )
+  let token = ''
+
+  for (let place = 0; place < 12; place += 1) {
+    const quotient: number[] = []
+    let remainder = 0
+    for (const digit of hexadecimalDigits) {
+      const value = remainder * 16 + digit
+      const nextDigit = Math.floor(value / BASE62.length)
+      remainder = value % BASE62.length
+      if (quotient.length > 0 || nextDigit > 0) quotient.push(nextDigit)
+    }
+    token = BASE62[remainder] + token
+    hexadecimalDigits = quotient
+  }
+
+  return `a47_${token}`
+}
+
+const ERROR_MESSAGES: Record<Exclude<StudioCloneErrorCode, null>, string> = {
+  validation: 'The voice sample could not be validated.',
+  provider: 'The voice provider could not create this clone.',
+  timeout: 'Voice cloning timed out. Please try again.',
+  credit_indeterminate: "We're checking your credit charge. Our team has been notified.",
+}
+
+function safeStatus(status: string): StudioCloneStatus {
+  return status === 'registering' || status === 'ready' || status === 'deleting'
+    ? status
+    : 'failed'
+}
+
+function safeErrorCode(errorCode: string | null): StudioCloneErrorCode {
+  return errorCode === 'validation' || errorCode === 'provider' || errorCode === 'timeout'
+    || errorCode === 'credit_indeterminate'
+    ? errorCode
+    : null
+}
+
+/** Maps only consumer-safe fields; raw provider errors, IDs, and object paths are ignored. */
+export function mapStudioClonedVoice(
+  row: StudioClonedVoiceServerRow,
+  sampleUrl: string | null,
+): StudioClonedVoice {
+  const errorCode = safeErrorCode(row.error_code)
+  return {
+    id: row.id,
+    name: row.name,
+    status: safeStatus(row.status),
+    sampleDurationSeconds: row.sample_duration_seconds,
+    sampleUrl,
+    creditsCharged: row.credits_charged,
+    creditsRefunded: row.credits_refunded,
+    errorCode,
+    errorMessage: errorCode ? ERROR_MESSAGES[errorCode] : null,
+    createdAt: row.created_at,
+  }
+}

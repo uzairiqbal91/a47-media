@@ -1,0 +1,236 @@
+import { afterAll, describe, expect, it } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import {
+  asAdmin,
+  asRole,
+  closePool,
+  pgErrorCode,
+  seedUser,
+} from './db'
+
+async function seedClone(status: 'failed' | 'ready' = 'failed', debitAmount = 5) {
+  return asAdmin(async (db) => {
+    const publisherId = await seedUser(db)
+    const { rows: [clone] } = await db.query<{ id: string }>(
+      `INSERT INTO cloned_voices
+         (publisher_id, name, preferred_name, status, credits_charged)
+       VALUES ($1, 'Maya', 'a47_clone', $2, 5)
+       RETURNING id`,
+      [publisherId, status],
+    )
+    await db.query(`INSERT INTO credits (publisher_id, balance) VALUES ($1, 20)`, [publisherId])
+    if (debitAmount > 0) {
+      await db.query(
+        `INSERT INTO credit_transactions
+           (publisher_id, type, amount, description, dedupe_id, balance_after)
+         VALUES ($1, 'deduction', $2, 'Voice clone creation', $3, 20)`,
+        [publisherId, -debitAmount, clone.id],
+      )
+    }
+    return { publisherId, cloneId: clone.id }
+  })
+}
+
+afterAll(closePool)
+
+describe('consumer voice clone credit migration', () => {
+  it('provisions the clone sample bucket privately and idempotently', async () => {
+    const sql = await readFile(join(
+      process.cwd(),
+      'supabase/infrastructure/20260818_ensure_voice_clone_samples_bucket.sql',
+    ), 'utf8')
+
+    const bucket = await asAdmin(async (db) => {
+      await db.query('BEGIN')
+      try {
+        await db.query('CREATE SCHEMA IF NOT EXISTS storage')
+        await db.query(`CREATE TABLE storage.buckets (
+          id text PRIMARY KEY,
+          name text NOT NULL,
+          public boolean NOT NULL,
+          file_size_limit bigint,
+          allowed_mime_types text[]
+        )`)
+        await db.query(sql)
+        await db.query(`UPDATE storage.buckets
+                           SET public = true, file_size_limit = 1, allowed_mime_types = ARRAY['text/plain']
+                         WHERE id = 'voice-clone-samples'`)
+        await db.query(sql)
+        const result = await db.query<{
+          public: boolean
+          file_size_limit: string
+          allowed_mime_types: string[]
+        }>(`SELECT public, file_size_limit, allowed_mime_types
+              FROM storage.buckets
+             WHERE id = 'voice-clone-samples'`)
+        return result.rows[0]
+      } finally {
+        await db.query('ROLLBACK')
+      }
+    })
+
+    expect(bucket).toEqual({
+      public: false,
+      file_size_limit: '10485760',
+      allowed_mime_types: [
+        'audio/wav',
+        'audio/x-wav',
+        'audio/mpeg',
+        'audio/mp4',
+        'audio/x-m4a',
+        'audio/webm',
+        'audio/aac',
+      ],
+    })
+  })
+
+  it('adds the billing fields, generation label, and non-ready deletion state', async () => {
+    const columns = await asAdmin((db) => db.query<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name
+         FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND (table_name, column_name) IN (
+            ('cloned_voices', 'credits_charged'),
+            ('cloned_voices', 'credits_refunded'),
+            ('cloned_voices', 'error_code'),
+            ('ai_voice_generations', 'voice_label')
+          )
+        ORDER BY table_name, column_name`,
+    ))
+    expect(columns.rows).toHaveLength(4)
+
+    const fixture = await seedClone()
+    const deleting = await asRole('service_role', fixture.publisherId, (db) =>
+      db.query(`UPDATE cloned_voices SET status = 'deleting' WHERE id = $1 RETURNING status`, [fixture.cloneId]),
+    )
+    expect(deleting.rows[0].status).toBe('deleting')
+  })
+
+  it('denies raw cloned_voices access to browser roles and leaves service access', async () => {
+    const { rows: [privileges] } = await asAdmin((db) => db.query<{
+      auth_select: boolean
+      auth_insert: boolean
+      auth_update: boolean
+      auth_delete: boolean
+      anon_select: boolean
+      service_select: boolean
+    }>(
+      `SELECT
+         has_table_privilege('authenticated', 'public.cloned_voices', 'SELECT') AS auth_select,
+         has_table_privilege('authenticated', 'public.cloned_voices', 'INSERT') AS auth_insert,
+         has_table_privilege('authenticated', 'public.cloned_voices', 'UPDATE') AS auth_update,
+         has_table_privilege('authenticated', 'public.cloned_voices', 'DELETE') AS auth_delete,
+         has_table_privilege('anon', 'public.cloned_voices', 'SELECT') AS anon_select,
+         has_table_privilege('service_role', 'public.cloned_voices', 'SELECT') AS service_select`,
+    ))
+
+    expect(privileges).toEqual({
+      auth_select: false,
+      auth_insert: false,
+      auth_update: false,
+      auth_delete: false,
+      anon_select: false,
+      service_select: true,
+    })
+
+    const fixture = await seedClone()
+    const error = await asRole('authenticated', fixture.publisherId, (db) =>
+      db.query('SELECT id FROM cloned_voices').then(() => null, (value) => value),
+    )
+    expect(pgErrorCode(error)).toBe('42501')
+  })
+
+  it('allows only service_role to execute the refund RPC', async () => {
+    const { rows: [privileges] } = await asAdmin((db) => db.query<{
+      anon: boolean
+      authenticated: boolean
+      service_role: boolean
+    }>(
+      `SELECT
+         has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+         has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated,
+         has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_role
+       FROM pg_proc p
+       JOIN pg_namespace n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'public' AND p.proname = 'refund_clone_credits'`,
+    ))
+    expect(privileges).toEqual({ anon: false, authenticated: false, service_role: true })
+  })
+
+  it('refunds the stored charge exactly once only when a matching debit exists', async () => {
+    const fixture = await seedClone()
+
+    const state = await asRole('service_role', fixture.publisherId, async (db) => {
+      const first = await db.query<{ refund_clone_credits: number }>(
+        `SELECT refund_clone_credits($1, 999, 'Voice clone refund', $2)`,
+        [fixture.publisherId, fixture.cloneId],
+      )
+      const clone = await db.query<{ credits_refunded: boolean }>(
+        `SELECT credits_refunded FROM cloned_voices WHERE id = $1`,
+        [fixture.cloneId],
+      )
+      const refund = await db.query<{ amount: number }>(
+        `SELECT amount FROM credit_transactions
+          WHERE publisher_id = $1 AND dedupe_id = $2 AND type = 'refund'`,
+        [fixture.publisherId, fixture.cloneId],
+      )
+      const replay = await db.query<{ refund_clone_credits: number }>(
+        `SELECT refund_clone_credits($1, 5, 'Voice clone refund', $2)`,
+        [fixture.publisherId, fixture.cloneId],
+      )
+      return {
+        firstBalance: first.rows[0].refund_clone_credits,
+        clone: clone.rows[0],
+        refunds: refund.rows,
+        replay: replay.rows[0].refund_clone_credits,
+      }
+    })
+    expect(state).toEqual({
+      firstBalance: 25,
+      clone: { credits_refunded: true },
+      refunds: [{ amount: 5 }],
+      replay: -1,
+    })
+  })
+
+  it('does not refund a ready clone observed by a stale reaper', async () => {
+    const fixture = await seedClone('ready')
+
+    const result = await asRole('service_role', fixture.publisherId, (db) =>
+      db.query<{ refund_clone_credits: number }>(
+        `SELECT refund_clone_credits($1, 5, 'stale timeout', $2)`,
+        [fixture.publisherId, fixture.cloneId],
+      ),
+    )
+    expect(result.rows[0].refund_clone_credits).toBe(-1)
+
+    const balance = await asAdmin((db) =>
+      db.query<{ balance: number }>('SELECT balance FROM credits WHERE publisher_id = $1', [fixture.publisherId]),
+    )
+    expect(balance.rows[0].balance).toBe(20)
+  })
+
+  it('fails atomically when the exact matching debit cannot be proven', async () => {
+    const fixture = await seedClone('failed', 4)
+
+    const error = await asRole('service_role', fixture.publisherId, (db) =>
+      db.query(`SELECT refund_clone_credits($1, 5, 'invalid refund', $2)`, [fixture.publisherId, fixture.cloneId])
+        .then(() => null, (value) => value),
+    )
+    expect((error as Error).message).toContain('Matching clone debit not found')
+
+    const state = await asAdmin(async (db) => {
+      const clone = await db.query<{ credits_refunded: boolean }>(
+        'SELECT credits_refunded FROM cloned_voices WHERE id = $1',
+        [fixture.cloneId],
+      )
+      const credits = await db.query<{ balance: number }>(
+        'SELECT balance FROM credits WHERE publisher_id = $1',
+        [fixture.publisherId],
+      )
+      return { refunded: clone.rows[0].credits_refunded, balance: credits.rows[0].balance }
+    })
+    expect(state).toEqual({ refunded: false, balance: 20 })
+  })
+})

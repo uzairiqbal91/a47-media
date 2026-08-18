@@ -408,7 +408,7 @@ export interface ContentOutput {
 // CLONED VOICE TYPE DEFINITIONS
 // ============================================
 
-export type ClonedVoiceStatus = 'registering' | 'ready' | 'failed'
+export type ClonedVoiceStatus = 'registering' | 'ready' | 'failed' | 'deleting'
 
 export interface ClonedVoice {
   id: string
@@ -421,6 +421,9 @@ export interface ClonedVoice {
   ref_audio_path: string | null        // Supabase storage path
   ref_text: string | null              // Transcript of reference audio
   sample_duration_seconds: number | null
+  credits_charged: number
+  credits_refunded: boolean
+  error_code: 'validation' | 'provider' | 'timeout' | 'credit_indeterminate' | null
   error_message: string | null
   created_at: string
   updated_at: string
@@ -1661,6 +1664,72 @@ export type Database = {
         }
         Relationships: []
       }
+      ai_voice_generations: {
+        Row: {
+          audio_url: string | null
+          char_count: number
+          completed_at: string | null
+          created_at: string
+          credits_charged: number
+          credits_refunded: boolean
+          duration_sec: number | null
+          error_code: string | null
+          error_message: string | null
+          id: string
+          input_text: string
+          model: string
+          publisher_id: string
+          status: string
+          storage_path: string | null
+          updated_at: string
+          voice_id: string
+          voice_label: string | null
+          word_count: number
+        }
+        Insert: {
+          audio_url?: string | null
+          char_count: number
+          completed_at?: string | null
+          created_at?: string
+          credits_charged?: number
+          credits_refunded?: boolean
+          duration_sec?: number | null
+          error_code?: string | null
+          error_message?: string | null
+          id?: string
+          input_text: string
+          model: string
+          publisher_id: string
+          status?: string
+          storage_path?: string | null
+          updated_at?: string
+          voice_id: string
+          voice_label?: string | null
+          word_count: number
+        }
+        Update: {
+          audio_url?: string | null
+          char_count?: number
+          completed_at?: string | null
+          created_at?: string
+          credits_charged?: number
+          credits_refunded?: boolean
+          duration_sec?: number | null
+          error_code?: string | null
+          error_message?: string | null
+          id?: string
+          input_text?: string
+          model?: string
+          publisher_id?: string
+          status?: string
+          storage_path?: string | null
+          updated_at?: string
+          voice_id?: string
+          voice_label?: string | null
+          word_count?: number
+        }
+        Relationships: []
+      }
       ai_video_generations: {
         Row: {
           account_index: number | null
@@ -2511,8 +2580,11 @@ export type Database = {
       cloned_voices: {
         Row: {
           created_at: string
+          credits_charged: number
+          credits_refunded: boolean
           dashscope_model: string
           dashscope_voice_id: string | null
+          error_code: string | null
           error_message: string | null
           id: string
           name: string
@@ -2526,8 +2598,11 @@ export type Database = {
         }
         Insert: {
           created_at?: string
+          credits_charged?: number
+          credits_refunded?: boolean
           dashscope_model?: string
           dashscope_voice_id?: string | null
+          error_code?: string | null
           error_message?: string | null
           id?: string
           name: string
@@ -2541,8 +2616,11 @@ export type Database = {
         }
         Update: {
           created_at?: string
+          credits_charged?: number
+          credits_refunded?: boolean
           dashscope_model?: string
           dashscope_voice_id?: string | null
+          error_code?: string | null
           error_message?: string | null
           id?: string
           name?: string
@@ -6031,6 +6109,15 @@ export type Database = {
         Args: {
           p_amount: number
           p_avatar_gen_id?: string
+          p_description?: string
+          p_publisher_id: string
+        }
+        Returns: number
+      }
+      refund_clone_credits: {
+        Args: {
+          p_amount: number
+          p_clone_id?: string
           p_description?: string
           p_publisher_id: string
         }
