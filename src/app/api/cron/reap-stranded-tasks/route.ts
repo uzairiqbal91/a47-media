@@ -35,7 +35,6 @@ import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { refundCloneCredits } from '@/lib/credits/refund-clone-credits'
 import { deleteDashScopeVoice, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import {
-  VOICE_CLONE_CREDIT_RECONCILIATION_MARKER,
   VOICE_CLONE_PROVIDER_ALERTED_MARKER,
   VOICE_CLONE_PROVIDER_ALERTING_MARKER,
   VOICE_CLONE_PROVIDER_ATTEMPT_MARKER,
@@ -162,6 +161,8 @@ const STRANDED_CLONE_BATCH = envInt('STRANDED_CLONE_BATCH', 25)
 const STRANDED_CLONE_CLAIM_LEASE_MS = 5 * 60 * 1000
 const VOICE_CLONE_TIMEOUT = 'clone_registration_timeout'
 const VOICE_CLONE_BUCKET = 'voice-clone-samples'
+const CLONE_CLEANUP_ITEM_MAX_MS = 15_000
+const CLONE_CLEANUP_HEADROOM_MS = 10_000
 
 type StrandedCloneClaim = {
   id: string
@@ -181,12 +182,52 @@ const STRANDED_ERROR =
   'Stranded: the function was killed before it could write a terminal status (usually the 300s ' +
   'serverless ceiling). Released automatically so it stops holding a concurrency slot.'
 
-function isStorageObjectNotFound(error: unknown): boolean {
-  const value = error as { status?: number; statusCode?: number | string; code?: string }
-  return value?.status === 404 || Number(value?.statusCode) === 404 || value?.code === 'not_found'
+async function deleteCloneSample(path: string, signal: AbortSignal): Promise<void> {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!supabaseUrl || !serviceKey) throw new Error('Supabase storage cleanup is not configured')
+
+  const response = await fetch(
+    `${supabaseUrl.replace(/\/$/, '')}/storage/v1/object/${encodeURIComponent(VOICE_CLONE_BUCKET)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${serviceKey}`,
+        'apikey': serviceKey,
+      },
+      body: JSON.stringify({ prefixes: [path] }),
+      signal,
+    },
+  )
+  if (response.ok) return
+
+  const text = await response.text().catch(() => '')
+  let body: { code?: unknown; resource?: unknown; message?: unknown } = {}
+  try { body = JSON.parse(text) } catch { /* non-JSON gateway/proxy body */ }
+  const exactResource = body.resource === path || body.resource === `${VOICE_CLONE_BUCKET}/${path}`
+  if (response.status === 404 && body.code === 'NoSuchKey' && body.message === 'Object not found' && exactResource) {
+    return
+  }
+  throw new Error(`Clone sample delete failed (${response.status}, ${String(body.code ?? 'unstructured')})`)
+}
+
+function cleanupController(deadlineMs: number): { controller: AbortController; cancel: () => void } {
+  const controller = new AbortController()
+  const delayMs = deadlineMs - Date.now()
+  if (delayMs <= 0) {
+    controller.abort(new Error('Voice clone cleanup deadline expired'))
+    return { controller, cancel: () => {} }
+  }
+  const timeout = setTimeout(
+    () => controller.abort(new Error('Voice clone cleanup deadline expired')),
+    delayMs,
+  )
+  return { controller, cancel: () => clearTimeout(timeout) }
 }
 
 export async function GET(request: NextRequest) {
+  const cronDeadlineMs = Date.now() + maxDuration * 1_000
   // The `!cronSecret` arm is the load-bearing half, and it is the repo's standing pattern (see
   // `chat-attachments-cleanup`, `feed-build`, `poll-postforme-posts`). Without it an UNSET
   // `CRON_SECRET` interpolates to the literal string `Bearer undefined`, which any caller can send —
@@ -593,23 +634,50 @@ export async function GET(request: NextRequest) {
   // Rows are independent and already leased. Running a bounded page concurrently keeps 25 provider
   // deletions inside this endpoint's 60-second budget instead of making their latencies additive.
   await Promise.all(((strandedClones ?? []) as StrandedCloneClaim[]).map(async (row) => {
-    let cleanupError: unknown = null
-
-    if (row.dashscope_voice_id) {
-      try {
-        await deleteDashScopeVoice(row.dashscope_voice_id)
-      } catch (error) {
-        if (!isDashScopeVoiceNotFound(error)) cleanupError = error
-      }
+    if (!row.debit_confirmed || row.credits_charged <= 0) {
+      cloneCreditUnconfirmed++
+      await reportOpsAlert(client, {
+        kind: 'voice_clone_credit_reconciliation',
+        dedupeKey: row.id,
+        message: `Voice clone ${row.id} was returned by the paid-recovery claim without debit proof`,
+        context: {
+          publisherId: row.publisher_id,
+          amount: row.credits_charged,
+          phase: 'interrupted-registration-reap-claim',
+        },
+      })
+      return
     }
 
-    if (row.ref_audio_path) {
-      if (!row.ref_audio_path.startsWith(`${row.publisher_id}/`)) {
-        cleanupError ??= new Error('Sample path is outside the publisher prefix')
-      } else {
-        const removed = await client.storage.from(VOICE_CLONE_BUCKET).remove([row.ref_audio_path])
-        if (removed.error && !isStorageObjectNotFound(removed.error)) cleanupError ??= removed.error
+    let cleanupError: unknown = null
+    const cleanupDeadlineMs = Math.min(
+      cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+      Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+    )
+    const { controller, cancel } = cleanupController(cleanupDeadlineMs)
+
+    try {
+      if (row.dashscope_voice_id) {
+        try {
+          await deleteDashScopeVoice(row.dashscope_voice_id, { signal: controller.signal })
+        } catch (error) {
+          if (!isDashScopeVoiceNotFound(error)) cleanupError = error
+        }
       }
+
+      if (row.ref_audio_path) {
+        if (!row.ref_audio_path.startsWith(`${row.publisher_id}/`)) {
+          cleanupError ??= new Error('Sample path is outside the publisher prefix')
+        } else {
+          try {
+            await deleteCloneSample(row.ref_audio_path, controller.signal)
+          } catch (error) {
+            cleanupError ??= error
+          }
+        }
+      }
+    } finally {
+      cancel()
     }
 
     if (cleanupError) {
@@ -628,38 +696,42 @@ export async function GET(request: NextRequest) {
       return
     }
 
-    const charged = row.credits_charged ?? 0
-    const needsRefund = !row.credits_refunded && charged > 0
-    let errorCode = 'timeout'
-    let errorMessage = VOICE_CLONE_TIMEOUT
-
-    if (needsRefund && !row.debit_confirmed) {
-      const alerted = await reportOpsAlert(client, {
-        kind: 'voice_clone_credit_reconciliation',
-        dedupeKey: row.id,
-        message: `Voice clone ${row.id} has an unconfirmed stored charge`,
-        context: { publisherId: row.publisher_id, amount: charged, phase: 'interrupted-registration-reap' },
-      })
-      if (!alerted) return
-      cloneCreditUnconfirmed++
-      errorCode = 'credit_indeterminate'
-      errorMessage = VOICE_CLONE_CREDIT_RECONCILIATION_MARKER
-    } else if (needsRefund) {
-      const refunded = await refundCloneCredits(client, row.id, row.publisher_id, charged, 'timeout')
-      if (!refunded) {
+    if (!row.credits_refunded) {
+      const refundOutcome = await refundCloneCredits(
+        client,
+        row.id,
+        row.publisher_id,
+        row.credits_charged,
+        'timeout',
+      )
+      if (refundOutcome === 'not_chargeable') {
+        await reportOpsAlert(client, {
+          kind: 'voice_clone_credit_reconciliation',
+          dedupeKey: row.id,
+          message: `Voice clone ${row.id} became non-chargeable during paid recovery`,
+          context: {
+            publisherId: row.publisher_id,
+            amount: row.credits_charged,
+            phase: 'interrupted-registration-refund',
+          },
+        })
+        cloneRefundFailed++
+        return
+      }
+      if (refundOutcome === 'failed') {
         // refundCloneCredits has already emitted the durable refund-failure alert. Keeping the lease
         // marker makes the row reclaimable after expiry without exposing it as successfully closed.
         cloneRefundFailed++
         return
       }
-      cloneRefunded++
+      if (refundOutcome === 'refunded') cloneRefunded++
     }
 
     const { data: finalized, error: finishError } = await client
       .from('cloned_voices')
       .update({
-        error_code: errorCode,
-        error_message: errorMessage,
+        error_code: 'timeout',
+        error_message: VOICE_CLONE_TIMEOUT,
         dashscope_voice_id: null,
         ref_audio_path: null,
         updated_at: new Date().toISOString(),

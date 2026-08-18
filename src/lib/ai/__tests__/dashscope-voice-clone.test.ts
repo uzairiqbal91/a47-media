@@ -33,9 +33,28 @@ describe('registerVoiceClone deadline', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('classifies a confirmed provider 404 as voice-not-found', async () => {
-    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'absent' } as Response)
+  it('classifies only the structured DashScope missing-voice code as absence', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: async () => JSON.stringify({ code: 'BadRequest.VoiceNotFound', message: "Voice 'provider-1' not found." }),
+    } as Response)
     await expect(deleteDashScopeVoice('provider-1')).rejects.toMatchObject({ code: 'VOICE_NOT_FOUND' })
+  })
+
+  it('keeps a generic HTTP 404 fatal instead of treating a bad route or gateway as voice absence', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => '<html>gateway route not found</html>',
+    } as Response)
+    await expect(deleteDashScopeVoice('provider-1')).rejects.toMatchObject({ code: 'PROVIDER' })
+  })
+
+  it('threads the caller abort signal into provider deletion', async () => {
+    const controller = new AbortController()
+    await deleteDashScopeVoice('provider-1', { signal: controller.signal })
+    expect(vi.mocked(fetch).mock.calls[0][1]).toEqual(expect.objectContaining({ signal: controller.signal }))
   })
 
   it('does not classify auth/config copy containing "not found" as voice-not-found', async () => {

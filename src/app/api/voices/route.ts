@@ -326,7 +326,8 @@ export async function POST(request: Request) {
       { status: 'registering', marker, provider: current.dashscope_voice_id, path: current.ref_audio_path },
       { status: 'failed', credits_charged: COST, error_code: 'provider', error_message: 'refund_required' })
     if (!failed.row) await opsLifecycle(service, current, `${phase} failure`, failed.error)
-    const refunded = await refundCloneCredits(service, cloneId, user.id, COST, phase)
+    const refundOutcome = await refundCloneCredits(service, cloneId, user.id, COST, phase)
+    const refunded = refundOutcome === 'refunded' || refundOutcome === 'already_refunded'
     if (!refunded) await reportRefundFailure(service, {
       dedupeKey: cloneId,
       message: `Confirmed voice clone debit still requires refund after ${phase}`,

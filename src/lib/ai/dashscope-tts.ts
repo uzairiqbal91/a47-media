@@ -516,7 +516,10 @@ export async function listDashScopeVoices(options?: {
 /**
  * Delete a cloned voice from DashScope.
  */
-export async function deleteDashScopeVoice(voiceId: string): Promise<string> {
+export async function deleteDashScopeVoice(
+  voiceId: string,
+  options: { signal?: AbortSignal } = {},
+): Promise<string> {
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
     throw new DashScopeVoiceCloneError('CONFIG', 'DASHSCOPE_API_KEY is not configured')
@@ -537,11 +540,16 @@ export async function deleteDashScopeVoice(voiceId: string): Promise<string> {
       'Authorization': `Bearer ${apiKey}`,
     },
     body: JSON.stringify(requestBody),
+    signal: options.signal,
   })
 
   if (!response.ok) {
     const errorBody = await response.text().catch(() => '')
-    if (response.status === 404) {
+    let providerCode: unknown
+    try { providerCode = JSON.parse(errorBody)?.code } catch { /* non-JSON gateway/proxy body */ }
+    // DashScope documents a missing/deleted voice as this exact structured 400 code. HTTP 404 alone
+    // can mean a bad endpoint, proxy, or regional route and must remain a fatal provider error.
+    if (response.status === 400 && providerCode === 'BadRequest.VoiceNotFound') {
       throw new DashScopeVoiceCloneError('VOICE_NOT_FOUND', 'DashScope voice does not exist.', response.status)
     }
     const code: DashScopeVoiceErrorCode = response.status === 401 || response.status === 403 ? 'AUTH' : 'PROVIDER'

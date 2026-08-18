@@ -327,31 +327,40 @@ describe('consumer voice clone credit migration', () => {
            (publisher_id, name, preferred_name, status, dashscope_voice_id, ref_audio_path,
             credits_charged, error_message, updated_at)
          VALUES
-           ($1, 'Pre-provider', 'a47_reap_pre', 'registering', NULL, $2, 0,
+           ($1, 'Pre-provider proven', 'a47_reap_pre_proven', 'registering', NULL, $2, 5,
             'voice_clone_creation_started', now() - interval '30 minutes'),
-           ($1, 'Provider', 'a47_reap_provider', 'registering', 'provider-1', $3, 5,
+           ($1, 'Pre-provider unproven', 'a47_reap_pre_unproven', 'registering', NULL, $3, 5,
+            'voice_clone_creation_started', now() - interval '30 minutes'),
+           ($1, 'Pre-provider zero', 'a47_reap_pre_zero', 'registering', NULL, $4, 0,
+            'voice_clone_creation_started', now() - interval '30 minutes'),
+           ($1, 'Provider', 'a47_reap_provider', 'registering', 'provider-1', $5, 5,
             'voice_clone_debit_confirmed', now() - interval '30 minutes'),
-           ($1, 'Uncertain', 'a47_reap_uncertain', 'registering', NULL, $4, 5,
+           ($1, 'Uncertain', 'a47_reap_uncertain', 'registering', NULL, $6, 5,
             'provider_registration_started', now() - interval '30 minutes'),
            ($1, 'Fresh', 'a47_reap_fresh', 'registering', NULL, NULL, 0,
             'voice_clone_creation_started', now()),
-           ($1, 'Ready', 'a47_reap_ready', 'ready', 'provider-ready', $5, 5,
+           ($1, 'Ready', 'a47_reap_ready', 'ready', 'provider-ready', $7, 5,
             NULL, now() - interval '30 minutes')
          RETURNING id, preferred_name`,
         [
           publisherId,
-          `${publisherId}/clones/pre/original.mp3`,
+          `${publisherId}/clones/pre-proven/original.mp3`,
+          `${publisherId}/clones/pre-unproven/original.mp3`,
+          `${publisherId}/clones/pre-zero/original.mp3`,
           `${publisherId}/clones/provider/original.mp3`,
           `${publisherId}/clones/uncertain/original.mp3`,
           `${publisherId}/clones/ready/original.mp3`,
         ],
       )
+      const preProven = rows.find((row) => row.preferred_name === 'a47_reap_pre_proven')!
       const provider = rows.find((row) => row.preferred_name === 'a47_reap_provider')!
       await db.query(
         `INSERT INTO credit_transactions
            (publisher_id, type, amount, description, dedupe_id, balance_after)
-         VALUES ($1, 'deduction', -5, 'Voice clone creation', $2, 20)`,
-        [publisherId, provider.id],
+         VALUES
+           ($1, 'deduction', -5, 'Voice clone creation', $2, 20),
+           ($1, 'deduction', -5, 'Voice clone creation', $3, 20)`,
+        [publisherId, preProven.id, provider.id],
       )
       return { publisherId, rows }
     })
@@ -371,15 +380,23 @@ describe('consumer voice clone credit migration', () => {
         `SELECT preferred_name, status
            FROM cloned_voices
           WHERE publisher_id = $1
-            AND preferred_name IN ('a47_reap_pre', 'a47_reap_provider')
+            AND preferred_name IN ('a47_reap_pre_proven', 'a47_reap_provider')
           ORDER BY preferred_name`,
         [fixture.publisherId],
       )
-      const untouched = await db.query<{ preferred_name: string; status: string; error_message: string | null }>(
-        `SELECT preferred_name, status, error_message
+      const untouched = await db.query<{
+        preferred_name: string
+        status: string
+        error_message: string | null
+        ref_audio_path: string | null
+      }>(
+        `SELECT preferred_name, status, error_message, ref_audio_path
            FROM cloned_voices
           WHERE publisher_id = $1
-            AND preferred_name IN ('a47_reap_uncertain', 'a47_reap_fresh', 'a47_reap_ready')
+            AND preferred_name IN (
+              'a47_reap_pre_unproven', 'a47_reap_pre_zero',
+              'a47_reap_uncertain', 'a47_reap_fresh', 'a47_reap_ready'
+            )
           ORDER BY preferred_name`,
         [fixture.publisherId],
       )
@@ -387,21 +404,38 @@ describe('consumer voice clone credit migration', () => {
     })
 
     expect(result.claimed).toEqual([
-      { preferred_name: 'a47_reap_pre', debit_confirmed: false },
+      { preferred_name: 'a47_reap_pre_proven', debit_confirmed: true },
       { preferred_name: 'a47_reap_provider', debit_confirmed: true },
     ])
     expect(result.claimedStates).toEqual([
-      { preferred_name: 'a47_reap_pre', status: 'failed' },
+      { preferred_name: 'a47_reap_pre_proven', status: 'failed' },
       { preferred_name: 'a47_reap_provider', status: 'failed' },
     ])
     expect(result.untouched).toEqual([
-      { preferred_name: 'a47_reap_fresh', status: 'registering', error_message: 'voice_clone_creation_started' },
-      { preferred_name: 'a47_reap_ready', status: 'ready', error_message: null },
-      { preferred_name: 'a47_reap_uncertain', status: 'registering', error_message: 'provider_registration_started' },
+      { preferred_name: 'a47_reap_fresh', status: 'registering', error_message: 'voice_clone_creation_started', ref_audio_path: null },
+      {
+        preferred_name: 'a47_reap_pre_unproven', status: 'registering',
+        error_message: 'voice_clone_creation_started',
+        ref_audio_path: `${fixture.publisherId}/clones/pre-unproven/original.mp3`,
+      },
+      {
+        preferred_name: 'a47_reap_pre_zero', status: 'registering',
+        error_message: 'voice_clone_creation_started',
+        ref_audio_path: `${fixture.publisherId}/clones/pre-zero/original.mp3`,
+      },
+      {
+        preferred_name: 'a47_reap_ready', status: 'ready', error_message: null,
+        ref_audio_path: `${fixture.publisherId}/clones/ready/original.mp3`,
+      },
+      {
+        preferred_name: 'a47_reap_uncertain', status: 'registering',
+        error_message: 'provider_registration_started',
+        ref_audio_path: `${fixture.publisherId}/clones/uncertain/original.mp3`,
+      },
     ])
   })
 
-  it('grants one stale clone reaper claim across concurrent callers', async () => {
+  it('uses SKIP LOCKED so concurrent reapers claim different eligible rows without waiting', async () => {
     const fixture = await asAdmin(async (db) => {
       // Integration fixtures intentionally survive their arranging connection. Close any eligible
       // rows from the preceding claim test so this test measures one shared target, not suite debris.
@@ -413,15 +447,31 @@ describe('consumer voice clone credit migration', () => {
                            'voice_clone_creation_started', 'voice_clone_sample_upload_started'
                          ))`)
       const publisherId = await seedUser(db)
-      const { rows: [clone] } = await db.query<{ id: string }>(
+      await db.query(`INSERT INTO credits (publisher_id, balance) VALUES ($1, 20)`, [publisherId])
+      const { rows: clones } = await db.query<{ id: string; preferred_name: string }>(
         `INSERT INTO cloned_voices
            (publisher_id, name, preferred_name, status, credits_charged, error_message, updated_at)
-         VALUES ($1, 'Maya', 'a47_reap_atomic', 'registering', 0,
-                 'voice_clone_creation_started', now() - interval '30 minutes')
-         RETURNING id`,
+         VALUES
+           ($1, 'Oldest', 'a47_reap_atomic_oldest', 'registering', 5,
+            'voice_clone_creation_started', now() - interval '40 minutes'),
+           ($1, 'Next', 'a47_reap_atomic_next', 'registering', 5,
+            'voice_clone_creation_started', now() - interval '30 minutes')
+         RETURNING id, preferred_name`,
         [publisherId],
       )
-      return { publisherId, cloneId: clone.id }
+      await db.query(
+        `INSERT INTO credit_transactions
+           (publisher_id, type, amount, description, dedupe_id, balance_after)
+         SELECT $1, 'deduction', -5, 'Voice clone creation', id, 20
+           FROM cloned_voices
+          WHERE id = ANY($2::uuid[])`,
+        [publisherId, clones.map((clone) => clone.id)],
+      )
+      return {
+        publisherId,
+        oldestId: clones.find((clone) => clone.preferred_name === 'a47_reap_atomic_oldest')!.id,
+        nextId: clones.find((clone) => clone.preferred_name === 'a47_reap_atomic_next')!.id,
+      }
     })
     const first = await getPool().connect()
     const second = await getPool().connect()
@@ -430,27 +480,22 @@ describe('consumer voice clone credit migration', () => {
       await first.query('SET LOCAL ROLE service_role')
       await second.query('BEGIN')
       await second.query('SET LOCAL ROLE service_role')
-      await first.query('SELECT id FROM cloned_voices WHERE id = $1 FOR UPDATE', [fixture.cloneId])
-      const waitingClaim = second.query(
+      await second.query(`SET LOCAL lock_timeout = '100ms'`)
+      await first.query('SELECT id FROM cloned_voices WHERE id = $1 FOR UPDATE', [fixture.oldestId])
+      const secondClaim = await second.query<{ id: string }>(
         `SELECT * FROM claim_stale_voice_clone_reaps(
            now() - interval '15 minutes', now() - interval '5 minutes', 25
          )`,
       )
-      const winner = await first.query(
+      const firstClaim = await first.query<{ id: string }>(
         `SELECT * FROM claim_stale_voice_clone_reaps(
            now() - interval '15 minutes', now() - interval '5 minutes', 25
          )`,
       )
-      await first.query('COMMIT')
-      const loser = await waitingClaim
-      expect(winner.rowCount).toBe(1)
-      expect(loser.rowCount).toBe(0)
-      const state = (await second.query<{ status: string; error_message: string }>(
-        'SELECT status, error_message FROM cloned_voices WHERE id = $1',
-        [fixture.cloneId],
-      )).rows[0]
-      expect(state.status).toBe('failed')
-      expect(state.error_message).toMatch(/^voice_clone_reaper_claimed:/)
+      expect(secondClaim.rows.map((row) => row.id)).toContain(fixture.nextId)
+      expect(secondClaim.rows.map((row) => row.id)).not.toContain(fixture.oldestId)
+      expect(firstClaim.rows.map((row) => row.id)).toContain(fixture.oldestId)
+      expect(firstClaim.rows.map((row) => row.id)).not.toContain(fixture.nextId)
     } finally {
       await first.query('ROLLBACK').catch(() => {})
       await second.query('ROLLBACK').catch(() => {})
@@ -459,16 +504,23 @@ describe('consumer voice clone credit migration', () => {
     }
   })
 
-  it('loses the claim when registration becomes ready while the reaper waits on its lock', async () => {
+  it('skips a locked eligible row that concurrently becomes ready', async () => {
     const fixture = await asAdmin(async (db) => {
       const publisherId = await seedUser(db)
+      await db.query(`INSERT INTO credits (publisher_id, balance) VALUES ($1, 20)`, [publisherId])
       const { rows: [clone] } = await db.query<{ id: string }>(
         `INSERT INTO cloned_voices
            (publisher_id, name, preferred_name, status, credits_charged, error_message, updated_at)
-         VALUES ($1, 'Maya', 'a47_reap_ready_race', 'registering', 0,
+         VALUES ($1, 'Maya', 'a47_reap_ready_race', 'registering', 5,
                  'voice_clone_creation_started', now() - interval '30 minutes')
          RETURNING id`,
         [publisherId],
+      )
+      await db.query(
+        `INSERT INTO credit_transactions
+           (publisher_id, type, amount, description, dedupe_id, balance_after)
+         VALUES ($1, 'deduction', -5, 'Voice clone creation', $2, 20)`,
+        [publisherId, clone.id],
       )
       return { publisherId, cloneId: clone.id }
     })
@@ -479,19 +531,19 @@ describe('consumer voice clone credit migration', () => {
       await registration.query('SET LOCAL ROLE service_role')
       await reaper.query('BEGIN')
       await reaper.query('SET LOCAL ROLE service_role')
+      await reaper.query(`SET LOCAL lock_timeout = '100ms'`)
       await registration.query('SELECT id FROM cloned_voices WHERE id = $1 FOR UPDATE', [fixture.cloneId])
-      const waitingClaim = reaper.query<{ id: string }>(
+      const claimed = await reaper.query<{ id: string }>(
         `SELECT * FROM claim_stale_voice_clone_reaps(
            now() - interval '15 minutes', now() - interval '5 minutes', 100
          )`,
       )
+      expect(claimed.rows.some((row) => row.id === fixture.cloneId)).toBe(false)
       await registration.query(
         `UPDATE cloned_voices SET status = 'ready', error_message = NULL WHERE id = $1`,
         [fixture.cloneId],
       )
       await registration.query('COMMIT')
-      const claimed = await waitingClaim
-      expect(claimed.rows.some((row) => row.id === fixture.cloneId)).toBe(false)
       expect((await reaper.query('SELECT status FROM cloned_voices WHERE id = $1', [fixture.cloneId])).rows[0].status)
         .toBe('ready')
     } finally {

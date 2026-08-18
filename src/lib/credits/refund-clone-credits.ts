@@ -1,6 +1,8 @@
 import { SupabaseClient } from '@supabase/supabase-js'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 
+export type CloneRefundOutcome = 'refunded' | 'already_refunded' | 'not_chargeable' | 'failed'
+
 /** Refunds a failed clone exactly once; creditsCharged must come from the stored clone row. */
 export async function refundCloneCredits(
   serviceClient: SupabaseClient,
@@ -8,8 +10,8 @@ export async function refundCloneCredits(
   publisherId: string,
   creditsCharged: number,
   reason: string,
-): Promise<boolean> {
-  if (creditsCharged <= 0) return false
+): Promise<CloneRefundOutcome> {
+  if (creditsCharged <= 0) return 'not_chargeable'
 
   try { // rpc-trycatch-ok: { error } is checked below; try guards a network throw
     const { data: newBalance, error } = await serviceClient.rpc('refund_clone_credits', {
@@ -33,9 +35,35 @@ export async function refundCloneCredits(
           error: error.message,
         },
       })
-      return false
+      return 'failed'
     }
-    return newBalance !== -1
+    if (newBalance !== -1) return 'refunded'
+
+    // `-1` means either another caller already completed the idempotent refund or the row was not
+    // eligible. Reload the server-owned flag so only the first case is treated as success.
+    const { data: clone, error: reloadError } = await serviceClient
+      .from('cloned_voices')
+      .select('credits_refunded, status')
+      .eq('id', cloneId)
+      .eq('publisher_id', publisherId)
+      .maybeSingle()
+    if (!reloadError && clone?.credits_refunded === true) return 'already_refunded'
+
+    console.error(`[refundCloneCredits] refund sentinel was not a completed refund for clone ${cloneId}:`, reloadError)
+    await reportRefundFailure(serviceClient, {
+      dedupeKey: cloneId,
+      message: `Voice clone refund of ${creditsCharged} credits remains incomplete — ${reason}`,
+      context: {
+        table: 'cloned_voices',
+        rpc: 'refund_clone_credits',
+        publisherId,
+        amount: creditsCharged,
+        reason,
+        status: clone?.status,
+        error: reloadError?.message ?? 'refund RPC returned ineligible sentinel',
+      },
+    })
+    return 'failed'
   } catch (error) {
     console.error(`[refundCloneCredits] refund of ${creditsCharged} for clone ${cloneId} threw:`, error)
     await reportRefundFailure(serviceClient, {
@@ -50,6 +78,6 @@ export async function refundCloneCredits(
         error: error instanceof Error ? error.message : String(error),
       },
     })
-    return false
+    return 'failed'
   }
 }

@@ -266,9 +266,9 @@ beforeEach(() => {
   mockDeleteProvider.mockResolvedValue('delete-request')
   mockRefundClone.mockImplementation(async (_client, cloneId: string) => {
     const row = rows.get(cloneId)
-    if (row?.status !== 'failed') return false
+    if (row?.status !== 'failed') return 'failed'
     row.credits_refunded = true
-    return true
+    return 'refunded'
   })
   mockReportFailure.mockResolvedValue(undefined)
   vi.spyOn(console, 'error').mockImplementation(() => {})

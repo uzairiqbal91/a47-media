@@ -26,23 +26,35 @@ BEGIN
     SELECT cv.id
       FROM public.cloned_voices AS cv
      WHERE (
-       cv.status = 'registering'
-       AND cv.updated_at < p_stale_before
-       AND (
-         cv.dashscope_voice_id IS NOT NULL
-         OR (
-           cv.dashscope_voice_id IS NULL
-           AND cv.error_message IN (
-             'voice_clone_creation_started',
-             'voice_clone_sample_upload_started'
+       (
+         cv.status = 'registering'
+         AND cv.updated_at < p_stale_before
+         AND (
+           cv.dashscope_voice_id IS NOT NULL
+           OR (
+             cv.dashscope_voice_id IS NULL
+             AND cv.error_message IN (
+               'voice_clone_creation_started',
+               'voice_clone_sample_upload_started'
+             )
            )
          )
+       ) OR (
+         cv.status = 'failed'
+         AND cv.error_message LIKE 'voice_clone_reaper_claimed:%'
+         AND cv.updated_at < p_claim_stale_before
        )
-     ) OR (
-       cv.status = 'failed'
-       AND cv.error_message LIKE 'voice_clone_reaper_claimed:%'
-       AND cv.updated_at < p_claim_stale_before
      )
+       -- A paid recovery may not mutate state or external assets until the exact debit is proven.
+       AND cv.credits_charged > 0
+       AND EXISTS (
+         SELECT 1
+           FROM public.credit_transactions AS ct
+          WHERE ct.publisher_id = cv.publisher_id
+            AND ct.type = 'deduction'
+            AND ct.dedupe_id = cv.id
+            AND ct.amount = -cv.credits_charged
+       )
      ORDER BY cv.updated_at ASC, cv.id ASC
      FOR UPDATE SKIP LOCKED
      LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 100)

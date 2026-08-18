@@ -86,12 +86,11 @@ let strandedCloneAttempts: Record<string, unknown>[] = []
 /** Rows visible to the atomic stale-registration claim. */
 let strandedCloneReaps: Record<string, unknown>[] = []
 let cloneFinishWrites: { id: unknown; update: Record<string, unknown>; matched: boolean }[] = []
-let cloneStorageRemovals: string[][] = []
-let cloneStorageError: Record<string, unknown> | null = null
 /** Calls to refundVoiceCredits, and what each returned. */
 const mockRefundVoice = vi.fn()
 const mockRefundClone = vi.fn()
 const mockDeleteCloneProvider = vi.fn()
+const mockStorageFetch = vi.fn()
 const mockReportOps = vi.fn()
 vi.mock('@/lib/credits/refund-voice-credits', () => ({
   refundVoiceCredits: (...args: unknown[]) => mockRefundVoice(...args),
@@ -169,6 +168,7 @@ function makeClient() {
             && String(row.error_message).startsWith('voice_clone_reaper_claimed:')
             && String(row.updated_at) < leaseBefore
           ))
+          .filter((row) => Number(row.credits_charged) > 0 && row.debit_confirmed === true)
           .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)) || String(a.id).localeCompare(String(b.id)))
           .slice(0, limit)
         const claimedAt = new Date().toISOString()
@@ -225,14 +225,6 @@ function makeClient() {
         }
       }
       return { data: null, error: { message: `unexpected RPC ${name}` } }
-    },
-    storage: {
-      from: () => ({
-        remove: async (paths: string[]) => {
-          cloneStorageRemovals.push(paths)
-          return { data: null, error: cloneStorageError }
-        },
-      }),
     },
     from(table: string) {
       const sweep: Sweep = { table, filters: [], update: null }
@@ -508,20 +500,27 @@ beforeEach(() => {
   strandedCloneAttempts = []
   strandedCloneReaps = []
   cloneFinishWrites = []
-  cloneStorageRemovals = []
-  cloneStorageError = null
   mockRefundVoice.mockReset()
   mockRefundVoice.mockResolvedValue(true)
   mockRefundClone.mockReset()
-  mockRefundClone.mockResolvedValue(true)
+  mockRefundClone.mockResolvedValue('refunded')
   mockDeleteCloneProvider.mockReset()
   mockDeleteCloneProvider.mockResolvedValue('request-1')
+  mockStorageFetch.mockReset()
+  mockStorageFetch.mockResolvedValue({ ok: true, status: 200, text: async () => '[]' })
+  vi.stubGlobal('fetch', mockStorageFetch)
   mockReportOps.mockReset()
   mockReportOps.mockResolvedValue(true)
   process.env.CRON_SECRET = SECRET
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key'
 })
 afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
   delete process.env.CRON_SECRET
+  delete process.env.NEXT_PUBLIC_SUPABASE_URL
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY
   delete process.env.STRANDED_GRAPHIC_MINUTES
   delete process.env.STRANDED_GRAPHIC_QUEUE_MINUTES
 })
@@ -1303,9 +1302,9 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     error_message: 'voice_clone_creation_started',
     dashscope_voice_id: null,
     ref_audio_path: 'pub-1/clones/clone-stale/original.mp3',
-    credits_charged: 0,
+    credits_charged: 5,
     credits_refunded: false,
-    debit_confirmed: false,
+    debit_confirmed: true,
     updated_at: minutesAgo(30),
     ...over,
   })
@@ -1345,13 +1344,22 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     // or a successful refund invalidates the reaper's timestamp fence before finalization.
     mockRefundClone.mockImplementationOnce(async () => {
       row.updated_at = new Date(Date.now() + 1_000).toISOString()
-      return true
+      return 'refunded'
     })
 
     const response = await run()
 
-    expect(mockDeleteCloneProvider).toHaveBeenCalledWith('provider-1')
-    expect(cloneStorageRemovals).toEqual([['pub-1/clones/clone-stale/original.mp3']])
+    expect(mockDeleteCloneProvider).toHaveBeenCalledWith('provider-1', expect.objectContaining({
+      signal: expect.any(AbortSignal),
+    }))
+    expect(mockStorageFetch).toHaveBeenCalledWith(
+      'https://project.supabase.co/storage/v1/object/voice-clone-samples',
+      expect.objectContaining({
+        method: 'DELETE',
+        signal: expect.any(AbortSignal),
+        body: JSON.stringify({ prefixes: ['pub-1/clones/clone-stale/original.mp3'] }),
+      }),
+    )
     expect(mockRefundClone).toHaveBeenCalledWith(expect.anything(), 'clone-stale', 'pub-1', 5, 'timeout')
     expect((await response.json()).reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneRefunded: 1 })
     expect(row).toMatchObject({ status: 'failed', error_code: 'timeout', error_message: 'clone_registration_timeout' })
@@ -1360,12 +1368,52 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
   it('treats provider and storage absence as idempotent cleanup success', async () => {
     strandedCloneReaps = [cloneRow({ dashscope_voice_id: 'already-gone' })]
     mockDeleteCloneProvider.mockRejectedValueOnce({ code: 'VOICE_NOT_FOUND' })
-    cloneStorageError = { statusCode: 404 }
+    mockStorageFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => JSON.stringify({
+        code: 'NoSuchKey',
+        resource: 'pub-1/clones/clone-stale/original.mp3',
+        message: 'Object not found',
+      }),
+    })
 
     const response = await run()
 
     expect((await response.json()).reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneCleanupFailed: 0 })
     expect(strandedCloneReaps[0].error_message).toBe('clone_registration_timeout')
+  })
+
+  it.each([
+    ['missing bucket', { code: 'NoSuchBucket', resource: 'voice-clone-samples', message: 'Bucket not found' }],
+    ['gateway route', { statusCode: 404, message: 'route not found' }],
+  ])('keeps a storage 404 for %s fatal and retryable', async (_label, body) => {
+    strandedCloneReaps = [cloneRow()]
+    mockStorageFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      text: async () => JSON.stringify(body),
+    })
+
+    const response = await run()
+
+    expect((await response.json()).reaped).toMatchObject({ cloneCleanupFailed: 1, cloneRefunded: 0 })
+    expect(String(strandedCloneReaps[0].error_message)).toMatch(/^voice_clone_reaper_claimed:/)
+    expect(mockRefundClone).not.toHaveBeenCalled()
+  })
+
+  it('keeps a non-404 storage failure fatal and retryable', async () => {
+    strandedCloneReaps = [cloneRow()]
+    mockStorageFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      text: async () => JSON.stringify({ code: 'DatabaseTimeout', message: 'storage unavailable' }),
+    })
+
+    const response = await run()
+
+    expect((await response.json()).reaped.cloneCleanupFailed).toBe(1)
+    expect(String(strandedCloneReaps[0].error_message)).toMatch(/^voice_clone_reaper_claimed:/)
   })
 
   it('keeps auth/config provider cleanup failures leased and retryable without refunding', async () => {
@@ -1390,7 +1438,7 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
 
     const response = await run()
 
-    expect(cloneStorageRemovals).toEqual([])
+    expect(mockStorageFetch).not.toHaveBeenCalled()
     expect((await response.json()).reaped.cloneCleanupFailed).toBe(1)
     expect(String(strandedCloneReaps[0].error_message)).toMatch(/^voice_clone_reaper_claimed:/)
     expect(mockReportOps).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
@@ -1402,26 +1450,23 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
   it.each([
     ['zero charge', 0, false],
     ['unconfirmed charge', 5, false],
-  ])('does not refund a %s', async (_label, creditsCharged, debitConfirmed) => {
-    strandedCloneReaps = [cloneRow({ credits_charged: creditsCharged, debit_confirmed: debitConfirmed })]
+  ])('does not claim, mutate, or clean up a %s', async (_label, creditsCharged, debitConfirmed) => {
+    const row = cloneRow({ credits_charged: creditsCharged, debit_confirmed: debitConfirmed })
+    strandedCloneReaps = [row]
 
     const response = await run()
 
     expect(mockRefundClone).not.toHaveBeenCalled()
-    const body = await response.json()
-    if (creditsCharged === 0) {
-      expect(body.reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneCreditUnconfirmed: 0 })
-      expect(strandedCloneReaps[0].error_code).toBe('timeout')
-    } else {
-      expect(body.reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneCreditUnconfirmed: 1 })
-      expect(strandedCloneReaps[0]).toMatchObject({ error_code: 'credit_indeterminate', error_message: 'credit_indeterminate' })
-    }
+    expect(mockDeleteCloneProvider).not.toHaveBeenCalled()
+    expect(mockStorageFetch).not.toHaveBeenCalled()
+    expect((await response.json()).reaped.cloneRegistrationsFailed).toBe(0)
+    expect(row).toMatchObject({ status: 'registering', error_code: null, ref_audio_path: 'pub-1/clones/clone-stale/original.mp3' })
   })
 
   it('leaves a confirmed refund failure retryable and succeeds after its lease expires', async () => {
     const row = cloneRow({ credits_charged: 5, debit_confirmed: true })
     strandedCloneReaps = [row]
-    mockRefundClone.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    mockRefundClone.mockResolvedValueOnce('failed').mockResolvedValueOnce('refunded')
 
     const first = await run()
     expect((await first.json()).reaped).toMatchObject({ cloneRefundFailed: 1, cloneRegistrationsFailed: 0 })
@@ -1434,6 +1479,64 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     expect(row.error_message).toBe('clone_registration_timeout')
   })
 
+  it('aborts a hung provider delete before the cron budget and leaves the lease retryable', async () => {
+    vi.useFakeTimers()
+    const row = cloneRow({ dashscope_voice_id: 'provider-hung', ref_audio_path: null })
+    strandedCloneReaps = [row]
+    mockDeleteCloneProvider.mockImplementationOnce((
+      _voiceId: string,
+      options?: { signal?: AbortSignal },
+    ) => {
+      if (!options?.signal) return Promise.resolve('missing-signal')
+      return new Promise((_resolve, reject) => {
+        options.signal!.addEventListener('abort', () => reject(options.signal!.reason), { once: true })
+      })
+    })
+
+    const pending = run()
+    await vi.advanceTimersByTimeAsync(20_000)
+    const response = await pending
+
+    expect((await response.json()).reaped).toMatchObject({ cloneCleanupFailed: 1, cloneRefunded: 0 })
+    expect(String(row.error_message)).toMatch(/^voice_clone_reaper_claimed:/)
+    expect(mockRefundClone).not.toHaveBeenCalled()
+  })
+
+  it('aborts a hung storage delete before the cron budget and leaves the lease retryable', async () => {
+    vi.useFakeTimers()
+    const row = cloneRow({ dashscope_voice_id: null })
+    strandedCloneReaps = [row]
+    mockStorageFetch.mockImplementationOnce((_url: string, init?: RequestInit) => {
+      if (!init?.signal) return Promise.resolve({ ok: true, status: 200, text: async () => '[]' })
+      return new Promise((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+      })
+    })
+
+    const pending = run()
+    await vi.advanceTimersByTimeAsync(20_000)
+    const response = await pending
+
+    expect((await response.json()).reaped).toMatchObject({ cloneCleanupFailed: 1, cloneRefunded: 0 })
+    expect(String(row.error_message)).toMatch(/^voice_clone_reaper_claimed:/)
+    expect(mockRefundClone).not.toHaveBeenCalled()
+  })
+
+  it('treats a concurrent already-refunded sentinel as success without counting a failed refund', async () => {
+    const row = cloneRow()
+    strandedCloneReaps = [row]
+    mockRefundClone.mockResolvedValueOnce('already_refunded')
+
+    const response = await run()
+
+    expect((await response.json()).reaped).toMatchObject({
+      cloneRefunded: 0,
+      cloneRefundFailed: 0,
+      cloneRegistrationsFailed: 1,
+    })
+    expect(row.error_message).toBe('clone_registration_timeout')
+  })
+
   it('grants concurrent cron ticks only one active cleanup/refund claim', async () => {
     strandedCloneReaps = [cloneRow({ credits_charged: 5, debit_confirmed: true })]
 
@@ -1443,7 +1546,7 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
 
     expect(totals).toBe(1)
     expect(mockRefundClone).toHaveBeenCalledTimes(1)
-    expect(cloneStorageRemovals).toHaveLength(1)
+    expect(mockStorageFetch).toHaveBeenCalledTimes(1)
   })
 
   it('advances through bounded pages instead of starving rows after the first 25', async () => {
