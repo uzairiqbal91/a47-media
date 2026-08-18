@@ -359,6 +359,8 @@ export async function registerVoiceClone(options: {
   refText?: string
   language?: string
   targetModel?: string
+  /** Absolute caller deadline; enrollment is intentionally one-shot, never retried. */
+  deadlineMs?: number
 }): Promise<RegisterVoiceResult> {
   const {
     audioBuffer,
@@ -367,6 +369,7 @@ export async function registerVoiceClone(options: {
     refText,
     language = 'en',
     targetModel = CLONE_TTS_MODEL,
+    deadlineMs = Date.now() + 90_000,
   } = options
 
   const apiKey = process.env.DASHSCOPE_API_KEY
@@ -391,18 +394,35 @@ export async function registerVoiceClone(options: {
     },
   }
 
-  const response = await fetch(DASHSCOPE_CUSTOMIZATION_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(requestBody),
-  })
+  const remainingMs = deadlineMs - Date.now()
+  if (remainingMs <= 0) throw new Error('[dashscope-timeout] Voice enrollment deadline exhausted.')
+
+  let response: Response
+  try {
+    // Enrollment is NOT retried: a lost success response could otherwise create a
+    // second provider voice. The route durably records the attempt before this call.
+    response = await fetch(DASHSCOPE_CUSTOMIZATION_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(requestBody),
+      signal: AbortSignal.timeout(remainingMs),
+    })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error('[dashscope-timeout] Voice enrollment timed out.')
+    }
+    throw error
+  }
 
   if (!response.ok) {
     const errorBody = await response.text().catch(() => '')
-    throw new Error(`DashScope voice registration error ${response.status}: ${errorBody}`)
+    const tag = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429
+      ? '[dashscope-validation] '
+      : ''
+    throw new Error(`${tag}DashScope voice registration error ${response.status}: ${errorBody}`)
   }
 
   const data = await response.json()

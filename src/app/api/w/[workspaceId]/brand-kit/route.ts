@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import type { BrandKitUpdateRequest, BrandColors } from '@/types/brand-kit'
 import { DEFAULT_BRAND_COLORS, MAX_TEMPLATES, MAX_GUIDELINES_LENGTH } from '@/types/brand-kit'
@@ -141,11 +141,15 @@ export async function POST(
       if (raw === null) {
         clonedVoiceIdStored = null
       } else if (typeof raw === 'string' && raw.trim()) {
-        const { data: owned } = await client
+        // cloned_voices has no authenticated table grants. Use a service read,
+        // fenced explicitly to the actor and selectable (ready) lifecycle state.
+        const cloneService = await createServiceClient()
+        const { data: owned } = await cloneService
           .from('cloned_voices')
           .select('id')
           .eq('id', raw.trim())
           .eq('publisher_id', user.id)
+          .eq('status', 'ready')
           .maybeSingle()
         if (!owned) {
           return NextResponse.json(

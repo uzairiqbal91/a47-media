@@ -1,0 +1,142 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const USER_ID = '11111111-1111-1111-1111-111111111111'
+const mockGetUser = vi.fn()
+const mockDeleteProvider = vi.fn()
+const mockRemove = vi.fn()
+const rows = new Map<string, Record<string, unknown>>()
+const updates: Record<string, unknown>[] = []
+let deleteCount = 0
+
+function row(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'clone-1', publisher_id: USER_ID, name: 'Maya', status: 'ready',
+    dashscope_voice_id: 'provider-1', ref_audio_path: `${USER_ID}/clones/clone-1/original.mp3`,
+    sample_duration_seconds: 24, credits_charged: 5, credits_refunded: false,
+    error_code: null, error_message: null, preferred_name: 'provider-name',
+    created_at: '2026-08-18T00:00:00.000Z', updated_at: '2026-08-18T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+class Query {
+  private operation = 'select'
+  private patch: Record<string, unknown> = {}
+  private filters: Array<[string, unknown]> = []
+  select() { return this }
+  eq(column: string, value: unknown) { this.filters.push([column, value]); return this }
+  update(patch: Record<string, unknown>) { this.operation = 'update'; this.patch = patch; updates.push(patch); return this }
+  delete() { this.operation = 'delete'; return this }
+  maybeSingle() { return this.execute(true) }
+  single() { return this.execute(true) }
+  then(resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) { return this.execute(false).then(resolve, reject) }
+  private async execute(single: boolean) {
+    const matches = [...rows.values()].filter((candidate) => this.filters.every(([key, value]) => candidate[key] === value))
+    if (this.operation === 'update') for (const candidate of matches) Object.assign(candidate, this.patch)
+    if (this.operation === 'delete') for (const candidate of matches) { rows.delete(String(candidate.id)); deleteCount += 1 }
+    return { data: single ? (matches[0] ?? null) : matches, error: null }
+  }
+}
+
+const serviceClient = {
+  from: () => new Query(),
+  storage: { from: () => ({ remove: (...args: unknown[]) => mockRemove(...args) }) },
+}
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => ({ auth: { getUser: mockGetUser } }),
+  createServiceClient: async () => serviceClient,
+}))
+vi.mock('@/lib/ai/dashscope-tts', () => ({ deleteDashScopeVoice: (...args: unknown[]) => mockDeleteProvider(...args) }))
+
+import { DELETE, PATCH } from '../[id]/route'
+
+const context = (id = 'clone-1') => ({ params: Promise.resolve({ id }) })
+const request = new Request('http://localhost/api/voices/clone-1')
+function jsonRequest(body: unknown) {
+  return new Request('http://localhost/api/voices/clone-1', {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  rows.clear()
+  updates.length = 0
+  deleteCount = 0
+  rows.set('clone-1', row())
+  mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
+  mockDeleteProvider.mockResolvedValue('request-1')
+  mockRemove.mockResolvedValue({ data: [], error: null })
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+})
+
+describe('PATCH /api/voices/:id', () => {
+  it('renames only an owned clone without touching provider or credits', async () => {
+    const response = await PATCH(jsonRequest({ name: ' Maya News ' }), context())
+    expect(response.status).toBe(200)
+    expect(rows.get('clone-1')?.name).toBe('Maya News')
+    expect(updates).toContainEqual({ name: 'Maya News', updated_at: expect.any(String) })
+    expect(mockDeleteProvider).not.toHaveBeenCalled()
+  })
+
+  it.each([' ', 'x'.repeat(101)])('rejects invalid rename %j', async (name) => {
+    const response = await PATCH(jsonRequest({ name }), context())
+    expect(response.status).toBe(400)
+    expect(rows.get('clone-1')?.name).toBe('Maya')
+  })
+
+  it('returns 404 for a cross-owner clone', async () => {
+    rows.set('clone-1', row({ publisher_id: 'other-user' }))
+    expect((await PATCH(jsonRequest({ name: 'Stolen' }), context())).status).toBe(404)
+    expect(rows.get('clone-1')?.name).toBe('Maya')
+  })
+})
+
+describe('DELETE /api/voices/:id', () => {
+  it('returns 401 before cleanup when unauthenticated', async () => {
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: null })
+    expect((await DELETE(request, context())).status).toBe(401)
+    expect(mockDeleteProvider).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 for a cross-owner clone', async () => {
+    rows.set('clone-1', row({ publisher_id: 'other-user' }))
+    expect((await DELETE(request, context())).status).toBe(404)
+    expect(mockDeleteProvider).not.toHaveBeenCalled()
+  })
+
+  it('moves ready to deleting before provider cleanup and keeps the row when provider cleanup fails', async () => {
+    mockDeleteProvider.mockImplementation(async () => {
+      expect(rows.get('clone-1')?.status).toBe('deleting')
+      throw new Error('provider unavailable')
+    })
+    const response = await DELETE(request, context())
+    expect(response.status).toBe(502)
+    expect(deleteCount).toBe(0)
+    expect(rows.get('clone-1')?.status).toBe('deleting')
+  })
+
+  it('keeps cleanup coordinates when storage cleanup fails', async () => {
+    mockRemove.mockResolvedValue({ data: null, error: { message: 'storage unavailable' } })
+    const response = await DELETE(request, context())
+    expect(response.status).toBe(502)
+    expect(deleteCount).toBe(0)
+    expect(rows.get('clone-1')).toMatchObject({ status: 'deleting', ref_audio_path: `${USER_ID}/clones/clone-1/original.mp3` })
+  })
+
+  it('treats provider not-found as success and deletes the row after storage is absent', async () => {
+    mockDeleteProvider.mockRejectedValue(new Error('DashScope delete voice error 404: voice not found'))
+    const response = await DELETE(request, context())
+    expect(response.status).toBe(200)
+    expect(mockRemove).toHaveBeenCalledWith([`${USER_ID}/clones/clone-1/original.mp3`])
+    expect(rows.has('clone-1')).toBe(false)
+    expect(deleteCount).toBe(1)
+  })
+
+  it('successful row deletion relies on ON DELETE SET NULL to clear workspace links', async () => {
+    const response = await DELETE(request, context())
+    expect(response.status).toBe(200)
+    expect(rows.has('clone-1')).toBe(false)
+  })
+})
