@@ -27,6 +27,12 @@ import {
   saveAgentTurnState,
 } from '@/lib/agent/durable/turn-state-store'
 import { appendTaskEvent } from '@/lib/agent/durable/task-event-store'
+import {
+  articleIdRescueFailureNote,
+  articleIdRescueFields,
+  resolveArticleIdWithRescue,
+  type ArticleIdRescue,
+} from '@/lib/agent/article-id-rescue'
 // ENG-267 — `determineReviewStatus` is deliberately NOT imported here. See the finalize handler.
 import { scoreContent } from '@/lib/agent/confidence-scorer'
 import {
@@ -70,7 +76,10 @@ import { AgentEffectExecutorError, clientForAgentEffectHandler } from '../execut
 export { CONTENT_PIPELINE_OPERATIONS }
 
 type PipelineCheckpoint =
-  | { runId: string }
+  // ENG-334 — `prepare` may carry the rescue that fired at operation 1 of 9. Optional so a run
+  // recorded before this change replays; the checkpoint is where it has to live, because only
+  // `finalize`'s return reaches the model and the two are eight operations apart.
+  | { runId: string; articleIdRescue?: ArticleIdRescue }
   | GenerateAnglesOperationOutput
   | SelectAngleOperationOutput
   | { runId: string; storyboardId: string; storyboardData?: Record<string, unknown> }
@@ -463,6 +472,11 @@ async function runCheckpointed(
   input: {
     submitted?: boolean
     run: () => Promise<PipelineCheckpoint>
+    /**
+     * ENG-334 — the rescue this operation itself performed, for the one operation that runs BEFORE
+     * there is a checkpoint to read it from. Every later operation reads it from `prepare`.
+     */
+    localRescue?: () => ArticleIdRescue | null
   },
 ): Promise<AgentEffectHandlerOutcome> {
   try {
@@ -471,6 +485,16 @@ async function runCheckpointed(
     await context.effects.markSucceeded(checkpoint)
     return { state: 'succeeded', result: checkpoint }
   } catch (error) {
+    // ENG-334 (R5/AE11): a run that was rescued and then failed must still tell the model WHICH
+    // article it used. Otherwise the model retries uninformed — which in the original incident meant
+    // resending the same mistyped id twice and inventing a backend outage for the operator. Attached
+    // before `markFailed` so the ledger's error text carries it too.
+    if (context.command.toolName === 'generate_full_pipeline' && error instanceof Error) {
+      const rescue = input.localRescue?.() ?? await priorArticleIdRescue(context)
+      if (rescue) {
+        error.message = `${error.message}\n\n${articleIdRescueFailureNote(rescue)}`
+      }
+    }
     await context.effects.markFailed(error)
     // The ledger is settled; the `runs` row and the conversation are not, and neither is anything
     // else's job. Placed HERE rather than at each `case` because all eight failable pipeline
@@ -490,16 +514,72 @@ function normalizeModality(args: Record<string, unknown>): string {
   return raw.toLowerCase() === 'infographic' ? 'image' : raw.toLowerCase()
 }
 
+/**
+ * ENG-334 — which article this run generates from, decided by the server.
+ *
+ * Resolution order, and every branch of it matters:
+ *   supplied + accessible  → use it, untouched (deliberately generating from another article works)
+ *   supplied + miss        → this turn's recorded identity, disclosed and counted (the incident)
+ *   omitted  + recorded    → this turn's recorded identity (the instructed path after this change)
+ *   nothing usable         → the self-correcting error, BEFORE any run row is created
+ *
+ * Runs before the lens and format-spec lookups so an unresolvable id costs nothing.
+ */
+async function resolveArticleIdForRun(
+  context: AgentEffectHandlerContext,
+  client: SupabaseClient,
+): Promise<{ articleNewsId: string; articleIdRescue: ArticleIdRescue | null }> {
+  const suppliedArticleId = stringArg(context.command.args, 'article_id')
+
+  // A turn-state read failure is retryable, never "no research ran". Swallowing it would turn a
+  // rescuable typo into `article not found` and tell the model research never happened this turn —
+  // the same false explanation the incident ended in.
+  let recordedArticleId: string | null = null
+  try {
+    const turnState = await loadAgentTurnState(client, context.task.id, context.workspaceId)
+    recordedArticleId = turnState.research.articleId ?? null
+  } catch {
+    throw new PrepareRunReadError('Agent turn state could not be read; retry the run')
+  }
+
+  const resolution = await resolveArticleIdWithRescue({
+    client,
+    suppliedArticleId,
+    recordedArticleId,
+    // The authenticated turn actor — never a tool argument, never the service identity.
+    actorUserId: context.actorUserId,
+    toolName: 'generate_full_pipeline',
+    audit: {
+      taskId: context.task.id,
+      workspaceId: context.workspaceId,
+      toolCallId: context.command.toolCallId,
+      effectId: context.effect.id,
+    },
+  })
+  if (resolution.outcome === 'read_error') throw new PrepareRunReadError(resolution.message)
+  if (resolution.outcome === 'unresolvable') throw new Error(resolution.message)
+  return { articleNewsId: resolution.articleId, articleIdRescue: resolution.rescue }
+}
+
 async function prepareInputFromArgs(
   context: AgentEffectHandlerContext,
   client: SupabaseClient,
-): Promise<PrepareRunInput & { client: SupabaseClient; context: AgentEffectHandlerContext }> {
+): Promise<PrepareRunInput & {
+  client: SupabaseClient
+  context: AgentEffectHandlerContext
+  articleIdRescue: ArticleIdRescue | null
+}> {
   const args = context.command.args
   let lensId = stringArg(args, 'lens_id')
   let formatSpecId = stringArg(args, 'format_spec_id')
   let formatIntent: FormatIntent | undefined
 
   const canQuery = typeof (client as { from?: unknown }).from === 'function'
+  // Same `canQuery` fence the lens and format-spec lookups use: a caller with no queryable client
+  // (unit contexts) keeps today's pass-through behavior rather than resolving against nothing.
+  const article = canQuery
+    ? await resolveArticleIdForRun(context, client)
+    : { articleNewsId: stringArg(args, 'article_id'), articleIdRescue: null }
   if (!lensId && canQuery) {
     lensId = await resolveGenerationLensId(client, context.workspaceId)
   }
@@ -605,13 +685,57 @@ async function prepareInputFromArgs(
     lensId,
     formatSpecId,
     formatIntent,
-    articleNewsId: stringArg(args, 'article_id'),
+    articleNewsId: article.articleNewsId,
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
     adHocReferences,
     client,
     context,
+    articleIdRescue: article.articleIdRescue,
   }
+}
+
+/**
+ * Read a rescue back off the prepare checkpoint, defensively — the ledger row is data, and a run
+ * recorded before ENG-334 has no such field at all.
+ */
+function readArticleIdRescue(checkpoint: Record<string, unknown> | null): ArticleIdRescue | null {
+  const raw = checkpoint?.articleIdRescue
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  const articleId = typeof value.articleId === 'string' ? value.articleId : ''
+  const reason = value.reason === 'wrong_id' || value.reason === 'omitted_id' ? value.reason : null
+  if (!articleId || !reason) return null
+  return {
+    reason,
+    suppliedArticleId: typeof value.suppliedArticleId === 'string' ? value.suppliedArticleId : null,
+    articleId,
+  }
+}
+
+/** The rescue that fired at `prepare`, for an operation running eight steps later. */
+async function priorArticleIdRescue(
+  context: AgentEffectHandlerContext,
+): Promise<ArticleIdRescue | null> {
+  try {
+    return readArticleIdRescue(await context.effects.getPriorCheckpoint('prepare'))
+  } catch {
+    // No prepare checkpoint (the prepare operation's own failure path, or a harness without one).
+    return null
+  }
+}
+
+/** R5 — the correction rides the tool result the model reads, on the success path. */
+function withArticleIdRescueDisclosure(result: unknown, rescue: ArticleIdRescue | null): unknown {
+  if (!rescue) return result
+  const record = result && typeof result === 'object' && !Array.isArray(result)
+    ? result as Record<string, unknown>
+    : null
+  if (!record || record.success !== true) return result
+  const data = record.data && typeof record.data === 'object' && !Array.isArray(record.data)
+    ? record.data as Record<string, unknown>
+    : {}
+  return { ...record, data: { ...data, ...articleIdRescueFields(rescue) } }
 }
 
 export function createContentEffectHandlers(
@@ -621,11 +745,18 @@ export function createContentEffectHandlers(
     async generate_full_pipeline(context) {
       const client = serviceClientFromContext(context)
       switch (context.operationKey) {
-      case 'prepare':
+      case 'prepare': {
+        // Held locally because the rescue fires INSIDE this operation: a failure here has no prepare
+        // checkpoint to read it back from.
+        let rescue: ArticleIdRescue | null = null
         return await runCheckpointed(context, {
+          localRescue: () => rescue,
           run: async () => {
             try {
-              return await capabilities.prepare(await prepareInputFromArgs(context, client))
+              const input = await prepareInputFromArgs(context, client)
+              rescue = input.articleIdRescue
+              const prepared = await capabilities.prepare(input)
+              return rescue ? { ...prepared, articleIdRescue: rescue } : prepared
             } catch (error) {
               if (error instanceof PrepareRunReadError) {
                 throw new AgentEffectExecutorError(
@@ -639,6 +770,7 @@ export function createContentEffectHandlers(
             }
           },
         })
+      }
       case 'generate-angles': {
         const prepare = await context.effects.getPriorCheckpoint('prepare')
         return await runCheckpointed(context, {
@@ -721,15 +853,19 @@ export function createContentEffectHandlers(
       }
       case 'finalize': {
         const generated = await context.effects.getPriorCheckpoint('generate-content')
+        // ENG-334 (KTD6): only this operation's return reaches the model, and the rescue happened at
+        // operation 1 of 9 — so the correction rides the checkpoint chain to here.
+        const rescue = await priorArticleIdRescue(context)
         const final = await capabilities.finalize({
           runId: requirePrior(generated, 'runId'),
           contentOutputId: requirePrior(generated, 'contentOutputId'),
           client,
           context,
         })
+        const result = withArticleIdRescueDisclosure(final.result, rescue)
         await context.effects.markSucceeded(final.checkpoint)
-        await context.effects.finalize(final.result)
-        return { state: 'succeeded', result: final.result }
+        await context.effects.finalize(result)
+        return { state: 'succeeded', result }
       }
       default:
         throw new Error(`Unsupported content pipeline operation: ${context.operationKey}`)
@@ -1065,6 +1201,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         throw new Error(result.error)
       }
       turnState.research.outcome = result.article.sources.length > 0 ? 'factual' : 'unverified'
+      // ENG-334 — the production half of the identity record (the local executor in `agent-tools.ts`
+      // does the same beside its own outcome write). Only the ok path reaches here; every failure
+      // branch above returns without a `news` row, so there is nothing to record and no rescue to
+      // offer. Last successful research this turn wins (KD8).
+      turnState.research.articleId = result.article.news_id
       for (const url of result.article.pinned_urls) {
         markTurnUrl(turnState.urls, url, 'read')
       }

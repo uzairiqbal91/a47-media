@@ -70,6 +70,9 @@ function serviceClient(
         return b
       }
       b.ilike = () => b
+      // ENG-334: the executor probes `news` for the supplied article id (editorial / own publisher)
+      // before preparing a run, so this stub has to answer that lookup.
+      b.or = () => b
       b.is = () => b
       b.limit = () => b
       b.order = () => b
@@ -82,6 +85,8 @@ function serviceClient(
                 : { id: 'fs-1' }
               : table === 'lenses'
                 ? { id: 'canonical-master' }
+              : table === 'news'
+                ? { news_id: 'a1' }
               : null,
           error: null,
         })

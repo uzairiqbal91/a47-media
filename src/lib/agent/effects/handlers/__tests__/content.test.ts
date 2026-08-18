@@ -804,7 +804,10 @@ describe('a failing pipeline operation routes through the settle path', () => {
     expect(api.markFailed).toHaveBeenCalledOnce()
     const prepareLookups = (api.getPriorCheckpoint as ReturnType<typeof vi.fn>).mock.calls
       .filter(([key]) => key === 'prepare')
-    expect(prepareLookups).toHaveLength(2)
+    // Three, and the count is still what discriminates: the operation's own runId read, ENG-334's
+    // rescue-disclosure read in the failure path, and the settle path's read. Without the settle
+    // call it would be two.
+    expect(prepareLookups).toHaveLength(3)
   })
 
   it('leaves a failing research_topic alone — it owns no run to settle', async () => {
