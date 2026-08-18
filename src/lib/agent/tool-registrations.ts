@@ -70,6 +70,26 @@ const pipelineInputShape = {
 }
 const currentPipelineInputShape = {
   ...pipelineInputShape,
+  /**
+   * ENG-334 — OPTIONAL on the current (v2) shape, and a widening only.
+   *
+   * The model used to have to retype the 36-character `news_id` `research_topic` had just returned
+   * it. On 2026-08-17 it got one character wrong; the value was still a well-formed UUID, so nothing
+   * rejected it, the article lookup found no row, and the run died before anything was saved. Making
+   * the field optional lets the server use the identity it recorded itself — the one value it never
+   * had to be told.
+   *
+   * Widening, not a repair hook: every previously recorded v2 call carries `article_id`, so they all
+   * keep validating, and `legacyPipelineInputSchema` replays v1 calls untouched. (A `repairToolCall`
+   * hook is a function, and the durable runtime serialises a step's arguments — that route took
+   * production chat down; see `numericCount` above.) Wording copied from `generate_video`'s own
+   * optional id.
+   */
+  article_id: id(
+    'The news_id of the article to use. OMIT this when research_topic ran in this same message — the '
+    + 'server uses the article it created, and retyping the id from memory is how runs die. Pass it '
+    + 'only to generate from a DIFFERENT existing article, copied verbatim from a tool result.',
+  ).optional(),
   format_description: z.string().trim().min(1).describe(
     'The operator\'s desired format, in your words, as specifically as they expressed it.',
   ),

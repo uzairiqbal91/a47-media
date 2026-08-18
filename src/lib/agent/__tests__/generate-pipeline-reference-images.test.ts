@@ -40,13 +40,18 @@ function makeClient() {
   b.is = () => b
   b.order = () => b
   b.limit = () => b
+  // ENG-334: the executor now probes `news` for the supplied article id (editorial / own
+  // publisher) before preparing a run, so this stub has to answer that lookup.
+  b.or = () => b
   b.single = async () => (table === 'client_workspaces' ? { data: { lens_id: 'lens-1', agent_config: {} }, error: null } : { data: null, error: null })
   b.maybeSingle = async () => (
     table === 'format_specs'
       ? { data: { id: 'carousel-spec-id' }, error: null }
       : table === 'lenses'
         ? { data: { id: 'lens-1', name: 'Canonical Master' }, error: null }
-        : { data: null, error: null }
+        : table === 'news'
+          ? { data: { news_id: 'news-1' }, error: null }
+          : { data: null, error: null }
   )
   return b as never
 }

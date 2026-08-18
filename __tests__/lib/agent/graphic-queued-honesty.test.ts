@@ -72,7 +72,11 @@ function makeClient(): SupabaseClient {
               ? MASTER_LENS
               : table === 'format_specs'
                 ? { id: 'fs-1' }
-                : null,
+                // ENG-334: the executor probes `news` for the supplied article id before
+                // preparing a run.
+                : table === 'news'
+                  ? { news_id: 'news-1' }
+                  : null,
           error: null,
         })
       return b

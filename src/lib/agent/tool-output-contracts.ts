@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import type { AgentToolName } from './tool-registry-types'
 
 const failureOutputSchema = z.object({
@@ -35,6 +36,23 @@ const carouselStyleContractOutputSchema = z.object({
     'no_selected_style_count',
   ]),
   warning: z.string().max(1_000).nullable(),
+})
+
+/**
+ * ENG-334 — the server used a different article from the one the arguments named (or named none).
+ *
+ * Machine-readable, like the queued-graphic markers: the system prompt tells the model to relay
+ * `articleIdRescue.note`, and a rule that points at a field needs the field to survive both contract
+ * layers. Declared here AND in `TOOL_SAFE_OUTPUT_CONTRACTS` below — a field in only one of the two is
+ * deleted before the model ever sees it, which is exactly how the queued-graphic markers went
+ * missing while the prompt kept pointing at them.
+ */
+const articleIdRescueOutputSchema = z.object({
+  corrected: z.literal(true),
+  reason: z.enum(ARTICLE_ID_RESCUE_REASONS),
+  suppliedArticleId: z.string().nullable(),
+  articleId: z.string(),
+  note: z.string().max(8_000),
 })
 
 function outputSchema<D extends z.ZodTypeAny>(
@@ -83,6 +101,7 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     status: z.literal('queued').optional(),
     note: z.string().max(8_000).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
+    articleIdRescue: articleIdRescueOutputSchema.optional(),
   })),
   edit_carousel_image: outputSchema(z.object({
     contentOutputId: z.string(),
@@ -156,10 +175,12 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
   })),
   generate_video: outputSchema(z.looseObject({
     route: z.enum(['multi_scene', 'avatar', 'single_scene']),
+    articleIdRescue: articleIdRescueOutputSchema.optional(),
   })),
   generate_avatar: outputSchema(z.object({
     id: z.string(),
     status: z.string(),
+    articleIdRescue: articleIdRescueOutputSchema.optional(),
   })),
   get_avatar_status: outputSchema(z.looseObject({
     id: z.string(),
@@ -382,21 +403,39 @@ const safeVideoSceneDetails = safeObject({
   caption: safeOptional(safeShortText),
   confidence: safeOptional(safeNullable(safeNumber)),
 })
+/**
+ * The safe-projection twin of `articleIdRescueOutputSchema`. Both layers or the field is deleted:
+ * this contract projects first and then re-validates strictly, so a key declared in only one of them
+ * never reaches the model — while the system prompt goes on telling it to relay the field.
+ */
+const safeArticleIdRescueShape = safeObject({
+  corrected: safeValue(z.literal(true)),
+  reason: safeValue(z.enum(ARTICLE_ID_RESCUE_REASONS)),
+  suppliedArticleId: safeNullable(safeId),
+  articleId: safeId,
+  note: safeText,
+})
+
 const safeGenerateVideo: SafeShape = {
   projection: z.discriminatedUnion('route', [
     z.object({
       route: z.literal('avatar'),
       id: safeId.projection,
       status: safeAvatarStatus.projection,
+      // ENG-334 — declared on EVERY route: `generate_video` picks its route at runtime, and a
+      // disclosure that survives on two of three is a disclosure the operator sometimes never hears.
+      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
     }),
     z.object({
       route: z.literal('single_scene'),
       generationId: safeId.projection,
+      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
     }),
     z.object({
       route: z.literal('multi_scene'),
       needsReview: z.literal(true),
       contentOutputId: safeId.projection,
+      articleIdRescue: safeArticleIdRescueShape.projection.optional(),
       sceneCount: safeCount.projection,
       reason: safeShortText.projection,
       message: safeText.projection,
@@ -406,6 +445,9 @@ const safeGenerateVideo: SafeShape = {
         route: value.route,
         generationId: value.id,
         status: value.status,
+        // Carried explicitly: this transform REBUILDS the avatar payload, so a field merely declared
+        // above would be dropped here and never reach the strict layer.
+        ...(value.articleIdRescue ? { articleIdRescue: value.articleIdRescue } : {}),
       }
     : value),
   strict: z.discriminatedUnion('route', [
@@ -413,15 +455,18 @@ const safeGenerateVideo: SafeShape = {
       route: z.literal('avatar'),
       generationId: safeId.strict,
       status: safeAvatarStatus.strict,
+      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
     }).strict(),
     z.object({
       route: z.literal('single_scene'),
       generationId: safeId.strict,
+      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
     }).strict(),
     z.object({
       route: z.literal('multi_scene'),
       needsReview: z.literal(true),
       contentOutputId: safeId.strict,
+      articleIdRescue: safeArticleIdRescueShape.strict.optional(),
       sceneCount: safeCount.strict,
       reason: safeShortText.strict,
       message: safeText.strict,
@@ -469,6 +514,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       reasonCode: safeStatus,
       warning: safeNullable(safeString(1_000)),
     })),
+    articleIdRescue: safeOptional(safeArticleIdRescueShape),
   })),
   edit_carousel_image: safeOutputContract(safeObject({
     contentOutputId: safeId,
@@ -535,6 +581,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   generate_avatar: safeOutputContract(safeObject({
     id: safeId,
     status: safeStatus,
+    articleIdRescue: safeOptional(safeArticleIdRescueShape),
   })),
   get_avatar_status: safeOutputContract(safeObject({
     id: safeId,

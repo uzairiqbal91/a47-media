@@ -252,6 +252,34 @@ describe('production agent tool registry', () => {
     expect(pipeline.replayInputSchemas[2]).toBeUndefined()
   })
 
+  it('ENG-334: accepts a v2 call that OMITS article_id, and still accepts one that carries it (R2, R8)', () => {
+    // The widening has to be one-directional. Every v2 call already recorded in the effect ledger
+    // carries `article_id`; if making it optional broke any of them, a durable replay would fail
+    // validation on work that had already run.
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const base = { modality: 'text', text_kind: 'article', format_description: 'A concise article' }
+
+    expect(pipeline.inputSchema.safeParse(base).success).toBe(true)
+    expect(pipeline.inputSchema.safeParse({ ...base, article_id: 'article-1' }).success).toBe(true)
+    expect(pipeline.inputSchema.safeParse({
+      modality: 'carousel',
+      format_description: 'A five-slide explainer',
+    }).success).toBe(true)
+  })
+
+  it('ENG-334: leaves the v1 replay schema REQUIRING article_id (R8)', () => {
+    // `legacyPipelineInputSchema` exists to replay v1 calls exactly as they were recorded. Widening
+    // it too would change how already-settled work decodes, for no benefit — nothing emits v1.
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const legacyWithout = { modality: 'text', format_description: 'A concise article' }
+
+    expect(pipeline.replayInputSchemas[1]?.safeParse(legacyWithout).success).toBe(false)
+    expect(pipeline.replayInputSchemas[1]?.safeParse({
+      ...legacyWithout,
+      article_id: 'article-1',
+    }).success).toBe(true)
+  })
+
   it('rejects a whitespace-only v2 format description before it can erase structured article intent', () => {
     const pipeline = getAgentToolRegistration('generate_full_pipeline')!
 
@@ -493,6 +521,105 @@ describe('production agent tool registry', () => {
         }
       }
     }
+  })
+
+  /**
+   * ENG-334 — the disclosure has to survive BOTH output-contract layers.
+   *
+   * `renderSafeResult` projects and then re-validates strictly, so a field declared in only one of
+   * `TOOL_OUTPUT_SCHEMAS` / `TOOL_SAFE_OUTPUT_CONTRACTS` is deleted before the model ever sees it —
+   * which is exactly how the queued-graphic markers went missing while the system prompt kept
+   * pointing at them. The prompt now points at `articleIdRescue.note` the same way.
+   */
+  it('lets the article-id rescue disclosure through both pipeline output layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const articleIdRescue = {
+      corrected: true,
+      reason: 'wrong_id',
+      suppliedArticleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f22',
+      articleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21',
+      note: 'The article_id you passed matched no article available to this client.',
+    }
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Text',
+        reviewStatus: 'pending_review',
+        confidenceScore: 88,
+        article: 'DAP convention',
+        gatedForApproval: false,
+        articleIdRescue,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  it('accepts the omitted-id fill, whose supplied id is null, through the same layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Text',
+        reviewStatus: 'pending_review',
+        confidenceScore: 88,
+        article: 'DAP convention',
+        gatedForApproval: false,
+        articleIdRescue: {
+          corrected: true,
+          reason: 'omitted_id',
+          suppliedArticleId: null,
+          articleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21',
+          note: 'No article_id was passed.',
+        },
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  it('lets the rescue disclosure through on EVERY generate_video route, and on generate_avatar', () => {
+    // `generate_video` picks its route at runtime and the safe contract REBUILDS the avatar payload
+    // in a transform, so a field that survives on two routes of three is one the operator sometimes
+    // never hears about.
+    const articleIdRescue = {
+      corrected: true,
+      reason: 'omitted_id',
+      suppliedArticleId: null,
+      articleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21',
+      note: 'The server used the article research created in this message.',
+    }
+    const video = getAgentToolRegistration('generate_video')!
+    const routes: Array<Record<string, unknown>> = [
+      { route: 'avatar', id: 'gen-1', status: 'processing', articleIdRescue },
+      { route: 'single_scene', generationId: 'gen-1', articleIdRescue },
+      {
+        route: 'multi_scene',
+        needsReview: true,
+        contentOutputId: 'output-1',
+        sceneCount: 3,
+        reason: 'long script',
+        message: 'Storyboard is awaiting review.',
+        articleIdRescue,
+      },
+    ]
+
+    for (const data of routes) {
+      const result = { success: true, data }
+      expect(video.outputSchema.safeParse(result).success, String(data.route)).toBe(true)
+      const rendered = video.renderSafeResult(result) as { data: Record<string, unknown> }
+      expect(rendered.data.articleIdRescue, String(data.route)).toEqual(articleIdRescue)
+    }
+
+    const avatar = getAgentToolRegistration('generate_avatar')!
+    const avatarResult = { success: true, data: { id: 'gen-1', status: 'processing', articleIdRescue } }
+    expect(avatar.outputSchema.safeParse(avatarResult).success).toBe(true)
+    expect((avatar.renderSafeResult(avatarResult) as { data: Record<string, unknown> }).data.articleIdRescue)
+      .toEqual(articleIdRescue)
   })
 
   it('keeps version-1 research checkpoints compatible with pre-posture ledger rows', () => {

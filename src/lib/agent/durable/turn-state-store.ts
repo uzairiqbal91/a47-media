@@ -19,6 +19,12 @@ const persistedTurnStateSchema = z.strictObject({
   }),
   research: z.strictObject({
     outcome: z.enum(['factual', 'unverified']).nullable(),
+    // ENG-334 — declared HERE in the same change that writes it. This schema is the strict validator
+    // on BOTH ends of `agent_tasks.input.turnState`: the save `.parse()` throws on an undeclared key
+    // (which fails the research step in production), and the load `.safeParse()` falls back to a
+    // FRESH state on a reject — silently wiping the turn's recorded research outcome. Optional and
+    // nullable so a row persisted before this field existed still loads with its outcome intact.
+    articleId: z.string().trim().min(1).max(500).nullable().optional(),
   }),
 })
 

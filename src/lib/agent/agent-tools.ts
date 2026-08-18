@@ -47,6 +47,12 @@ import { normalizeSources, type Source } from '@/lib/content/sources'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { scoreContent } from './confidence-scorer'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
+import {
+  articleIdRescueFields,
+  resolveArticleIdWithRescue,
+  type ArticleIdRescue,
+  type ArticleIdRescueAudit,
+} from './article-id-rescue'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import { checkClaims } from '@/lib/content/claim-check'
@@ -117,11 +123,27 @@ export type ResearchOutcome = 'factual' | 'unverified'
  */
 export interface TurnResearchState {
   outcome: ResearchOutcome | null
+  /**
+   * ENG-334 — the `news_id` of the article the LAST successful `research_topic` created this turn.
+   *
+   * The server already had this value in hand and asked the model to recite it back: the incident of
+   * 2026-08-17 was a one-character typo in a retyped 36-character UUID, still a well-formed UUID, so
+   * validation passed, the lookup found nothing, and the run died before anything was saved. Recording
+   * the identity beside the outcome makes the ONE value the server knows the value the server uses.
+   *
+   * LAST write wins (KD8): the latest identity is the one the model was most recently shown, including
+   * after a durable retry re-runs research. Written only on a SUCCESSFUL research — a no-survivors or
+   * outage branch creates no `news` row, so there is nothing to record and no rescue to offer.
+   *
+   * Optional/nullable because it is persisted through a strict schema that predates it: a turn state
+   * written before this field existed must keep loading (see `persistedTurnStateSchema`).
+   */
+  articleId?: string | null
 }
 
-/** A fresh per-turn research state (starts with no recorded outcome). Called once per turn by the loop. */
+/** A fresh per-turn research state (starts with no recorded outcome and no researched article). */
 export function createTurnResearchState(): TurnResearchState {
-  return { outcome: null }
+  return { outcome: null, articleId: null }
 }
 
 // ─── Per-turn URL resolution state (ENG-176 U6 / R13, R25-R27 / KTD14) ───────────────────────────
@@ -624,7 +646,9 @@ export async function executeAgentTool(
         return await executeSearchArticles(validatedArgs, userId, serviceClient)
 
       case 'generate_full_pipeline':
-        return await executeGenerateFullPipeline(validatedArgs, workspaceId, userId, scoped, serviceClient, conversationId)
+        // ENG-334 — the ONE generation executor that never received the per-turn context, which is
+        // why it could not use the article identity research had already recorded there.
+        return await executeGenerateFullPipeline(validatedArgs, workspaceId, userId, scoped, serviceClient, conversationId, context)
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
@@ -998,6 +1022,16 @@ async function executeResearchTopic(
     const socialOnly = result.article.unverified_reason === 'social_only'
     if (!socialOnly) context.research.outcome = 'factual'
     else if (context.research.outcome !== 'factual') context.research.outcome = 'unverified'
+    // ENG-334 — record the article's IDENTITY beside the outcome, from this call's own result. The
+    // model is handed the same id in `data.article_id` below and has to retype it into the next tool
+    // call; a one-character slip there is still a valid UUID and kills the run. Recorded here, the
+    // server never has to trust the recitation.
+    //
+    // Deliberately NOT sticky, unlike `outcome` (KD8): the latest identity is the one the model was
+    // most recently shown, so a second research this turn is what a rescue should resolve to. The
+    // outcome's stickiness protects a DIFFERENT thing — that an earlier verified article stays
+    // publishable — and the two rules do not conflict, because a failed research writes no id at all.
+    context.research.articleId = result.article.news_id
   }
 
   // ENG-176 U6 — only a URL this call actually READ AND PINNED is cleared, and the list comes from
@@ -1094,10 +1128,9 @@ async function executeGenerateFullPipeline(
   userId: string,
   scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient,
-  conversationId?: string | null
+  conversationId?: string | null,
+  context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
-  const articleId = String(args.article_id)
-
   // #369: free-form format. The agent infers a MODALITY (which machinery runs)
   // and describes the exact format the operator asked for. We no longer match
   // a free string against 22 fixed specs (which collapsed every text request to
@@ -1271,6 +1304,29 @@ async function executeGenerateFullPipeline(
     }
   }
 
+  // ENG-334 — which article this run generates from, decided by the server, through the SAME helper
+  // the durable handler uses. Resolved here, after the free validations and before anything is
+  // created, so an unresolvable id costs no run row and no lens read.
+  //
+  // This replaces `String(args.article_id)`, which turned an omitted value into the literal string
+  // "undefined" and handed it to `prepareRun` as an article id.
+  const articleResolution = await resolveArticleIdWithRescue({
+    client: serviceClient,
+    suppliedArticleId: args.article_id != null ? String(args.article_id) : null,
+    recordedArticleId: context?.research?.articleId ?? null,
+    actorUserId: userId,
+    toolName: 'generate_full_pipeline',
+    audit: {
+      taskId: context?.agentTaskId,
+      workspaceId,
+      toolCallId: context?.toolCallId,
+    },
+  })
+  if (articleResolution.outcome === 'read_error' || articleResolution.outcome === 'unresolvable') {
+    return { success: false, error: articleResolution.message }
+  }
+  const articleId = articleResolution.articleId
+
   // The denormalized `client_workspaces.lens_id` pointer can disagree with the workspace's real
   // Master Lens row. Research posture and generation must bind to the same canonical row.
   const masterLens = await findWorkspaceMasterLensId(serviceClient, workspaceId)
@@ -1360,6 +1416,9 @@ async function executeGenerateFullPipeline(
       // two-part result into the shape it already knows — "generated a graphic" — so the honesty
       // rule in the prompt has a field to point at rather than a sentence to interpret.
       ...(contentResult.isGraphicQueued ? graphicQueuedHonestyFields() : {}),
+      // ENG-334 (R5): same idea, same style — when the server used a different article from the one
+      // the arguments named, the model reads it as a field, not as prose it might compress away.
+      ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
     },
   }
 }
@@ -2171,13 +2230,15 @@ async function executeRememberDeskHabit(
  *
  * On confirm, this records the operator's consent and hands the piece back to the agent's NORMAL
  * generation path with NO article link — the same way a source-less piece is produced today
- * (`resolveArticleSources('')` → research_derived=false → no sources, see the resolver below). It stands
+ * (`resolveArticleSources('')` in a turn with no research → research_derived=false → no sources, see
+ * the resolver below; ENG-334's rescue needs a same-turn researched article and finds none here). It stands
  * up NO second generation mechanism. The enforced contract it returns — `research_derived: false`, empty
  * `sources` — is the load-bearing guarantee (R12): a reframed opinion piece carries no source list.
  *
  * NOTE (wiring limitation, surfaced deliberately): the only EXISTING source-less generation path is the
  * media path (`generate_video` / `generate_avatar`, whose `article_id` is optional). `generate_full_pipeline`
- * REQUIRES an article (prepareRun throws without one), so a source-less *text* opinion piece has no
+ * REQUIRES an article (prepareRun throws without one; ENG-334 lets the ARGUMENT be omitted, but only
+ * by substituting the turn's researched article — it never makes a run article-less), so a source-less *text* opinion piece has no
  * existing tool to produce it, and minting a synthetic article to feed it would be inventing a new
  * mechanism this unit must not. The reframe tool therefore records consent and enforces the no-sources
  * contract, and the model produces the piece through the source-less media path; it does not itself run
@@ -2231,8 +2292,10 @@ function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionRe
  * `news_id`, with the editorial / own-publisher privacy filter.
  *
  * Two independent decisions (U10 / R21):
- *  - WHICH sources attach: selected by `article_id` (a model-supplied arg). Unchanged — no article_id
- *    → no sources attached.
+ *  - WHICH sources attach: selected by `article_id` (a model-supplied arg), then rescued server-side
+ *    (ENG-334) — an `article_id` that matches no article this actor can use, or none at all, falls
+ *    back to the article `research_topic` created THIS TURN. With no such article recorded, the old
+ *    behavior stands exactly: no sources attached, and no error.
  *  - WHETHER sources are EXPECTED (`researchDerived`): decided by SERVER-SIDE turn state, NOT by
  *    `article_id`. If `research_topic` ran this turn (`turnResearch.outcome` set), the piece expects
  *    sources regardless of the arguments — so a page cannot talk the model into omitting `article_id`
@@ -2249,15 +2312,44 @@ export async function resolveArticleSources(
   serviceClient: SupabaseClient,
   articleId: string,
   userId: string,
-  turnResearch?: TurnResearchState | null
-): Promise<{ sources: Source[]; researchDerived: boolean; contentClass: ContentClass }> {
-  // WHICH: article_id selects the sources to attach (unchanged behavior).
+  turnResearch?: TurnResearchState | null,
+  /**
+   * ENG-334 — which tool is asking, and where its rescue record belongs. Omitted by non-loop
+   * callers, which have no task to hang a record on; the rescue itself still fires.
+   */
+  rescueFor?: { toolName: 'generate_video' | 'generate_avatar'; audit?: ArticleIdRescueAudit },
+): Promise<{
+  sources: Source[]
+  researchDerived: boolean
+  contentClass: ContentClass
+  articleIdRescue: ArticleIdRescue | null
+}> {
+  // WHICH: article_id selects the sources to attach — now via the shared rescue helper.
+  //
+  // ENG-334: a typo'd id here used to raise no error AT ALL. Zero sources attached, the credit-billed
+  // video was produced, and the operator hit the missing-sources publish block long afterwards. The
+  // omitted-id arm is the same story with a different cause. Both now resolve to the article research
+  // recorded this turn.
+  const resolved = await resolveArticleIdWithRescue({
+    client: serviceClient,
+    suppliedArticleId: articleId,
+    recordedArticleId: turnResearch?.articleId ?? null,
+    actorUserId: userId,
+    toolName: rescueFor?.toolName ?? 'generate_video',
+    audit: rescueFor?.audit,
+  })
+  // `unresolvable` and `read_error` both attach NO sources and raise nothing — byte-identical to this
+  // function's behavior before ENG-334, which never surfaced either case. The WHETHER logic below is
+  // what stops that from reading as "creative".
+  const effectiveArticleId = resolved.outcome === 'supplied' || resolved.outcome === 'rescued'
+    ? resolved.articleId
+    : ''
   let sources: Source[] = []
-  if (articleId) {
+  if (effectiveArticleId) {
     const { data: article } = await serviceClient
       .from('news')
       .select('sources')
-      .eq('news_id', articleId)
+      .eq('news_id', effectiveArticleId)
       .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
       .maybeSingle()
     sources = normalizeSources(article?.sources)
@@ -2270,7 +2362,9 @@ export async function resolveArticleSources(
   // for a research turn with no survivors, AE6), no outcome → mirror research_derived (creative only
   // when genuinely source-less; an article-backed cross-message write stays factual, never creative).
   const contentClass = deriveMediaContentClass(turnResearch?.outcome ?? null, researchDerived)
-  return { sources, researchDerived, contentClass }
+  // The rescue changes only WHICH article supplies sources. WHETHER and CLASS still read the turn's
+  // recorded outcome exactly as they did — a rescued social-only research is still `unverified`.
+  return { sources, researchDerived, contentClass, articleIdRescue: resolved.rescue }
 }
 
 async function executeGenerateVideo(
@@ -2289,12 +2383,22 @@ async function executeGenerateVideo(
   // (WHICH). WHETHER the piece expects sources is decided by server-side turn state (U10 / R21), so an
   // omitted article_id in a research turn can't force a source-less "creative" video.
   const articleId = args.article_id != null ? String(args.article_id).trim() : ''
-  const { sources: provSources, researchDerived, contentClass } = await resolveArticleSources(
+  const { sources: provSources, researchDerived, contentClass, articleIdRescue } = await resolveArticleSources(
     serviceClient,
     articleId,
     userId,
-    context?.research
+    context?.research,
+    {
+      toolName: 'generate_video',
+      audit: {
+        taskId: context?.agentTaskId,
+        workspaceId,
+        toolCallId: context?.toolCallId,
+      },
+    },
   )
+  // R5 — the same machine-readable block the pipeline returns, on every route this tool can take.
+  const rescueFields = articleIdRescue ? articleIdRescueFields(articleIdRescue) : {}
 
   const script = args.script != null ? String(args.script) : null
   const requestedSeconds =
@@ -2450,6 +2554,7 @@ async function executeGenerateVideo(
     return {
       success: true,
       data: {
+        ...rescueFields,
         route: 'multi_scene',
         decisionId,
         needsReview: true,
@@ -2489,7 +2594,7 @@ async function executeGenerateVideo(
       return res
     }
     await finalizeRouteOutcome('avatar', 'succeeded')
-    return { success: true, data: { route: 'avatar', decisionId, ...(res.data as Record<string, unknown>) } }
+    return { success: true, data: { ...rescueFields, route: 'avatar', decisionId, ...(res.data as Record<string, unknown>) } }
   }
 
   // single_scene: a self-contained Seedance clip (ambient audio), workspace-scoped in the feed.
@@ -2511,7 +2616,7 @@ async function executeGenerateVideo(
     return { success: false, error: typeof scene.body.error === 'string' ? scene.body.error : 'Scene submission failed' }
   }
   await finalizeRouteOutcome('single_scene', 'succeeded')
-  return { success: true, data: { route: 'single_scene', decisionId, ...scene.body } }
+  return { success: true, data: { ...rescueFields, route: 'single_scene', decisionId, ...scene.body } }
 }
 
 // ─── AI Avatar Tool Executors (talking-avatar video) ───
@@ -2599,11 +2704,19 @@ async function executeGenerateAvatar(
     // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish
     // (WHICH). WHETHER sources are expected comes from server-side turn state (U10 / R21) — an omitted
     // article_id in a research turn can't force a source-less "creative" avatar (AE11).
-    const { sources: provSources, researchDerived, contentClass } = await resolveArticleSources(
+    const { sources: provSources, researchDerived, contentClass, articleIdRescue } = await resolveArticleSources(
       serviceClient,
       args.article_id != null ? String(args.article_id).trim() : '',
       userId,
-      context?.research
+      context?.research,
+      {
+        toolName: 'generate_avatar',
+        audit: {
+          taskId: context?.agentTaskId,
+          workspaceId,
+          toolCallId: context?.toolCallId,
+        },
+      },
     )
 
     // Bridge the publisher-scoped generation into the workspace feed (stamp workspace id + create a
@@ -2629,7 +2742,15 @@ async function executeGenerateAvatar(
       console.error('[executeGenerateAvatar] feed link failed:', bridgeErr instanceof Error ? bridgeErr.message : bridgeErr)
     }
 
-    return { success: true, data: { id: result.id, status: result.status } }
+    return {
+      success: true,
+      data: {
+        id: result.id,
+        status: result.status,
+        // R5 — name the article the avatar's sources came from when it was not the one asked for.
+        ...(articleIdRescue ? articleIdRescueFields(articleIdRescue) : {}),
+      },
+    }
   } catch (err) {
     if (err instanceof AvatarSubmitError) {
       // Provider messages are untrusted and can contain credentials, request bodies, or upstream

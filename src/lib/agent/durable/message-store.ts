@@ -100,6 +100,42 @@ const articleShapeDetectionSchema = z.strictObject({
  */
 export type ArticleShapeDetection = z.infer<typeof articleShapeDetectionSchema>
 
+/**
+ * ENG-334: the reasons the server substituted its own recorded article identity for what the tool
+ * call carried.
+ *
+ *  - `wrong_id`    — an `article_id` arrived that matched no article the actor can use. This is the
+ *                    incident class the rescue exists for, and the ONLY value worth counting when
+ *                    asking "how often does the model mistype the id".
+ *  - `omitted_id`  — no `article_id` arrived at all, which after ENG-334 is the INSTRUCTED path, not
+ *                    a failure. Recorded through the same channel so the substitution is never
+ *                    silent, and kept distinguishable so it cannot inflate the `wrong_id` count.
+ */
+export const ARTICLE_ID_RESCUE_REASONS = ['wrong_id', 'omitted_id'] as const
+export type ArticleIdRescueReason = (typeof ARTICLE_ID_RESCUE_REASONS)[number]
+
+/**
+ * ENG-334: one substitution of the server-recorded article identity for the model-supplied one.
+ *
+ * Written at the moment of the swap by the shared rescue helper — never derived from step telemetry,
+ * which carries tool NAMES and never outcomes. Both ids ride along on purpose: the pair is what makes
+ * a wrong swap visible after the fact, since turn-state saves are last-write-wins with no CAS.
+ *
+ * Declared in the BASE schema so it reaches `agentTaskEventMetadataSchema` too — declaring it only
+ * there is the direction that took production chat down when `toolActivityCount` shipped.
+ */
+const articleIdRescueSchema = z.strictObject({
+  /** What the tool call carried. `null` when the model correctly omitted it. */
+  suppliedArticleId: z.string().trim().max(500).nullable(),
+  /** The `news_id` `research_topic` recorded this turn — what the run actually used. */
+  recordedArticleId: z.string().trim().min(1).max(500),
+  rescuedTool: z.enum(GENERATION_TOOL_NAMES),
+  reason: z.enum(ARTICLE_ID_RESCUE_REASONS),
+})
+
+/** The record's shape, derived from the schema so a rename is a compile error at the write site. */
+export type ArticleIdRescueRecord = z.infer<typeof articleIdRescueSchema>
+
 /** Every key here is browser-readable through agent_messages RLS. */
 export const agentMessageMetadataSchema = z.strictObject({
   clientRequestId: z.string().uuid().optional(),
@@ -130,6 +166,9 @@ export const agentMessageMetadataSchema = z.strictObject({
   // key added here reaches both stores; a key added only to that one reaches only that one, and
   // that direction is what took production chat down when `toolActivityCount` shipped.
   articleShapeDetection: articleShapeDetectionSchema.optional(),
+  // ENG-334 — same reason as the key above it: declared in the BASE so the task-event store, which
+  // spreads this shape, can carry the rescue record `appendTaskEvent` writes.
+  articleIdRescue: articleIdRescueSchema.optional(),
 })
 
 const nonBlankString = (max: number) => z.string().min(1).max(max)

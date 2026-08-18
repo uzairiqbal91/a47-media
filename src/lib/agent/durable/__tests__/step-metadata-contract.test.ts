@@ -218,3 +218,87 @@ describe('articleShapeDetection metadata', () => {
     )
   })
 })
+
+/**
+ * ENG-334's `articleIdRescue`, through BOTH real schemas — same direction as `articleShapeDetection`
+ * above: declared in the BASE, inherited by the event schema through its spread.
+ *
+ * The object below is byte-for-byte what the shared rescue helper hands `appendTaskEvent`. That is
+ * the point: this is the only channel that makes the "how often does the model mistype the article
+ * id" question answerable, and a record the schema rejects is a record nobody ever writes.
+ */
+const ARTICLE_ID_RESCUE_EVENT = {
+  taskId: '2bc7009a-cc65-49ec-8f16-f4ea9649c0ce',
+  toolName: 'generate_full_pipeline',
+  toolCallId: 'toolu_bdrk_01HmkLr8fpTmS52s2Keavy4f',
+  articleIdRescue: {
+    suppliedArticleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f22',
+    recordedArticleId: '1beb6dfc-a9b3-4f8a-9a06-1e0c4e5b3f21',
+    rescuedTool: 'generate_full_pipeline',
+    reason: 'wrong_id',
+  },
+}
+
+describe('articleIdRescue metadata', () => {
+  it('ACCEPTS the exact object the rescue helper writes', () => {
+    expect(() => agentTaskEventMetadataSchema.parse(ARTICLE_ID_RESCUE_EVENT)).not.toThrow()
+  })
+
+  it('round-trips through the BASE message schema, which is where it is declared', () => {
+    const parsed = agentMessageMetadataSchema.parse(ARTICLE_ID_RESCUE_EVENT)
+    expect(parsed.articleIdRescue).toEqual(ARTICLE_ID_RESCUE_EVENT.articleIdRescue)
+  })
+
+  it('accepts the omitted-id fill, whose supplied id is null', () => {
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({
+        ...ARTICLE_ID_RESCUE_EVENT,
+        articleIdRescue: {
+          ...ARTICLE_ID_RESCUE_EVENT.articleIdRescue,
+          suppliedArticleId: null,
+          reason: 'omitted_id',
+        },
+      }),
+    ).not.toThrow()
+  })
+
+  it('accepts every tool that can rescue, and REJECTS one that cannot', () => {
+    for (const rescuedTool of ['generate_full_pipeline', 'generate_video', 'generate_avatar']) {
+      expect(() =>
+        agentTaskEventMetadataSchema.parse({
+          ...ARTICLE_ID_RESCUE_EVENT,
+          articleIdRescue: { ...ARTICLE_ID_RESCUE_EVENT.articleIdRescue, rescuedTool },
+        }),
+      ).not.toThrow()
+    }
+    // The row is browser-readable; the field is a closed enum so nothing else can persist to it.
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({
+        ...ARTICLE_ID_RESCUE_EVENT,
+        articleIdRescue: { ...ARTICLE_ID_RESCUE_EVENT.articleIdRescue, rescuedTool: 'research_topic' },
+      }),
+    ).toThrow()
+  })
+
+  it('REJECTS an unknown reason — the two are counted separately and must stay a closed set', () => {
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({
+        ...ARTICLE_ID_RESCUE_EVENT,
+        articleIdRescue: { ...ARTICLE_ID_RESCUE_EVENT.articleIdRescue, reason: 'because' },
+      }),
+    ).toThrow()
+  })
+
+  it('REJECTS an undeclared key inside the record, and a partial one', () => {
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({
+        ...ARTICLE_ID_RESCUE_EVENT,
+        articleIdRescue: { ...ARTICLE_ID_RESCUE_EVENT.articleIdRescue, operatorMessage: 'hi' },
+      }),
+    ).toThrow()
+    const { recordedArticleId, ...partial } = ARTICLE_ID_RESCUE_EVENT.articleIdRescue
+    expect(() =>
+      agentTaskEventMetadataSchema.parse({ ...ARTICLE_ID_RESCUE_EVENT, articleIdRescue: partial }),
+    ).toThrow()
+  })
+})

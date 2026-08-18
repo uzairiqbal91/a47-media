@@ -176,6 +176,117 @@ describe('U10 — research_topic records the outcome from server state', () => {
   })
 })
 
+/**
+ * ENG-334 U2 — the same holder records the researched article's IDENTITY, so generation never has to
+ * depend on the model retyping a 36-character UUID correctly.
+ */
+describe('ENG-334 U2 — research_topic records the article identity', () => {
+  it('records the identity of a factual success', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'T', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+    })
+    const turn = createTurnResearchState()
+    expect(turn.articleId).toBeNull()
+
+    await runResearch(turn)
+
+    expect(turn.articleId).toBe(ARTICLE_ID)
+  })
+
+  it('AE10: a social-only success records the identity and leaves the outcome unverified', async () => {
+    // The rescue must not launder the trust classification: the article exists, so it can be rescued
+    // to, but the piece is still `unverified` and still blocked at publish.
+    researchTopicMock.mockResolvedValue({
+      ok: true,
+      article: {
+        news_id: ARTICLE_ID,
+        title: 'T',
+        summary: 'S',
+        sources: [{ url: 'https://x.com/someone/status/1', title: 'Post', source_name: 'X' }],
+        pinned_urls: [],
+        unverified_reason: 'social_only',
+      },
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn)
+
+    expect(turn.outcome).toBe('unverified')
+    expect(turn.articleId).toBe(ARTICLE_ID)
+  })
+
+  it('AE9: a no-survivors research records NO identity — no news row was created', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: false,
+      reason: 'no_survivors',
+      error: 'Could not verify any sources for this topic.',
+      status: 422,
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn)
+
+    expect(turn.outcome).toBe('unverified')
+    expect(turn.articleId).toBeNull() // nothing recorded → nothing to rescue to
+  })
+
+  it('records NO identity on a backend outage', async () => {
+    researchTopicMock.mockResolvedValue({
+      ok: false,
+      reason: 'backend_unavailable',
+      error: 'Research is temporarily unavailable.',
+      status: 503,
+    })
+    const turn = createTurnResearchState()
+
+    await runResearch(turn)
+
+    expect(turn.articleId).toBeNull()
+  })
+
+  it('AE8 (KD8): two successful researches leave the SECOND identity recorded', async () => {
+    // The opposite rule from `outcome`'s stickiness, and deliberately so: the latest identity is the
+    // one the model was most recently shown, so that is what an omitted or wrong id resolves to.
+    const turn = createTurnResearchState()
+    const SECOND = 'news-second'
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'A', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+    })
+    await runResearch(turn, { topic: 'topic A' })
+    expect(turn.articleId).toBe(ARTICLE_ID)
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: SECOND, title: 'B', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+    })
+    await runResearch(turn, { topic: 'topic B' })
+
+    expect(turn.articleId).toBe(SECOND)
+  })
+
+  it('a LATER failed research does not erase an earlier success\u2019s identity', async () => {
+    const turn = createTurnResearchState()
+    researchTopicMock.mockResolvedValueOnce({
+      ok: true,
+      article: { news_id: ARTICLE_ID, title: 'A', summary: 'S', sources: [LIVE_SOURCE], pinned_urls: [] },
+    })
+    await runResearch(turn, { topic: 'topic A' })
+
+    researchTopicMock.mockResolvedValueOnce({
+      ok: false,
+      reason: 'no_survivors',
+      error: 'Could not verify any sources for this topic.',
+      status: 422,
+    })
+    await runResearch(turn, { topic: 'topic B' })
+
+    expect(turn.articleId).toBe(ARTICLE_ID)
+  })
+})
+
 describe('U10 — media writes derive WHETHER from turn state, not from article_id', () => {
   it('AE11: a media write omitting article_id in a research turn is NOT creative', async () => {
     // The core assertion. Research ran and verified survivors this turn → the piece expects sources.
