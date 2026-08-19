@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
 import { Loader2, MoreHorizontal, Pause, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -20,10 +21,12 @@ export interface VoiceLibraryProps {
   voices: StudioClonedVoice[]
   pendingCloneName: string | null
   pendingCloneId?: string | null
+  availableCredits?: number | null
   activeCloneId: string | null
   onSelect(id: string): void
   onCreate(name?: string): void
   onChanged(): Promise<VoiceLibraryRefreshResult>
+  onPendingResolved?(voice: StudioClonedVoice): void
   onDeleteStarted?(id: string): void
   onDeleted?(id: string): void
 }
@@ -52,6 +55,9 @@ function failureCopy(voice: StudioClonedVoice) {
   if (voice.errorCode === 'credit_indeterminate') {
     return "We're checking your credit charge; our team has been notified."
   }
+  if (voice.errorCode === 'timeout') {
+    return 'The 5-credit reservation remains temporary while we confirm the provider outcome.'
+  }
   if (voice.creditsCharged === 0) return 'No credits were charged.'
   if (voice.creditsRefunded) return `${voice.creditsCharged} credits returned.`
   return `The ${voice.creditsCharged}-credit charge could not be returned automatically. Our team has been notified.`
@@ -65,6 +71,13 @@ function failureReason(voice: StudioClonedVoice) {
   return 'This voice could not be created.'
 }
 
+function isAmbiguousLifecycle(voice: StudioClonedVoice) {
+  return voice.status === 'registering'
+    || voice.status === 'deleting'
+    || (voice.status === 'failed'
+      && (voice.errorCode === 'timeout' || voice.errorCode === 'credit_indeterminate'))
+}
+
 function revokeIfObjectUrl(url: string | null) {
   if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
 }
@@ -73,10 +86,12 @@ export function VoiceLibrary({
   voices,
   pendingCloneName,
   pendingCloneId = null,
+  availableCredits = null,
   activeCloneId,
   onSelect,
   onCreate,
   onChanged,
+  onPendingResolved,
   onDeleteStarted,
   onDeleted,
 }: VoiceLibraryProps) {
@@ -89,10 +104,16 @@ export function VoiceLibrary({
   const [playingId, setPlayingId] = useState<string | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [cleanupFailures, setCleanupFailures] = useState<Set<string>>(() => new Set())
+  const [pollExhaustedIds, setPollExhaustedIds] = useState<Set<string>>(() => new Set())
+  const [pollCycle, setPollCycle] = useState(0)
+  const [lifecycleAnnouncement, setLifecycleAnnouncement] = useState('')
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const audioUrlRef = useRef<string | null>(null)
   const previewAttemptRef = useRef<{ id: string; automaticRefreshUsed: boolean } | null>(null)
   const deletingIdsRef = useRef(new Set<string>())
+  const resolvedPendingIdsRef = useRef(new Set<string>())
+  const previousStatusesRef = useRef(new Map(voices.map((voice) => [voice.id, voice.status])))
+  const restartImmediatelyRef = useRef(false)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -101,6 +122,20 @@ export function VoiceLibrary({
       return current.find((item) => item.id === voice.id) ?? { ...voice, status: 'deleting', sampleUrl: null }
     }))
   }, [voices])
+
+  useEffect(() => {
+    const previous = previousStatusesRef.current
+    for (const voice of localVoices) {
+      const priorStatus = previous.get(voice.id)
+      const wasPending = voice.id === pendingCloneId && priorStatus === undefined
+      if (voice.status === 'ready' && (priorStatus === 'registering' || wasPending)) {
+        setLifecycleAnnouncement(`“${voice.name}” is ready to use`)
+      } else if (voice.status === 'failed' && (priorStatus === 'registering' || wasPending)) {
+        setLifecycleAnnouncement(`“${voice.name}” could not be created`)
+      }
+    }
+    previousStatusesRef.current = new Map(localVoices.map((voice) => [voice.id, voice.status]))
+  }, [localVoices, pendingCloneId])
 
   const releaseAudio = useCallback((clearAttempt = true) => {
     const audio = audioRef.current
@@ -135,10 +170,17 @@ export function VoiceLibrary({
     }
   }, [releaseAudio])
 
-  const registeringKey = useMemo(
-    () => localVoices.filter((voice) => voice.status === 'registering').map((voice) => voice.id).sort().join(','),
-    [localVoices],
-  )
+  const trackedIds = useMemo(() => {
+    const ids = new Set(localVoices
+      .filter((voice) => voice.status === 'registering')
+      .map((voice) => voice.id))
+    if (pendingCloneId && pendingCloneName) {
+      const durable = localVoices.find((voice) => voice.id === pendingCloneId)
+      if (!durable || isAmbiguousLifecycle(durable)) ids.add(pendingCloneId)
+    }
+    return [...ids].sort()
+  }, [localVoices, pendingCloneId, pendingCloneName])
+  const registeringKey = trackedIds.join(',')
 
   useEffect(() => {
     if (!registeringKey) return
@@ -146,6 +188,8 @@ export function VoiceLibrary({
     let timer: ReturnType<typeof setTimeout> | null = null
     let attempt = 0
     let inFlight = false
+    let cycleExhausted = false
+    const cycleIds = registeringKey.split(',').filter(Boolean)
 
     const clearTimer = () => {
       if (timer) clearTimeout(timer)
@@ -156,13 +200,36 @@ export function VoiceLibrary({
       if (cancelled || inFlight || attempt >= POLL_DELAYS_MS.length || document.visibilityState === 'hidden') return
       inFlight = true
       try {
-        await onChanged()
+        const result = await onChanged()
+        if (result.ok && !cancelled && mountedRef.current) {
+          setLocalVoices((current) => result.voices.map((voice) => {
+            if (!deletingIdsRef.current.has(voice.id)) return voice
+            return current.find((item) => item.id === voice.id)
+              ?? { ...voice, status: 'deleting', sampleUrl: null }
+          }))
+          if (pendingCloneId) {
+            const resolved = result.voices.find((voice) => voice.id === pendingCloneId
+              && (voice.status === 'ready'
+                || (voice.status === 'failed' && !isAmbiguousLifecycle(voice))))
+            if (resolved && !resolvedPendingIdsRef.current.has(resolved.id)) {
+              resolvedPendingIdsRef.current.add(resolved.id)
+              onPendingResolved?.(resolved)
+            }
+          }
+        }
       } catch {
         // A later bounded attempt may recover; lifecycle copy stays controlled.
       } finally {
         inFlight = false
         attempt += 1
-        schedule()
+        if (attempt >= POLL_DELAYS_MS.length) {
+          cycleExhausted = true
+          if (!cancelled && mountedRef.current) {
+            setPollExhaustedIds((current) => new Set([...current, ...cycleIds]))
+          }
+        } else {
+          schedule()
+        }
       }
     }
     const schedule = (delay: number = POLL_DELAYS_MS[attempt]) => {
@@ -175,18 +242,39 @@ export function VoiceLibrary({
         clearTimer()
         return
       }
-      if (cancelled || inFlight || timer || attempt >= POLL_DELAYS_MS.length) return
+      if (cancelled || inFlight || timer) return
+      if (cycleExhausted || attempt >= POLL_DELAYS_MS.length) {
+        attempt = 0
+        cycleExhausted = false
+        setPollExhaustedIds((current) => {
+          const next = new Set(current)
+          cycleIds.forEach((id) => next.delete(id))
+          return next
+        })
+      }
       schedule(0)
     }
 
-    schedule()
+    const initialDelay = restartImmediatelyRef.current ? 0 : POLL_DELAYS_MS[0]
+    restartImmediatelyRef.current = false
+    schedule(initialDelay)
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       cancelled = true
       clearTimer()
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [onChanged, registeringKey])
+  }, [onChanged, onPendingResolved, pendingCloneId, pollCycle, registeringKey])
+
+  const restartPolling = (id: string) => {
+    setPollExhaustedIds((current) => {
+      const next = new Set(current)
+      next.delete(id)
+      return next
+    })
+    restartImmediatelyRef.current = true
+    setPollCycle((current) => current + 1)
+  }
 
   const startPreview = useCallback(function playVoice(voice: StudioClonedVoice) {
     if (voice.status !== 'ready' || !voice.sampleUrl) return
@@ -336,12 +424,21 @@ export function VoiceLibrary({
 
   return (
     <section aria-labelledby="my-voices-heading" className="min-w-0 space-y-3 overflow-x-hidden">
+      <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {lifecycleAnnouncement}
+      </p>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <div>
           <h2 id="my-voices-heading" className="font-display text-lg font-medium text-foreground">My Voices</h2>
           <p className="text-xs text-muted-foreground">Reusable voices created from your samples.</p>
         </div>
-        <Button type="button" variant="ghost" onClick={() => onCreate()} className="min-h-[44px] px-3 text-primary">
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => onCreate()}
+          disabled={availableCredits !== null && availableCredits < 5}
+          className="min-h-[44px] px-3 text-primary"
+        >
           <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" /> New clone
         </Button>
       </div>
@@ -352,8 +449,22 @@ export function VoiceLibrary({
       {!hasCards && (
         <div className="min-w-0 rounded-sm border border-border bg-card p-4">
           <p className="text-sm font-medium text-foreground">Create a reusable voice from a clear 10–60 second sample.</p>
-          <p className="mt-1 text-xs text-muted-foreground">Creation costs 5 credits once. Voiceover generation keeps its normal word price.</p>
-          <Button type="button" onClick={() => onCreate()} className="mt-3 min-h-[44px] w-full whitespace-normal sm:w-auto">
+          <p className="mt-1 text-xs text-muted-foreground">Creation temporarily reserves 5 credits and charges them only after provider acceptance. Voiceover generation keeps its normal word price.</p>
+          {availableCredits !== null && availableCredits < 5 && (
+            <p className="mt-2 text-xs text-destructive">
+              Your current balance is {availableCredits}.{' '}
+              <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
+                Get more credits
+              </Link>
+              .
+            </p>
+          )}
+          <Button
+            type="button"
+            onClick={() => onCreate()}
+            disabled={availableCredits !== null && availableCredits < 5}
+            className="mt-3 min-h-[44px] w-full whitespace-normal sm:w-auto"
+          >
             Create your first voice — 5 credits
           </Button>
         </div>
@@ -366,7 +477,22 @@ export function VoiceLibrary({
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-foreground">{pendingCloneName}</p>
-                <p className="text-xs text-muted-foreground">Starting voice creation…</p>
+                <p className="text-xs text-muted-foreground">
+                  {pendingCloneId && pollExhaustedIds.has(pendingCloneId)
+                    ? 'Still working. Check again now, or we will continue when this page is visible.'
+                    : 'Starting voice creation…'}
+                </p>
+                {pendingCloneId && pollExhaustedIds.has(pendingCloneId) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => restartPolling(pendingCloneId)}
+                    aria-label={`Check ${pendingCloneName} again`}
+                    className="mt-2 min-h-[44px] whitespace-normal"
+                  >
+                    Check again
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -381,7 +507,26 @@ export function VoiceLibrary({
               >
                 <div className="min-w-0 flex-1">
                   <p className="break-words text-sm font-medium text-foreground">{voice.name}</p>
-                  {voice.status === 'registering' && <p className="text-xs text-muted-foreground">Creating · Usually ready in under a minute.</p>}
+                  {voice.status === 'registering' && (
+                    <>
+                      <p className="text-xs text-muted-foreground">
+                        {pollExhaustedIds.has(voice.id)
+                          ? 'Still working. Check again now, or we will continue when this page is visible.'
+                          : 'Creating · Usually ready in under a minute.'}
+                      </p>
+                      {pollExhaustedIds.has(voice.id) && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => restartPolling(voice.id)}
+                          aria-label={`Check ${voice.name} again`}
+                          className="mt-2 min-h-[44px] whitespace-normal"
+                        >
+                          Check again
+                        </Button>
+                      )}
+                    </>
+                  )}
                   {voice.status === 'deleting' && (
                     <p role={cleanupFailures.has(voice.id) ? 'alert' : undefined} className="text-xs text-muted-foreground">
                       {cleanupFailures.has(voice.id) ? 'Deletion cleanup needs another try.' : 'Deleting…'}
@@ -392,6 +537,26 @@ export function VoiceLibrary({
                     <div className="space-y-1">
                       <p className="text-xs text-destructive">{failureReason(voice)}</p>
                       <p className="text-xs text-muted-foreground">{failureCopy(voice)}</p>
+                      {pendingCloneId === voice.id && isAmbiguousLifecycle(voice) && (
+                        <>
+                          <p className="text-xs text-muted-foreground">
+                            {pollExhaustedIds.has(voice.id)
+                              ? 'Still working. Check again now, or we will continue when this page is visible.'
+                              : 'We will keep checking this exact voice.'}
+                          </p>
+                          {pollExhaustedIds.has(voice.id) && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => restartPolling(voice.id)}
+                              aria-label={`Check ${voice.name} again`}
+                              className="mt-2 min-h-[44px] whitespace-normal"
+                            >
+                              Check again
+                            </Button>
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
                   {voice.status === 'deleting' && busyId !== voice.id && (

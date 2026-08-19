@@ -79,7 +79,7 @@ export interface Credits {
 export interface CreditTransaction {
   id: string
   publisher_id: string
-  type: 'purchase' | 'deduction' | 'bonus' | 'refund'
+  type: 'purchase' | 'deduction' | 'bonus' | 'refund' | 'reservation' | 'reservation_release'
   amount: number
   description: string | null
   related_run_id: string | null
@@ -418,11 +418,13 @@ export interface ClonedVoice {
   dashscope_model: string              // e.g. "qwen3-tts-vc-2026-01-22"
   preferred_name: string               // DashScope preferred_name (max 16 chars, alphanumeric + underscore)
   status: ClonedVoiceStatus
+  ref_audio_bucket: 'voice-samples' | 'voice-clone-samples'
   ref_audio_path: string | null        // Supabase storage path
   ref_text: string | null              // Transcript of reference audio
   sample_duration_seconds: number | null
   credits_charged: number
   credits_refunded: boolean
+  voice_clone_billing_id: string | null
   error_code: 'validation' | 'provider' | 'timeout' | 'insufficient_credits' | 'credit_indeterminate' | null
   error_message: string | null
   created_at: string
@@ -1679,6 +1681,7 @@ export type Database = {
           input_text: string
           model: string
           publisher_id: string
+          request_fingerprint: string | null
           status: string
           storage_path: string | null
           updated_at: string
@@ -1700,6 +1703,7 @@ export type Database = {
           input_text: string
           model: string
           publisher_id: string
+          request_fingerprint?: string | null
           status?: string
           storage_path?: string | null
           updated_at?: string
@@ -1721,6 +1725,7 @@ export type Database = {
           input_text?: string
           model?: string
           publisher_id?: string
+          request_fingerprint?: string | null
           status?: string
           storage_path?: string | null
           updated_at?: string
@@ -2590,11 +2595,13 @@ export type Database = {
           name: string
           preferred_name: string
           publisher_id: string
+          ref_audio_bucket: string
           ref_audio_path: string | null
           ref_text: string | null
           sample_duration_seconds: number | null
           status: string
           updated_at: string
+          voice_clone_billing_id: string | null
         }
         Insert: {
           created_at?: string
@@ -2608,11 +2615,13 @@ export type Database = {
           name: string
           preferred_name: string
           publisher_id: string
+          ref_audio_bucket?: string
           ref_audio_path?: string | null
           ref_text?: string | null
           sample_duration_seconds?: number | null
           status?: string
           updated_at?: string
+          voice_clone_billing_id?: string | null
         }
         Update: {
           created_at?: string
@@ -2626,13 +2635,22 @@ export type Database = {
           name?: string
           preferred_name?: string
           publisher_id?: string
+          ref_audio_bucket?: string
           ref_audio_path?: string | null
           ref_text?: string | null
           sample_duration_seconds?: number | null
           status?: string
           updated_at?: string
+          voice_clone_billing_id?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "cloned_voices_voice_clone_billing_id_fkey"
+            columns: ["voice_clone_billing_id"]
+            referencedRelation: "voice_clone_billing"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       compliance_approvals: {
         Row: {
@@ -5709,6 +5727,128 @@ export type Database = {
           },
         ]
       }
+      voice_clone_billing: {
+        Row: {
+          amount: number
+          charged_at: string | null
+          clone_id: string
+          created_at: string
+          id: string
+          preferred_name: string
+          provider_outcome: string | null
+          publisher_id: string
+          reconciliation_attempts: number
+          reconciliation_claim_token: string | null
+          reconciliation_claimed_at: string | null
+          reconciliation_delivery_state: string
+          recovery_claim_token: string | null
+          recovery_claimed_at: string | null
+          refund_transaction_id: string | null
+          refunded_at: string | null
+          release_transaction_id: string | null
+          released_at: string | null
+          reservation_transaction_id: string
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          amount?: number
+          charged_at?: string | null
+          clone_id: string
+          created_at?: string
+          id?: string
+          preferred_name: string
+          provider_outcome?: string | null
+          publisher_id: string
+          reconciliation_attempts?: number
+          reconciliation_claim_token?: string | null
+          reconciliation_claimed_at?: string | null
+          reconciliation_delivery_state?: string
+          recovery_claim_token?: string | null
+          recovery_claimed_at?: string | null
+          refund_transaction_id?: string | null
+          refunded_at?: string | null
+          release_transaction_id?: string | null
+          released_at?: string | null
+          reservation_transaction_id: string
+          status: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          charged_at?: string | null
+          clone_id?: string
+          created_at?: string
+          id?: string
+          preferred_name?: string
+          provider_outcome?: string | null
+          publisher_id?: string
+          reconciliation_attempts?: number
+          reconciliation_claim_token?: string | null
+          reconciliation_claimed_at?: string | null
+          reconciliation_delivery_state?: string
+          recovery_claim_token?: string | null
+          recovery_claimed_at?: string | null
+          refund_transaction_id?: string | null
+          refunded_at?: string | null
+          release_transaction_id?: string | null
+          released_at?: string | null
+          reservation_transaction_id?: string
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "voice_clone_billing_refund_transaction_id_fkey"
+            columns: ["refund_transaction_id"]
+            referencedRelation: "credit_transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "voice_clone_billing_release_transaction_id_fkey"
+            columns: ["release_transaction_id"]
+            referencedRelation: "credit_transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "voice_clone_billing_reservation_transaction_id_fkey"
+            columns: ["reservation_transaction_id"]
+            referencedRelation: "credit_transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      voice_clone_billing_events: {
+        Row: {
+          billing_id: string
+          created_at: string
+          details: Json
+          event_type: string
+          id: string
+        }
+        Insert: {
+          billing_id: string
+          created_at?: string
+          details?: Json
+          event_type: string
+          id?: string
+        }
+        Update: {
+          billing_id?: string
+          created_at?: string
+          details?: Json
+          event_type?: string
+          id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "voice_clone_billing_events_billing_id_fkey"
+            columns: ["billing_id"]
+            referencedRelation: "voice_clone_billing"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       voice_samples: {
         Row: {
           description: string
@@ -6123,6 +6263,57 @@ export type Database = {
         }
         Returns: number
       }
+      reserve_voice_clone_credits: {
+        Args: { p_clone_id: string; p_publisher_id: string }
+        Returns: {
+          balance: number
+          billing_id: string
+          outcome: string
+        }[]
+      }
+      commit_voice_clone_charge: {
+        Args: { p_clone_id: string; p_publisher_id: string }
+        Returns: { balance: number; outcome: string }[]
+      }
+      release_voice_clone_reservation: {
+        Args: {
+          p_cleanup_complete?: boolean
+          p_clone_id: string
+          p_error_code?: string
+          p_error_message?: string
+          p_publisher_id: string
+        }
+        Returns: { balance: number; outcome: string }[]
+      }
+      mark_voice_clone_provider_unknown: {
+        Args: {
+          p_clone_id: string
+          p_error_code?: string
+          p_provider_model?: string
+          p_provider_voice_id?: string
+          p_publisher_id: string
+        }
+        Returns: { outcome: string }[]
+      }
+      claim_voice_clone_reconciliation_alerts: {
+        Args: { p_claim_stale_before: string; p_limit?: number }
+        Returns: {
+          billing_id: string
+          claim_token: string
+          clone_id: string
+          dashscope_voice_id: string | null
+          preferred_name: string
+          publisher_id: string
+        }[]
+      }
+      complete_voice_clone_reconciliation_alert: {
+        Args: {
+          p_billing_id: string
+          p_claim_token: string
+          p_delivered: boolean
+        }
+        Returns: boolean
+      }
       claim_voice_clone_provider_attempt: {
         Args: { p_clone_id: string; p_publisher_id: string }
         Returns: boolean
@@ -6156,6 +6347,7 @@ export type Database = {
           p_stale_before: string
         }
         Returns: {
+          billing_id: string
           claim_marker: string
           credits_charged: number
           credits_refunded: boolean
@@ -6164,6 +6356,8 @@ export type Database = {
           id: string
           preferred_name: string
           publisher_id: string
+          recovery_action: string
+          ref_audio_bucket: string
           ref_audio_path: string | null
         }[]
       }

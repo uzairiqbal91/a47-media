@@ -9,19 +9,23 @@ lifecycle marker, known provider voice ID, and the required action.
 2. Check DashScope for the deterministic preferred name. The provider has no supported lookup-by-name
    API today, so this is an operator-console/provider-support step; do not call enrollment again while
    `error_message = 'provider_registration_started'`.
-3. Check `credit_transactions` for the clone ID as `dedupe_id` and amount `-5` before changing billing
-   state. If a debit exists and the clone cannot become ready, use the idempotent clone refund RPC.
+3. Treat `cloned_voices.voice_clone_billing_id` as the only billing identity. Load that exact
+   `voice_clone_billing` row and its immutable `voice_clone_billing_events`; a generic transaction whose
+   dedupe UUID happens to equal the clone ID is not proof. If the authoritative status is `charged`
+   and the clone cannot remain usable, use the idempotent clone refund RPC. A `reserved` outcome may be
+   released only after a definite provider rejection and complete cleanup. Never release or refund a
+   `reconciliation_required` outcome automatically.
 4. If a provider voice exists, either persist its returned voice ID and resume the fenced lifecycle or
    delete it. Delete the owned `${publisher_id}/...` private sample only after the row durably records a
    terminal cleanup state.
 5. If no provider voice exists, move the clone to a controlled failed state and delete its owned sample.
    Resolve the alert only after provider, storage, row lifecycle, and ledger agree.
 
-The existing `reap-stranded-tasks` cron now detects stale provider-attempt markers and emits this alert
-without waiting for another POST. Task 3 overlaps only by consuming the exported lifecycle markers to
-reconcile ledger/provider/storage state and perform cleanup; it should reuse this detection surface
-rather than add a second scan. The cron leases rows through `provider_reconciliation_alerting`, moves
-successful deliveries to `provider_reconciliation_alerted`, and returns failed deliveries to the attempt
-marker; an expired alerting lease is reclaimable after five minutes. Sample-upload claims use the same
-five-minute lease rule, which is longer than the route's lifetime. The post-provider/pre-coordinate-persistence crash window cannot be made
-fully idempotent until DashScope offers a supported deterministic-name lookup or create idempotency key.
+The existing `reap-stranded-tasks` cron claims delivery from
+`voice_clone_billing.reconciliation_delivery_state`, independently of the clone's failed lifecycle row.
+Failed alert delivery returns the billing row to `pending`; an expired `leased` claim is reclaimable
+after five minutes, including a crash immediately after the provider-timeout transition. Sample-upload
+claims use the same five-minute lease rule, which is longer than the route's lifetime. The
+post-provider/pre-coordinate-persistence crash window cannot be made fully idempotent until DashScope
+offers a supported deterministic-name lookup or create idempotency key, so an unknown outcome remains
+held for human reconciliation and is never auto-refunded.

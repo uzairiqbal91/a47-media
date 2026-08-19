@@ -12,6 +12,7 @@
 export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
+import { createHash, randomUUID } from 'node:crypto'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   AI_VOICE_BUCKET,
@@ -117,18 +118,52 @@ function hasOnlyKeys(value: Record<string, unknown>, allowed: string[]): boolean
   return Object.keys(value).every((key) => allowed.includes(key))
 }
 
-function normalizeVoiceSelection(body: unknown): StudioVoiceSelection | null {
+interface NormalizedGenerationRequest {
+  selection: StudioVoiceSelection
+  generationId: string
+  legacyWithoutId: boolean
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
+function normalizeGenerationRequest(body: unknown): NormalizedGenerationRequest | null {
   if (!isRecord(body)) return null
 
   if ('voice' in body) {
-    if (!hasOnlyKeys(body, ['text', 'voice', 'wordCount'])) return null
-    return parseVoiceSelection(body.voice)
+    if (!hasOnlyKeys(body, ['text', 'voice', 'wordCount', 'generationId'])) return null
+    const selection = parseVoiceSelection(body.voice)
+    if (!selection || !isUuid(body.generationId)) return null
+    return { selection, generationId: body.generationId, legacyWithoutId: false }
   }
 
-  if (!hasOnlyKeys(body, ['text', 'model', 'voiceId', 'wordCount'])) return null
-  return typeof body.model === 'string' && typeof body.voiceId === 'string'
-    ? { type: 'stock', model: body.model, voiceId: body.voiceId }
-    : null
+  if (!hasOnlyKeys(body, ['text', 'model', 'voiceId', 'wordCount', 'generationId'])) return null
+  if (typeof body.model !== 'string' || typeof body.voiceId !== 'string') return null
+  if (body.generationId !== undefined && !isUuid(body.generationId)) return null
+  return {
+    selection: { type: 'stock', model: body.model, voiceId: body.voiceId },
+    generationId: typeof body.generationId === 'string' ? body.generationId : randomUUID(),
+    legacyWithoutId: body.generationId === undefined,
+  }
+}
+
+function generationFingerprint(text: string, selection: StudioVoiceSelection) {
+  return createHash('sha256')
+    .update(JSON.stringify({ text, voice: selection }))
+    .digest('hex')
+}
+
+function publicGeneration(row: Record<string, unknown>) {
+  const result: Record<string, unknown> = {}
+  for (const column of AI_VOICE_SELECT_COLUMNS.split(',').map((value) => value.trim())) {
+    if (column === 'storage_path') continue
+    result[column] = row[column] ?? null
+  }
+  const storagePath = typeof row.storage_path === 'string' ? row.storage_path.toLowerCase() : ''
+  result.audio_format = storagePath.endsWith('.wav') ? 'wav' : storagePath.endsWith('.mp3') ? 'mp3' : null
+  return result
 }
 
 function cloneInputError(text: string): string | null {
@@ -167,7 +202,8 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json().catch(() => null)
     const text = typeof body?.text === 'string' ? body.text.trim() : ''
-    const selection = normalizeVoiceSelection(body)
+    const normalizedRequest = normalizeGenerationRequest(body)
+    const selection = normalizedRequest?.selection ?? null
 
     // ---- Validation, all BEFORE any spend --------------------------------
     if (!selection) {
@@ -197,6 +233,75 @@ export async function POST(request: NextRequest) {
     }
 
     const serviceClient = await createServiceClient()
+    const generationId = normalizedRequest!.generationId
+    const requestFingerprint = generationFingerprint(text, selection)
+
+    const loadExistingGeneration = async () => serviceClient
+      .from('ai_voice_generations')
+      .select(`publisher_id, request_fingerprint, ${AI_VOICE_SELECT_COLUMNS}`)
+      .eq('id', generationId)
+      .maybeSingle()
+
+    const respondToExistingGeneration = async (existingValue: unknown): Promise<NextResponse | null> => {
+      if (!isRecord(existingValue)) return null
+      if (existingValue.publisher_id !== user.id) {
+        return NextResponse.json({ error: 'That generation ID is already in use.' }, { status: 409 })
+      }
+      if (existingValue.request_fingerprint !== requestFingerprint) {
+        return NextResponse.json(
+          { error: 'That generation ID belongs to a different request.' },
+          { status: 409 },
+        )
+      }
+
+      const generation = publicGeneration(existingValue)
+      if (existingValue.status === 'pending' || existingValue.status === 'processing') {
+        return NextResponse.json({
+          error: 'This generation is still being processed. Its outcome is unconfirmed; retry with the same generation ID or refresh.',
+          generation,
+          outcome: 'pending',
+        }, { status: 202 })
+      }
+      if (existingValue.status === 'failed') {
+        return NextResponse.json({
+          error: 'This generation has already finished unsuccessfully. Start a new attempt.',
+          generation,
+          outcome: 'failed',
+        }, { status: 409 })
+      }
+      if (existingValue.status === 'completed') {
+        let audioUrl: string | null = null
+        const storagePath = typeof existingValue.storage_path === 'string'
+          && existingValue.storage_path.startsWith(`${user.id}/`)
+          ? existingValue.storage_path
+          : null
+        if (storagePath) {
+          try {
+            const { data: signed } = await serviceClient.storage
+              .from(AI_VOICE_BUCKET)
+              .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS)
+            audioUrl = signed?.signedUrl ?? null
+          } catch {
+            // A completed retry remains successful even when URL minting is transiently unavailable.
+          }
+        }
+        return NextResponse.json({ generation, audioUrl, outcome: 'completed' })
+      }
+      return NextResponse.json({ error: 'That generation ID is already in use.' }, { status: 409 })
+    }
+
+    // Browser-owned IDs are looked up before clone resolution or spend. A retry
+    // therefore returns the original lifecycle without another debit/provider call.
+    if (!normalizedRequest!.legacyWithoutId) {
+      const { data: existing, error: existingError } = await loadExistingGeneration()
+      if (existingError) {
+        console.error('[ai-voice] generation id lookup failed')
+        return NextResponse.json({ error: 'Could not verify that generation ID.' }, { status: 500 })
+      }
+      const existingResponse = await respondToExistingGeneration(existing)
+      if (existingResponse) return existingResponse
+    }
+
     let resolvedVoice: ResolvedStudioVoice
     let model: string
     let voiceId: string
@@ -246,6 +351,7 @@ export async function POST(request: NextRequest) {
     const { data: row, error: insertError } = await serviceClient
       .from('ai_voice_generations')
       .insert({
+        id: generationId,
         publisher_id: user.id,
         model,
         voice_id: voiceId,
@@ -254,17 +360,25 @@ export async function POST(request: NextRequest) {
         word_count: wordCount,
         char_count: text.length,
         credits_charged: creditCost,
+        request_fingerprint: requestFingerprint,
         status: 'pending',
       })
       .select()
       .single()
     if (insertError || !row) {
+      if (insertError && isRecord(insertError) && insertError.code === '23505') {
+        const { data: raced, error: racedError } = await loadExistingGeneration()
+        if (!racedError) {
+          const racedResponse = await respondToExistingGeneration(raced)
+          if (racedResponse) return racedResponse
+        }
+      }
       console.error('[ai-voice] insert failed:', insertError)
       return NextResponse.json({ error: 'Failed to create generation record. No credits were taken.' }, { status: 500 })
     }
 
     // ---- Deduct upfront (atomic; dedupe on the row id) --------------------
-    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: user.id,
       p_amount: creditCost,
       p_description: `AI Voice — ${wordCount} words (${model}/${voiceId}) — ${creditCost} credits`,
@@ -330,6 +444,29 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         { error: 'Could not start the generation. If any credits were taken, our team has been notified to return them.' },
         { status: 500 }
+      )
+    }
+
+    // This row was just inserted, so a generic ledger replay sentinel cannot be
+    // proof that this generation paid. Refuse provider capacity rather than turn
+    // an unrelated historical debit with the same UUID into a free synthesis.
+    if (deductResult === -1) {
+      const { error: markError } = await serviceClient.from('ai_voice_generations')
+        .update({
+          status: 'failed',
+          error_code: 'validation',
+          error_message: 'Could not safely start the generation.',
+        })
+        .eq('id', row.id)
+      if (markError) console.error(`[ai-voice] failed to quarantine debit collision for ${row.id}`)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: row.id,
+        message: `AI Voice new generation received an unrelated debit replay sentinel for ${row.id}`,
+        context: { table: 'ai_voice_generations', publisherId: user.id, amount: creditCost },
+      })
+      return NextResponse.json(
+        { error: 'That generation ID could not be used safely. Start a new attempt.' },
+        { status: 409 },
       )
     }
 
@@ -404,7 +541,7 @@ export async function POST(request: NextRequest) {
         console.error(`[ai-voice] signed URL mint failed for ${storagePath}:`, signError)
       }
 
-      return NextResponse.json({ generation: completed, audioUrl: signedUrl })
+      return NextResponse.json({ generation: publicGeneration(completed as Record<string, unknown>), audioUrl: signedUrl })
     } catch (error) {
       const errorCode = classifyError(error)
       const safeError = userFacingError(error, errorCode)
@@ -505,7 +642,7 @@ export async function GET() {
 
     return NextResponse.json({
       generations: (rows ?? []).map((r) => ({
-        ...r,
+        ...publicGeneration(r as Record<string, unknown>),
         audioUrl: r.storage_path ? urlByPath.get(r.storage_path) ?? null : null,
       })),
     })

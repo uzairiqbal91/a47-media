@@ -36,7 +36,11 @@ describe('registerVoiceClone deadline', () => {
     }))
   })
 
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
 
   it('bounds the one-shot enrollment request by the caller deadline', async () => {
     await registerVoiceClone({
@@ -46,6 +50,35 @@ describe('registerVoiceClone deadline', () => {
       deadlineMs: Date.now() + 30_000,
     })
     expect(vi.mocked(fetch).mock.calls[0][1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  })
+
+  it('uses the exact remaining enrollment duration under fake time', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-08-19T00:00:00.000Z'))
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+
+    await registerVoiceClone({
+      audioBuffer: Buffer.alloc(1_024),
+      mimeType: 'audio/mpeg',
+      preferredName: 'a47_baLOwTUr4thA',
+      deadlineMs: Date.now() + 42_321,
+    })
+
+    expect(timeoutSpy).toHaveBeenCalledOnce()
+    expect(timeoutSpy).toHaveBeenCalledWith(42_321)
+  })
+
+  it('translates the enrollment timeout abort without exposing the raw provider failure', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-08-19T00:00:00.000Z'))
+    vi.mocked(fetch).mockRejectedValueOnce(new DOMException('The operation timed out', 'TimeoutError'))
+
+    await expect(registerVoiceClone({
+      audioBuffer: Buffer.alloc(1_024),
+      mimeType: 'audio/mpeg',
+      preferredName: 'a47_baLOwTUr4thA',
+      deadlineMs: Date.now() + 90_000,
+    })).rejects.toMatchObject({ code: 'TIMEOUT', message: 'Voice enrollment timed out.' })
   })
 
   it('does not start enrollment after its deadline is exhausted', async () => {

@@ -28,7 +28,7 @@ function gen(over: Partial<AiVoiceGeneration> = {}): AiVoiceGeneration {
     credits_charged: 7,
     credits_refunded: false,
     status: 'failed',
-    storage_path: null,
+    audio_format: null,
     duration_sec: null,
     error_code: 'provider',
     error_message: 'Voice generation failed. Please try again.',
@@ -95,12 +95,12 @@ describe('VoiceHistoryList voice snapshots and downloads', () => {
   })
 
   it.each([
-    ['publisher/generation.wav', 'Download WAV', 'voiceover-gen-1.wav'],
-    ['publisher/generation.mp3', 'Download MP3', 'voiceover-gen-1.mp3'],
-  ])('uses the stored output extension for %s', (storagePath, label, filename) => {
+    ['wav', 'Download WAV', 'voiceover-gen-1.wav'],
+    ['mp3', 'Download MP3', 'voiceover-gen-1.mp3'],
+  ] as const)('uses the safe output format %s without needing a private path', (audioFormat, label, filename) => {
     show(gen({
       status: 'completed',
-      storage_path: storagePath,
+      audio_format: audioFormat,
       audioUrl: 'https://signed.example/audio',
       error_message: null,
     }))

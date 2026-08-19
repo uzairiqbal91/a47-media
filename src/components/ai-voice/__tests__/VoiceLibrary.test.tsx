@@ -60,6 +60,16 @@ describe('VoiceLibrary', () => {
     expect(screen.getByText(/10–60 second sample/i)).toBeVisible()
   })
 
+  it('disables clone entry points and links to billing when a known balance is below five', () => {
+    renderLibrary([], { availableCredits: 2 })
+    expect(screen.getByRole('button', { name: /new clone/i })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /create your first voice/i })).toBeDisabled()
+    expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute(
+      'href',
+      '/dashboard/settings?tab=billing',
+    )
+  })
+
   it('renders a distinct local creating card', () => {
     renderLibrary([], { pendingCloneName: 'Maya', pendingCloneId: 'clone-new' })
     expect(screen.getByText('Maya')).toBeVisible()
@@ -229,16 +239,75 @@ describe('VoiceLibrary', () => {
     expect(play).toHaveBeenCalledTimes(3)
   })
 
-  it('uses exactly six terminal polling attempts and stops after unmount', async () => {
+  it('uses six attempts per cycle, exposes still-working/manual refresh, and stops after unmount', async () => {
     vi.useFakeTimers()
     const onChanged = vi.fn(async () => ({ ok: true, voices: [clone({ status: 'registering', sampleUrl: null })] }))
     const view = renderLibrary([clone({ status: 'registering', sampleUrl: null })], { onChanged })
-    await vi.advanceTimersByTimeAsync(120_000)
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
     expect(onChanged).toHaveBeenCalledTimes(6)
+    expect(screen.getByText(/still working/i)).toBeVisible()
+    expect(screen.getByRole('button', { name: /check maya again/i })).toBeVisible()
+
+    act(() => screen.getByRole('button', { name: /check maya again/i }).click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(onChanged).toHaveBeenCalledTimes(7)
+
     const callsAtUnmount = onChanged.mock.calls.length
     view.unmount()
-    await vi.advanceTimersByTimeAsync(60_000)
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
     expect(onChanged).toHaveBeenCalledTimes(callsAtUnmount)
+    vi.useRealTimers()
+  })
+
+  it('starts another bounded cycle when the page becomes visible after the prior cap', async () => {
+    vi.useFakeTimers()
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    const onChanged = vi.fn(async () => ({ ok: false, voices: [] }))
+    const view = renderLibrary([], {
+      pendingCloneName: 'Maya',
+      pendingCloneId: 'clone-new',
+      onChanged,
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    expect(onChanged).toHaveBeenCalledTimes(6)
+    expect(document.querySelector('[data-clone-id="clone-new"]')).toHaveTextContent(/still working/i)
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    expect(onChanged).toHaveBeenCalledTimes(7)
+    expect(document.querySelector('[data-clone-id="clone-new"]')).toHaveTextContent(/starting voice creation|usually ready/i)
+    view.unmount()
+    vi.useRealTimers()
+  })
+
+  it('keeps the exact optimistic card across list failures and announces its terminal result politely', async () => {
+    vi.useFakeTimers()
+    const ready = clone({ id: 'clone-new', name: 'Maya', status: 'ready' })
+    const onPendingResolved = vi.fn()
+    const onChanged = vi.fn()
+      .mockResolvedValueOnce({ ok: false, voices: [] })
+      .mockResolvedValueOnce({ ok: true, voices: [ready] })
+    renderLibrary([], {
+      pendingCloneName: 'Maya',
+      pendingCloneId: 'clone-new',
+      onChanged,
+      onPendingResolved,
+    })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(document.querySelector('[data-clone-id="clone-new"]')).toHaveTextContent(/starting voice creation/i)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+
+    expect(document.querySelector('[data-clone-id="clone-new"]')).toHaveTextContent(/ready to use/i)
+    expect(screen.getByRole('status')).toHaveTextContent('“Maya” is ready to use')
+    expect(onPendingResolved).toHaveBeenCalledWith(ready)
+    const callsAtTerminal = onChanged.mock.calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    expect(onChanged).toHaveBeenCalledTimes(callsAtTerminal)
     vi.useRealTimers()
   })
 

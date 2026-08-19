@@ -1,12 +1,7 @@
--- Private consumer voice-clone originals. Apply through the infrastructure lane;
--- the public-schema migration replay intentionally has no storage schema.
--- Writes and signed reads are service-role only, so no storage.objects policies exist.
-
--- Retire the original authenticated policies that placed clone originals in the public
--- stock-preview bucket. New clone storage is service-managed in voice-clone-samples.
-DROP POLICY IF EXISTS "Users can upload cloned voice samples" ON storage.objects;
-DROP POLICY IF EXISTS "Users can read cloned voice samples" ON storage.objects;
-DROP POLICY IF EXISTS "Users can delete cloned voice samples" ON storage.objects;
+-- Additive phase for private consumer voice-clone originals. Apply through the
+-- infrastructure lane; the public-schema migration replay intentionally has no storage
+-- schema. Legacy voice-samples policies remain until the new application, manifest copy,
+-- and source cleanup have passed their gates. The separately ordered finalizer revokes them.
 
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES (

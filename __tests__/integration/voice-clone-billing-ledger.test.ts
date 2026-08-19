@@ -1,0 +1,497 @@
+import { afterAll, describe, expect, it } from 'vitest'
+import { asAdmin, asRole, closePool, getPool, seedUser } from './db'
+
+const COST = 5
+
+async function seedRegistration(options: { balance?: number; cloneId?: string } = {}) {
+  return asAdmin(async (db) => {
+    const publisherId = await seedUser(db)
+    const cloneId = options.cloneId ?? crypto.randomUUID()
+    await db.query(
+      `INSERT INTO credits (publisher_id, balance) VALUES ($1, $2)`,
+      [publisherId, options.balance ?? 20],
+    )
+    await db.query(
+      `INSERT INTO cloned_voices
+         (id, publisher_id, name, preferred_name, status, credits_charged, error_message)
+       VALUES ($1, $2, 'Maya', 'a47_ledger', 'registering', 0, 'voice_clone_creation_started')`,
+      [cloneId, publisherId],
+    )
+    return { publisherId, cloneId }
+  })
+}
+
+async function reserve(publisherId: string, cloneId: string) {
+  // Persist the setup for assertions that intentionally cross connections. The
+  // dedicated privilege test above proves that only service_role can execute it.
+  return asAdmin((db) =>
+    db.query<{ billing_id: string; outcome: string; balance: number }>(
+      `SELECT * FROM reserve_voice_clone_credits($1, $2)`,
+      [cloneId, publisherId],
+    ),
+  )
+}
+
+afterAll(closePool)
+
+describe('voice clone domain billing ledger', () => {
+  it('keeps the ledger and every mutating RPC service-only with fixed search paths', async () => {
+    const grants = await asAdmin((db) => db.query<{
+      proname: string
+      anon: boolean
+      authenticated: boolean
+      service_role: boolean
+      config: string[] | null
+    }>(
+      `SELECT p.proname,
+              has_function_privilege('anon', p.oid, 'EXECUTE') AS anon,
+              has_function_privilege('authenticated', p.oid, 'EXECUTE') AS authenticated,
+              has_function_privilege('service_role', p.oid, 'EXECUTE') AS service_role,
+              p.proconfig AS config
+         FROM pg_proc AS p
+         JOIN pg_namespace AS n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public'
+          AND p.proname IN (
+            'reserve_voice_clone_credits',
+            'commit_voice_clone_charge',
+            'release_voice_clone_reservation',
+            'mark_voice_clone_provider_unknown',
+            'claim_voice_clone_reconciliation_alerts',
+            'complete_voice_clone_reconciliation_alert',
+            'refund_clone_credits'
+          )
+        ORDER BY p.proname`,
+    ))
+
+    expect(grants.rows).toHaveLength(7)
+    for (const row of grants.rows) {
+      expect(row).toMatchObject({ anon: false, authenticated: false, service_role: true })
+      expect(row.config).toContain('search_path=pg_catalog, public')
+    }
+
+    const tableGrants = await asAdmin((db) => db.query<{
+      anon: boolean
+      authenticated: boolean
+      service_role: boolean
+    }>(
+      `SELECT has_table_privilege('anon', 'public.voice_clone_billing', 'SELECT') AS anon,
+              has_table_privilege('authenticated', 'public.voice_clone_billing', 'SELECT') AS authenticated,
+              has_table_privilege('service_role', 'public.voice_clone_billing', 'SELECT') AS service_role`,
+    ))
+    expect(tableGrants.rows[0]).toEqual({ anon: false, authenticated: false, service_role: true })
+  })
+
+  it('reserves before provider work using an immutable domain id even when clone UUID collides with a generic deduction', async () => {
+    const fixture = await seedRegistration()
+    await asAdmin((db) => db.query(
+      `INSERT INTO credit_transactions
+         (publisher_id, type, amount, description, dedupe_id, balance_after)
+       VALUES ($1, 'deduction', -1, 'Unrelated generation', $2, 20)`,
+      [fixture.publisherId, fixture.cloneId],
+    ))
+
+    const first = await reserve(fixture.publisherId, fixture.cloneId)
+    const replay = await reserve(fixture.publisherId, fixture.cloneId)
+    expect(first.rows[0]).toMatchObject({ outcome: 'reserved', balance: 15 })
+    expect(replay.rows[0]).toEqual(first.rows[0])
+    expect(first.rows[0].billing_id).not.toBe(fixture.cloneId)
+
+    const state = await asAdmin(async (db) => {
+      const billing = await db.query(
+        `SELECT id, clone_id, publisher_id, amount, status, reservation_transaction_id
+           FROM voice_clone_billing WHERE clone_id = $1`,
+        [fixture.cloneId],
+      )
+      const transactions = await db.query(
+        `SELECT type, amount, description, dedupe_id
+           FROM credit_transactions
+          WHERE publisher_id = $1
+          ORDER BY created_at, id`,
+        [fixture.publisherId],
+      )
+      const credits = await db.query('SELECT balance FROM credits WHERE publisher_id = $1', [fixture.publisherId])
+      return { billing: billing.rows, transactions: transactions.rows, credits: credits.rows[0] }
+    })
+    expect(state.billing).toEqual([expect.objectContaining({
+      id: first.rows[0].billing_id,
+      clone_id: fixture.cloneId,
+      publisher_id: fixture.publisherId,
+      amount: COST,
+      status: 'reserved',
+    })])
+    expect(state.transactions).toEqual([
+      expect.objectContaining({ type: 'deduction', amount: -1, dedupe_id: fixture.cloneId }),
+      expect.objectContaining({
+        type: 'reservation', amount: -COST, dedupe_id: first.rows[0].billing_id,
+        description: 'Temporary voice clone credit reservation',
+      }),
+    ])
+    expect(state.credits).toEqual({ balance: 15 })
+  })
+
+  it('rolls back the balance hold, ledger identity, event, and clone link when reservation crashes', async () => {
+    const fixture = await seedRegistration()
+    const client = await getPool().connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SET LOCAL ROLE service_role')
+      const held = await client.query<{ billing_id: string }>(
+        `SELECT * FROM reserve_voice_clone_credits($1, $2)`,
+        [fixture.cloneId, fixture.publisherId],
+      )
+      expect(held.rows).toHaveLength(1)
+      await client.query('ROLLBACK')
+    } finally {
+      await client.query('ROLLBACK').catch(() => {})
+      client.release()
+    }
+
+    const state = await asAdmin(async (db) => ({
+      balance: (await db.query(
+        'SELECT balance FROM credits WHERE publisher_id = $1',
+        [fixture.publisherId],
+      )).rows[0].balance,
+      clone: (await db.query(
+        'SELECT voice_clone_billing_id, credits_charged FROM cloned_voices WHERE id = $1',
+        [fixture.cloneId],
+      )).rows[0],
+      billingCount: Number((await db.query(
+        'SELECT count(*) FROM voice_clone_billing WHERE clone_id = $1',
+        [fixture.cloneId],
+      )).rows[0].count),
+      transactionCount: Number((await db.query(
+        `SELECT count(*)
+           FROM credit_transactions
+          WHERE publisher_id = $1 AND type = 'reservation'`,
+        [fixture.publisherId],
+      )).rows[0].count),
+    }))
+    expect(state).toEqual({
+      balance: 20,
+      clone: { voice_clone_billing_id: null, credits_charged: 0 },
+      billingCount: 0,
+      transactionCount: 0,
+    })
+  })
+
+  it('prevents mutation of billing identity and append-only audit events', async () => {
+    const fixture = await seedRegistration()
+    const held = await reserve(fixture.publisherId, fixture.cloneId)
+    const billingId = held.rows[0].billing_id
+
+    const identityMutation = await asAdmin((db) =>
+      db.query(
+        `UPDATE voice_clone_billing SET clone_id = $1 WHERE id = $2`,
+        [crypto.randomUUID(), billingId],
+      ).then(() => null, (error) => error),
+    )
+    expect((identityMutation as Error).message).toContain('Voice clone billing identity is immutable')
+
+    const eventId = await asAdmin(async (db) => (await db.query<{ id: string }>(
+      `SELECT id FROM voice_clone_billing_events WHERE billing_id = $1`,
+      [billingId],
+    )).rows[0].id)
+    const eventMutation = await asAdmin((db) =>
+      db.query(
+        `UPDATE voice_clone_billing_events SET details = '{"tampered":true}' WHERE id = $1`,
+        [eventId],
+      ).then(() => null, (error) => error),
+    )
+    const eventDeletion = await asAdmin((db) =>
+      db.query(
+        `DELETE FROM voice_clone_billing_events WHERE id = $1`,
+        [eventId],
+      ).then(() => null, (error) => error),
+    )
+    expect((eventMutation as Error).message).toContain('Voice clone billing events are immutable')
+    expect((eventDeletion as Error).message).toContain('Voice clone billing events are immutable')
+
+    const state = await asAdmin(async (db) => ({
+      billing: (await db.query(
+        'SELECT clone_id, publisher_id FROM voice_clone_billing WHERE id = $1',
+        [billingId],
+      )).rows[0],
+      event: (await db.query(
+        'SELECT details FROM voice_clone_billing_events WHERE id = $1',
+        [eventId],
+      )).rows[0],
+    }))
+    expect(state).toEqual({
+      billing: { clone_id: fixture.cloneId, publisher_id: fixture.publisherId },
+      event: { details: {} },
+    })
+  })
+
+  it('rejects insufficient credit and bounds active reservations per user without charging', async () => {
+    const empty = await seedRegistration({ balance: 0 })
+    const insufficient = await asRole('service_role', empty.publisherId, (db) =>
+      db.query(`SELECT * FROM reserve_voice_clone_credits($1, $2)`, [empty.cloneId, empty.publisherId])
+        .then(() => null, (error) => error),
+    )
+    expect((insufficient as Error).message).toContain('Insufficient credits')
+
+    const fixture = await seedRegistration({ balance: 30 })
+    const ids = [fixture.cloneId, crypto.randomUUID(), crypto.randomUUID()]
+    await asAdmin(async (db) => {
+      for (const [index, id] of ids.slice(1).entries()) {
+        await db.query(
+          `INSERT INTO cloned_voices
+             (id, publisher_id, name, preferred_name, status, credits_charged, error_message)
+           VALUES ($1, $2, $3, $4, 'registering', 0, 'voice_clone_creation_started')`,
+          [id, fixture.publisherId, `Maya ${index}`, `a47_ledger_${index}`],
+        )
+      }
+    })
+    await reserve(fixture.publisherId, ids[0])
+    await reserve(fixture.publisherId, ids[1])
+    const limited = await asRole('service_role', fixture.publisherId, (db) =>
+      db.query(`SELECT * FROM reserve_voice_clone_credits($1, $2)`, [ids[2], fixture.publisherId])
+        .then(() => null, (error) => error),
+    )
+    expect((limited as Error).message).toContain('Too many active voice clone reservations')
+    const balance = await asAdmin((db) => db.query('SELECT balance FROM credits WHERE publisher_id = $1', [fixture.publisherId]))
+    expect(balance.rows[0]).toEqual({ balance: 20 })
+  })
+
+  it('commits provider acceptance, final charge, clone marker, and audit event atomically', async () => {
+    const fixture = await seedRegistration()
+    const held = await reserve(fixture.publisherId, fixture.cloneId)
+    await asAdmin((db) => db.query(
+      `UPDATE cloned_voices
+          SET dashscope_voice_id = 'provider-voice', error_message = 'provider_registration_succeeded'
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+
+    const committed = await asAdmin((db) =>
+      db.query<{ outcome: string; balance: number }>(
+        `SELECT * FROM commit_voice_clone_charge($1, $2)`,
+        [fixture.cloneId, fixture.publisherId],
+      ),
+    )
+    const replay = await asRole('service_role', fixture.publisherId, (db) =>
+      db.query<{ outcome: string; balance: number }>(
+        `SELECT * FROM commit_voice_clone_charge($1, $2)`,
+        [fixture.cloneId, fixture.publisherId],
+      ),
+    )
+    expect(committed.rows[0]).toEqual({ outcome: 'charged', balance: 15 })
+    expect(replay.rows[0]).toEqual({ outcome: 'charged', balance: 15 })
+
+    const state = await asAdmin(async (db) => {
+      const clone = await db.query('SELECT status, credits_charged, error_message FROM cloned_voices WHERE id = $1', [fixture.cloneId])
+      const billing = await db.query('SELECT status FROM voice_clone_billing WHERE id = $1', [held.rows[0].billing_id])
+      const tx = await db.query('SELECT type, description FROM credit_transactions WHERE dedupe_id = $1', [held.rows[0].billing_id])
+      const events = await db.query('SELECT event_type FROM voice_clone_billing_events WHERE billing_id = $1 ORDER BY created_at, id', [held.rows[0].billing_id])
+      return { clone: clone.rows[0], billing: billing.rows[0], tx: tx.rows, events: events.rows }
+    })
+    expect(state).toEqual({
+      clone: { status: 'ready', credits_charged: COST, error_message: null },
+      billing: { status: 'charged' },
+      tx: [{ type: 'deduction', description: 'Voice clone creation' }],
+      events: [{ event_type: 'reserved' }, { event_type: 'charged' }],
+    })
+  })
+
+  it('rolls back every commit marker if a crash aborts the transaction', async () => {
+    const fixture = await seedRegistration()
+    const held = await reserve(fixture.publisherId, fixture.cloneId)
+    await asAdmin((db) => db.query(
+      `UPDATE cloned_voices
+          SET dashscope_voice_id = 'provider-voice', error_message = 'provider_registration_succeeded'
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+    const client = await getPool().connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SET LOCAL ROLE service_role')
+      await client.query(`SELECT * FROM commit_voice_clone_charge($1, $2)`, [fixture.cloneId, fixture.publisherId])
+      await client.query('ROLLBACK')
+    } finally {
+      await client.query('ROLLBACK').catch(() => {})
+      client.release()
+    }
+    const state = await asAdmin(async (db) => ({
+      clone: (await db.query('SELECT status, credits_charged, error_message FROM cloned_voices WHERE id = $1', [fixture.cloneId])).rows[0],
+      billing: (await db.query('SELECT status FROM voice_clone_billing WHERE id = $1', [held.rows[0].billing_id])).rows[0],
+      tx: (await db.query('SELECT type FROM credit_transactions WHERE dedupe_id = $1', [held.rows[0].billing_id])).rows[0],
+    }))
+    expect(state).toEqual({
+      clone: { status: 'registering', credits_charged: 0, error_message: 'provider_registration_succeeded' },
+      billing: { status: 'reserved' },
+      tx: { type: 'reservation' },
+    })
+  })
+
+  it('releases a definite rejection once but holds unknown provider outcomes for durable reconciliation', async () => {
+    const rejected = await seedRegistration()
+    const rejectedBilling = await reserve(rejected.publisherId, rejected.cloneId)
+    const release = await asAdmin((db) =>
+      db.query<{ outcome: string; balance: number }>(
+        `SELECT * FROM release_voice_clone_reservation($1, $2, 'validation', 'provider_rejected_sample')`,
+        [rejected.cloneId, rejected.publisherId],
+      ),
+    )
+    const replay = await asRole('service_role', rejected.publisherId, (db) =>
+      db.query<{ outcome: string; balance: number }>(
+        `SELECT * FROM release_voice_clone_reservation($1, $2, 'validation', 'provider_rejected_sample')`,
+        [rejected.cloneId, rejected.publisherId],
+      ),
+    )
+    expect(release.rows[0]).toEqual({ outcome: 'released', balance: 20 })
+    expect(replay.rows[0]).toEqual({ outcome: 'released', balance: 20 })
+
+    const unknown = await seedRegistration()
+    const unknownBilling = await reserve(unknown.publisherId, unknown.cloneId)
+    const marked = await asAdmin((db) =>
+      db.query<{ outcome: string }>(`SELECT * FROM mark_voice_clone_provider_unknown($1, $2, 'timeout')`, [unknown.cloneId, unknown.publisherId]),
+    )
+    expect(marked.rows[0]).toEqual({ outcome: 'reconciliation_required' })
+
+    const state = await asAdmin(async (db) => ({
+      rejected: (await db.query('SELECT status FROM voice_clone_billing WHERE id = $1', [rejectedBilling.rows[0].billing_id])).rows[0],
+      unknown: (await db.query('SELECT status, reconciliation_delivery_state FROM voice_clone_billing WHERE id = $1', [unknownBilling.rows[0].billing_id])).rows[0],
+      unknownClone: (await db.query('SELECT status, error_message FROM cloned_voices WHERE id = $1', [unknown.cloneId])).rows[0],
+      unknownBalance: (await db.query('SELECT balance FROM credits WHERE publisher_id = $1', [unknown.publisherId])).rows[0],
+    }))
+    expect(state).toEqual({
+      rejected: { status: 'released' },
+      unknown: { status: 'reconciliation_required', reconciliation_delivery_state: 'pending' },
+      unknownClone: { status: 'failed', error_message: 'provider_registration_started' },
+      unknownBalance: { balance: 15 },
+    })
+  })
+
+  it('leases unknown-outcome alerts independently of failed clone status and retries a failed delivery', async () => {
+    await asAdmin((db) => db.query(
+      `UPDATE voice_clone_billing
+          SET reconciliation_delivery_state = 'delivered'
+        WHERE status = 'reconciliation_required'`,
+    ))
+    const fixture = await seedRegistration()
+    await reserve(fixture.publisherId, fixture.cloneId)
+    await asAdmin((db) =>
+      db.query(`SELECT * FROM mark_voice_clone_provider_unknown($1, $2, 'timeout')`, [fixture.cloneId, fixture.publisherId]),
+    )
+
+    const result = await asRole('service_role', fixture.publisherId, async (db) => {
+      const first = await db.query<{ billing_id: string; claim_token: string }>(
+        `SELECT * FROM claim_voice_clone_reconciliation_alerts(now() - interval '1 second', 25)`,
+      )
+      const target = first.rows.find((row) => row.billing_id)
+      expect(target).toBeTruthy()
+      const whileLeased = await db.query(`SELECT * FROM claim_voice_clone_reconciliation_alerts(now() - interval '1 second', 25)`)
+      await db.query(
+        `SELECT complete_voice_clone_reconciliation_alert($1, $2, false)`,
+        [target!.billing_id, target!.claim_token],
+      )
+      const retry = await db.query<{ billing_id: string; claim_token: string }>(
+        `SELECT * FROM claim_voice_clone_reconciliation_alerts(now() + interval '1 second', 25)`,
+      )
+      return { first: first.rowCount, whileLeased: whileLeased.rowCount, retry: retry.rows }
+    })
+    expect(result.first).toBe(1)
+    expect(result.whileLeased).toBe(0)
+    expect(result.retry).toHaveLength(1)
+  })
+
+  it('refunds a charged failed clone once under two real concurrent connections and rejects wrong owner/status', async () => {
+    const fixture = await seedRegistration()
+    const stranger = await asAdmin((db) => seedUser(db))
+    await reserve(fixture.publisherId, fixture.cloneId)
+    await asAdmin(async (db) => {
+      await db.query(
+        `UPDATE cloned_voices
+            SET dashscope_voice_id = 'provider-voice', error_message = 'provider_registration_succeeded'
+          WHERE id = $1`,
+        [fixture.cloneId],
+      )
+      await db.query(`SELECT * FROM commit_voice_clone_charge($1, $2)`, [fixture.cloneId, fixture.publisherId])
+    })
+
+    const wrongStatus = await asRole('service_role', fixture.publisherId, (db) =>
+      db.query<{ refund_clone_credits: number }>(`SELECT refund_clone_credits($1, 5, 'refund', $2)`, [fixture.publisherId, fixture.cloneId]),
+    )
+    const wrongOwner = await asRole('service_role', stranger, (db) =>
+      db.query<{ refund_clone_credits: number }>(`SELECT refund_clone_credits($1, 5, 'refund', $2)`, [stranger, fixture.cloneId]),
+    )
+    expect(wrongStatus.rows[0].refund_clone_credits).toBe(-1)
+    expect(wrongOwner.rows[0].refund_clone_credits).toBe(-1)
+    await asAdmin((db) => db.query(`UPDATE cloned_voices SET status = 'failed', error_code = 'provider' WHERE id = $1`, [fixture.cloneId]))
+
+    const first = await getPool().connect()
+    const second = await getPool().connect()
+    try {
+      await first.query('BEGIN')
+      await second.query('BEGIN')
+      await first.query('SET LOCAL ROLE service_role')
+      await second.query('SET LOCAL ROLE service_role')
+      const one = first.query<{ refund_clone_credits: number }>(
+        `SELECT refund_clone_credits($1, 5, 'refund', $2)`,
+        [fixture.publisherId, fixture.cloneId],
+      )
+      const two = second.query<{ refund_clone_credits: number }>(
+        `SELECT refund_clone_credits($1, 5, 'refund', $2)`,
+        [fixture.publisherId, fixture.cloneId],
+      )
+      const a = await one
+      await first.query('COMMIT')
+      const b = await two
+      await second.query('COMMIT')
+      expect([a.rows[0].refund_clone_credits, b.rows[0].refund_clone_credits].sort((x, y) => x - y)).toEqual([-1, 20])
+    } finally {
+      await first.query('ROLLBACK').catch(() => {})
+      await second.query('ROLLBACK').catch(() => {})
+      first.release()
+      second.release()
+    }
+
+    const state = await asAdmin(async (db) => ({
+      balance: (await db.query('SELECT balance FROM credits WHERE publisher_id = $1', [fixture.publisherId])).rows[0].balance,
+      refunds: Number((await db.query(
+        `SELECT count(*) FROM credit_transactions WHERE publisher_id = $1 AND type = 'refund'`,
+        [fixture.publisherId],
+      )).rows[0].count),
+      billing: (await db.query('SELECT status FROM voice_clone_billing WHERE clone_id = $1', [fixture.cloneId])).rows[0].status,
+    }))
+    expect(state).toEqual({ balance: 20, refunds: 1, billing: 'refunded' })
+  })
+
+  it('derives stale recovery actions from the authoritative ledger, never credits_charged', async () => {
+    const releaseFixture = await seedRegistration()
+    const commitFixture = await seedRegistration()
+    const unknownFixture = await seedRegistration()
+    await reserve(releaseFixture.publisherId, releaseFixture.cloneId)
+    await reserve(commitFixture.publisherId, commitFixture.cloneId)
+    await reserve(unknownFixture.publisherId, unknownFixture.cloneId)
+    await asAdmin(async (db) => {
+      await db.query(
+        `UPDATE cloned_voices
+            SET updated_at = now() - interval '30 minutes'
+          WHERE id IN ($1, $2, $3)`,
+        [releaseFixture.cloneId, commitFixture.cloneId, unknownFixture.cloneId],
+      )
+      await db.query(
+        `UPDATE cloned_voices
+            SET dashscope_voice_id = 'provider-accepted', error_message = 'provider_registration_succeeded'
+          WHERE id = $1`,
+        [commitFixture.cloneId],
+      )
+      await db.query(`SELECT * FROM mark_voice_clone_provider_unknown($1, $2, 'timeout')`, [unknownFixture.cloneId, unknownFixture.publisherId])
+      // These denormalized values are deliberately wrong. The claim must ignore them.
+      await db.query(`UPDATE cloned_voices SET credits_charged = 0 WHERE id IN ($1, $2)`, [releaseFixture.cloneId, commitFixture.cloneId])
+    })
+    const claimed = await asRole('service_role', releaseFixture.publisherId, (db) => db.query<{ id: string; recovery_action: string }>(
+      `SELECT id, recovery_action
+         FROM claim_stale_voice_clone_reaps(now() - interval '15 minutes', now() - interval '5 minutes', 100)
+        WHERE id IN ($1, $2, $3)
+        ORDER BY recovery_action`,
+      [releaseFixture.cloneId, commitFixture.cloneId, unknownFixture.cloneId],
+    ))
+    expect(claimed.rows).toEqual([
+      { id: commitFixture.cloneId, recovery_action: 'commit' },
+      { id: releaseFixture.cloneId, recovery_action: 'release' },
+    ])
+  })
+})

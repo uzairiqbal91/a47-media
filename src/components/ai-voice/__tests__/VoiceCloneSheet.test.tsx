@@ -95,6 +95,7 @@ function Harness(props: Partial<React.ComponentProps<typeof VoiceCloneSheet>> = 
       <VoiceCloneSheet
         open={open}
         initialName={props.initialName}
+        availableCredits={props.availableCredits}
         onOpenChange={(next) => {
           setOpen(next)
           props.onOpenChange?.(next)
@@ -214,15 +215,28 @@ describe('VoiceCloneSheet guided flow', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('shows 10–60 second guidance and the exact one-time price separate from generation pricing', async () => {
+  it('describes the five-credit reservation separately from the final creation charge', async () => {
     const user = userEvent.setup()
     renderSheet()
     await goToCapture(user)
     expect(screen.getByText('Use 10–60 seconds with one clear speaker and little background noise.')).toBeVisible()
 
     await uploadSample(user)
-    expect(screen.getByText('Creating a voice clone costs 5 credits once. Voice generation pricing remains separate.')).toBeVisible()
+    expect(screen.getByText(/temporarily reserves 5 credits/i)).toBeVisible()
+    expect(screen.getByText(/becomes a one-time creation charge only after the provider accepts/i)).toBeVisible()
     expect(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' })).toBeEnabled()
+  })
+
+  it('disables creation and links to billing when a known balance is below five credits', async () => {
+    const user = userEvent.setup()
+    renderSheet({ availableCredits: 4 })
+    await goToReview(user)
+
+    expect(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' })).toBeDisabled()
+    expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute(
+      'href',
+      '/dashboard/settings?tab=billing',
+    )
   })
 })
 
@@ -365,7 +379,7 @@ describe('VoiceCloneSheet capture', () => {
     expect(screen.getByText('The provider checks uploaded samples during creation.')).toBeVisible()
   })
 
-  it('rejects unsupported extensions and files over 10 MB before review', async () => {
+  it('rejects unsupported extensions, zero-byte files, and files at or above 10 MB before review', async () => {
     const user = userEvent.setup()
     renderSheet()
     await goToCapture(user)
@@ -375,9 +389,13 @@ describe('VoiceCloneSheet capture', () => {
     })
     expect(screen.getByRole('alert')).toHaveTextContent('WAV, MP3, M4A, or WebM')
 
-    const large = new File([new Uint8Array(10 * 1024 * 1024 + 1)], 'sample.wav', { type: 'audio/wav' })
+    const zero = new File([], 'empty.wav', { type: 'audio/wav' })
+    fireEvent.change(screen.getByLabelText('Voice sample upload'), { target: { files: [zero] } })
+    expect(screen.getByRole('alert')).toHaveTextContent(/cannot be empty/i)
+
+    const large = new File([new Uint8Array(10 * 1024 * 1024)], 'sample.wav', { type: 'audio/wav' })
     fireEvent.change(screen.getByLabelText('Voice sample upload'), { target: { files: [large] } })
-    expect(screen.getByRole('alert')).toHaveTextContent('10 MB or smaller')
+    expect(screen.getByRole('alert')).toHaveTextContent('under 10 MB')
     expect(screen.getByText('Step 2 of 3')).toBeVisible()
   })
 
@@ -497,97 +515,76 @@ describe('VoiceCloneSheet create contract', () => {
     expect([...form.keys()].sort()).toEqual(['audio', 'clone_id', 'name', 'ref_text'])
   })
 
-  it('retains one clone ID across an ambiguous network retry', async () => {
+  it('submits the measured duration for a browser recording', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const { stream } = makeStream()
+    mockGetUserMedia.mockResolvedValue(stream)
+    renderSheet()
+    await goToCapture(user)
+    await user.click(screen.getByRole('button', { name: 'Record' }))
+    await act(async () => vi.advanceTimersByTimeAsync(12_000))
+    await user.click(screen.getByRole('button', { name: 'Stop recording' }))
+
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+
+    const form = vi.mocked(fetch).mock.calls[0]?.[1]?.body as FormData
+    expect(form.get('sample_duration_seconds')).toBe('12')
+  })
+
+  it('closes immediately after submission starts while preserving the durable ID for a late success', async () => {
     const user = userEvent.setup()
     const onCreateStarted = vi.fn()
-    vi.mocked(fetch)
-      .mockRejectedValueOnce(new TypeError('connection lost'))
-      .mockResolvedValueOnce(response(200, { voice: voice() }))
-    renderSheet({ onCreateStarted })
+    const onCreated = vi.fn()
+    const onCreateFinished = vi.fn()
+    let resolveRequest!: (value: Response) => void
+    vi.mocked(fetch).mockReturnValue(new Promise((resolve) => { resolveRequest = resolve }))
+    renderSheet({ onCreateStarted, onCreated, onCreateFinished })
     await goToReview(user)
     await user.type(screen.getByLabelText(/transcript/i), 'Original words')
 
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/could not confirm/i)
-    expect(screen.getByLabelText(/transcript/i)).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Replace sample' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Remove sample' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Play sample' })).toBeDisabled()
-    await user.click(screen.getByRole('button', { name: 'Retry “Maya” — 5 credits' }))
 
-    const ids = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('clone_id'))
-    expect(ids).toEqual([CLONE_ID, CLONE_ID])
-    expect(vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('name'))).toEqual(['Maya', 'Maya'])
-    expect(vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('ref_text'))).toEqual(['Original words', 'Original words'])
-    const audios = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('audio'))
-    expect(audios.map((audio) => (audio as File).name)).toEqual(['maya.mp3', 'maya.mp3'])
-    expect(audios[1]).toBe(audios[0])
-    expect(crypto.randomUUID).toHaveBeenCalledOnce()
-    expect(onCreateStarted).toHaveBeenCalledOnce()
+    expect(onCreateStarted).toHaveBeenCalledWith({ cloneId: CLONE_ID, name: 'Maya' })
+    expect(screen.queryByRole('dialog', { name: 'Clone your voice' })).not.toBeInTheDocument()
+    expect(onCreateFinished).not.toHaveBeenCalled()
+
+    await act(async () => resolveRequest(response(200, { voice: voice() })))
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(voice()))
+    expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'created' })
   })
 
-  it('isolates a late ambiguous response after close from a reopened fresh attempt', async () => {
+  it.each([
+    ['definitive failure', response(422, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'validation' }) }), 'definitive-failure'],
+    ['ambiguous provider response', response(502, { voice: voice({ status: 'failed', errorCode: 'timeout' }) }), 'ambiguous'],
+  ] as const)('reports a late %s after the sheet has already closed', async (_label, lateResponse, outcome) => {
     const user = userEvent.setup()
-    let resolveFirst!: (value: Response) => void
-    const firstRequest = new Promise<Response>((resolve) => { resolveFirst = resolve })
-    vi.mocked(fetch)
-      .mockReturnValueOnce(firstRequest)
-      .mockResolvedValueOnce(response(200, { voice: voice({ id: SECOND_CLONE_ID, name: 'Nova' }) }))
     const onCreateFinished = vi.fn()
+    let resolveRequest!: (value: Response) => void
+    vi.mocked(fetch).mockReturnValue(new Promise((resolve) => { resolveRequest = resolve }))
     renderSheet({ onCreateFinished })
     await goToReview(user)
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
-    await user.click(screen.getByRole('button', { name: 'Close' }))
-    await user.click(screen.getByRole('button', { name: 'Open clone sheet' }))
-    await user.type(screen.getByLabelText(/voice name/i), 'Nova')
 
-    await act(async () => resolveFirst(response(502, { error: 'raw provider error' })))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await act(async () => resolveRequest(lateResponse))
+    await waitFor(() => expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome }))
+  })
 
-    expect(screen.getByLabelText(/voice name/i)).toHaveValue('Nova')
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Continue' }))
-    await uploadSample(user, new File(['new'], 'nova.wav', { type: 'audio/wav' }))
-    await user.click(screen.getByRole('button', { name: 'Create “Nova” — 5 credits' }))
-    const ids = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('clone_id'))
-    expect(ids).toEqual([CLONE_ID, SECOND_CLONE_ID])
+  it('reports a late network ambiguity and reopens with clean state', async () => {
+    const user = userEvent.setup()
+    const onCreateFinished = vi.fn()
+    let rejectRequest!: (reason: unknown) => void
+    vi.mocked(fetch).mockReturnValue(new Promise((_resolve, reject) => { rejectRequest = reject }))
+    renderSheet({ onCreateFinished })
+    await goToReview(user)
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+
+    await act(async () => rejectRequest(new TypeError('connection lost')))
     expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' })
-  })
-
-  it('uses a new clone ID after a definitive failure', async () => {
-    const user = userEvent.setup()
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(response(422, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'validation' }) }))
-      .mockResolvedValueOnce(response(200, { voice: voice({ id: SECOND_CLONE_ID }) }))
-    renderSheet()
-    await goToReview(user)
-
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
-    await screen.findByText(/sample was not accepted/i)
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
-
-    const ids = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('clone_id'))
-    expect(ids).toEqual([CLONE_ID, SECOND_CLONE_ID])
-  })
-
-  it('uses a new clone ID after cancelling a retained ambiguous attempt', async () => {
-    const user = userEvent.setup()
-    vi.mocked(fetch)
-      .mockRejectedValueOnce(new TypeError('connection lost'))
-      .mockResolvedValueOnce(response(200, { voice: voice({ id: SECOND_CLONE_ID, name: 'Nova' }) }))
-    renderSheet()
-    await goToReview(user)
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
-    await screen.findByText(/could not confirm/i)
-    await user.click(screen.getByRole('button', { name: 'Close' }))
     await user.click(screen.getByRole('button', { name: 'Open clone sheet' }))
-    await goToCapture(user, 'Nova')
-    await uploadSample(user, new File(['new'], 'nova.wav', { type: 'audio/wav' }))
-
-    await user.click(screen.getByRole('button', { name: 'Create “Nova” — 5 credits' }))
-
-    const ids = vi.mocked(fetch).mock.calls.map(([, init]) => (init?.body as FormData).get('clone_id'))
-    expect(ids).toEqual([CLONE_ID, SECOND_CLONE_ID])
+    expect(screen.getByLabelText(/voice name/i)).toHaveValue('')
+    expect(screen.queryByText(/maya\.mp3/i)).not.toBeInTheDocument()
   })
 
   it('maps a successful safe response, closes, cleans up, and reports completion', async () => {
@@ -608,14 +605,14 @@ describe('VoiceCloneSheet create contract', () => {
   })
 
   it.each([
-    [402, { required: 5, voice: voice({ status: 'failed', creditsCharged: 0 }) }, /need 5 credits.*not charged/i, 'definitive-failure'],
-    [200, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'insufficient_credits', errorMessage: 'safe' }) }, /need 5 credits.*not charged/i, 'definitive-failure'],
-    [422, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'validation', errorMessage: 'safe' }) }, /sample was not accepted.*not charged/i, 'definitive-failure'],
-    [502, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'timeout', errorMessage: 'safe' }) }, /provider response is being checked/i, 'ambiguous'],
-    [502, { voice: voice({ status: 'failed', creditsCharged: 5, creditsRefunded: true, errorCode: 'provider' }) }, /5 credits were refunded/i, 'definitive-failure'],
-    [502, { voice: voice({ status: 'failed', creditsCharged: 5, creditsRefunded: false, errorCode: 'provider' }) }, /refund is still being checked/i, 'ambiguous'],
-    [500, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'credit_indeterminate' }) }, /credit charge is being checked/i, 'ambiguous'],
-  ])('shows safe failure copy for HTTP %s and reports %s', async (status, body, copy, outcome) => {
+    [402, { required: 5, voice: voice({ status: 'failed', creditsCharged: 0 }) }, 'definitive-failure'],
+    [200, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'insufficient_credits', errorMessage: 'safe' }) }, 'definitive-failure'],
+    [422, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'validation', errorMessage: 'safe' }) }, 'definitive-failure'],
+    [502, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'timeout', errorMessage: 'safe' }) }, 'ambiguous'],
+    [502, { voice: voice({ status: 'failed', creditsCharged: 5, creditsRefunded: true, errorCode: 'provider' }) }, 'definitive-failure'],
+    [502, { voice: voice({ status: 'failed', creditsCharged: 5, creditsRefunded: false, errorCode: 'provider' }) }, 'ambiguous'],
+    [500, { voice: voice({ status: 'failed', creditsCharged: 0, errorCode: 'credit_indeterminate' }) }, 'ambiguous'],
+  ] as const)('reports the safe lifecycle outcome for HTTP %s after closing', async (status, body, outcome) => {
     const user = userEvent.setup()
     const onCreated = vi.fn()
     const onCreateFinished = vi.fn()
@@ -625,9 +622,8 @@ describe('VoiceCloneSheet create contract', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(copy)
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(body.voice))
     expect(screen.queryByText(/raw provider secret|request xyz/i)).not.toBeInTheDocument()
-    expect(onCreated).toHaveBeenCalledWith(body.voice)
     expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome })
   })
 
@@ -642,10 +638,8 @@ describe('VoiceCloneSheet create contract', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
 
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(/still in progress/i)
-    expect(alert).not.toHaveTextContent(/refund/i)
-    expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' })
+    await waitFor(() => expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' }))
+    expect(document.body.textContent).not.toContain('refunded')
   })
 
   it('uses generic retry copy and keeps the optimistic clone for an untrusted malformed response', async () => {
@@ -658,9 +652,8 @@ describe('VoiceCloneSheet create contract', () => {
 
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/could not confirm/i)
+    await waitFor(() => expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' }))
     expect(screen.queryByText(/provider token|abc123/i)).not.toBeInTheDocument()
     expect(onCreated).not.toHaveBeenCalled()
-    expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' })
   })
 })

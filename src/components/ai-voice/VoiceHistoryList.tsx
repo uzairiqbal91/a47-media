@@ -30,7 +30,7 @@ export function VoiceHistoryList({ generations, voices, onDelete }: VoiceHistory
       <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>
       <ul className="space-y-4">
         {generations.map((g) => {
-          const downloadFormat = g.storage_path?.toLowerCase().endsWith('.wav') ? 'WAV' : 'MP3'
+          const downloadFormat = g.audio_format === 'wav' ? 'WAV' : 'MP3'
           const downloadExtension = downloadFormat.toLowerCase()
           return (
           <li key={g.id} className="border border-editorial-rule rounded-md p-3 lg:p-4">

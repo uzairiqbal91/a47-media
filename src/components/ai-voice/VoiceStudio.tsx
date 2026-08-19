@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { AudioLines, Loader2, Play, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
+import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { VoiceCloneSheet, type VoiceCloneCreateAttempt, type VoiceCloneCreateResult } from './VoiceCloneSheet'
 import { VoiceHistoryList } from './VoiceHistoryList'
 import { VoiceLibrary, type VoiceLibraryRefreshResult } from './VoiceLibrary'
@@ -47,7 +48,15 @@ function revokeIfObjectUrl(url: string | null) {
   if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
 }
 
+function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
+  return voice.status === 'registering'
+    || voice.status === 'deleting'
+    || (voice.status === 'failed'
+      && (voice.errorCode === 'timeout' || voice.errorCode === 'credit_indeterminate'))
+}
+
 export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: VoiceStudioProps) {
+  const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const firstStock = useMemo<StudioVoiceSelection>(() => ({
     type: 'stock', model: ILMU_TTS_MODEL, voiceId: stockVoices[0]?.id ?? 'voice_1',
   }), [stockVoices])
@@ -79,6 +88,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   }>())
   const selectionRevisionRef = useRef(0)
   const autoSelectRef = useRef<{ cloneId: string; revision: number } | null>(null)
+  const generationAttemptRef = useRef<{ id: string; payloadKey: string } | null>(null)
 
   const maxChars = selection.type === 'clone' ? STUDIO_CLONE_LIMITS.maxInputChars : maxCharsFor(selection.model)
   const wordCount = useMemo(() => billableWords(ILMU_TTS_MODEL, text), [text])
@@ -146,7 +156,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     if (voice?.status === 'ready') {
       if (selectionRevisionRef.current === pending.revision) setSelection({ type: 'clone', cloneId: voice.id })
       autoSelectRef.current = null
-    } else if (voice?.status === 'failed') {
+    } else if (voice?.status === 'failed' && !isAmbiguousCloneLifecycle(voice)) {
       autoSelectRef.current = null
     }
   }, [])
@@ -265,23 +275,41 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
 
   const handleGenerate = async () => {
     if (!canSubmit) return
+    const payloadKey = JSON.stringify({ text: text.trim(), voice: selection })
+    let attempt = generationAttemptRef.current
+    if (!attempt || attempt.payloadKey !== payloadKey) {
+      attempt = { id: crypto.randomUUID(), payloadKey }
+      generationAttemptRef.current = attempt
+    }
     setSubmitting(true)
     try {
       const response = await fetch('/api/ai-voice', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, voice: selection }),
+        body: JSON.stringify({ generationId: attempt.id, text, voice: selection }),
       })
       const body = await response.json().catch(() => ({}))
-      if (!response.ok) {
-        toast.error(body.error ?? 'Generation failed')
+      if (response.status === 202 || body.outcome === 'pending') {
+        toast.error(body.error ?? 'The generation outcome is unconfirmed and is still being processed. Retry safely with the same request.')
         return
       }
+      if (!response.ok) {
+        toast.error(body.error ?? 'Generation failed')
+        if (response.status < 500 || response.status === 502 || body.outcome === 'failed') {
+          generationAttemptRef.current = null
+        }
+        return
+      }
+      if (!body.generation || body.generation.id !== attempt.id) {
+        toast.error('The generation outcome is unconfirmed. Refresh before starting another attempt.')
+        return
+      }
+      generationAttemptRef.current = null
       setGenerations((current) => [{ ...body.generation, audioUrl: body.audioUrl }, ...current])
       setText('')
       toast.success('Voiceover ready')
     } catch {
-      toast.error('Network error — nothing was generated')
+      toast.error('Network error — the outcome is unconfirmed. Retry safely with the same request.')
     } finally {
       setSubmitting(false)
     }
@@ -319,7 +347,9 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   }
 
   const handleCreated = (voice: StudioClonedVoice) => {
-    setPendingClone((pending) => pending?.cloneId === voice.id ? null : pending)
+    if (voice.status === 'ready') {
+      setPendingClone((pending) => pending?.cloneId === voice.id ? null : pending)
+    }
     reconcileAutoSelection([voice])
     setClones((current) => {
       return current.some((item) => item.id === voice.id)
@@ -329,10 +359,19 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   }
 
   const handleCreateFinished = (result: VoiceCloneCreateResult) => {
-    setPendingClone((pending) => pending?.cloneId === result.cloneId ? null : pending)
+    if (result.outcome !== 'ambiguous') {
+      setPendingClone((pending) => pending?.cloneId === result.cloneId ? null : pending)
+    }
     if (result.outcome === 'definitive-failure') autoSelectRef.current = null
+    void refreshCredits()
     void refreshVoices()
   }
+
+  const handlePendingResolved = useCallback((voice: StudioClonedVoice) => {
+    if (isAmbiguousCloneLifecycle(voice)) return
+    setPendingClone((pending) => pending?.cloneId === voice.id ? null : pending)
+    reconcileAutoSelection([voice])
+  }, [reconcileAutoSelection])
 
   const handleSheetOpenChange = (open: boolean) => {
     setSheetOpen(open)
@@ -382,10 +421,12 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
         voices={clones}
         pendingCloneName={pendingClone?.name ?? null}
         pendingCloneId={pendingClone?.cloneId ?? null}
+        availableCredits={availableCredits}
         activeCloneId={selection.type === 'clone' ? selection.cloneId : null}
         onSelect={selectClone}
         onCreate={openCreate}
         onChanged={refreshVoices}
+        onPendingResolved={handlePendingResolved}
         onDeleteStarted={handleCloneDeleteStarted}
         onDeleted={handleCloneDeleted}
       />
@@ -433,6 +474,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       <VoiceCloneSheet
         open={sheetOpen}
         initialName={sheetInitialName}
+        availableCredits={availableCredits}
         onOpenChange={handleSheetOpenChange}
         onCreateStarted={handleCreateStarted}
         onCreated={handleCreated}

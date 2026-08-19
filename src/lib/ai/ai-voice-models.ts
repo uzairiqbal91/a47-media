@@ -149,7 +149,8 @@ export interface AiVoiceGeneration {
    */
   credits_refunded: boolean
   status: 'pending' | 'processing' | 'completed' | 'failed'
-  storage_path: string | null
+  /** Safe format hint supplied by the server; private storage keys never reach the browser. */
+  audio_format: 'mp3' | 'wav' | null
   duration_sec: number | null
   /**
    * `'validation'` means the charge itself is UNKNOWN — the deduct returned an

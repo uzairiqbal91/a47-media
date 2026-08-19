@@ -5,9 +5,11 @@ const USER_ID = '11111111-1111-4111-8111-111111111111'
 const ownedPath = `${USER_ID}/clones/clone-1/original.wav`
 
 let studioProps: Record<string, unknown> | null = null
+let generationRows: Record<string, unknown>[] = []
 let signedResult: { data: Array<{ path: string; signedUrl: string }> | null; error: unknown }
 const cloneEq = vi.fn()
 const createSignedUrls = vi.fn()
+const storageFrom = vi.fn()
 const createServiceClient = vi.fn()
 
 function query(result: unknown) {
@@ -32,6 +34,7 @@ const cloneRows = [
     name: 'Maya',
     status: 'ready',
     ref_audio_path: ownedPath,
+    ref_audio_bucket: 'voice-clone-samples',
     sample_duration_seconds: 24,
     credits_charged: 5,
     credits_refunded: false,
@@ -71,7 +74,7 @@ const cloneRows = [
 vi.mock('@/lib/supabase/server', () => ({
   createClient: vi.fn(async () => ({
     auth: { getUser: vi.fn(async () => ({ data: { user: { id: USER_ID } } })) },
-    from: vi.fn(() => query({ data: [] })),
+    from: vi.fn((table: string) => query({ data: table === 'ai_voice_generations' ? generationRows : [] })),
   })),
   createServiceClient: (...args: unknown[]) => createServiceClient(...args),
 }))
@@ -91,14 +94,16 @@ import AiVoicePage from './page'
 describe('AI Voice server page clone loading', () => {
   beforeEach(() => {
     studioProps = null
+    generationRows = []
     cloneEq.mockClear()
     createSignedUrls.mockReset()
+    storageFrom.mockReset()
     createServiceClient.mockReset()
     signedResult = { data: [{ path: ownedPath, signedUrl: 'https://signed.example/maya' }], error: null }
     createSignedUrls.mockImplementation(async () => signedResult)
     createServiceClient.mockResolvedValue({
       from: vi.fn((table: string) => query({ data: table === 'cloned_voices' ? cloneRows : [] })),
-      storage: { from: vi.fn(() => ({ createSignedUrls })) },
+      storage: { from: storageFrom.mockImplementation(() => ({ createSignedUrls })) },
     })
   })
 
@@ -111,6 +116,7 @@ describe('AI Voice server page clone loading', () => {
 
     expect(cloneEq).toHaveBeenCalledWith('publisher_id', USER_ID)
     expect(createSignedUrls).toHaveBeenCalledWith([ownedPath], 3600)
+    expect(storageFrom).toHaveBeenCalledWith('voice-clone-samples')
     expect(studioProps?.initialClones).toEqual([
       {
         id: 'clone-1', name: 'Maya', status: 'ready', sampleDurationSeconds: 24,
@@ -132,6 +138,46 @@ describe('AI Voice server page clone loading', () => {
     expect(JSON.stringify(studioProps?.initialClones)).not.toMatch(
       /dashscope|preferred_name|ref_audio_path|ref_text|provider raw detail|someone-else/,
     )
+  })
+
+  it('signs a provable legacy sample from its recorded legacy bucket during the compatible rollout', async () => {
+    const first = cloneRows[0]
+    const originalBucket = first.ref_audio_bucket
+    first.ref_audio_bucket = 'voice-samples'
+    try {
+      render(await AiVoicePage())
+      expect(storageFrom).toHaveBeenCalledWith('voice-samples')
+      expect(createSignedUrls).toHaveBeenCalledWith([ownedPath], 3600)
+    } finally {
+      first.ref_audio_bucket = originalBucket
+    }
+  })
+
+  it('maps generated audio to a safe format hint without passing its private storage path to the browser', async () => {
+    generationRows = [{
+      id: 'generation-1',
+      model: 'ilmu-tts-v2',
+      voice_id: 'voice_1',
+      voice_label: 'Female 1',
+      input_text: 'Hello',
+      word_count: 1,
+      credits_charged: 1,
+      credits_refunded: false,
+      status: 'completed',
+      storage_path: `${USER_ID}/generation-1.wav`,
+      duration_sec: 1,
+      error_code: null,
+      error_message: null,
+      created_at: '2026-08-18T00:00:00.000Z',
+      completed_at: '2026-08-18T00:00:01.000Z',
+    }]
+
+    render(await AiVoicePage())
+
+    const generation = (studioProps?.initialGenerations as Array<Record<string, unknown>>)[0]
+    expect(generation.audio_format).toBe('wav')
+    expect(generation).not.toHaveProperty('storage_path')
+    expect(JSON.stringify(studioProps?.initialGenerations)).not.toContain(`${USER_ID}/generation-1.wav`)
   })
 
   it('uses a null preview when private sample signing fails', async () => {

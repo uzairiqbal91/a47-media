@@ -21,15 +21,10 @@ ALTER TABLE public.cloned_voices
   ADD CONSTRAINT cloned_voices_status_check
   CHECK (status IN ('registering', 'ready', 'failed', 'deleting'));
 
--- Provider IDs, storage paths, error details, and billing fields are server-owned.
--- Authenticated callers reach them only through application APIs that map safe DTOs.
-DROP POLICY IF EXISTS "Users can read their own cloned voices" ON public.cloned_voices;
-DROP POLICY IF EXISTS "Users can create their own cloned voices" ON public.cloned_voices;
-DROP POLICY IF EXISTS "Users can update their own cloned voices" ON public.cloned_voices;
-DROP POLICY IF EXISTS "Users can delete their own cloned voices" ON public.cloned_voices;
-
-REVOKE ALL ON TABLE public.cloned_voices FROM PUBLIC, anon, authenticated;
-GRANT ALL ON TABLE public.cloned_voices TO service_role;
+-- This is the additive, rollback-compatible phase. The legacy authenticated grants and
+-- policies intentionally remain until the new application is deployed and the immutable
+-- sample-copy manifest is fully applied. The separately ordered infrastructure finalizer
+-- 20260818_finalize_voice_clone_security.sql performs the irreversible hardening gate.
 
 -- The caller supplies its stored amount for observability, but the ledger mutation uses
 -- cloned_voices.credits_charged. A matching deduction with clone-id dedupe is mandatory.

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const USER_ID = '11111111-1111-1111-1111-111111111111'
 const mockGetUser = vi.fn()
 const mockDeleteProvider = vi.fn()
-const mockRemove = vi.fn()
+const mockDeleteSample = vi.fn()
 const rows = new Map<string, Record<string, unknown>>()
 const updates: Record<string, unknown>[] = []
 let deleteCount = 0
@@ -12,6 +12,7 @@ function row(overrides: Record<string, unknown> = {}) {
   return {
     id: 'clone-1', publisher_id: USER_ID, name: 'Maya', status: 'ready',
     dashscope_voice_id: 'provider-1', ref_audio_path: `${USER_ID}/clones/clone-1/original.mp3`,
+    ref_audio_bucket: 'voice-clone-samples',
     sample_duration_seconds: 24, credits_charged: 5, credits_refunded: false,
     error_code: null, error_message: null, preferred_name: 'provider-name',
     created_at: '2026-08-18T00:00:00.000Z', updated_at: '2026-08-18T00:00:00.000Z',
@@ -40,7 +41,6 @@ class Query {
 
 const serviceClient = {
   from: () => new Query(),
-  storage: { from: () => ({ remove: (...args: unknown[]) => mockRemove(...args) }) },
 }
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -50,6 +50,10 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('@/lib/ai/dashscope-tts', () => ({
   deleteDashScopeVoice: (...args: unknown[]) => mockDeleteProvider(...args),
   isDashScopeVoiceNotFound: (error: unknown) => (error as { code?: string })?.code === 'VOICE_NOT_FOUND',
+}))
+vi.mock('@/lib/ai/voice-clone-storage', () => ({
+  deleteVoiceCloneSample: (...args: unknown[]) => mockDeleteSample(...args),
+  PRIVATE_VOICE_CLONE_BUCKET: 'voice-clone-samples',
 }))
 
 import { DELETE, PATCH } from '../[id]/route'
@@ -70,7 +74,7 @@ beforeEach(() => {
   rows.set('clone-1', row())
   mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
   mockDeleteProvider.mockResolvedValue('request-1')
-  mockRemove.mockResolvedValue({ data: [], error: null })
+  mockDeleteSample.mockResolvedValue(undefined)
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
@@ -121,7 +125,7 @@ describe('DELETE /api/voices/:id', () => {
   })
 
   it('keeps cleanup coordinates when storage cleanup fails', async () => {
-    mockRemove.mockResolvedValue({ data: null, error: { message: 'storage unavailable' } })
+    mockDeleteSample.mockRejectedValue(new Error('Clone sample delete failed (404, NoSuchBucket)'))
     const response = await DELETE(request, context())
     expect(response.status).toBe(502)
     expect(deleteCount).toBe(0)
@@ -132,7 +136,10 @@ describe('DELETE /api/voices/:id', () => {
     mockDeleteProvider.mockRejectedValue(Object.assign(new Error('Voice is absent'), { code: 'VOICE_NOT_FOUND' }))
     const response = await DELETE(request, context())
     expect(response.status).toBe(200)
-    expect(mockRemove).toHaveBeenCalledWith([`${USER_ID}/clones/clone-1/original.mp3`])
+    expect(mockDeleteSample).toHaveBeenCalledWith(
+      'voice-clone-samples',
+      `${USER_ID}/clones/clone-1/original.mp3`,
+    )
     expect(rows.has('clone-1')).toBe(false)
     expect(deleteCount).toBe(1)
   })
@@ -141,7 +148,7 @@ describe('DELETE /api/voices/:id', () => {
     mockDeleteProvider.mockRejectedValue(Object.assign(new Error('API key not found in configuration'), { code: 'AUTH' }))
     const response = await DELETE(request, context())
     expect(response.status).toBe(502)
-    expect(mockRemove).not.toHaveBeenCalled()
+    expect(mockDeleteSample).not.toHaveBeenCalled()
     expect(rows.get('clone-1')?.status).toBe('deleting')
   })
 
@@ -150,7 +157,7 @@ describe('DELETE /api/voices/:id', () => {
     const response = await DELETE(request, context())
     expect(response.status).toBe(502)
     expect(mockDeleteProvider).toHaveBeenCalledOnce()
-    expect(mockRemove).not.toHaveBeenCalled()
+    expect(mockDeleteSample).not.toHaveBeenCalled()
     expect(rows.get('clone-1')).toMatchObject({ status: 'deleting', ref_audio_path: 'other-user/stolen.mp3' })
   })
 

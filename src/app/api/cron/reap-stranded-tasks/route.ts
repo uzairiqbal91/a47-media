@@ -32,13 +32,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
-import { refundCloneCredits } from '@/lib/credits/refund-clone-credits'
 import { deleteDashScopeVoice, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
-import {
-  VOICE_CLONE_PROVIDER_ALERTED_MARKER,
-  VOICE_CLONE_PROVIDER_ALERTING_MARKER,
-  VOICE_CLONE_PROVIDER_ATTEMPT_MARKER,
-} from '@/lib/ai/voice-clones'
+import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import {
@@ -160,7 +155,6 @@ const STRANDED_CLONE_ALERT_LEASE_MS = 5 * 60 * 1000
 const STRANDED_CLONE_BATCH = envInt('STRANDED_CLONE_BATCH', 25)
 const STRANDED_CLONE_CLAIM_LEASE_MS = 5 * 60 * 1000
 const VOICE_CLONE_TIMEOUT = 'clone_registration_timeout'
-const VOICE_CLONE_BUCKET = 'voice-clone-samples'
 const CLONE_CLEANUP_ITEM_MAX_MS = 15_000
 const CLONE_CLEANUP_HEADROOM_MS = 10_000
 
@@ -169,9 +163,12 @@ type StrandedCloneClaim = {
   publisher_id: string
   dashscope_voice_id: string | null
   ref_audio_path: string | null
+  ref_audio_bucket: string | null
   credits_charged: number
   credits_refunded: boolean
   debit_confirmed: boolean
+  billing_id: string
+  recovery_action: 'commit' | 'release'
   claim_marker: string
 }
 
@@ -181,36 +178,6 @@ const STRANDED_RUNS_BATCH = envInt('STRANDED_RUNS_BATCH', 100)
 const STRANDED_ERROR =
   'Stranded: the function was killed before it could write a terminal status (usually the 300s ' +
   'serverless ceiling). Released automatically so it stops holding a concurrency slot.'
-
-async function deleteCloneSample(path: string, signal: AbortSignal): Promise<void> {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
-  if (!supabaseUrl || !serviceKey) throw new Error('Supabase storage cleanup is not configured')
-
-  const response = await fetch(
-    `${supabaseUrl.replace(/\/$/, '')}/storage/v1/object/${encodeURIComponent(VOICE_CLONE_BUCKET)}`,
-    {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${serviceKey}`,
-        'apikey': serviceKey,
-      },
-      body: JSON.stringify({ prefixes: [path] }),
-      signal,
-    },
-  )
-  if (response.ok) return
-
-  const text = await response.text().catch(() => '')
-  let body: { code?: unknown; resource?: unknown; message?: unknown } = {}
-  try { body = JSON.parse(text) } catch { /* non-JSON gateway/proxy body */ }
-  const exactResource = body.resource === path || body.resource === `${VOICE_CLONE_BUCKET}/${path}`
-  if (response.status === 404 && body.code === 'NoSuchKey' && body.message === 'Object not found' && exactResource) {
-    return
-  }
-  throw new Error(`Clone sample delete failed (${response.status}, ${String(body.code ?? 'unstructured')})`)
-}
 
 function cleanupController(deadlineMs: number): { controller: AbortController; cancel: () => void } {
   const controller = new AbortController()
@@ -484,12 +451,9 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  /**
-   * Consumer voice clones: a hard crash after DashScope accepts enrollment can leave only the
-   * durable pre-call marker. No later POST is required to surface that gap: this existing cron
-   * raises the actionable, deduplicated alert. Task 3 deliberately retains ownership of provider
-   * reconciliation and cleanup, so this overlap stays detection-only.
-   */
+  /** A process death after the provider call is first converted into the same
+   * authoritative billing reconciliation state as an in-process timeout. Alert
+   * delivery is then leased from the billing row, independently of clone status. */
   let cloneProviderAttemptsAlerted = 0
   const cloneProviderCutoff = new Date(Date.now() - STRANDED_CLONE_PROVIDER_AFTER_MS).toISOString()
   const alertLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_ALERT_LEASE_MS).toISOString()
@@ -506,33 +470,46 @@ export async function GET(request: NextRequest) {
     console.error('[reap-stranded] voice-clone provider-attempt read failed:', cloneAttemptReadError.message)
   }
   for (const row of strandedCloneAttempts ?? []) {
+    const { error: markUnknownError } = await client.rpc('mark_voice_clone_provider_unknown', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_error_code: 'timeout',
+      p_provider_voice_id: null,
+      p_provider_model: null,
+    })
+    if (markUnknownError) {
+      console.error(`[reap-stranded] voice-clone unknown-outcome transition failed for ${row.id}:`, markUnknownError.message)
+    }
+  }
+
+  const { data: reconciliationAlerts, error: reconciliationAlertError } = await client.rpc(
+    'claim_voice_clone_reconciliation_alerts',
+    { p_claim_stale_before: alertLeaseCutoff, p_limit: STRANDED_CLONE_PROVIDER_BATCH },
+  )
+  if (reconciliationAlertError) {
+    console.error('[reap-stranded] voice-clone reconciliation alert claim failed:', reconciliationAlertError.message)
+  }
+  for (const row of reconciliationAlerts ?? []) {
     const alerted = await reportOpsAlert(client, {
       kind: 'voice_clone_provider_reconciliation',
       dedupeKey: row.preferred_name,
       message: `Provider enrollment ${row.preferred_name} requires reconciliation`,
       context: {
-        cloneId: row.id,
+        cloneId: row.clone_id,
         publisherId: row.publisher_id,
         preferredName: row.preferred_name,
-        lifecycleMarker: row.attempt_marker,
+        lifecycleMarker: 'provider_registration_started',
         action: 'Search DashScope by preferred_name, then attach or delete the result before retrying.',
         runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
       },
     })
-    const retryTimestamp = new Date(Date.parse(cloneProviderCutoff) - 1).toISOString()
-    const { error: finishAlertError } = await client
-      .from('cloned_voices')
-      .update({
-        error_message: alerted ? VOICE_CLONE_PROVIDER_ALERTED_MARKER : VOICE_CLONE_PROVIDER_ATTEMPT_MARKER,
-        updated_at: alerted ? new Date().toISOString() : retryTimestamp,
-      })
-      .eq('id', row.id)
-      .eq('publisher_id', row.publisher_id)
-      .eq('status', 'registering')
-      .eq('error_message', VOICE_CLONE_PROVIDER_ALERTING_MARKER)
-      .is('dashscope_voice_id', null)
+    const { error: finishAlertError } = await client.rpc('complete_voice_clone_reconciliation_alert', {
+      p_billing_id: row.billing_id,
+      p_claim_token: row.claim_token,
+      p_delivered: alerted,
+    })
     if (finishAlertError) {
-      console.error(`[reap-stranded] voice-clone alert finalization failed for ${row.id}:`, finishAlertError.message)
+      console.error(`[reap-stranded] voice-clone alert finalization failed for ${row.clone_id}:`, finishAlertError.message)
     }
     if (alerted) cloneProviderAttemptsAlerted++
   }
@@ -604,17 +581,11 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  /**
-   * Interrupted clone registrations run after the existing AI Voice refund sweep so provider
-   * cleanup can never delay the cron's established money-return path. The RPC both selects and
-   * moves each row to a failed lease under `FOR UPDATE SKIP LOCKED`; no external effect below is
-   * driven by a stale registering-row read.
-   *
-   * Provider-attempt rows without an ID are intentionally absent from this claim. DashScope has no
-   * lookup/idempotency contract for that crash window, so the alert claim above remains their only
-   * automated action and no refund can imply that provider cleanup succeeded.
-   */
+  /** Reserved registrations are recovered from the domain ledger. A persisted
+   * provider acceptance is committed; a definitely pre-provider strand is cleaned
+   * and released. Unknown provider outcomes are never present in this claim. */
   let cloneRegistrationsFailed = 0
+  let cloneRegistrationsRecovered = 0
   let cloneRefunded = 0
   let cloneRefundFailed = 0
   let cloneCleanupFailed = 0
@@ -631,21 +602,22 @@ export async function GET(request: NextRequest) {
     console.error('[reap-stranded] voice-clone reap claim failed:', cloneClaimError.message)
   }
 
-  // Rows are independent and already leased. Running a bounded page concurrently keeps 25 provider
-  // deletions inside this endpoint's 60-second budget instead of making their latencies additive.
   await Promise.all(((strandedClones ?? []) as StrandedCloneClaim[]).map(async (row) => {
-    if (!row.debit_confirmed || row.credits_charged <= 0) {
-      cloneCreditUnconfirmed++
-      await reportOpsAlert(client, {
-        kind: 'voice_clone_credit_reconciliation',
-        dedupeKey: row.id,
-        message: `Voice clone ${row.id} was returned by the paid-recovery claim without debit proof`,
-        context: {
-          publisherId: row.publisher_id,
-          amount: row.credits_charged,
-          phase: 'interrupted-registration-reap-claim',
-        },
+    if (row.recovery_action === 'commit') {
+      const committed = await client.rpc('commit_voice_clone_charge', {
+        p_clone_id: row.id,
+        p_publisher_id: row.publisher_id,
       })
+      if (committed.error) {
+        cloneCreditUnconfirmed++
+        await reportOpsAlert(client, {
+          kind: 'voice_clone_credit_reconciliation', dedupeKey: row.id,
+          message: `Voice clone ${row.id} has a provider acceptance awaiting atomic commit`,
+          context: { publisherId: row.publisher_id, billingId: row.billing_id, phase: 'reaper-commit' },
+        })
+      } else {
+        cloneRegistrationsRecovered++
+      }
       return
     }
 
@@ -670,7 +642,11 @@ export async function GET(request: NextRequest) {
           cleanupError ??= new Error('Sample path is outside the publisher prefix')
         } else {
           try {
-            await deleteCloneSample(row.ref_audio_path, controller.signal)
+            await deleteVoiceCloneSample(
+              row.ref_audio_bucket || PRIVATE_VOICE_CLONE_BUCKET,
+              row.ref_audio_path,
+              controller.signal,
+            )
           } catch (error) {
             cleanupError ??= error
           }
@@ -696,61 +672,17 @@ export async function GET(request: NextRequest) {
       return
     }
 
-    if (!row.credits_refunded) {
-      const refundOutcome = await refundCloneCredits(
-        client,
-        row.id,
-        row.publisher_id,
-        row.credits_charged,
-        'timeout',
-      )
-      if (refundOutcome === 'not_chargeable') {
-        await reportOpsAlert(client, {
-          kind: 'voice_clone_credit_reconciliation',
-          dedupeKey: row.id,
-          message: `Voice clone ${row.id} became non-chargeable during paid recovery`,
-          context: {
-            publisherId: row.publisher_id,
-            amount: row.credits_charged,
-            phase: 'interrupted-registration-refund',
-          },
-        })
-        cloneRefundFailed++
-        return
-      }
-      if (refundOutcome === 'failed') {
-        // refundCloneCredits has already emitted the durable refund-failure alert. Keeping the lease
-        // marker makes the row reclaimable after expiry without exposing it as successfully closed.
-        cloneRefundFailed++
-        return
-      }
-      if (refundOutcome === 'refunded') cloneRefunded++
-    }
-
-    const { data: finalized, error: finishError } = await client
-      .from('cloned_voices')
-      .update({
-        error_code: 'timeout',
-        error_message: VOICE_CLONE_TIMEOUT,
-        dashscope_voice_id: null,
-        ref_audio_path: null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', row.id)
-      .eq('publisher_id', row.publisher_id)
-      .eq('status', 'failed')
-      // The refund RPC updates this row's `updated_at`, so a timestamp cannot fence finalization.
-      // The per-claim token survives that legitimate side effect and rejects an expired worker after
-      // another tick reclaims the lease.
-      .eq('error_message', row.claim_marker)
-      .select('id')
-      .maybeSingle()
-
-    if (finishError) {
-      console.error(`[reap-stranded] voice-clone finalization failed for ${row.id}:`, finishError.message)
-    } else if (finalized) {
-      cloneRegistrationsFailed++
-    }
+    const released = await client.rpc('release_voice_clone_reservation', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_error_code: 'timeout',
+      p_error_message: VOICE_CLONE_TIMEOUT,
+      p_cleanup_complete: true,
+    })
+    if (released.error) {
+      cloneRefundFailed++
+      console.error(`[reap-stranded] voice-clone reservation release failed for ${row.id}:`, released.error.message)
+    } else cloneRegistrationsFailed++
   }))
 
   const reapedTasks = tasks?.length ?? 0
@@ -769,6 +701,7 @@ export async function GET(request: NextRequest) {
     voiceRefundFailed ||
     cloneProviderAttemptsAlerted ||
     cloneRegistrationsFailed ||
+    cloneRegistrationsRecovered ||
     cloneRefunded ||
     cloneRefundFailed ||
     cloneCleanupFailed ||
@@ -798,6 +731,7 @@ export async function GET(request: NextRequest) {
       voiceRefundFailed,
       cloneProviderAttemptsAlerted,
       cloneRegistrationsFailed,
+      cloneRegistrationsRecovered,
       cloneRefunded,
       cloneRefundFailed,
       cloneCleanupFailed,
@@ -831,6 +765,7 @@ export async function GET(request: NextRequest) {
       voiceRefundFailed,
       cloneProviderAttemptsAlerted,
       cloneRegistrationsFailed,
+      cloneRegistrationsRecovered,
       cloneRefunded,
       cloneRefundFailed,
       cloneCleanupFailed,

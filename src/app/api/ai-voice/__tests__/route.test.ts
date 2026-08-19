@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
+import { createHash } from 'node:crypto'
 
 /**
  * Money-path tests for the AI Voice generation route. The properties that leak
@@ -17,7 +18,9 @@ const mockRpc = vi.fn()
 const mockStudioSynthesis = vi.fn()
 const mockRefund = vi.fn()
 const cloneFilters: Array<[string, unknown]> = []
+const generationLookupFilters: Array<[string, unknown]> = []
 let ownedCloneResult: { data: unknown; error: unknown }
+let generationLookupResult: { data: unknown; error: unknown }
 let cloneSelectColumns = ''
 
 // --- table mock: minimal chainable query builder ---------------------------
@@ -55,10 +58,24 @@ function tableMock(table: string) {
       },
     }
   }
+  const generationLookup = {
+    eq: (column: string, value: unknown) => {
+      generationLookupFilters.push([column, value])
+      return generationLookup
+    },
+    maybeSingle: async () => generationLookupResult,
+  }
   return {
+    select: () => generationLookup,
     insert: (row: Record<string, unknown>) => {
       inserted.push(row)
-      return { select: () => ({ single: async () => insertResult }) }
+      return {
+        select: () => ({
+          single: async () => insertResult.error
+            ? insertResult
+            : { data: { ...row, ...(insertResult.data as Record<string, unknown>) }, error: null },
+        }),
+      }
     },
     update: (patch: Record<string, unknown>) => {
       mockUpdate(patch)
@@ -68,7 +85,7 @@ function tableMock(table: string) {
       const terminal: Record<string, unknown> = {
         select: (..._cols: unknown[]) => ({
           single: async () => completeOverride ?? {
-            data: { ...inserted[0], id: 'row-1', status: patch.status },
+            data: { ...inserted[0], status: patch.status },
             error: null,
           },
         }),
@@ -142,6 +159,7 @@ function req(body: unknown) {
 }
 
 const STOCK = {
+  generationId: '11111111-1111-4111-8111-111111111111',
   text: 'Selamat pagi semua, ini ujian suara kami.',
   voice: { type: 'stock', model: 'ilmu-tts-v2', voiceId: 'voice_1' },
 }
@@ -151,6 +169,7 @@ const LEGACY_STOCK = {
   voiceId: 'voice_1',
 }
 const CLONE = {
+  generationId: '22222222-2222-4222-8222-222222222222',
   text: 'Selamat pagi.',
   voice: { type: 'clone', cloneId: 'clone-1' },
 }
@@ -161,14 +180,22 @@ const READY_CLONE = {
   dashscope_model: 'qwen3-tts-vc-2026-01-22',
 }
 
+function requestFingerprint(body: typeof STOCK | typeof CLONE) {
+  return createHash('sha256')
+    .update(JSON.stringify({ text: body.text.trim(), voice: body.voice }))
+    .digest('hex')
+}
+
 describe('POST /api/ai-voice', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     inserted.length = 0
     cloneFilters.length = 0
+    generationLookupFilters.length = 0
     cloneSelectColumns = ''
     ownedCloneResult = { data: READY_CLONE, error: null }
-    insertResult = { data: { id: 'row-1' }, error: null }
+    generationLookupResult = { data: null, error: null }
+    insertResult = { data: {}, error: null }
     completeOverride = null
     mockGetUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null })
     mockRpc.mockResolvedValue({ data: 10, error: null })
@@ -220,6 +247,112 @@ describe('POST /api/ai-voice', () => {
       voice_id: 'voice_1',
       voice_label: 'Female 1',
     })
+  })
+
+  it('requires a valid browser UUID for the canonical typed request', async () => {
+    const { generationId: _generationId, ...withoutId } = STOCK
+    expect((await POST(req(withoutId))).status).toBe(400)
+    expect((await POST(req({ ...STOCK, generationId: 'not-a-uuid' }))).status).toBe(400)
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['stock', STOCK],
+    ['clone', CLONE],
+  ])('returns the existing completed %s generation after a lost response without a second debit or synthesis', async (_kind, requestBody) => {
+    generationLookupResult = {
+      data: {
+        id: requestBody.generationId,
+        publisher_id: 'user-1',
+        request_fingerprint: requestFingerprint(requestBody),
+        model: ILMU_TTS_MODEL,
+        voice_id: requestBody.voice.type === 'clone' ? 'clone-1' : 'voice_1',
+        voice_label: requestBody.voice.type === 'clone' ? 'Maya' : 'Female 1',
+        input_text: requestBody.text,
+        word_count: 2,
+        credits_charged: 1,
+        credits_refunded: false,
+        status: 'completed',
+        storage_path: `user-1/${requestBody.generationId}.mp3`,
+        duration_sec: 2,
+        error_code: null,
+        error_message: null,
+        created_at: '2026-08-18T00:00:00.000Z',
+        completed_at: '2026-08-18T00:01:00.000Z',
+      },
+      error: null,
+    }
+
+    const res = await POST(req(requestBody))
+
+    expect(res.status).toBe(200)
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+  })
+
+  it('returns an owned in-flight retry as outcome-unconfirmed without a second debit or synthesis', async () => {
+    generationLookupResult = {
+      data: {
+        id: STOCK.generationId,
+        publisher_id: 'user-1',
+        request_fingerprint: requestFingerprint(STOCK),
+        status: 'processing',
+        storage_path: null,
+      },
+      error: null,
+    }
+
+    const res = await POST(req(STOCK))
+    expect(res.status).toBe(202)
+    expect((await res.json()).error).toMatch(/outcome is unconfirmed/i)
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+  })
+
+  it('rejects a generation ID owned by another publisher without disclosing its state', async () => {
+    generationLookupResult = {
+      data: {
+        id: STOCK.generationId,
+        publisher_id: 'other-user',
+        request_fingerprint: requestFingerprint(STOCK),
+        status: 'completed',
+      },
+      error: null,
+    }
+
+    const res = await POST(req(STOCK))
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ error: 'That generation ID is already in use.' })
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+  })
+
+  it('rejects an owned generation ID replayed with a different payload', async () => {
+    generationLookupResult = {
+      data: {
+        id: STOCK.generationId,
+        publisher_id: 'user-1',
+        request_fingerprint: 'DELIBERATELY_DIFFERENT',
+        status: 'completed',
+      },
+      error: null,
+    }
+
+    const res = await POST(req(STOCK))
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toMatch(/different request/i)
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+  })
+
+  it('does not synthesise when a newly inserted browser ID collides with a generic debit sentinel', async () => {
+    mockRpc.mockResolvedValue({ data: -1, error: null })
+    const res = await POST(req(STOCK))
+    expect(res.status).toBe(409)
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -323,7 +456,7 @@ describe('POST /api/ai-voice', () => {
     expect(body.generation.voice_label).toBe('Maya')
     expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({
       p_amount: 1,
-      p_dedupe_id: 'row-1',
+      p_dedupe_id: CLONE.generationId,
     }))
     expect(JSON.stringify(mockRpc.mock.calls)).not.toContain(READY_CLONE.dashscope_voice_id)
   })
@@ -431,7 +564,7 @@ describe('POST /api/ai-voice', () => {
     mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] ILMU API error (500)'))
     const res = await POST(req(STOCK))
     expect(res.status).toBe(502)
-    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'provider')
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), STOCK.generationId, 'user-1', 1, 'provider')
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'provider' }))
   })
 
@@ -439,7 +572,7 @@ describe('POST /api/ai-voice', () => {
     mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] [ilmu-quota] ILMU account cannot be billed'))
     const res = await POST(req(STOCK))
     expect(res.status).toBe(502)
-    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'quota')
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), STOCK.generationId, 'user-1', 1, 'quota')
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'quota' }))
     expect(mockQuotaAlert).toHaveBeenCalledWith(expect.anything(), 'ilmu', expect.any(String))
     // user-facing message stays generic — no provider billing detail leaks
@@ -471,12 +604,12 @@ describe('POST /api/ai-voice', () => {
     })
     await POST(req(CLONE))
     expect(mockUpload).toHaveBeenCalledWith(
-      'user-1/row-1.wav',
+      `user-1/${CLONE.generationId}.wav`,
       audio,
       { contentType: 'audio/wav', upsert: true },
     )
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({
-      storage_path: 'user-1/row-1.wav',
+      storage_path: `user-1/${CLONE.generationId}.wav`,
       duration_sec: 3.25,
     }))
   })
@@ -492,7 +625,7 @@ describe('POST /api/ai-voice', () => {
     })
     await POST(req(STOCK))
     expect(mockUpload).toHaveBeenCalledWith(
-      'user-1/row-1.mp3',
+      `user-1/${STOCK.generationId}.mp3`,
       audio,
       { contentType: 'audio/mpeg', upsert: true },
     )
@@ -510,7 +643,7 @@ describe('POST /api/ai-voice', () => {
     const res = await POST(req(CLONE))
     expect(res.status).toBe(502)
     expect(mockUpload).not.toHaveBeenCalled()
-    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'provider')
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), CLONE.generationId, 'user-1', 1, 'provider')
     expect((await res.json()).error).toMatch(/too large/i)
   })
 
@@ -519,7 +652,7 @@ describe('POST /api/ai-voice', () => {
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body.audioUrl).toContain('https://signed.example')
-    expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: 1, p_dedupe_id: 'row-1', p_related_id: null }))
+    expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: 1, p_dedupe_id: STOCK.generationId, p_related_id: null }))
     expect(mockRefund).not.toHaveBeenCalled()
   })
 
@@ -530,7 +663,7 @@ describe('POST /api/ai-voice', () => {
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledOnce()
     // The audio landed but no row points at it — it must not be left behind.
-    expect(mockRemove).toHaveBeenCalledWith(['user-1/row-1.mp3'])
+    expect(mockRemove).toHaveBeenCalledWith([`user-1/${STOCK.generationId}.mp3`])
   })
 
   // --- refund honesty -------------------------------------------------------
@@ -566,7 +699,7 @@ describe('POST /api/ai-voice', () => {
     mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] [ilmu-timeout] ILMU synthesis timed out.'))
     const res = await POST(req(STOCK))
     expect(res.status).toBe(502)
-    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'timeout')
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), STOCK.generationId, 'user-1', 1, 'timeout')
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ error_code: 'timeout' }))
   })
 
@@ -580,7 +713,7 @@ describe('POST /api/ai-voice', () => {
     mockStudioSynthesis.mockRejectedValue(new StudioVoiceSynthesisError('TIMEOUT'))
     const res = await POST(req(CLONE))
     expect(res.status).toBe(502)
-    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'timeout')
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), CLONE.generationId, 'user-1', 1, 'timeout')
     expect((await res.json()).error).toMatch(/too long|timed out/i)
   })
 
@@ -588,7 +721,7 @@ describe('POST /api/ai-voice', () => {
     mockStudioSynthesis.mockRejectedValue(new StudioVoiceSynthesisError('OUTPUT_LIMIT'))
     const res = await POST(req(CLONE))
     expect(res.status).toBe(502)
-    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), 'row-1', 'user-1', 1, 'provider')
+    expect(mockRefund).toHaveBeenCalledWith(expect.anything(), CLONE.generationId, 'user-1', 1, 'provider')
     expect((await res.json()).error).toMatch(/too large/i)
   })
 
@@ -674,6 +807,9 @@ describe('GET /api/ai-voice', () => {
     const body = await (await GET()).json()
     expect(body.generations.find((g: { id: string }) => g.id === 'a').audioUrl).toBe('https://signed/a')
     expect(body.generations.find((g: { id: string }) => g.id === 'b').audioUrl).toBe('https://signed/b')
+    expect(body.generations.find((g: { id: string }) => g.id === 'a').audio_format).toBe('mp3')
+    expect(body.generations.every((g: Record<string, unknown>) => !('storage_path' in g))).toBe(true)
+    expect(JSON.stringify(body)).not.toContain('user-1/a.mp3')
     // A row with no object must not inherit a neighbour's URL.
     expect(body.generations.find((g: { id: string }) => g.id === 'c').audioUrl).toBeNull()
     expect(mockCreateSignedUrls).toHaveBeenCalledWith(['user-1/a.mp3', 'user-1/b.mp3'], expect.any(Number))

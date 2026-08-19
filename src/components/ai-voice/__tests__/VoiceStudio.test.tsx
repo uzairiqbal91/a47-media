@@ -6,6 +6,10 @@ import { calculateVoiceCreditCost, countWords, ILMU_TTS_MODEL } from '@/lib/ai/a
 import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+const creditState = vi.hoisted(() => ({ balance: null as number | null }))
+vi.mock('@/components/credits/CreditBalanceProvider', () => ({
+  useCreditBalance: () => ({ balance: creditState.balance, refresh: vi.fn() }),
+}))
 import { toast } from 'sonner'
 
 const VOICES = [
@@ -33,6 +37,7 @@ const generateButton = () => screen.getByRole('button', { name: /generate voiceo
 describe('VoiceStudio', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    creditState.balance = null
     vi.stubGlobal('fetch', vi.fn())
   })
 
@@ -86,13 +91,15 @@ describe('VoiceStudio', () => {
   })
 
   it('a successful generation lands at the top of the library', async () => {
+    const generationId = '44444444-4444-4444-8444-444444444444'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(generationId)
     ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
       json: async () => ({
         generation: {
-          id: 'gen-1', model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1', input_text: 'Ujian suara.',
-          word_count: 2, credits_charged: 1, status: 'completed', storage_path: 'u/gen-1.mp3',
+          id: generationId, model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1', input_text: 'Ujian suara.',
+          word_count: 2, credits_charged: 1, status: 'completed', audio_format: 'mp3',
           duration_sec: 2, error_message: null, created_at: new Date().toISOString(), completed_at: new Date().toISOString(),
         },
         audioUrl: 'https://signed.example/gen-1.mp3',
@@ -129,7 +136,8 @@ describe('VoiceStudio', () => {
     await userEvent.type(scriptBox(), 'Ujian suara.')
     await userEvent.click(generateButton())
     const call = (fetch as ReturnType<typeof vi.fn>).mock.calls.at(-1)
-    expect(JSON.parse(call?.[1]?.body as string)).toEqual({
+    expect(JSON.parse(call?.[1]?.body as string)).toMatchObject({
+      generationId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       text: 'Ujian suara.', voice: { type: 'clone', cloneId: 'clone-1' },
     })
     expect(call?.[1]?.body).not.toContain('provider')
@@ -144,10 +152,57 @@ describe('VoiceStudio', () => {
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
     fireEvent.click(generateButton())
     await waitFor(() => expect(fetch).toHaveBeenCalled())
-    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1]?.body as string)).toEqual({
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1]?.body as string)).toMatchObject({
+      generationId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
       text: 'Ujian suara.',
       voice: { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'voice_1' },
     })
+  })
+
+  it.each([
+    ['stock', false],
+    ['clone', true],
+  ])('retains one browser generation ID across a lost %s response and retry', async (_kind, useClone) => {
+    const generationId = '33333333-3333-4333-8333-333333333333'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(generationId)
+    ;(fetch as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new TypeError('connection lost'))
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 202,
+        json: async () => ({ error: 'Outcome is unconfirmed; still processing.', outcome: 'pending' }),
+      })
+    setup([], useClone ? [READY_CLONE] : [])
+    if (useClone) await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
+
+    fireEvent.click(generateButton())
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/outcome.*unconfirmed/i)))
+    fireEvent.click(generateButton())
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+
+    const bodies = (fetch as ReturnType<typeof vi.fn>).mock.calls.map((call) => JSON.parse(call[1]?.body as string))
+    expect(bodies.map((body) => body.generationId)).toEqual([generationId, generationId])
+    expect(globalThis.crypto.randomUUID).toHaveBeenCalledOnce()
+    expect(scriptBox()).toHaveValue('Ujian suara.')
+  })
+
+  it('uses explicit outcome-unconfirmed copy after a network loss', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new TypeError('connection lost'))
+    setup()
+    fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
+    fireEvent.click(generateButton())
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/outcome.*unconfirmed/i)))
+    expect(toast.error).not.toHaveBeenCalledWith(expect.stringMatching(/nothing was generated/i))
+  })
+
+  it('disables clone creation from the known balance while stock generation stays usable', () => {
+    creditState.balance = 3
+    setup()
+    expect(screen.getByRole('button', { name: /new clone/i })).toBeDisabled()
+    fireEvent.change(scriptBox(), { target: { value: 'Stock remains usable.' } })
+    expect(generateButton()).toBeEnabled()
+    expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute('href', '/dashboard/settings?tab=billing')
   })
 
   it('does not overwrite a manual stock selection when a clone finishes registering', async () => {
@@ -281,7 +336,7 @@ describe('VoiceStudio', () => {
     expect(scriptBox()).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
     expect(screen.getByRole('dialog', { name: /clone your voice/i })).toBeVisible()
-    expect(screen.getByText(/review the one-time charge/i)).toBeVisible()
+    expect(screen.getByText(/review the credit reservation/i)).toBeVisible()
   })
 
   it('stops the stock preview exactly once when a clone preview starts', async () => {
@@ -331,7 +386,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
 
     expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
-    expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation/i)
+    expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation|usually ready/i)
 
     await waitFor(() => expect(finishPost).toBeTypeOf('function'))
     finishPost?.({
@@ -341,6 +396,30 @@ describe('VoiceStudio', () => {
     })
     await waitFor(() => expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/usually ready in under a minute/i))
     expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
+  })
+
+  it('closes the creation sheet before the provider response and keeps stock/script controls usable', async () => {
+    const cloneId = '11111111-1111-4111-8111-111111111111'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(cloneId)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices' && options?.method === 'POST') return new Promise(() => undefined)
+      if (url === '/api/voices') return Promise.resolve({ ok: true, status: 200, json: async () => ({ voices: [] }) })
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup()
+    await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
+    await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
+
+    expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Female 1' })).toBeEnabled()
+    fireEvent.change(scriptBox(), { target: { value: 'Write while the clone is processing.' } })
+    expect(scriptBox()).toHaveValue('Write while the clone is processing.')
+    expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation/i)
   })
 
   it('bounds an event storm to one active and one trailing refresh before a new cycle', async () => {

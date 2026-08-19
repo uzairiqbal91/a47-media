@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { config } from 'dotenv'
@@ -16,101 +18,323 @@ const FALLBACK_TYPES: Record<string, string> = {
 }
 
 export interface VoiceCloneSampleMigrationFlags {
-  apply: boolean
-  deleteSource: boolean
+  mode: 'prepare' | 'apply' | 'delete-source'
+  manifestPath: string
+}
+
+export interface VoiceCloneSampleManifestEntry {
+  entryId: string
+  cloneId: string
+  source: { bucket: typeof SOURCE_BUCKET; path: string }
+  destination: { bucket: typeof DESTINATION_BUCKET; path: string }
+  bytes: number
+  sha256: string
+  contentType: string
+}
+
+export interface VoiceCloneSampleManifest {
+  version: 1
+  manifestId: string
+  entries: VoiceCloneSampleManifestEntry[]
+}
+
+export interface VoiceCloneSampleManifestStore {
+  read(path: string): Promise<string>
+  writeImmutable(path: string, contents: string): Promise<void>
+}
+
+const fileManifestStore: VoiceCloneSampleManifestStore = {
+  read: (path) => readFile(path, 'utf8'),
+  writeImmutable: async (path, contents) => {
+    await writeFile(path, contents, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+  },
+}
+
+function sha256(bytes: Uint8Array | string): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function canonicalEntry(entry: Omit<VoiceCloneSampleManifestEntry, 'entryId'>): string {
+  return JSON.stringify({
+    cloneId: entry.cloneId,
+    source: { bucket: entry.source.bucket, path: entry.source.path },
+    destination: { bucket: entry.destination.bucket, path: entry.destination.path },
+    bytes: entry.bytes,
+    sha256: entry.sha256,
+    contentType: entry.contentType,
+  })
+}
+
+function entryIdFor(entry: Omit<VoiceCloneSampleManifestEntry, 'entryId'>): string {
+  return sha256(canonicalEntry(entry))
+}
+
+function manifestIdFor(entries: VoiceCloneSampleManifestEntry[]): string {
+  return sha256(JSON.stringify({ version: 1, entries }))
+}
+
+function objectNotFound(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const value = error as { code?: string; status?: number; statusCode?: string | number }
+  return value.code === 'NoSuchKey'
+    && (value.status === 404 || String(value.statusCode) === '404')
+}
+
+function alreadyExists(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const value = error as { status?: number; statusCode?: string | number }
+  return value.status === 409 || String(value.statusCode) === '409'
+}
+
+function contentTypeFor(path: string, blob: Blob, cloneId: string): string {
+  if (blob.type) return blob.type
+  const extension = path.split('.').pop()?.toLowerCase()
+  const fallback = extension ? FALLBACK_TYPES[extension] : undefined
+  if (!fallback) throw new Error(`unknown MIME type for clone ${cloneId}`)
+  return fallback
+}
+
+async function bytesFor(blob: Blob): Promise<Uint8Array> {
+  return new Uint8Array(await blob.arrayBuffer())
+}
+
+function assertObjectMatches(
+  bytes: Uint8Array,
+  entry: VoiceCloneSampleManifestEntry,
+  label: 'source' | 'destination',
+): void {
+  if (bytes.byteLength !== entry.bytes || sha256(bytes) !== entry.sha256) {
+    throw new Error(`${label} checksum mismatch for clone ${entry.cloneId}`)
+  }
 }
 
 export function parseVoiceCloneSampleMigrationFlags(args: string[]): VoiceCloneSampleMigrationFlags {
-  const flags = {
-    apply: args.includes('--apply'),
-    deleteSource: args.includes('--delete-source'),
+  const manifestIndexes = args.flatMap((argument, index) => argument === '--manifest' ? [index] : [])
+  if (manifestIndexes.length !== 1) throw new Error('exactly one --manifest path is required')
+
+  const manifestIndex = manifestIndexes[0]
+  const manifestPath = args[manifestIndex + 1]
+  if (!manifestPath || manifestPath.startsWith('--')) throw new Error('--manifest requires a path')
+
+  const apply = args.includes('--apply')
+  const deleteSource = args.includes('--delete-source')
+  if (apply && deleteSource) throw new Error('--apply and --delete-source are separate phases')
+
+  const recognised = new Set(['--manifest', manifestPath, '--apply', '--delete-source'])
+  const unknown = args.find((argument) => !recognised.has(argument))
+  if (unknown) throw new Error(`unknown argument: ${unknown}`)
+
+  return {
+    mode: deleteSource ? 'delete-source' : apply ? 'apply' : 'prepare',
+    manifestPath,
   }
-  if (flags.deleteSource && !flags.apply) {
-    throw new Error('--delete-source requires --apply')
-  }
-  return flags
 }
 
-function isNotFound(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false
-  const value = error as { message?: string; status?: number; statusCode?: string | number }
-  return value.status === 404
-    || String(value.statusCode) === '404'
-    || value.message?.toLowerCase().includes('not found') === true
+export function validateVoiceCloneSampleManifest(value: unknown): asserts value is VoiceCloneSampleManifest {
+  if (!value || typeof value !== 'object') throw new Error('manifest integrity check failed')
+  const manifest = value as Partial<VoiceCloneSampleManifest>
+  if (manifest.version !== 1 || !Array.isArray(manifest.entries)
+    || typeof manifest.manifestId !== 'string') {
+    throw new Error('manifest integrity check failed')
+  }
+
+  const cloneIds = new Set<string>()
+  let previousCloneId: string | null = null
+  for (const candidate of manifest.entries) {
+    if (!candidate || typeof candidate !== 'object') throw new Error('manifest integrity check failed')
+    const entry = candidate as VoiceCloneSampleManifestEntry
+    if (typeof entry.entryId !== 'string' || typeof entry.cloneId !== 'string' || !entry.cloneId
+      || entry.source?.bucket !== SOURCE_BUCKET || typeof entry.source.path !== 'string' || !entry.source.path
+      || entry.destination?.bucket !== DESTINATION_BUCKET
+      || entry.destination.path !== entry.source.path
+      || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0
+      || typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)
+      || typeof entry.contentType !== 'string' || !entry.contentType) {
+      throw new Error('manifest integrity check failed')
+    }
+    if (cloneIds.has(entry.cloneId) || (previousCloneId !== null && entry.cloneId <= previousCloneId)) {
+      throw new Error('manifest integrity check failed')
+    }
+    cloneIds.add(entry.cloneId)
+    previousCloneId = entry.cloneId
+
+    const withoutId = {
+      cloneId: entry.cloneId,
+      source: entry.source,
+      destination: entry.destination,
+      bytes: entry.bytes,
+      sha256: entry.sha256,
+      contentType: entry.contentType,
+    }
+    if (entry.entryId !== entryIdFor(withoutId)) throw new Error('manifest integrity check failed')
+  }
+
+  if (manifest.manifestId !== manifestIdFor(manifest.entries)) {
+    throw new Error('manifest integrity check failed')
+  }
+}
+
+export async function buildVoiceCloneSampleManifest(
+  client: SupabaseClient,
+): Promise<VoiceCloneSampleManifest> {
+  const entries: VoiceCloneSampleManifestEntry[] = []
+  let cursor: string | null = null
+
+  for (;;) {
+    let query = client
+      .from('cloned_voices')
+      .select('id, ref_audio_path')
+      .not('ref_audio_path', 'is', null)
+      .order('id', { ascending: true })
+    if (cursor !== null) query = query.gt('id', cursor)
+    const { data, error } = await query.limit(PAGE_SIZE)
+    if (error) throw new Error('failed to read cloned voice sample paths')
+
+    const rows = (data ?? []) as Array<{ id: string; ref_audio_path: string }>
+    for (const row of rows) {
+      const { data: source, error: downloadError } = await client.storage
+        .from(SOURCE_BUCKET)
+        .download(row.ref_audio_path)
+      if (downloadError || !source) {
+        throw new Error(`source download failed for clone ${row.id}`)
+      }
+      const bytes = await bytesFor(source)
+      if (bytes.byteLength === 0) throw new Error(`source is empty for clone ${row.id}`)
+      const withoutId = {
+        cloneId: row.id,
+        source: { bucket: SOURCE_BUCKET, path: row.ref_audio_path },
+        destination: { bucket: DESTINATION_BUCKET, path: row.ref_audio_path },
+        bytes: bytes.byteLength,
+        sha256: sha256(bytes),
+        contentType: contentTypeFor(row.ref_audio_path, source, row.id),
+      } satisfies Omit<VoiceCloneSampleManifestEntry, 'entryId'>
+      entries.push({ entryId: entryIdFor(withoutId), ...withoutId })
+    }
+
+    if (rows.length < PAGE_SIZE) break
+    cursor = rows.at(-1)!.id
+  }
+
+  const manifest: VoiceCloneSampleManifest = {
+    version: 1,
+    manifestId: manifestIdFor(entries),
+    entries,
+  }
+  validateVoiceCloneSampleManifest(manifest)
+  return manifest
+}
+
+async function downloadVerified(
+  client: SupabaseClient,
+  entry: VoiceCloneSampleManifestEntry,
+  coordinate: 'source' | 'destination',
+): Promise<Uint8Array | null> {
+  const location = entry[coordinate]
+  const { data, error } = await client.storage.from(location.bucket).download(location.path)
+  if (error || !data) {
+    if (objectNotFound(error)) return null
+    throw new Error(`${coordinate} download failed for clone ${entry.cloneId}`)
+  }
+  const bytes = await bytesFor(data)
+  assertObjectMatches(bytes, entry, coordinate)
+  return bytes
+}
+
+export async function applyVoiceCloneSampleManifest(
+  client: SupabaseClient,
+  manifest: VoiceCloneSampleManifest,
+): Promise<{ considered: number; copied: number; verified: number }> {
+  validateVoiceCloneSampleManifest(manifest)
+  let copied = 0
+  let verified = 0
+
+  for (const entry of manifest.entries) {
+    let destination = await downloadVerified(client, entry, 'destination')
+    if (!destination) {
+      const source = await downloadVerified(client, entry, 'source')
+      if (!source) throw new Error(`source object missing for clone ${entry.cloneId}`)
+
+      const { error: uploadError } = await client.storage
+        .from(entry.destination.bucket)
+        .upload(entry.destination.path, source, { contentType: entry.contentType, upsert: false })
+      if (uploadError && !alreadyExists(uploadError)) {
+        throw new Error(`upload failed for clone ${entry.cloneId}`)
+      }
+      destination = await downloadVerified(client, entry, 'destination')
+      if (!destination) throw new Error(`destination verification failed for clone ${entry.cloneId}`)
+      if (!uploadError) copied += 1
+    }
+    verified += 1
+
+    const { error: updateError } = await client
+      .from('cloned_voices')
+      .update({ ref_audio_bucket: entry.destination.bucket })
+      .eq('id', entry.cloneId)
+      .eq('ref_audio_path', entry.source.path)
+    if (updateError) throw new Error(`database update failed for clone ${entry.cloneId}`)
+  }
+
+  return { considered: manifest.entries.length, copied, verified }
+}
+
+export async function deleteVoiceCloneSampleSources(
+  client: SupabaseClient,
+  manifest: VoiceCloneSampleManifest,
+): Promise<{ considered: number; deleted: number }> {
+  validateVoiceCloneSampleManifest(manifest)
+  let deleted = 0
+
+  for (const entry of manifest.entries) {
+    const destination = await downloadVerified(client, entry, 'destination')
+    if (!destination) throw new Error(`destination object missing for clone ${entry.cloneId}`)
+
+    const source = await downloadVerified(client, entry, 'source')
+    if (!source) continue
+    const { error } = await client.storage.from(entry.source.bucket).remove([entry.source.path])
+    if (error) throw new Error(`source cleanup failed for clone ${entry.cloneId}`)
+    deleted += 1
+  }
+
+  return { considered: manifest.entries.length, deleted }
 }
 
 export async function migrateVoiceCloneSamples(
   client: SupabaseClient,
   flags: VoiceCloneSampleMigrationFlags,
   log: (message: string) => void = console.log,
-): Promise<{ considered: number; copied: number; deleted: number }> {
-  const rows: Array<{ id: string; ref_audio_path: string }> = []
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await client
-      .from('cloned_voices')
-      .select('id, ref_audio_path')
-      .not('ref_audio_path', 'is', null)
-      .order('id', { ascending: true })
-      .range(from, from + PAGE_SIZE - 1)
-
-    if (error) throw new Error('failed to read cloned voice sample paths')
-    const page = (data ?? []) as Array<{ id: string; ref_audio_path: string }>
-    rows.push(...page)
-    if (page.length < PAGE_SIZE) break
-  }
-
-  let copiedCount = 0
-  let deletedCount = 0
-
-  for (const row of rows) {
-    const objectPath = row.ref_audio_path as string
-    if (!flags.apply) {
-      log(JSON.stringify({ cloneId: row.id, path: objectPath, action: 'copy' }))
-      continue
-    }
-
-    const { data: source, error: downloadError } = await client.storage
-      .from(SOURCE_BUCKET)
-      .download(objectPath)
-    if (downloadError || !source) {
-      if (isNotFound(downloadError)) {
-        const { data: existingDestination, error: destinationError } = await client.storage
-          .from(DESTINATION_BUCKET)
-          .download(objectPath)
-        if (!destinationError && existingDestination) {
-          log(JSON.stringify({ cloneId: row.id, path: objectPath, action: 'already-copied' }))
-          continue
-        }
-      }
-      throw new Error(`download failed for clone ${row.id}`)
-    }
-
-    const bytes = new Uint8Array(await source.arrayBuffer())
-    const extension = objectPath.split('.').pop()?.toLowerCase()
-    const contentType = source.type || (extension ? FALLBACK_TYPES[extension] : undefined)
-    if (!contentType) throw new Error(`unknown MIME type for clone ${row.id}`)
-
-    const { error: uploadError } = await client.storage
-      .from(DESTINATION_BUCKET)
-      .upload(objectPath, bytes, { contentType, upsert: true })
-    if (uploadError) throw new Error(`upload failed for clone ${row.id}`)
-
-    const { data: destination, error: verificationError } = await client.storage
-      .from(DESTINATION_BUCKET)
-      .download(objectPath)
-    if (verificationError || !destination || destination.size !== bytes.byteLength) {
-      throw new Error(`verification failed for clone ${row.id}`)
-    }
-    copiedCount += 1
-
-    if (flags.deleteSource) {
-      const { error: removeError } = await client.storage.from(SOURCE_BUCKET).remove([objectPath])
-      if (removeError) throw new Error(`source cleanup failed for clone ${row.id}`)
-      deletedCount += 1
+  store: VoiceCloneSampleManifestStore = fileManifestStore,
+): Promise<{ considered: number; copied: number; deleted: number; manifestId: string }> {
+  if (flags.mode === 'prepare') {
+    const manifest = await buildVoiceCloneSampleManifest(client)
+    await store.writeImmutable(flags.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+    log(JSON.stringify({ mode: flags.mode, manifestId: manifest.manifestId, entries: manifest.entries.length }))
+    for (const entry of manifest.entries) log(JSON.stringify(entry))
+    return {
+      considered: manifest.entries.length,
+      copied: 0,
+      deleted: 0,
+      manifestId: manifest.manifestId,
     }
   }
 
-  return { considered: rows.length, copied: copiedCount, deleted: deletedCount }
+  let manifest: unknown
+  try {
+    manifest = JSON.parse(await store.read(flags.manifestPath))
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error('manifest is not valid JSON')
+    throw error
+  }
+  validateVoiceCloneSampleManifest(manifest)
+
+  if (flags.mode === 'apply') {
+    const result = await applyVoiceCloneSampleManifest(client, manifest)
+    log(JSON.stringify({ mode: flags.mode, manifestId: manifest.manifestId, ...result }))
+    return { considered: result.considered, copied: result.copied, deleted: 0, manifestId: manifest.manifestId }
+  }
+
+  const result = await deleteVoiceCloneSampleSources(client, manifest)
+  log(JSON.stringify({ mode: flags.mode, manifestId: manifest.manifestId, ...result }))
+  return { considered: result.considered, copied: 0, deleted: result.deleted, manifestId: manifest.manifestId }
 }
 
 async function main() {
@@ -124,7 +348,7 @@ async function main() {
     auth: { persistSession: false, autoRefreshToken: false },
   })
   const result = await migrateVoiceCloneSamples(client, flags)
-  console.log(JSON.stringify({ mode: flags.apply ? 'apply' : 'dry-run', ...result }))
+  console.log(JSON.stringify({ mode: flags.mode, ...result }))
 }
 
 const entrypoint = process.argv[1]

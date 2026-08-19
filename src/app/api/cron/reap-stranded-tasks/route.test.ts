@@ -89,6 +89,8 @@ let cloneFinishWrites: { id: unknown; update: Record<string, unknown>; matched: 
 /** Calls to refundVoiceCredits, and what each returned. */
 const mockRefundVoice = vi.fn()
 const mockRefundClone = vi.fn()
+const mockReleaseClone = vi.fn()
+const mockCommitClone = vi.fn()
 const mockDeleteCloneProvider = vi.fn()
 const mockStorageFetch = vi.fn()
 const mockReportOps = vi.fn()
@@ -150,6 +152,75 @@ function makeClient() {
 
   return {
     async rpc(name: string, args: Record<string, unknown>) {
+      if (name === 'mark_voice_clone_provider_unknown') {
+        const row = strandedCloneAttempts.find((candidate) => candidate.id === args.p_clone_id)
+        if (!row) return { data: null, error: { message: 'clone not found' } }
+        row.status = 'failed'
+        row.error_code = args.p_error_code
+        row.error_message = 'provider_registration_started'
+        row.billing_id = row.billing_id ?? `billing-${String(row.id)}`
+        row.reconciliation_delivery_state = 'pending'
+        row.reconciliation_claim_token = null
+        row.reconciliation_claimed_at = null
+        return { data: [{ outcome: 'reconciliation_required' }], error: null }
+      }
+      if (name === 'claim_voice_clone_reconciliation_alerts') {
+        const leaseBefore = String(args.p_claim_stale_before)
+        const limit = Number(args.p_limit)
+        const candidates = strandedCloneAttempts
+          .filter((row) => row.status === 'failed' && (
+            row.reconciliation_delivery_state === 'pending'
+            || (row.reconciliation_delivery_state === 'leased'
+              && String(row.reconciliation_claimed_at) < leaseBefore)
+          ))
+          .slice(0, limit)
+        return {
+          data: candidates.map((row) => {
+            const token = `claim-${String(row.id)}-${Date.now()}`
+            row.reconciliation_delivery_state = 'leased'
+            row.reconciliation_claim_token = token
+            row.reconciliation_claimed_at = new Date().toISOString()
+            return {
+              billing_id: row.billing_id,
+              clone_id: row.id,
+              publisher_id: row.publisher_id,
+              preferred_name: row.preferred_name,
+              dashscope_voice_id: row.dashscope_voice_id,
+              claim_token: token,
+            }
+          }),
+          error: null,
+        }
+      }
+      if (name === 'complete_voice_clone_reconciliation_alert') {
+        const row = strandedCloneAttempts.find((candidate) =>
+          candidate.billing_id === args.p_billing_id
+          && candidate.reconciliation_claim_token === args.p_claim_token)
+        if (!row) return { data: false, error: null }
+        row.reconciliation_delivery_state = args.p_delivered ? 'delivered' : 'pending'
+        row.reconciliation_claim_token = null
+        row.reconciliation_claimed_at = null
+        return { data: true, error: null }
+      }
+      if (name === 'release_voice_clone_reservation') {
+        const injectedError = mockReleaseClone(args) as { message?: string } | undefined
+        if (injectedError?.message) return { data: null, error: injectedError }
+        const row = strandedCloneReaps.find((candidate) => candidate.id === args.p_clone_id)
+        if (!row) return { data: null, error: { message: 'clone not found' } }
+        Object.assign(row, {
+          status: 'failed', error_code: args.p_error_code,
+          error_message: args.p_error_message, credits_charged: 0,
+          ...(args.p_cleanup_complete ? { dashscope_voice_id: null, ref_audio_path: null } : {}),
+        })
+        return { data: [{ outcome: 'released', balance: 20 }], error: null }
+      }
+      if (name === 'commit_voice_clone_charge') {
+        mockCommitClone(args)
+        const row = strandedCloneReaps.find((candidate) => candidate.id === args.p_clone_id)
+        if (!row) return { data: null, error: { message: 'clone not found' } }
+        Object.assign(row, { status: 'ready', credits_charged: 5, error_code: null, error_message: null })
+        return { data: [{ outcome: 'charged', balance: 20 }], error: null }
+      }
       if (name === 'claim_stale_voice_clone_reaps') {
         const staleBefore = String(args.p_stale_before)
         const leaseBefore = String(args.p_claim_stale_before)
@@ -159,16 +230,18 @@ function makeClient() {
             row.status === 'registering'
             && String(row.updated_at) < staleBefore
             && (
-              row.dashscope_voice_id !== null
-              || row.error_message === 'voice_clone_creation_started'
-              || row.error_message === 'voice_clone_sample_upload_started'
+              (row.dashscope_voice_id !== null && row.error_message === 'provider_registration_succeeded')
+              || (row.dashscope_voice_id === null && (
+                row.error_message === 'voice_clone_creation_started'
+                || row.error_message === 'voice_clone_sample_upload_started'
+              ))
             )
           ) || (
             row.status === 'failed'
             && String(row.error_message).startsWith('voice_clone_reaper_claimed:')
             && String(row.updated_at) < leaseBefore
           ))
-          .filter((row) => Number(row.credits_charged) > 0 && row.debit_confirmed === true)
+          .filter((row) => row.billing_status !== 'reconciliation_required')
           .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)) || String(a.id).localeCompare(String(b.id)))
           .slice(0, limit)
         const claimedAt = new Date().toISOString()
@@ -176,7 +249,9 @@ function makeClient() {
           data: eligible.map((row) => {
             row.status = 'failed'
             row.error_code = 'timeout'
-            const claimMarker = `voice_clone_reaper_claimed:${String(row.id)}:${Date.now()}`
+            const recoveryAction = row.recovery_action
+              ?? (row.dashscope_voice_id && row.error_message === 'provider_registration_succeeded' ? 'commit' : 'release')
+            const claimMarker = `voice_clone_reaper_claimed:${String(recoveryAction)}:${String(row.id)}:${Date.now()}`
             row.error_message = claimMarker
             row.updated_at = claimedAt
             return {
@@ -184,9 +259,12 @@ function makeClient() {
               publisher_id: row.publisher_id,
               dashscope_voice_id: row.dashscope_voice_id,
               ref_audio_path: row.ref_audio_path,
+              ref_audio_bucket: row.ref_audio_bucket ?? 'voice-clone-samples',
               credits_charged: row.credits_charged,
               credits_refunded: row.credits_refunded,
               debit_confirmed: row.debit_confirmed ?? false,
+              billing_id: row.billing_id ?? `billing-${String(row.id)}`,
+              recovery_action: recoveryAction,
               claim_marker: claimMarker,
             }
           }),
@@ -504,6 +582,8 @@ beforeEach(() => {
   mockRefundVoice.mockResolvedValue(true)
   mockRefundClone.mockReset()
   mockRefundClone.mockResolvedValue('refunded')
+  mockReleaseClone.mockReset()
+  mockCommitClone.mockReset()
   mockDeleteCloneProvider.mockReset()
   mockDeleteCloneProvider.mockResolvedValue('request-1')
   mockStorageFetch.mockReset()
@@ -1241,7 +1321,10 @@ describe('consumer voice-clone provider-attempt detection', () => {
     expect((await second.json()).reaped.cloneProviderAttemptsAlerted).toBe(5)
     expect(mockReportOps).toHaveBeenCalledTimes(30)
     expect(new Set(mockReportOps.mock.calls.map((call) => call[1].dedupeKey)).size).toBe(30)
-    expect(strandedCloneAttempts.every((row) => row.error_message === 'provider_reconciliation_alerted')).toBe(true)
+    expect(strandedCloneAttempts.every((row) =>
+      row.status === 'failed'
+      && row.error_message === 'provider_registration_started'
+      && row.reconciliation_delivery_state === 'delivered')).toBe(true)
   })
 
   it('returns a failed alert claim to the retryable marker and delivers it on the next tick', async () => {
@@ -1258,11 +1341,11 @@ describe('consumer voice-clone provider-attempt detection', () => {
 
     const first = await GET(req(`Bearer ${SECRET}`))
     expect((await first.json()).reaped.cloneProviderAttemptsAlerted).toBe(0)
-    expect(strandedCloneAttempts[0].error_message).toBe('provider_registration_started')
+    expect(strandedCloneAttempts[0].reconciliation_delivery_state).toBe('pending')
 
     const second = await GET(req(`Bearer ${SECRET}`))
     expect((await second.json()).reaped.cloneProviderAttemptsAlerted).toBe(1)
-    expect(strandedCloneAttempts[0].error_message).toBe('provider_reconciliation_alerted')
+    expect(strandedCloneAttempts[0].reconciliation_delivery_state).toBe('delivered')
     expect(mockReportOps).toHaveBeenCalledTimes(2)
   })
 
@@ -1288,7 +1371,7 @@ describe('consumer voice-clone provider-attempt detection', () => {
     const response = await GET(req(`Bearer ${SECRET}`))
 
     expect((await response.json()).reaped.cloneProviderAttemptsAlerted).toBe(1)
-    expect(strandedCloneAttempts[0].error_message).toBe('provider_reconciliation_alerted')
+    expect(strandedCloneAttempts[0].reconciliation_delivery_state).toBe('delivered')
     expect(strandedCloneAttempts[1].error_message).toBe('provider_reconciliation_alerting')
   })
 })
@@ -1302,6 +1385,9 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     error_message: 'voice_clone_creation_started',
     dashscope_voice_id: null,
     ref_audio_path: 'pub-1/clones/clone-stale/original.mp3',
+    ref_audio_bucket: 'voice-clone-samples',
+    billing_id: 'billing-clone-stale',
+    billing_status: 'reserved',
     credits_charged: 5,
     credits_refunded: false,
     debit_confirmed: true,
@@ -1327,47 +1413,31 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     expect(strandedCloneReaps.find((row) => row.id === 'clone-ready')?.status).toBe('ready')
   })
 
-  it('persists failed before external cleanup and refunds only a proven stored debit', async () => {
+  it('atomically commits a persisted provider acceptance without deleting assets or charging twice', async () => {
     const row = cloneRow({
       dashscope_voice_id: 'provider-1',
-      error_message: 'voice_clone_debit_confirmed',
-      credits_charged: 5,
-      debit_confirmed: true,
+      error_message: 'provider_registration_succeeded',
+      credits_charged: 0,
+      debit_confirmed: false,
     })
     strandedCloneReaps = [row]
-    mockDeleteCloneProvider.mockImplementationOnce(async () => {
+    mockCommitClone.mockImplementationOnce(() => {
       expect(row.status).toBe('failed')
       expect(String(row.error_message)).toMatch(/^voice_clone_reaper_claimed:/)
-      return 'request-1'
-    })
-    // The real refund RPC updates cloned_voices.updated_at. The cleanup lease must use its own token,
-    // or a successful refund invalidates the reaper's timestamp fence before finalization.
-    mockRefundClone.mockImplementationOnce(async () => {
-      row.updated_at = new Date(Date.now() + 1_000).toISOString()
-      return 'refunded'
     })
 
     const response = await run()
 
-    expect(mockDeleteCloneProvider).toHaveBeenCalledWith('provider-1', expect.objectContaining({
-      signal: expect.any(AbortSignal),
-    }))
-    expect(mockStorageFetch).toHaveBeenCalledWith(
-      'https://project.supabase.co/storage/v1/object/voice-clone-samples',
-      expect.objectContaining({
-        method: 'DELETE',
-        signal: expect.any(AbortSignal),
-        body: JSON.stringify({ prefixes: ['pub-1/clones/clone-stale/original.mp3'] }),
-      }),
-    )
-    expect(mockRefundClone).toHaveBeenCalledWith(expect.anything(), 'clone-stale', 'pub-1', 5, 'timeout')
-    expect((await response.json()).reaped).toMatchObject({ cloneRegistrationsFailed: 1, cloneRefunded: 1 })
-    expect(row).toMatchObject({ status: 'failed', error_code: 'timeout', error_message: 'clone_registration_timeout' })
+    expect(mockDeleteCloneProvider).not.toHaveBeenCalled()
+    expect(mockStorageFetch).not.toHaveBeenCalled()
+    expect(mockReleaseClone).not.toHaveBeenCalled()
+    expect(mockCommitClone).toHaveBeenCalledOnce()
+    expect((await response.json()).reaped).toMatchObject({ cloneRegistrationsRecovered: 1 })
+    expect(row).toMatchObject({ status: 'ready', credits_charged: 5, error_message: null })
   })
 
-  it('treats provider and storage absence as idempotent cleanup success', async () => {
-    strandedCloneReaps = [cloneRow({ dashscope_voice_id: 'already-gone' })]
-    mockDeleteCloneProvider.mockRejectedValueOnce({ code: 'VOICE_NOT_FOUND' })
+  it('treats exact storage absence as idempotent cleanup success', async () => {
+    strandedCloneReaps = [cloneRow()]
     mockStorageFetch.mockResolvedValueOnce({
       ok: false,
       status: 404,
@@ -1416,21 +1486,17 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     expect(String(strandedCloneReaps[0].error_message)).toMatch(/^voice_clone_reaper_claimed:/)
   })
 
-  it('keeps auth/config provider cleanup failures leased and retryable without refunding', async () => {
+  it('never claims a provider-id row whose acceptance marker is not authoritative', async () => {
     strandedCloneReaps = [cloneRow({
       dashscope_voice_id: 'provider-1', credits_charged: 5, debit_confirmed: true,
     })]
-    mockDeleteCloneProvider.mockRejectedValueOnce({ code: 'AUTH' })
 
     const response = await run()
 
-    expect((await response.json()).reaped).toMatchObject({ cloneCleanupFailed: 1, cloneRefunded: 0 })
-    expect(strandedCloneReaps[0].status).toBe('failed')
-    expect(String(strandedCloneReaps[0].error_message)).toMatch(/^voice_clone_reaper_claimed:/)
-    expect(mockRefundClone).not.toHaveBeenCalled()
-    expect(mockReportOps).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      kind: 'voice_clone_cleanup_failure', dedupeKey: 'clone-stale',
-    }))
+    expect((await response.json()).reaped).toMatchObject({ cloneCleanupFailed: 0, cloneRegistrationsFailed: 0 })
+    expect(strandedCloneReaps[0].status).toBe('registering')
+    expect(mockDeleteCloneProvider).not.toHaveBeenCalled()
+    expect(mockReleaseClone).not.toHaveBeenCalled()
   })
 
   it('refuses to service-delete a sample outside the publisher prefix', async () => {
@@ -1450,23 +1516,23 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
   it.each([
     ['zero charge', 0, false],
     ['unconfirmed charge', 5, false],
-  ])('does not claim, mutate, or clean up a %s', async (_label, creditsCharged, debitConfirmed) => {
+  ])('uses the domain reservation even when denormalized debit fields show %s', async (_label, creditsCharged, debitConfirmed) => {
     const row = cloneRow({ credits_charged: creditsCharged, debit_confirmed: debitConfirmed })
     strandedCloneReaps = [row]
 
     const response = await run()
 
-    expect(mockRefundClone).not.toHaveBeenCalled()
     expect(mockDeleteCloneProvider).not.toHaveBeenCalled()
-    expect(mockStorageFetch).not.toHaveBeenCalled()
-    expect((await response.json()).reaped.cloneRegistrationsFailed).toBe(0)
-    expect(row).toMatchObject({ status: 'registering', error_code: null, ref_audio_path: 'pub-1/clones/clone-stale/original.mp3' })
+    expect(mockStorageFetch).toHaveBeenCalledOnce()
+    expect(mockReleaseClone).toHaveBeenCalledOnce()
+    expect((await response.json()).reaped.cloneRegistrationsFailed).toBe(1)
+    expect(row).toMatchObject({ status: 'failed', error_code: 'timeout', ref_audio_path: null })
   })
 
-  it('leaves a confirmed refund failure retryable and succeeds after its lease expires', async () => {
+  it('leaves a reservation-release failure retryable and succeeds after its lease expires', async () => {
     const row = cloneRow({ credits_charged: 5, debit_confirmed: true })
     strandedCloneReaps = [row]
-    mockRefundClone.mockResolvedValueOnce('failed').mockResolvedValueOnce('refunded')
+    mockReleaseClone.mockReturnValueOnce({ message: 'ledger unavailable' }).mockReturnValueOnce(undefined)
 
     const first = await run()
     expect((await first.json()).reaped).toMatchObject({ cloneRefundFailed: 1, cloneRegistrationsFailed: 0 })
@@ -1474,32 +1540,9 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
 
     row.updated_at = minutesAgo(10)
     const second = await run()
-    expect((await second.json()).reaped).toMatchObject({ cloneRefunded: 1, cloneRegistrationsFailed: 1 })
-    expect(mockRefundClone).toHaveBeenCalledTimes(2)
+    expect((await second.json()).reaped).toMatchObject({ cloneRegistrationsFailed: 1 })
+    expect(mockReleaseClone).toHaveBeenCalledTimes(2)
     expect(row.error_message).toBe('clone_registration_timeout')
-  })
-
-  it('aborts a hung provider delete before the cron budget and leaves the lease retryable', async () => {
-    vi.useFakeTimers()
-    const row = cloneRow({ dashscope_voice_id: 'provider-hung', ref_audio_path: null })
-    strandedCloneReaps = [row]
-    mockDeleteCloneProvider.mockImplementationOnce((
-      _voiceId: string,
-      options?: { signal?: AbortSignal },
-    ) => {
-      if (!options?.signal) return Promise.resolve('missing-signal')
-      return new Promise((_resolve, reject) => {
-        options.signal!.addEventListener('abort', () => reject(options.signal!.reason), { once: true })
-      })
-    })
-
-    const pending = run()
-    await vi.advanceTimersByTimeAsync(20_000)
-    const response = await pending
-
-    expect((await response.json()).reaped).toMatchObject({ cloneCleanupFailed: 1, cloneRefunded: 0 })
-    expect(String(row.error_message)).toMatch(/^voice_clone_reaper_claimed:/)
-    expect(mockRefundClone).not.toHaveBeenCalled()
   })
 
   it('aborts a hung storage delete before the cron budget and leaves the lease retryable', async () => {
@@ -1522,7 +1565,7 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     expect(mockRefundClone).not.toHaveBeenCalled()
   })
 
-  it('treats a concurrent already-refunded sentinel as success without counting a failed refund', async () => {
+  it('does not consult the legacy generic refund helper while releasing a reservation', async () => {
     const row = cloneRow()
     strandedCloneReaps = [row]
     mockRefundClone.mockResolvedValueOnce('already_refunded')
@@ -1535,9 +1578,10 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
       cloneRegistrationsFailed: 1,
     })
     expect(row.error_message).toBe('clone_registration_timeout')
+    expect(mockReleaseClone).toHaveBeenCalledOnce()
   })
 
-  it('grants concurrent cron ticks only one active cleanup/refund claim', async () => {
+  it('grants concurrent cron ticks only one active cleanup/release claim', async () => {
     strandedCloneReaps = [cloneRow({ credits_charged: 5, debit_confirmed: true })]
 
     const [first, second] = await Promise.all([run(), run()])
@@ -1545,7 +1589,7 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
       .reduce((sum, body) => sum + body.reaped.cloneRegistrationsFailed, 0)
 
     expect(totals).toBe(1)
-    expect(mockRefundClone).toHaveBeenCalledTimes(1)
+    expect(mockReleaseClone).toHaveBeenCalledTimes(1)
     expect(mockStorageFetch).toHaveBeenCalledTimes(1)
   })
 

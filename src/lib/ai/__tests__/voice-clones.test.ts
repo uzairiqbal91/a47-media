@@ -33,6 +33,7 @@ describe('voice clone contract', () => {
       dashscope_voice_id: 'provider-secret-id',
       preferred_name: 'provider_internal_name',
       ref_audio_path: 'publisher/private-sample.wav',
+      ref_text: 'non-null transcript that must remain server-local',
       error_message: 'provider-secret-id failed at publisher/private-sample.wav',
     } as const
 
@@ -52,6 +53,7 @@ describe('voice clone contract', () => {
     })
     expect(JSON.stringify(mapped)).not.toContain('provider-secret-id')
     expect(JSON.stringify(mapped)).not.toContain('private-sample.wav')
+    expect(JSON.stringify(mapped)).not.toContain('non-null transcript')
   })
 
   it('keeps the deletion claim state non-ready and safe for clients', () => {

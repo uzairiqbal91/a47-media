@@ -5,7 +5,10 @@ const USER_ID = '11111111-1111-1111-1111-111111111111'
 
 const mockGetUser = vi.fn()
 const mockRpc = vi.fn()
-const mockDeduct = vi.fn()
+const mockReserve = vi.fn()
+const mockCommit = vi.fn()
+const mockRelease = vi.fn()
+const mockMarkUnknown = vi.fn()
 const mockRegister = vi.fn()
 const mockDeleteProvider = vi.fn()
 const mockRefundClone = vi.fn()
@@ -15,6 +18,7 @@ const queryLog: Array<{ table: string; operation: string; filters: Array<[string
 const rows = new Map<string, Record<string, unknown>>()
 const objects = new Map<string, Uint8Array>()
 const signedPaths: string[] = []
+const lifecycle: string[] = []
 let signError = false
 let removeError = false
 let failReadyUpdate = false
@@ -29,9 +33,12 @@ let providerClaimBarrier = false
 let providerClaimWaiters: Array<() => void> = []
 let sampleClaimBarrier = false
 let sampleClaimWaiters: Array<() => void> = []
-let creditProof: Record<string, unknown> | null = null
-let creditProofError: { message: string } | null = null
-let deductResult: { data: number | null; error: { message: string } | null } = { data: 25, error: null }
+let reserveResult: { data: Array<Record<string, unknown>> | null; error: { message: string } | null } = {
+  data: [{ billing_id: '99999999-9999-4999-8999-999999999999', outcome: 'reserved', balance: 25 }], error: null,
+}
+let commitResult: { data: Array<Record<string, unknown>> | null; error: { message: string } | null } = {
+  data: [{ outcome: 'charged', balance: 25 }], error: null,
+}
 
 function cloneRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -44,6 +51,8 @@ function cloneRow(overrides: Record<string, unknown> = {}) {
     ref_audio_path: null,
     ref_text: null,
     sample_duration_seconds: 24,
+    ref_audio_bucket: 'voice-clone-samples',
+    voice_clone_billing_id: null,
     credits_charged: 0,
     credits_refunded: false,
     status: 'registering',
@@ -81,9 +90,6 @@ class Query {
 
   private async execute(single: boolean) {
     queryLog.push({ table: this.table, operation: this.operation, filters: [...this.filters] })
-    if (this.table === 'credit_transactions') {
-      return { data: creditProof, error: creditProofError }
-    }
     if (this.table !== 'cloned_voices') return { data: single ? null : [], error: null }
 
     if (this.operation === 'insert') {
@@ -136,6 +142,7 @@ const serviceClient = {
   storage: {
     from: (bucket: string) => ({
       upload: async (path: string, bytes: Buffer, options?: { upsert?: boolean }) => {
+        lifecycle.push('upload')
         if (objects.has(`${bucket}/${path}`) && options?.upsert === false) {
           return { error: { statusCode: 409, message: 'object already exists' } }
         }
@@ -159,9 +166,15 @@ vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: async () => serviceClient,
 }))
 vi.mock('@/lib/ai/dashscope-tts', () => ({
-  registerVoiceClone: (...args: unknown[]) => mockRegister(...args),
+  registerVoiceClone: (...args: unknown[]) => (lifecycle.push('provider'), mockRegister(...args)),
   deleteDashScopeVoice: (...args: unknown[]) => mockDeleteProvider(...args),
   isDashScopeVoiceNotFound: (error: unknown) => (error as { code?: string })?.code === 'VOICE_NOT_FOUND',
+}))
+vi.mock('@/lib/ai/voice-clone-storage', () => ({
+  PRIVATE_VOICE_CLONE_BUCKET: 'voice-clone-samples',
+  deleteVoiceCloneSample: async (_bucket: string, path: string) => {
+    objects.delete(`voice-clone-samples/${path}`)
+  },
 }))
 vi.mock('@/lib/credits/refund-clone-credits', () => ({
   refundCloneCredits: (...args: unknown[]) => mockRefundClone(...args),
@@ -197,6 +210,7 @@ beforeEach(() => {
   rows.clear()
   objects.clear()
   signedPaths.length = 0
+  lifecycle.length = 0
   queryLog.length = 0
   signError = false
   removeError = false
@@ -212,11 +226,48 @@ beforeEach(() => {
   providerClaimWaiters = []
   sampleClaimBarrier = false
   sampleClaimWaiters = []
-  creditProof = null
-  creditProofError = null
-  deductResult = { data: 25, error: null }
+  reserveResult = {
+    data: [{ billing_id: '99999999-9999-4999-8999-999999999999', outcome: 'reserved', balance: 25 }], error: null,
+  }
+  commitResult = { data: [{ outcome: 'charged', balance: 25 }], error: null }
   mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
   mockRpc.mockImplementation(async (name: string, args: Record<string, unknown>) => {
+    if (name === 'reserve_voice_clone_credits') {
+      lifecycle.push('reserve')
+      mockReserve(args)
+      if (!reserveResult.error) {
+        const row = rows.get(String(args.p_clone_id))
+        if (row) row.voice_clone_billing_id = '99999999-9999-4999-8999-999999999999'
+      }
+      return reserveResult
+    }
+    if (name === 'commit_voice_clone_charge') {
+      lifecycle.push('commit')
+      mockCommit(args)
+      if (!commitResult.error) {
+        const row = rows.get(String(args.p_clone_id))
+        if (row) Object.assign(row, { status: 'ready', credits_charged: 5, error_code: null, error_message: null })
+      }
+      return commitResult
+    }
+    if (name === 'release_voice_clone_reservation') {
+      mockRelease(args)
+      const row = rows.get(String(args.p_clone_id))
+      if (row) Object.assign(row, {
+        status: 'failed', credits_charged: 0,
+        error_code: args.p_error_code, error_message: args.p_error_message,
+      })
+      return { data: [{ outcome: 'released', balance: 30 }], error: null }
+    }
+    if (name === 'mark_voice_clone_provider_unknown') {
+      mockMarkUnknown(args)
+      const row = rows.get(String(args.p_clone_id))
+      if (row) Object.assign(row, {
+        status: 'failed', error_code: args.p_error_code,
+        error_message: 'provider_registration_started',
+      })
+      return { data: [{ outcome: 'reconciliation_required' }], error: null }
+    }
     if (name === 'claim_voice_clone_sample_upload' || name === 'claim_or_reclaim_voice_clone_sample_upload') {
       if (sampleClaimBarrier) {
         await new Promise<void>((resolve) => {
@@ -259,8 +310,7 @@ beforeEach(() => {
       }
       return { data: false, error: null }
     }
-    if (name === 'deduct_credits') mockDeduct(args)
-    return deductResult
+    return { data: null, error: { message: `unexpected rpc ${name}` } }
   })
   mockRegister.mockResolvedValue({ voiceId: 'provider-voice-1', targetModel: 'clone-model', requestId: 'req-1' })
   mockDeleteProvider.mockResolvedValue('delete-request')
@@ -286,7 +336,7 @@ describe('POST /api/voices', () => {
   it.each([
     ['audio/ogg', 400],
     ['audio/mpeg', 200],
-  ])('validates %s before deducting', async (mime, expectedStatus) => {
+  ])('validates %s before reserving', async (mime, expectedStatus) => {
     const response = await POST(cloneRequest({ mimeType: mime }))
     expect(response.status).toBe(expectedStatus)
     if (expectedStatus === 400) {
@@ -300,7 +350,8 @@ describe('POST /api/voices', () => {
     [{ name: ' ' }, 'name'],
     [{ name: 'x'.repeat(101) }, 'name'],
     [{ refText: 'x'.repeat(5_001) }, 'transcript'],
-    [{ size: 10 * 1024 * 1024 + 1 }, '10MB'],
+    [{ size: 0 }, 'empty'],
+    [{ size: 10 * 1024 * 1024 }, '10MB'],
   ])('rejects invalid input before storage, provider, or billing: %s', async (input, copy) => {
     const response = await POST(cloneRequest(input))
     expect(response.status).toBe(400)
@@ -310,7 +361,7 @@ describe('POST /api/voices', () => {
     expect(mockRpc).not.toHaveBeenCalled()
   })
 
-  it('derives the provider name, server-owned extension, and deducts exactly five credits after provider acceptance', async () => {
+  it('reserves before upload/provider, then atomically commits the final charge after acceptance', async () => {
     const response = await POST(cloneRequest())
     expect(response.status).toBe(200)
     const stored = rows.get(CLONE_ID)
@@ -320,15 +371,13 @@ describe('POST /api/voices', () => {
       preferred_name: 'a47_baLOwTUr4thA',
       credits_charged: 5,
       status: 'ready',
+      ref_audio_bucket: 'voice-clone-samples',
       ref_audio_path: `${USER_ID}/clones/${CLONE_ID}/original.mp3`,
     })
     expect(objects.has(`voice-clone-samples/${USER_ID}/clones/${CLONE_ID}/original.mp3`)).toBe(true)
-    expect(mockRegister).toHaveBeenCalledBefore(mockDeduct)
-    expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({
-      p_amount: 5,
-      p_dedupe_id: CLONE_ID,
-      p_related_id: null,
-    }))
+    expect(lifecycle).toEqual(['reserve', 'upload', 'provider', 'commit'])
+    expect(mockReserve).toHaveBeenCalledWith({ p_clone_id: CLONE_ID, p_publisher_id: USER_ID })
+    expect(mockCommit).toHaveBeenCalledWith({ p_clone_id: CLONE_ID, p_publisher_id: USER_ID })
     expect((await response.json()).voice).toMatchObject({ status: 'ready', creditsCharged: 5, creditsRefunded: false })
   })
 
@@ -336,7 +385,10 @@ describe('POST /api/voices', () => {
     mockRegister.mockRejectedValue(Object.assign(new Error('provider rejected corrupt audio: request xyz'), { code: 'VALIDATION' }))
     const response = await POST(cloneRequest())
     expect(response.status).toBe(422)
-    expect(mockDeduct).not.toHaveBeenCalled()
+    expect(mockCommit).not.toHaveBeenCalled()
+    expect(mockRelease).toHaveBeenCalledWith(expect.objectContaining({
+      p_clone_id: CLONE_ID, p_publisher_id: USER_ID, p_error_code: 'validation',
+    }))
     expect(objects.size).toBe(0)
     expect(rows.get(CLONE_ID)).toMatchObject({ status: 'failed', error_code: 'validation', credits_charged: 0 })
     const body = await response.json()
@@ -344,51 +396,44 @@ describe('POST /api/voices', () => {
     expect(JSON.stringify(body)).not.toContain('request xyz')
   })
 
-  it('alerts reconciliation when enrollment times out with an unknown provider outcome', async () => {
+  it('durably marks reconciliation when enrollment times out and never releases the reservation', async () => {
     mockRegister.mockRejectedValue(Object.assign(new Error('enrollment reply was lost'), { code: 'TIMEOUT' }))
     const response = await POST(cloneRequest())
     expect(response.status).toBe(502)
-    expect(mockDeduct).not.toHaveBeenCalled()
-    expect(mockOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      kind: 'voice_clone_provider_reconciliation',
-      dedupeKey: 'a47_baLOwTUr4thA',
+    expect(mockMarkUnknown).toHaveBeenCalledWith(expect.objectContaining({
+      p_clone_id: CLONE_ID, p_publisher_id: USER_ID, p_error_code: 'timeout',
     }))
+    expect(mockRelease).not.toHaveBeenCalled()
+    expect(objects.size).toBe(1)
+    expect(rows.get(CLONE_ID)).toMatchObject({ status: 'failed', error_message: 'provider_registration_started' })
   })
 
-  it('retains resources and emits an actionable preferred-name alert when provider coordinates cannot be persisted', async () => {
+  it('durably marks reconciliation and retains resources when provider coordinates cannot be persisted', async () => {
     failProviderCoordinateUpdate = true
     failFailedUpdate = true
     const response = await POST(cloneRequest())
     expect(response.status).toBe(502)
     expect(mockDeleteProvider).not.toHaveBeenCalled()
     expect(objects.size).toBe(1)
-    expect(rows.get(CLONE_ID)).toMatchObject({ status: 'registering', error_message: 'provider_registration_started' })
-    expect(mockOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      kind: 'voice_clone_provider_reconciliation',
-      dedupeKey: 'a47_baLOwTUr4thA',
-      context: expect.objectContaining({
-        preferredName: 'a47_baLOwTUr4thA',
-        action: expect.stringMatching(/DashScope/),
-        runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
-      }),
-    }))
+    expect(mockMarkUnknown).toHaveBeenCalled()
+    expect(mockRelease).not.toHaveBeenCalled()
   })
 
-  it('insufficient credit after acceptance removes provider and sample without refunding', async () => {
-    deductResult = { data: null, error: { message: 'Insufficient credits' } }
+  it('rejects insufficient credit before upload or provider capacity is consumed', async () => {
+    reserveResult = { data: null, error: { message: 'Insufficient credits' } }
     const response = await POST(cloneRequest())
     expect(response.status).toBe(402)
     const body = await response.json()
     expect(body).toMatchObject({ required: 5 })
-    expect(mockDeleteProvider).toHaveBeenCalledWith('provider-voice-1')
+    expect(mockRegister).not.toHaveBeenCalled()
+    expect(mockDeleteProvider).not.toHaveBeenCalled()
     expect(objects.size).toBe(0)
     expect(rows.get(CLONE_ID)).toMatchObject({ status: 'failed', credits_charged: 0 })
     expect(body.voice).toMatchObject({ status: 'failed', creditsCharged: 0, creditsRefunded: false })
-    expect(mockRefundClone).not.toHaveBeenCalled()
   })
 
   it('preserves a safe insufficient-credit code when the same clone ID is replayed', async () => {
-    deductResult = { data: null, error: { message: 'Insufficient credits' } }
+    reserveResult = { data: null, error: { message: 'Insufficient credits' } }
 
     const first = await POST(cloneRequest())
     const second = await POST(cloneRequest())
@@ -400,90 +445,25 @@ describe('POST /api/voices', () => {
     expect(firstBody.voice).toMatchObject({ status: 'failed', errorCode: 'insufficient_credits' })
     expect(secondBody.voice).toMatchObject({ status: 'failed', errorCode: 'insufficient_credits' })
     expect(JSON.stringify(secondBody)).not.toMatch(/provider-secret|Insufficient credits/)
-    expect(mockRegister).toHaveBeenCalledOnce()
-    expect(mockDeduct).toHaveBeenCalledOnce()
+    expect(mockRegister).not.toHaveBeenCalled()
+    expect(mockReserve).toHaveBeenCalledOnce()
   })
 
-  it('does not remove provider or storage when the insufficient-credit failure transition cannot be persisted', async () => {
-    deductResult = { data: null, error: { message: 'Insufficient credits' } }
-    failFailedUpdate = true
+  it('keeps the accepted provider and reservation for reaper commit when commit response is lost', async () => {
+    commitResult = { data: null, error: { message: 'network reply lost' } }
     const response = await POST(cloneRequest())
     expect(response.status).toBe(502)
     expect(mockDeleteProvider).not.toHaveBeenCalled()
     expect(objects.size).toBe(1)
-    expect(rows.get(CLONE_ID)).toMatchObject({ status: 'registering', credits_charged: 0 })
-    expect(mockOpsAlert).toHaveBeenCalled()
+    expect(rows.get(CLONE_ID)).toMatchObject({
+      status: 'registering', credits_charged: 0,
+      dashscope_voice_id: 'provider-voice-1', error_message: 'provider_registration_succeeded',
+    })
+    expect(mockRelease).not.toHaveBeenCalled()
+    expect((await response.json()).error).toMatch(/still being finalized/i)
   })
 
-  it('keeps an indeterminate debit durable and never creates a second provider registration on retry', async () => {
-    deductResult = { data: null, error: { message: 'network reply lost' } }
-    const first = await POST(cloneRequest())
-    expect(first.status).toBe(500)
-    expect(rows.get(CLONE_ID)).toMatchObject({ status: 'failed', error_code: 'credit_indeterminate' })
-    expect(mockReportFailure).toHaveBeenCalled()
-
-    const second = await POST(cloneRequest())
-    expect(second.status).toBe(200)
-    expect(mockRegister).toHaveBeenCalledTimes(1)
-    expect(mockDeduct).toHaveBeenCalledTimes(1)
-  })
-
-  it('retains external resources when the indeterminate-debit transition cannot be persisted', async () => {
-    deductResult = { data: null, error: { message: 'network reply lost' } }
-    creditProofError = { message: 'ledger unavailable' }
-    failFailedUpdate = true
-    const response = await POST(cloneRequest())
-    expect(response.status).toBe(502)
-    expect(mockDeleteProvider).not.toHaveBeenCalled()
-    expect(objects.size).toBe(1)
-    expect(rows.get(CLONE_ID)?.status).toBe('registering')
-    expect(mockReportFailure).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ dedupeKey: CLONE_ID }))
-    expect(mockReportFailure).toHaveBeenCalled()
-  })
-
-  it('continues to ready when transaction proof confirms an indeterminate debit landed', async () => {
-    deductResult = { data: null, error: { message: 'network reply lost' } }
-    creditProof = { amount: -5 }
-    const response = await POST(cloneRequest())
-    expect(response.status).toBe(200)
-    expect(rows.get(CLONE_ID)?.status).toBe('ready')
-    expect(mockDeleteProvider).not.toHaveBeenCalled()
-  })
-
-  it('refunds a confirmed debit when finalization fails', async () => {
-    failReadyUpdate = true
-    const response = await POST(cloneRequest())
-    expect(response.status).toBe(502)
-    expect(rows.get(CLONE_ID)).toMatchObject({ status: 'failed', credits_charged: 5 })
-    expect(mockRefundClone).toHaveBeenCalledWith(expect.anything(), CLONE_ID, USER_ID, 5, 'finalize')
-    expect((await response.json()).voice).toMatchObject({ creditsCharged: 5, creditsRefunded: true })
-  })
-
-  it('refunds a confirmed debit and retains resources even when the failure transition also fails', async () => {
-    failReadyUpdate = true
-    failFailedUpdate = true
-    const response = await POST(cloneRequest())
-    expect(response.status).toBe(502)
-    expect(mockRefundClone).toHaveBeenCalledWith(expect.anything(), CLONE_ID, USER_ID, 5, 'finalize')
-    expect(mockDeleteProvider).not.toHaveBeenCalled()
-    expect(objects.size).toBe(1)
-    expect(rows.get(CLONE_ID)?.status).toBe('registering')
-    expect(mockReportFailure).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      dedupeKey: CLONE_ID,
-      message: expect.stringMatching(/requires refund/),
-    }))
-  })
-
-  it('alerts operations and retains cleanup coordinates when post-provider cleanup is partial', async () => {
-    deductResult = { data: null, error: { message: 'Insufficient credits' } }
-    removeError = true
-    const response = await POST(cloneRequest())
-    expect(response.status).toBe(402)
-    expect(rows.get(CLONE_ID)).toMatchObject({ status: 'failed', ref_audio_path: `${USER_ID}/clones/${CLONE_ID}/original.mp3` })
-    expect(mockOpsAlert).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: 'voice_clone_cleanup_failure' }))
-  })
-
-  it('same owned ready clone is an idempotent success without another debit or provider registration', async () => {
+  it('same owned ready clone is an idempotent success without another reservation or provider registration', async () => {
     rows.set(CLONE_ID, cloneRow({ status: 'ready', dashscope_voice_id: 'provider-voice-1', credits_charged: 5 }))
     const response = await POST(cloneRequest())
     expect(response.status).toBe(200)
@@ -524,7 +504,7 @@ describe('POST /api/voices', () => {
       credits_charged: 5,
     })
     expect(mockRegister).toHaveBeenCalledTimes(1)
-    expect(mockDeduct).toHaveBeenCalledTimes(1)
+    expect(mockCommit).toHaveBeenCalledTimes(1)
   })
 
   it('atomically admits one overlapping retry to upload a missing sample', async () => {
@@ -536,7 +516,7 @@ describe('POST /api/voices', () => {
     expect([first.status, second.status]).toContain(200)
     expect([first.status, second.status].filter((status) => status === 409 || status === 200)).toHaveLength(2)
     expect(mockRegister).toHaveBeenCalledTimes(1)
-    expect(mockDeduct).toHaveBeenCalledTimes(1)
+    expect(mockCommit).toHaveBeenCalledTimes(1)
     expect(objects.size).toBe(1)
     expect(rows.get(CLONE_ID)?.status).toBe('ready')
   })
@@ -553,7 +533,7 @@ describe('POST /api/voices', () => {
     expect(response.status).toBe(409)
     expect(objects.size).toBe(0)
     expect(mockRegister).not.toHaveBeenCalled()
-    expect(mockDeduct).not.toHaveBeenCalled()
+    expect(mockCommit).not.toHaveBeenCalled()
   })
 
   it('atomically reclaims one stale post-claim crash and creates one provider voice', async () => {
@@ -568,7 +548,7 @@ describe('POST /api/voices', () => {
 
     expect([first.status, second.status]).toContain(200)
     expect(mockRegister).toHaveBeenCalledTimes(1)
-    expect(mockDeduct).toHaveBeenCalledTimes(1)
+    expect(mockCommit).toHaveBeenCalledTimes(1)
     expect(objects.size).toBe(1)
     expect(rows.get(CLONE_ID)?.status).toBe('ready')
   })
@@ -592,7 +572,7 @@ describe('POST /api/voices', () => {
       ref_audio_path: path,
     })
     expect(mockRegister).not.toHaveBeenCalled()
-    expect(mockDeduct).not.toHaveBeenCalled()
+    expect(mockCommit).not.toHaveBeenCalled()
     expect(mockOpsAlert).toHaveBeenCalled()
   })
 })

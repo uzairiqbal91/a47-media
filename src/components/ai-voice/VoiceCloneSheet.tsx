@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import Link from 'next/link'
 import { AlertCircle, Mic, Pause, Play, Upload } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -33,6 +34,7 @@ interface RetainedAttempt {
   name: string
   file: File
   transcript: string
+  durationSeconds: number | null
 }
 
 export interface VoiceCloneCreateAttempt {
@@ -51,6 +53,8 @@ export interface VoiceCloneSheetProps {
   open: boolean
   /** Pre-fills a failed clone's display name; audio is always captured again. */
   initialName?: string
+  /** Current balance when already known. The server-side reservation remains authoritative. */
+  availableCredits?: number | null
   onOpenChange(open: boolean): void
   /** Called once per durable attempt, before its first request, for an optimistic library card. */
   onCreateStarted(attempt: VoiceCloneCreateAttempt): void
@@ -173,6 +177,7 @@ function safeFailure(
 export function VoiceCloneSheet({
   open,
   initialName = '',
+  availableCredits = null,
   onOpenChange,
   onCreateStarted,
   onCreated,
@@ -442,8 +447,13 @@ export function VoiceCloneSheet({
   const selectUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const selected = event.target.files?.[0]
     if (!selected) return
-    if (selected.size > VOICE_CLONE_MAX_BYTES) {
-      setError('Choose an audio file that is 10 MB or smaller.')
+    if (selected.size === 0) {
+      setError('Choose an audio file that cannot be empty.')
+      event.target.value = ''
+      return
+    }
+    if (selected.size >= VOICE_CLONE_MAX_BYTES) {
+      setError('Choose an audio file under 10 MB.')
       event.target.value = ''
       return
     }
@@ -500,6 +510,7 @@ export function VoiceCloneSheet({
         name,
         file: sample.file,
         transcript: transcript.trim(),
+        durationSeconds: sample.durationSeconds,
       }
       retainedAttemptRef.current = attempt
       setRetainedAttempt(attempt)
@@ -511,12 +522,20 @@ export function VoiceCloneSheet({
     form.set('name', attempt.name)
     form.set('audio', attempt.file)
     if (attempt.transcript) form.set('ref_text', attempt.transcript)
+    if (attempt.durationSeconds !== null) {
+      form.set('sample_duration_seconds', String(attempt.durationSeconds))
+    }
 
     const requestEpoch = ++requestEpochRef.current
     submittingRef.current = true
     setSubmitting(true)
     setError(null)
     let outcome: VoiceCloneCreateOutcome = 'ambiguous'
+
+    // Creation progress belongs to the library once its stable browser ID has
+    // been handed off. Closing here keeps the studio usable while the provider
+    // request continues; callbacks below still reconcile this exact attempt.
+    onOpenChange(false)
 
     try {
       const response = await fetch('/api/voices', { method: 'POST', body: form })
@@ -536,7 +555,6 @@ export function VoiceCloneSheet({
         outcome = 'created'
         if (requestEpoch === requestEpochRef.current && openRef.current) {
           resetCapture()
-          onOpenChange(false)
         }
         return
       }
@@ -585,7 +603,7 @@ export function VoiceCloneSheet({
           <p className="text-xs font-semibold uppercase tracking-wide text-primary">Step {stepNumber} of 3</p>
           <SheetTitle className="font-display text-2xl font-medium">Clone your voice</SheetTitle>
           <SheetDescription>
-            Name it, add a clear sample, then review the one-time charge.
+            Name it, add a clear sample, then review the credit reservation.
           </SheetDescription>
         </SheetHeader>
 
@@ -695,8 +713,19 @@ export function VoiceCloneSheet({
               </div>
 
               <div className="rounded-sm border border-border bg-editorial-callout p-4 text-sm text-foreground">
-                <p className="font-semibold">One-time creation charge: {VOICE_CLONE_COST} credits</p>
-                <p className="mt-1">Creating a voice clone costs {VOICE_CLONE_COST} credits once. Voice generation pricing remains separate.</p>
+                <p className="font-semibold">Creation reservation: {VOICE_CLONE_COST} credits</p>
+                <p className="mt-1">
+                  Creating temporarily reserves {VOICE_CLONE_COST} credits. The reservation becomes a one-time creation charge only after the provider accepts the voice. Voice generation pricing remains separate.
+                </p>
+                {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
+                  <p className="mt-3 text-destructive">
+                    You currently have {availableCredits} credits.{' '}
+                    <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
+                      Get more credits
+                    </Link>
+                    .
+                  </p>
+                )}
               </div>
             </div>
           )}
@@ -724,7 +753,12 @@ export function VoiceCloneSheet({
             <Button type="button" className="min-h-[44px]" onClick={() => setStep('review')}>Continue to review</Button>
           )}
           {step === 'review' && sample && (
-            <Button type="button" className="min-h-[44px]" disabled={submitting} onClick={submit}>
+            <Button
+              type="button"
+              className="min-h-[44px]"
+              disabled={submitting || (availableCredits !== null && availableCredits < VOICE_CLONE_COST)}
+              onClick={submit}
+            >
               {submitting
                 ? 'Creating voice…'
                 : `${retainedAttempt ? 'Retry' : 'Create'} “${retainedAttempt?.name ?? name}” — ${VOICE_CLONE_COST} credits`}

@@ -2,11 +2,12 @@ import { NextResponse } from 'next/server'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { deleteDashScopeVoice, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import { mapStudioClonedVoice, type StudioClonedVoiceServerRow } from '@/lib/ai/voice-clones'
+import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
 
-const CLONE_BUCKET = 'voice-clone-samples'
 const MAX_NAME_LENGTH = 100
 const CLONE_SELECT = [
   'id', 'publisher_id', 'name', 'status', 'dashscope_voice_id', 'ref_audio_path',
+  'ref_audio_bucket',
   'sample_duration_seconds', 'credits_charged', 'credits_refunded', 'error_code', 'created_at',
 ].join(', ')
 
@@ -14,11 +15,7 @@ type CloneRow = StudioClonedVoiceServerRow & {
   publisher_id: string
   dashscope_voice_id: string | null
   ref_audio_path: string | null
-}
-
-function isStorageObjectNotFound(error: unknown): boolean {
-  const value = error as { status?: number; statusCode?: number | string; code?: string }
-  return value?.status === 404 || Number(value?.statusCode) === 404 || value?.code === 'not_found'
+  ref_audio_bucket?: string | null
 }
 
 async function actor() {
@@ -106,8 +103,12 @@ export async function DELETE(
       console.error(`[voices] refusing unowned sample path for deleting clone ${id}`)
       return NextResponse.json({ error: 'Voice sample cleanup requires operator review.' }, { status: 502 })
     }
-    const { error } = await service.storage.from(CLONE_BUCKET).remove([voice.ref_audio_path])
-    if (error && !isStorageObjectNotFound(error)) {
+    try {
+      await deleteVoiceCloneSample(
+        voice.ref_audio_bucket ?? PRIVATE_VOICE_CLONE_BUCKET,
+        voice.ref_audio_path,
+      )
+    } catch (error) {
       console.error(`[voices] sample delete failed for clone ${id}:`, error)
       return NextResponse.json({ error: 'Voice cleanup is temporarily unavailable. Please retry.' }, { status: 502 })
     }
