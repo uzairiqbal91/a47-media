@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseDistilled } from './distill'
+import { distillPassivePreference, parseDistilled } from './distill'
 
 describe('parseDistilled', () => {
   it('keeps a preference line', () => {
@@ -29,5 +29,14 @@ describe('parseDistilled', () => {
 
   it('fails closed on garbage', () => {
     expect(parseDistilled('not json')).toMatchObject({ keep: false, drop_reason: 'unparseable' })
+  })
+})
+
+describe('distillPassivePreference', () => {
+  it('drops an empty window without calling a model', async () => {
+    await expect(distillPassivePreference([], [])).resolves.toMatchObject({
+      keep: false,
+      drop_reason: 'empty',
+    })
   })
 })

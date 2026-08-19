@@ -12,11 +12,16 @@ export interface ChatPreferenceRow {
   created_at: string
 }
 
+export const CHAT_PREFERENCE_NAP_KINDS = ['explicit', 'passive'] as const
+export type ChatPreferenceNapKind = (typeof CHAT_PREFERENCE_NAP_KINDS)[number]
+
 export interface PreferenceNapInput {
   workspaceId: string
   actorUserId: string
   userMessage: string
   conversationId: string | null
+  /** Set by the enqueue step. Absent = derive from remember-shaped talk (ENG-320 tests). */
+  kind?: ChatPreferenceNapKind
 }
 
 export interface DistilledPreference {

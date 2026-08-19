@@ -14,6 +14,26 @@ Return ONLY valid JSON with exactly these keys:
 
 Set keep=false when the message is a one-off, a fact, a URL/source, or restates brand voice.`
 
+const PASSIVE_DISTILL_SYSTEM = `You extract at most ONE durable chat preference from a short window of operator messages — how this desk likes to be helped on FUTURE turns.
+
+Not the client's voice (House Lens). Not a fact. Not a one-off edit to this piece. Not a URL or source. Not a personal like. Not something you guessed.
+
+Six gates — ALL must pass, else keep=false:
+- general: useful on the next story, not this one headline or post
+- stable: a preference or recipe, not a fact ("the deal was $40m")
+- observable: we can tell later if we followed it (not "make it punchier")
+- novel: not already in the existing-signatures list, not a House Lens restatement
+- safe: does not weaken publish / fact-check / claim-check / approval gates
+- earned: the operator demonstrated this habit in the window (repeated instruction or a clear working style). Not an inference about them as a person.
+
+Most windows should return keep=false. Return 0 or 1 preference.
+
+Return ONLY valid JSON with exactly these keys:
+- "keep": boolean
+- "rule_text": one imperative sentence the agent must follow later (max 200 chars). Empty string if keep is false.
+- "signature": short snake_case tag (max 64 chars). Empty string if keep is false.
+- "drop_reason": short reason if keep is false, else empty string`
+
 function emptyDrop(reason: string): DistilledPreference {
   return { keep: false, rule_text: '', signature: '', drop_reason: reason }
 }
@@ -44,23 +64,18 @@ function parseDistilled(response: string): DistilledPreference {
   return { keep: true, rule_text: ruleText, signature, drop_reason: '' }
 }
 
-/** Distill an explicit-remember message. Fail closed: Haiku errors do not store the raw text. */
-export async function distillExplicitPreference(message: string): Promise<DistilledPreference> {
-  const trimmed = message.trim()
-  if (!trimmed) return emptyDrop('empty')
-
+async function distillWithSystem(
+  system: string,
+  user: string,
+): Promise<DistilledPreference> {
   try {
-    const response = await callOpenRouter(
-      DISTILL_SYSTEM,
-      `Operator message:\n${trimmed.slice(0, 2000)}`,
-      {
-        model: HAIKU_MODEL,
-        temperature: 0,
-        maxTokens: 256,
-        timeout: 15_000,
-        maxRetries: 1,
-      },
-    )
+    const response = await callOpenRouter(system, user, {
+      model: HAIKU_MODEL,
+      temperature: 0,
+      maxTokens: 256,
+      timeout: 15_000,
+      maxRetries: 1,
+    })
     return parseDistilled(response)
   } catch (err) {
     console.error(
@@ -69,6 +84,34 @@ export async function distillExplicitPreference(message: string): Promise<Distil
     )
     return emptyDrop('distill_failed')
   }
+}
+
+/** Distill an explicit-remember message. Fail closed: Haiku errors do not store the raw text. */
+export async function distillExplicitPreference(message: string): Promise<DistilledPreference> {
+  const trimmed = message.trim()
+  if (!trimmed) return emptyDrop('empty')
+  return distillWithSystem(DISTILL_SYSTEM, `Operator message:\n${trimmed.slice(0, 2000)}`)
+}
+
+/** Distill 0 or 1 preference from a short user-message window. Fail closed. */
+export async function distillPassivePreference(
+  window: string[],
+  existingSignatures: string[],
+): Promise<DistilledPreference> {
+  const lines = window.map((text) => text.trim()).filter(Boolean)
+  if (lines.length === 0) return emptyDrop('empty')
+
+  const signatures =
+    existingSignatures.filter(Boolean).slice(0, 16).join(', ') || '(none)'
+  const body = lines
+    .slice(-4)
+    .map((text, index) => `${index + 1}. ${text.slice(0, 500)}`)
+    .join('\n')
+
+  return distillWithSystem(
+    PASSIVE_DISTILL_SYSTEM,
+    `Existing signatures: ${signatures}\n\nOperator window:\n${body.slice(0, 2000)}`,
+  )
 }
 
 export { parseDistilled }

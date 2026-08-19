@@ -66,8 +66,9 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
         Memory
       </h2>
       <p className="font-sans text-xs text-muted-foreground mb-4">
-        Desk habits saved from chat when someone says remember / from now on / always / never.
-        Custom Instructions above stays the note you type yourself. Delete a line here to undo.
+        Desk habits saved from chat. Saying remember / from now on still saves immediately.
+        Every few messages a quiet pass may add a dreamed line. Custom Instructions above
+        stays the note you type yourself. Delete a line here to undo.
       </p>
 
       {loading ? (

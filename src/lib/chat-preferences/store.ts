@@ -80,7 +80,7 @@ export async function listChatPreferences(
   }))
 }
 
-export async function upsertExplicitPreference(
+async function insertPreference(
   client: SupabaseClient,
   params: {
     workspaceId: string
@@ -88,6 +88,7 @@ export async function upsertExplicitPreference(
     conversationId: string | null
     ruleText: string
     signature: string
+    source: ChatPreferenceSource
   },
 ): Promise<'recorded' | 'duplicate'> {
   const { error, data } = await client
@@ -98,7 +99,7 @@ export async function upsertExplicitPreference(
         conversation_id: params.conversationId,
         rule_text: params.ruleText,
         signature: params.signature,
-        source: 'explicit',
+        source: params.source,
         created_by: params.actorUserId,
       },
       { onConflict: 'client_workspace_id,signature', ignoreDuplicates: true },
@@ -107,6 +108,69 @@ export async function upsertExplicitPreference(
 
   if (error) throw error
   return data?.[0]?.id ? 'recorded' : 'duplicate'
+}
+
+export async function upsertExplicitPreference(
+  client: SupabaseClient,
+  params: {
+    workspaceId: string
+    actorUserId: string
+    conversationId: string | null
+    ruleText: string
+    signature: string
+  },
+): Promise<'recorded' | 'duplicate'> {
+  return insertPreference(client, { ...params, source: 'explicit' })
+}
+
+/** Insert only. Never updates an existing row — explicit remember cannot be auto-replaced. */
+export async function insertDreamedPreference(
+  client: SupabaseClient,
+  params: {
+    workspaceId: string
+    actorUserId: string
+    conversationId: string | null
+    ruleText: string
+    signature: string
+  },
+): Promise<'recorded' | 'duplicate'> {
+  return insertPreference(client, { ...params, source: 'dreamed' })
+}
+
+export async function countConversationUserMessages(
+  client: SupabaseClient,
+  conversationId: string,
+): Promise<number> {
+  const { count, error } = await client
+    .from('agent_messages')
+    .select('id', { count: 'exact', head: true })
+    .eq('conversation_id', conversationId)
+    .eq('role', 'user')
+    .eq('message_type', 'text')
+
+  if (error || typeof count !== 'number') return 0
+  return count
+}
+
+export async function loadRecentUserMessages(
+  client: SupabaseClient,
+  conversationId: string,
+  limit = 4,
+): Promise<string[]> {
+  const { data, error } = await client
+    .from('agent_messages')
+    .select('content')
+    .eq('conversation_id', conversationId)
+    .eq('role', 'user')
+    .eq('message_type', 'text')
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (error || !data) return []
+  return [...data]
+    .reverse()
+    .map((row) => (typeof row.content === 'string' ? row.content.trim() : ''))
+    .filter(Boolean)
 }
 
 export async function deleteChatPreference(
