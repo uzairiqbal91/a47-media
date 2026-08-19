@@ -1,20 +1,13 @@
 import { scanWorkspacePassiveNap } from './run-nap'
-import {
-  deleteExpiredDreamedPreferences,
-  loadActiveWorkspaceOwners,
-  loadRecentlyActiveConversations,
-  loadRecentlyActiveWorkspaceIds,
-} from './store'
+import { loadUnarchivedWorkspaceOwners } from './store'
 import { createServiceClient } from '@/lib/supabase/service'
 
-/** How far back overnight dream looks for user chat. */
-export const DREAM_LOOKBACK_HOURS = 36
-/** Desks per nightly run. Sequential Haiku; keep inside Vercel maxDuration. */
-export const DREAM_WORKSPACE_CAP = 8
-/** Recently active threads per desk. */
+/** 15-minute buckets in a day. Every live desk is assigned one bucket. */
+export const DREAM_SLOT_COUNT = 96
+/** Open threads glanced per desk in a run. */
 export const DREAM_THREAD_CAP = 10
-/** Dreamed lines older than this are forgotten. Typed remember is never expired. */
-export const DREAMED_TTL_DAYS = 30
+/** Leave headroom under Vercel maxDuration=300. */
+export const DREAM_DEADLINE_MS = 270_000
 
 export interface OvernightDreamWorkspaceResult {
   workspaceId: string
@@ -24,87 +17,106 @@ export interface OvernightDreamWorkspaceResult {
 }
 
 export interface OvernightDreamResult {
-  forgotten: number
+  slot: number
+  eligible: number
   workspaces: OvernightDreamWorkspaceResult[]
   scannedWorkspaces: number
   recorded: number
   errors: number
+  truncated: boolean
 }
 
-function sinceIso(now: Date, hours: number): string {
-  return new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString()
+export function dreamSlotForNow(now: Date): number {
+  return Math.floor((now.getUTCHours() * 60 + now.getUTCMinutes()) / 15) % DREAM_SLOT_COUNT
 }
 
-function cutoffIso(now: Date, days: number): string {
-  return new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString()
+export function dreamSlotForWorkspace(workspaceId: string): number {
+  const hex = workspaceId.replace(/-/g, '').slice(0, 8)
+  const n = Number.parseInt(hex, 16)
+  if (!Number.isFinite(n)) return 0
+  return n % DREAM_SLOT_COUNT
+}
+
+export function utcDayOfYear(now: Date): number {
+  const start = Date.UTC(now.getUTCFullYear(), 0, 0)
+  return Math.floor((now.getTime() - start) / 86_400_000)
+}
+
+export function workspacesForDreamSlot<T extends { id: string }>(
+  workspaces: T[],
+  slot: number,
+): T[] {
+  return workspaces.filter((row) => dreamSlotForWorkspace(row.id) === slot)
+}
+
+/** Rotate the slot list daily so a fat slot cannot starve the same tail forever. */
+export function rotateForDay<T>(items: T[], now: Date): T[] {
+  if (items.length <= 1) return items
+  const start = utcDayOfYear(now) % items.length
+  return [...items.slice(start), ...items.slice(0, start)]
 }
 
 /**
- * Overnight dream: forget stale dreamed lines, then learn from recently
- * active desks. Chat-turn nap stays per-thread. Config check stays dry-run.
+ * Dream pass: every live workspace, spread across the day. Insert-only.
+ * Never deletes. Quality bar is A47 newsroom production habits only.
  *
- * New because: no cron learned desk habits; existing crons are video/feed/reconcile.
+ * New because: unsupervised overnight learning must cover all desks without
+ * a 300s timeout, and must not auto-delete Memory.
  */
-export async function runOvernightDream(now = new Date()): Promise<OvernightDreamResult> {
-  const client = await createServiceClient()
-  let forgotten = 0
-  try {
-    forgotten = await deleteExpiredDreamedPreferences(client, cutoffIso(now, DREAMED_TTL_DAYS))
-  } catch (err) {
-    console.error(
-      '[preference-dream] forget failed:',
-      err instanceof Error ? err.message : err,
-    )
-  }
+export async function runOvernightDream(input?: {
+  now?: Date
+  deadlineMs?: number
+  nowMs?: () => number
+}): Promise<OvernightDreamResult> {
+  const now = input?.now ?? new Date()
+  const deadlineMs = input?.deadlineMs ?? DREAM_DEADLINE_MS
+  const nowMs = input?.nowMs ?? Date.now
+  const started = nowMs()
+  const slot = dreamSlotForNow(now)
 
-  const recentIds = await loadRecentlyActiveWorkspaceIds(client, sinceIso(now, DREAM_LOOKBACK_HOURS))
-  const owners = await loadActiveWorkspaceOwners(client, recentIds)
-  const ownerById = new Map(owners.map((row) => [row.id, row]))
-  const workspaces = recentIds.filter((id) => ownerById.has(id)).slice(0, DREAM_WORKSPACE_CAP)
+  const client = await createServiceClient()
+  const owners = await loadUnarchivedWorkspaceOwners(client)
+  const eligible = rotateForDay(workspacesForDreamSlot(owners, slot), now)
 
   const results: OvernightDreamWorkspaceResult[] = []
   let recorded = 0
   let errors = 0
+  let truncated = false
 
-  for (const workspaceId of workspaces) {
-    const owner = ownerById.get(workspaceId)
-    if (!owner) continue
+  for (const owner of eligible) {
+    if (nowMs() - started >= deadlineMs) {
+      truncated = true
+      break
+    }
     try {
-      const conversations = await loadRecentlyActiveConversations(
-        client,
-        workspaceId,
-        sinceIso(now, DREAM_LOOKBACK_HOURS),
-        DREAM_THREAD_CAP,
-      )
-      if (conversations.length === 0) {
-        results.push({ workspaceId, checked: 0, recorded: 0 })
-        continue
-      }
       const scan = await scanWorkspacePassiveNap({
-        workspaceId,
+        workspaceId: owner.id,
         actorUserId: owner.created_by,
         dryRun: false,
-        conversations,
+        conversationLimit: DREAM_THREAD_CAP,
+        quality: 'dream',
       })
       recorded += scan.keeps.length
       results.push({
-        workspaceId,
+        workspaceId: owner.id,
         checked: scan.checked,
         recorded: scan.keeps.length,
       })
     } catch (err) {
       errors += 1
       const message = err instanceof Error ? err.message : 'dream failed'
-      console.error(`[preference-dream] workspace ${workspaceId}:`, message)
-      results.push({ workspaceId, checked: 0, recorded: 0, error: message })
+      console.error(`[preference-dream] workspace ${owner.id}:`, message)
+      results.push({ workspaceId: owner.id, checked: 0, recorded: 0, error: message })
     }
   }
 
   return {
-    forgotten,
+    slot,
+    eligible: eligible.length,
     workspaces: results,
     scannedWorkspaces: results.length,
     recorded,
     errors,
+    truncated,
   }
 }

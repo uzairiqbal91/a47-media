@@ -1,7 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { looksLikeExplicitRemember } from './detect'
-import { distillExplicitPreference, distillPassivePreference } from './distill'
+import {
+  distillDreamPreference,
+  distillExplicitPreference,
+  distillPassivePreference,
+} from './distill'
 import {
   insertDreamedPreference,
   loadChatPreferences,
@@ -122,6 +126,8 @@ export async function scanWorkspacePassiveNap(input: {
   /** When set, scan these threads only (overnight dream). */
   conversations?: Array<{ id: string; title: string | null }>
   conversationLimit?: number
+  /** Dream cron uses the stricter A47-work quality bar. */
+  quality?: 'passive' | 'dream'
 }): Promise<WorkspacePassiveScanResult> {
   const client = await createServiceClient()
   const limit = input.conversationLimit ?? WORKSPACE_PASSIVE_SCAN_CAP
@@ -159,7 +165,10 @@ export async function scanWorkspacePassiveNap(input: {
       continue
     }
 
-    const distilled = await distillPassivePreference(window, signatures)
+    const distilled =
+      input.quality === 'dream'
+        ? await distillDreamPreference(window, signatures)
+        : await distillPassivePreference(window, signatures)
     threads.push({
       conversationId: conversation.id,
       title: conversation.title,

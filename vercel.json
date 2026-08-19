@@ -94,7 +94,7 @@
     },
     {
       "path": "/api/cron/preference-dream",
-      "schedule": "37 5 * * *"
+      "schedule": "*/15 * * * *"
     }
   ]
 }

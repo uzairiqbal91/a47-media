@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   createServiceClient: vi.fn(),
   distillExplicitPreference: vi.fn(),
   distillPassivePreference: vi.fn(),
+  distillDreamPreference: vi.fn(),
   upsertExplicitPreference: vi.fn(),
   insertDreamedPreference: vi.fn(),
   loadChatPreferences: vi.fn(),
@@ -17,6 +18,7 @@ vi.mock('@/lib/supabase/service', () => ({
 vi.mock('./distill', () => ({
   distillExplicitPreference: mocks.distillExplicitPreference,
   distillPassivePreference: mocks.distillPassivePreference,
+  distillDreamPreference: mocks.distillDreamPreference,
 }))
 vi.mock('./store', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./store')>()
@@ -392,5 +394,27 @@ describe('runPreferenceNap', () => {
     expect(result.keeps).toHaveLength(1)
     expect(mocks.loadWorkspaceConversationsForNap).not.toHaveBeenCalled()
     expect(mocks.insertDreamedPreference).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses the dream quality bar when scanning for the overnight cron', async () => {
+    mocks.loadChatPreferences.mockResolvedValue([])
+    mocks.loadRecentUserMessages.mockResolvedValue(['Always default to LinkedIn carousel.'])
+    mocks.distillDreamPreference.mockResolvedValue({
+      keep: true,
+      rule_text: 'Default to LinkedIn carousel format.',
+      signature: 'default_format_linkedin',
+      drop_reason: '',
+    })
+    mocks.insertDreamedPreference.mockResolvedValue('recorded')
+
+    await scanWorkspacePassiveNap({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      actorUserId: '22222222-2222-4222-8222-222222222222',
+      conversations: [{ id: '33333333-3333-4333-8333-333333333333', title: 'Recent' }],
+      quality: 'dream',
+    })
+
+    expect(mocks.distillDreamPreference).toHaveBeenCalled()
+    expect(mocks.distillPassivePreference).not.toHaveBeenCalled()
   })
 })

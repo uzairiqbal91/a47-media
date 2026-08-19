@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import vercelConfig from '../../../../../vercel.json'
 
 const dreamMock = vi.fn(async () => ({
-  forgotten: 1,
+  slot: 22,
+  eligible: 0,
   workspaces: [],
   scannedWorkspaces: 0,
   recorded: 0,
   errors: 0,
+  truncated: false,
 }))
 
 vi.mock('@/lib/chat-preferences/dream', () => ({
@@ -49,18 +51,20 @@ describe('GET /api/cron/preference-dream', () => {
     expect(response.status).toBe(200)
     expect(dreamMock).toHaveBeenCalledTimes(1)
     expect(body).toEqual({
-      forgotten: 1,
+      slot: 22,
+      eligible: 0,
       workspaces: [],
       scannedWorkspaces: 0,
       recorded: 0,
       errors: 0,
+      truncated: false,
     })
   })
 
-  it('is registered as a daily Vercel cron', () => {
+  it('is registered as a every-15-minute Vercel cron', () => {
     expect(vercelConfig.crons).toContainEqual({
       path: '/api/cron/preference-dream',
-      schedule: '37 5 * * *',
+      schedule: '*/15 * * * *',
     })
   })
 })

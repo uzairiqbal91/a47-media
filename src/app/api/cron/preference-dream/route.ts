@@ -1,9 +1,9 @@
 /**
- * Overnight preference dream (ENG-321).
+ * Preference dream (ENG-321).
  *
- * Learns desk habits from recently active chats and forgets stale dreamed
- * lines. Typed remember is never auto-deleted. Vercel Cron daily
- * (vercel.json). Does not wait for the operator to close the app.
+ * Insert-only learning of high-quality A47 newsroom desk habits across every
+ * live workspace. Spread across 96 fifteen-minute slots so the run stays
+ * inside Vercel time limits. Never auto-deletes Memory.
  *
  * Auth: Vercel sends Authorization: Bearer <CRON_SECRET> automatically.
  */
@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
   try {
     const result = await runOvernightDream()
     console.log(
-      `[preference-dream] workspaces=${result.scannedWorkspaces} recorded=${result.recorded} forgotten=${result.forgotten} errors=${result.errors}`,
+      `[preference-dream] slot=${result.slot} eligible=${result.eligible} scanned=${result.scannedWorkspaces} recorded=${result.recorded} truncated=${result.truncated} errors=${result.errors}`,
     )
     return NextResponse.json(result)
   } catch (err) {
