@@ -108,6 +108,29 @@ export function articleNotFoundGuidance(suppliedArticleId: string | null): strin
   )
 }
 
+/**
+ * ENG-298 R7/KTD2 — the refusal for an editorial article that carries no sources.
+ *
+ * Sits beside {@link articleNotFoundGuidance} because it is the same kind of object: the ONE string
+ * a by-ID lane returns when it will not start new work, written to be acted on rather than retried.
+ * The two ways forward are named explicitly — the audited incident is a model that hit a dead end,
+ * retried the identical call, and then told the operator a backend was down.
+ *
+ * The unsourced article is still perfectly readable in the library; what it cannot do is back a new
+ * piece, because nothing downstream would ever check the claims it produced. Say that, so the
+ * operator is not sent hunting for a deleted article that is sitting right there.
+ */
+export function unsourcedArticleGuidance(articleId: string): string {
+  return (
+    `Article ${articleId} carries no sources, so it cannot back a new piece. This is not an outage `
+    + 'and not a mistyped id — the article exists and is readable in the library; it simply arrived '
+    + 'without the provenance a published piece has to be checkable against, so retrying this call '
+    + 'unchanged will fail identically. Two ways forward: pick a sourced article from '
+    + 'search_articles (it only ever returns sourced ones), or call research_topic to gather live '
+    + 'evidence and generate from the article that creates. Tell the operator which you are doing.'
+  )
+}
+
 /** The disclosure block the model reads. Machine-readable, in the `graphicQueuedHonestyFields` style. */
 export type ArticleIdRescueFields = Readonly<{
   articleIdRescue: {

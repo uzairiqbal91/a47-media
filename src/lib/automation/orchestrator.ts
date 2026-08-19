@@ -29,7 +29,8 @@ import { readFormatIntent, type FormatIntent } from '@/lib/content/format-intent
 // ENG-334 — the accessibility predicate and the self-correcting not-found text live with the
 // rescue helper so this lookup and the rescue probe can never disagree about what "accessible"
 // means. A miss at one layer that resolves at the other would silently skip the rescue.
-import { accessibleArticleFilter, articleNotFoundGuidance } from '@/lib/agent/article-id-rescue'
+import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
+import { articleHasSources } from '@/lib/content/sources'
 
 // ─── Types ───
 
@@ -481,7 +482,8 @@ export async function prepareRun(
     // this branch, so no non-agent surface changes.
     const { data: existingArticle, error: articleError } = await client
       .from('news')
-      .select('news_id, title, summary, search_keyword, research_posture')
+      // ENG-298 R7: `sources, source_type` join the projection for the sourced-ness refusal below.
+      .select('news_id, title, summary, search_keyword, research_posture, sources, source_type')
       .eq('news_id', articleNewsId)
       .or(accessibleArticleFilter(publisherId))
       .single()
@@ -494,6 +496,18 @@ export async function prepareRun(
       // incident it retried the identical mistyped id twice and then told the operator it was "a
       // backend issue". Nothing was down. This message names the recovery instead.
       throw new Error(articleNotFoundGuidance(articleNewsId))
+    }
+    // ENG-298 R7/KTD2 — the TEXT half of the by-ID refusal, deliberately in THIS branch only.
+    //
+    // This branch runs once, at run CREATION, before the `runs` row is inserted and before any
+    // credit is spent. `pipeline.ts` re-fetches the article at every stage and regeneration
+    // traverses those fetches — putting the refusal there would retroactively brick pre-ship runs,
+    // which is exactly the grandfather R7 promises. The seam matters more than the predicate here.
+    if (
+      existingArticle.source_type === 'editorial'
+      && !articleHasSources((existingArticle as { sources?: unknown }).sources)
+    ) {
+      throw new Error(unsourcedArticleGuidance(articleNewsId))
     }
     article = existingArticle
   } else if (selectionCriteria) {

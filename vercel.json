@@ -93,6 +93,10 @@
       "schedule": "*/10 * * * *"
     },
     {
+      "path": "/api/cron/editorial-source-watchdog",
+      "schedule": "0 7 * * *"
+    },
+    {
       "path": "/api/cron/preference-dream",
       "schedule": "*/15 * * * *"
     }

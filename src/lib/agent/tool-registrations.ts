@@ -236,7 +236,9 @@ export function createAgentToolRegistry(
     register({
       name: 'search_articles',
       description:
-        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). Returns a list of matching articles.',
+        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). '
+        + 'Returns ONLY articles that carry at least one source: an unsourced library article can never back a piece, so it is never offered here. '
+        + 'Every result carries a `sourcing` block saying how many matches were withheld for missing sources — read it before telling the operator the library has nothing on a topic.',
       inputSchema: z.object({
         keywords: z.string().max(500).describe('Search keywords or topic'),
         recency_days: z.number().min(1).max(90).optional().default(7)
@@ -299,6 +301,12 @@ export function createAgentToolRegistry(
          *
          * `allOf` rather than if/then/else on purpose: with `else`, a call that omits `type`
          * entirely would be told about the bbox coordinates instead of about `type`.
+         *
+         * THAT PREFERENCE IS SAFE ONLY BECAUSE THIS `allOf` IS NESTED, inside the `selection`
+         * property. Anthropic refuses `oneOf`/`allOf`/`anyOf` at the TOP level of a tool's
+         * input_schema, and the tool set ships as one payload, so the same shape one level up takes
+         * every workspace's chat down — it did, in PR #609. `generate_avatar` expresses the same
+         * two-branch rule with a nested if/then inside `else` for exactly that reason.
          *
          * The coordinate ordering rule stays a zod refinement — executor-side only, exactly where it
          * ran before. Widening the wire, not the executor.
@@ -471,10 +479,9 @@ export function createAgentToolRegistry(
       description:
         'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. avatar_source is "preset" or "generated": with "preset" you MUST also pass preset_id, with "generated" you MUST also pass portrait_url. Uploading a real person\'s photo is not available to the agent.',
       // ENG-343 — the source→field mapping was prose on two `.describe()` calls and enforced
-      // nowhere, so either source could arrive with neither id. `allOf` rather than if/then/else:
-      // with `else`, a call omitting `avatar_source` would be told about portrait_url instead of
-      // about avatar_source. Wire-side only (no `superRefine`), and the single recorded call is a
-      // preset carrying its preset_id.
+      // nowhere, so either source could arrive with neither id. Wire-side only (no `superRefine`),
+      // and the single recorded call is a preset carrying its preset_id. The conditional's shape is
+      // load-bearing and is explained where it is written, on the `.meta()` below.
       inputSchema: z.object({
         avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source: "preset" (a curated avatar, needs preset_id) or "generated" (an AI portrait, needs portrait_url).'),
         preset_id: id('The curated preset avatar id. REQUIRED when avatar_source is "preset".').optional(),
@@ -484,16 +491,32 @@ export function createAgentToolRegistry(
         voice_slug: z.string().trim().min(1).max(200).describe('An active video voice slug.'),
         article_id: id('Optional backing research article ID for source citations').optional(),
       }).meta({
-        allOf: [
-          {
-            if: { properties: { avatar_source: { const: 'preset' } }, required: ['avatar_source'] },
-            then: { required: ['preset_id'] },
-          },
-          {
-            if: { properties: { avatar_source: { const: 'generated' } }, required: ['avatar_source'] },
-            then: { required: ['portrait_url'] },
-          },
-        ],
+        // NO TOP-LEVEL `allOf` HERE — IT TOOK PRODUCTION CHAT DOWN.
+        //
+        // This shipped as a top-level `allOf` of two if/thens on 2026-08-19 and every model call
+        // in every workspace died on its first step: Anthropic rejects the whole request with
+        // `input_schema does not support oneOf, allOf, or anyOf at the top level` when one of those
+        // sits alongside `type: 'object'` and `properties`. The tool set is sent as ONE payload, so
+        // a single bad schema fails every call, not just this tool's.
+        //
+        // Probed against the live provider (2026-08-19): top-level `if`/`then` PASSES, `if/then/else`
+        // PASSES, the same keywords NESTED inside a property PASS, and a bare `{oneOf: […]}` with no
+        // sibling `type`/`properties` PASSES — which is why the old discriminated union survived for
+        // weeks. Only the top-level-alongside-properties form is rejected.
+        //
+        // The nested if/then inside `else` is what a flat `else: { required: ['portrait_url'] }`
+        // cannot do: a call that omits `avatar_source` entirely falls into `else`, and a flat one
+        // would answer it with advice about `portrait_url` — a field for a source it never chose.
+        // Nested, that call is told about `avatar_source`, which is the thing that is missing.
+        //
+        // `scripts/check-tool-schemas-against-provider.ts` is the only check that can see this
+        // class; ajv accepts all of these happily.
+        if: { properties: { avatar_source: { const: 'preset' } }, required: ['avatar_source'] },
+        then: { required: ['preset_id'] },
+        else: {
+          if: { properties: { avatar_source: { const: 'generated' } }, required: ['avatar_source'] },
+          then: { required: ['portrait_url'] },
+        },
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
       maxCredits: calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),

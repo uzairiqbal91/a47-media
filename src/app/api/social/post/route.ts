@@ -20,6 +20,7 @@ import { prepareMediaForPostForMe } from '@/lib/social/prepare-media'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { applyCaptionSources } from '@/lib/content/publish-sources'
+import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { beginPublishing } from '@/lib/compliance/publish-state'
 import {
   resolveWorkspaceActor,
@@ -156,6 +157,15 @@ export async function POST(req: NextRequest) {
     const baseCaption = extractCaption(output, payload)
     const sourced = applyCaptionSources(output, baseCaption, platform)
     if (sourced.blocked) {
+      // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
+      await recordPublishRefusal(serviceClient, {
+        surface: 'social_post',
+        gate: 'sources',
+        reason: sourced.reason,
+        contentOutputId: output.id,
+        workspaceId: output.client_workspace_id,
+        contentClass: output.content_class,
+      })
       return NextResponse.json(
         { error: `Cannot publish: ${sourced.reason}.`, code: 'sources_required' },
         { status: 422 }

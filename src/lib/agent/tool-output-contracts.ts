@@ -142,6 +142,15 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       date: z.string().nullish(),
     })),
     count: z.number().int().nonnegative(),
+    // ENG-298 R1/AE7 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Each layer strips
+    // what it was not told about, so a block declared in only one of the two is deleted before the
+    // model reads it, while the tool description keeps pointing at it (the ENG-217 failure).
+    sourcing: z.object({
+      excluded_unsourced: z.number().int().nonnegative(),
+      scanned: z.number().int().nonnegative(),
+      exhausted: z.boolean(),
+      note: z.string(),
+    }).optional(),
   })),
   generate_full_pipeline: outputSchema(z.object({
     runId: z.string(),
@@ -585,6 +594,13 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
   search_articles: safeOutputContract(safeObject({
     articles: safeArray(safeArticleSummary),
     count: safeCount,
+    // ENG-298 R1/AE7 — the sourced-only honesty block; see the note in TOOL_OUTPUT_SCHEMAS above.
+    sourcing: safeOptional(safeObject({
+      excluded_unsourced: safeCount,
+      scanned: safeCount,
+      exhausted: safeBoolean,
+      note: safeText,
+    })),
   })),
   generate_full_pipeline: safeOutputContract(safeObject({
     runId: safeId,

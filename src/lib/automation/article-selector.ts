@@ -8,6 +8,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { SelectionCriteria, NewsArticle } from '@/types/database'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai'
 import { lensPromptWithoutConstraints, NO_LENS_SENTINEL } from '@/lib/lens/writer-constraints'
+import { articleHasSources } from '@/lib/content/sources'
 
 const VELOCITY_RANK: Record<string, number> = {
   high: 3,
@@ -66,7 +67,16 @@ export async function selectArticle(
     return null
   }
 
-  const typedArticles = articles as NewsArticle[]
+  // ENG-298 R2 — sourced-only pool, applied before any scoring. Belt-and-braces: the
+  // `editor_approved = true` filter above matches zero editorial rows today, so nothing unsourced
+  // reaches here in practice — but that is a TRUST PROXY, not a source check. If the proxy ever
+  // loosens (an editor approving a feed row, a filter relaxed for volume) this lane would start
+  // auto-selecting unsourced articles with nobody in the loop, which is the exact shape of the
+  // failure ENG-298 exists to close. The real test lives here, not in the proxy.
+  const typedArticles = (articles as NewsArticle[]).filter((a) => articleHasSources(a.sources))
+  if (typedArticles.length === 0) {
+    return null
+  }
 
   // Resolve topic: prefer topic_description, fall back to keywords join
   const topic = criteria.topic_description

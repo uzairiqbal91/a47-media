@@ -534,12 +534,21 @@ describe('production agent turn', () => {
  * shapes: the assistant message keeps the invalid call with its parsed input, and the paired tool
  * message carries the SDK's `error-text` result.
  */
-const REJECTION_TEXT_PREFIX = 'Invalid input for tool generate_full_pipeline: '
+const REJECTION_TEXT_PREFIX = 'AI_InvalidToolInputError: Invalid input for tool generate_full_pipeline: '
 const VALIDATION_FAILURE = 'AI_TypeValidationError: Type validation failed'
 
-/** The exact template `createInvalidToolResult` puts in the messages, ajv fragment and all. */
+/**
+ * The exact string `createInvalidToolResult` puts in the messages, ajv fragment and all.
+ *
+ * NOTE THE LEADING CLASS NAME. These fixtures used to omit it, which is how a `startsWith` bug
+ * survived every test here and recorded nothing in production: `getErrorMessage` stringifies the
+ * error, so the value is `AI_InvalidToolInputError: Invalid input for tool …`, not the bare
+ * template. Hand-written fixtures agreed with the code and both were wrong together.
+ * `workflow-agent-rejection-seam.test.ts` now produces this string from a real agent instead of
+ * asserting it; these stay for the cases that are awkward to drive end-to-end.
+ */
 function rejectionText(ajvText: string, toolName = 'generate_full_pipeline'): string {
-  return `Invalid input for tool ${toolName}: ${VALIDATION_FAILURE}: Value: {"redacted":true}.\nError message: Error: ${ajvText}`
+  return `AI_InvalidToolInputError: Invalid input for tool ${toolName}: ${VALIDATION_FAILURE}: Value: {"redacted":true}.\nError message: Error: ${ajvText}`
 }
 
 function rejectedCall(input: {
@@ -682,7 +691,7 @@ describe('tool_input_rejected (ENG-343)', () => {
       runAgentStream: streamReturning(rejectedCall({
         toolCallId: 'call-4',
         args: {},
-        errorText: 'Invalid input for tool generate_full_pipeline: AI_JSONParseError: JSON parsing failed: Text: {"modality".\nError message: SyntaxError: Expected \',\' or \'}\'',
+        errorText: 'AI_InvalidToolInputError: Invalid input for tool generate_full_pipeline: AI_JSONParseError: JSON parsing failed: Text: {"modality".\nError message: SyntaxError: Expected \',\' or \'}\'',
       })),
     })
 
@@ -823,7 +832,7 @@ describe('tool_input_rejected (ENG-343)', () => {
       runAgentStream: streamReturning(rejectedCall({
         toolCallId: 'call-10',
         args: { modality: 'text', text_kind: 'article', format_description: 'x' },
-        errorText: `Invalid input for tool generate_full_pipeline: ${VALIDATION_FAILURE}: Value: {"format_description":"data/secret_client_name must be equal to one of the allowed values, required property 'leaked_word'"}.\nError message: Error: data must NOT have additional properties`,
+        errorText: `AI_InvalidToolInputError: Invalid input for tool generate_full_pipeline: ${VALIDATION_FAILURE}: Value: {"format_description":"data/secret_client_name must be equal to one of the allowed values, required property 'leaked_word'"}.\nError message: Error: data must NOT have additional properties`,
       })),
     })
 
@@ -1353,7 +1362,7 @@ describe('tool_input_rejected — payload survivability (ENG-343)', () => {
             toolName: 'generate_full_pipeline',
             output: {
               type: 'error-text',
-              value: 'Invalid input for tool generate_full_pipeline: AI_TypeValidationError: Type validation failed: Value: {}.\nError message: Error: data must NOT have additional properties',
+              value: 'AI_InvalidToolInputError: Invalid input for tool generate_full_pipeline: AI_TypeValidationError: Type validation failed: Value: {}.\nError message: Error: data must NOT have additional properties',
             },
           }],
         },

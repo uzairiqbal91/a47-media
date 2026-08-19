@@ -18,6 +18,7 @@
 import { createRequire } from 'node:module'
 
 import { asSchema, InvalidToolInputError } from 'ai'
+import { getErrorMessage } from '@ai-sdk/provider'
 import Ajv from 'ajv'
 import { describe, expect, it } from 'vitest'
 
@@ -82,6 +83,34 @@ describe('tool schema wire contract', () => {
         () => compile(asSchema(registration.inputSchema).jsonSchema as Record<string, unknown>),
         registration.name,
       ).not.toThrow()
+    }
+  })
+
+  it('emits no TOP-LEVEL oneOf/allOf/anyOf beside properties — the shape that took chat down', () => {
+    /**
+     * 2026-08-19, ~10 minutes of total chat outage in every workspace. `generate_avatar` shipped a
+     * top-level `allOf` of two if/thens; Anthropic answered every request with
+     * `input_schema does not support oneOf, allOf, or anyOf at the top level` and the turn died on
+     * its first step with zero recorded steps. The tool set is sent as ONE payload, so a single bad
+     * schema fails every call in the app, not just its own tool's.
+     *
+     * NOTHING IN THE REPO COULD SEE IT. ajv compiles all of these happily, and ajv is what the
+     * suite above reproduces — but the SDK's validator is the SECOND validator a schema has to pass.
+     * The model provider validates it first, and is stricter.
+     *
+     * Probed against the live provider, so this guard is exactly as wide as the real rule and no
+     * wider: top-level `if`/`then` PASSES, `if/then/else` PASSES, all three keywords NESTED inside a
+     * property PASS, and a bare `{oneOf: […]}` with no sibling `type`/`properties` PASSES — which is
+     * why the old discriminated union survived for weeks and read as safe precedent. Only the
+     * alongside-`properties` form is rejected. `scripts/check-tool-schemas-against-provider.ts`
+     * re-confirms it against the real API on demand.
+     */
+    for (const registration of AGENT_TOOL_REGISTRY) {
+      const schema = asSchema(registration.inputSchema).jsonSchema as Record<string, unknown>
+      if (!schema.properties) continue
+      for (const keyword of ['oneOf', 'allOf', 'anyOf']) {
+        expect(schema[keyword], `${registration.name} has a top-level ${keyword}`).toBeUndefined()
+      }
     }
   })
 
@@ -243,9 +272,15 @@ describe('tool schema wire contract', () => {
     })
 
     it('names avatar_source — not a coordinate of one branch — when the source is missing', () => {
-      // This is what buys the `allOf` pair over `if/then/else`. With an `else`, a call that omits
-      // `avatar_source` falls through to the generated branch and is told to supply `portrait_url`,
-      // which is advice about a source it never chose.
+      // This is what the NESTED `if`/`then` inside `else` buys. A call that omits `avatar_source`
+      // falls into the `else`, and a FLAT `else: { required: ['portrait_url'] }` would answer it
+      // with advice about a source it never chose. Nested, the inner `if` does not match either,
+      // so the only thing reported is the `avatar_source` the call is actually missing.
+      //
+      // An earlier revision expressed this as a top-level `allOf` of two if/thens, which reads as
+      // equivalent and is not: Anthropic refuses top-level composition keywords and the tool set
+      // ships as one payload, so that shape took chat down in every workspace (PR #609, reverted
+      // in `81a9f85a`). The guard above is what now catches it.
       const validate = compile(wireSchema('generate_avatar'))
       const result = validate({ script: 'Hello there.', voice_slug: 'narrator' })
 
@@ -309,17 +344,27 @@ describe('tool schema wire contract', () => {
   })
 
   describe('SDK shapes U3 parses', () => {
-    it('pins the error-text prefix the rejection scan keys on', () => {
-      // `createInvalidToolResult` puts `getErrorMessage(toolCall.error)` into an `error-text` tool
-      // result, and that error is an `InvalidToolInputError`. If the SDK ever rewords this template,
-      // the scan goes quiet — so the template is pinned here rather than assumed.
+    it('pins the error-text marker the rejection scan keys on — from getErrorMessage, not .message', () => {
+      /**
+       * THIS TEST USED TO ASSERT `.message.startsWith(…)` AND THAT IS WHY THE RECORDER SHIPPED
+       * BROKEN. The assertion was true and irrelevant: `createInvalidToolResult` does not write
+       * `.message` into the tool result, it writes `getErrorMessage(error)`, which stringifies the
+       * error and so prepends the class name. The scan's `startsWith` then matched nothing in
+       * production while this test stayed green.
+       *
+       * So the marker is asserted against the same call the SDK makes, and the scan matches with
+       * `includes`. The end-to-end proof lives in `workflow-agent-rejection-seam.test.ts`.
+       */
       const error = new InvalidToolInputError({
         toolName: 'generate_full_pipeline',
         toolInput: '{}',
         cause: new Error('data must have required property \'text_kind\''),
       })
+      const asWritten = getErrorMessage(error)
 
-      expect(error.message.startsWith('Invalid input for tool generate_full_pipeline: ')).toBe(true)
+      expect(asWritten.startsWith('Invalid input for tool ')).toBe(false)
+      expect(asWritten).toContain('AI_InvalidToolInputError')
+      expect(asWritten).toContain('Invalid input for tool generate_full_pipeline: ')
     })
 
     it('pins the two failure classes apart, since the message is the only signal', () => {

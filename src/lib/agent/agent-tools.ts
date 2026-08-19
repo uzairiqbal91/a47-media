@@ -57,7 +57,7 @@ import {
   type WidenToken,
   type WindowDays,
 } from '@/lib/ai/recency-window'
-import { normalizeSources, type Source } from '@/lib/content/sources'
+import { articleHasSources, normalizeSources, type Source } from '@/lib/content/sources'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { scoreContent } from './confidence-scorer'
@@ -66,12 +66,14 @@ import { recencyWindowFields, recordRecencyWidening } from './recency-window-fie
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
 import {
   articleIdRescueFields,
+  unsourcedArticleGuidance,
   resolveArticleIdWithRescue,
   type ArticleIdRescue,
   type ArticleIdRescueAudit,
 } from './article-id-rescue'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
@@ -1251,6 +1253,57 @@ export function researchDeadlineMs(): number {
 /** Reserved for synthesis + persist + hero backfill after the search half returns. */
 const RESEARCH_TAIL_RESERVE_MS = 60_000
 
+/**
+ * ENG-298 U1/R1 — sourced-only paging over the library search.
+ *
+ * A page bigger than the result cap, and up to three of them: the unsourced legacy rows (16,847 of
+ * them) are OLD, so a keyword whose recent matches are sourced finds them on page one, while a
+ * keyword sitting in the legacy pool would otherwise return an empty page and read as "the library
+ * has nothing" — the exact wrong answer, because it does, it just can't back a piece with it.
+ * Bounded at three pages because this is a chat-latency read, not a crawl.
+ */
+const ARTICLE_SEARCH_PAGE_SIZE = 30
+const ARTICLE_SEARCH_MAX_PAGES = 3
+const ARTICLE_SEARCH_RESULT_LIMIT = 10
+
+/**
+ * The honesty block for a sourced-only search (AE7), in the `articleIdRescueFields` /
+ * `recencyWindowFields` shape: machine-readable facts plus ONE agent-directed note.
+ *
+ * Present on every search, not only ones that excluded something. A field that appears only when
+ * something unusual happened is a field the model cannot reason about when nothing did — and the
+ * question this answers ("is the library really empty on this topic?") is asked most often on the
+ * zero-result turn, which is exactly when the block has to already be familiar.
+ */
+function articleSearchSourcingFields(facts: {
+  returned: number
+  excludedUnsourced: number
+  scanned: number
+  exhausted: boolean
+}): { sourcing: { excluded_unsourced: number; scanned: number; exhausted: boolean; note: string } } {
+  const { returned, excludedUnsourced, scanned, exhausted } = facts
+  let note: string
+  if (scanned === 0) {
+    // The one case where "the library has nothing on this" is TRUE, and the agent needs to be able
+    // to tell it apart from the withheld case below — they lead to different things to say.
+    note = 'No library article matched these keywords at all — nothing was withheld for missing '
+      + 'sources. The library is a limited global feed; call research_topic for live coverage.'
+  } else if (excludedUnsourced === 0) {
+    note = 'Every library match carries sources. This search only ever returns sourced articles — '
+      + 'unsourced ones exist in the library but can never back a piece.'
+  } else if (returned === 0) {
+    note = `${excludedUnsourced} article(s) matched these keywords but carry NO sources, so none can `
+      + 'back a piece. Do NOT tell the operator the library has nothing on this topic — it has '
+      + 'matches, they are just unsourced. Say that, and offer research_topic (live web search) '
+      + 'instead.'
+  } else {
+    note = `${excludedUnsourced} further match(es) were withheld because they carry no sources. If `
+      + 'the operator expected one of them, say it was excluded for missing sources rather than '
+      + 'implying it does not exist.'
+  }
+  return { sourcing: { excluded_unsourced: excludedUnsourced, scanned, exhausted, note } }
+}
+
 async function executeSearchArticles(
   args: Record<string, unknown>,
   userId: string,
@@ -1269,38 +1322,85 @@ async function executeSearchArticles(
 
   const since = new Date(Date.now() - recencyDays * 24 * 60 * 60 * 1000).toISOString()
 
-  let query = client
-    .from('news')
-    .select('news_id, title, summary, date, source_type')
-    // Privacy filter — its OWN `.or()`. NEVER merge the title/summary search into this group: a
-    // single flattened `.or()` makes the source_type/publisher_id gate just one more disjunct, so a
-    // foreign publisher's article would leak. Two separate `.or()` calls AND-combine.
-    .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
-    .gte('date', since)
+  const searchOr = tokens
+    .flatMap((t) => [`title.ilike.%${t}%`, `summary.ilike.%${t}%`])
+    .join(',')
 
-  if (tokens.length > 0) {
-    const searchOr = tokens
-      .flatMap((t) => [`title.ilike.%${t}%`, `summary.ilike.%${t}%`])
-      .join(',')
-    query = query.or(searchOr)
+  // Rebuilt per page: a PostgREST builder is a one-shot thenable, so paging has to re-declare the
+  // filters rather than re-range an already-awaited query.
+  const buildQuery = () => {
+    let query = client
+      .from('news')
+      // ENG-298 R1: `sources` joins the projection so the sourced-ness test (KTD1) can run in app
+      // code. There is no jsonb predicate that expresses it — see `articleHasSources`.
+      .select('news_id, title, summary, date, source_type, sources')
+      // Privacy filter — its OWN `.or()`. NEVER merge the title/summary search into this group: a
+      // single flattened `.or()` makes the source_type/publisher_id gate just one more disjunct, so a
+      // foreign publisher's article would leak. Two separate `.or()` calls AND-combine.
+      .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
+      .gte('date', since)
+    if (tokens.length > 0) {
+      query = query.or(searchOr)
+    }
+    return query.order('date', { ascending: false })
   }
 
-  const { data: articles, error } = await query.order('date', { ascending: false }).limit(10)
+  const matched: { news_id: string; title: string; summary?: string | null; date?: string | null }[] = []
+  let scanned = 0
+  let excludedUnsourced = 0
+  let exhausted = false
 
-  if (error) {
-    return { success: false, error: error.message }
+  for (let page = 0; page < ARTICLE_SEARCH_MAX_PAGES; page++) {
+    const from = page * ARTICLE_SEARCH_PAGE_SIZE
+    const { data: articles, error } = await buildQuery().range(from, from + ARTICLE_SEARCH_PAGE_SIZE - 1)
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+
+    const rows = (articles ?? []) as {
+      news_id: string
+      title: string
+      summary?: string | null
+      date?: string | null
+      sources?: unknown
+    }[]
+    scanned += rows.length
+
+    for (const row of rows) {
+      // ENG-298 R1/KTD1 — the sourced-ness test, applied AFTER the fetch. Counting continues past the
+      // result cap on purpose: the excluded number describes everything scanned, so a legacy-heavy
+      // pool reports honestly instead of implying the matches were not there.
+      if (articleHasSources(row.sources)) {
+        if (matched.length < ARTICLE_SEARCH_RESULT_LIMIT) matched.push(row)
+      } else {
+        excludedUnsourced++
+      }
+    }
+
+    if (rows.length < ARTICLE_SEARCH_PAGE_SIZE) {
+      exhausted = true
+      break
+    }
+    if (matched.length >= ARTICLE_SEARCH_RESULT_LIMIT) break
   }
 
   return {
     success: true,
     data: {
-      articles: (articles ?? []).map((a) => ({
+      articles: matched.map((a) => ({
         id: a.news_id,
         title: a.title,
         summary: a.summary?.slice(0, 200),
         date: a.date,
       })),
-      count: articles?.length ?? 0,
+      count: matched.length,
+      ...articleSearchSourcingFields({
+        returned: matched.length,
+        excludedUnsourced,
+        scanned,
+        exhausted,
+      }),
     },
   }
 }
@@ -1936,6 +2036,15 @@ async function executePublishContent(
   // the agent tool refuses early with an actionable message rather than queueing an uncitable post.
   const gateReason = sourcesGateReason(contentOutput)
   if (gateReason) {
+    // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
+    await recordPublishRefusal(serviceClient, {
+      surface: 'agent_publish_content',
+      gate: 'sources',
+      reason: gateReason,
+      contentOutputId: contentOutputId,
+      workspaceId: scoped.workspaceId,
+      contentClass: contentOutput.content_class,
+    })
     return { success: false, error: gateReason }
   }
 
@@ -1971,6 +2080,17 @@ async function executePublishContent(
       const routeToHuman = claim.overridable
         ? ' The judge returned this verdict, and only a person may overrule it — the agent cannot. Report the verdict to the operator and let them decide.'
         : ' This one is not overridable by anyone — the judge never returned a verdict, so nothing has checked this piece. Report the outage and retry later.'
+      // ENG-298 R8 — the claim check refuses here too, and R6's two-week rate has to separate the
+      // two gates: softening the claim check (ENG-274) and softening the sources gate are different
+      // decisions with different evidence.
+      await recordPublishRefusal(serviceClient, {
+        surface: 'agent_publish_content',
+        gate: 'claim_check',
+        reason: base,
+        contentOutputId: contentOutputId,
+        workspaceId: scoped.workspaceId,
+        contentClass: contentOutput.content_class,
+      })
       return { success: false, error: base + routeToHuman }
     }
   }
@@ -2521,6 +2641,11 @@ export async function resolveArticleSources(
   researchDerived: boolean
   contentClass: ContentClass
   articleIdRescue: ArticleIdRescue | null
+  /**
+   * ENG-298 R7 — set when the resolved article is an editorial row carrying no sources. The caller
+   * MUST refuse on it before spending anything; it is never a variant of "no sources attached".
+   */
+  unsourcedRefusal: string | null
 }> {
   // WHICH: article_id selects the sources to attach — now via the shared rescue helper.
   //
@@ -2543,14 +2668,32 @@ export async function resolveArticleSources(
     ? resolved.articleId
     : ''
   let sources: Source[] = []
+  let unsourcedRefusal: string | null = null
   if (effectiveArticleId) {
     const { data: article } = await serviceClient
       .from('news')
-      .select('sources')
+      // ENG-298 R7: `source_type` joins the projection so the refusal below can tell an EDITORIAL
+      // row from a research article this actor created. Only the editorial lane is refused.
+      .select('sources, source_type')
       .eq('news_id', effectiveArticleId)
       .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
       .maybeSingle()
     sources = normalizeSources(article?.sources)
+    // ENG-298 R7/KTD2 — an editorial article with nothing to cite cannot start NEW work.
+    //
+    // Three conditions, all load-bearing. `article` must have RESOLVED: an id that matched nothing
+    // takes the pre-existing silent path (ENG-334's `unresolvable`), and turning that into this
+    // refusal would blame sourcing for a typo. `source_type === 'editorial'` keeps the refusal off
+    // the research lane — an article `research_topic` just created is not editorial, so a rescued
+    // id is unaffected. And the emptiness test is the shared one (KTD1), so the 506 legacy
+    // bare-URL rows are not refused for a shape difference.
+    //
+    // Deliberately NOT a class-rule change: leaving it here means REGENERATION of an existing run
+    // never passes through it, which is the R7 grandfather. Refusing at publish time instead would
+    // land after the credits were spent and the operator had a finished piece to argue with.
+    if (article && article.source_type === 'editorial' && !articleHasSources(article.sources)) {
+      unsourcedRefusal = unsourcedArticleGuidance(effectiveArticleId)
+    }
   }
   // WHETHER: server-side turn state wins. Research ran this turn → sources expected, whatever the args
   // said. No recorded outcome → legacy article_id behavior. The tool arguments never write this.
@@ -2562,7 +2705,7 @@ export async function resolveArticleSources(
   const contentClass = deriveMediaContentClass(turnResearch?.outcome ?? null, researchDerived)
   // The rescue changes only WHICH article supplies sources. WHETHER and CLASS still read the turn's
   // recorded outcome exactly as they did — a rescued social-only research is still `unverified`.
-  return { sources, researchDerived, contentClass, articleIdRescue: resolved.rescue }
+  return { sources, researchDerived, contentClass, articleIdRescue: resolved.rescue, unsourcedRefusal }
 }
 
 async function executeGenerateVideo(
@@ -2581,7 +2724,7 @@ async function executeGenerateVideo(
   // (WHICH). WHETHER the piece expects sources is decided by server-side turn state (U10 / R21), so an
   // omitted article_id in a research turn can't force a source-less "creative" video.
   const articleId = args.article_id != null ? String(args.article_id).trim() : ''
-  const { sources: provSources, researchDerived, contentClass, articleIdRescue } = await resolveArticleSources(
+  const { sources: provSources, researchDerived, contentClass, articleIdRescue, unsourcedRefusal } = await resolveArticleSources(
     serviceClient,
     articleId,
     userId,
@@ -2595,6 +2738,11 @@ async function executeGenerateVideo(
       },
     },
   )
+  // ENG-298 R7/AE8 — refuse an unsourced editorial article HERE, before routing, the brand-kit read,
+  // the route-decision row, or any credit-bearing submit. Nothing has been created yet at this line.
+  if (unsourcedRefusal) {
+    return { success: false, error: unsourcedRefusal }
+  }
   // R5 — the same machine-readable block the pipeline returns, on every route this tool can take.
   const rescueFields = articleIdRescue ? articleIdRescueFields(articleIdRescue) : {}
 
@@ -2887,6 +3035,33 @@ async function executeGenerateAvatar(
     return { success: false, error: `Voice "${voiceSlug}" is not an active voice for this workspace. Use a system voice or the workspace's configured voice.` }
   }
 
+  // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish
+  // (WHICH). WHETHER sources are expected comes from server-side turn state (U10 / R21) — an omitted
+  // article_id in a research turn can't force a source-less "creative" avatar (AE11).
+  //
+  // ENG-298 R7/KTD2 — resolved BEFORE `submitAvatarGeneration`, not after it as this call used to be.
+  // The refusal it can now return has to land before the paid work: an avatar is billed at submit,
+  // so resolving afterwards would mean refusing a video the client has already been charged for. The
+  // resolve itself is a read plus a best-effort rescue record, so moving it earlier changes nothing
+  // on the happy path.
+  const { sources: provSources, researchDerived, contentClass, articleIdRescue, unsourcedRefusal } = await resolveArticleSources(
+    serviceClient,
+    args.article_id != null ? String(args.article_id).trim() : '',
+    userId,
+    context?.research,
+    {
+      toolName: 'generate_avatar',
+      audit: {
+        taskId: context?.agentTaskId,
+        workspaceId,
+        toolCallId: context?.toolCallId,
+      },
+    },
+  )
+  if (unsourcedRefusal) {
+    return { success: false, error: unsourcedRefusal }
+  }
+
   try {
     const result = await submitAvatarGeneration(serviceClient, userId, {
       avatarSource,
@@ -2898,24 +3073,6 @@ async function executeGenerateAvatar(
       workspaceVoiceSlug: configuredVoiceSlug,
       // consent intentionally omitted — upload is unreachable from this surface.
     })
-
-    // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish
-    // (WHICH). WHETHER sources are expected comes from server-side turn state (U10 / R21) — an omitted
-    // article_id in a research turn can't force a source-less "creative" avatar (AE11).
-    const { sources: provSources, researchDerived, contentClass, articleIdRescue } = await resolveArticleSources(
-      serviceClient,
-      args.article_id != null ? String(args.article_id).trim() : '',
-      userId,
-      context?.research,
-      {
-        toolName: 'generate_avatar',
-        audit: {
-          taskId: context?.agentTaskId,
-          workspaceId,
-          toolCallId: context?.toolCallId,
-        },
-      },
-    )
 
     // Bridge the publisher-scoped generation into the workspace feed (stamp workspace id + create a
     // content_outputs row). BEST-EFFORT: the paid avatar already succeeded, so a linking miss is
