@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { partitionNavItems, type NavItem } from '@/lib/dashboard/nav-items'
-import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { isDashboardRouteActive } from '@/lib/dashboard/routes'
 import { isOAuthCallbackRoute } from '@/lib/dashboard/mobile-chrome'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 
@@ -15,9 +15,7 @@ interface MobileTabBarProps {
 }
 
 function isRouteActive(pathname: string | null, href: string): boolean {
-  if (!pathname) return false
-  if (href === DEFAULT_DASHBOARD_ROUTE) return pathname === href
-  return pathname === href || pathname.startsWith(href + '/')
+  return isDashboardRouteActive(pathname, href)
 }
 
 /** Shared shape for the four pinned tabs and the More trigger, so the row stays even. */
@@ -25,7 +23,7 @@ const TAB_CLASS =
   'relative flex h-full min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium leading-none transition-colors'
 
 /**
- * The product's mobile navigation below `lg` — four pinned tools plus More.
+ * The product's mobile navigation below `lg` — Home and Library, with creation tools in More.
  *
  * `fixed`, and rendered outside the dashboard shell's `flex h-screen` row (KTD1).
  * A static or sticky sibling of `<main>` becomes a horizontal flex item there and

@@ -72,7 +72,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                   href={g.audioUrl}
                   download={`voiceover-${g.id.slice(0, 8)}.mp3`}
                   aria-label="Download MP3"
-                  className="shrink-0 rounded p-1.5 text-muted-foreground hover:text-foreground"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-foreground lg:h-auto lg:w-auto"
                 >
                   <Download className="h-4 w-4" />
                 </a>

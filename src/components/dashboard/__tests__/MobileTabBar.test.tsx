@@ -120,6 +120,13 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
+  it('does not mark Home active on another dashboard route', () => {
+    mockPathname = '/dashboard/ai-images'
+    render(<MobileTabBar />)
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
+  })
+
   it('reports More as active for the staff-only overflow destination', () => {
     mockPathname = '/mission-control'
     render(<MobileTabBar isStaff />)

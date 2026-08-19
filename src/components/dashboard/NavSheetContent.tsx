@@ -7,11 +7,10 @@ import { A47Logo } from '@/components/brand/A47Logo'
 // The nav arrays live in a plain data module so server-side consumers can read the live nav
 // without importing this `'use client'` component.
 import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
-import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
+import { DEFAULT_DASHBOARD_ROUTE, isDashboardRouteActive } from '@/lib/dashboard/routes'
 
 function isRouteActive(pathname: string | null, href: string): boolean {
-  if (!pathname) return false
-  return href === DEFAULT_DASHBOARD_ROUTE ? pathname === href : pathname.startsWith(href)
+  return isDashboardRouteActive(pathname, href)
 }
 
 interface NavSheetContentProps {

@@ -19,7 +19,6 @@ import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
   user: SupabaseUser
-  isStaff?: boolean
 }
 
 const creditFormatter = new Intl.NumberFormat(
@@ -53,7 +52,7 @@ export function getPageTitle(pathname: string | null): string {
   return match ? match[1] : 'Dashboard'
 }
 
-export function DashboardHeader({ user, isStaff = false }: DashboardHeaderProps) {
+export function DashboardHeader({ user }: DashboardHeaderProps) {
   const router = useRouter()
   const pathname = usePathname()
   const pageTitle = getPageTitle(pathname)

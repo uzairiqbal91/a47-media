@@ -60,18 +60,22 @@ export default async function DashboardLayout({
       <div className="flex-1 flex flex-col h-screen overflow-hidden lg:pl-20 transition-all duration-300">
         <CreditBalanceErrorBoundary>
           <CreditBalanceProvider userId={user.id} initialBalance={creditBalance}>
-            <DashboardHeader
-              user={user}
-              isStaff={isStaff}
-            />
+            <DashboardHeader user={user} />
 
-            <main className="flex-1 overflow-y-auto px-4 lg:px-8 py-8">
+            {/* `mobile-nav-clearance` reserves the bottom tab bar + the home indicator
+                below `lg` (globals.css). Necessary but not sufficient: a child that
+                pins its own viewport-height box has to clear the bar itself — padding
+                here cannot move that box's bottom edge. */}
+            <main className="flex-1 overflow-y-auto px-4 lg:px-8 py-8 mobile-nav-clearance">
               {children}
             </main>
           </CreditBalanceProvider>
         </CreditBalanceErrorBoundary>
       </div>
 
+      {/* Everything below is `fixed` and therefore OUTSIDE the `flex h-screen` row
+          above — a static or sticky sibling of `<main>` becomes a horizontal flex
+          item and eats a whole column (mobile-sidebar-blank-column-flex-layout). */}
       <MobileTabBar isStaff={isStaff} />
 
       <DashboardRouteGuard isUnlocked={isUnlocked} />
