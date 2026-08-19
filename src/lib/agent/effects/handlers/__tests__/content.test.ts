@@ -15,6 +15,7 @@ import {
   type AgentEffectHandlerEffects,
 } from '../../executor'
 import { PrepareRunReadError } from '@/lib/automation/orchestrator'
+import { INTENT_BOUNDS } from '@/lib/content/format-intent'
 
 /**
  * ENG-276 — a run whose quality gate removed nothing. The ordinary case, so it is the shared default;
@@ -280,6 +281,80 @@ describe('content effect handlers', () => {
       description: 'An article about the Python script behind the outage',
       textKind: 'article',
     })
+  })
+
+  it('ENG-343: carries the operator craft direction into the run intent, clamped', async () => {
+    // The field the model kept inventing. Two production runs proved the cost of not having it:
+    // the direction was dropped to make a call validate, and the stored `format_intent` held one
+    // line of "what to make" with nothing about how to write it.
+    const caps = capabilities()
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        format_description: 'A commentary article',
+        text_kind: 'article',
+        instructions: 'Follow the money. Open on a hook. Coffee-shop voice.',
+      },
+      effects({}),
+    ))
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).toEqual({
+      modality: 'text',
+      description: 'A commentary article',
+      instructions: 'Follow the money. Open on a hook. Coffee-shop voice.',
+      textKind: 'article',
+    })
+  })
+
+  it('ENG-343: bounds the direction at the write seam, not only on the way back out', async () => {
+    const caps = capabilities()
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        format_description: 'A commentary article',
+        text_kind: 'article',
+        instructions: 'y'.repeat(INTENT_BOUNDS.instructionsMaxChars + 400),
+      },
+      effects({}),
+    ))
+
+    const intent = vi.mocked(caps.prepare).mock.calls[0][0].formatIntent as { instructions: string }
+    expect(intent.instructions).toHaveLength(INTENT_BOUNDS.instructionsMaxChars)
+  })
+
+  it('ENG-343: omits the key entirely when no direction was given', async () => {
+    // An empty-string key would render an empty "OPERATOR DIRECTION" heading into the writer prompt,
+    // which reads as an instruction the operator never gave.
+    const caps = capabilities()
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        format_description: 'A commentary article',
+        text_kind: 'article',
+        instructions: '   ',
+      },
+      effects({}),
+    ))
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).not.toHaveProperty('instructions')
   })
 
   it('ignores text_kind on non-text durable requests', async () => {
