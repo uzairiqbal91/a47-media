@@ -119,15 +119,25 @@ export async function scanWorkspacePassiveNap(input: {
   workspaceId: string
   actorUserId: string
   dryRun?: boolean
+  /** When set, scan these threads only (overnight dream). */
+  conversations?: Array<{ id: string; title: string | null }>
+  conversationLimit?: number
 }): Promise<WorkspacePassiveScanResult> {
   const client = await createServiceClient()
-  const listed = await loadWorkspaceConversationsForNap(
-    client,
-    input.workspaceId,
-    WORKSPACE_PASSIVE_SCAN_CAP + 1,
-  )
-  const capped = listed.length > WORKSPACE_PASSIVE_SCAN_CAP
-  const conversations = listed.slice(0, WORKSPACE_PASSIVE_SCAN_CAP)
+  const limit = input.conversationLimit ?? WORKSPACE_PASSIVE_SCAN_CAP
+  let capped = false
+  let conversations: Array<{ id: string; title: string | null }>
+  if (input.conversations) {
+    conversations = input.conversations.slice(0, limit)
+  } else {
+    const listed = await loadWorkspaceConversationsForNap(
+      client,
+      input.workspaceId,
+      limit + 1,
+    )
+    capped = listed.length > limit
+    conversations = listed.slice(0, limit)
+  }
   const existing = await loadChatPreferences(client, input.workspaceId)
   const signatures = existing.map((pref) => pref.signature)
   const keeps: WorkspacePassiveScanKeep[] = []

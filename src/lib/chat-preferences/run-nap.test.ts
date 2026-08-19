@@ -369,4 +369,28 @@ describe('runPreferenceNap', () => {
     expect(result.empty).toBe(20)
     expect(mocks.distillPassivePreference).not.toHaveBeenCalled()
   })
+
+  it('scans a provided conversation list without listing the whole desk', async () => {
+    mocks.loadChatPreferences.mockResolvedValue([])
+    mocks.loadRecentUserMessages.mockResolvedValue(['Always use British spelling.'])
+    mocks.distillPassivePreference.mockResolvedValue({
+      keep: true,
+      rule_text: 'Use British spelling.',
+      signature: 'spelling_british',
+      drop_reason: '',
+    })
+    mocks.insertDreamedPreference.mockResolvedValue('recorded')
+
+    const result = await scanWorkspacePassiveNap({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      actorUserId: '22222222-2222-4222-8222-222222222222',
+      conversations: [{ id: '33333333-3333-4333-8333-333333333333', title: 'Recent' }],
+    })
+
+    expect(result.checked).toBe(1)
+    expect(result.capped).toBe(false)
+    expect(result.keeps).toHaveLength(1)
+    expect(mocks.loadWorkspaceConversationsForNap).not.toHaveBeenCalled()
+    expect(mocks.insertDreamedPreference).toHaveBeenCalledTimes(1)
+  })
 })

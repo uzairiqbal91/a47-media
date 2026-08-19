@@ -12,6 +12,19 @@ interface ChatPreference {
   created_at: string
 }
 
+function sourceLabel(source: string): string {
+  switch (source) {
+    case 'explicit':
+      return 'you asked'
+    case 'dreamed':
+      return 'learned overnight'
+    case 'elicited':
+      return 'asked in chat'
+    default:
+      return source
+  }
+}
+
 export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
   const [preferences, setPreferences] = useState<ChatPreference[]>([])
   const [loading, setLoading] = useState(true)
@@ -131,8 +144,10 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
       </h2>
       <p className="font-sans text-xs text-muted-foreground mb-4">
         Desk habits saved from chat. Saying remember / from now on still saves immediately.
-        Every few messages a quiet pass may add a dreamed line. Custom Instructions above
-        stays the note you type yourself. Delete a line here to undo.
+        Every few messages a quiet pass may add a dreamed line. Overnight, a dream pass
+        learns from recent chats and drops old learned lines. Typed remember is never
+        auto-deleted. Custom Instructions above stays the note you type yourself.
+        Delete a line here to undo.
       </p>
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <Button
@@ -168,7 +183,7 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
               <div className="min-w-0 space-y-1">
                 <p className="font-sans text-sm text-foreground">{pref.rule_text}</p>
                 <p className="font-mono text-xs text-muted-foreground">
-                  {pref.source} · {pref.signature}
+                  {sourceLabel(pref.source)} · {pref.signature}
                 </p>
               </div>
               <Button

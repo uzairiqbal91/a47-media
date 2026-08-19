@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { queryInChunks } from '@/lib/db/query-in-chunks'
 import type { ChatPreferenceRow, ChatPreferenceSource } from './types'
 
 const PROMPT_LIMIT = 8
@@ -206,6 +207,115 @@ export async function loadLatestWorkspaceConversationId(
   } catch {
     return null
   }
+}
+
+export function uniqueIdsInOrder(ids: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of ids) {
+    if (!raw) continue
+    const id = String(raw)
+    if (seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
+/** Desks with a user text message since `sinceIso`, most recently active first. */
+export async function loadRecentlyActiveWorkspaceIds(
+  client: SupabaseClient,
+  sinceIso: string,
+  messageScanLimit = 1000,
+): Promise<string[]> {
+  const { data, error } = await client
+    .from('agent_messages')
+    .select('workspace_id')
+    .eq('role', 'user')
+    .eq('message_type', 'text')
+    .gte('created_at', sinceIso)
+    .order('created_at', { ascending: false })
+    .limit(messageScanLimit)
+
+  if (error) throw error
+  return uniqueIdsInOrder((data ?? []).map((row) => row.workspace_id))
+}
+
+export async function loadActiveWorkspaceOwners(
+  client: SupabaseClient,
+  workspaceIds: string[],
+): Promise<Array<{ id: string; created_by: string }>> {
+  return queryInChunks(workspaceIds, async (chunk) => {
+    const { data, error } = await client
+      .from('client_workspaces')
+      .select('id, created_by')
+      .in('id', chunk)
+      .is('archived_at', null)
+    if (error) throw error
+    return (data ?? []).map((row) => ({
+      id: String(row.id),
+      created_by: String(row.created_by),
+    }))
+  })
+}
+
+export async function loadRecentlyActiveConversations(
+  client: SupabaseClient,
+  workspaceId: string,
+  sinceIso: string,
+  limit: number,
+): Promise<Array<{ id: string; title: string | null }>> {
+  const { data, error } = await client
+    .from('agent_messages')
+    .select('conversation_id')
+    .eq('workspace_id', workspaceId)
+    .eq('role', 'user')
+    .eq('message_type', 'text')
+    .gte('created_at', sinceIso)
+    .order('created_at', { ascending: false })
+    .limit(200)
+
+  if (error) throw error
+  const ids = uniqueIdsInOrder((data ?? []).map((row) => row.conversation_id)).slice(0, limit)
+  if (ids.length === 0) return []
+
+  const rows = await queryInChunks(ids, async (chunk) => {
+    const { data: conversations, error: conversationError } = await client
+      .from('agent_conversations')
+      .select('id, title')
+      .in('id', chunk)
+      .eq('workspace_id', workspaceId)
+      .is('archived_at', null)
+    if (conversationError) throw conversationError
+    return conversations ?? []
+  })
+
+  const byId = new Map(
+    rows.map((row) => [
+      String(row.id),
+      { id: String(row.id), title: row.title ? String(row.title) : null },
+    ]),
+  )
+  return ids.flatMap((id) => {
+    const row = byId.get(id)
+    return row ? [row] : []
+  })
+}
+
+/** Dreamed lines only. Typed remember / elicited must never match this filter. */
+export async function deleteExpiredDreamedPreferences(
+  client: SupabaseClient,
+  olderThanIso: string,
+): Promise<number> {
+  const { data, error } = await client
+    .from('workspace_chat_preferences')
+    .delete()
+    .eq('source', 'dreamed')
+    .lt('created_at', olderThanIso)
+    .select('id')
+
+  if (error) throw error
+  return data?.length ?? 0
 }
 
 export async function conversationBelongsToWorkspace(
