@@ -173,6 +173,36 @@ export async function loadRecentUserMessages(
     .filter(Boolean)
 }
 
+export async function loadLatestWorkspaceConversationId(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<string | null> {
+  const { data, error } = await client
+    .from('agent_conversations')
+    .select('id')
+    .eq('workspace_id', workspaceId)
+    .is('archived_at', null)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  if (error || !data?.id) return null
+  return String(data.id)
+}
+
+export async function conversationBelongsToWorkspace(
+  client: SupabaseClient,
+  params: { workspaceId: string; conversationId: string },
+): Promise<boolean> {
+  const { data, error } = await client
+    .from('agent_conversations')
+    .select('id')
+    .eq('id', params.conversationId)
+    .eq('workspace_id', params.workspaceId)
+    .maybeSingle()
+  return !error && Boolean(data?.id)
+}
+
 export async function deleteChatPreference(
   client: SupabaseClient,
   params: { workspaceId: string; preferenceId: string },

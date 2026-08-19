@@ -16,6 +16,8 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
   const [preferences, setPreferences] = useState<ChatPreference[]>([])
   const [loading, setLoading] = useState(true)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [lastCheck, setLastCheck] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -60,6 +62,53 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
     }
   }
 
+  const checkLatest = async () => {
+    setChecking(true)
+    setLastCheck(null)
+    try {
+      const res = await fetch(`/api/clients/${workspaceId}/chat-preferences/nap`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'passive', dryRun: true }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        toast.error(typeof data.error === 'string' ? data.error : 'Check failed')
+        return
+      }
+      const result = data.result as {
+        status?: string
+        keep?: boolean
+        reason?: string
+        drop_reason?: string
+        rule_text?: string
+        source?: string
+      } | undefined
+      if (!result) {
+        toast.error('Check returned nothing')
+        return
+      }
+      if (result.status === 'preview' && result.keep && result.rule_text) {
+        setLastCheck(`Would save (${result.source}): ${result.rule_text}`)
+        toast.success('Quiet check found a desk habit')
+      } else if (result.status === 'preview') {
+        const why = result.drop_reason || 'nothing to save'
+        setLastCheck(`Nothing to save (${why}).`)
+        toast.success('Quiet check ran — no new habit')
+      } else if (result.status === 'skipped') {
+        setLastCheck(`Skipped (${result.reason || 'no trigger'}).`)
+        toast.success('Quiet check ran')
+      } else {
+        setLastCheck(`Result: ${result.status}`)
+      }
+      await load()
+    } catch {
+      toast.error('Check failed')
+    } finally {
+      setChecking(false)
+    }
+  }
+
   return (
     <section className="bg-card border rounded-lg p-5 mb-8">
       <h2 className="font-display text-base font-semibold text-foreground mb-1">
@@ -70,6 +119,23 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
         Every few messages a quiet pass may add a dreamed line. Custom Instructions above
         stays the note you type yourself. Delete a line here to undo.
       </p>
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={checking}
+          onClick={() => void checkLatest()}
+        >
+          {checking ? 'Checking…' : 'Check latest chat'}
+        </Button>
+        {lastCheck ? (
+          <p className="font-sans text-xs text-muted-foreground">{lastCheck}</p>
+        ) : (
+          <p className="font-sans text-xs text-muted-foreground">
+            Looks at the newest thread. Does not wait for 4 messages. Does not write.
+          </p>
+        )}
+      </div>
 
       {loading ? (
         <p className="font-sans text-sm text-muted-foreground">Loading…</p>

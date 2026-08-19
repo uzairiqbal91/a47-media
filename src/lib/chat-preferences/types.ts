@@ -22,6 +22,8 @@ export interface PreferenceNapInput {
   conversationId: string | null
   /** Set by the enqueue step. Absent = derive from remember-shaped talk (ENG-320 tests). */
   kind?: ChatPreferenceNapKind
+  /** Staff check path: distill and return the verdict, do not write. */
+  dryRun?: boolean
 }
 
 export interface DistilledPreference {

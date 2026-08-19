@@ -12,9 +12,22 @@ import { createServiceClient } from '@/lib/supabase/service'
 import type { PreferenceNapInput, RecordExplicitResult } from './types'
 
 export type PreferenceNapResult =
-  | { status: 'skipped'; reason: string }
-  | { status: 'recorded' }
-  | { status: 'duplicate' }
+  | { status: 'skipped'; reason: string; window?: string[] }
+  | {
+      status: 'recorded' | 'duplicate'
+      rule_text: string
+      signature: string
+      source: 'explicit' | 'dreamed'
+    }
+  | {
+      status: 'preview'
+      keep: boolean
+      rule_text: string
+      signature: string
+      drop_reason: string
+      source: 'explicit' | 'dreamed'
+      window: string[]
+    }
 
 export async function recordExplicitPreference(input: {
   client: SupabaseClient
@@ -60,8 +73,19 @@ async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapRe
     window,
     existing.map((pref) => pref.signature),
   )
+  if (input.dryRun) {
+    return {
+      status: 'preview',
+      keep: distilled.keep,
+      rule_text: distilled.rule_text,
+      signature: distilled.signature,
+      drop_reason: distilled.drop_reason,
+      source: 'dreamed',
+      window,
+    }
+  }
   if (!distilled.keep) {
-    return { status: 'skipped', reason: distilled.drop_reason || 'dropped' }
+    return { status: 'skipped', reason: distilled.drop_reason || 'dropped', window }
   }
 
   const outcome = await insertDreamedPreference(client, {
@@ -71,7 +95,12 @@ async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapRe
     ruleText: distilled.rule_text,
     signature: distilled.signature,
   })
-  return { status: outcome }
+  return {
+    status: outcome,
+    rule_text: distilled.rule_text,
+    signature: distilled.signature,
+    source: 'dreamed',
+  }
 }
 
 export async function runPreferenceNap(input: PreferenceNapInput): Promise<PreferenceNapResult> {
@@ -83,6 +112,18 @@ export async function runPreferenceNap(input: PreferenceNapInput): Promise<Prefe
       return runPassiveNap(input)
     case 'explicit': {
       const client = await createServiceClient()
+      if (input.dryRun) {
+        const distilled = await distillExplicitPreference(input.userMessage)
+        return {
+          status: 'preview',
+          keep: distilled.keep,
+          rule_text: distilled.rule_text,
+          signature: distilled.signature,
+          drop_reason: distilled.drop_reason,
+          source: 'explicit',
+          window: [input.userMessage],
+        }
+      }
       const outcome = await recordExplicitPreference({
         client,
         workspaceId: input.workspaceId,
@@ -93,7 +134,12 @@ export async function runPreferenceNap(input: PreferenceNapInput): Promise<Prefe
       if (outcome.status === 'dropped') {
         return { status: 'skipped', reason: outcome.drop_reason }
       }
-      return { status: outcome.status }
+      return {
+        status: outcome.status,
+        rule_text: outcome.rule_text,
+        signature: outcome.signature,
+        source: 'explicit',
+      }
     }
     case undefined:
       return { status: 'skipped', reason: 'no_trigger' }

@@ -100,7 +100,12 @@ describe('runPreferenceNap', () => {
         userMessage: 'From now on, always default to LinkedIn carousel.',
         conversationId: '33333333-3333-4333-8333-333333333333',
       }),
-    ).resolves.toEqual({ status: 'recorded' })
+    ).resolves.toEqual({
+      status: 'recorded',
+      rule_text: 'Default to LinkedIn carousel.',
+      signature: 'default_format_linkedin',
+      source: 'explicit',
+    })
   })
 
   it('skips a passive nap with an empty window', async () => {
@@ -142,7 +147,12 @@ describe('runPreferenceNap', () => {
         conversationId: '33333333-3333-4333-8333-333333333333',
         kind: 'passive',
       }),
-    ).resolves.toEqual({ status: 'recorded' })
+    ).resolves.toEqual({
+      status: 'recorded',
+      rule_text: 'Default to LinkedIn carousel.',
+      signature: 'default_format_linkedin',
+      source: 'dreamed',
+    })
     expect(mocks.upsertExplicitPreference).not.toHaveBeenCalled()
     expect(mocks.insertDreamedPreference).toHaveBeenCalledWith(
       {},
@@ -170,7 +180,47 @@ describe('runPreferenceNap', () => {
         conversationId: '33333333-3333-4333-8333-333333333333',
         kind: 'passive',
       }),
-    ).resolves.toEqual({ status: 'skipped', reason: 'earned' })
+    ).resolves.toEqual({
+      status: 'skipped',
+      reason: 'earned',
+      window: ['Write a post about the budget.'],
+    })
+    expect(mocks.insertDreamedPreference).not.toHaveBeenCalled()
+  })
+
+  it('previews a passive nap without writing', async () => {
+    mocks.loadRecentUserMessages.mockResolvedValue([
+      'Make a LinkedIn carousel about coffee.',
+      'Another LinkedIn carousel please.',
+    ])
+    mocks.loadChatPreferences.mockResolvedValue([])
+    mocks.distillPassivePreference.mockResolvedValue({
+      keep: true,
+      rule_text: 'Default to LinkedIn carousel.',
+      signature: 'default_format_linkedin',
+      drop_reason: '',
+    })
+    await expect(
+      runPreferenceNap({
+        workspaceId: '11111111-1111-4111-8111-111111111111',
+        actorUserId: '22222222-2222-4222-8222-222222222222',
+        userMessage: 'Another LinkedIn carousel please.',
+        conversationId: '33333333-3333-4333-8333-333333333333',
+        kind: 'passive',
+        dryRun: true,
+      }),
+    ).resolves.toEqual({
+      status: 'preview',
+      keep: true,
+      rule_text: 'Default to LinkedIn carousel.',
+      signature: 'default_format_linkedin',
+      drop_reason: '',
+      source: 'dreamed',
+      window: [
+        'Make a LinkedIn carousel about coffee.',
+        'Another LinkedIn carousel please.',
+      ],
+    })
     expect(mocks.insertDreamedPreference).not.toHaveBeenCalled()
   })
 })
