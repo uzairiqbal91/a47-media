@@ -1,5 +1,5 @@
 /**
- * U6 — `/dashboard/help` reads the same derived facts as the Help Assistant (R10).
+ * U6 — `/dashboard/help` reads derived facts from the same product registries as the studios.
  *
  * Asserted against the exported entries rather than the rendered page: there is no
  * server-component page test anywhere in `src/app`, and establishing async-RSC rendering in
@@ -100,6 +100,14 @@ describe('FAQ entries — sourced from the constants, not hand-copied', () => {
     expect(FAQ_ENTRIES.some((entry) => entry.question === 'How do I generate voice?')).toBe(true)
     expect(FAQ_ENTRIES.some((entry) => entry.question === 'Where can I find past generations?')).toBe(true)
     expect(allText).not.toMatch(/avatar|story studio|reels|house lens|content workflow/i)
+  })
+
+  it('uses navigation-neutral wording for the Library', () => {
+    const entry = FAQ_ENTRIES.find((item) => item.question === 'Where can I find past generations?')
+    const text = faqEntryText(entry!)
+
+    expect(text).toMatch(/open Library from navigation/i)
+    expect(text).not.toMatch(/sidebar|delete/i)
   })
 
   it('describes credits using only the three visible media types', () => {

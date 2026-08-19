@@ -29,19 +29,18 @@ beforeEach(() => {
 })
 
 describe('nav partition', () => {
-  it('pins the four creator tools', () => {
+  it('pins Home and Library', () => {
     const { pinned } = partitionNavItems(false)
-    expect(pinned.map((item) => item.label)).toEqual([
-      'Video',
-      'Image',
-      'Voice',
-      'Library',
-    ])
+    expect(pinned.map((item) => item.label)).toEqual(['Home', 'Library'])
   })
 
-  it('has no overflow destinations for a non-staff user', () => {
+  it('puts creation destinations in More for a non-staff user', () => {
     const { overflow } = partitionNavItems(false)
-    expect(overflow).toEqual([])
+    expect(overflow.map((item) => item.label)).toEqual([
+      'Image',
+      'Video',
+      'Voice',
+    ])
   })
 
   it('adds Mission Control to overflow for staff and withholds it otherwise', () => {
@@ -88,37 +87,37 @@ describe('MobileTabBar', () => {
     expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument()
   })
 
-  it('renders the four pinned tools without an empty More menu', () => {
+  it('renders Home and Library with More', () => {
     render(<MobileTabBar />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
-    for (const label of ['Video', 'Image', 'Voice', 'Library']) {
+    for (const label of ['Home', 'Library']) {
       expect(within(bar).getByRole('link', { name: label })).toBeInTheDocument()
     }
-    expect(within(bar).queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+    expect(within(bar).getByRole('button', { name: 'More' })).toBeInTheDocument()
   })
 
   it('does not put an overflow destination in the bar itself', () => {
     render(<MobileTabBar isStaff />)
     const bar = screen.getByRole('navigation', { name: 'Primary' })
 
-    for (const label of ['Mission Control']) {
+    for (const label of ['Image', 'Video', 'Voice', 'Mission Control']) {
       expect(within(bar).queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
   })
 
   it('marks the active tab with aria-current, not colour alone', () => {
-    mockPathname = '/dashboard/ai-images'
+    mockPathname = '/dashboard/library'
     render(<MobileTabBar />)
 
-    expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('aria-current', 'page')
-    expect(screen.getByRole('link', { name: 'Video' })).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('link', { name: 'Library' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
   })
 
   it('treats a nested route as its tab being active', () => {
     mockPathname = '/dashboard/ai-videos/some-run'
     render(<MobileTabBar />)
-    expect(screen.getByRole('link', { name: 'Video' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   })
 
   it('reports More as active for the staff-only overflow destination', () => {
@@ -128,6 +127,7 @@ describe('MobileTabBar', () => {
   })
 
   it('reports More as inactive when the route is a pinned destination for staff', () => {
+    mockPathname = '/dashboard/library'
     render(<MobileTabBar isStaff />)
     expect(screen.getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
   })
@@ -138,7 +138,7 @@ describe('MobileTabBar', () => {
     await userEvent.click(screen.getByRole('button', { name: 'More' }))
 
     const sheet = await screen.findByRole('dialog')
-    for (const label of ['Mission Control']) {
+    for (const label of ['Image', 'Video', 'Voice', 'Mission Control']) {
       expect(within(sheet).getByRole('link', { name: new RegExp(label) })).toBeInTheDocument()
     }
   })
@@ -152,7 +152,8 @@ describe('MobileTabBar', () => {
     unmount()
 
     render(<MobileTabBar isStaff={false} />)
-    expect(screen.queryByRole('button', { name: 'More' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'More' }))
+    expect(within(await screen.findByRole('dialog')).queryByRole('link', { name: /Mission Control/ })).not.toBeInTheDocument()
   })
 
   it('closes the More sheet on a route change', async () => {

@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation'
 import { MoreHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { partitionNavItems, type NavItem } from '@/lib/dashboard/nav-items'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { isOAuthCallbackRoute } from '@/lib/dashboard/mobile-chrome'
 import { BottomSheet } from '@/components/dashboard/BottomSheet'
 
@@ -15,6 +16,7 @@ interface MobileTabBarProps {
 
 function isRouteActive(pathname: string | null, href: string): boolean {
   if (!pathname) return false
+  if (href === DEFAULT_DASHBOARD_ROUTE) return pathname === href
   return pathname === href || pathname.startsWith(href + '/')
 }
 

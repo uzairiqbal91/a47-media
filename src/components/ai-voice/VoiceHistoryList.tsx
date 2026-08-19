@@ -53,8 +53,9 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
               {' · '}
               {new Date(g.created_at).toLocaleString()}
             </div>
+            {g.sourceLabel && <p className="mt-1 text-xs text-muted-foreground">{g.sourceLabel}</p>}
             {g.status === 'completed' && g.audioUrl && (
-              <div className="mt-3 flex items-center gap-2">
+              <div className="mt-3 flex min-w-0 items-center gap-2">
                 {/*
                   Signed URLs expire after an hour. Without this the player just
                   goes dead on a tab left open, with no way for the user to tell
@@ -65,7 +66,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                   preload="none"
                   src={g.audioUrl}
                   onError={() => setExpired((e) => ({ ...e, [g.id]: true }))}
-                  className="h-9 w-full"
+                  className="h-9 min-w-0 flex-1"
                 />
                 <a
                   href={g.audioUrl}
