@@ -656,6 +656,9 @@ async function prepareInputFromArgs(
     0,
     INTENT_BOUNDS.descriptionMaxChars,
   )
+  // ENG-343 — the craft direction, clamped at the WRITE seam. `readFormatIntent` clamps it again
+  // on the way back out, because what lands in `runs.metadata` is client-writable from there on.
+  const instructions = stringArg(args, 'instructions').slice(0, INTENT_BOUNDS.instructionsMaxChars)
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
   // QA-022: a count stated only in prose ("5-slide carousel") still wins over the preset default.
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
@@ -725,6 +728,7 @@ async function prepareInputFromArgs(
     formatIntent = {
       modality,
       description,
+      ...(instructions ? { instructions } : {}),
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
