@@ -484,16 +484,32 @@ export function createAgentToolRegistry(
         voice_slug: z.string().trim().min(1).max(200).describe('An active video voice slug.'),
         article_id: id('Optional backing research article ID for source citations').optional(),
       }).meta({
-        allOf: [
-          {
-            if: { properties: { avatar_source: { const: 'preset' } }, required: ['avatar_source'] },
-            then: { required: ['preset_id'] },
-          },
-          {
-            if: { properties: { avatar_source: { const: 'generated' } }, required: ['avatar_source'] },
-            then: { required: ['portrait_url'] },
-          },
-        ],
+        // NO TOP-LEVEL `allOf` HERE — IT TOOK PRODUCTION CHAT DOWN.
+        //
+        // This shipped as a top-level `allOf` of two if/thens on 2026-08-19 and every model call
+        // in every workspace died on its first step: Anthropic rejects the whole request with
+        // `input_schema does not support oneOf, allOf, or anyOf at the top level` when one of those
+        // sits alongside `type: 'object'` and `properties`. The tool set is sent as ONE payload, so
+        // a single bad schema fails every call, not just this tool's.
+        //
+        // Probed against the live provider (2026-08-19): top-level `if`/`then` PASSES, `if/then/else`
+        // PASSES, the same keywords NESTED inside a property PASS, and a bare `{oneOf: […]}` with no
+        // sibling `type`/`properties` PASSES — which is why the old discriminated union survived for
+        // weeks. Only the top-level-alongside-properties form is rejected.
+        //
+        // The nested if/then inside `else` is what a flat `else: { required: ['portrait_url'] }`
+        // cannot do: a call that omits `avatar_source` entirely falls into `else`, and a flat one
+        // would answer it with advice about `portrait_url` — a field for a source it never chose.
+        // Nested, that call is told about `avatar_source`, which is the thing that is missing.
+        //
+        // `scripts/check-tool-schemas-against-provider.ts` is the only check that can see this
+        // class; ajv accepts all of these happily.
+        if: { properties: { avatar_source: { const: 'preset' } }, required: ['avatar_source'] },
+        then: { required: ['preset_id'] },
+        else: {
+          if: { properties: { avatar_source: { const: 'generated' } }, required: ['avatar_source'] },
+          then: { required: ['portrait_url'] },
+        },
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
       maxCredits: calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),

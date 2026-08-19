@@ -85,6 +85,34 @@ describe('tool schema wire contract', () => {
     }
   })
 
+  it('emits no TOP-LEVEL oneOf/allOf/anyOf beside properties — the shape that took chat down', () => {
+    /**
+     * 2026-08-19, ~10 minutes of total chat outage in every workspace. `generate_avatar` shipped a
+     * top-level `allOf` of two if/thens; Anthropic answered every request with
+     * `input_schema does not support oneOf, allOf, or anyOf at the top level` and the turn died on
+     * its first step with zero recorded steps. The tool set is sent as ONE payload, so a single bad
+     * schema fails every call in the app, not just its own tool's.
+     *
+     * NOTHING IN THE REPO COULD SEE IT. ajv compiles all of these happily, and ajv is what the
+     * suite above reproduces — but the SDK's validator is the SECOND validator a schema has to pass.
+     * The model provider validates it first, and is stricter.
+     *
+     * Probed against the live provider, so this guard is exactly as wide as the real rule and no
+     * wider: top-level `if`/`then` PASSES, `if/then/else` PASSES, all three keywords NESTED inside a
+     * property PASS, and a bare `{oneOf: […]}` with no sibling `type`/`properties` PASSES — which is
+     * why the old discriminated union survived for weeks and read as safe precedent. Only the
+     * alongside-`properties` form is rejected. `scripts/check-tool-schemas-against-provider.ts`
+     * re-confirms it against the real API on demand.
+     */
+    for (const registration of AGENT_TOOL_REGISTRY) {
+      const schema = asSchema(registration.inputSchema).jsonSchema as Record<string, unknown>
+      if (!schema.properties) continue
+      for (const keyword of ['oneOf', 'allOf', 'anyOf']) {
+        expect(schema[keyword], `${registration.name} has a top-level ${keyword}`).toBeUndefined()
+      }
+    }
+  })
+
   it('emits no keyword the bundled ajv cannot honour', () => {
     for (const registration of AGENT_TOOL_REGISTRY) {
       const serialized = JSON.stringify(asSchema(registration.inputSchema).jsonSchema)
