@@ -2,6 +2,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { Toaster } from 'sonner'
 import { DashboardNav } from '@/components/dashboard/DashboardNav'
+import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { DashboardHeader } from '@/components/dashboard/DashboardHeader'
 import { DashboardRouteGuard } from '@/components/dashboard/DashboardRouteGuard'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
@@ -70,6 +71,8 @@ export default async function DashboardLayout({
           </CreditBalanceProvider>
         </CreditBalanceErrorBoundary>
       </div>
+
+      <MobileTabBar isStaff={isStaff} />
 
       <DashboardRouteGuard isUnlocked={isUnlocked} />
 
