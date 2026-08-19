@@ -6,10 +6,18 @@ import {
   insertDreamedPreference,
   loadChatPreferences,
   loadRecentUserMessages,
+  loadWorkspaceConversationsForNap,
   upsertExplicitPreference,
+  WORKSPACE_PASSIVE_SCAN_CAP,
 } from './store'
 import { createServiceClient } from '@/lib/supabase/service'
-import type { PreferenceNapInput, RecordExplicitResult } from './types'
+import type {
+  PreferenceNapInput,
+  RecordExplicitResult,
+  WorkspacePassiveScanKeep,
+  WorkspacePassiveScanResult,
+  WorkspacePassiveScanThread,
+} from './types'
 
 export type PreferenceNapResult =
   | { status: 'skipped'; reason: string; window?: string[] }
@@ -100,6 +108,83 @@ async function runPassiveNap(input: PreferenceNapInput): Promise<PreferenceNapRe
     rule_text: distilled.rule_text,
     signature: distilled.signature,
     source: 'dreamed',
+  }
+}
+
+/**
+ * Staff Config check: glance every open thread (newest first). Chat-turn nap
+ * still uses runPreferenceNap on the current conversation only.
+ */
+export async function scanWorkspacePassiveNap(input: {
+  workspaceId: string
+  actorUserId: string
+  dryRun?: boolean
+}): Promise<WorkspacePassiveScanResult> {
+  const client = await createServiceClient()
+  const listed = await loadWorkspaceConversationsForNap(
+    client,
+    input.workspaceId,
+    WORKSPACE_PASSIVE_SCAN_CAP + 1,
+  )
+  const capped = listed.length > WORKSPACE_PASSIVE_SCAN_CAP
+  const conversations = listed.slice(0, WORKSPACE_PASSIVE_SCAN_CAP)
+  const existing = await loadChatPreferences(client, input.workspaceId)
+  const signatures = existing.map((pref) => pref.signature)
+  const keeps: WorkspacePassiveScanKeep[] = []
+  const threads: WorkspacePassiveScanThread[] = []
+  let empty = 0
+
+  for (const conversation of conversations) {
+    const window = await loadRecentUserMessages(client, conversation.id)
+    if (window.length === 0) {
+      empty += 1
+      threads.push({
+        conversationId: conversation.id,
+        title: conversation.title,
+        keep: false,
+        rule_text: '',
+        signature: '',
+        drop_reason: 'empty_window',
+      })
+      continue
+    }
+
+    const distilled = await distillPassivePreference(window, signatures)
+    threads.push({
+      conversationId: conversation.id,
+      title: conversation.title,
+      keep: distilled.keep,
+      rule_text: distilled.rule_text,
+      signature: distilled.signature,
+      drop_reason: distilled.drop_reason,
+    })
+    if (!distilled.keep) continue
+
+    signatures.push(distilled.signature)
+    keeps.push({
+      conversationId: conversation.id,
+      title: conversation.title,
+      rule_text: distilled.rule_text,
+      signature: distilled.signature,
+    })
+    if (input.dryRun) continue
+
+    await insertDreamedPreference(client, {
+      workspaceId: input.workspaceId,
+      actorUserId: input.actorUserId,
+      conversationId: conversation.id,
+      ruleText: distilled.rule_text,
+      signature: distilled.signature,
+    })
+  }
+
+  return {
+    status: 'scanned',
+    checked: conversations.length,
+    empty,
+    capped,
+    keeps,
+    threads,
   }
 }
 

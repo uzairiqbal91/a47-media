@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { runPreferenceNap } from './run-nap'
+import { runPreferenceNap, scanWorkspacePassiveNap } from './run-nap'
 import { listChatPreferences } from './store'
 import { createServiceClient } from '@/lib/supabase/service'
 
@@ -63,6 +63,20 @@ describe.skipIf(!live)('live xyz-2 preference nap', () => {
       expect(result.window.length).toBeGreaterThan(0)
       expect(result.source).toBe('dreamed')
     }
+    expect(after.map((row) => row.id).sort()).toEqual(before.map((row) => row.id).sort())
+  })
+
+  it('scans every open xyz-2 thread without writing', async () => {
+    const before = await listChatPreferences(await createServiceClient(), XYZ2)
+    const result = await scanWorkspacePassiveNap({
+      workspaceId: XYZ2,
+      actorUserId: ACTOR,
+      dryRun: true,
+    })
+    const after = await listChatPreferences(await createServiceClient(), XYZ2)
+    expect(result.status).toBe('scanned')
+    expect(result.checked).toBeGreaterThanOrEqual(2)
+    expect(result.threads.length).toBe(result.checked)
     expect(after.map((row) => row.id).sort()).toEqual(before.map((row) => row.id).sort())
   })
 })

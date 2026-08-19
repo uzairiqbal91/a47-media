@@ -62,7 +62,7 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
     }
   }
 
-  const checkLatest = async () => {
+  const checkAll = async () => {
     setChecking(true)
     setLastCheck(null)
     try {
@@ -78,6 +78,9 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
       }
       const result = data.result as {
         status?: string
+        checked?: number
+        capped?: boolean
+        keeps?: Array<{ rule_text: string }>
         keep?: boolean
         reason?: string
         drop_reason?: string
@@ -88,7 +91,19 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
         toast.error('Check returned nothing')
         return
       }
-      if (result.status === 'preview' && result.keep && result.rule_text) {
+      if (result.status === 'scanned') {
+        const n = result.checked ?? 0
+        const capNote = result.capped ? ' (newest 20)' : ''
+        const keeps = Array.isArray(result.keeps) ? result.keeps : []
+        if (keeps.length > 0) {
+          const lines = keeps.map((item) => item.rule_text).filter(Boolean).join(' · ')
+          setLastCheck(`Checked ${n} chats${capNote}. Would save: ${lines}`)
+          toast.success('Quiet check found a desk habit')
+        } else {
+          setLastCheck(`Checked ${n} chats${capNote}. Nothing new to save.`)
+          toast.success(`Quiet check ran on ${n} chats — no new habit`)
+        }
+      } else if (result.status === 'preview' && result.keep && result.rule_text) {
         setLastCheck(`Would save (${result.source}): ${result.rule_text}`)
         toast.success('Quiet check found a desk habit')
       } else if (result.status === 'preview') {
@@ -124,15 +139,15 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
           size="sm"
           variant="outline"
           disabled={checking}
-          onClick={() => void checkLatest()}
+          onClick={() => void checkAll()}
         >
-          {checking ? 'Checking…' : 'Check latest chat'}
+          {checking ? 'Checking…' : 'Check all chats'}
         </Button>
         {lastCheck ? (
           <p className="font-sans text-xs text-muted-foreground">{lastCheck}</p>
         ) : (
           <p className="font-sans text-xs text-muted-foreground">
-            Looks at the newest thread. Does not wait for 4 messages. Does not write.
+            Looks at every open thread. Does not wait for 4 messages. Does not write.
           </p>
         )}
       </div>

@@ -173,21 +173,39 @@ export async function loadRecentUserMessages(
     .filter(Boolean)
 }
 
+/** Newest-created open threads. Caps Haiku calls on the Config scan. */
+export const WORKSPACE_PASSIVE_SCAN_CAP = 20
+
+export async function loadWorkspaceConversationsForNap(
+  client: SupabaseClient,
+  workspaceId: string,
+  limit = WORKSPACE_PASSIVE_SCAN_CAP,
+): Promise<Array<{ id: string; title: string | null }>> {
+  const { data, error } = await client
+    .from('agent_conversations')
+    .select('id, title')
+    .eq('workspace_id', workspaceId)
+    .is('archived_at', null)
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (error) throw error
+  return (data ?? []).map((row) => ({
+    id: String(row.id),
+    title: row.title ? String(row.title) : null,
+  }))
+}
+
 export async function loadLatestWorkspaceConversationId(
   client: SupabaseClient,
   workspaceId: string,
 ): Promise<string | null> {
-  const { data, error } = await client
-    .from('agent_conversations')
-    .select('id')
-    .eq('workspace_id', workspaceId)
-    .is('archived_at', null)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-
-  if (error || !data?.id) return null
-  return String(data.id)
+  try {
+    const rows = await loadWorkspaceConversationsForNap(client, workspaceId, 1)
+    return rows[0]?.id ?? null
+  } catch {
+    return null
+  }
 }
 
 export async function conversationBelongsToWorkspace(

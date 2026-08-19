@@ -1,6 +1,6 @@
 import { writeFileSync } from 'node:fs'
 
-import { runPreferenceNap } from '@/lib/chat-preferences/run-nap'
+import { runPreferenceNap, scanWorkspacePassiveNap } from '@/lib/chat-preferences/run-nap'
 import { listChatPreferences } from '@/lib/chat-preferences/store'
 import { createServiceClient } from '@/lib/supabase/service'
 
@@ -35,8 +35,13 @@ async function main() {
     kind: 'passive',
     dryRun: true,
   })
+  const scanAll = await scanWorkspacePassiveNap({
+    workspaceId: XYZ2,
+    actorUserId: ACTOR,
+    dryRun: true,
+  })
   const after = await listChatPreferences(await createServiceClient(), XYZ2)
-  const report = { before, explicitKeep, explicitDrop, passive, after }
+  const report = { before, explicitKeep, explicitDrop, passive, scanAll, after }
   writeFileSync('/opt/cursor/artifacts/xyz2_nap_probe.json', JSON.stringify(report, null, 2))
   console.log(JSON.stringify(report, null, 2))
 }

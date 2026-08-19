@@ -6,7 +6,7 @@ import {
   createStaffWorkspaceSession,
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
-import { runPreferenceNap } from '@/lib/chat-preferences/run-nap'
+import { runPreferenceNap, scanWorkspacePassiveNap } from '@/lib/chat-preferences/run-nap'
 import {
   conversationBelongsToWorkspace,
   loadLatestWorkspaceConversationId,
@@ -26,11 +26,15 @@ const bodySchema = z.strictObject({
   candidate: z.string().min(1).max(10_000).optional(),
 })
 
+/** Sequential Haiku per open thread. Cap is 20; 15s each worst case. */
+export const maxDuration = 300
+
 /**
  * POST /api/clients/[workspaceId]/chat-preferences/nap
  *
  * Staff-only force-run of the preference nap so we can check Memory without
  * waiting for the 4th chat message. Chat still does not wait; this is Config-only.
+ * Passive with no conversationId scans every open thread (newest first).
  */
 export async function POST(req: NextRequest, { params }: Params) {
   const { workspaceId } = await params
@@ -57,7 +61,24 @@ export async function POST(req: NextRequest, { params }: Params) {
   }
 
   const { kind, dryRun } = parsed.data
-  let conversationId = parsed.data.conversationId ?? null
+  const requestedConversationId = parsed.data.conversationId ?? null
+
+  if (kind === 'passive' && !requestedConversationId) {
+    try {
+      const result = await scanWorkspacePassiveNap({
+        workspaceId,
+        actorUserId: user.id,
+        dryRun: dryRun === true,
+      })
+      return NextResponse.json({ result })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Nap failed'
+      console.error('[chat-preferences] nap scan error:', message)
+      return NextResponse.json({ error: 'Failed to run preference check' }, { status: 500 })
+    }
+  }
+
+  let conversationId = requestedConversationId
   if (conversationId) {
     const owned = await conversationBelongsToWorkspace(session.client, {
       workspaceId,

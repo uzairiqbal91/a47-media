@@ -26,6 +26,32 @@ export interface PreferenceNapInput {
   dryRun?: boolean
 }
 
+export interface WorkspacePassiveScanKeep {
+  conversationId: string
+  title: string | null
+  rule_text: string
+  signature: string
+}
+
+export interface WorkspacePassiveScanThread {
+  conversationId: string
+  title: string | null
+  keep: boolean
+  rule_text: string
+  signature: string
+  drop_reason: string
+}
+
+/** Config "Check all chats": one pass per open thread, newest first. */
+export interface WorkspacePassiveScanResult {
+  status: 'scanned'
+  checked: number
+  empty: number
+  capped: boolean
+  keeps: WorkspacePassiveScanKeep[]
+  threads: WorkspacePassiveScanThread[]
+}
+
 export interface DistilledPreference {
   keep: boolean
   rule_text: string

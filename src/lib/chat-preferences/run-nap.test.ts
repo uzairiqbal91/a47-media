@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   insertDreamedPreference: vi.fn(),
   loadChatPreferences: vi.fn(),
   loadRecentUserMessages: vi.fn(),
+  loadWorkspaceConversationsForNap: vi.fn(),
 }))
 
 vi.mock('@/lib/supabase/service', () => ({
@@ -17,14 +18,19 @@ vi.mock('./distill', () => ({
   distillExplicitPreference: mocks.distillExplicitPreference,
   distillPassivePreference: mocks.distillPassivePreference,
 }))
-vi.mock('./store', () => ({
-  upsertExplicitPreference: mocks.upsertExplicitPreference,
-  insertDreamedPreference: mocks.insertDreamedPreference,
-  loadChatPreferences: mocks.loadChatPreferences,
-  loadRecentUserMessages: mocks.loadRecentUserMessages,
-}))
+vi.mock('./store', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./store')>()
+  return {
+    ...actual,
+    upsertExplicitPreference: mocks.upsertExplicitPreference,
+    insertDreamedPreference: mocks.insertDreamedPreference,
+    loadChatPreferences: mocks.loadChatPreferences,
+    loadRecentUserMessages: mocks.loadRecentUserMessages,
+    loadWorkspaceConversationsForNap: mocks.loadWorkspaceConversationsForNap,
+  }
+})
 
-import { recordExplicitPreference, runPreferenceNap } from './run-nap'
+import { recordExplicitPreference, runPreferenceNap, scanWorkspacePassiveNap } from './run-nap'
 
 describe('runPreferenceNap', () => {
   beforeEach(() => {
@@ -222,5 +228,145 @@ describe('runPreferenceNap', () => {
       ],
     })
     expect(mocks.insertDreamedPreference).not.toHaveBeenCalled()
+  })
+
+  it('scans every open thread and skips empty ones without calling Haiku', async () => {
+    const emptyId = '44444444-4444-4444-8444-444444444444'
+    const linkedInId = '33333333-3333-4333-8333-333333333333'
+    const iceCreamId = '55555555-5555-4555-8555-555555555555'
+    mocks.loadWorkspaceConversationsForNap.mockResolvedValue([
+      { id: emptyId, title: 'Empty' },
+      { id: linkedInId, title: 'LinkedIn' },
+      { id: iceCreamId, title: 'Ice cream' },
+    ])
+    mocks.loadChatPreferences.mockResolvedValue([
+      { id: 'p1', rule_text: 'Default to LinkedIn carousel.', signature: 'default_format_linkedin', source: 'explicit' },
+    ])
+    mocks.loadRecentUserMessages.mockImplementation(async (_client: unknown, conversationId: string) => {
+      if (conversationId === emptyId) return []
+      if (conversationId === linkedInId) {
+        return ['From now on, always default to LinkedIn carousel.']
+      }
+      return ['can you remember that I like ice cream?']
+    })
+    mocks.distillPassivePreference.mockImplementation(async (window: string[]) => {
+      if (window[0]?.includes('ice cream')) {
+        return { keep: false, rule_text: '', signature: '', drop_reason: 'personal' }
+      }
+      return {
+        keep: false,
+        rule_text: '',
+        signature: '',
+        drop_reason: 'already captured as default_format_linkedin',
+      }
+    })
+
+    const result = await scanWorkspacePassiveNap({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      actorUserId: '22222222-2222-4222-8222-222222222222',
+      dryRun: true,
+    })
+
+    expect(result).toMatchObject({
+      status: 'scanned',
+      checked: 3,
+      empty: 1,
+      capped: false,
+      keeps: [],
+    })
+    expect(result.threads).toHaveLength(3)
+    expect(result.threads[0]).toMatchObject({ conversationId: emptyId, drop_reason: 'empty_window' })
+    expect(mocks.distillPassivePreference).toHaveBeenCalledTimes(2)
+    expect(mocks.insertDreamedPreference).not.toHaveBeenCalled()
+  })
+
+  it('accumulates a kept signature so a later thread cannot re-keep it', async () => {
+    const firstId = '33333333-3333-4333-8333-333333333333'
+    const secondId = '55555555-5555-4555-8555-555555555555'
+    mocks.loadWorkspaceConversationsForNap.mockResolvedValue([
+      { id: firstId, title: 'A' },
+      { id: secondId, title: 'B' },
+    ])
+    mocks.loadChatPreferences.mockResolvedValue([])
+    mocks.loadRecentUserMessages.mockResolvedValue(['Always use LinkedIn carousel.'])
+    mocks.distillPassivePreference
+      .mockResolvedValueOnce({
+        keep: true,
+        rule_text: 'Default to LinkedIn carousel.',
+        signature: 'default_format_linkedin',
+        drop_reason: '',
+      })
+      .mockResolvedValueOnce({
+        keep: false,
+        rule_text: '',
+        signature: '',
+        drop_reason: 'novel',
+      })
+
+    const result = await scanWorkspacePassiveNap({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      actorUserId: '22222222-2222-4222-8222-222222222222',
+      dryRun: true,
+    })
+
+    expect(result.keeps).toEqual([
+      {
+        conversationId: firstId,
+        title: 'A',
+        rule_text: 'Default to LinkedIn carousel.',
+        signature: 'default_format_linkedin',
+      },
+    ])
+    expect(mocks.distillPassivePreference).toHaveBeenNthCalledWith(
+      2,
+      ['Always use LinkedIn carousel.'],
+      ['default_format_linkedin'],
+    )
+    expect(mocks.insertDreamedPreference).not.toHaveBeenCalled()
+  })
+
+  it('writes kept lines when the workspace scan is not a dry run', async () => {
+    mocks.loadWorkspaceConversationsForNap.mockResolvedValue([
+      { id: '33333333-3333-4333-8333-333333333333', title: 'A' },
+    ])
+    mocks.loadChatPreferences.mockResolvedValue([])
+    mocks.loadRecentUserMessages.mockResolvedValue(['Always use British spelling.'])
+    mocks.distillPassivePreference.mockResolvedValue({
+      keep: true,
+      rule_text: 'Use British spelling.',
+      signature: 'spelling_british',
+      drop_reason: '',
+    })
+    mocks.insertDreamedPreference.mockResolvedValue('recorded')
+
+    const result = await scanWorkspacePassiveNap({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      actorUserId: '22222222-2222-4222-8222-222222222222',
+    })
+
+    expect(result.keeps).toHaveLength(1)
+    expect(mocks.insertDreamedPreference).toHaveBeenCalledTimes(1)
+  })
+
+  it('caps the workspace scan at 20 threads', async () => {
+    mocks.loadWorkspaceConversationsForNap.mockResolvedValue(
+      Array.from({ length: 21 }, (_, index) => ({
+        id: `c${index}`,
+        title: `T${index}`,
+      })),
+    )
+    mocks.loadChatPreferences.mockResolvedValue([])
+    mocks.loadRecentUserMessages.mockResolvedValue([])
+
+    const result = await scanWorkspacePassiveNap({
+      workspaceId: '11111111-1111-4111-8111-111111111111',
+      actorUserId: '22222222-2222-4222-8222-222222222222',
+      dryRun: true,
+    })
+
+    expect(result.checked).toBe(20)
+    expect(result.capped).toBe(true)
+    expect(result.empty).toBe(20)
+    expect(mocks.distillPassivePreference).not.toHaveBeenCalled()
   })
 })
