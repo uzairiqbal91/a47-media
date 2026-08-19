@@ -69,17 +69,16 @@ const attachment = `${TRANSIENT_ATTACHMENT_BUCKET}/${WS}/att-1.png`
 
 describe('U2 — tool schema', () => {
   it('generate_full_pipeline exposes an OPTIONAL reference_images array', () => {
-    // ENG-343 flattened the discriminated union, so there is one shape to check instead of a
-    // branch per modality — the same assertion, with nowhere left for it to be true on one arm only.
     const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
-    const parameters = def!.function.parameters as {
-      oneOf?: unknown
+    const variants = def!.function.parameters.oneOf as Array<{
       properties: Record<string, { type: string }>
       required: string[]
+    }>
+    expect(variants).not.toHaveLength(0)
+    for (const variant of variants) {
+      expect(variant.properties.reference_images.type).toBe('array')
+      expect(variant.required).not.toContain('reference_images')
     }
-    expect(parameters.oneOf).toBeUndefined()
-    expect(parameters.properties.reference_images.type).toBe('array')
-    expect(parameters.required).not.toContain('reference_images')
   })
 })
 

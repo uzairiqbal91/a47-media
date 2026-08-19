@@ -705,14 +705,18 @@ export async function executeAgentTool(
       )
     }
 
-    // ENG-343 — a `format` → `modality` / `infographic` → `image` normalization stood here and
-    // could never fire. `generate_full_pipeline`'s schema serializes with
-    // `additionalProperties: false` and a closed four-value `modality` enum, so ajv rejects both
-    // spellings on the far side of the durable step, before anything reaches this line. No test used
-    // it either. It read like a live compatibility shim for a wire contract that has not accepted
-    // those values since #369, which is worse than nothing when the next reader is deciding what the
-    // tool actually takes.
-    const parsedArgs = registration.inputSchema.safeParse(args)
+    const rawPipelineModality = toolName === 'generate_full_pipeline'
+      ? args.modality ?? args.format
+      : undefined
+    const argsForValidation = toolName === 'generate_full_pipeline' && rawPipelineModality != null
+      ? {
+          ...args,
+          modality: String(rawPipelineModality).toLowerCase() === 'infographic'
+            ? 'image'
+            : String(rawPipelineModality).toLowerCase(),
+        }
+      : args
+    const parsedArgs = registration.inputSchema.safeParse(argsForValidation)
     if (!parsedArgs.success) {
       return finalizeToolFailure(
         registration,
@@ -1347,16 +1351,6 @@ async function executeGenerateFullPipeline(
   const formatDescription = String(args.format_description ?? '')
     .trim()
     .slice(0, INTENT_BOUNDS.descriptionMaxChars)
-  // ENG-343 — the craft direction, bounded for the same reason the description is.
-  //
-  // This is the SECOND place a `formatIntent` is built. Production chat does not reach it for
-  // `generate_full_pipeline`: the tool is `external_effect`, so `agent-tool-adapters.ts` routes it
-  // to the durable executor and `prepareInputFromArgs` in `effects/handlers/content.ts` builds the
-  // intent instead. Threaded here anyway — a field present on one construction site and absent on
-  // the other is precisely how craft direction went missing in the first place.
-  const craftInstructions = String(args.instructions ?? '')
-    .trim()
-    .slice(0, INTENT_BOUNDS.instructionsMaxChars)
   if (!formatDescription) {
     return {
       success: false,
@@ -1449,7 +1443,6 @@ async function executeGenerateFullPipeline(
     formatIntent = {
       modality,
       description: formatDescription,
-      ...(craftInstructions ? { instructions: craftInstructions } : {}),
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
     }
@@ -1490,7 +1483,6 @@ async function executeGenerateFullPipeline(
     formatIntent = {
       modality,
       description: formatDescription,
-      ...(craftInstructions ? { instructions: craftInstructions } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
       ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
       ...(modality === 'carousel' && carouselStyleMismatchAcknowledged

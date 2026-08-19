@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
@@ -324,50 +321,6 @@ describe('production agent tool registry', () => {
       text_kind: 'article',
       format_description: '   ',
     }).success).toBe(false)
-  })
-
-  /**
-   * ENG-343 R3 — the description, the serialized schema and the system prompt must tell ONE story.
-   *
-   * They did not. The description opened with "(select angle, storyboard, generate)", inviting an
-   * `angle` field that has never existed on any tool in the registry; it named neither `text_kind`
-   * nor modality's four values; and the only `text_kind` explanation the model ever saw was one
-   * sentence in the system prompt plus a `.describe()` buried inside a `oneOf` branch. ajv surfaces
-   * neither key names nor allowed values in its errors, so whatever these two do not say is
-   * something the model has to guess at from a nameless rejection — 11 times, in the worst run.
-   */
-  it('states the whole generate_full_pipeline contract in the description the model reads', () => {
-    const { description } = getAgentToolRegistration('generate_full_pipeline')!
-
-    expect(description).toContain('text_kind')
-    expect(description).toContain('instructions')
-    for (const modality of ['text', 'carousel', 'image', 'audio']) {
-      expect(description, modality).toContain(`"${modality}"`)
-    }
-    // The phrase that invited the invented field, and the correction that replaces it.
-    expect(description).not.toMatch(/select angle/i)
-    expect(description).toMatch(/no separate angle parameter/i)
-  })
-
-  it('says the same thing in the system prompt, which is the other half of what the model reads', () => {
-    // Read from source: `buildAgentSystemPrompt` needs a workspace, a brand kit and a lens, and the
-    // sentence under test is a static line in the template. A drift between these two is invisible
-    // until a live run pays for it.
-    const source = readFileSync(join(process.cwd(), 'src/lib/agent/workspace-context.ts'), 'utf8')
-    const line = source.split('\n').find((candidate) =>
-      candidate.includes('generate_full_pipeline is FREE-FORM'))!
-
-    expect(line).toBeDefined()
-    expect(line).toContain('text_kind')
-    expect(line).toMatch(/text \| carousel \| image \| audio/)
-    // Not merely "the word appears": the prompt has to route craft direction to the field BY NAME
-    // and say there is no other home for it, which is the claim the description also makes.
-    expect(line).toMatch(/in\s+\\`instructions\\`/)
-    expect(line).toMatch(/no separate angle parameter/i)
-    // The collision that produced `modality: "article"` — stated in both places, or in neither.
-    expect(line).toMatch(/"article" is a text_kind/)
-    expect(getAgentToolRegistration('generate_full_pipeline')!.description)
-      .toMatch(/"article" is a text_kind/)
   })
 
   it('keeps workflow tool inputs free of unsupported JSON Schema formats', () => {

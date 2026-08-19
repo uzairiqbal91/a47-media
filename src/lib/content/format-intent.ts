@@ -98,16 +98,6 @@ export interface FormatIntent {
   description: string
   /** Structured text purpose; absent on legacy runs and irrelevant to non-text modalities. */
   textKind?: TextKind
-  /**
-   * ENG-343 — the operator's craft direction (angle, tone, structure, hook, reading level),
-   * distinct from `description`, which says WHAT to produce rather than HOW to write it.
-   *
-   * Two production runs proved these are different facts: the agent had only `format_description`
-   * to write into, so a paragraph of direction either got rejected as an invented field or was
-   * dropped to make a call validate. The stored intents show the residue — one line of "what",
-   * nothing of "how".
-   */
-  instructions?: string
   /** Optional length target for text (words) — drives maxTokens + prompt guidance. */
   words?: number
   /** Optional carousel slide target (Stage 2). */
@@ -189,8 +179,6 @@ export function presetSpecNameForMediaModality(
 export const INTENT_BOUNDS = {
   /** Longest honored format description; keeps prompts and metadata sane. */
   descriptionMaxChars: 1000,
-  /** Longest honored craft direction. Matches `instructions`' own schema cap on the tool. */
-  instructionsMaxChars: 2000,
   /** Keeps the words prompt line consistent with getFreeformTextMaxTokens's 16384-token cap. */
   maxWords: 9000,
   /** Matches the carousel render clamp. */
@@ -239,13 +227,6 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
       ? raw.description.trim().slice(0, INTENT_BOUNDS.descriptionMaxChars)
       : ''
   if (!description) return undefined
-  // Clamped HERE, not only at the executor: `runs.metadata` is client-writable under
-  // `runs_update_own`, so a workspace member can put anything in this key and it flows straight
-  // into a writer prompt. Same reason `description` is clamped two lines up.
-  const instructions =
-    typeof raw.instructions === 'string'
-      ? raw.instructions.trim().slice(0, INTENT_BOUNDS.instructionsMaxChars)
-      : ''
   const words = clampIntentInt(raw.words, INTENT_BOUNDS.maxWords)
   const slides = clampIntentInt(raw.slides, INTENT_BOUNDS.maxSlides)
   const seconds = clampIntentInt(raw.seconds, INTENT_BOUNDS.maxSeconds)
@@ -266,7 +247,6 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   return {
     modality: raw.modality,
     description,
-    ...(instructions ? { instructions } : {}),
     ...(textKind ? { textKind } : {}),
     ...(words ? { words } : {}),
     ...(slides ? { slides } : {}),
@@ -278,18 +258,6 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
     ...(seconds ? { seconds } : {}),
   }
-}
-
-/**
- * The operator's craft direction as a prompt block, or '' when they gave none.
- *
- * Every generation arm renders it the same way on purpose: four hand-rolled variants would be four
- * chances for one arm to label operator direction as something the model may overrule.
- */
-export function operatorDirectionBlock(intent: FormatIntent | undefined): string {
-  return intent?.instructions
-    ? `\n## OPERATOR DIRECTION (how to write it — follow this)\n${intent.instructions}\n`
-    : ''
 }
 
 /** The `format_specs.format` category for a media preset's category lookup fallback. */

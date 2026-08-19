@@ -63,35 +63,6 @@ export const agentTaskEventMetadataSchema = z.strictObject({
     toolCalls: z.number().int().min(0).max(1000),
     toolResults: z.number().int().min(0).max(1000),
   }).optional(),
-  /**
-   * ENG-343 — `tool_input_rejected`, and DELIBERATELY NOT in `agentMessageMetadataSchema`.
-   *
-   * The three keys above were declared in the base schema on purpose, because a step's metadata
-   * goes to both stores. These do not: a schema rejection is telemetry with no chat surface, and
-   * widening a browser-readable chat schema for keys no message will ever carry is the mistake in
-   * the other direction. One payload, two strict schemas — declare in the one that receives it.
-   *
-   * NAMES ONLY. The SDK's model-facing error text embeds the entire rejected input, so it is never
-   * stored here and never logged; `tool-input-rejections.ts` extracts key names from the ajv
-   * fragment alone. The bounds are encoded rather than assumed because a model-INVENTED key name is
-   * itself model-authored text arriving in a row the workspace can read.
-   */
-  offendingKeys: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
-  /** 1-based, per tool, within the turn — how many blind retries the model actually burned. */
-  attempt: z.number().int().min(1).max(100).optional(),
-  /** The arguments were not valid JSON, so no field list exists to record. */
-  inputUnparsed: z.boolean().optional(),
-  /** A key name was over 64 chars, or there were more than 20 of them. */
-  keysTruncated: z.boolean().optional(),
-  /**
-   * The turn's steps carried the rejection fingerprint but the message scan found nothing.
-   *
-   * Emitted rather than skipped so a reworded SDK error message shows up as a loud discrepancy
-   * instead of as a run of clean zeros that reads exactly like success.
-   */
-  couldNotObserve: z.boolean().optional(),
-  /** How many steps showed the fingerprint, when the scan could not explain them. */
-  fingerprintSteps: z.number().int().min(0).max(100).optional(),
 })
 
 const nonBlankString = (max: number) => z.string().min(1).max(max)

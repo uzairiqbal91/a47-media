@@ -44,20 +44,9 @@
  * forever. Tasks sat at `running` with zero steps, in every workspace. `tools` survives the same
  * trip only because the SDK knows how to rehydrate it; nothing else in the options does.
  *
- * So the rule is not "avoid this hook" — it is that no function may be added to a `WorkflowAgent`
- * option THAT THE SDK FORWARDS INTO THE `'use step'` CALL, and a local `npm run build` will not tell
- * you, because the failure is at runtime serialisation.
- *
- * The wider phrasing this replaces — "NO raw function may be added to the options" — is false, and
- * the boundary is exactly locatable. The SDK calls `doStreamStep(prompt, model, writable, tools,
- * options)` with `'use step'`, and `options` — argument index 4, which is why the error read
- * `.args[4].repairToolCall` — is the only one of them carrying agent options. `repairToolCall` is
- * in it. `stopWhen` and `onStepEnd` are not: they are read in the orchestrating generator, which
- * replays rather than serialising, and both are live in production today
- * (`stopWhen: isStepCount(15)` on the constructor, `onStepEnd` on `agent.stream()`).
- *
- * The distinction is worth the words. A rule that forbids what production already does gets
- * disbelieved as a whole, including the half that is load-bearing.
+ * So the rule is not "avoid this hook" — it is that NO raw function may be added to the
+ * `WorkflowAgent` options under this runtime, and a local `npm run build` will not tell you,
+ * because the failure is at runtime serialisation.
  *
  * The serialisation-safe route to the same outcome is the tool's OWN `inputSchema`, which already
  * makes that trip intact: widen the numeric fields to accept a numeric string and let

@@ -116,7 +116,7 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // (ENG-179) — it is only needed at render time, and keeping it here would leave one more await on
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
-import { readFormatIntent, clampSlideCount, operatorDirectionBlock } from '@/lib/content/format-intent'
+import { readFormatIntent, clampSlideCount } from '@/lib/content/format-intent'
 import { blogPostOutputSchema } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
 import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
@@ -505,7 +505,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 Output Format Specification:
 **FORMAT TYPE: ${formatType.toUpperCase()}** (Generate ${formatType}_structure in your response)
 Format Name: ${format.spec_name}
-Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${storyboardIntent?.instructions ? `\nOperator Direction (how to write it — follow this): ${storyboardIntent.instructions}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
+Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
 Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
 
 IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:
@@ -1003,9 +1003,7 @@ export async function generateContentForRun(
     // #369: the operator's free-form request, folded in as extra guidance on top
     // of the fixed carousel schema (the schema is non-negotiable — the native
     // renderer needs headline+body per slide).
-    const carouselFormatGuidance = intent
-      ? `## REQUESTED STYLE\n${intent.description}\n${operatorDirectionBlock(intent)}\n`
-      : ''
+    const carouselFormatGuidance = intent ? `## REQUESTED STYLE\n${intent.description}\n\n` : ''
     const selectedStyleRule = styleContract.source === 'selected_style'
       ? styleContract.reasonCode === 'partial_style_reference_adapted'
         ? `- The selected carousel reference is partial (${styleContract.selectedReferenceCount} of ${styleContract.referenceSlideCount} positions available). Use the available palette, typography, spacing, and semantic role evidence, and extrapolate missing positions. Do not claim exact position mapping.`
@@ -1210,7 +1208,7 @@ ${selectedStyleRule}
     // this block layers the operator's free-form request + duration as extra
     // guidance in the user prompt. Empty for legacy runs.
     const intentStyleBlock = intent
-      ? `\n## REQUESTED FORMAT & STYLE\n${intent.description}${intent.seconds ? ` (aim for about ${intent.seconds} seconds)` : ''}\n${operatorDirectionBlock(intent)}`
+      ? `\n## REQUESTED FORMAT & STYLE\n${intent.description}${intent.seconds ? ` (aim for about ${intent.seconds} seconds)` : ''}\n`
       : ''
 
     // ── ENG-275: EVERY text writer reads the evidence it will be judged against ────────────────────
@@ -1324,7 +1322,6 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 ## REQUESTED FORMAT
 ${intent.description}
 ${lengthLine}
-${operatorDirectionBlock(intent)}
 ${redLinesPromptBlock(brandContext)}
 ---
 
