@@ -24,8 +24,22 @@ import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-registry'
 
 export const TOOL_INPUT_REJECTED = 'tool_input_rejected'
 
-/** The SDK's own template: `Invalid input for tool ${toolName}: ${getErrorMessage(cause)}`. */
-const REJECTION_PREFIX = 'Invalid input for tool '
+/**
+ * The SDK's own template: `Invalid input for tool ${toolName}: ${getErrorMessage(cause)}`.
+ *
+ * MATCHED WITH `includes`, NOT `startsWith`, AND THAT IS THE WHOLE BUG THIS MODULE ONCE HAD.
+ * `createInvalidToolResult` writes `getErrorMessage(toolCall.error)` into the result, and that
+ * stringifies the error — so the value carries the error CLASS NAME first and the template second:
+ *
+ *   .message                    "Invalid input for tool X: AI_TypeValidationError: …"
+ *   what reaches the messages   "AI_InvalidToolInputError: Invalid input for tool X: …"
+ *
+ * A `startsWith` on the template matched nothing, every rejection was skipped, and production
+ * recorded `couldNotObserve` rows instead of named ones. Reading the SDK source did not show it;
+ * only running a real `WorkflowAgent` did — see `workflow-agent-rejection-seam.test.ts`, which is
+ * the only test here that produces this string rather than assuming it.
+ */
+const REJECTION_MARKER = 'Invalid input for tool '
 /**
  * `safeParseJSON` fails with one of two AI SDK error classes and the class name is in the message.
  * The SHAPE cannot tell them apart: a tool call whose arguments are not valid JSON reaches the
@@ -180,7 +194,7 @@ export function collectToolInputRejections(
       if (part.type !== 'tool-result') continue
 
       const text = errorText(part)
-      if (!text.startsWith(REJECTION_PREFIX)) continue
+      if (!text.includes(REJECTION_MARKER)) continue
 
       const call = callsById.get(toolCallId)
       const inputUnparsed = text.includes(JSON_PARSE_FAILURE)
