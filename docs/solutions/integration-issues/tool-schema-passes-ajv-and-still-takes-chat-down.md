@@ -85,11 +85,46 @@ never chose. Nested, that call is told about `avatar_source`, which is the thing
   schema may carry a top-level `oneOf`/`allOf`/`anyOf` beside `properties`. The guard is exactly as
   wide as the probed rule and no wider, so it does not forbid the three shapes that genuinely work.
 
+## The same mistake, twice in one day
+
+The rejection recorder that shipped alongside this had its own version of the identical error, found
+an hour later by the production probe.
+
+The recorder detects a rejected call by matching the error text the SDK writes into the conversation
+messages. The SDK source says that text comes from `InvalidToolInputError`, whose message template is
+`Invalid input for tool ${toolName}: …`, so the scan used `startsWith` on that template — and a unit
+test pinned `error.message.startsWith(…)`, which is true.
+
+Both were wrong, because `createInvalidToolResult` does not write `.message`. It writes
+`getErrorMessage(error)`, which **stringifies** the error and therefore prepends the class name:
+
+```
+.message                    "Invalid input for tool X: AI_TypeValidationError: …"
+what reaches the messages   "AI_InvalidToolInputError: Invalid input for tool X: …"
+```
+
+`startsWith` matched nothing. Every rejection was skipped, in production, silently — except that the
+recorder also emits a `couldNotObserve` row when the step telemetry shows a rejection the scan
+cannot explain, and that row is the only reason anyone found out.
+
+**Reading the source could not have caught it**, and nor could any hand-written fixture: the fixtures
+were written from the same source reading, so they agreed with the code and both were wrong together.
+What caught it was running a real `WorkflowAgent` against a stub model and reading the string it
+actually produced — `src/workflows/__tests__/workflow-agent-rejection-seam.test.ts`, the first test
+in this repo to construct a real agent rather than mock the workflow module.
+
 ## The transferable lesson
 
 When a change reaches an external service, "my test reproduces our validator exactly" is a statement
 about **our** half of the contract. Ask what the *other* side validates and whether anything checks
 it. Here the answer was nothing, and the cost was every workspace's chat.
+
+Both failures share a shape worth naming: **a faithful reproduction of the half you can see, and
+nothing at all for the half you cannot.** The ajv harness reproduced our validator byte-for-byte and
+never asked what the provider accepts. The rejection scan reproduced the SDK's source and never asked
+what the SDK emits. In both cases the test's fidelity is what made it feel sufficient. The cure is
+the same both times: at least one check that *executes the real thing* and reads the real output,
+however awkward it is to construct.
 
 Diagnosing it also depended on one habit worth keeping: a task that fails with `steps=[]` and a
 generic message has its real error only in the platform runtime log, never in the database. Go

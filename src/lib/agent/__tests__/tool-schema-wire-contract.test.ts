@@ -18,6 +18,7 @@
 import { createRequire } from 'node:module'
 
 import { asSchema, InvalidToolInputError } from 'ai'
+import { getErrorMessage } from '@ai-sdk/provider'
 import Ajv from 'ajv'
 import { describe, expect, it } from 'vitest'
 
@@ -337,17 +338,27 @@ describe('tool schema wire contract', () => {
   })
 
   describe('SDK shapes U3 parses', () => {
-    it('pins the error-text prefix the rejection scan keys on', () => {
-      // `createInvalidToolResult` puts `getErrorMessage(toolCall.error)` into an `error-text` tool
-      // result, and that error is an `InvalidToolInputError`. If the SDK ever rewords this template,
-      // the scan goes quiet — so the template is pinned here rather than assumed.
+    it('pins the error-text marker the rejection scan keys on — from getErrorMessage, not .message', () => {
+      /**
+       * THIS TEST USED TO ASSERT `.message.startsWith(…)` AND THAT IS WHY THE RECORDER SHIPPED
+       * BROKEN. The assertion was true and irrelevant: `createInvalidToolResult` does not write
+       * `.message` into the tool result, it writes `getErrorMessage(error)`, which stringifies the
+       * error and so prepends the class name. The scan's `startsWith` then matched nothing in
+       * production while this test stayed green.
+       *
+       * So the marker is asserted against the same call the SDK makes, and the scan matches with
+       * `includes`. The end-to-end proof lives in `workflow-agent-rejection-seam.test.ts`.
+       */
       const error = new InvalidToolInputError({
         toolName: 'generate_full_pipeline',
         toolInput: '{}',
         cause: new Error('data must have required property \'text_kind\''),
       })
+      const asWritten = getErrorMessage(error)
 
-      expect(error.message.startsWith('Invalid input for tool generate_full_pipeline: ')).toBe(true)
+      expect(asWritten.startsWith('Invalid input for tool ')).toBe(false)
+      expect(asWritten).toContain('AI_InvalidToolInputError')
+      expect(asWritten).toContain('Invalid input for tool generate_full_pipeline: ')
     })
 
     it('pins the two failure classes apart, since the message is the only signal', () => {
