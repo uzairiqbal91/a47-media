@@ -34,6 +34,13 @@ interface NewsRow {
   date: string
   source_type: string
   publisher_id: string | null
+  /**
+   * ENG-298 R1 — the search returns SOURCED articles only, so every fixture row here declares its
+   * sources. The sourced-only behaviour has its own suite
+   * (`__tests__/lib/agent/search-articles-sourcing.test.ts`); these rows carry one source so the
+   * filter/paging concerns this file owns stay the only variable.
+   */
+  sources: unknown
 }
 
 function escapeRegex(s: string): string {
@@ -101,15 +108,16 @@ function makeClient(fixture: NewsRow[]): SupabaseClient {
         return b
       }
       b.order = () => b
-      b.limit = () => b
       // capture for assertions
       ;(b as Record<string, unknown>).__state = { orGroups, get gteVal() { return gteVal } }
-      b.then = (resolve: (v: unknown) => unknown) => {
+      // ENG-298 R1/KTD1 — the executor pages with `.range()` now (it filters unsourced rows in app
+      // code and keeps reading until it has ten sourced matches), so the mock answers ranges.
+      b.range = (from: number, to: number) => {
         const rows = fixture.filter((row) => {
           if (gteVal && row.date < gteVal) return false
           return orGroups.every((group) => group.some((cond) => condMatches(cond, row)))
         })
-        return resolve({ data: rows.slice(0, 10), error: null })
+        return Promise.resolve({ data: rows.slice(from, to + 1), error: null })
       }
       return b
     },
@@ -119,6 +127,7 @@ function makeClient(fixture: NewsRow[]): SupabaseClient {
 beforeEach(() => vi.clearAllMocks())
 
 const TODAY = new Date().toISOString()
+const SOURCED = [{ url: 'https://reuters.com/a' }]
 
 describe('search_articles — light robust search', () => {
   it('matches an article whose query words are split across title and summary (fails title-only)', async () => {
@@ -130,6 +139,7 @@ describe('search_articles — light robust search', () => {
         date: TODAY,
         source_type: 'editorial',
         publisher_id: null,
+        sources: SOURCED,
       },
     ]
     const res = await executeAgentTool(
@@ -155,6 +165,7 @@ describe('search_articles — light robust search', () => {
         date: TODAY,
         source_type: 'user',
         publisher_id: 'someone-else',
+        sources: SOURCED,
       },
     ]
     const res = await executeAgentTool(
@@ -178,6 +189,7 @@ describe('search_articles — light robust search', () => {
         date: TODAY,
         source_type: 'user',
         publisher_id: USER_ID,
+        sources: SOURCED,
       },
     ]
     const res = await executeAgentTool(
@@ -193,8 +205,8 @@ describe('search_articles — light robust search', () => {
   it('escapes %/_ so they stay literal (no accidental wildcard / injection)', async () => {
     const fixture: NewsRow[] = [
       // Should NOT match "50%" — the % must be literal, not a wildcard that matches everything.
-      { news_id: 'wild', title: 'plain title', summary: 'plain summary', date: TODAY, source_type: 'editorial', publisher_id: null },
-      { news_id: 'lit', title: 'Up 50% today', summary: null, date: TODAY, source_type: 'editorial', publisher_id: null },
+      { news_id: 'wild', title: 'plain title', summary: 'plain summary', date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
+      { news_id: 'lit', title: 'Up 50% today', summary: null, date: TODAY, source_type: 'editorial', publisher_id: null, sources: SOURCED },
     ]
     const res = await executeAgentTool(
       'search_articles',

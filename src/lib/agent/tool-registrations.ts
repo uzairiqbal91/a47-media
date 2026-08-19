@@ -236,7 +236,9 @@ export function createAgentToolRegistry(
     register({
       name: 'search_articles',
       description:
-        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). Returns a list of matching articles.',
+        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). '
+        + 'Returns ONLY articles that carry at least one source: an unsourced library article can never back a piece, so it is never offered here. '
+        + 'Every result carries a `sourcing` block saying how many matches were withheld for missing sources — read it before telling the operator the library has nothing on a topic.',
       inputSchema: z.object({
         keywords: z.string().max(500).describe('Search keywords or topic'),
         recency_days: z.number().min(1).max(90).optional().default(7)

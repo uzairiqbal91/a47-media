@@ -332,3 +332,53 @@ describe('ENG-176 — the early social-only warning uses the gate’s own predic
     expect(hasNonSocialSource([{ url: 'https://reuters.com/a' }])).toBe(true)
   })
 })
+
+// ── ENG-298 R3 (AE2/AE3) — the provenance inheritance that ALREADY works, pinned ────────────────
+
+/**
+ * R3 exists because ENG-298 changes availability, not provenance: the text funnel and the media
+ * bridge already derive an output's sources and class from the backing article. Nothing here is a
+ * new behaviour — these are the pins that make a silent regression fail a test instead of shipping
+ * a `creative` piece built from a sourced article, which would reopen the hole from the other end.
+ */
+describe('ENG-298 R3 — article provenance inherits onto the output', () => {
+  const pipeline = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
+  const mediaBridgeCallers = readFileSync(join(process.cwd(), 'src/lib/agent/agent-tools.ts'), 'utf8')
+
+  it('AE2: a sourced editorial article classes factual, not creative', () => {
+    expect(derivePipelineContentClass('editorial', true, true)).toBe('factual')
+    // The other half of the same fact: strip the sources and it drops back to the ungated class.
+    // That is what makes cutting AVAILABILITY (R1/R2/R7) the load-bearing fix rather than the class.
+    expect(derivePipelineContentClass('editorial', false)).toBe('creative')
+  })
+
+  it('AE2: the text funnel copies the backing article’s sources onto the output row', () => {
+    // ONE array, read once from `news.sources` and written to `content_outputs.sources` — the same
+    // array the class derivation and the publish gate then see. A second read here is how the
+    // writer and the gate end up judging different sets (ENG-170).
+    expect(pipeline).toMatch(/let provenanceSources = normalizeSources\(news\?\.sources\)/)
+    expect(pipeline).toMatch(/insertPayload\.sources = provenanceSources/)
+    expect(pipeline).toMatch(/insertPayload\.research_derived = provenanceSources\.length > 0/)
+  })
+
+  it('AE2: the funnel derives content_class from the article’s source_type and that same array', () => {
+    const funnel = pipeline.split('insertPayload.content_class = derivePipelineContentClass(')[1]
+    expect(funnel).toBeDefined()
+    const args = funnel.split('\n  )')[0]
+    expect(args).toMatch(/source_type/)
+    expect(args).toMatch(/provenanceSources\.length > 0/)
+    expect(args).toMatch(/hasNonSocialSource\(provenanceSources\)/)
+  })
+
+  it('AE3: the media path threads the resolved sources and class into the bridge insert', () => {
+    // Both media callers pass what resolveArticleSources returned, rather than re-deriving a class
+    // from the tool arguments — the AE11 fail-open this guards.
+    const bridgeCalls = mediaBridgeCallers.split('linkGenerationToWorkspace(').slice(1)
+    expect(bridgeCalls.length).toBeGreaterThan(0)
+    for (const call of bridgeCalls) {
+      const payload = call.split('})')[0]
+      expect(payload).toMatch(/sources: provSources/)
+      expect(payload).toMatch(/contentClass/)
+    }
+  })
+})

@@ -181,6 +181,34 @@ export function normalizeSources(raw: unknown): Source[] {
   return out
 }
 
+/**
+ * ENG-298 KTD1 — does this `news` row carry any source at all? The ONE owner of that question.
+ *
+ * Every lane that reaches an article for new work (agent search, the podcast picker, the
+ * scheduled-automation picker, by-ID resolution, the watchdog's daily count) asks it, and they must
+ * all agree: a lane with its own idea of "sourced" is how 16,847 unsourced editorial rows stayed
+ * reachable while the class rule said the feed carried provenance.
+ *
+ * Applied in APP CODE after the fetch, never as a DB filter — no jsonb predicate in this repo can
+ * express it, because `news.sources` holds two shapes (live profile, 2026-08-19):
+ *
+ *   - jsonb ARRAY (29,224 rows) — the current shape. {@link normalizeSources} answers it, which also
+ *     drops junk entries, so an array of malformed objects reads as unsourced rather than sourced.
+ *   - jsonb STRING (519 rows) — Jan–Mar 2026 editorial rows storing ONE bare URL. `normalizeSources`
+ *     returns `[]` for these (it only walks arrays), so testing it alone would mark 506 genuinely
+ *     sourced rows unsourced. They were sourced when the audit counted them and they stay sourced
+ *     here; the emptiness test is on the trimmed string, matching the 13 empty-string rows that are
+ *     genuinely unsourced.
+ *
+ * Deliberately NOT a URL-validity test on the string arm: the audit's sourced/unsourced split — the
+ * number this whole plan is measured against — counted non-empty strings as sourced, and a stricter
+ * test here would silently re-classify rows nobody re-examined.
+ */
+export function articleHasSources(rawSources: unknown): boolean {
+  if (typeof rawSources === 'string') return rawSources.trim().length > 0
+  return normalizeSources(rawSources).length > 0
+}
+
 /** Display label for a source: publication name if we have one, else the hostname. */
 function sourceLabel(s: Source): string {
   const name = (s.source_name || s.title || '').trim()
