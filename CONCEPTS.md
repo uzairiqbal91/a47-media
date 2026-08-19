@@ -146,6 +146,11 @@ The fixed column list a publish surface loads a piece through before deciding wh
 
 Two rules follow, and they point in opposite directions for different columns. A column whose empty value means *permitted* must appear on every such list, because omitting it fails open in silence: the result is typically force-cast on arrival, which hides the omission from the type checker and from every test that does not ask the database. An **advisory** column — one that describes a piece's quality without licensing a refusal — must appear on none of them, and the more closely it resembles its gating neighbours (same table, same write, same guard) the more deliberately that has to be enforced, because the wrong action is the one that pattern-matches. The asymmetry is invisible in the schema, so it is carried by a test that fails when any undeclared reader names the column, and by a warning at each place a person sweeping for consistency would be standing. The decisive question for a new signal is whether anything can ever clear it: a signal nothing can clear must never be allowed to refuse, because there would be nothing that could later permit.
 
+### Refusal log
+The insert-only record of publish-gate refusals — one row per refusal from the sources gate or the claim check, on any refusing surface, naming which gate refused and whether the piece was backed by a library article. It exists because a refusal that leaves no trace cannot be measured, and the decision to hold or soften a gate then rests on estimates.
+
+It is observability, never authority: exactly one writer, zero gate readers (the advisory-column rule above, enforced by test), and the write is best-effort — a failed log write must never change the publish response it describes.
+
 ## Compliance gate
 
 ### Compliance gate
@@ -472,6 +477,13 @@ The failure mode where a piece is produced from evidence the operator did not su
 
 It is more dangerous than a visible refusal, which is why the two must not be traded off against each other. A refusal costs the operator a turn; a substitution costs them the ability to know what the piece was built on, and it is worst precisely where sourcing matters most — named people, health, casualties. Any surface that accepts a source therefore has to accept it *as* a source, and a path that can silently fall back to searching the topic is the defect rather than a graceful degradation.
 
+### Sourced article
+A library article that carries at least one usable citation, and therefore may back new work. The distinction is load-bearing because the library holds both kinds and the unsourced ones are the majority: an unsourced article stays readable, but every lane that reaches an article to write from it refuses to offer it.
+
+Sourced-ness has exactly one owner, and that is the point of the concept rather than an implementation note. The question is asked at every reach lane — library search, the podcast and scheduled-automation pickers, and direct resolution by article id — and a lane with its own idea of the answer is how a whole feed of unsourced articles stayed available for months while the classification rule was assuming the opposite. Two storage shapes both count as sourced: the ordinary list of citations, and a legacy single-link form the feed wrote in early 2026. A test that recognises only the list shape silently reclassifies genuinely sourced older articles as unsourced.
+
+Refusal is cut at REACH, never at publish. An article already carrying a piece through generation is not retroactively disqualified — regeneration of existing work is deliberately exempt — because the cost of blocking finished work a client is waiting on is worse than the exposure it removes.
+
 ### Trust class
 Whether a candidate source was named by the operator or found by retrieval, used to decide which fetch-time restrictions apply to it. Restrictions that exist to defend against retrieval choosing a hostile or unreadable target can be relaxed for a Pinned source, because the operator naming it is the editorial decision those restrictions were standing in for.
 
@@ -529,6 +541,8 @@ A per-client production contract — cadence, format mix, platform mix, and sens
 A staff-visible record that something failed in a way no user-facing error would reveal — the surface for failures a request survived. Raising one is the house alternative to logging and moving on, adopted after a whole class of refunds failed silently for months behind a logged, swallowed error.
 
 Alerts deduplicate on their kind and a caller-chosen key, so a persistently broken workspace is one row whose recurrence count climbs rather than an unbounded stream; a recurrence of an alert someone already resolved reopens it, because a quietly incrementing resolved row is invisible. Raising one is always best-effort and never changes the caller's behavior — an alert that could throw would break the very path it was added to observe.
+
+Context recorded on an alert survives its recurrences. A caller may therefore store a durable fact on the alert — the identity of a ticket it filed, the last failure of an external call it is retrying — and read it back on the next firing to decide what to do differently. This is what lets a recurring alarm reconcile an external artifact instead of re-creating one: without it, each recurrence forgets what the last one did and files a duplicate every time it fires.
 
 Its typical caller is a **never-throw boundary**: code that must not fail its caller (branding, image generation, a durable step that would otherwise strand a paid run) and therefore catches everything and returns a fallback. Such a catch is correct, but on its own it converts a deliberately loud failure into a silent one; the alert is what keeps the failure observable while the contract is preserved. Alert on the error path only — raising one for an ordinary absence floods the surface with false alarms that deduplication then keeps looking fresh.
 
