@@ -272,9 +272,15 @@ describe('tool schema wire contract', () => {
     })
 
     it('names avatar_source — not a coordinate of one branch — when the source is missing', () => {
-      // This is what buys the `allOf` pair over `if/then/else`. With an `else`, a call that omits
-      // `avatar_source` falls through to the generated branch and is told to supply `portrait_url`,
-      // which is advice about a source it never chose.
+      // This is what the NESTED `if`/`then` inside `else` buys. A call that omits `avatar_source`
+      // falls into the `else`, and a FLAT `else: { required: ['portrait_url'] }` would answer it
+      // with advice about a source it never chose. Nested, the inner `if` does not match either,
+      // so the only thing reported is the `avatar_source` the call is actually missing.
+      //
+      // An earlier revision expressed this as a top-level `allOf` of two if/thens, which reads as
+      // equivalent and is not: Anthropic refuses top-level composition keywords and the tool set
+      // ships as one payload, so that shape took chat down in every workspace (PR #609, reverted
+      // in `81a9f85a`). The guard above is what now catches it.
       const validate = compile(wireSchema('generate_avatar'))
       const result = validate({ script: 'Hello there.', voice_slug: 'narrator' })
 

@@ -300,6 +300,12 @@ export function createAgentToolRegistry(
          * `allOf` rather than if/then/else on purpose: with `else`, a call that omits `type`
          * entirely would be told about the bbox coordinates instead of about `type`.
          *
+         * THAT PREFERENCE IS SAFE ONLY BECAUSE THIS `allOf` IS NESTED, inside the `selection`
+         * property. Anthropic refuses `oneOf`/`allOf`/`anyOf` at the TOP level of a tool's
+         * input_schema, and the tool set ships as one payload, so the same shape one level up takes
+         * every workspace's chat down — it did, in PR #609. `generate_avatar` expresses the same
+         * two-branch rule with a nested if/then inside `else` for exactly that reason.
+         *
          * The coordinate ordering rule stays a zod refinement — executor-side only, exactly where it
          * ran before. Widening the wire, not the executor.
          */
@@ -471,10 +477,9 @@ export function createAgentToolRegistry(
       description:
         'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. avatar_source is "preset" or "generated": with "preset" you MUST also pass preset_id, with "generated" you MUST also pass portrait_url. Uploading a real person\'s photo is not available to the agent.',
       // ENG-343 — the source→field mapping was prose on two `.describe()` calls and enforced
-      // nowhere, so either source could arrive with neither id. `allOf` rather than if/then/else:
-      // with `else`, a call omitting `avatar_source` would be told about portrait_url instead of
-      // about avatar_source. Wire-side only (no `superRefine`), and the single recorded call is a
-      // preset carrying its preset_id.
+      // nowhere, so either source could arrive with neither id. Wire-side only (no `superRefine`),
+      // and the single recorded call is a preset carrying its preset_id. The conditional's shape is
+      // load-bearing and is explained where it is written, on the `.meta()` below.
       inputSchema: z.object({
         avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source: "preset" (a curated avatar, needs preset_id) or "generated" (an AI portrait, needs portrait_url).'),
         preset_id: id('The curated preset avatar id. REQUIRED when avatar_source is "preset".').optional(),

@@ -380,7 +380,9 @@ A reaper's two failure directions are not symmetric, and the design follows from
 A catalog entry describing one fixed output format — its category, name, and structural details. Every run anchors to exactly one format spec, and the spec's own prompt is what guarantees the output's structure (slide shape, audio segments, graphic structure).
 
 ### Format intent
-The operator's free-form format request carried on a run: a modality, the request described verbatim, and optional length targets (words, slides, seconds). Generation honors it as guidance layered over the anchored format spec. It is absent on every automation and wizard run, which is what keeps their legacy path unchanged.
+The operator's free-form format request carried on a run: a modality, the deliverable described verbatim, the operator's craft direction, and optional length targets (words, slides, seconds). Generation honors it as guidance layered over the anchored format spec. It is absent on every automation and wizard run, which is what keeps their legacy path unchanged.
+
+The deliverable and the craft direction are two facts, not one. *What to produce* is the piece being asked for; *how to write it* is the angle, tone, structure, hook and reading level. Carrying only the first is how an operator's direction disappears without anyone noticing: the run still succeeds, the piece still reads well because the brand voice carries it, and nothing records that the direction was dropped.
 
 Its values are bounded at intake and re-validated on every read — the stored copy is never trusted, and a malformed intent degrades the run to the legacy path rather than leaking into a prompt.
 
@@ -683,10 +685,19 @@ Two things soften the rule, and mistaking either for "functions are fine here" i
 
 The boundary is easy to miss because nothing local announces it: it is invisible to the type system, and a suite that substitutes the runtime never exercises it. A value that cannot cross also fails invisibly — the step never starts, the turn retries the identical payload on a lengthening backoff, and no trace of the attempt reaches the database, so the failure presents as a turn that is merely slow.
 
+### Tool wire contract
+The serialized form of an agent tool's input schema — derived once from the tool's declaration and shipped, alongside every other tool's, as a single payload on each model request.
+
+Two validators judge it, at different moments and to different standards, and a schema can satisfy one while the other refuses it outright. The model provider validates the request as it is sent and is the stricter of the two, constraining which schema constructs may appear at which position. The runtime's own validator judges the model's *arguments* on the far side of the **Step boundary**, and is more permissive about schema shape. Because the tool set travels as one payload, validity is not a per-tool property: a single unacceptable schema fails every tool call in the application, not only its own tool's.
+
+Not everything written on the declaration survives serialization. Only what the serializer emits reaches either validator, so a constraint expressed in a form that is dropped enforces nothing at the point where the model is actually judged — while still reading, at the declaration, as though it does.
+
 ### Tool activity
 What the durable runtime reports back about the tools a turn touched, delivered as each step of that turn ends.
 
 It carries tool **identity** — which tool the model called — but not tool **outcome**. Nothing in the report says whether a call succeeded, failed, or returned anything at all, and a step can name a call it then leaves no further trace of. A feature that needs to know how a tool ended cannot learn it here, and this is invisible in the same way the **Step boundary** is: the declared shape of the report promises fields the runtime does not fill, and a suite that constructs its own steps supplies them by hand and so can never reveal the gap. A record derived from tool activity can tell "this turn called no such tool" apart from "this turn called one and its outcome was unobservable" only if it deliberately spends a field on the difference; reporting the absence as a negative outcome is a claim the runtime does not support. Outcome is not unavailable platform-wide — for a tool that runs as an **Effect** it is recorded durably against the turn — but it is unavailable *here*, and the two sources are not interchangeable: one is in memory as the turn streams, the other is a stored record written by a different mechanism.
+
+A call the runtime refuses before it reaches a tool is not reported here at all: it is removed from the step before the report is built. Its absence is therefore indistinguishable from a turn that asked for nothing, which is why a refused call leaves no trace unless something reads the conversation itself.
 
 ### Generation-class tool
 An agent tool whose call produces a **Content output** — as distinct from a tool that only researches, reads, or reports state.
