@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VoiceStudio } from '../VoiceStudio'
 import { calculateVoiceCreditCost, countWords, ILMU_TTS_MODEL } from '@/lib/ai/ai-voice-models'
@@ -211,6 +211,33 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Male 1' }))
     view.rerender(studio([{ ...registering, status: 'ready' }]))
     expect(screen.getByRole('button', { name: 'Male 1' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('reconstructs every ambiguous clone from server-safe initial rows after a full reload', async () => {
+    vi.useFakeTimers()
+    const ambiguous = [
+      { ...READY_CLONE, id: 'clone-a', name: 'Maya', status: 'registering' as const },
+      {
+        ...READY_CLONE,
+        id: 'clone-b',
+        name: 'Rafi',
+        status: 'failed' as const,
+        errorCode: 'timeout' as const,
+        creditsCharged: 0,
+      },
+    ]
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ voices: ambiguous }),
+    })
+    const view = render(studio(ambiguous))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    expect(screen.getByRole('button', { name: /check maya again/i })).toBeVisible()
+    expect(screen.getByRole('button', { name: /check rafi again/i })).toBeVisible()
+    view.unmount()
+    vi.useRealTimers()
   })
 
   it('falls back to the first stock voice after deleting the active clone', async () => {

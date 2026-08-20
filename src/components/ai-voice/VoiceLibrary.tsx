@@ -19,8 +19,7 @@ const PREVIEW_EVENT = 'a47:voice-preview'
 
 export interface VoiceLibraryProps {
   voices: StudioClonedVoice[]
-  pendingCloneName: string | null
-  pendingCloneId?: string | null
+  pendingClones: Array<{ id: string; name: string }>
   availableCredits?: number | null
   activeCloneId: string | null
   onSelect(id: string): void
@@ -78,14 +77,87 @@ function isAmbiguousLifecycle(voice: StudioClonedVoice) {
       && (voice.errorCode === 'timeout' || voice.errorCode === 'credit_indeterminate'))
 }
 
+function needsClonePolling(voice: StudioClonedVoice) {
+  return voice.status === 'registering'
+    || (voice.status === 'failed'
+      && (voice.errorCode === 'timeout' || voice.errorCode === 'credit_indeterminate'))
+}
+
+function PendingClonePoller({
+  id,
+  cycle,
+  onPoll,
+  onExhausted,
+}: {
+  id: string
+  cycle: number
+  onPoll(id: string): Promise<void>
+  onExhausted(id: string, exhausted: boolean): void
+}) {
+  useEffect(() => {
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let attempt = 0
+    let inFlight = false
+    let exhausted = false
+    const clearTimer = () => {
+      if (timer) clearTimeout(timer)
+      timer = null
+    }
+    const schedule = (delay: number) => {
+      if (cancelled) return
+      clearTimer()
+      timer = setTimeout(() => void run(), delay)
+    }
+    const run = async () => {
+      timer = null
+      if (cancelled || inFlight || document.visibilityState === 'hidden') return
+      inFlight = true
+      try {
+        await onPoll(id)
+      } finally {
+        inFlight = false
+        attempt += 1
+        if (attempt >= POLL_DELAYS_MS.length) {
+          exhausted = true
+          if (!cancelled) onExhausted(id, true)
+        } else {
+          schedule(POLL_DELAYS_MS[attempt])
+        }
+      }
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'hidden') {
+        clearTimer()
+        return
+      }
+      if (cancelled || inFlight || timer) return
+      if (exhausted) {
+        attempt = 0
+        exhausted = false
+        onExhausted(id, false)
+      }
+      schedule(0)
+    }
+    onExhausted(id, false)
+    schedule(cycle > 0 ? 0 : POLL_DELAYS_MS[0])
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      cancelled = true
+      clearTimer()
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [cycle, id, onExhausted, onPoll])
+  return null
+}
+
 function revokeIfObjectUrl(url: string | null) {
   if (url?.startsWith('blob:')) URL.revokeObjectURL(url)
 }
 
 export function VoiceLibrary({
   voices,
-  pendingCloneName,
-  pendingCloneId = null,
+  pendingClones,
   availableCredits = null,
   activeCloneId,
   onSelect,
@@ -105,7 +177,7 @@ export function VoiceLibrary({
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [cleanupFailures, setCleanupFailures] = useState<Set<string>>(() => new Set())
   const [pollExhaustedIds, setPollExhaustedIds] = useState<Set<string>>(() => new Set())
-  const [pollCycle, setPollCycle] = useState(0)
+  const [pollCycles, setPollCycles] = useState<Record<string, number>>({})
   const [lifecycleAnnouncement, setLifecycleAnnouncement] = useState('')
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const audioUrlRef = useRef<string | null>(null)
@@ -113,7 +185,6 @@ export function VoiceLibrary({
   const deletingIdsRef = useRef(new Set<string>())
   const resolvedPendingIdsRef = useRef(new Set<string>())
   const previousStatusesRef = useRef(new Map(voices.map((voice) => [voice.id, voice.status])))
-  const restartImmediatelyRef = useRef(false)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -127,7 +198,7 @@ export function VoiceLibrary({
     const previous = previousStatusesRef.current
     for (const voice of localVoices) {
       const priorStatus = previous.get(voice.id)
-      const wasPending = voice.id === pendingCloneId && priorStatus === undefined
+      const wasPending = pendingClones.some((pending) => pending.id === voice.id) && priorStatus === undefined
       if (voice.status === 'ready' && (priorStatus === 'registering' || wasPending)) {
         setLifecycleAnnouncement(`“${voice.name}” is ready to use`)
       } else if (voice.status === 'failed' && (priorStatus === 'registering' || wasPending)) {
@@ -135,7 +206,7 @@ export function VoiceLibrary({
       }
     }
     previousStatusesRef.current = new Map(localVoices.map((voice) => [voice.id, voice.status]))
-  }, [localVoices, pendingCloneId])
+  }, [localVoices, pendingClones])
 
   const releaseAudio = useCallback((clearAttempt = true) => {
     const audio = audioRef.current
@@ -172,108 +243,47 @@ export function VoiceLibrary({
 
   const trackedIds = useMemo(() => {
     const ids = new Set(localVoices
-      .filter((voice) => voice.status === 'registering')
+      .filter(needsClonePolling)
       .map((voice) => voice.id))
-    if (pendingCloneId && pendingCloneName) {
-      const durable = localVoices.find((voice) => voice.id === pendingCloneId)
-      if (!durable || isAmbiguousLifecycle(durable)) ids.add(pendingCloneId)
+    for (const pending of pendingClones) {
+      const durable = localVoices.find((voice) => voice.id === pending.id)
+      if (!durable || needsClonePolling(durable)) ids.add(pending.id)
     }
     return [...ids].sort()
-  }, [localVoices, pendingCloneId, pendingCloneName])
-  const registeringKey = trackedIds.join(',')
+  }, [localVoices, pendingClones])
 
-  useEffect(() => {
-    if (!registeringKey) return
-    let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-    let attempt = 0
-    let inFlight = false
-    let cycleExhausted = false
-    const cycleIds = registeringKey.split(',').filter(Boolean)
-
-    const clearTimer = () => {
-      if (timer) clearTimeout(timer)
-      timer = null
-    }
-    const runAttempt = async () => {
-      timer = null
-      if (cancelled || inFlight || attempt >= POLL_DELAYS_MS.length || document.visibilityState === 'hidden') return
-      inFlight = true
-      try {
-        const result = await onChanged()
-        if (result.ok && !cancelled && mountedRef.current) {
-          setLocalVoices((current) => result.voices.map((voice) => {
-            if (!deletingIdsRef.current.has(voice.id)) return voice
-            return current.find((item) => item.id === voice.id)
-              ?? { ...voice, status: 'deleting', sampleUrl: null }
-          }))
-          if (pendingCloneId) {
-            const resolved = result.voices.find((voice) => voice.id === pendingCloneId
-              && (voice.status === 'ready'
-                || (voice.status === 'failed' && !isAmbiguousLifecycle(voice))))
-            if (resolved && !resolvedPendingIdsRef.current.has(resolved.id)) {
-              resolvedPendingIdsRef.current.add(resolved.id)
-              onPendingResolved?.(resolved)
-            }
-          }
-        }
-      } catch {
-        // A later bounded attempt may recover; lifecycle copy stays controlled.
-      } finally {
-        inFlight = false
-        attempt += 1
-        if (attempt >= POLL_DELAYS_MS.length) {
-          cycleExhausted = true
-          if (!cancelled && mountedRef.current) {
-            setPollExhaustedIds((current) => new Set([...current, ...cycleIds]))
-          }
-        } else {
-          schedule()
-        }
-      }
-    }
-    const schedule = (delay: number = POLL_DELAYS_MS[attempt]) => {
-      if (cancelled || attempt >= POLL_DELAYS_MS.length) return
-      clearTimer()
-      timer = setTimeout(runAttempt, delay)
-    }
-    const onVisible = () => {
-      if (document.visibilityState === 'hidden') {
-        clearTimer()
-        return
-      }
-      if (cancelled || inFlight || timer) return
-      if (cycleExhausted || attempt >= POLL_DELAYS_MS.length) {
-        attempt = 0
-        cycleExhausted = false
-        setPollExhaustedIds((current) => {
-          const next = new Set(current)
-          cycleIds.forEach((id) => next.delete(id))
-          return next
-        })
-      }
-      schedule(0)
-    }
-
-    const initialDelay = restartImmediatelyRef.current ? 0 : POLL_DELAYS_MS[0]
-    restartImmediatelyRef.current = false
-    schedule(initialDelay)
-    document.addEventListener('visibilitychange', onVisible)
-    return () => {
-      cancelled = true
-      clearTimer()
-      document.removeEventListener('visibilitychange', onVisible)
-    }
-  }, [onChanged, onPendingResolved, pendingCloneId, pollCycle, registeringKey])
-
-  const restartPolling = (id: string) => {
+  const setPollExhausted = useCallback((id: string, exhausted: boolean) => {
     setPollExhaustedIds((current) => {
       const next = new Set(current)
-      next.delete(id)
+      if (exhausted) next.add(id)
+      else next.delete(id)
       return next
     })
-    restartImmediatelyRef.current = true
-    setPollCycle((current) => current + 1)
+  }, [])
+
+  const pollPendingClone = useCallback(async (id: string) => {
+    try {
+      const result = await onChanged()
+      if (!result.ok || !mountedRef.current) return
+      setLocalVoices((current) => result.voices.map((voice) => {
+        if (!deletingIdsRef.current.has(voice.id)) return voice
+        return current.find((item) => item.id === voice.id)
+          ?? { ...voice, status: 'deleting', sampleUrl: null }
+      }))
+      const resolved = result.voices.find((voice) => voice.id === id
+        && (voice.status === 'ready' || (voice.status === 'failed' && !isAmbiguousLifecycle(voice))))
+      if (resolved && !resolvedPendingIdsRef.current.has(resolved.id)) {
+        resolvedPendingIdsRef.current.add(resolved.id)
+        onPendingResolved?.(resolved)
+      }
+    } catch {
+      // The row keeps its own bounded polling budget and manual retry.
+    }
+  }, [onChanged, onPendingResolved])
+
+  const restartPolling = (id: string) => {
+    setPollExhausted(id, false)
+    setPollCycles((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }))
   }
 
   const startPreview = useCallback(function playVoice(voice: StudioClonedVoice) {
@@ -420,10 +430,19 @@ export function VoiceLibrary({
     await deleteClone(deleteVoice, true)
   }
 
-  const hasCards = localVoices.length > 0 || Boolean(pendingCloneName)
+  const hasCards = localVoices.length > 0 || pendingClones.length > 0
 
   return (
     <section aria-labelledby="my-voices-heading" className="min-w-0 space-y-3 overflow-x-hidden">
+      {trackedIds.map((id) => (
+        <PendingClonePoller
+          key={id}
+          id={id}
+          cycle={pollCycles[id] ?? 0}
+          onPoll={pollPendingClone}
+          onExhausted={setPollExhausted}
+        />
+      ))}
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {lifecycleAnnouncement}
       </p>
@@ -472,22 +491,22 @@ export function VoiceLibrary({
 
       {hasCards && (
         <div className="grid min-w-0 grid-cols-1 gap-2">
-          {pendingCloneName && !localVoices.some((voice) => voice.id === pendingCloneId) && (
-            <div data-clone-id={pendingCloneId ?? undefined} className="flex min-w-0 items-center gap-3 rounded-sm border border-border bg-card p-3">
+          {pendingClones.filter((pending) => !localVoices.some((voice) => voice.id === pending.id)).map((pending) => (
+            <div key={pending.id} data-clone-id={pending.id} className="flex min-w-0 items-center gap-3 rounded-sm border border-border bg-card p-3">
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
               <div className="min-w-0">
-                <p className="truncate text-sm font-medium text-foreground">{pendingCloneName}</p>
+                <p className="truncate text-sm font-medium text-foreground">{pending.name}</p>
                 <p className="text-xs text-muted-foreground">
-                  {pendingCloneId && pollExhaustedIds.has(pendingCloneId)
+                  {pollExhaustedIds.has(pending.id)
                     ? 'Still working. Check again now, or we will continue when this page is visible.'
                     : 'Starting voice creation…'}
                 </p>
-                {pendingCloneId && pollExhaustedIds.has(pendingCloneId) && (
+                {pollExhaustedIds.has(pending.id) && (
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => restartPolling(pendingCloneId)}
-                    aria-label={`Check ${pendingCloneName} again`}
+                    onClick={() => restartPolling(pending.id)}
+                    aria-label={`Check ${pending.name} again`}
                     className="mt-2 min-h-[44px] whitespace-normal"
                   >
                     Check again
@@ -495,7 +514,7 @@ export function VoiceLibrary({
                 )}
               </div>
             </div>
-          )}
+          ))}
 
           {localVoices.map((voice) => {
             const selected = voice.status === 'ready' && activeCloneId === voice.id
@@ -537,7 +556,7 @@ export function VoiceLibrary({
                     <div className="space-y-1">
                       <p className="text-xs text-destructive">{failureReason(voice)}</p>
                       <p className="text-xs text-muted-foreground">{failureCopy(voice)}</p>
-                      {pendingCloneId === voice.id && isAmbiguousLifecycle(voice) && (
+                      {needsClonePolling(voice) && (
                         <>
                           <p className="text-xs text-muted-foreground">
                             {pollExhaustedIds.has(voice.id)

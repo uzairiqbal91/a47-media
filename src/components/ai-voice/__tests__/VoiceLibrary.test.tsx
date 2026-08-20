@@ -36,7 +36,7 @@ function renderLibrary(
 ) {
   const props: React.ComponentProps<typeof VoiceLibrary> = {
     voices,
-    pendingCloneName: null,
+    pendingClones: [],
     activeCloneId: null,
     onSelect: vi.fn(),
     onCreate: vi.fn(),
@@ -71,7 +71,7 @@ describe('VoiceLibrary', () => {
   })
 
   it('renders a distinct local creating card', () => {
-    renderLibrary([], { pendingCloneName: 'Maya', pendingCloneId: 'clone-new' })
+    renderLibrary([], { pendingClones: [{ id: 'clone-new', name: 'Maya' }] })
     expect(screen.getByText('Maya')).toBeVisible()
     expect(screen.getByText(/starting voice creation/i)).toBeVisible()
     expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
@@ -264,8 +264,7 @@ describe('VoiceLibrary', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
     const onChanged = vi.fn(async () => ({ ok: false, voices: [] }))
     const view = renderLibrary([], {
-      pendingCloneName: 'Maya',
-      pendingCloneId: 'clone-new',
+      pendingClones: [{ id: 'clone-new', name: 'Maya' }],
       onChanged,
     })
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
@@ -292,8 +291,7 @@ describe('VoiceLibrary', () => {
       .mockResolvedValueOnce({ ok: false, voices: [] })
       .mockResolvedValueOnce({ ok: true, voices: [ready] })
     renderLibrary([], {
-      pendingCloneName: 'Maya',
-      pendingCloneId: 'clone-new',
+      pendingClones: [{ id: 'clone-new', name: 'Maya' }],
       onChanged,
       onPendingResolved,
     })
@@ -339,6 +337,32 @@ describe('VoiceLibrary', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(onChanged).toHaveBeenCalledTimes(1)
     finishRefresh?.()
+    view.unmount()
+    vi.useRealTimers()
+  })
+
+  it('keeps overlapping ambiguous attempts independent when one resolves and the other retries', async () => {
+    vi.useFakeTimers()
+    const ready = clone({ id: 'clone-a', name: 'Maya', status: 'ready' })
+    const pending = clone({ id: 'clone-b', name: 'Rafi', status: 'registering', sampleUrl: null })
+    const onPendingResolved = vi.fn()
+    const onChanged = vi.fn(async () => ({ ok: true, voices: [ready, pending] }))
+    const view = renderLibrary([], {
+      pendingClones: [{ id: 'clone-a', name: 'Maya' }, { id: 'clone-b', name: 'Rafi' }],
+      onChanged,
+      onPendingResolved,
+    })
+
+    expect(document.querySelectorAll('[data-clone-id]')).toHaveLength(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    expect(onPendingResolved).toHaveBeenCalledWith(ready)
+    expect(screen.getByRole('button', { name: /check rafi again/i })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /check maya again/i })).not.toBeInTheDocument()
+
+    act(() => screen.getByRole('button', { name: /check rafi again/i }).click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(screen.getByRole('button', { name: /select maya/i })).toBeVisible()
+    expect(document.querySelector('[data-clone-id="clone-b"]')).toHaveTextContent(/creating|still working/i)
     view.unmount()
     vi.useRealTimers()
   })

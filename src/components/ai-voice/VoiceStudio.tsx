@@ -55,6 +55,8 @@ function isAmbiguousCloneLifecycle(voice: StudioClonedVoice) {
       && (voice.errorCode === 'timeout' || voice.errorCode === 'credit_indeterminate'))
 }
 
+type PendingClone = { id: string; name: string; seenOnServer: boolean }
+
 export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: VoiceStudioProps) {
   const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const firstStock = useMemo<StudioVoiceSelection>(() => ({
@@ -68,7 +70,11 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const [playingSample, setPlayingSample] = useState<string | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sheetInitialName, setSheetInitialName] = useState('')
-  const [pendingClone, setPendingClone] = useState<VoiceCloneCreateAttempt | null>(null)
+  const [pendingClones, setPendingClones] = useState<Map<string, PendingClone>>(() => new Map(
+    initialClones
+      .filter(isAmbiguousCloneLifecycle)
+      .map((voice) => [voice.id, { id: voice.id, name: voice.name, seenOnServer: true }]),
+  ))
   const sampleAudioRef = useRef<HTMLAudioElement | null>(null)
   const sampleUrlRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
@@ -90,7 +96,28 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const autoSelectRef = useRef<{ cloneId: string; revision: number } | null>(null)
   const generationAttemptRef = useRef<{ id: string; payloadKey: string } | null>(null)
 
+  const syncPendingClones = useCallback((voices: StudioClonedVoice[]) => {
+    setPendingClones((current) => {
+      const next = new Map<string, PendingClone>()
+      for (const pending of current.values()) {
+        if (!pending.seenOnServer && !voices.some((voice) => voice.id === pending.id)) {
+          next.set(pending.id, pending)
+        }
+      }
+      for (const voice of voices) {
+        if (isAmbiguousCloneLifecycle(voice)) {
+          next.set(voice.id, { id: voice.id, name: voice.name, seenOnServer: true })
+        }
+      }
+      return next
+    })
+  }, [])
+
   const maxChars = selection.type === 'clone' ? STUDIO_CLONE_LIMITS.maxInputChars : maxCharsFor(selection.model)
+  const pendingCloneList = useMemo(
+    () => [...pendingClones.values()].map(({ id, name }) => ({ id, name })),
+    [pendingClones],
+  )
   const wordCount = useMemo(() => billableWords(ILMU_TTS_MODEL, text), [text])
   const creditCost = wordCount > 0 ? calculateVoiceCreditCost(ILMU_TTS_MODEL, wordCount) : 0
   const trimmedLength = text.trim().length
@@ -110,7 +137,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       }
       return next
     })
-  }, [initialClones])
+    syncPendingClones(initialClones)
+  }, [initialClones, syncPendingClones])
 
   const stopStockPreview = useCallback(() => {
     const audio = sampleAudioRef.current
@@ -187,6 +215,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       }
 
       setClones(nextVoices)
+      syncPendingClones(nextVoices)
       reconcileAutoSelection(nextVoices)
       return { ok: true, voices: nextVoices }
     } catch {
@@ -197,7 +226,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     } finally {
       if (refreshAbortRef.current === controller) refreshAbortRef.current = null
     }
-  }, [reconcileAutoSelection])
+  }, [reconcileAutoSelection, syncPendingClones])
 
   const refreshVoices = useCallback((): Promise<VoiceLibraryRefreshResult> => {
     const activeCycle = refreshCycleRef.current
@@ -342,13 +371,27 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   }
 
   const handleCreateStarted = (attempt: VoiceCloneCreateAttempt) => {
-    setPendingClone(attempt)
+    setPendingClones((current) => new Map(current).set(attempt.cloneId, {
+      id: attempt.cloneId,
+      name: attempt.name,
+      seenOnServer: false,
+    }))
     autoSelectRef.current = { cloneId: attempt.cloneId, revision: selectionRevisionRef.current }
   }
 
   const handleCreated = (voice: StudioClonedVoice) => {
     if (voice.status === 'ready') {
-      setPendingClone((pending) => pending?.cloneId === voice.id ? null : pending)
+      setPendingClones((current) => {
+        const next = new Map(current)
+        next.delete(voice.id)
+        return next
+      })
+    } else if (isAmbiguousCloneLifecycle(voice)) {
+      setPendingClones((current) => new Map(current).set(voice.id, {
+        id: voice.id,
+        name: voice.name,
+        seenOnServer: true,
+      }))
     }
     reconcileAutoSelection([voice])
     setClones((current) => {
@@ -360,7 +403,11 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
 
   const handleCreateFinished = (result: VoiceCloneCreateResult) => {
     if (result.outcome !== 'ambiguous') {
-      setPendingClone((pending) => pending?.cloneId === result.cloneId ? null : pending)
+      setPendingClones((current) => {
+        const next = new Map(current)
+        next.delete(result.cloneId)
+        return next
+      })
     }
     if (result.outcome === 'definitive-failure') autoSelectRef.current = null
     void refreshCredits()
@@ -369,7 +416,11 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
 
   const handlePendingResolved = useCallback((voice: StudioClonedVoice) => {
     if (isAmbiguousCloneLifecycle(voice)) return
-    setPendingClone((pending) => pending?.cloneId === voice.id ? null : pending)
+    setPendingClones((current) => {
+      const next = new Map(current)
+      next.delete(voice.id)
+      return next
+    })
     reconcileAutoSelection([voice])
   }, [reconcileAutoSelection])
 
@@ -419,8 +470,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
 
       <VoiceLibrary
         voices={clones}
-        pendingCloneName={pendingClone?.name ?? null}
-        pendingCloneId={pendingClone?.cloneId ?? null}
+        pendingClones={pendingCloneList}
         availableCredits={availableCredits}
         activeCloneId={selection.type === 'clone' ? selection.cloneId : null}
         onSelect={selectClone}
