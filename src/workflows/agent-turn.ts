@@ -61,7 +61,9 @@ import {
 import {
   looksLikeExplicitRemember,
   rememberDeskHabitHandledInMessages,
+  shouldRunPassiveNap,
 } from '@/lib/chat-preferences/detect'
+import { countConversationUserMessages } from '@/lib/chat-preferences/store'
 import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
 import {
   createWorkflowToolAdapters,
@@ -453,9 +455,23 @@ async function enqueuePreferenceNapFromStep(
   input: PreferenceNapInput,
 ): Promise<{ started: boolean }> {
   'use step'
-  if (!looksLikeExplicitRemember(input.userMessage)) return { started: false }
+  let kind = input.kind
+  if (!kind && looksLikeExplicitRemember(input.userMessage)) {
+    kind = 'explicit'
+  }
+  if (!kind) {
+    if (!input.conversationId) return { started: false }
+    try {
+      const client = await createServiceClient()
+      const count = await countConversationUserMessages(client, input.conversationId)
+      if (!shouldRunPassiveNap(count)) return { started: false }
+      kind = 'passive'
+    } catch {
+      return { started: false }
+    }
+  }
   try {
-    await start(preferenceNapWorkflow, [input])
+    await start(preferenceNapWorkflow, [{ ...input, kind }])
     return { started: true }
   } catch (error) {
     throw new RetryableError(

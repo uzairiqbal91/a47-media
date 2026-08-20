@@ -15,26 +15,39 @@ function parseSource(value: unknown): ChatPreferenceSource {
   }
 }
 
+export function preferExplicitChatPreferences<T extends { source: ChatPreferenceSource }>(
+  rows: T[],
+  limit: number,
+): T[] {
+  const explicit = rows.filter((row) => row.source === 'explicit')
+  const rest = rows.filter((row) => row.source !== 'explicit')
+  return [...explicit, ...rest].slice(0, limit)
+}
+
 export async function loadChatPreferences(
   client: SupabaseClient,
   workspaceId: string,
   limit = PROMPT_LIMIT,
 ): Promise<Array<{ id: string; rule_text: string; signature: string; source: ChatPreferenceSource }>> {
+  const queryLimit = limit <= PROMPT_LIMIT ? Math.max(limit * 4, 32) : limit
   const { data, error } = await client
     .from('workspace_chat_preferences')
     .select('id, rule_text, signature, source')
     .eq('client_workspace_id', workspaceId)
     .order('created_at', { ascending: false })
-    .limit(limit)
+    .limit(queryLimit)
 
   if (error || !data) return []
 
-  return data.map((row) => ({
-    id: String(row.id),
-    rule_text: String(row.rule_text),
-    signature: String(row.signature),
-    source: parseSource(row.source),
-  }))
+  return preferExplicitChatPreferences(
+    data.map((row) => ({
+      id: String(row.id),
+      rule_text: String(row.rule_text),
+      signature: String(row.signature),
+      source: parseSource(row.source),
+    })),
+    limit,
+  )
 }
 
 export function formatChatPreferencesForPrompt(
@@ -80,7 +93,7 @@ export async function listChatPreferences(
   }))
 }
 
-export async function upsertExplicitPreference(
+async function insertPreference(
   client: SupabaseClient,
   params: {
     workspaceId: string
@@ -88,6 +101,7 @@ export async function upsertExplicitPreference(
     conversationId: string | null
     ruleText: string
     signature: string
+    source: ChatPreferenceSource
   },
 ): Promise<'recorded' | 'duplicate'> {
   const { error, data } = await client
@@ -98,7 +112,7 @@ export async function upsertExplicitPreference(
         conversation_id: params.conversationId,
         rule_text: params.ruleText,
         signature: params.signature,
-        source: 'explicit',
+        source: params.source,
         created_by: params.actorUserId,
       },
       { onConflict: 'client_workspace_id,signature', ignoreDuplicates: true },
@@ -107,6 +121,145 @@ export async function upsertExplicitPreference(
 
   if (error) throw error
   return data?.[0]?.id ? 'recorded' : 'duplicate'
+}
+
+export async function upsertExplicitPreference(
+  client: SupabaseClient,
+  params: {
+    workspaceId: string
+    actorUserId: string
+    conversationId: string | null
+    ruleText: string
+    signature: string
+  },
+): Promise<'recorded' | 'duplicate'> {
+  return insertPreference(client, { ...params, source: 'explicit' })
+}
+
+/** Insert only. Never updates an existing row — explicit remember cannot be auto-replaced. */
+export async function insertDreamedPreference(
+  client: SupabaseClient,
+  params: {
+    workspaceId: string
+    actorUserId: string
+    conversationId: string | null
+    ruleText: string
+    signature: string
+  },
+): Promise<'recorded' | 'duplicate'> {
+  return insertPreference(client, { ...params, source: 'dreamed' })
+}
+
+export async function countConversationUserMessages(
+  client: SupabaseClient,
+  conversationId: string,
+): Promise<number> {
+  const { count, error } = await client
+    .from('agent_messages')
+    .select('id', { count: 'exact', head: true })
+    .eq('conversation_id', conversationId)
+    .eq('role', 'user')
+    .eq('message_type', 'text')
+
+  if (error || typeof count !== 'number') return 0
+  return count
+}
+
+export async function loadRecentUserMessages(
+  client: SupabaseClient,
+  conversationId: string,
+  limit = 4,
+): Promise<string[]> {
+  const { data, error } = await client
+    .from('agent_messages')
+    .select('content')
+    .eq('conversation_id', conversationId)
+    .eq('role', 'user')
+    .eq('message_type', 'text')
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (error || !data) return []
+  return [...data]
+    .reverse()
+    .map((row) => (typeof row.content === 'string' ? row.content.trim() : ''))
+    .filter(Boolean)
+}
+
+/** Newest-created open threads. Caps Haiku calls on the Config scan. */
+export const WORKSPACE_PASSIVE_SCAN_CAP = 20
+/** Overnight dream: one query per desk, newest first. */
+export const DREAM_CONVERSATION_HARD_CAP = 200
+
+export async function loadWorkspaceConversationsForNap(
+  client: SupabaseClient,
+  workspaceId: string,
+  limit = WORKSPACE_PASSIVE_SCAN_CAP,
+): Promise<Array<{ id: string; title: string | null }>> {
+  const { data, error } = await client
+    .from('agent_conversations')
+    .select('id, title')
+    .eq('workspace_id', workspaceId)
+    .is('archived_at', null)
+    .order('created_at', { ascending: false })
+    .limit(limit)
+
+  if (error) throw error
+  return (data ?? []).map((row) => ({
+    id: String(row.id),
+    title: row.title ? String(row.title) : null,
+  }))
+}
+
+export async function loadLatestWorkspaceConversationId(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<string | null> {
+  try {
+    const rows = await loadWorkspaceConversationsForNap(client, workspaceId, 1)
+    return rows[0]?.id ?? null
+  } catch {
+    return null
+  }
+}
+
+const WORKSPACE_PAGE = 1000
+
+/** Every live desk. Archived workspaces are skipped. */
+export async function loadUnarchivedWorkspaceOwners(
+  client: SupabaseClient,
+): Promise<Array<{ id: string; created_by: string }>> {
+  const out: Array<{ id: string; created_by: string }> = []
+  let offset = 0
+  while (out.length < 20_000) {
+    const { data, error } = await client
+      .from('client_workspaces')
+      .select('id, created_by')
+      .is('archived_at', null)
+      .order('id', { ascending: true })
+      .range(offset, offset + WORKSPACE_PAGE - 1)
+    if (error) throw error
+    if (!data || data.length === 0) break
+    for (const row of data) {
+      out.push({ id: String(row.id), created_by: String(row.created_by) })
+    }
+    if (data.length < WORKSPACE_PAGE) break
+    offset += WORKSPACE_PAGE
+  }
+  return out
+}
+
+export async function conversationBelongsToWorkspace(
+  client: SupabaseClient,
+  params: { workspaceId: string; conversationId: string },
+): Promise<boolean> {
+  const { data, error } = await client
+    .from('agent_conversations')
+    .select('id')
+    .eq('id', params.conversationId)
+    .eq('workspace_id', params.workspaceId)
+    .maybeSingle()
+  return !error && Boolean(data?.id)
 }
 
 export async function deleteChatPreference(
