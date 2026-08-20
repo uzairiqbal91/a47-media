@@ -82,11 +82,27 @@ Hard rules for the JSON shape:
 
 6. The runtime field-key catalogue is supplied via the user message under
    the \`SECTION_SPEC\` block. Emit EXACTLY those field keys under each
-   section. Do NOT invent additional keys. If a field's value cannot be
-   inferred from inputs, emit it with the marker that best describes its
-   status (NEEDS_INTERVIEW for business decisions, DEFAULT_APPLIED when a
-   documented default applies, INFERRED / INFERRED_NEEDS_VALIDATION when
-   grounded in the inputs).
+   section, VERBATIM — including the \`section_<n>.\` prefix. The prefix looks
+   redundant inside a map already keyed by section id; emit it anyway. A
+   shortened key is a MISSING field to the reader. Do NOT invent additional
+   keys. If a field's value cannot be inferred from inputs, emit it with the
+   marker that best describes its status (NEEDS_INTERVIEW for business
+   decisions, DEFAULT_APPLIED when a documented default applies, INFERRED /
+   INFERRED_NEEDS_VALIDATION when grounded in the inputs).
+
+   Correct — the key repeats its section id:
+
+   {
+     "sections": {
+       "section_15": {
+         "fields": {
+           "section_15.red_lines": { "value": ["..."], "marker": "INFERRED" }
+         }
+       }
+     }
+   }
+
+   WRONG — \`"red_lines"\` without the prefix. The field is read as absent.
 
 7. Output JSON ONLY. No markdown fences, no commentary, no trailing prose.
 `
