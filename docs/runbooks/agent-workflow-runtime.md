@@ -10,6 +10,13 @@ An optional hardened topology deploys the same repository a second time as a pri
 
 WorkflowAgent is the only chat runtime. Do not reintroduce the request-bound loop, developer spike routes, or a runtime feature flag during rollback; rollback must use deployment SHA control and explicit task reconciliation.
 
+**Testing a change before it merges:** [`preview-smoke-test.md`](preview-smoke-test.md). A preview
+deployment can now exercise the whole workflow, but only once Preview is pointed at the `staging`
+Supabase branch — until then it reads and writes production. `agent_tasks.origin_env` records which
+Vercel environment owns each task, and the reconcile and reap crons skip tasks they do not own,
+because the Workflow backend isolates run data per environment and a foreign run is indistinguishable
+from a deleted one.
+
 ## Environment Matrix
 
 | Variable | Embedded Main App | Isolated Control Plane | Isolated Executor | Notes |

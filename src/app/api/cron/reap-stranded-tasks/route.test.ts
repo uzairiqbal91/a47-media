@@ -207,6 +207,7 @@ function makeClient() {
         },
         eq: chain('eq'),
         in: chain('in'),
+        or: chain('or'),
         lt: chain('lt'),
         lte: chain('lte'),
         gt: chain('gt'),
@@ -1140,5 +1141,59 @@ describe('AI Voice stranded-generation sweep', () => {
     const body = await (await run()).json()
     expect(mockRefundVoice).not.toHaveBeenCalled()
     expect(body.reaped.voiceRefundFailed).toBe(0)
+  })
+})
+
+/**
+ * The task sweep must not reap another environment's live work.
+ *
+ * This cron runs on production only, and it judges "stranded" purely by age — so before the
+ * `origin_env` scope it would fail a preview task that was alive and working, for the same reason
+ * the reconciler did on 2026-08-16. The `runs` sweeps stay unscoped deliberately: a run row is not
+ * bound to a per-environment workflow store.
+ */
+describe('the task sweep is scoped to this environment (origin_env)', () => {
+  const ORIGINAL = process.env.VERCEL_ENV
+  afterEach(() => {
+    if (ORIGINAL === undefined) delete process.env.VERCEL_ENV
+    else process.env.VERCEL_ENV = ORIGINAL
+  })
+
+  const taskSweep = () => sweeps.find((s) => s.table === 'agent_tasks' && s.update)
+
+  it('running as production, keeps its own and unstamped tasks in scope and nothing else', async () => {
+    process.env.VERCEL_ENV = 'production'
+    await GET(req(`Bearer ${SECRET}`))
+    expect(taskSweep()!.filters).toContainEqual({
+      op: 'or',
+      column: 'origin_env.is.null,origin_env.eq.production',
+      value: undefined,
+    })
+  })
+
+  it('running as preview, scopes to preview', async () => {
+    process.env.VERCEL_ENV = 'preview'
+    await GET(req(`Bearer ${SECRET}`))
+    expect(taskSweep()!.filters).toContainEqual({
+      op: 'or',
+      column: 'origin_env.is.null,origin_env.eq.preview',
+      value: undefined,
+    })
+  })
+
+  it('off-platform, applies no scope at all — local behaviour is unchanged', async () => {
+    delete process.env.VERCEL_ENV
+    await GET(req(`Bearer ${SECRET}`))
+    expect(taskSweep()!.filters.some((f) => f.op === 'or')).toBe(false)
+  })
+
+  it('leaves the runs sweeps unscoped', async () => {
+    process.env.VERCEL_ENV = 'production'
+    await GET(req(`Bearer ${SECRET}`))
+    const runSweeps = sweeps.filter((s) => s.table === 'runs')
+    expect(runSweeps.length).toBeGreaterThan(0)
+    for (const sweep of runSweeps) {
+      expect(sweep.filters.some((f) => f.op === 'or')).toBe(false)
+    }
   })
 })

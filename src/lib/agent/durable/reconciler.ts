@@ -6,6 +6,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 
 import type { AgentTaskStatus, AgentWaitReason } from './contracts'
 import { dispatchAgentTask } from './dispatcher'
+import { ownEnvironmentFilter } from './origin-env'
 import { settleTaskCancellation } from './cancellation'
 
 export type ReconciliationAction =
@@ -254,7 +255,13 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
   return {
     now: () => new Date(),
     async loadCandidates(batchSize) {
-      const { data, error } = await service
+      // A run held in ANOTHER environment's Workflow store is indistinguishable from a run that no
+      // longer exists, so a foreign task reaching the not-found branch below gets settled `failed`
+      // while its agent is still working. Filtering here — at load, not in the settle path — means a
+      // foreign row is never a candidate, never eats a batch slot, and never has its `updated_at`
+      // bumped. `origin-env.ts` carries the incident and the reason NULL counts as own-environment.
+      const ownEnvironment = ownEnvironmentFilter()
+      const statusScoped = service
         .from('agent_tasks')
         .select([
           'id',
@@ -271,6 +278,7 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
           'created_at',
         ].join(', '))
         .in('status', ['queued', 'dispatching', 'running', 'waiting', 'cancelling', 'needs_reconciliation'])
+      const { data, error } = await (ownEnvironment ? statusScoped.or(ownEnvironment) : statusScoped)
         .order('updated_at', { ascending: true })
         .limit(batchSize)
       if (error) throw new Error(`load reconciliation candidates: ${error.message}`)

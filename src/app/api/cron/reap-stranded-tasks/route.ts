@@ -31,6 +31,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { ownEnvironmentFilter } from '@/lib/agent/durable/origin-env'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import {
@@ -166,12 +167,23 @@ export async function GET(request: NextRequest) {
   const cutoff = new Date(Date.now() - STRANDED_AFTER_MS).toISOString()
 
   // Tasks first: these are what block new chat, so they are the ones an operator feels.
-  const { data: tasks, error: taskError } = await client
+  //
+  // Scoped to this environment's own tasks. This cron runs on production only, and "stranded" is
+  // judged purely by age — so without the scope it would fail a preview task that is alive and
+  // working, for the same reason the reconciler did before `origin-env.ts`. Rows predating the stamp
+  // carry NULL and stay in scope, so production behaviour is unchanged.
+  //
+  // The `runs` sweeps below are deliberately NOT scoped: a run row is not bound to a per-environment
+  // workflow store, and once Preview points at its own database no run row can cross environments.
+  const ownEnvironment = ownEnvironmentFilter()
+  const strandedTasks = client
     .from('agent_tasks')
     .update({ status: 'failed', error: STRANDED_ERROR })
     .in('status', IN_FLIGHT_TASK_STATUSES)
     .lt('created_at', cutoff)
-    .select('id, workspace_id')
+  const { data: tasks, error: taskError } = await (
+    ownEnvironment ? strandedTasks.or(ownEnvironment) : strandedTasks
+  ).select('id, workspace_id')
 
   if (taskError) {
     console.error('[reap-stranded] task sweep failed:', taskError.message)

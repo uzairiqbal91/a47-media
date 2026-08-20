@@ -1364,6 +1364,7 @@ export type Database = {
           last_error_code: string | null
           last_error_message: string | null
           last_reconciled_at: string | null
+          origin_env: string | null
           output: Json | null
           reconciliation_reason: string | null
           runtime: string | null
@@ -1398,6 +1399,7 @@ export type Database = {
           last_error_code?: string | null
           last_error_message?: string | null
           last_reconciled_at?: string | null
+          origin_env?: string | null
           output?: Json | null
           reconciliation_reason?: string | null
           runtime?: string | null
@@ -1432,6 +1434,7 @@ export type Database = {
           last_error_code?: string | null
           last_error_message?: string | null
           last_reconciled_at?: string | null
+          origin_env?: string | null
           output?: Json | null
           reconciliation_reason?: string | null
           runtime?: string | null
