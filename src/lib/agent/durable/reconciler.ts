@@ -58,6 +58,12 @@ export interface ReconcilerDeps {
   cancelDuplicateRun(taskId: string): Promise<unknown>
   getWorkflowRunStatus(runId: string): Promise<WorkflowRunStatus>
   mirrorWorkflowTerminal(taskId: string, status: WorkflowRunStatus): Promise<unknown>
+  /**
+   * Operator-facing chat row for a turn the reconciler just marked failed. Required (not optional):
+   * an optional dep here is a dep that silently does not run, and the defect this exists to prevent
+   * is a spinner that never resolves because nothing was written into the conversation.
+   */
+  recordDeadTurnNotice(task: ReconciliationTask, errorCode: string): Promise<unknown>
   resumeWait(taskId: string, reason: AgentWaitReason, waitSequence: number): Promise<unknown>
   reclaimPreSubmitLease(taskId: string): Promise<unknown>
   observeSubmittedEffects(taskId: string): Promise<{ observed: number; indeterminate: readonly string[] }>
@@ -95,8 +101,31 @@ export interface ReconcileAgentTasksOptions {
 
 const DEFAULT_BATCH_SIZE = 25
 
+/**
+ * ENG-245 — how long a task may sit at `dispatching` / `workflow_bound` after the Workflow bind
+ * before it is a zombie, not a slow start. Bind itself is a CAS plus `start()`; if the run has not
+ * reached `running` in this window, nothing in the turn will. Shorter than the 15-minute stranded
+ * reaper because that reaper does not touch WorkflowAgent statuses at all.
+ *
+ * Local `next dev` restart after bind orphans the run until this fires (or the operator hits Stop).
+ */
+export const DISPATCH_STUCK_AFTER_MS = 2 * 60 * 1000
+
+export function deadTurnNotice(errorCode: string): string {
+  if (errorCode === 'agent_dispatch_stuck') {
+    return 'The agent never started. You can send the message again.'
+  }
+  return "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going."
+}
+
 function isExpired(value: string | null, now: Date): boolean {
   return Boolean(value && new Date(value).getTime() <= now.getTime())
+}
+
+function isOlderThan(iso: string, now: Date, ms: number): boolean {
+  const t = new Date(iso).getTime()
+  if (!Number.isFinite(t)) return false
+  return now.getTime() - t >= ms
 }
 
 function terminalWorkflowStatus(status: WorkflowRunStatus): boolean {
@@ -152,8 +181,39 @@ async function reconcileOne(
     const status = await deps.getWorkflowRunStatus(task.externalRunId)
     if (terminalWorkflowStatus(status)) {
       await deps.mirrorWorkflowTerminal(task.id, status)
+      if (status.status === 'failed') {
+        const errorCode = status.errorCode ?? 'workflow_failed'
+        await deps.recordDeadTurnNotice(task, errorCode).catch(() => undefined)
+        await deps.reportAlert({
+          taskId: task.id,
+          action: 'mirror_workflow_terminal',
+          workflowRunId: task.externalRunId,
+        }).catch(() => undefined)
+      }
       return { taskId: task.id, action: 'mirror_workflow_terminal', outcome: 'repaired' }
     }
+  }
+
+  // ENG-245 — a bound run that never leaves `dispatching` is not "still starting". The Workflow
+  // status check above can report `running` for an unknown/missing accessor, which used to leave
+  // this row untouched forever. Age it to `failed` (not `needs_reconciliation`): the chat spinner
+  // hides terminal statuses and keeps spinning on `needs_reconciliation`.
+  if (
+    task.status === 'dispatching'
+    && isOlderThan(task.updatedAt, now, DISPATCH_STUCK_AFTER_MS)
+  ) {
+    await deps.mirrorWorkflowTerminal(task.id, {
+      status: 'failed',
+      errorCode: 'agent_dispatch_stuck',
+      errorMessage: 'Dispatch never reached running after the Workflow bind.',
+    })
+    await deps.recordDeadTurnNotice(task, 'agent_dispatch_stuck').catch(() => undefined)
+    await deps.reportAlert({
+      taskId: task.id,
+      action: 'mirror_workflow_terminal',
+      workflowRunId: task.externalRunId,
+    }).catch(() => undefined)
+    return { taskId: task.id, action: 'mirror_workflow_terminal', outcome: 'repaired' }
   }
 
   if (task.status === 'waiting' && task.statusReason && task.waitSequence > 0) {
@@ -381,6 +441,25 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
             : { last_reconciled_at: new Date().toISOString() }
       const { error } = await service.from('agent_tasks').update(patch).eq('id', taskId)
       if (error) throw new Error(`mirror workflow terminal: ${error.message}`)
+    },
+    async recordDeadTurnNotice(task, errorCode) {
+      // Best-effort: this runs on a path that is already settling the turn. A thrown insert must
+      // not re-wedge the reconciler (ENG-296) or undo the terminal write above.
+      if (!task.conversationId) return
+      const content = deadTurnNotice(errorCode)
+      const { error } = await service.from('agent_messages').insert({
+        conversation_id: task.conversationId,
+        workspace_id: task.workspaceId,
+        task_id: task.id,
+        event_key: `dead-turn:${task.id}`,
+        role: 'agent',
+        message_type: 'text',
+        content,
+        metadata: {},
+      })
+      if (error && error.code !== '23505') {
+        console.error('[reconciler] dead-turn notice not persisted:', error.message)
+      }
     },
     async markReconciliationAttempted(taskId, errorId) {
       // `last_reconciled_at` is the human-readable record; the ordering column `updated_at` is

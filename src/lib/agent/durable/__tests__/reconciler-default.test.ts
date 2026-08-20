@@ -43,6 +43,7 @@ describe('default agent reconciler persistence', () => {
         return loadQuery
       }),
       in: vi.fn(() => loadQuery),
+      or: vi.fn(() => loadQuery),
       order: vi.fn(() => loadQuery),
       limit: vi.fn(async () => ({ data: [candidate], error: null })),
     }
@@ -136,5 +137,66 @@ describe('default agent reconciler persistence', () => {
     expect(mocks.update).not.toHaveBeenCalledWith(expect.objectContaining({
       completed_at: expect.anything(),
     }))
+  })
+
+  it('writes a chat row when settling a failed turn that has a conversation', async () => {
+    const talking = {
+      ...candidate,
+      conversation_id: '33333333-3333-4333-8333-333333333333',
+    }
+    const inserts: Record<string, unknown>[] = []
+    const loadQuery = {
+      select: vi.fn(() => loadQuery),
+      in: vi.fn(() => loadQuery),
+      or: vi.fn(() => loadQuery),
+      order: vi.fn(() => loadQuery),
+      limit: vi.fn(async () => ({ data: [talking], error: null })),
+    }
+    const slotQuery = {
+      select: vi.fn(() => slotQuery),
+      in: vi.fn(async () => ({ data: [], error: null })),
+    }
+    const updateQuery = { eq: vi.fn(async () => ({ error: null })) }
+    mocks.update.mockReturnValue(updateQuery)
+    mocks.getRun.mockReturnValue({
+      get status() {
+        return Promise.reject(Object.assign(
+          new Error('Workflow run "vendor-run-1" not found'),
+          { name: 'WorkflowRunNotFoundError' },
+        ))
+      },
+    })
+    mocks.createServiceClient.mockResolvedValue({
+      from: vi.fn((table: string) => {
+        if (table === 'agent_messages') {
+          return {
+            insert: vi.fn(async (row: Record<string, unknown>) => {
+              inserts.push(row)
+              return { error: null }
+            }),
+          }
+        }
+        if (table === 'agent_workspace_compute_slots') return slotQuery
+        return {
+          select: loadQuery.select,
+          in: loadQuery.in,
+          order: loadQuery.order,
+          limit: loadQuery.limit,
+          update: mocks.update,
+        }
+      }),
+    })
+
+    await reconcileAgentTasks()
+
+    expect(inserts).toEqual([expect.objectContaining({
+      conversation_id: talking.conversation_id,
+      workspace_id: talking.workspace_id,
+      task_id: talking.id,
+      event_key: `dead-turn:${talking.id}`,
+      role: 'agent',
+      message_type: 'text',
+      content: "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going.",
+    })])
   })
 })

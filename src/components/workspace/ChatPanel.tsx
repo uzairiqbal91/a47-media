@@ -41,6 +41,8 @@ import { WORKSPACE_SPLIT_HEADER_CLASS } from './panel-chrome'
 import { useChatSwitcher, type ConversationSummary } from './useChatSwitcher'
 import {
   uiMessagesToChatMessages,
+  CONTENT_PRODUCING_TOOLS,
+  settleRunningToolParts,
   type ChatUserMessageMetadata,
 } from './chat-ui-messages'
 import { groupToolMessagesForDisplay, type ToolGroupStep } from './chat-tool-group'
@@ -131,8 +133,10 @@ function formatRelativeTime(dateStr: string): string {
  */
 const MAX_STREAM_REATTACHES = 5
 
-/** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
-const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
+/** How often to re-check whether the durable task is still alive (ENG-245). */
+export const ACTIVE_TASK_POLL_MS = 8_000
+/** Consecutive empty polls, after we have a task id, before the spinner is treated as a dead turn. */
+export const ACTIVE_TASK_GONE_POLLS = 2
 
 interface PendingAttachment {
   id: string
@@ -293,7 +297,7 @@ function snapshotFromActiveTask(value: unknown): ActiveAgentTaskSnapshot | null 
 }
 
 export function ChatPanel() {
-  const { workspace, viewerName, bumpFeedRefresh, setPendingGeneration, setActiveConversationId } = useWorkspace()
+  const { workspace, viewerName, bumpFeedRefresh, feedRefreshKey, setPendingGeneration, setActiveConversationId } = useWorkspace()
   /**
    * ENG-214 — the rendered list is composed, not owned:
    *   dbMessages  authoritative persisted rows (history load + end-of-turn reconcile)
@@ -315,6 +319,8 @@ export function ChatPanel() {
   const [jumpNote, setJumpNote] = useState<string | null>(null)
   const [pendingJump, setPendingJump] = useState<{ convId: string; messageId: string } | null>(null)
   const [activeTask, setActiveTask] = useState<ActiveAgentTaskSnapshot | null>(null)
+  const activeTaskRef = useRef(activeTask)
+  activeTaskRef.current = activeTask
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   /**
@@ -363,6 +369,8 @@ export function ChatPanel() {
   const reattachCountRef = useRef(0)
   /** `handleTurnFinish` is defined above `loadActiveTask` and needs to call it. */
   const loadActiveTaskRef = useRef<((conversationId: string) => Promise<void>) | null>(null)
+  const settleDeadTurnRef = useRef<((notice: string) => void) | null>(null)
+  const deadTurnHandledRef = useRef(false)
 
   const transport = useMemo(() => {
     // Captured, then compared against the ref: a response for a chat the operator has already
@@ -450,6 +458,23 @@ export function ChatPanel() {
     }
   }, [workspace.id])
 
+  const settleDeadTurn = useCallback((notice: string) => {
+    if (deadTurnHandledRef.current) return
+    deadTurnHandledRef.current = true
+    const chat = chatRef.current
+    if (chat) {
+      const next = settleRunningToolParts(chat.messages, 'all-failed')
+      if (next !== chat.messages) chat.setMessages(next)
+      void chat.stop()
+    }
+    resumeAbortRef.current?.abort()
+    resumeAbortRef.current = null
+    setActiveTask(null)
+    setPendingGeneration(false)
+    appendNote(notice)
+  }, [appendNote, setPendingGeneration])
+  settleDeadTurnRef.current = settleDeadTurn
+
   const handleTurnFinish = useCallback(async (
     { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
   ) => {
@@ -473,9 +498,17 @@ export function ChatPanel() {
       // So re-attach. If the task is still running we get a fresh stream for its remaining time; if
       // it finished while we were disconnected, `loadActiveTask` finds no active task, clears the
       // spinner, and pulls the persisted messages in. Bounded, because a re-attach that cannot stop
-      // is a poll: five reconnections cover ~25 minutes, far past any real turn, and a task stuck
-      // beyond that is the reaper's problem rather than this component's.
-      if (reattachCountRef.current >= MAX_STREAM_REATTACHES) return
+      // is a poll: five reconnections cover ~25 minutes, far past any real turn. Past that bound a
+      // still-running spinner is the hang. A `waiting` turn ending its stream is the normal wait-card
+      // path — do not treat it as a death.
+      if (reattachCountRef.current >= MAX_STREAM_REATTACHES) {
+        if (activeTaskRef.current?.status !== 'waiting') {
+          settleDeadTurnRef.current?.(
+            "This turn is taking too long. If the article already appeared in the feed, it's saved — you can keep going.",
+          )
+        }
+        return
+      }
       reattachCountRef.current += 1
       const conversation = conversationIdRef.current
       if (conversation) void loadActiveTaskRef.current?.(conversation)
@@ -560,6 +593,80 @@ export function ChatPanel() {
     setPendingGeneration(generating)
   }, [chat.messages, setPendingGeneration])
 
+  const streamingRef = useRef(streaming)
+  streamingRef.current = streaming
+
+  /**
+   * ENG-245 — a hung open stream never fires `onFinish`, so re-attach never runs. Poll the durable
+   * task while this conversation looks busy. Two empty reads after we have a task id means the turn
+   * left the active set; `latest.status` distinguishes a finished save from a death.
+   *
+   * Does NOT call `loadActiveTask` (that bumps `streamScopeRef` and would abort a live resume).
+   */
+  useEffect(() => {
+    if (!conversationId) return
+    let cancelled = false
+    let misses = 0
+    let seenTaskId: string | null = null
+    const poll = async () => {
+      if (cancelled) return
+      if (!streamingRef.current && !activeTaskRef.current) return
+      try {
+        const response = await fetch(
+          `/api/agent/${workspace.id}/conversations/${conversationId}/active-task`,
+        )
+        if (!response.ok || cancelled) return
+        const body = await response.json() as {
+          task?: unknown
+          latest?: { id?: string; status?: string } | null
+        }
+        const snapshot = snapshotFromActiveTask(body)
+        if (snapshot) {
+          misses = 0
+          seenTaskId = snapshot.taskId
+          return
+        }
+        if (!seenTaskId && !activeTaskRef.current?.taskId) return
+        misses += 1
+        if (misses < ACTIVE_TASK_GONE_POLLS) return
+        const latestStatus = body.latest?.status
+        if (latestStatus === 'completed' || latestStatus === 'cancelled') {
+          cancelled = true
+          resumeAbortRef.current?.abort()
+          resumeAbortRef.current = null
+          void chatRef.current?.stop()
+          setActiveTask(null)
+          setPendingGeneration(false)
+          void refreshPersistedMessages()
+          return
+        }
+        cancelled = true
+        settleDeadTurn(
+          "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going.",
+        )
+      } catch {
+        // Next tick retries. A dead endpoint must not freeze the spinner by itself.
+      }
+    }
+    const timer = setInterval(() => { void poll() }, ACTIVE_TASK_POLL_MS)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [conversationId, workspace.id, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
+
+  // Cause B: a feed INSERT (or any other bump) while a producing tool is still spinning means the
+  // piece landed and the stream never said so. Mark the oldest such step done.
+  const seenFeedKeyRef = useRef(feedRefreshKey)
+  useEffect(() => {
+    if (feedRefreshKey === seenFeedKeyRef.current) return
+    seenFeedKeyRef.current = feedRefreshKey
+    const chat = chatRef.current
+    if (!chat) return
+    const next = settleRunningToolParts(chat.messages, 'oldest-content-done')
+    if (next !== chat.messages) chat.setMessages(next)
+  }, [feedRefreshKey])
+
   const detachCurrentStream = useCallback(() => {
     streamScopeRef.current += 1
     resumeAbortRef.current?.abort()
@@ -639,6 +746,7 @@ export function ChatPanel() {
     // Opening a conversation is a human deciding to watch it — a fresh allowance, including after
     // `detachCurrentStream` spent the previous one on the way out of the last conversation.
     reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
     void loadActiveTask(conversationId)
   }, [conversationId, loadActiveTask])
 
@@ -664,6 +772,8 @@ export function ChatPanel() {
       current.forEach(revokeBlobPreview)
       return []
     })
+    reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
 
     try {
       const res = await fetch(
@@ -937,6 +1047,7 @@ export function ChatPanel() {
 
     // A new turn gets its own re-attach allowance; the previous turn's spend must not shorten it.
     reattachCountRef.current = 0
+    deadTurnHandledRef.current = false
     await chat.sendMessage({ text: displayText, metadata })
   }, [attachments, canReply, chat, input, loadedArchived, loadingMessages, streaming, viewerName])
 

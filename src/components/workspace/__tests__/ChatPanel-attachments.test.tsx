@@ -16,6 +16,7 @@ vi.mock('../WorkspaceProvider', () => ({
     workspace: { id: 'ws-1', name: 'Client' },
     viewerName: 'Andre',
     bumpFeedRefresh: vi.fn(),
+    feedRefreshKey: 0,
     setPendingGeneration: vi.fn(),
     setActiveConversationId: vi.fn(),
   }),

@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import type { UIMessage } from 'ai'
 
-import { uiMessagesToChatMessages } from '../chat-ui-messages'
+import { uiMessagesToChatMessages, settleRunningToolParts, CONTENT_PRODUCING_TOOLS } from '../chat-ui-messages'
 
 function assistant(parts: UIMessage['parts'], id = 'm1'): UIMessage {
   return { id, role: 'assistant', parts }
@@ -184,5 +184,54 @@ describe('uiMessagesToChatMessages', () => {
     ])
 
     expect(rows.map((row) => row.id)).toEqual(['user-u1', 'tool-call-1', 'agent-a1-1', 'user-u2'])
+  })
+})
+
+describe('settleRunningToolParts (ENG-245)', () => {
+  it('marks every still-running tool failed when the turn died', () => {
+    const messages: UIMessage[] = [
+      assistant([
+        toolPart('output-available', { output: { success: true } }),
+        toolPart('input-available', {}, 'call-2'),
+      ]),
+    ]
+    const next = settleRunningToolParts(messages, 'all-failed')
+    const rows = uiMessagesToChatMessages(next)
+    expect(rows.map((row) => row.content)).toEqual([
+      'research_topic: Done',
+      'research_topic: Failed',
+    ])
+  })
+
+  it('marks only the oldest producing tool done when a feed row landed', () => {
+    expect(CONTENT_PRODUCING_TOOLS.has('generate_full_pipeline')).toBe(true)
+    const producing = {
+      type: 'tool-generate_full_pipeline',
+      toolCallId: 'gen-1',
+      state: 'input-available',
+      input: { modality: 'article' },
+    } as UIMessage['parts'][number]
+    const producing2 = {
+      type: 'tool-generate_full_pipeline',
+      toolCallId: 'gen-2',
+      state: 'input-available',
+      input: { modality: 'article' },
+    } as UIMessage['parts'][number]
+    const messages: UIMessage[] = [
+      assistant([toolPart('input-available'), producing, producing2]),
+    ]
+    const next = settleRunningToolParts(messages, 'oldest-content-done')
+    const rows = uiMessagesToChatMessages(next)
+    expect(rows.map((row) => row.content)).toEqual([
+      'Calling research_topic',
+      'generate_full_pipeline: Done',
+      'Calling generate_full_pipeline',
+    ])
+  })
+
+  it('returns the same array when nothing was running', () => {
+    const messages: UIMessage[] = [assistant([{ type: 'text', text: 'hi' }])]
+    expect(settleRunningToolParts(messages, 'all-failed')).toBe(messages)
+    expect(settleRunningToolParts(messages, 'oldest-content-done')).toBe(messages)
   })
 })

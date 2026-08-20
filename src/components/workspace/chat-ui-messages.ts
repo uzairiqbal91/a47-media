@@ -23,6 +23,58 @@ const RUNNING_TOOL_STATES = new Set([
   'approval-responded',
 ])
 
+/** Tools whose completion produces a new feed item. Shared with ChatPanel's placeholder. */
+export const CONTENT_PRODUCING_TOOLS = new Set([
+  'generate_full_pipeline',
+  'generate_avatar',
+  'render_video',
+  'generate_video',
+])
+
+function isRunningToolPart(part: UIMessage['parts'][number]): part is UIMessage['parts'][number] & {
+  state: string
+  toolCallId: string
+} {
+  return isToolUIPart(part) && RUNNING_TOOL_STATES.has(part.state)
+}
+
+/**
+ * ENG-245 — stop a live spinner the stream never settled.
+ *
+ * `all-failed`: the turn died. Every still-running tool becomes a failed row so the accordion
+ * stops spinning, including a `generate_full_pipeline` that already wrote its article (the feed
+ * is the source of truth for that; the step just has to leave `running`).
+ *
+ * `oldest-content-done`: an article (or other feed row) landed while a producing tool was still
+ * `input-available`. Mark the oldest such step done — the user can see the piece; the stream
+ * never said so. Returns the same array reference when nothing changed.
+ */
+export function settleRunningToolParts(
+  messages: readonly UIMessage[],
+  mode: 'all-failed' | 'oldest-content-done',
+): UIMessage[] {
+  let changed = false
+  let settledContent = false
+  const next = messages.map((message) => {
+    let partsChanged = false
+    const parts = message.parts.map((part) => {
+      if (!isRunningToolPart(part)) return part
+      if (mode === 'all-failed') {
+        partsChanged = true
+        return { ...part, state: 'output-error', errorText: 'This step stopped before it finished.' }
+      }
+      if (settledContent || !CONTENT_PRODUCING_TOOLS.has(getToolName(part))) return part
+      settledContent = true
+      partsChanged = true
+      return { ...part, state: 'output-available', output: { success: true, landed: true } }
+    })
+    if (!partsChanged) return message
+    changed = true
+    return { ...message, parts }
+  })
+  return changed ? next : (messages as UIMessage[])
+}
+
 /**
  * Row id for a streamed part. Parts carry no id of their own (only the `text-delta` CHUNKS did), so
  * it is derived from the owning message plus the part's index — stable across re-renders because a
