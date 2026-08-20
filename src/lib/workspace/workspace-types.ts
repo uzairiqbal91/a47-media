@@ -7,7 +7,8 @@ export const agentConfigSchema = z.object({
   // `determineReviewStatus`, which could write `review_status: 'approved'` with no human — the
   // value `blockedByApprovalGate` clears on across all six publish surfaces. A human always
   // approves, so there is nothing for a threshold to mean. Do not reintroduce them; the reasoning
-  // in full lives at the top of `src/lib/agent/confidence-scorer.ts`.
+  // in full lives in the docblock of `src/lib/agent/__tests__/auto-approve-removed.test.ts` — the
+  // surviving guard over this very schema, and now the only place that record exists.
   //
   // Removing them from the schema is safe for stored blobs: this is a non-strict zod object, so a
   // workspace whose `agent_config` still carries the keys parses fine and the keys are dropped.

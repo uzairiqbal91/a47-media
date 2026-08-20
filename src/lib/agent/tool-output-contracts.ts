@@ -156,7 +156,6 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     runId: z.string(),
     format: z.string(),
     reviewStatus: z.string(),
-    confidenceScore: z.number(),
     article: z.string(),
     gatedForApproval: z.boolean(),
     // ENG-179 U5 / ENG-217 — the queued-graphic honesty markers. Both producers
@@ -459,7 +458,6 @@ const safeFeedItem = safeObject({
   summary: safeOptional(safeShortText),
   format: safeStatus,
   status: safeStatus,
-  confidenceScore: safeNullish(safeNumber),
   createdAt: safeNullish(safeStatus),
   creator: safeNullable(safeCreator),
 })
@@ -468,7 +466,6 @@ const safeRecentContent = safeObject({
   title: safeShortText,
   format: safeStatus,
   status: safeStatus,
-  confidenceScore: safeNullish(safeNumber),
   createdAt: safeNullish(safeStatus),
   creator: safeNullable(safeCreator),
 })
@@ -606,7 +603,6 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     runId: safeId,
     format: safeStatus,
     reviewStatus: safeStatus,
-    confidenceScore: safeNumber,
     article: safeText,
     gatedForApproval: safeBoolean,
     // ENG-179 U5 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS. This layer strips on the

@@ -68,7 +68,7 @@ function feedRow(over: Row = {}): Row {
   return {
     id: 'co-a', runId: 'run-a', title: 'Chat A piece', summary: 's',
     imageUrl: null, thumbnailUrl: null, format: 'Social Post', formatName: 'Social Post',
-    reviewStatus: 'pending_review', confidenceScore: null, reviewedBy: null, reviewedAt: null,
+    reviewStatus: 'pending_review', reviewedBy: null, reviewedAt: null,
     rejectionReason: null, createdAt: '2026-07-25T00:00:00Z', hasCarousel: false, hasAudio: false,
     hasVideo: false, hasImages: false, heroImage: null, versionNumber: 1,
     creator: { id: 'u-1', name: 'Andre T', avatarUrl: null },

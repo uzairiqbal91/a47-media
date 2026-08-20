@@ -565,7 +565,6 @@ describe('registered output boundary', () => {
             ? [{
                 id: 'co-null',
                 review_status: null,
-                confidence_score: null,
                 created_at: '2026-07-23T00:00:00Z',
                 runs: { format_specs: { spec_name: 'text' }, news: { title: 'Draft' } },
               }]

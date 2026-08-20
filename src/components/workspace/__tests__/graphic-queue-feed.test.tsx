@@ -46,7 +46,6 @@ function graphicItem(over: Record<string, unknown> = {}) {
     format: 'Infographic',
     formatName: 'Infographic',
     reviewStatus: 'pending_review',
-    confidenceScore: null,
     reviewedBy: null,
     reviewedAt: null,
     rejectionReason: null,

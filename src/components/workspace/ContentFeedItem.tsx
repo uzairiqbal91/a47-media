@@ -15,7 +15,6 @@ export interface FeedItem {
   format: string
   formatName: string
   reviewStatus: string
-  confidenceScore: number | null
   reviewedBy: string | null
   reviewedAt: string | null
   rejectionReason: string | null

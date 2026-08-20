@@ -5,12 +5,7 @@ import type { AgentEffectHandlerContext } from '../../executor'
 import { getAgentToolRegistration } from '@/lib/agent/tool-registry'
 import { GRAPHIC_QUEUED_HONESTY_NOTE } from '@/lib/agent/graphic-queued-honesty'
 import { RUN_STATUS_AWAITING_IMAGE } from '@/lib/content/graphics-queue-status'
-import { scoreContent } from '@/lib/agent/confidence-scorer'
 import { buildCarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
-
-vi.mock('@/lib/agent/confidence-scorer', () => ({
-  scoreContent: vi.fn(() => ({ score: 88, reasons: [] })),
-}))
 
 const ACTOR_ID = '60000000-0000-4000-8000-000000000006'
 const NEWS_ID = 'c034f652-9a2c-422b-b484-aaedd1ca4658'
@@ -111,17 +106,17 @@ describe('persistArticle', () => {
   })
 })
 
-function finalizeClient(runStatus: string) {
+function finalizeClient(runStatus: string, rowOverride: Record<string, unknown> = {}) {
   const updates: Array<Record<string, unknown>> = []
   const row = {
     content: { headline: 'Port fees' },
     review_status: 'draft',
-    confidence_score: null,
     runs: {
       status: runStatus,
       news: { title: 'Port fees rise' },
       format_specs: { spec_name: 'Infographic' },
     },
+    ...rowOverride,
   }
   const builder = {
     eq() {
@@ -197,7 +192,7 @@ describe('finalize — ENG-217 queued-graphic honesty (live external_effect path
     expect(data.format).toBe('Infographic')
   })
 
-  it('scores and persists review status regardless of queue state', async () => {
+  it('persists review status and nothing else, regardless of queue state', async () => {
     const { client, updates } = finalizeClient(RUN_STATUS_AWAITING_IMAGE)
 
     await createDefaultContentEffectCapabilities().finalize({
@@ -207,11 +202,29 @@ describe('finalize — ENG-217 queued-graphic honesty (live external_effect path
       context: context(),
     })
 
-    expect(scoreContent).toHaveBeenCalled()
-    // ENG-267 — `pending_review` is now a CONSTANT, not the output of a scorer-and-threshold
+    // ENG-267 — `pending_review` is a CONSTANT, not the output of a scorer-and-threshold
     // decision. A score of 88 used to clear a threshold of 90 only by luck of the default; the
-    // status no longer depends on the score at all, which is the point.
-    expect(updates).toEqual([{ review_status: 'pending_review', confidence_score: 88 }])
+    // status no longer depends on any score, which is the point.
+    //
+    // ENG-365 — and the payload is now EXACTLY this one key. A second key here is how a future
+    // scorer gets wired back to the row a human is supposed to own.
+    expect(updates).toEqual([{ review_status: 'pending_review' }])
+  })
+
+  // ENG-365 — the finalize used to read `content` only to feed the scorer. With the scorer gone
+  // nothing here depends on the body at all, so a row with no content still lands the same status.
+  it('still lands pending_review when the row carries no content object', async () => {
+    const { client, updates } = finalizeClient('completed', { content: null })
+
+    const finalized = await createDefaultContentEffectCapabilities().finalize({
+      runId: RUN_ID,
+      contentOutputId: OUTPUT_ID,
+      client: client as never,
+      context: context(),
+    })
+
+    expect(updates).toEqual([{ review_status: 'pending_review' }])
+    expect(finalized.result).toMatchObject({ success: true, data: { reviewStatus: 'pending_review' } })
   })
 })
 
@@ -259,7 +272,6 @@ describe('finalize carousel QA gate', () => {
             render_metadata: { qa_snapshot: qaSnapshot },
           },
           review_status: 'draft',
-          confidence_score: null,
           runs: {
             news: { title: 'Article' },
             format_specs: { spec_name: 'Instagram Carousel' },
@@ -289,7 +301,7 @@ describe('finalize carousel QA gate', () => {
       context: context(),
     })
 
-    expect(updates).toContainEqual({ review_status: 'pending_review', confidence_score: 88 })
+    expect(updates).toContainEqual({ review_status: 'pending_review' })
     expect(finalized.result).toMatchObject({
       success: true,
       data: {

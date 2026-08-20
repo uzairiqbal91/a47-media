@@ -177,7 +177,6 @@ function capabilities(): ContentEffectCapabilities {
           runId: RUN_ID,
           format: 'Text',
           reviewStatus: 'pending_review',
-          confidenceScore: 88,
           article: 'DAP convention',
           gatedForApproval: false,
         },

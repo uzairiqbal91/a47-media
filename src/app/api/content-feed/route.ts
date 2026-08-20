@@ -39,7 +39,6 @@ interface FeedRow {
   guideline_verdict: string | null
   /** Absent (not null) in the pre-migration window — the fallback select does not name it. */
   article_requirements_status?: string | null
-  confidence_score: number | null
   reviewed_by: string | null
   reviewed_at: string | null
   rejection_reason: string | null
@@ -144,7 +143,6 @@ export async function GET(req: NextRequest) {
       status,
       review_status,
       guideline_verdict,${withRequirementsFlag ? '\n      article_requirements_status,' : ''}
-      confidence_score,
       reviewed_by,
       reviewed_at,
       rejection_reason,
@@ -419,7 +417,6 @@ export async function GET(req: NextRequest) {
       // reads as unflagged everywhere.
       requirementsStatus: item.article_requirements_status ?? null,
       requirementsFlagged: isArticleRequirementsFlagged(item.article_requirements_status),
-      confidenceScore: item.confidence_score ?? null,
       reviewedBy: item.reviewed_by,
       reviewedAt: item.reviewed_at,
       rejectionReason: item.rejection_reason,

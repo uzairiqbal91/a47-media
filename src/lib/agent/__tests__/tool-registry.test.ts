@@ -65,7 +65,6 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     runId: 'r',
     format: 'text',
     reviewStatus: 'draft',
-    confidenceScore: 1,
     article: 'a',
     gatedForApproval: false,
   },
@@ -90,7 +89,6 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       title: 't',
       format: 'text',
       status: 'draft',
-      confidenceScore: 0.9,
       createdAt: '2026-07-23T00:00:00.000Z',
       creator: { id: 'publisher-1', name: 'Publisher' },
     }],
@@ -108,7 +106,6 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       summary: 's',
       format: 'text',
       status: 'draft',
-      confidenceScore: 0.9,
       createdAt: '2026-07-23T00:00:00.000Z',
       creator: { id: 'publisher-1', name: 'Publisher' },
     }],
@@ -488,7 +485,6 @@ describe('production agent tool registry', () => {
         runId: 'run-1',
         format: 'text',
         reviewStatus: 'draft',
-        confidenceScore: 1,
         article: 'article',
         gatedForApproval: false,
       },
@@ -625,7 +621,6 @@ describe('production agent tool registry', () => {
         runId: 'run-1',
         format: 'Text',
         reviewStatus: 'pending_review',
-        confidenceScore: 88,
         article: 'DAP convention',
         gatedForApproval: false,
         articleIdRescue,
@@ -644,7 +639,6 @@ describe('production agent tool registry', () => {
         runId: 'run-1',
         format: 'Text',
         reviewStatus: 'pending_review',
-        confidenceScore: 88,
         article: 'DAP convention',
         gatedForApproval: false,
         articleIdRescue: {
@@ -659,6 +653,90 @@ describe('production agent tool registry', () => {
 
     expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
     expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  /**
+   * ENG-365 — the confidence score is gone from the pipeline result, and the contract is what
+   * enforces that, not the producer.
+   *
+   * The pipeline layers are the ones that fail loudly: `confidenceScore` was REQUIRED in both
+   * `TOOL_OUTPUT_SCHEMAS` and `TOOL_SAFE_OUTPUT_CONTRACTS`, so a producer that stopped emitting it
+   * while either declaration stood would have been handed `INVALID_TOOL_RESULT` on every
+   * generation — `renderSafeResult` substitutes rather than throws.
+   */
+  it('accepts a pipeline result with no confidenceScore, and never projects one', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Text',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+    const rendered = pipeline.renderSafeResult(result) as { data: Record<string, unknown> }
+    expect(Object.keys(rendered.data)).not.toContain('confidenceScore')
+  })
+
+  /**
+   * ENG-365 KTD2 — assert the STRIP, not mere absence.
+   *
+   * `get_workspace_status` and `list_content_feed` declare their items as `z.looseObject` on layer 1
+   * and their fields as optional on layer 2, so neither a forgotten producer edit nor a forgotten
+   * contract edit reds anything here. Asserting that a fixture which never supplied the field comes
+   * back without it is vacuous. Feeding an adversarial item that still carries it is not: the item
+   * only comes back clean because the safe projection no longer declares the key.
+   */
+  it('strips confidenceScore off the feed and workspace-status items even when a producer still sends it', () => {
+    const status = getAgentToolRegistration('get_workspace_status')!
+    const statusResult = {
+      success: true,
+      data: {
+        stats: { draft_count: 1, pending_review_count: 2, approved_count: 3, published_count: 4 },
+        recentContent: [{
+          id: 'c',
+          title: 't',
+          format: 'text',
+          status: 'draft',
+          confidenceScore: 45,
+          createdAt: '2026-08-20T00:00:00.000Z',
+          creator: { id: 'publisher-1', name: 'Publisher' },
+        }],
+      },
+    }
+    const renderedStatus = status.renderSafeResult(statusResult) as {
+      data: { recentContent: Array<Record<string, unknown>> }
+    }
+    expect(renderedStatus.data.recentContent[0]).not.toHaveProperty('confidenceScore')
+    expect(renderedStatus.data.recentContent[0].status).toBe('draft')
+
+    const feed = getAgentToolRegistration('list_content_feed')!
+    const feedResult = {
+      success: true,
+      data: {
+        items: [{
+          id: 'c',
+          title: 't',
+          summary: 's',
+          format: 'text',
+          status: 'draft',
+          confidenceScore: 45,
+          createdAt: '2026-08-20T00:00:00.000Z',
+          creator: { id: 'publisher-1', name: 'Publisher' },
+        }],
+        count: 1,
+      },
+    }
+    const renderedFeed = feed.renderSafeResult(feedResult) as {
+      data: { items: Array<Record<string, unknown>> }
+    }
+    expect(renderedFeed.data.items[0]).not.toHaveProperty('confidenceScore')
+    expect(renderedFeed.data.items[0].summary).toBe('s')
   })
 
   it('lets the rescue disclosure through on EVERY generate_video route, and on generate_avatar', () => {

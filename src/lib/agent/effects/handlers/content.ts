@@ -59,8 +59,10 @@ import {
   resolveArticleIdWithRescue,
   type ArticleIdRescue,
 } from '@/lib/agent/article-id-rescue'
-// ENG-267 — `determineReviewStatus` is deliberately NOT imported here. See the finalize handler.
-import { scoreContent } from '@/lib/agent/confidence-scorer'
+// ENG-267 / ENG-365 — `determineReviewStatus` and `scoreContent` are deliberately NOT imported
+// here. Both are deleted; neither may come back. This is the exact line a status-deciding helper
+// gets imported back in on, and ENG-197 already reintroduced an auto-approve chain at this handler
+// once. See the finalize handler.
 import {
   graphicQueuedHonestyFields,
   isGraphicImageStillOutstanding,
@@ -1159,16 +1161,11 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         .from('content_outputs')
         // ENG-267 — `client_workspaces(agent_config)` is deliberately NOT selected: its only reader
         // was the auto-approve threshold, which no longer exists. `carousel_copy` is ENG-197's.
-        .select('content, carousel_copy, review_status, confidence_score, runs(status, news(title), format_specs(spec_name))')
+        .select('content, carousel_copy, review_status, runs(status, news(title), format_specs(spec_name))')
         .eq('id', input.contentOutputId)
         .eq('is_current', true)
         .single()
       const outputRecord = output as Record<string, unknown> | null
-      const content = (
-        outputRecord?.content && typeof outputRecord.content === 'object'
-          ? outputRecord.content
-          : {}
-      ) as Record<string, unknown>
       const run = Array.isArray(outputRecord?.runs)
         ? outputRecord?.runs[0]
         : outputRecord?.runs
@@ -1181,14 +1178,13 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ? (formatSpec as Record<string, unknown>).spec_name
           : undefined
       )
-      const scoring = scoreContent({
-        content,
-        formatSpecName: typeof formatName === 'string' ? formatName : undefined,
-      })
       // ENG-267 — ALWAYS `pending_review`, and the workspace's `agent_config` is no longer read
       // here at all. It used to select an auto-approve threshold that could return `'approved'`,
       // which is the value `blockedByApprovalGate` clears on across all six publish surfaces.
-      // `confidence_score` stays as a DISPLAY signal only — see the scorer's note.
+      //
+      // ENG-365 — `confidence_score` is no longer written either. It came from a field-presence
+      // check that scored 45 on all 238 production outputs, and the operator was told that number
+      // meant quality. This update writes the review status and nothing else.
       //
       // ENG-197 restored an auto-approve chain here on a branch cut before ENG-267. It is dropped
       // deliberately: the carousel QA summary below is a DISPLAY signal and a downstream field,
@@ -1214,10 +1210,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           : undefined
       await input.client
         .from('content_outputs')
-        .update({
-          review_status: 'pending_review',
-          confidence_score: scoring.score,
-        })
+        .update({ review_status: 'pending_review' })
         .eq('id', input.contentOutputId)
       const news = Array.isArray(runRecord.news) ? runRecord.news[0] : runRecord.news
       const title = news && typeof news === 'object'
@@ -1236,7 +1229,6 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
             format: typeof formatName === 'string' ? formatName : 'Content',
             // ENG-267 — a constant now, not a decision (see the sibling site in agent-tools.ts).
             reviewStatus: 'pending_review' as const,
-            confidenceScore: scoring.score,
             article: typeof title === 'string' ? title : 'Article',
             gatedForApproval: false,
             // Live chat is external_effect → this finalize, NOT executeGenerateFullPipeline.

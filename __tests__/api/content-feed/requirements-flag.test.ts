@@ -69,7 +69,6 @@ function row(over: Partial<FakeRow> & { id: string }): Record<string, unknown> {
     status: 'final',
     review_status: 'draft',
     guideline_verdict: null,
-    confidence_score: null,
     reviewed_by: null,
     reviewed_at: null,
     rejection_reason: null,

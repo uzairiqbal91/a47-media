@@ -601,7 +601,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   │                              #   dashboard, library, articles, history, automations, notifications,
 │   │                              #   settings, help, handbook, content-display, auth, shared, ui
 ├── lib/
-│   ├── agent/                     # agent loop, tools, tool-policy, workspace-context, confidence-scorer,
+│   ├── agent/                     # agent loop, tools, tool-policy, workspace-context,
 │   │                              #   media-bridge, video/ (agent-native video)
 │   ├── ai/                        # providers + prompts (see Prompt Organization)
 │   ├── api/                       # advisory-lock + shared API helpers

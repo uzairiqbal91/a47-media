@@ -57,7 +57,6 @@ function feedItem(over: Record<string, unknown> = {}) {
     format: 'Social Post',
     formatName: 'Social Post',
     reviewStatus: 'pending_review',
-    confidenceScore: null,
     reviewedBy: null,
     reviewedAt: null,
     rejectionReason: null,

@@ -60,7 +60,6 @@ import {
 import { articleHasSources, normalizeSources, type Source } from '@/lib/content/sources'
 import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
-import { scoreContent } from './confidence-scorer'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
 import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
 import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
@@ -1669,22 +1668,17 @@ async function executeGenerateFullPipeline(
     throw pipelineError
   }
 
-  // Score and set review status
-  const scoring = scoreContent({
-    content: contentResult.contentData,
-    formatSpecName: contentResult.format,
-  })
-
   // ENG-267 — ALWAYS `pending_review`. This used to route through `determineReviewStatus`, which
   // could return `'approved'` and thereby satisfy `blockedByApprovalGate` on all six publish
   // surfaces without a human. A machine-produced output waits for a person, with no configuration
-  // that changes it. `confidence_score` is kept as a DISPLAY signal only — see the scorer's note.
+  // that changes it.
+  //
+  // ENG-365 — `confidence_score` is no longer written either. The scorer it came from was a
+  // field-presence check that returned 45 on all 238 production outputs, and the operator was
+  // being told that number meant quality. Nothing decides anything from this row but the status.
   await serviceClient
     .from('content_outputs')
-    .update({
-      review_status: 'pending_review',
-      confidence_score: scoring.score,
-    })
+    .update({ review_status: 'pending_review' })
     .eq('run_id', prepResult.runId)
     .eq('is_current', true)
 
@@ -1696,7 +1690,6 @@ async function executeGenerateFullPipeline(
       // ENG-267 — a constant now, not a decision. Kept in the payload because the tool output
       // contract declares it and the agent tells the operator their piece is awaiting review.
       reviewStatus: 'pending_review' as const,
-      confidenceScore: scoring.score,
       article: prepResult.article.title,
       // Compliance intake now happens inside routeByFormat, so the automation cron and the
       // agent enter the gate through one code path. Calling it again here would return
@@ -1781,7 +1774,7 @@ async function executeGetWorkspaceStatus(
   // Get recent content with titles and formats
   const { data: recentContent } = await scoped.client
     .from('content_outputs')
-    .select('id, review_status, confidence_score, created_at, runs(publisher_id, format_specs(spec_name), news(title))')
+    .select('id, review_status, created_at, runs(publisher_id, format_specs(spec_name), news(title))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -1804,7 +1797,6 @@ async function executeGetWorkspaceStatus(
           status: typeof c.review_status === 'string' && c.review_status.trim()
             ? c.review_status
             : 'unknown',
-          confidenceScore: c.confidence_score,
           createdAt: c.created_at,
           creator: creatorForRun(run, creators),
         }
@@ -1948,7 +1940,7 @@ async function executeListContentFeed(
 
   let query = scoped.client
     .from('content_outputs')
-    .select('id, review_status, confidence_score, created_at, runs(publisher_id, format_specs(spec_name), news(title, summary))')
+    .select('id, review_status, created_at, runs(publisher_id, format_specs(spec_name), news(title, summary))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -1983,7 +1975,6 @@ async function executeListContentFeed(
       summary: ((newsObj?.summary as string) ?? '').slice(0, 100),
       format: specName ?? 'unknown',
       status: item.review_status,
-      confidenceScore: item.confidence_score,
       createdAt: item.created_at,
       creator: creatorForRun(run, creators),
     }
