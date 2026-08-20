@@ -2,8 +2,9 @@
  * Preference dream (ENG-321).
  *
  * Insert-only learning of high-quality A47 newsroom desk habits across every
- * live workspace. Spread across 96 fifteen-minute slots so the run stays
- * inside Vercel time limits. Never auto-deletes Memory.
+ * live workspace. Fires every four hours (UTC 00, 04, 08, 12, 16, 20) and
+ * spreads desks across those six slots so a large fleet does not all dream
+ * in the same invocation. One run may last up to 800s. Never auto-deletes Memory.
  *
  * Auth: Vercel sends Authorization: Bearer <CRON_SECRET> automatically.
  */
@@ -14,7 +15,7 @@ import { runOvernightDream } from '@/lib/chat-preferences/dream'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
-export const maxDuration = 300
+export const maxDuration = 800
 
 export async function GET(request: NextRequest) {
   const cronSecret = process.env.CRON_SECRET

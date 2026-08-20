@@ -61,10 +61,10 @@ describe('GET /api/cron/preference-dream', () => {
     })
   })
 
-  it('is registered as a every-15-minute Vercel cron', () => {
+  it('is registered as an every-4-hour Vercel cron', () => {
     expect(vercelConfig.crons).toContainEqual({
       path: '/api/cron/preference-dream',
-      schedule: '*/15 * * * *',
+      schedule: '0 */4 * * *',
     })
   })
 })

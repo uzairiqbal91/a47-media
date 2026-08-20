@@ -2,12 +2,13 @@ import { scanWorkspacePassiveNap } from './run-nap'
 import { loadUnarchivedWorkspaceOwners } from './store'
 import { createServiceClient } from '@/lib/supabase/service'
 
-/** 15-minute buckets in a day. Every live desk is assigned one bucket. */
-export const DREAM_SLOT_COUNT = 96
+/** Four-hour UTC buckets (00, 04, 08, 12, 16, 20). Every live desk hashes
+ *  into one bucket so a large fleet does not all dream in the same run. */
+export const DREAM_SLOT_COUNT = 6
 /** Open threads glanced per desk in a run. */
 export const DREAM_THREAD_CAP = 10
-/** Leave headroom under Vercel maxDuration=300. */
-export const DREAM_DEADLINE_MS = 270_000
+/** Leave headroom under Vercel maxDuration=800. */
+export const DREAM_DEADLINE_MS = 750_000
 
 export interface OvernightDreamWorkspaceResult {
   workspaceId: string
@@ -27,7 +28,7 @@ export interface OvernightDreamResult {
 }
 
 export function dreamSlotForNow(now: Date): number {
-  return Math.floor((now.getUTCHours() * 60 + now.getUTCMinutes()) / 15) % DREAM_SLOT_COUNT
+  return Math.floor(now.getUTCHours() / 4) % DREAM_SLOT_COUNT
 }
 
 export function dreamSlotForWorkspace(workspaceId: string): number {
