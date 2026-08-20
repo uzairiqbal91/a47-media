@@ -48,3 +48,6 @@ Default project for this repo: **A47 Newsroom**. See `.cursor/rules/linear-ticke
 npm run dev    # :3000 — webpack + 8GB heap
 npm run build  # prebuild fetches internal template manifest
 ```
+## Repo specific git rules
+
+Never include unrelated files (eg. design/plan/progress.md files or temporary artifacts) in PRs. 
