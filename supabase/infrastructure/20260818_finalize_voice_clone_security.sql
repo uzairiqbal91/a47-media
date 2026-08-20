@@ -4,7 +4,7 @@
 --   1. the service-managed application is deployed and stable;
 --   2. clone mutations are quiesced;
 --   3. the immutable copy manifest was applied and verified; and
---   4. its delete-source phase completed.
+--   4. the dual-read application passed its canary probes.
 --
 -- The single DO statement makes gates and revocations atomic. The ACCESS EXCLUSIVE lock
 -- prevents a legacy writer from creating a new row between the gate and grant removal.

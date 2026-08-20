@@ -18,13 +18,14 @@ const FALLBACK_TYPES: Record<string, string> = {
 }
 
 export interface VoiceCloneSampleMigrationFlags {
-  mode: 'prepare' | 'apply' | 'delete-source'
+  mode: 'prepare' | 'apply' | 'delete-source' | 'restore-source'
   manifestPath: string
 }
 
 export interface VoiceCloneSampleManifestEntry {
   entryId: string
   cloneId: string
+  ownerId: string
   source: { bucket: typeof SOURCE_BUCKET; path: string }
   destination: { bucket: typeof DESTINATION_BUCKET; path: string }
   bytes: number
@@ -57,6 +58,7 @@ function sha256(bytes: Uint8Array | string): string {
 function canonicalEntry(entry: Omit<VoiceCloneSampleManifestEntry, 'entryId'>): string {
   return JSON.stringify({
     cloneId: entry.cloneId,
+    ownerId: entry.ownerId,
     source: { bucket: entry.source.bucket, path: entry.source.path },
     destination: { bucket: entry.destination.bucket, path: entry.destination.path },
     bytes: entry.bytes,
@@ -94,6 +96,19 @@ function contentTypeFor(path: string, blob: Blob, cloneId: string): string {
   return fallback
 }
 
+function assertCanonicalLegacyCoordinate(ownerId: string, cloneId: string, path: string): void {
+  const segments = path.split('/')
+  const validFilename = /^original\.(wav|mp3|m4a|mp4|webm|aac)$/i
+  if (!ownerId || !cloneId || segments.some((segment) => !segment || segment === '.' || segment === '..')
+    || segments.length !== 4
+    || segments[0] !== ownerId
+    || segments[1] !== 'clones'
+    || segments[2] !== cloneId
+    || !validFilename.test(segments[3])) {
+    throw new Error(`invalid legacy sample coordinate for clone ${cloneId}`)
+  }
+}
+
 async function bytesFor(blob: Blob): Promise<Uint8Array> {
   return new Uint8Array(await blob.arrayBuffer())
 }
@@ -118,14 +133,17 @@ export function parseVoiceCloneSampleMigrationFlags(args: string[]): VoiceCloneS
 
   const apply = args.includes('--apply')
   const deleteSource = args.includes('--delete-source')
-  if (apply && deleteSource) throw new Error('--apply and --delete-source are separate phases')
+  const restoreSource = args.includes('--restore-source')
+  if ([apply, deleteSource, restoreSource].filter(Boolean).length > 1) {
+    throw new Error('--apply, --delete-source, and --restore-source are separate phases')
+  }
 
-  const recognised = new Set(['--manifest', manifestPath, '--apply', '--delete-source'])
+  const recognised = new Set(['--manifest', manifestPath, '--apply', '--delete-source', '--restore-source'])
   const unknown = args.find((argument) => !recognised.has(argument))
   if (unknown) throw new Error(`unknown argument: ${unknown}`)
 
   return {
-    mode: deleteSource ? 'delete-source' : apply ? 'apply' : 'prepare',
+    mode: restoreSource ? 'restore-source' : deleteSource ? 'delete-source' : apply ? 'apply' : 'prepare',
     manifestPath,
   }
 }
@@ -144,6 +162,7 @@ export function validateVoiceCloneSampleManifest(value: unknown): asserts value 
     if (!candidate || typeof candidate !== 'object') throw new Error('manifest integrity check failed')
     const entry = candidate as VoiceCloneSampleManifestEntry
     if (typeof entry.entryId !== 'string' || typeof entry.cloneId !== 'string' || !entry.cloneId
+      || typeof entry.ownerId !== 'string' || !entry.ownerId
       || entry.source?.bucket !== SOURCE_BUCKET || typeof entry.source.path !== 'string' || !entry.source.path
       || entry.destination?.bucket !== DESTINATION_BUCKET
       || entry.destination.path !== entry.source.path
@@ -157,9 +176,15 @@ export function validateVoiceCloneSampleManifest(value: unknown): asserts value 
     }
     cloneIds.add(entry.cloneId)
     previousCloneId = entry.cloneId
+    try {
+      assertCanonicalLegacyCoordinate(entry.ownerId, entry.cloneId, entry.source.path)
+    } catch {
+      throw new Error('manifest integrity check failed')
+    }
 
     const withoutId = {
       cloneId: entry.cloneId,
+      ownerId: entry.ownerId,
       source: entry.source,
       destination: entry.destination,
       bytes: entry.bytes,
@@ -183,15 +208,22 @@ export async function buildVoiceCloneSampleManifest(
   for (;;) {
     let query = client
       .from('cloned_voices')
-      .select('id, ref_audio_path')
+      .select('id, publisher_id, ref_audio_path, ref_audio_bucket')
       .not('ref_audio_path', 'is', null)
       .order('id', { ascending: true })
     if (cursor !== null) query = query.gt('id', cursor)
     const { data, error } = await query.limit(PAGE_SIZE)
     if (error) throw new Error('failed to read cloned voice sample paths')
 
-    const rows = (data ?? []) as Array<{ id: string; ref_audio_path: string }>
+    const rows = (data ?? []) as Array<{
+      id: string
+      publisher_id: string
+      ref_audio_path: string
+      ref_audio_bucket?: string | null
+    }>
     for (const row of rows) {
+      if (row.ref_audio_bucket && row.ref_audio_bucket !== SOURCE_BUCKET) continue
+      assertCanonicalLegacyCoordinate(row.publisher_id, row.id, row.ref_audio_path)
       const { data: source, error: downloadError } = await client.storage
         .from(SOURCE_BUCKET)
         .download(row.ref_audio_path)
@@ -202,6 +234,7 @@ export async function buildVoiceCloneSampleManifest(
       if (bytes.byteLength === 0) throw new Error(`source is empty for clone ${row.id}`)
       const withoutId = {
         cloneId: row.id,
+        ownerId: row.publisher_id,
         source: { bucket: SOURCE_BUCKET, path: row.ref_audio_path },
         destination: { bucket: DESTINATION_BUCKET, path: row.ref_audio_path },
         bytes: bytes.byteLength,
@@ -222,6 +255,29 @@ export async function buildVoiceCloneSampleManifest(
   }
   validateVoiceCloneSampleManifest(manifest)
   return manifest
+}
+
+async function assertCurrentRowBinding(
+  client: SupabaseClient,
+  entry: VoiceCloneSampleManifestEntry,
+  allowedBuckets: string[],
+): Promise<void> {
+  const { data, error } = await client
+    .from('cloned_voices')
+    .select('id, publisher_id, ref_audio_path, ref_audio_bucket')
+    .eq('id', entry.cloneId)
+    .maybeSingle()
+  const row = data as {
+    publisher_id?: string
+    ref_audio_path?: string | null
+    ref_audio_bucket?: string | null
+  } | null
+  if (error || !row
+    || row.publisher_id !== entry.ownerId
+    || row.ref_audio_path !== entry.source.path
+    || !allowedBuckets.includes(row.ref_audio_bucket ?? SOURCE_BUCKET)) {
+    throw new Error(`current row binding mismatch for clone ${entry.cloneId}`)
+  }
 }
 
 async function downloadVerified(
@@ -249,6 +305,7 @@ export async function applyVoiceCloneSampleManifest(
   let verified = 0
 
   for (const entry of manifest.entries) {
+    await assertCurrentRowBinding(client, entry, [SOURCE_BUCKET, DESTINATION_BUCKET])
     let destination = await downloadVerified(client, entry, 'destination')
     if (!destination) {
       const source = await downloadVerified(client, entry, 'source')
@@ -270,8 +327,10 @@ export async function applyVoiceCloneSampleManifest(
       .from('cloned_voices')
       .update({ ref_audio_bucket: entry.destination.bucket })
       .eq('id', entry.cloneId)
+      .eq('publisher_id', entry.ownerId)
       .eq('ref_audio_path', entry.source.path)
     if (updateError) throw new Error(`database update failed for clone ${entry.cloneId}`)
+    await assertCurrentRowBinding(client, entry, [DESTINATION_BUCKET])
   }
 
   return { considered: manifest.entries.length, copied, verified }
@@ -285,17 +344,48 @@ export async function deleteVoiceCloneSampleSources(
   let deleted = 0
 
   for (const entry of manifest.entries) {
+    await assertCurrentRowBinding(client, entry, [DESTINATION_BUCKET])
     const destination = await downloadVerified(client, entry, 'destination')
     if (!destination) throw new Error(`destination object missing for clone ${entry.cloneId}`)
 
     const source = await downloadVerified(client, entry, 'source')
     if (!source) continue
+    await assertCurrentRowBinding(client, entry, [DESTINATION_BUCKET])
     const { error } = await client.storage.from(entry.source.bucket).remove([entry.source.path])
     if (error) throw new Error(`source cleanup failed for clone ${entry.cloneId}`)
     deleted += 1
   }
 
   return { considered: manifest.entries.length, deleted }
+}
+
+export async function restoreVoiceCloneSampleSources(
+  client: SupabaseClient,
+  manifest: VoiceCloneSampleManifest,
+): Promise<{ considered: number; restored: number; verified: number }> {
+  validateVoiceCloneSampleManifest(manifest)
+  let restored = 0
+  let verified = 0
+
+  for (const entry of manifest.entries) {
+    await assertCurrentRowBinding(client, entry, [DESTINATION_BUCKET])
+    const destination = await downloadVerified(client, entry, 'destination')
+    if (!destination) throw new Error(`destination object missing for clone ${entry.cloneId}`)
+
+    let source = await downloadVerified(client, entry, 'source')
+    if (!source) {
+      const { error } = await client.storage
+        .from(entry.source.bucket)
+        .upload(entry.source.path, destination, { contentType: entry.contentType, upsert: false })
+      if (error && !alreadyExists(error)) throw new Error(`source restoration failed for clone ${entry.cloneId}`)
+      source = await downloadVerified(client, entry, 'source')
+      if (!source) throw new Error(`source restoration verification failed for clone ${entry.cloneId}`)
+      if (!error) restored += 1
+    }
+    verified += 1
+  }
+
+  return { considered: manifest.entries.length, restored, verified }
 }
 
 export async function migrateVoiceCloneSamples(
@@ -330,6 +420,17 @@ export async function migrateVoiceCloneSamples(
     const result = await applyVoiceCloneSampleManifest(client, manifest)
     log(JSON.stringify({ mode: flags.mode, manifestId: manifest.manifestId, ...result }))
     return { considered: result.considered, copied: result.copied, deleted: 0, manifestId: manifest.manifestId }
+  }
+
+  if (flags.mode === 'restore-source') {
+    const result = await restoreVoiceCloneSampleSources(client, manifest)
+    log(JSON.stringify({ mode: flags.mode, manifestId: manifest.manifestId, ...result }))
+    return {
+      considered: result.considered,
+      copied: result.restored,
+      deleted: 0,
+      manifestId: manifest.manifestId,
+    }
   }
 
   const result = await deleteVoiceCloneSampleSources(client, manifest)

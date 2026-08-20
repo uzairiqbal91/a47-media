@@ -1,90 +1,79 @@
 # Voice clone private-storage rollout
 
-This is an expand/migrate/contract rollout. Do not combine the phases: the additive phase keeps the
-old application usable, while the finalizer deliberately removes the old browser write surface.
+This is a two-phase expand/contract rollout. Keep the legacy source objects until the rollback window expires. Do not combine application deployment, security finalization, and source deletion.
 
-## Phase 1: expand (rollback remains open)
+## Phase 1: freeze, copy, and deploy dual-read
 
-1. Apply every public migration through
-   `20260818000600_voice_clone_billing_ledger.sql`. A fresh replay must pass before promotion.
-   These migrations add compatible defaults; they do not revoke the legacy `cloned_voices` grants.
-2. Apply `supabase/infrastructure/20260818_ensure_voice_clone_samples_bucket.sql` through the
-   infrastructure lane. Confirm `voice-clone-samples.public = false` and its 10 MiB limit. This file
-   is additive and intentionally leaves the three legacy `voice-samples` policies in place.
-3. Start a maintenance window at the ingress: reject `POST /api/voices` and
-   `DELETE /api/voices/*`, but leave reads available. Wait until this query returns zero:
+1. Apply public migrations through `20260820000000_voice_clone_residual_hardening.sql`, then apply `supabase/infrastructure/20260818_ensure_voice_clone_samples_bucket.sql`. Stop unless this probe returns exactly one private 10 MiB bucket:
 
    ```sql
-   SELECT count(*)
-   FROM public.cloned_voices
-   WHERE status IN ('registering', 'deleting');
+   SELECT id, public, file_size_limit
+   FROM storage.buckets
+   WHERE id = 'voice-clone-samples'
+     AND public = false
+     AND file_size_limit = 10485760;
    ```
 
-   Keep this write freeze through Phase 3. It is what makes the manifest a complete snapshot; do not
-   rely on offset pagination or a best-effort second scan.
+2. Enable the API maintenance gate for clone creation/deletion and apply `supabase/infrastructure/20260820_freeze_voice_clone_writes.sql`. This database grant freeze is mandatory: an API-only gate does not stop an authenticated browser from writing `cloned_voices` directly. Keep reads and service-role application traffic available. Stop unless both probes return zero:
 
-## Phase 2: migrate the frozen sample set
+   ```sql
+   SELECT count(*) AS active_mutations
+   FROM public.cloned_voices
+   WHERE status IN ('registering', 'deleting');
 
-Use one protected local manifest path for all three commands. The prepare command creates the file
-with exclusive-create semantics, so it refuses to overwrite an earlier snapshot.
+   SELECT has_table_privilege('authenticated', 'public.cloned_voices', 'INSERT')::int
+        + has_table_privilege('authenticated', 'public.cloned_voices', 'UPDATE')::int
+        + has_table_privilege('authenticated', 'public.cloned_voices', 'DELETE')::int
+     AS authenticated_write_privileges;
+   ```
+
+3. Prepare and apply one immutable manifest. Store the file and command output in the restricted deployment record. The manifest binds every clone ID, owner ID, source/destination coordinate, byte length, content type, and object SHA-256. Any owner/path mismatch, missing row, malformed coordinate, checksum mismatch, generic Storage error, or count mismatch stops the rollout.
+
+   ```bash
+   npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json
+   npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json --apply
+   npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json --apply
+   ```
+
+   The second apply must copy zero and verify every entry. Do not run `--delete-source` in this phase.
+
+4. Deploy the dual-read/private-write application while both write freezes remain. Verify clone listing and signed sample playback from both buckets, stock/clone selection, generation, and safe retry. Then require zero legacy-bound rows:
+
+   ```sql
+   SELECT count(*) AS legacy_rows
+   FROM public.cloned_voices
+   WHERE ref_audio_path IS NOT NULL
+     AND ref_audio_bucket <> 'voice-clone-samples';
+   ```
+
+5. Apply `supabase/infrastructure/20260818_finalize_voice_clone_security.sql`. It locks the table, repeats the bucket/migration/quiescence gates, removes legacy browser policies, and revokes all clone-table access from `PUBLIC`, `anon`, and `authenticated`. Remove the API maintenance gate, run one end-to-end clone canary, and begin a seven-day rollback window. Keep every legacy source object intact for all seven days.
+
+## Phase 2: cleanup after rollback expiry
+
+After seven complete days with healthy billing, reconciliation, signed playback, and clone-generation probes, obtain explicit deletion authority and run:
 
 ```bash
-npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json
-npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json --apply
+npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json --delete-source
 npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json --delete-source
 ```
 
-Archive the manifest and command output in the restricted deployment record. Record the printed
-`manifestId`, entry count, copied/verified count, and deleted count. `--apply` must consume the exact
-manifest produced by prepare; it verifies SHA-256 and byte length, refuses to overwrite a mismatched
-destination, and safely resumes when the destination already matches. `--delete-source` verifies the
-private destination (and any remaining source) from the same manifest, so it still works if a database
-row was deleted after copying.
+The first pass must delete no more than the manifest entry count; the second must delete zero. Each entry is re-bound to its current clone owner/path and its private destination is checksum-verified immediately before deleting the exact manifest source coordinate.
 
-Run `--apply` and `--delete-source` again with the same manifest. The second apply must copy zero and
-verify every entry; the second deletion must delete zero. Then require both database gates:
+## Stop conditions
 
-```sql
-SELECT count(*) AS legacy_rows
-FROM public.cloned_voices
-WHERE ref_audio_path IS NOT NULL
-  AND ref_audio_bucket <> 'voice-clone-samples';
-
-SELECT count(*) AS active_mutations
-FROM public.cloned_voices
-WHERE status IN ('registering', 'deleting');
-```
-
-Both values must be zero. A count mismatch, manifest-integrity error, checksum mismatch, generic
-storage 404, missing bucket, or gateway error stops the rollout. Never delete a source manually to
-make a gate pass.
-
-## Phase 3: deploy and contract
-
-1. Deploy the new application while the write freeze remains. It reads both `voice-samples` and
-   `voice-clone-samples`, but every new clone write targets the private bucket and all clone-table
-   mutations use service credentials.
-2. Exercise stock selection, script editing, clone listing/signing, and generation retry. The write
-   freeze means the smoke test must not create or delete a clone yet.
-3. Re-run both SQL gates above. Apply
-   `supabase/infrastructure/20260818_finalize_voice_clone_security.sql`. Its atomic gate takes an
-   exclusive clone-table lock, verifies the private bucket and quiescence, then drops legacy storage
-   and table policies and revokes `PUBLIC`, `anon`, and `authenticated` access.
-4. Verify browser roles have no `cloned_voices` privileges, service role retains access, and all
-   voice-clone billing RPCs are service-only. Only then remove the ingress write freeze and complete a
-   single end-to-end clone canary.
+Stop with maintenance enabled for any non-zero gate, missing or changed row, ownership/path mismatch, manifest-integrity failure, checksum mismatch, provider/billing reconciliation row, unexpected Storage response, failed canary, or privilege probe that differs from the expected state. Never edit a row or delete an object merely to make a gate pass.
 
 ## Rollback
 
-Before the finalizer, rollback is: keep the write freeze, redeploy the previous application, verify
-the legacy grants/policies still exist, then remove the freeze. The compatible column defaults let the
-previous app continue using `voice-samples`.
+Before finalization, redeploy the prior application, run `supabase/infrastructure/20260820_restore_voice_clone_writes.sql`, verify the four owner-scoped table policies and three owner-path Storage policies still exist, then remove the API maintenance gate. No object restoration is needed because legacy sources were retained.
 
-Do not deploy the previous application after the finalizer. That would restore code that depends on
-browser grants and public sample storage. Keep maintenance active and roll forward with the current
-application. If an incident commander explicitly chooses a legacy rollback, treat it as a separate
-security migration: restore the four owner-scoped table policies, table grants, and three
-owner-path-scoped storage policies in one reviewed transaction, copy every private-only sample back to
-the legacy bucket, verify it, and only then deploy the old application. Reapply the complete migrate
-and finalizer sequence before reopening normal traffic; restored direct writes are never an acceptable
-steady state.
+After finalization but before source cleanup, keep maintenance active and roll forward when possible. If the incident commander explicitly chooses legacy rollback, restore the reviewed owner-scoped grants/policies and deploy the prior application; object restoration is still unnecessary.
+
+After source cleanup, legacy rollback additionally requires restoration from the immutable manifest. With explicit authority, run the restoration twice; the second pass must restore zero and verify every entry:
+
+```bash
+npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json --restore-source
+npx tsx scripts/migrate-voice-clone-samples.ts --manifest ./voice-clone-samples.manifest.json --restore-source
+```
+
+The command copies each checksum-verified private destination back to its exact legacy coordinate with `upsert: false`, then verifies byte length and SHA-256. Restore grants/policies in one reviewed transaction, deploy the prior application, and run a legacy playback canary before reopening writes.

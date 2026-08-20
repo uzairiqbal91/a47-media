@@ -11,10 +11,42 @@ const finalizerSqlPath = join(
   process.cwd(),
   'supabase/infrastructure/20260818_finalize_voice_clone_security.sql',
 )
+const freezeSqlPath = join(
+  process.cwd(),
+  'supabase/infrastructure/20260820_freeze_voice_clone_writes.sql',
+)
+const restoreFreezeSqlPath = join(
+  process.cwd(),
+  'supabase/infrastructure/20260820_restore_voice_clone_writes.sql',
+)
 
 afterAll(closePool)
 
 describe('consumer voice clone two-phase rollout', () => {
+  it('blocks direct authenticated mutations during manifest freeze and restores them for rollback', async () => {
+    const freezeSql = await readFile(freezeSqlPath, 'utf8')
+    const restoreSql = await readFile(restoreFreezeSqlPath, 'utf8')
+    const publisherId = await asAdmin(seedUser)
+    try {
+      await asAdmin((db) => db.query(freezeSql))
+      const blocked = await asRole('authenticated', publisherId, (db) => db.query(
+        `INSERT INTO cloned_voices (publisher_id, name, preferred_name)
+         VALUES ($1, 'Frozen', 'a47_frozen')`,
+        [publisherId],
+      ).then(() => null, (error) => error))
+      expect((blocked as { code?: string }).code).toBe('42501')
+    } finally {
+      await asAdmin((db) => db.query(restoreSql))
+    }
+
+    const restored = await asRole('authenticated', publisherId, (db) => db.query<{ id: string }>(
+      `INSERT INTO cloned_voices (publisher_id, name, preferred_name)
+       VALUES ($1, 'Restored', 'a47_restored') RETURNING id`,
+      [publisherId],
+    ))
+    expect(restored.rows).toHaveLength(1)
+  })
+
   it('keeps the old browser application usable during the additive database phase', async () => {
     const publisherId = await asAdmin(seedUser)
     const result = await asRole('authenticated', publisherId, async (db) => {
