@@ -8,6 +8,7 @@ symptoms:
   - File-size validator rejects at 4 MB but UI displays 10 MB for HappyHorse uploads
   - WanModel TypeScript union duplicates AI_VIDEO_MODELS keys (drift risk)
 severity: high
+last_updated: 2026-08-20
 tags:
   - ai-videos
   - dashscope
@@ -167,6 +168,42 @@ grep -rn "10 ?MB\|10485760\|4 ?MB\|4194304" src/components/ai-videos/ src/app/ap
 
 All model-specific dispatch decisions — endpoint selection, request body shape, parameter inclusion, upload limits, UI capability flags — MUST read from `AI_VIDEO_MODELS[modelId]` config flags. Hardcoded model ID strings, prefix checks (`startsWith('wan')`), and parallel predicate logic are forbidden outside the config module itself. Adding a new model is a single-file change to `ai-video-models.ts`; if a PR touches dispatch logic in a route handler or form component to support a new model, the abstraction has leaked and the config schema must be extended instead.
 
+## Recurrence — ENG-356, 2026-08-20
+
+This happened again, four months later, in the same three files and on the same `ratio` field.
+
+PR #618 fixed a BytePlus constraint (Seedance 2.5 rejects an explicit aspect ratio when the
+request pins a first/last frame) by comparing against the dated literal
+`'dreamina-seedance-2-5-260628'` — inside `ai-video-providers.ts`, which already imports
+`AI_VIDEO_MODELS`, and where the adjacent Seedance 1.5 submitter already reads
+`AI_VIDEO_MODELS['seedance-1-5'].modelId`. The new tests pinned the same literal, so a provider
+reissue would have un-fixed the change while the suite stayed green. Alongside it, the same rule
+was written a second time in `VideoGeneratorForm.tsx` keyed on the picker **mode** rather than
+the reference **role** — parallel predicate logic, precisely what the Architectural rule above
+forbids — and the two copies already disagreed on a state a user could reach in seconds.
+
+Caught in review before merge. The fix is the one this doc's **Prevention #3 already
+prescribed**: a capability flag on the registry entry (`strictFrameRatio`) plus one exported
+resolver that the route, the form and the provider client all read.
+
+Two things this doc did not cover, now written up in
+[`../conventions/a-provider-constraint-declared-per-layer-is-a-different-constraint-per-layer.md`](../conventions/a-provider-constraint-declared-per-layer-is-a-different-constraint-per-layer.md):
+
+1. **The rule must also run where the record is written, not only at the wire.** The route
+   persisted `ai_video_generations.options` *before* handing the payload to the provider client,
+   so the stored row said `9:16` for a request submitted as `adaptive` — and two user-visible
+   surfaces read that row back.
+2. **A test that retypes the literal it guards cannot detect a change to it.** Note that the
+   companion checklist
+   [`happyhorse-1-0-video-models-ai-video-integration.md`](happyhorse-1-0-video-models-ai-video-integration.md)
+   item 10 tells you to expect zero grep hits "beyond the presentation map, the migration and
+   **the tests**" — that carve-out is the hole this fell through.
+
+**The rule was not missing; it was not reachable.** Prevention #5 above already greps for
+`dreamina` by name. Nothing ran it. A detection grep that lives only in a solutions doc is not a
+control — `scripts/lint/check-rpc-trycatch.mjs` (wired as `npm run lint:rpc-guard`) is the
+existing home for one that would be.
+
 ## Related Documentation
 
 - `docs/solutions/integration-issues/happyhorse-1-0-video-models-ai-video-integration.md` — Primary integration doc for HappyHorse models. Documents the original config-flag refactor; this followup catches and fixes the dispatch sites that didn't get migrated.
@@ -182,6 +219,8 @@ All model-specific dispatch decisions — endpoint selection, request body shape
 
 - **PR #214** — `feat(ai-videos): add HappyHorse 1.0 video models (T2V, I2V, R2V, video-edit)`
 - **`a85317de`** — squash-merge of PR #214 onto main
-- **`300f3ca8`** — `refactor(ai-videos): address PR #214 review findings (P1/P2/P3)` (the fixes commit)
-- **`433fef5d`** — original feature commit on PR #214 branch
+- `300f3ca8` — `refactor(ai-videos): address PR #214 review findings (P1/P2/P3)` (the fixes commit)
+- `433fef5d` — original feature commit on PR #214 branch
+- Both of the two ids above are **PR #214 branch commits that did not survive the squash-merge** and
+  no longer resolve in this repository — cite PR #214 or `a85317de` instead. (Verified 2026-08-20.)
 - Prior Wan PR: **#177** (`pr177-wan27-audio-pagination-reupload-review-fixes`)
