@@ -144,6 +144,28 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.slides[1]).toMatchObject({ status: 'failed', rendered: false })
   })
 
+  it('flags an unusable uploaded heading face from layout metrics', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-3',
+      contentOutputId: 'output-3',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        layout_metrics: [{
+          ...baseMetadata.layout_metrics[0],
+          headingFontLoaded: false,
+          uploadedFont: 'unusable',
+        }],
+      },
+    })
+    expect(snapshot.reasonCodes).toEqual(expect.arrayContaining([
+      'heading_font_not_loaded',
+      'uploaded_heading_font_unusable',
+    ]))
+  })
+
   it('reads only a valid versioned snapshot from carousel render metadata', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-1', contentOutputId: 'output-1', phase: 'complete', expectedSlideCount: 1,

@@ -39,6 +39,8 @@ export async function POST(
   if (!actor.ok) return workspaceActorErrorResponse(actor)
 
   const body = await request.json().catch(() => ({})) as { method?: unknown; imageModel?: unknown; typographyMode?: unknown }
+  // Omitted method matches the pipeline default: the layered html_css path (GPT Image 2
+  // background + satori typography — browser-free since plan 2026-08-17-001).
   const method = isCarouselRenderMethod(body.method) ? body.method : 'html_css'
   if (body.imageModel !== undefined && !isCarouselAiImageModel(body.imageModel)) {
     return NextResponse.json({ error: 'Invalid carousel image model' }, { status: 400 })

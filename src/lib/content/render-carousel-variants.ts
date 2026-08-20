@@ -55,7 +55,30 @@ async function renderHtmlVariant(params: {
   } catch (error) {
     if (!isMissingCarouselRenderVariantsSchema(error)) throw error
   }
-  const result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId)
+  let result: Awaited<ReturnType<typeof renderHtmlCarouselForRun>>
+  try {
+    result = await renderHtmlCarouselForRun(params.runId, params.client, params.workspaceId)
+  } catch (error) {
+    // A renderer CRASH (e.g. Puppeteer's "Could not find Chrome" on 2026-08-13) previously left
+    // the variant row frozen at 'rendering' forever — settle it as failed before rethrowing so
+    // the panel never shows a permanently in-flight attempt.
+    if (pending) {
+      await completeCarouselRenderVariant({
+        client: params.client,
+        variantId: pending.id,
+        status: 'failed',
+        imageUrls: [],
+        renderMetadata: {
+          renderer: 'html_css',
+          version: 2,
+          error: error instanceof Error ? error.message.slice(0, 1_000) : String(error).slice(0, 1_000),
+        },
+      }).catch((settleError) => {
+        console.error('[carousel-variants] failed to settle crashed html variant:', settleError)
+      })
+    }
+    throw error
+  }
   if (!pending) return { result, variant: null }
   const variant = await completeCarouselRenderVariant({
     client: params.client,
@@ -68,6 +91,9 @@ async function renderHtmlVariant(params: {
       version: 2,
       expected_count: result.total,
       decisions: result.decisions ?? [],
+      // U4's export contract: without these on the VARIANT, 'Export for Canva' cannot find the
+      // clean backgrounds and fails with 'required editable assets could not be reconstructed'.
+      layout_metrics: result.layoutMetrics ?? [],
     },
   })
   return { result, variant }
@@ -82,6 +108,9 @@ export async function renderCarouselVariantsForRun(params: {
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
 }): Promise<RenderCarouselVariantsResult> {
+  // The LAYERED path (html_css: GPT Image 2 text-free background + satori-drawn brand typography)
+  // is the default — browser-free since plan 2026-08-17-001 U3, so the 2026-08-13 missing-Chrome
+  // failure cannot recur. ai_reference (Seedream Pro whole-slide) stays as the explicit option.
   const method = params.method ?? 'html_css'
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {

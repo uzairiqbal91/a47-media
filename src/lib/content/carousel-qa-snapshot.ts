@@ -217,6 +217,9 @@ export function buildCarouselQaSnapshot(input: BuildCarouselQaSnapshotInput): Ca
     if (metric.headingFontLoaded === false && (number(metric.headlineLines) ?? 0) > 0) {
       reasons.push('heading_font_not_loaded')
     }
+    if (metric.uploadedFont === 'unusable') {
+      reasons.push('uploaded_heading_font_unusable')
+    }
     if (metric.bodyFontLoaded === false && (number(metric.bodyLines) ?? 0) > 0) {
       reasons.push('body_font_not_loaded')
     }

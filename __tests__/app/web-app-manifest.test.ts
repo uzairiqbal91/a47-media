@@ -23,9 +23,8 @@ describe('web app manifest', () => {
   })
 
   it('starts on an authenticated dashboard page, not the marketing site (R17)', () => {
-    // `/` is the marketing page and `/dashboard` is a redirect stub — either would fail
-    // AE4, which asks for an authenticated dashboard page with no sign-in prompt.
-    expect(m.start_url).toBe('/dashboard/ai-videos')
+    // `/` is the marketing page. `/dashboard` is Creator Home (auth-gated by middleware).
+    expect(m.start_url).toBe('/dashboard')
   })
 
   it('scopes to the whole origin so sign-in stays inside the window (R18)', () => {

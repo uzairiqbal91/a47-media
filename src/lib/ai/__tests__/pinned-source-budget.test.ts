@@ -61,6 +61,7 @@ function survivor(i: number, opts: { excerpt?: string; pinned?: boolean } = {}):
     excerptHash: createHash('sha256').update(excerpt).digest('hex'),
     excerptVersion: 2,
     score: opts.pinned ? 10 : 8,
+    headSlice: excerpt,
   }
 }
 
@@ -344,6 +345,7 @@ describe('buildCorroborationQuery', () => {
       excerptHash: 'h',
       excerptVersion: 2,
       score: 10,
+      headSlice: excerpt,
     }
   }
 

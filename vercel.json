@@ -91,6 +91,10 @@
     {
       "path": "/api/cron/ingest-reconcile",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/editorial-source-watchdog",
+      "schedule": "0 7 * * *"
     }
   ]
 }

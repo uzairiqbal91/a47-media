@@ -15,6 +15,19 @@ import {
   type AgentEffectHandlerEffects,
 } from '../../executor'
 import { PrepareRunReadError } from '@/lib/automation/orchestrator'
+import { INTENT_BOUNDS } from '@/lib/content/format-intent'
+
+/**
+ * ENG-276 — a run whose quality gate removed nothing. The ordinary case, so it is the shared default;
+ * a test about the gate's own reporting overrides it.
+ */
+const CLEAN_SOURCE_QUALITY = {
+  dropped_count: 0,
+  reasons: [] as const,
+  refill_ran: false,
+  refill_skipped_no_budget: false,
+  final_searched_count: 3,
+}
 
 const TASK_ID = '10000000-0000-4000-8000-000000000001'
 const EFFECT_ID = '20000000-0000-4000-8000-000000000002'
@@ -141,6 +154,18 @@ function capabilities(): ContentEffectCapabilities {
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'current_news' as const,
+      // ENG-335 — every successful research now returns the window it searched under.
+      recency: {
+        requested_days: 7,
+        effective_days: 7,
+        widened: false,
+        newest_source_date: null,
+        posture: 'current_news' as const,
+        forced_news: false,
+      },
+      // ENG-276 — every successful research now also returns what the quality gate removed.
+      sourceQuality: CLEAN_SOURCE_QUALITY,
+      searchFillTarget: 5,
     })),
     persistArticle: vi.fn(async (input) => ({
       checkpoint: { articleId: 'article-1', researchPosture: input.researchPosture },
@@ -256,6 +281,80 @@ describe('content effect handlers', () => {
       description: 'An article about the Python script behind the outage',
       textKind: 'article',
     })
+  })
+
+  it('ENG-343: carries the operator craft direction into the run intent, clamped', async () => {
+    // The field the model kept inventing. Two production runs proved the cost of not having it:
+    // the direction was dropped to make a call validate, and the stored `format_intent` held one
+    // line of "what to make" with nothing about how to write it.
+    const caps = capabilities()
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        format_description: 'A commentary article',
+        text_kind: 'article',
+        instructions: 'Follow the money. Open on a hook. Coffee-shop voice.',
+      },
+      effects({}),
+    ))
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).toEqual({
+      modality: 'text',
+      description: 'A commentary article',
+      instructions: 'Follow the money. Open on a hook. Coffee-shop voice.',
+      textKind: 'article',
+    })
+  })
+
+  it('ENG-343: bounds the direction at the write seam, not only on the way back out', async () => {
+    const caps = capabilities()
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        format_description: 'A commentary article',
+        text_kind: 'article',
+        instructions: 'y'.repeat(INTENT_BOUNDS.instructionsMaxChars + 400),
+      },
+      effects({}),
+    ))
+
+    const intent = vi.mocked(caps.prepare).mock.calls[0][0].formatIntent as { instructions: string }
+    expect(intent.instructions).toHaveLength(INTENT_BOUNDS.instructionsMaxChars)
+  })
+
+  it('ENG-343: omits the key entirely when no direction was given', async () => {
+    // An empty-string key would render an empty "OPERATOR DIRECTION" heading into the writer prompt,
+    // which reads as an instruction the operator never gave.
+    const caps = capabilities()
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'custom-text-id',
+        modality: 'text',
+        format_description: 'A commentary article',
+        text_kind: 'article',
+        instructions: '   ',
+      },
+      effects({}),
+    ))
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).not.toHaveProperty('instructions')
   })
 
   it('ignores text_kind on non-text durable requests', async () => {
@@ -576,11 +675,14 @@ describe('content effect handlers', () => {
       researchApi,
     ))
     expect(researchApi.beginSubmission).not.toHaveBeenCalled()
-    expect(researchApi.markSucceeded).toHaveBeenCalledWith({
+    expect(researchApi.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'current_news',
-    })
+      // ENG-335 — the checkpoint now also carries the window, so `persist_article` can rebuild the
+      // report on replay rather than re-deriving one nothing ran under.
+      recency: expect.objectContaining({ effective_days: 7, widened: false }),
+    }))
 
     vi.mocked(caps.review).mockResolvedValueOnce({
       checkpoint: { contentOutputId: OUTPUT_ID, newStatus: 'refused' },
@@ -633,6 +735,16 @@ describe('content effect handlers', () => {
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'evergreen',
+      recency: {
+        requested_days: null,
+        effective_days: null,
+        widened: false,
+        newest_source_date: null,
+        posture: 'evergreen',
+        forced_news: false,
+      },
+      sourceQuality: CLEAN_SOURCE_QUALITY,
+      searchFillTarget: 5,
     })
     const handlers = createContentEffectHandlers(caps)
     const researchApi = effects({})
@@ -643,11 +755,12 @@ describe('content effect handlers', () => {
       { topic: 'Oil and the UAE', research_posture: 'evergreen' },
       researchApi,
     ))
-    expect(researchApi.markSucceeded).toHaveBeenCalledWith({
+    expect(researchApi.markSucceeded).toHaveBeenCalledWith(expect.objectContaining({
       articleId: 'article-1',
       sourceIds: ['https://example.com/source'],
       researchPosture: 'evergreen',
-    })
+      recency: expect.objectContaining({ posture: 'evergreen', effective_days: null }),
+    }))
 
     const persistApi = effects({
       research: {
@@ -804,7 +917,10 @@ describe('a failing pipeline operation routes through the settle path', () => {
     expect(api.markFailed).toHaveBeenCalledOnce()
     const prepareLookups = (api.getPriorCheckpoint as ReturnType<typeof vi.fn>).mock.calls
       .filter(([key]) => key === 'prepare')
-    expect(prepareLookups).toHaveLength(2)
+    // Three, and the count is still what discriminates: the operation's own runId read, ENG-334's
+    // rescue-disclosure read in the failure path, and the settle path's read. Without the settle
+    // call it would be two.
+    expect(prepareLookups).toHaveLength(3)
   })
 
   it('leaves a failing research_topic alone — it owns no run to settle', async () => {

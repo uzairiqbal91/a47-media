@@ -17,6 +17,7 @@ import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 export const HEADLESS_FORBIDDEN_TOOLS: readonly string[] = [
   'publish_content',
   'reframe_as_opinion',
+  'remember_desk_habit',
 ]
 
 export interface AgentTurnCaps {

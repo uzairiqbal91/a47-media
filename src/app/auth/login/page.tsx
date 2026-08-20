@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label'
 import { AuthLayout } from '@/components/auth/AuthLayout'
 import { createClient } from '@/lib/supabase/client'
 import { Loader2, Eye, EyeOff } from 'lucide-react'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 
 function LoginForm() {
   const router = useRouter()
@@ -76,7 +77,7 @@ function LoginForm() {
       }
 
       if (data.user) {
-        router.push('/dashboard/ai-videos')
+        router.push(DEFAULT_DASHBOARD_ROUTE)
         router.refresh()
       }
     } catch {

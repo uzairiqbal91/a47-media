@@ -5,6 +5,7 @@ import { getWordPressCredentials } from '@/lib/social/wordpress/wordpress-connec
 import { publishToWordPress, type WordPressFeaturedImage } from '@/lib/social/wordpress/wordpress-client'
 import { extractWordPressContent, extractWordPressImageUrl } from '@/lib/social/wordpress/wordpress-content'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { APPROVAL_REQUIRED_MESSAGE, blockedByApprovalGate } from '@/lib/social/verify-ownership'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { beginPublishing } from '@/lib/compliance/publish-state'
@@ -150,6 +151,15 @@ export async function POST(req: NextRequest) {
     // in the body cannot satisfy the gate — the check is on the class + persisted sources, not text.
     const gateReason = sourcesGateReason(details)
     if (gateReason) {
+      // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
+      await recordPublishRefusal(service, {
+        surface: 'wordpress',
+        gate: 'sources',
+        reason: gateReason,
+        contentOutputId: details.id,
+        workspaceId,
+        contentClass: details.content_class,
+      })
       return NextResponse.json(
         { error: `Cannot publish: ${gateReason}.`, code: 'sources_required' },
         { status: 422 },

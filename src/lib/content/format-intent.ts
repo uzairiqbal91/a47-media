@@ -59,8 +59,9 @@ export function isCarouselRenderMethod(value: unknown): value is CarouselRenderM
 
 /**
  * An explicitly selected AI model is an instruction to render AI pixels, not
- * merely a provider preference. Keep legacy/`auto` requests on the existing
- * HTML/CSS default, while making an omitted method safe for explicit models.
+ * merely a provider preference. An omitted method resolves downstream to the
+ * layered html_css default; an explicit non-auto model implies ai_reference so
+ * the choice is never silently ignored.
  */
 export function resolveCarouselRenderMethod(
   method: unknown,
@@ -97,6 +98,16 @@ export interface FormatIntent {
   description: string
   /** Structured text purpose; absent on legacy runs and irrelevant to non-text modalities. */
   textKind?: TextKind
+  /**
+   * ENG-343 — the operator's craft direction (angle, tone, structure, hook, reading level),
+   * distinct from `description`, which says WHAT to produce rather than HOW to write it.
+   *
+   * Two production runs proved these are different facts: the agent had only `format_description`
+   * to write into, so a paragraph of direction either got rejected as an invented field or was
+   * dropped to make a call validate. The stored intents show the residue — one line of "what",
+   * nothing of "how".
+   */
+  instructions?: string
   /** Optional length target for text (words) — drives maxTokens + prompt guidance. */
   words?: number
   /** Optional carousel slide target (Stage 2). */
@@ -109,7 +120,7 @@ export interface FormatIntent {
    * from an accidental count mismatch.
    */
   carouselStyleMismatchAcknowledged?: boolean
-  /** Pixel-production strategy. Omitted preserves the existing deterministic HTML/CSS path. */
+  /** Pixel-production strategy. Omitted resolves to the layered html_css default; ai_reference (Seedream 5.0 Pro) runs when explicitly requested. */
   carouselRenderMethod?: CarouselRenderMethod
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
   carouselImageModel?: CarouselAiImageModel
@@ -178,6 +189,8 @@ export function presetSpecNameForMediaModality(
 export const INTENT_BOUNDS = {
   /** Longest honored format description; keeps prompts and metadata sane. */
   descriptionMaxChars: 1000,
+  /** Longest honored craft direction. Matches `instructions`' own schema cap on the tool. */
+  instructionsMaxChars: 2000,
   /** Keeps the words prompt line consistent with getFreeformTextMaxTokens's 16384-token cap. */
   maxWords: 9000,
   /** Matches the carousel render clamp. */
@@ -198,6 +211,21 @@ export function clampSlideCount(n: number | undefined): number {
 }
 
 /**
+ * QA-022 (2026-08-13): the agent wrote "5-slide Instagram carousel" into `format_description` but
+ * never set `target_slides`, so the preset default of 7 silently replaced the operator's count.
+ * When the structured field is absent, recover a stated "<N>-slide"/"<N> slides" count from the
+ * description so the operator's words still win. Digit-first only — "Slide 5:" outline headings
+ * never match. Undefined when no count is stated; a stated count clamps to the same 1-20 band an
+ * explicit target_slides gets.
+ */
+export function extractSlideCountFromDescription(description: unknown): number | undefined {
+  if (typeof description !== 'string') return undefined
+  const match = description.match(/(\d{1,2})\s*[-–]?\s*slides?\b/i)
+  if (!match) return undefined
+  return clampIntentInt(Number(match[1]), INTENT_BOUNDS.maxSlides)
+}
+
+/**
  * The one sanctioned way to read `format_intent` off `runs.metadata`.
  * Validates the modality, requires a non-empty description, and clamps every
  * numeric target — a malformed or tampered metadata value degrades to
@@ -211,6 +239,13 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
       ? raw.description.trim().slice(0, INTENT_BOUNDS.descriptionMaxChars)
       : ''
   if (!description) return undefined
+  // Clamped HERE, not only at the executor: `runs.metadata` is client-writable under
+  // `runs_update_own`, so a workspace member can put anything in this key and it flows straight
+  // into a writer prompt. Same reason `description` is clamped two lines up.
+  const instructions =
+    typeof raw.instructions === 'string'
+      ? raw.instructions.trim().slice(0, INTENT_BOUNDS.instructionsMaxChars)
+      : ''
   const words = clampIntentInt(raw.words, INTENT_BOUNDS.maxWords)
   const slides = clampIntentInt(raw.slides, INTENT_BOUNDS.maxSlides)
   const seconds = clampIntentInt(raw.seconds, INTENT_BOUNDS.maxSeconds)
@@ -231,6 +266,7 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
   return {
     modality: raw.modality,
     description,
+    ...(instructions ? { instructions } : {}),
     ...(textKind ? { textKind } : {}),
     ...(words ? { words } : {}),
     ...(slides ? { slides } : {}),
@@ -242,6 +278,18 @@ export function readFormatIntent(metadata: unknown): FormatIntent | undefined {
     ...(raw.modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
     ...(seconds ? { seconds } : {}),
   }
+}
+
+/**
+ * The operator's craft direction as a prompt block, or '' when they gave none.
+ *
+ * Every generation arm renders it the same way on purpose: four hand-rolled variants would be four
+ * chances for one arm to label operator direction as something the model may overrule.
+ */
+export function operatorDirectionBlock(intent: FormatIntent | undefined): string {
+  return intent?.instructions
+    ? `\n## OPERATOR DIRECTION (how to write it — follow this)\n${intent.instructions}\n`
+    : ''
 }
 
 /** The `format_specs.format` category for a media preset's category lookup fallback. */

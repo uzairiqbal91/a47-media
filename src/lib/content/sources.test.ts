@@ -8,6 +8,9 @@ import {
   hasSourcesBlock,
   hasUntrustedSourcesMarker,
   platformCaptionLimit,
+  isSourceClass,
+  sourceClassNote,
+  SOURCE_CLASSES,
   type Source,
 } from './sources'
 import { MAX_CITED_SET_SIZE } from './source-budget'
@@ -322,5 +325,67 @@ describe('platformCaptionLimit', () => {
     expect(platformCaptionLimit('linkedin')).toBe(3000)
     expect(platformCaptionLimit('unknown')).toBe(3000)
     expect(platformCaptionLimit(null)).toBe(3000)
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// ENG-276 U4 — the `source_class` label survives the one copy hop (R7 / KTD7)
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+describe('ENG-276 — source_class through normalizeSources', () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    url: 'https://www.prnewswire.com/news-releases/q3',
+    title: 'Company announces Q3 results',
+    source_name: 'prnewswire.com',
+    excerpt: 'the verified excerpt',
+    excerpt_hash: 'abc',
+    excerpt_v: 2,
+    final_url: 'https://www.prnewswire.com/news-releases/q3',
+    ...over,
+  })
+
+  it('AE3 — a labelled row keeps its label across the news.sources → content_outputs.sources hop', () => {
+    // The hop a whitelist silently eats. If it dropped the label here, the writer's `Note:` line and
+    // the judge's outlet line would disagree with the persisted row the moment anything re-read it.
+    const [normalized] = normalizeSources([row({ source_class: 'press_release' })])
+    expect(normalized.source_class).toBe('press_release')
+    // And the verification carriage it rides beside is untouched.
+    expect(normalized.excerpt_v).toBe(2)
+  })
+
+  it('a LEGACY row with no source_class parses cleanly — absent-field semantics, not a migration', () => {
+    const [normalized] = normalizeSources([row()])
+    expect(normalized.source_class).toBeUndefined()
+  })
+
+  it('an UNRECOGNISED class value is treated as unlabelled, never passed through', () => {
+    // This normalizer is where hand-edited or legacy jsonb becomes typed data. An arbitrary string
+    // reaching `sourceClassNote` would render an unhandled case straight into a writer prompt.
+    for (const bad of ['opinion', '', 42, null, { a: 1 }]) {
+      const [normalized] = normalizeSources([row({ source_class: bad })])
+      expect(normalized.source_class).toBeUndefined()
+    }
+  })
+})
+
+describe('ENG-276 — sourceClassNote is one string with two consumers', () => {
+  it('covers every member of the enum', () => {
+    // Derived from the enum rather than a hand-written list, so a class added tomorrow fails here
+    // instead of silently rendering `undefined` into the writer prompt.
+    for (const cls of SOURCE_CLASSES) {
+      expect(sourceClassNote(cls).length).toBeGreaterThan(10)
+    }
+  })
+
+  it('tells the writer to attribute, and names what it must NOT be called', () => {
+    const note = sourceClassNote('press_release')
+    expect(note).toContain('company press release')
+    expect(note).toContain('never as an independent study')
+  })
+
+  it('isSourceClass narrows only the enum', () => {
+    expect(isSourceClass('press_release')).toBe(true)
+    expect(isSourceClass('press release')).toBe(false)
+    expect(isSourceClass(undefined)).toBe(false)
   })
 })

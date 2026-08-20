@@ -8,8 +8,11 @@
  * publish path, which recomputes it over the body it is about to ship. A second implementation that
  * trims differently, or joins with a different separator, does not fail loudly — it makes every
  * verdict look stale, every clearance look "issued for a different version", and a piece
- * unpublishable for a reason nobody can see in the data. `matcher-across-differently-normalised-text`
- * is that failure written down.
+ * unpublishable for a reason nobody can see in the data. That is not hypothetical: it happened here
+ * on 2026-08-17, on the first real article, and the writeup is
+ * `docs/solutions/conventions/a-hash-that-binds-two-seams-must-be-tested-across-both.md` — including
+ * why the test suite could not see it (every fixture hashed ONE string twice, which asserts only
+ * that sha256 is a function).
  *
  * The claim-check override (ENG-171 U7) shipped this digest first; it now imports it from here
  * rather than owning it, so the two gates are the same function by construction.

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { buildHelpSystemPrompt } from '@/lib/ai'
 import { knownRoutes } from '@/lib/help/knowledge-facts'
+import { DEFAULT_DASHBOARD_ROUTE } from '@/lib/dashboard/routes'
 import { callOpenRouterWithMessages } from '@/lib/ai/openrouter'
 import type { OpenRouterMessage } from '@/lib/ai/openrouter'
 
@@ -22,7 +23,7 @@ interface ChatMessage {
  * matching a known dashboard route. Anything else is dropped silently rather than 400'd, since a
  * bad hint should never cost the user their answer.
  */
-function sanitizePathname(raw: unknown, isStaff: boolean): string | undefined {
+export function sanitizePathname(raw: unknown, isStaff: boolean): string | undefined {
   if (typeof raw !== 'string') return undefined
   if (raw.length > MAX_PATHNAME_LENGTH) return undefined
   if (!raw.startsWith('/')) return undefined
@@ -30,7 +31,11 @@ function sanitizePathname(raw: unknown, isStaff: boolean): string | undefined {
   // as posting an unknown route. `navLabelForPath` applies the same tier filter, so the two
   // checks cannot drift apart.
   const known = knownRoutes(isStaff ? 'staff' : 'self-serve')
-  return known.some((route) => raw === route || raw.startsWith(`${route}/`)) ? raw : undefined
+  return known.some(
+    (route) => raw === route || (
+      route !== DEFAULT_DASHBOARD_ROUTE && raw.startsWith(`${route}/`)
+    )
+  ) ? raw : undefined
 }
 
 /**

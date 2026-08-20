@@ -45,6 +45,15 @@ plus the cost of paid model rewrites on the one rule that did route.
 **Before exempting anything from a global off-switch, verify each item can act under the configuration
 production will actually use — not the configuration your test supplies.**
 
+**And ask the converse before shipping any UI that writes configuration.** This document guards the
+direction where a rule looks live and does nothing. The opposite direction is worse: on 2026-08-17 a
+pre-fill made it one click to populate a field group whose *presence* — not its value — armed a
+checker that had never run for any client, and whose repair throws away the article. The same tree
+that leaves rules inert by data also makes a single operator confirmation sufficient to arm them.
+So for a pre-fill, default, or nudge, verify what pressing the button **enables**, not just what it
+stores. See
+[`a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md`](a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md).
+
 Three independent reasons a registered rule can be inert, all present here at once:
 
 **1. A downstream selector drops its output.** `lens-paragraph-too-long` emits a whole-paragraph span.
@@ -65,7 +74,7 @@ actionable.
 that default false:
 
 ```ts
-// src/lib/lens/writer-constraints.ts:640
+// src/lib/lens/writer-constraints.ts:736 (HOUSE_DEFAULT_CONSTRAINTS, :733)
 forbidBodyQuestions: false,
 forbidBodyExclamations: false,
 ```
@@ -75,9 +84,9 @@ Both rules return `[]` unconditionally at those defaults.
 **3. Nothing supplies the values that would switch them on.** The rules read per-client thresholds
 from a `lensConstraints` field threaded through `filterText`. At ENG-245, grepping the tree for that
 field returned `config.ts`, `filter.ts`, `lens-constraints-rules.ts` and its test — and no production
-caller; `pipeline.ts` did not pass it. (CLOSED by ENG-250: `src/lib/automation/pipeline.ts:1005` now
+caller; `pipeline.ts` did not pass it. (CLOSED by ENG-250: `src/lib/automation/pipeline.ts:1604` now
 passes `lensConstraints: writerConstraints.constraints` on the text arm, from the one per-artifact
-`resolveWriterConstraints` resolution, and `pipeline-slop-filter.test.ts:171` pins the forward. The
+`resolveWriterConstraints` resolution, and `pipeline-slop-filter.test.ts:211` pins the forward. The
 grep is still the check; it just returns a caller now.)
 
 ### The root cause of the missed check

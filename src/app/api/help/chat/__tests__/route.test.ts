@@ -52,7 +52,7 @@ vi.mock('@/lib/ai/openrouter', () => ({
   },
 }))
 
-import { POST } from '../route'
+import { POST, sanitizePathname } from '../route'
 import { renderNav } from '@/lib/help/knowledge-facts'
 
 const req = (payload: unknown) => ({ json: async () => payload }) as never
@@ -163,10 +163,27 @@ describe('AE7 — privilege is never client-asserted', () => {
 })
 
 describe('pathname is a validated hint', () => {
-  it('a known dashboard route reaches the builder', async () => {
-    await POST(req({ message: 'hi', pathname: '/dashboard/story-studio' }))
-    expect(systemMessage()).toContain('The user is on Story Studio')
+  it('accepts the shared dashboard root but rejects its unknown descendants at the API boundary', () => {
+    expect(sanitizePathname('/dashboard', false)).toBe('/dashboard')
+    expect(sanitizePathname('/dashboard/not-a-page', false)).toBeUndefined()
   })
+
+  it.each([
+    ['/dashboard', 'Home'],
+    ['/dashboard/settings', 'Settings'],
+    ['/dashboard/help', 'Help & docs'],
+  ])('account-menu route %s reaches the builder as %s', async (pathname, label) => {
+    await POST(req({ message: 'hi', pathname }))
+    expect(systemMessage()).toContain(`The user is on ${label}`)
+  })
+
+  it.each(['/dashboard/ai-avatars', '/dashboard/story-studio', '/dashboard/reels'])(
+    'drops retired self-serve route %s',
+    async (pathname) => {
+      await POST(req({ message: 'hi', pathname }))
+      expect(systemMessage()).not.toContain('CURRENT PAGE:')
+    }
+  )
 
   it.each([
     ['an absolute URL', 'https://evil.test'],

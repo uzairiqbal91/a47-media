@@ -48,6 +48,7 @@ import {
   type VerdictSchema,
   type GroundedVerdict,
 } from '@/lib/ai/grounded-judge'
+import { PAID_SCAN_HEAD_CHARS } from '@/lib/ai/source-quality'
 import type { WebSource } from '@/lib/ai/research-topic'
 
 // ── Tunables ────────────────────────────────────────────────────────────────────────────────────
@@ -61,12 +62,12 @@ export const MAX_SOURCE_BYTES = 1_000_000 // 1 MB
 
 /** Batch-wide byte budget shared across the pool, so a batch of hostile hosts cannot each spend the
  *  full per-source cap and collectively OOM the function. */
-const MAX_BATCH_BYTES = 4_000_000 // 4 MB
+export const MAX_BATCH_BYTES = 4_000_000 // 4 MB
 
 /** Per-item timeout covering fetch AND dns.lookup. `init.signal` does not cover `dns.lookup`, so the
  *  work is additionally wrapped in a race against this deadline (a hostile nameserver can stall the
  *  resolve indefinitely otherwise). */
-const PER_SOURCE_TIMEOUT_MS = 15_000
+export const PER_SOURCE_TIMEOUT_MS = 15_000
 
 /**
  * Bounded excerpt of the JUDGED text persisted for the publish-time claim check (R23).
@@ -252,6 +253,22 @@ export interface VerifiedSource {
   excerptVersion: number
   /** The judge's bounded integer support score. */
   score: number
+  /**
+   * ENG-276 KTD3 — a bounded slice of the TOP of the cleaned page text, captured here because this
+   * is the last moment the full body exists. It feeds the paid-placement scan and NOTHING else.
+   *
+   * WHY NOT THE EXCERPT. `selectRelevantExcerpt` keeps the topic-densest window, which on the audited
+   * APME FX page starts BELOW its "This is a paid press release" notice — so scanning the excerpt
+   * would miss the exact case the scan exists for. The scan needs the head; the writer needs the
+   * relevant window; they are different strings and both are required.
+   *
+   * NEVER PERSISTED, NEVER SHOWN TO A MODEL. It is raw attacker-controlled page text riding on a
+   * struct that also flows to the writer, the persisted `news.sources` row and the citation
+   * projection — each of which builds its output from NAMED fields, so this one is excluded by
+   * construction rather than by remembering to strip it. `research-topic.test.ts` asserts that
+   * property directly; do not add a spread that would defeat it.
+   */
+  headSlice: string
 }
 
 export interface RejectedSource {
@@ -299,8 +316,15 @@ export interface VerifySourcesArgs {
 
 // ── Internal helpers ──────────────────────────────────────────────────────────────────────────────
 
-/** Shared batch byte budget — one mutable counter across the pool. */
-interface ByteBudget {
+/**
+ * Shared batch byte budget — one mutable counter across the pool.
+ *
+ * EXPORTED for ENG-335's widening ladder, which re-runs the search several times inside one tool call
+ * and has to know how much of the per-invocation cap is already spent before it verifies another
+ * round. Reading `used` is the only thing outside this module may do with it; the counter is written
+ * here alone.
+ */
+export interface ByteBudget {
   used: number
 }
 
@@ -736,6 +760,9 @@ async function verifyOne(
       excerptHash,
       excerptVersion: EXCERPT_VERSION,
       score: verdict.score,
+      // ENG-276 KTD3 — captured HERE, while `network.text` still holds the whole page. Anywhere later
+      // the only page string in scope is the excerpt, and the excerpt cannot answer this question.
+      headSlice: network.text.slice(0, PAID_SCAN_HEAD_CHARS),
     },
     verdict,
   }

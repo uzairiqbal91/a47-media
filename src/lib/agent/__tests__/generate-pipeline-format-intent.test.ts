@@ -40,13 +40,18 @@ function makeClient() {
   b.is = () => b
   b.order = () => b
   b.limit = () => b
+  // ENG-334: the executor now probes `news` for the supplied article id (editorial / own
+  // publisher) before preparing a run, so this stub has to answer that lookup.
+  b.or = () => b
   b.single = async () => (table === 'client_workspaces' ? { data: { lens_id: 'stale-pointer', agent_config: {} }, error: null } : { data: null, error: null })
   b.maybeSingle = async () => (
     table === 'format_specs'
       ? { data: { id: 'custom-text-id' }, error: null }
       : table === 'lenses'
         ? { data: { id: 'canonical-master' }, error: null }
-        : { data: null, error: null }
+        : table === 'news'
+          ? { data: { news_id: 'news-1' }, error: null }
+          : { data: null, error: null }
   )
   return b as never
 }
@@ -58,31 +63,43 @@ beforeEach(() => {
 
 describe('#369 tool schema', () => {
   it('generate_full_pipeline exposes a FREE-FORM format_description (no enum) + a modality machinery enum', () => {
+    // ENG-343 — this used to read `parameters.oneOf` and pick a branch. The discriminated union is
+    // gone: it serialized with no top-level `type` or `required` for the model to read, and its
+    // rejections named nothing. Every claim below is the same claim, made against the one flat
+    // object; the text→text_kind rule it used to get from the branch shape now rides an if/then
+    // (asserted at the wire in `tool-schema-wire-contract.test.ts`).
     const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
     expect(def).toBeTruthy()
-    const variants = def!.function.parameters.oneOf as Array<{
-      properties: Record<string, { type: string; enum?: string[]; const?: string }>
+    const parameters = def!.function.parameters as {
+      oneOf?: unknown
+      properties: Record<string, { type?: string; enum?: string[] }>
       required: string[]
-    }>
-    const text = variants.find((variant) => variant.properties.modality.const === 'text')!
-    const media = variants.find((variant) => variant.properties.modality.enum?.includes('image'))!
+      if?: unknown
+      then?: unknown
+    }
+    expect(parameters.oneOf).toBeUndefined()
+    const properties = parameters.properties
     // The format is free-form text, NOT a fixed 5-enum.
-    expect(text.properties.format_description.type).toBe('string')
-    expect(text.properties.format_description.enum).toBeUndefined()
+    expect(properties.format_description.type).toBe('string')
+    expect(properties.format_description.enum).toBeUndefined()
     // modality selects the machinery, not the exact format. 'video' is intentionally absent — the
     // full pipeline has no video render leg; real videos go through generate_video (U4).
-    expect(text.properties.modality.const).toBe('text')
-    expect(media.properties.modality.enum).toEqual(['carousel', 'audio', 'image'])
-    expect(media.properties.modality.enum).not.toContain('video')
-    expect(text.properties.text_kind.enum).toEqual(['article', 'non_article'])
-    expect(text.required).toContain('format_description')
-    expect(text.required).toContain('text_kind')
-    expect(media.required).not.toContain('text_kind')
-    // ENG-197's carousel controls sit on the shared v2 shape, so they appear on BOTH variants.
-    // Asserted on `media` because that is the branch a carousel request actually validates against.
-    expect(media.properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
-    expect(media.properties.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
-    expect(media.required).not.toContain('carousel_fidelity_mode')
+    expect(properties.modality.enum).toEqual(['text', 'carousel', 'audio', 'image'])
+    expect(properties.modality.enum).not.toContain('video')
+    expect(properties.text_kind.enum).toEqual(['article', 'non_article'])
+    expect(parameters.required).toContain('format_description')
+    // text_kind is required CONDITIONALLY now, so it is absent from the unconditional list and
+    // present in the `then` — a carousel call must not be told to supply it.
+    expect(parameters.required).not.toContain('text_kind')
+    expect(parameters.if).toEqual({ properties: { modality: { const: 'text' } }, required: ['modality'] })
+    expect(parameters.then).toEqual({ required: ['text_kind'] })
+    // ENG-197's carousel controls sit on the shared v2 shape.
+    expect(properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
+    expect(properties.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
+    expect(parameters.required).not.toContain('carousel_fidelity_mode')
+    // ENG-343 — the craft-direction box the model kept inventing.
+    expect(properties.instructions.type).toBe('string')
+    expect(parameters.required).not.toContain('instructions')
   })
 
   it('requires text_kind only for newly issued text commands', () => {
@@ -210,6 +227,26 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(prepareRunMock).toHaveBeenCalledTimes(1)
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
     expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 7 })
+  })
+
+  it('QA-022 regression: a count stated only in the description still becomes the slide intent', async () => {
+    // Replays the 2026-08-13 QA failure: the agent wrote "5-slide" into format_description but
+    // omitted target_slides, and the preset default of 7 silently replaced the operator's count.
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description:
+          '5-slide Instagram carousel explaining why gold prices rise when the US dollar falls',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 5 })
   })
 
   it('requires explicit acknowledgement before accepting a brand-adapted count', async () => {

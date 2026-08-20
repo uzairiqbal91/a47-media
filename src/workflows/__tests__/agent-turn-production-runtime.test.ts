@@ -9,6 +9,11 @@ vi.mock('workflow', () => ({
   getWorkflowMetadata: vi.fn(() => ({ workflowRunId: 'run-1' })),
   getWritable: vi.fn(),
   sleep: vi.fn(async () => undefined),
+  RetryableError: class RetryableError extends Error {},
+  FatalError: class FatalError extends Error {},
+}))
+vi.mock('workflow/api', () => ({
+  start: vi.fn(async () => ({ runId: 'nap-run-1' })),
 }))
 vi.mock('@/lib/supabase/service', () => ({
   createServiceClient: mocks.createServiceClient,

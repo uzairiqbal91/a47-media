@@ -13,12 +13,12 @@
  */
 import {
   renderPricingTiers,
-  renderContentCosts,
   renderVideoModels,
   renderVideoCosts,
   renderImageModels,
   renderImageCosts,
-  renderAvatarCosts,
+  renderVoiceModels,
+  renderVoiceCosts,
   renderNewAccountBalance,
 } from '@/lib/help/knowledge-facts'
 import { MAX_BATCH_SIZE } from '@/lib/ai/ai-image-models'
@@ -86,26 +86,24 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
   {
     question: 'What are credits and how do they work?',
     answer:
-      'Credits are the currency for every generation on the platform — videos, images, avatars, stories, reels, and content workflow outputs. Your balance is in the header. The exact charge is shown on the generate screen before you confirm, and when you run low you can top up from Settings → Billing.',
+      'Credits are the currency for generating images, videos, and voiceovers. Your balance is in the header. The exact charge is shown on the generate screen before you confirm, and when you run low you can top up from Settings → Billing.',
     bullets: [renderNewAccountBalance()],
   },
   {
-    question: 'How much do videos and images cost?',
+    question: 'How much do images, videos, and voiceovers cost?',
     answer:
-      'Video is priced per second and scales with resolution; images are priced per image. Where a cost depends on what you supply, the generate screen shows the exact figure before you confirm.',
-    bullets: [...bulletsFrom(renderVideoCosts()), ...bulletsFrom(renderImageCosts())],
+      'Images are priced per image, video is priced per second and scales with resolution, and voice is priced by script length. The generate screen shows the exact figure before you confirm.',
+    bullets: [
+      ...bulletsFrom(renderImageCosts()),
+      ...bulletsFrom(renderVideoCosts()),
+      ...bulletsFrom(renderVoiceCosts()),
+    ],
   },
   {
-    question: 'What do AI Avatar videos cost?',
+    question: 'How do I generate voice?',
     answer:
-      "Avatar videos are priced per second of audio, because the script's spoken length is what sets the video length — so there is no flat per-video price. The exact charge appears before you confirm.",
-    bullets: bulletsFrom(renderAvatarCosts()),
-  },
-  {
-    question: 'What do content workflow outputs cost?',
-    answer:
-      'Content produced through the editorial workflow is priced per output format. Refining an output costs the same as producing it.',
-    bullets: bulletsFrom(renderContentCosts()),
+      'Go to AI Voice from the sidebar, paste or write your script, choose a voice, preview it if a sample is available, and generate. The cost updates from the script length before you confirm.',
+    bullets: [...bulletsFrom(renderVoiceModels()), ...bulletsFrom(renderVoiceCosts())],
   },
   {
     question: 'How do I buy more credits?',
@@ -130,24 +128,9 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
       'Yes. In AI Images, open a completed image and select "Use as Reference" to set it as the reference for your next generation. Reference images can also be attached directly in AI Videos to guide the visual style.',
   },
   {
-    question: 'How do I create an AI avatar video?',
+    question: 'Where can I find past generations?',
     answer:
-      'Go to AI Avatars from the sidebar. Choose an avatar source — a stock preset, a generated portrait, or your own uploaded photo (uploads need a consent attestation) — write the script, pick a voice, and generate. The result is a vertical talking-avatar video; uploaded photos are cropped automatically.',
-  },
-  {
-    question: 'What is Story Studio?',
-    answer:
-      'Story Studio turns an idea into a multi-scene short video: idea → beats → scenes → references → shots → a stitched episode. Pick a genre, visual style, aspect ratio, and language up front; the studio generates keyframes and renders each shot, then hands you an assembly prompt you can run locally with ffmpeg. Work in either the step-by-step Wizard or the node Canvas.',
-  },
-  {
-    question: 'What are Reels?',
-    answer:
-      'Reels turns a script or URL into a finished vertical short — a UGC-style presenter ad, a faceless voiceover reel, or a paper-collage news explainer. The reel is assembled locally via an ffmpeg handover; no server render is needed.',
-  },
-  {
-    question: 'What is the House Lens?',
-    answer:
-      'The House Lens is your brand voice profile — Brand Voice & Personality, Target Audience, Topics Covered, Tone & Style, Editorial Perspective, and Content Goals. Build one by answering questions or by uploading sample articles. Archiving a lens is a soft delete: it disappears from selection but existing content is preserved, and archiving is blocked while the lens is a default or still in use.',
+      'Open Library from the sidebar to review your generated images, videos, and voiceovers in one place. Use the media tabs to switch type, then open or download an item.',
   },
   {
     question: 'Tips for creating great AI videos',
@@ -164,41 +147,34 @@ export const FAQ_ENTRIES: readonly FaqEntry[] = [
 export const GETTING_STARTED_STEPS: readonly GettingStartedStep[] = [
   {
     step: 1,
+    title: 'Create AI Images',
+    description:
+      'Go to AI Images to generate reference visuals or standalone images. Choose a model, refine your prompt, and attach reference images to guide the style.',
+    link: '/dashboard/ai-images',
+  },
+  {
+    step: 2,
     title: 'Generate Your First AI Video',
     description:
       'Go to AI Videos from the sidebar. Write a descriptive prompt — scene, subject, lighting, camera angle — then pick a model and its options and click Generate.',
     link: '/dashboard/ai-videos',
   },
   {
-    step: 2,
-    title: 'Create AI Images',
-    description:
-      'Go to AI Images to generate reference visuals or standalone images. Choose a model, refine with negative prompts, and attach reference images to guide the style.',
-    link: '/dashboard/ai-images',
-  },
-  {
     step: 3,
-    title: 'Make an AI Avatar',
+    title: 'Create a Voiceover',
     description:
-      'Go to AI Avatars to turn a script into a vertical talking-avatar video. Choose a stock preset, a generated portrait, or upload your own photo, then pick a voice and generate.',
-    link: '/dashboard/ai-avatars',
+      'Go to AI Voice, enter your script, choose and preview a voice, then generate your audio.',
+    link: '/dashboard/ai-voice',
   },
   {
     step: 4,
-    title: 'Build a Story in Story Studio',
+    title: 'Review Your Library',
     description:
-      'Go to Story Studio to develop an idea into a multi-scene short — beats, scenes, references, shots, and a stitched episode. Pick a genre, visual style, and aspect ratio, then generate.',
-    link: '/dashboard/story-studio',
+      'Open Library to find your generated images, videos, and voiceovers together.',
+    link: '/dashboard/library',
   },
   {
     step: 5,
-    title: 'Produce a Reel',
-    description:
-      'Go to Reels to turn a script or URL into a finished vertical short — a presenter ad, a faceless voiceover reel, or a paper-collage explainer, assembled locally with ffmpeg.',
-    link: '/dashboard/reels',
-  },
-  {
-    step: 6,
     title: 'Manage Your Credits',
     description: `Your credit balance is shown in the header. Track usage in Settings → Billing and top up when you need to — packages start at $${PRICING_TIERS[0].price} for ${PRICING_TIERS[0].credits} credits.`,
     link: '/dashboard/settings',

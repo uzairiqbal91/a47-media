@@ -10,8 +10,49 @@ import {
   protectedTopicFromRunMetadata,
   resolveArticleTextTitle,
 } from '@/lib/content/article-title'
+import {
+  ARTICLE_REQUIREMENTS_FLAGGED_STATUSES,
+  isArticleRequirementsFlagged,
+  isMissingArticleRequirementsColumn,
+  REQUIREMENTS_FLAGGED_FILTER,
+} from '@/lib/content/article-requirements-flag'
 
 export const maxDuration = 30
+
+/**
+ * A selected feed row.
+ *
+ * Spelled out because the select list is built at RUNTIME (ENG-326 KTD4 — one column is present or
+ * absent depending on whether the migration has been applied), and supabase-js can only infer a row
+ * shape from a literal select string. Without this the rows would be `any` and a typo in a field name
+ * would compile.
+ */
+interface FeedRow {
+  id: string
+  run_id: string | null
+  content: unknown
+  version_number: number | null
+  is_current: boolean | null
+  created_at: string
+  status: string | null
+  review_status: string | null
+  guideline_verdict: string | null
+  /** Absent (not null) in the pre-migration window — the fallback select does not name it. */
+  article_requirements_status?: string | null
+  confidence_score: number | null
+  reviewed_by: string | null
+  reviewed_at: string | null
+  rejection_reason: string | null
+  carousel_structure: unknown
+  carousel_copy: unknown
+  generated_image_urls: unknown
+  infographic_image: unknown
+  audio_file: unknown
+  video_url: string | null
+  video_status: string | null
+  hero_image: unknown
+  runs: unknown
+}
 
 /**
  * GET /api/content-feed
@@ -60,16 +101,40 @@ export async function GET(req: NextRequest) {
   // service-role client the resolver already authorized.
   const regulated = await isRegulatedWorkspace(actor.client, workspaceId)
 
-  // Build the query through the ACTOR's service-role client, not the caller's RLS client
-  // (ENG-68). `content_outputs_select_own` is `runs.publisher_id = auth.uid()` with no staff
-  // arm, so an RLS read returns only content whose run the VIEWER personally triggered — a
-  // staff co-viewer saw an empty feed where a colleague had produced everything. The actor is
-  // already authorized for this workspace (`created_by = actor OR is_staff(actor)` above), so
-  // the explicit `client_workspace_id` filter below is the real boundary — the same pattern
-  // active-runs/conversations use, and the one this route's own automation sub-queries use.
-  let query = actor.client
-    .from('content_outputs')
-    .select(`
+  // Feed triage (U14): the set of conversations whose task is automation-triggered. Used both to
+  // FILTER (source=automation) and to MARK each item (fromAutomation). An automation run's produced
+  // `runs` row carries the automation conversation id (the agent path stamps `runs.conversation_id`).
+  let automationConvIds: Set<string> | null = null
+  let automationFilterIds: string[] | null = null
+  if (source === 'automation') {
+    // Bound the id set (the `.in()` URL-limit rule): the most recent automation conversations cover
+    // the "each morning's new drafts" triage use case. Older automation drafts beyond this window are
+    // still marked (via the page-bounded enrichment below) but not server-filterable.
+    const AUTOMATION_FILTER_WINDOW = 100
+    const { data: autoTasks } = await actor.client
+      .from('agent_tasks')
+      .select('conversation_id')
+      .eq('workspace_id', workspaceId)
+      .eq('trigger_type', 'automation')
+      .not('conversation_id', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(AUTOMATION_FILTER_WINDOW)
+    const ids = Array.from(
+      new Set(((autoTasks ?? []) as { conversation_id: string | null }[]).map((t) => t.conversation_id).filter((c): c is string => !!c)),
+    )
+    if (ids.length === 0) {
+      return NextResponse.json({ items: [], nextCursor: null, hasMore: false, regulated })
+    }
+    automationConvIds = new Set(ids)
+    automationFilterIds = ids
+  }
+
+  /**
+   * The select list. `article_requirements_status` is the only variable part (ENG-326 KTD4): the
+   * migration is hand-applied, so there is a window in which the column does not exist, and a
+   * PostgREST select naming an absent column fails the WHOLE query rather than dropping the field.
+   */
+  const feedSelect = (withRequirementsFlag: boolean) => `
       id,
       run_id,
       content,
@@ -78,7 +143,7 @@ export async function GET(req: NextRequest) {
       created_at,
       status,
       review_status,
-      guideline_verdict,
+      guideline_verdict,${withRequirementsFlag ? '\n      article_requirements_status,' : ''}
       confidence_score,
       reviewed_by,
       reviewed_at,
@@ -109,76 +174,97 @@ export async function GET(req: NextRequest) {
           image_scrape_url
         )
       )
-    `)
-    .eq('client_workspace_id', workspaceId)
-    .eq('is_current', true)
-    .order('created_at', { ascending: false })
+    `
 
-  // Apply status filter
-  //
-  // §15 R20 — `awaiting_guideline_clearance` is a FILTER VALUE on the same control, so a blocked
-  // piece is reachable in one click rather than by scanning. It keys on `guideline_verdict`, not
-  // on `review_status`: the two are independent (a piece can be editorially approved AND blocked
-  // by §15, which is exactly the state that needs finding).
-  if (status === 'awaiting_guideline_clearance') {
-    query = query.in('guideline_verdict', ['violated', 'stale_after_violation'])
-  } else if (status && status !== 'all') {
-    query = query.eq('review_status', status)
-  }
-
-  // Chat-scoped feed: restrict to runs from one conversation. Validated as a UUID before it reaches
-  // the PostgREST embedded filter (injection guard). The Content Library tab omits this → all content.
-  if (conversationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(conversationId)) {
-    query = query.eq('runs.conversation_id', conversationId)
-  }
-
-  // Feed triage (U14): the set of conversations whose task is automation-triggered. Used both to
-  // FILTER (source=automation) and to MARK each item (fromAutomation). An automation run's produced
-  // `runs` row carries the automation conversation id (the agent path stamps `runs.conversation_id`).
-  let automationConvIds: Set<string> | null = null
-  if (source === 'automation') {
-    // Bound the id set (the `.in()` URL-limit rule): the most recent automation conversations cover
-    // the "each morning's new drafts" triage use case. Older automation drafts beyond this window are
-    // still marked (via the page-bounded enrichment below) but not server-filterable.
-    const AUTOMATION_FILTER_WINDOW = 100
-    const { data: autoTasks } = await actor.client
-      .from('agent_tasks')
-      .select('conversation_id')
-      .eq('workspace_id', workspaceId)
-      .eq('trigger_type', 'automation')
-      .not('conversation_id', 'is', null)
+  /**
+   * ONE builder for BOTH attempts (ENG-326 KTD4).
+   *
+   * ⚠ WHY IT IS A BUILDER AND NOT TWO QUERIES. This route runs on the ACTOR's service-role client
+   * with RLS BYPASSED (ENG-68 — `content_outputs_select_own` is `runs.publisher_id = auth.uid()` with
+   * no staff arm, so an RLS read showed a staff co-viewer an empty feed). That makes the
+   * `client_workspace_id` predicate below the ONLY tenant boundary on this query. A hand-written
+   * fallback select would be one omission away from serving another workspace's content, so the
+   * fallback cannot be written by hand: it differs from the primary in the SELECT LIST alone.
+   *
+   * The actor is already authorized for this workspace (`created_by = actor OR is_staff(actor)`
+   * above) — the same pattern active-runs/conversations use.
+   */
+  const buildFeedQuery = (selectList: string, options: { requirementsFilterAvailable: boolean }) => {
+    let query = actor.client
+      .from('content_outputs')
+      .select(selectList)
+      .eq('client_workspace_id', workspaceId)
+      .eq('is_current', true)
       .order('created_at', { ascending: false })
-      .limit(AUTOMATION_FILTER_WINDOW)
-    const ids = Array.from(
-      new Set(((autoTasks ?? []) as { conversation_id: string | null }[]).map((t) => t.conversation_id).filter((c): c is string => !!c)),
-    )
-    if (ids.length === 0) {
-      return NextResponse.json({ items: [], nextCursor: null, hasMore: false, regulated })
-    }
-    automationConvIds = new Set(ids)
-    query = query.in('runs.conversation_id', ids)
-  }
 
-  // Apply cursor pagination (composite key: created_at DESC, id DESC)
-  if (cursor) {
-    try {
-      const decoded = Buffer.from(cursor, 'base64').toString('utf-8')
-      const [cursorTs, cursorId] = decoded.split('|')
-      // Validate cursor values to prevent PostgREST filter injection
-      const isValidTs = cursorTs && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z?$/.test(cursorTs)
-      const isValidId = cursorId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursorId)
-      if (isValidTs && isValidId) {
-        query = query.lt('created_at', cursorTs)
+    // Apply status filter
+    //
+    // §15 R20 — `awaiting_guideline_clearance` is a FILTER VALUE on the same control, so a blocked
+    // piece is reachable in one click rather than by scanning. It keys on `guideline_verdict`, not
+    // on `review_status`: the two are independent (a piece can be editorially approved AND blocked
+    // by §15, which is exactly the state that needs finding).
+    if (status === 'awaiting_guideline_clearance') {
+      query = query.in('guideline_verdict', ['violated', 'stale_after_violation'])
+    } else if (status === REQUIREMENTS_FLAGGED_FILTER) {
+      // ENG-326 R9 — the "Missed writing rules" queue, on the same control and equally independent
+      // of `review_status`.
+      //
+      // In the pre-migration window the filter is DROPPED ENTIRELY rather than translated into a
+      // predicate that matches nothing: an empty result reads as "no piece needs a look", which is
+      // the one wrong answer. The full feed with no badges is visibly unfiltered.
+      if (options.requirementsFilterAvailable) {
+        query = query.in('article_requirements_status', [...ARTICLE_REQUIREMENTS_FLAGGED_STATUSES])
       }
-    } catch {
-      // Invalid cursor — ignore and start from beginning
+    } else if (status && status !== 'all') {
+      query = query.eq('review_status', status)
     }
+
+    // Chat-scoped feed: restrict to runs from one conversation. Validated as a UUID before it reaches
+    // the PostgREST embedded filter (injection guard). The Content Library tab omits this → all content.
+    if (conversationId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(conversationId)) {
+      query = query.eq('runs.conversation_id', conversationId)
+    }
+
+    if (automationFilterIds) {
+      query = query.in('runs.conversation_id', automationFilterIds)
+    }
+
+    // Apply cursor pagination (composite key: created_at DESC, id DESC)
+    if (cursor) {
+      try {
+        const decoded = Buffer.from(cursor, 'base64').toString('utf-8')
+        const [cursorTs, cursorId] = decoded.split('|')
+        // Validate cursor values to prevent PostgREST filter injection
+        const isValidTs = cursorTs && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z?$/.test(cursorTs)
+        const isValidId = cursorId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cursorId)
+        if (isValidTs && isValidId) {
+          query = query.lt('created_at', cursorTs)
+        }
+      } catch {
+        // Invalid cursor — ignore and start from beginning
+      }
+    }
+
+    // Fetch one extra to determine hasMore
+    return query.limit(limit + 1)
   }
 
-  // Fetch one extra to determine hasMore
-  query = query.limit(limit + 1)
+  const primary = await buildFeedQuery(feedSelect(true), { requirementsFilterAvailable: true })
+  let items = primary.data as FeedRow[] | null
+  let error = primary.error
 
-  const { data: items, error } = await query
+  if (error && isMissingArticleRequirementsColumn(error)) {
+    // R14 / KTD4 — the code is deployed and the migration is not applied yet. Serve the feed without
+    // the flag rather than a 500: a feed nobody can load is strictly worse than a feed with no
+    // badges. Loud, because this state is invisible from the UI otherwise.
+    console.warn(
+      '[content-feed] article_requirements_status is missing — serving the legacy select '
+      + `(apply supabase/migrations/20260818_content_output_article_requirements_flag.sql): ${error.message}`,
+    )
+    const fallback = await buildFeedQuery(feedSelect(false), { requirementsFilterAvailable: false })
+    items = fallback.data as FeedRow[] | null
+    error = fallback.error
+  }
 
   if (error) {
     console.error('[content-feed] Query error:', error.message, error.details, error.hint)
@@ -327,6 +413,12 @@ export async function GET(req: NextRequest) {
       guidelineVerdict: (item.guideline_verdict as string | null) ?? null,
       awaitingGuidelineClearance:
         item.guideline_verdict === 'violated' || item.guideline_verdict === 'stale_after_violation',
+      // ENG-326 R7 — the requirements flag rides the same card, for the same reason: an unattended
+      // automation run has no conversation to announce into. ADVISORY: the piece IS published-ready;
+      // the badge asks a human to read it first (KD3). Absent in the pre-migration window, which
+      // reads as unflagged everywhere.
+      requirementsStatus: item.article_requirements_status ?? null,
+      requirementsFlagged: isArticleRequirementsFlagged(item.article_requirements_status),
       confidenceScore: item.confidence_score ?? null,
       reviewedBy: item.reviewed_by,
       reviewedAt: item.reviewed_at,

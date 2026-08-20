@@ -31,6 +31,7 @@ import {
   CUSTOM_TEXT_SPEC,
   INTENT_BOUNDS,
   clampIntentInt,
+  extractSlideCountFromDescription,
   isTextKind,
   isCarouselFidelityMode,
   resolveCarouselRenderMethod,
@@ -43,12 +44,36 @@ import type {
   SeedreamEditSelection,
 } from '@/lib/content/carousel-seedream-edit'
 import { researchTopicToArticle, extractUrls, canonicalizePastedUrl } from '@/lib/ai/research-topic'
-import { normalizeSources, type Source } from '@/lib/content/sources'
+import {
+  NEWS_DEFAULT_WINDOW_DAYS,
+  WIDEN_TOKEN_DAYS,
+  clampWindowDays,
+  detectRecency,
+  effectiveResearchPosture,
+  isWiderWindow,
+  resolveTimezone,
+  resolveWindowDays,
+  type RecencyDetection,
+  type WidenToken,
+  type WindowDays,
+} from '@/lib/ai/recency-window'
+import { articleHasSources, normalizeSources, type Source } from '@/lib/content/sources'
+import type { ResearchPosture } from '@/lib/lens/writer-constraints'
 import { deriveMediaContentClass, type ContentClass } from '@/lib/content/content-class'
 import { scoreContent } from './confidence-scorer'
 import { graphicQueuedHonestyFields } from './graphic-queued-honesty'
+import { recencyWindowFields, recordRecencyWidening } from './recency-window-fields'
+import { recordSourceQualityDrops, sourceQualityFields } from './source-quality-fields'
+import {
+  articleIdRescueFields,
+  unsourcedArticleGuidance,
+  resolveArticleIdWithRescue,
+  type ArticleIdRescue,
+  type ArticleIdRescueAudit,
+} from './article-id-rescue'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { checkClaims } from '@/lib/content/claim-check'
 import { resolveArticleBody } from '@/lib/content/article-body'
 import { submitAvatarGeneration, AvatarSubmitError } from '@/lib/ai/avatar-submit'
@@ -71,6 +96,7 @@ import {
   WatchVideoError,
   WATCH_VIDEO_CREDIT_COST,
 } from './watch-video'
+import { recordExplicitPreference } from '@/lib/chat-preferences/run-nap'
 import { callOpenRouterVision, GEMINI_VIDEO_MODEL } from '@/lib/ai/openrouter'
 import {
   assertExecutedRouteMatches,
@@ -116,11 +142,27 @@ export type ResearchOutcome = 'factual' | 'unverified'
  */
 export interface TurnResearchState {
   outcome: ResearchOutcome | null
+  /**
+   * ENG-334 — the `news_id` of the article the LAST successful `research_topic` created this turn.
+   *
+   * The server already had this value in hand and asked the model to recite it back: the incident of
+   * 2026-08-17 was a one-character typo in a retyped 36-character UUID, still a well-formed UUID, so
+   * validation passed, the lookup found nothing, and the run died before anything was saved. Recording
+   * the identity beside the outcome makes the ONE value the server knows the value the server uses.
+   *
+   * LAST write wins (KD8): the latest identity is the one the model was most recently shown, including
+   * after a durable retry re-runs research. Written only on a SUCCESSFUL research — a no-survivors or
+   * outage branch creates no `news` row, so there is nothing to record and no rescue to offer.
+   *
+   * Optional/nullable because it is persisted through a strict schema that predates it: a turn state
+   * written before this field existed must keep loading (see `persistedTurnStateSchema`).
+   */
+  articleId?: string | null
 }
 
-/** A fresh per-turn research state (starts with no recorded outcome). Called once per turn by the loop. */
+/** A fresh per-turn research state (starts with no recorded outcome and no researched article). */
 export function createTurnResearchState(): TurnResearchState {
-  return { outcome: null }
+  return { outcome: null, articleId: null }
 }
 
 // ─── Per-turn URL resolution state (ENG-176 U6 / R13, R25-R27 / KTD14) ───────────────────────────
@@ -327,6 +369,94 @@ export function createTurnUrlState(userMessage: string): TurnUrlState {
   }
 }
 
+// ─── Per-turn recency state (ENG-335 U2 / R3, R13 / KTD1) ────────────────────────────────────────
+
+/**
+ * What the operator's time words asked for, carried for the whole turn.
+ *
+ * The THIRD persisted sibling of {@link TurnResearchState} and {@link TurnUrlState}, and it exists for
+ * the same reason they do: the only trusted statement of time intent is the operator's RAW message,
+ * and by the time a `research_topic` argument exists the model has rewritten the topic into a search
+ * string with the time words laundered out. So the window is derived ONCE, at turn start, from the
+ * message itself — exactly where `createTurnUrlState` reads the same message for pasted links.
+ *
+ * FIELD SEMANTICS DIFFER, and the difference is the whole design:
+ *   - `timeWordsPresent`, `requestedDays`, `matchedPhrase`, `timezone` are FIXED at turn start. A
+ *     second research call in the same turn reuses them; nothing recomputes them.
+ *   - `effectiveDays` is MONOTONICALLY WIDENABLE and never narrowable. It records the widest window
+ *     any research call this turn actually ran under, so a follow-up ("search further back") can be
+ *     sized against what already happened rather than against the original request.
+ *
+ * `effectiveDays` distinguishes three states on purpose: absent means no research has run yet, a
+ * number is a bounded window in days, and `null` is UNBOUNDED — the ladder's last rung. Collapsing
+ * "not yet run" and "unbounded" would make the first research call of a turn look like one that had
+ * already exhausted the ladder.
+ */
+export interface TurnRecencyState {
+  /** Did the operator's own message carry time words? Forces news-mode research when true (R13). */
+  timeWordsPresent: boolean
+  /** The window those words asked for, in days. Null exactly when `timeWordsPresent` is false. */
+  requestedDays: number | null
+  /** The phrase that decided it. Audit only — nothing branches on this. */
+  matchedPhrase?: string | null
+  /** The workspace's IANA zone, resolved at turn creation. Day boundaries are computed in it (R14). */
+  timezone: string
+  /**
+   * The widest window research has actually run under this turn. Absent until the first call; `null`
+   * means unbounded. Only ever widened — see {@link recordEffectiveWindow}.
+   */
+  effectiveDays?: number | null
+}
+
+/**
+ * Build this turn's recency state from the operator's message, mirroring `createTurnUrlState`.
+ *
+ * `now` is a parameter rather than a `new Date()` inside, so the mapping is testable at a fixed
+ * instant and a schema-fallback re-derivation is reproducible. `timezone` comes from the turn's
+ * stamped input rather than a database read, which is what keeps `initialState()` synchronous and
+ * client-free (KTD1).
+ */
+export function createTurnRecencyState(
+  userMessage: string,
+  timezone: string | null | undefined,
+  now: Date = new Date(),
+): TurnRecencyState {
+  const detection = detectRecency(userMessage ?? '', now)
+  return {
+    timeWordsPresent: detection.timeWordsPresent,
+    requestedDays: detection.requestedDays,
+    matchedPhrase: detection.matchedPhrase,
+    timezone: resolveTimezone(timezone),
+  }
+}
+
+/** The detection half of the state, back in the shape `recency-window.ts` reasons about. */
+export function turnRecencyDetection(state: TurnRecencyState): RecencyDetection {
+  return {
+    timeWordsPresent: state.timeWordsPresent,
+    requestedDays: state.requestedDays,
+    matchedPhrase: state.matchedPhrase ?? null,
+    source: state.timeWordsPresent ? 'word_map' : 'none',
+  }
+}
+
+/**
+ * Record the window a research call ran under — MONOTONIC (R4).
+ *
+ * A later call in the same turn may only widen what is recorded. Narrowing here would let a second
+ * research call quietly re-tighten a window the operator had already been told was widened, and the
+ * model is the one choosing when to call again.
+ */
+export function recordEffectiveWindow(
+  state: TurnRecencyState | undefined,
+  days: WindowDays,
+): void {
+  if (!state) return
+  if (state.effectiveDays === undefined || isWiderWindow(days, state.effectiveDays)) {
+    state.effectiveDays = days
+  }
+}
+
 /**
  * Find the tracked entry for a URL, comparing on the canonical key rather than the raw string.
  *
@@ -427,6 +557,12 @@ export interface AgentToolContext {
    * whose turns carry no operator message to detect a paste in.
    */
   urls?: TurnUrlState
+  /**
+   * Per-turn recency window (ENG-335 U2 / R3, R13). Derived at turn start from the operator's raw
+   * message — the only place the time words still exist — and read by `research_topic` to bind the
+   * search's date floor. Absent for non-loop callers, which fall back to the posture default.
+   */
+  recency?: TurnRecencyState
 }
 
 // `isRegulatedWorkspace` moved to `@/lib/compliance/regulated` (imported above) so the human review
@@ -571,18 +707,14 @@ export async function executeAgentTool(
       )
     }
 
-    const rawPipelineModality = toolName === 'generate_full_pipeline'
-      ? args.modality ?? args.format
-      : undefined
-    const argsForValidation = toolName === 'generate_full_pipeline' && rawPipelineModality != null
-      ? {
-          ...args,
-          modality: String(rawPipelineModality).toLowerCase() === 'infographic'
-            ? 'image'
-            : String(rawPipelineModality).toLowerCase(),
-        }
-      : args
-    const parsedArgs = registration.inputSchema.safeParse(argsForValidation)
+    // ENG-343 — a `format` → `modality` / `infographic` → `image` normalization stood here and
+    // could never fire. `generate_full_pipeline`'s schema serializes with
+    // `additionalProperties: false` and a closed four-value `modality` enum, so ajv rejects both
+    // spellings on the far side of the durable step, before anything reaches this line. No test used
+    // it either. It read like a live compatibility shim for a wire contract that has not accepted
+    // those values since #369, which is worse than nothing when the next reader is deciding what the
+    // tool actually takes.
+    const parsedArgs = registration.inputSchema.safeParse(args)
     if (!parsedArgs.success) {
       return finalizeToolFailure(
         registration,
@@ -617,13 +749,15 @@ export async function executeAgentTool(
     const executeRegisteredHandler = async (): Promise<ToolExecutionResult> => {
       switch (toolName) {
       case 'research_topic':
-        return await executeResearchTopic(validatedArgs, userId, serviceClient, context)
+        return await executeResearchTopic(validatedArgs, userId, workspaceId, serviceClient, context)
 
       case 'search_articles':
         return await executeSearchArticles(validatedArgs, userId, serviceClient)
 
       case 'generate_full_pipeline':
-        return await executeGenerateFullPipeline(validatedArgs, workspaceId, userId, scoped, serviceClient, conversationId)
+        // ENG-334 — the ONE generation executor that never received the per-turn context, which is
+        // why it could not use the article identity research had already recorded there.
+        return await executeGenerateFullPipeline(validatedArgs, workspaceId, userId, scoped, serviceClient, conversationId, context)
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
@@ -654,6 +788,15 @@ export async function executeAgentTool(
 
       case 'watch_video':
         return await executeWatchVideo(validatedArgs, scoped, serviceClient, context)
+
+      case 'remember_desk_habit':
+        return await executeRememberDeskHabit(
+          validatedArgs,
+          workspaceId,
+          userId,
+          serviceClient,
+          conversationId,
+        )
 
       case 'complete_task':
         return { success: true, completed: true, data: { summary: validatedArgs.summary } }
@@ -884,6 +1027,8 @@ function toolInputError(toolName: AgentToolName, args: Record<string, unknown>, 
 async function executeResearchTopic(
   args: Record<string, unknown>,
   userId: string,
+  /** Workspace-scoped so the widening audit row lands where every other agent event does (R12). */
+  workspaceId: string,
   serviceClient: SupabaseClient,
   /** Per-turn research state (U10 / R21). The outcome is recorded here from THIS call's verified
    *  result — the media executors read it to decide whether sources are expected. Absent for
@@ -932,17 +1077,50 @@ async function executeResearchTopic(
     }
   }
 
-  const researchPosture = args.research_posture === 'evergreen'
+  // ENG-335 KTD10 — the posture the search RUNS with, and the window it runs under, both come from
+  // the turn state rather than from this executor's own resolution.
+  //
+  // The model's `research_posture` argument is still honoured, with one exception it may not override:
+  // when the operator's own message carried time words, the turn is news-mode and windowed whatever
+  // the argument says. Otherwise "the latest X" in a workspace whose approved posture is evergreen
+  // would search the dateless `general` index, where the window cannot be enforced on the results at
+  // all — posture would become an escape hatch from a bound the operator explicitly asked for.
+  const modelPosture = args.research_posture === 'evergreen'
     ? 'evergreen'
     : args.research_posture === 'current_news'
       ? 'current_news'
       : undefined
+  const recencyState = context?.recency
+  const detection = recencyState ? turnRecencyDetection(recencyState) : null
+  const researchPosture: ResearchPosture = detection
+    ? effectiveResearchPosture(detection, modelPosture ?? 'current_news')
+    : (modelPosture ?? 'current_news')
+  const requestedWindowDays = detection
+    ? resolveWindowDays(detection, researchPosture)
+    : (researchPosture === 'evergreen' ? null : NEWS_DEFAULT_WINDOW_DAYS)
+  // R4 — ONE clamp, shared with the durable producer. `max(server, widenToken)`: a token narrower
+  // than the operator's own request has no effect.
+  const widenToken = typeof args.widen_search === 'string' && args.widen_search in WIDEN_TOKEN_DAYS
+    ? args.widen_search as WidenToken
+    : undefined
+  const effectiveWindowDays = clampWindowDays(requestedWindowDays, widenToken)
+  const now = new Date()
   const result = await researchTopicToArticle({
     topic,
     sourceUrls,
     userId,
     serviceClient,
     posture: researchPosture,
+    // The ladder's ceiling is THIS tool's registered timeout, read from the registry rather than
+    // retyped — the two must not be able to disagree about how long the tool may run.
+    deadlineAt: now.getTime() + researchDeadlineMs(),
+    recency: {
+      requestedDays: requestedWindowDays,
+      effectiveDays: effectiveWindowDays,
+      timezone: recencyState?.timezone ?? 'UTC',
+      forcedNews: detection?.timeWordsPresent === true,
+      now,
+    },
   })
   if (!result.ok) {
     // ENG-176 U6 — a pinned read that failed leaves its URL REFUSED for the whole turn, so no
@@ -988,7 +1166,35 @@ async function executeResearchTopic(
     const socialOnly = result.article.unverified_reason === 'social_only'
     if (!socialOnly) context.research.outcome = 'factual'
     else if (context.research.outcome !== 'factual') context.research.outcome = 'unverified'
+    // ENG-334 — record the article's IDENTITY beside the outcome, from this call's own result. The
+    // model is handed the same id in `data.article_id` below and has to retype it into the next tool
+    // call; a one-character slip there is still a valid UUID and kills the run. Recorded here, the
+    // server never has to trust the recitation.
+    //
+    // Deliberately NOT sticky, unlike `outcome` (KD8): the latest identity is the one the model was
+    // most recently shown, so a second research this turn is what a rescue should resolve to. The
+    // outcome's stickiness protects a DIFFERENT thing — that an earlier verified article stays
+    // publishable — and the two rules do not conflict, because a failed research writes no id at all.
+    context.research.articleId = result.article.news_id
   }
+
+  // ENG-335 — record how far back this call actually looked. MONOTONIC: a later call this turn may
+  // widen what is recorded, never narrow it, so "how far back did you look?" is answered by the
+  // widest search the turn actually ran, not by whichever call happened to be last.
+  recordEffectiveWindow(context?.recency, result.article.recency.effective_days)
+  // Best-effort, idempotent, and never awaited into the result's success (R5/R12).
+  await recordRecencyWidening(result.article.recency, {
+    taskId: context?.agentTaskId,
+    workspaceId,
+    toolCallId: context?.toolCallId,
+  })
+  // ENG-276 R6 — the same shape for the gate's own record: best-effort, idempotent, never awaited
+  // into the result's success. Emitted from BOTH producers so the measurement covers both runtimes.
+  await recordSourceQualityDrops(result.article.source_quality, {
+    taskId: context?.agentTaskId,
+    workspaceId,
+    toolCallId: context?.toolCallId,
+  })
 
   // ENG-176 U6 — only a URL this call actually READ AND PINNED is cleared, and the list comes from
   // the reader's own result rather than from `args.source_urls`. A URL the model named but that never
@@ -1014,6 +1220,13 @@ async function executeResearchTopic(
           }
         : {}),
       ...(result.article.thin_urls?.length ? { thin_urls: result.article.thin_urls } : {}),
+      // ENG-335 R12 — the window report, on EVERY success. Same module the durable producer emits,
+      // so the model sees an identical block whichever path ran.
+      ...recencyWindowFields(result.article.recency),
+      // ENG-276 R8/R11 — the gate's report, on EVERY success. Same module the durable producer emits,
+      // so the model sees an identical block whichever path ran; a field emitted by only one producer
+      // is a field that appears and disappears depending on which runtime handled the turn.
+      ...sourceQualityFields(result.article.source_quality, result.article.search_fill_target),
       // Carry the real cited sources through — NOT just the count. Two consumers need them:
       // (1) the model's next turn, so it can cite real URLs instead of hallucinating them; and
       // (2) the chat UI, which renders them as clickable citations under the reply. The shape is
@@ -1022,6 +1235,73 @@ async function executeResearchTopic(
       sources: result.article.sources,
     },
   }
+}
+
+/**
+ * How long the widening ladder may run inside one `research_topic` call.
+ *
+ * DERIVED from the tool's own registered timeout, minus a tail reserve for the work that still has to
+ * happen after search returns: synthesis (capped at 40s), the `news` insert, and the best-effort hero
+ * image. Retyping the number here would let the registry and the ladder drift, and the failure that
+ * causes is invisible — a ladder that thinks it has time the runtime has already taken back.
+ */
+export function researchDeadlineMs(): number {
+  const registered = getAgentToolRegistration('research_topic')?.timeoutMs ?? 180_000
+  return Math.max(30_000, registered - RESEARCH_TAIL_RESERVE_MS)
+}
+
+/** Reserved for synthesis + persist + hero backfill after the search half returns. */
+const RESEARCH_TAIL_RESERVE_MS = 60_000
+
+/**
+ * ENG-298 U1/R1 — sourced-only paging over the library search.
+ *
+ * A page bigger than the result cap, and up to three of them: the unsourced legacy rows (16,847 of
+ * them) are OLD, so a keyword whose recent matches are sourced finds them on page one, while a
+ * keyword sitting in the legacy pool would otherwise return an empty page and read as "the library
+ * has nothing" — the exact wrong answer, because it does, it just can't back a piece with it.
+ * Bounded at three pages because this is a chat-latency read, not a crawl.
+ */
+const ARTICLE_SEARCH_PAGE_SIZE = 30
+const ARTICLE_SEARCH_MAX_PAGES = 3
+const ARTICLE_SEARCH_RESULT_LIMIT = 10
+
+/**
+ * The honesty block for a sourced-only search (AE7), in the `articleIdRescueFields` /
+ * `recencyWindowFields` shape: machine-readable facts plus ONE agent-directed note.
+ *
+ * Present on every search, not only ones that excluded something. A field that appears only when
+ * something unusual happened is a field the model cannot reason about when nothing did — and the
+ * question this answers ("is the library really empty on this topic?") is asked most often on the
+ * zero-result turn, which is exactly when the block has to already be familiar.
+ */
+function articleSearchSourcingFields(facts: {
+  returned: number
+  excludedUnsourced: number
+  scanned: number
+  exhausted: boolean
+}): { sourcing: { excluded_unsourced: number; scanned: number; exhausted: boolean; note: string } } {
+  const { returned, excludedUnsourced, scanned, exhausted } = facts
+  let note: string
+  if (scanned === 0) {
+    // The one case where "the library has nothing on this" is TRUE, and the agent needs to be able
+    // to tell it apart from the withheld case below — they lead to different things to say.
+    note = 'No library article matched these keywords at all — nothing was withheld for missing '
+      + 'sources. The library is a limited global feed; call research_topic for live coverage.'
+  } else if (excludedUnsourced === 0) {
+    note = 'Every library match carries sources. This search only ever returns sourced articles — '
+      + 'unsourced ones exist in the library but can never back a piece.'
+  } else if (returned === 0) {
+    note = `${excludedUnsourced} article(s) matched these keywords but carry NO sources, so none can `
+      + 'back a piece. Do NOT tell the operator the library has nothing on this topic — it has '
+      + 'matches, they are just unsourced. Say that, and offer research_topic (live web search) '
+      + 'instead.'
+  } else {
+    note = `${excludedUnsourced} further match(es) were withheld because they carry no sources. If `
+      + 'the operator expected one of them, say it was excluded for missing sources rather than '
+      + 'implying it does not exist.'
+  }
+  return { sourcing: { excluded_unsourced: excludedUnsourced, scanned, exhausted, note } }
 }
 
 async function executeSearchArticles(
@@ -1042,38 +1322,85 @@ async function executeSearchArticles(
 
   const since = new Date(Date.now() - recencyDays * 24 * 60 * 60 * 1000).toISOString()
 
-  let query = client
-    .from('news')
-    .select('news_id, title, summary, date, source_type')
-    // Privacy filter — its OWN `.or()`. NEVER merge the title/summary search into this group: a
-    // single flattened `.or()` makes the source_type/publisher_id gate just one more disjunct, so a
-    // foreign publisher's article would leak. Two separate `.or()` calls AND-combine.
-    .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
-    .gte('date', since)
+  const searchOr = tokens
+    .flatMap((t) => [`title.ilike.%${t}%`, `summary.ilike.%${t}%`])
+    .join(',')
 
-  if (tokens.length > 0) {
-    const searchOr = tokens
-      .flatMap((t) => [`title.ilike.%${t}%`, `summary.ilike.%${t}%`])
-      .join(',')
-    query = query.or(searchOr)
+  // Rebuilt per page: a PostgREST builder is a one-shot thenable, so paging has to re-declare the
+  // filters rather than re-range an already-awaited query.
+  const buildQuery = () => {
+    let query = client
+      .from('news')
+      // ENG-298 R1: `sources` joins the projection so the sourced-ness test (KTD1) can run in app
+      // code. There is no jsonb predicate that expresses it — see `articleHasSources`.
+      .select('news_id, title, summary, date, source_type, sources')
+      // Privacy filter — its OWN `.or()`. NEVER merge the title/summary search into this group: a
+      // single flattened `.or()` makes the source_type/publisher_id gate just one more disjunct, so a
+      // foreign publisher's article would leak. Two separate `.or()` calls AND-combine.
+      .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
+      .gte('date', since)
+    if (tokens.length > 0) {
+      query = query.or(searchOr)
+    }
+    return query.order('date', { ascending: false })
   }
 
-  const { data: articles, error } = await query.order('date', { ascending: false }).limit(10)
+  const matched: { news_id: string; title: string; summary?: string | null; date?: string | null }[] = []
+  let scanned = 0
+  let excludedUnsourced = 0
+  let exhausted = false
 
-  if (error) {
-    return { success: false, error: error.message }
+  for (let page = 0; page < ARTICLE_SEARCH_MAX_PAGES; page++) {
+    const from = page * ARTICLE_SEARCH_PAGE_SIZE
+    const { data: articles, error } = await buildQuery().range(from, from + ARTICLE_SEARCH_PAGE_SIZE - 1)
+
+    if (error) {
+      return { success: false, error: error.message }
+    }
+
+    const rows = (articles ?? []) as {
+      news_id: string
+      title: string
+      summary?: string | null
+      date?: string | null
+      sources?: unknown
+    }[]
+    scanned += rows.length
+
+    for (const row of rows) {
+      // ENG-298 R1/KTD1 — the sourced-ness test, applied AFTER the fetch. Counting continues past the
+      // result cap on purpose: the excluded number describes everything scanned, so a legacy-heavy
+      // pool reports honestly instead of implying the matches were not there.
+      if (articleHasSources(row.sources)) {
+        if (matched.length < ARTICLE_SEARCH_RESULT_LIMIT) matched.push(row)
+      } else {
+        excludedUnsourced++
+      }
+    }
+
+    if (rows.length < ARTICLE_SEARCH_PAGE_SIZE) {
+      exhausted = true
+      break
+    }
+    if (matched.length >= ARTICLE_SEARCH_RESULT_LIMIT) break
   }
 
   return {
     success: true,
     data: {
-      articles: (articles ?? []).map((a) => ({
+      articles: matched.map((a) => ({
         id: a.news_id,
         title: a.title,
         summary: a.summary?.slice(0, 200),
         date: a.date,
       })),
-      count: articles?.length ?? 0,
+      count: matched.length,
+      ...articleSearchSourcingFields({
+        returned: matched.length,
+        excludedUnsourced,
+        scanned,
+        exhausted,
+      }),
     },
   }
 }
@@ -1084,10 +1411,9 @@ async function executeGenerateFullPipeline(
   userId: string,
   scoped: WorkspaceActorSession,
   serviceClient: SupabaseClient,
-  conversationId?: string | null
+  conversationId?: string | null,
+  context?: AgentToolContext
 ): Promise<ToolExecutionResult> {
-  const articleId = String(args.article_id)
-
   // #369: free-form format. The agent infers a MODALITY (which machinery runs)
   // and describes the exact format the operator asked for. We no longer match
   // a free string against 22 fixed specs (which collapsed every text request to
@@ -1121,6 +1447,16 @@ async function executeGenerateFullPipeline(
   const formatDescription = String(args.format_description ?? '')
     .trim()
     .slice(0, INTENT_BOUNDS.descriptionMaxChars)
+  // ENG-343 — the craft direction, bounded for the same reason the description is.
+  //
+  // This is the SECOND place a `formatIntent` is built. Production chat does not reach it for
+  // `generate_full_pipeline`: the tool is `external_effect`, so `agent-tool-adapters.ts` routes it
+  // to the durable executor and `prepareInputFromArgs` in `effects/handlers/content.ts` builds the
+  // intent instead. Threaded here anyway — a field present on one construction site and absent on
+  // the other is precisely how craft direction went missing in the first place.
+  const craftInstructions = String(args.instructions ?? '')
+    .trim()
+    .slice(0, INTENT_BOUNDS.instructionsMaxChars)
   if (!formatDescription) {
     return {
       success: false,
@@ -1129,7 +1465,10 @@ async function executeGenerateFullPipeline(
   }
 
   const targetWords = clampIntentInt(args.target_words, INTENT_BOUNDS.maxWords)
+  // QA-022: when the model states a count only in prose ("5-slide carousel") and omits
+  // target_slides, recover it from the description — the operator's words beat the preset default.
   const targetSlides = clampIntentInt(args.target_slides, INTENT_BOUNDS.maxSlides)
+    ?? (modality === 'carousel' ? extractSlideCountFromDescription(formatDescription) : undefined)
   const targetSeconds = clampIntentInt(args.target_seconds, INTENT_BOUNDS.maxSeconds)
   const textKind = isTextKind(args.text_kind) ? args.text_kind : undefined
   const carouselFidelityMode = isCarouselFidelityMode(args.carousel_fidelity_mode)
@@ -1210,6 +1549,7 @@ async function executeGenerateFullPipeline(
     formatIntent = {
       modality,
       description: formatDescription,
+      ...(craftInstructions ? { instructions: craftInstructions } : {}),
       ...(textKind ? { textKind } : {}),
       ...(targetWords ? { words: targetWords } : {}),
     }
@@ -1250,6 +1590,7 @@ async function executeGenerateFullPipeline(
     formatIntent = {
       modality,
       description: formatDescription,
+      ...(craftInstructions ? { instructions: craftInstructions } : {}),
       ...(targetSlides ? { slides: targetSlides } : {}),
       ...(modality === 'carousel' && carouselFidelityMode ? { carouselFidelityMode } : {}),
       ...(modality === 'carousel' && carouselStyleMismatchAcknowledged
@@ -1260,6 +1601,29 @@ async function executeGenerateFullPipeline(
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }
+
+  // ENG-334 — which article this run generates from, decided by the server, through the SAME helper
+  // the durable handler uses. Resolved here, after the free validations and before anything is
+  // created, so an unresolvable id costs no run row and no lens read.
+  //
+  // This replaces `String(args.article_id)`, which turned an omitted value into the literal string
+  // "undefined" and handed it to `prepareRun` as an article id.
+  const articleResolution = await resolveArticleIdWithRescue({
+    client: serviceClient,
+    suppliedArticleId: args.article_id != null ? String(args.article_id) : null,
+    recordedArticleId: context?.research?.articleId ?? null,
+    actorUserId: userId,
+    toolName: 'generate_full_pipeline',
+    audit: {
+      taskId: context?.agentTaskId,
+      workspaceId,
+      toolCallId: context?.toolCallId,
+    },
+  })
+  if (articleResolution.outcome === 'read_error' || articleResolution.outcome === 'unresolvable') {
+    return { success: false, error: articleResolution.message }
+  }
+  const articleId = articleResolution.articleId
 
   // The denormalized `client_workspaces.lens_id` pointer can disagree with the workspace's real
   // Master Lens row. Research posture and generation must bind to the same canonical row.
@@ -1350,6 +1714,9 @@ async function executeGenerateFullPipeline(
       // two-part result into the shape it already knows — "generated a graphic" — so the honesty
       // rule in the prompt has a field to point at rather than a sentence to interpret.
       ...(contentResult.isGraphicQueued ? graphicQueuedHonestyFields() : {}),
+      // ENG-334 (R5): same idea, same style — when the server used a different article from the one
+      // the arguments named, the model reads it as a field, not as prose it might compress away.
+      ...(articleResolution.rescue ? articleIdRescueFields(articleResolution.rescue) : {}),
     },
   }
 }
@@ -1669,6 +2036,15 @@ async function executePublishContent(
   // the agent tool refuses early with an actionable message rather than queueing an uncitable post.
   const gateReason = sourcesGateReason(contentOutput)
   if (gateReason) {
+    // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
+    await recordPublishRefusal(serviceClient, {
+      surface: 'agent_publish_content',
+      gate: 'sources',
+      reason: gateReason,
+      contentOutputId: contentOutputId,
+      workspaceId: scoped.workspaceId,
+      contentClass: contentOutput.content_class,
+    })
     return { success: false, error: gateReason }
   }
 
@@ -1704,6 +2080,17 @@ async function executePublishContent(
       const routeToHuman = claim.overridable
         ? ' The judge returned this verdict, and only a person may overrule it — the agent cannot. Report the verdict to the operator and let them decide.'
         : ' This one is not overridable by anyone — the judge never returned a verdict, so nothing has checked this piece. Report the outage and retry later.'
+      // ENG-298 R8 — the claim check refuses here too, and R6's two-week rate has to separate the
+      // two gates: softening the claim check (ENG-274) and softening the sources gate are different
+      // decisions with different evidence.
+      await recordPublishRefusal(serviceClient, {
+        surface: 'agent_publish_content',
+        gate: 'claim_check',
+        reason: base,
+        contentOutputId: contentOutputId,
+        workspaceId: scoped.workspaceId,
+        contentClass: contentOutput.content_class,
+      })
       return { success: false, error: base + routeToHuman }
     }
   }
@@ -2091,6 +2478,65 @@ async function executeResolvePartialVideo(
   }
 }
 
+/** Server-authored notes the talking agent must follow after remember_desk_habit. */
+const REMEMBER_OPERATOR_NOTES = {
+  recorded:
+    'Saved. Confirm you will follow this on future turns. Do not say you cannot remember. Do not offer Brand Voice.',
+  duplicate:
+    'Already saved. Confirm you will keep following it. Do not say you cannot remember.',
+  dropped:
+    'Not saved. You only keep desk working habits (format, language, just-draft), not personal facts or House Lens. Say that plainly. Do not claim you cannot remember between conversations. Do not offer Brand Voice, Editorial Guidelines, or Topics Covered.',
+} as const
+
+async function executeRememberDeskHabit(
+  args: Record<string, unknown>,
+  workspaceId: string,
+  userId: string,
+  serviceClient: SupabaseClient,
+  conversationId?: string | null,
+): Promise<ToolExecutionResult> {
+  const candidate = typeof args.candidate === 'string' ? args.candidate : ''
+  const outcome = await recordExplicitPreference({
+    client: serviceClient,
+    workspaceId,
+    actorUserId: userId,
+    conversationId: conversationId ?? null,
+    candidate,
+  })
+
+  switch (outcome.status) {
+    case 'recorded':
+    case 'duplicate':
+      return {
+        success: true,
+        data: {
+          kept: true,
+          status: outcome.status,
+          rule_text: outcome.rule_text,
+          signature: outcome.signature,
+          drop_reason: '',
+          operator_note: REMEMBER_OPERATOR_NOTES[outcome.status],
+        },
+      }
+    case 'dropped':
+      return {
+        success: true,
+        data: {
+          kept: false,
+          status: 'dropped',
+          rule_text: '',
+          signature: '',
+          drop_reason: outcome.drop_reason,
+          operator_note: REMEMBER_OPERATOR_NOTES.dropped,
+        },
+      }
+    default: {
+      const exhaustive: never = outcome
+      return { success: false, error: `Unhandled remember outcome: ${String(exhaustive)}` }
+    }
+  }
+}
+
 /**
  * reframe_as_opinion — the ATTENDED reframe offer (U6 / R10, R12). When research could not verify any
  * sources for a topic (research_topic's no-survivors result), the piece must not ship as reported fact.
@@ -2102,13 +2548,15 @@ async function executeResolvePartialVideo(
  *
  * On confirm, this records the operator's consent and hands the piece back to the agent's NORMAL
  * generation path with NO article link — the same way a source-less piece is produced today
- * (`resolveArticleSources('')` → research_derived=false → no sources, see the resolver below). It stands
+ * (`resolveArticleSources('')` in a turn with no research → research_derived=false → no sources, see
+ * the resolver below; ENG-334's rescue needs a same-turn researched article and finds none here). It stands
  * up NO second generation mechanism. The enforced contract it returns — `research_derived: false`, empty
  * `sources` — is the load-bearing guarantee (R12): a reframed opinion piece carries no source list.
  *
  * NOTE (wiring limitation, surfaced deliberately): the only EXISTING source-less generation path is the
  * media path (`generate_video` / `generate_avatar`, whose `article_id` is optional). `generate_full_pipeline`
- * REQUIRES an article (prepareRun throws without one), so a source-less *text* opinion piece has no
+ * REQUIRES an article (prepareRun throws without one; ENG-334 lets the ARGUMENT be omitted, but only
+ * by substituting the turn's researched article — it never makes a run article-less), so a source-less *text* opinion piece has no
  * existing tool to produce it, and minting a synthetic article to feed it would be inventing a new
  * mechanism this unit must not. The reframe tool therefore records consent and enforces the no-sources
  * contract, and the model produces the piece through the source-less media path; it does not itself run
@@ -2162,8 +2610,10 @@ function executeReframeAsOpinion(args: Record<string, unknown>): ToolExecutionRe
  * `news_id`, with the editorial / own-publisher privacy filter.
  *
  * Two independent decisions (U10 / R21):
- *  - WHICH sources attach: selected by `article_id` (a model-supplied arg). Unchanged — no article_id
- *    → no sources attached.
+ *  - WHICH sources attach: selected by `article_id` (a model-supplied arg), then rescued server-side
+ *    (ENG-334) — an `article_id` that matches no article this actor can use, or none at all, falls
+ *    back to the article `research_topic` created THIS TURN. With no such article recorded, the old
+ *    behavior stands exactly: no sources attached, and no error.
  *  - WHETHER sources are EXPECTED (`researchDerived`): decided by SERVER-SIDE turn state, NOT by
  *    `article_id`. If `research_topic` ran this turn (`turnResearch.outcome` set), the piece expects
  *    sources regardless of the arguments — so a page cannot talk the model into omitting `article_id`
@@ -2180,18 +2630,70 @@ export async function resolveArticleSources(
   serviceClient: SupabaseClient,
   articleId: string,
   userId: string,
-  turnResearch?: TurnResearchState | null
-): Promise<{ sources: Source[]; researchDerived: boolean; contentClass: ContentClass }> {
-  // WHICH: article_id selects the sources to attach (unchanged behavior).
+  turnResearch?: TurnResearchState | null,
+  /**
+   * ENG-334 — which tool is asking, and where its rescue record belongs. Omitted by non-loop
+   * callers, which have no task to hang a record on; the rescue itself still fires.
+   */
+  rescueFor?: { toolName: 'generate_video' | 'generate_avatar'; audit?: ArticleIdRescueAudit },
+): Promise<{
+  sources: Source[]
+  researchDerived: boolean
+  contentClass: ContentClass
+  articleIdRescue: ArticleIdRescue | null
+  /**
+   * ENG-298 R7 — set when the resolved article is an editorial row carrying no sources. The caller
+   * MUST refuse on it before spending anything; it is never a variant of "no sources attached".
+   */
+  unsourcedRefusal: string | null
+}> {
+  // WHICH: article_id selects the sources to attach — now via the shared rescue helper.
+  //
+  // ENG-334: a typo'd id here used to raise no error AT ALL. Zero sources attached, the credit-billed
+  // video was produced, and the operator hit the missing-sources publish block long afterwards. The
+  // omitted-id arm is the same story with a different cause. Both now resolve to the article research
+  // recorded this turn.
+  const resolved = await resolveArticleIdWithRescue({
+    client: serviceClient,
+    suppliedArticleId: articleId,
+    recordedArticleId: turnResearch?.articleId ?? null,
+    actorUserId: userId,
+    toolName: rescueFor?.toolName ?? 'generate_video',
+    audit: rescueFor?.audit,
+  })
+  // `unresolvable` and `read_error` both attach NO sources and raise nothing — byte-identical to this
+  // function's behavior before ENG-334, which never surfaced either case. The WHETHER logic below is
+  // what stops that from reading as "creative".
+  const effectiveArticleId = resolved.outcome === 'supplied' || resolved.outcome === 'rescued'
+    ? resolved.articleId
+    : ''
   let sources: Source[] = []
-  if (articleId) {
+  let unsourcedRefusal: string | null = null
+  if (effectiveArticleId) {
     const { data: article } = await serviceClient
       .from('news')
-      .select('sources')
-      .eq('news_id', articleId)
+      // ENG-298 R7: `source_type` joins the projection so the refusal below can tell an EDITORIAL
+      // row from a research article this actor created. Only the editorial lane is refused.
+      .select('sources, source_type')
+      .eq('news_id', effectiveArticleId)
       .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
       .maybeSingle()
     sources = normalizeSources(article?.sources)
+    // ENG-298 R7/KTD2 — an editorial article with nothing to cite cannot start NEW work.
+    //
+    // Three conditions, all load-bearing. `article` must have RESOLVED: an id that matched nothing
+    // takes the pre-existing silent path (ENG-334's `unresolvable`), and turning that into this
+    // refusal would blame sourcing for a typo. `source_type === 'editorial'` keeps the refusal off
+    // the research lane — an article `research_topic` just created is not editorial, so a rescued
+    // id is unaffected. And the emptiness test is the shared one (KTD1), so the 506 legacy
+    // bare-URL rows are not refused for a shape difference.
+    //
+    // Deliberately NOT a class-rule change: leaving it here means REGENERATION of an existing run
+    // never passes through it, which is the R7 grandfather. Refusing at publish time instead would
+    // land after the credits were spent and the operator had a finished piece to argue with.
+    if (article && article.source_type === 'editorial' && !articleHasSources(article.sources)) {
+      unsourcedRefusal = unsourcedArticleGuidance(effectiveArticleId)
+    }
   }
   // WHETHER: server-side turn state wins. Research ran this turn → sources expected, whatever the args
   // said. No recorded outcome → legacy article_id behavior. The tool arguments never write this.
@@ -2201,7 +2703,9 @@ export async function resolveArticleSources(
   // for a research turn with no survivors, AE6), no outcome → mirror research_derived (creative only
   // when genuinely source-less; an article-backed cross-message write stays factual, never creative).
   const contentClass = deriveMediaContentClass(turnResearch?.outcome ?? null, researchDerived)
-  return { sources, researchDerived, contentClass }
+  // The rescue changes only WHICH article supplies sources. WHETHER and CLASS still read the turn's
+  // recorded outcome exactly as they did — a rescued social-only research is still `unverified`.
+  return { sources, researchDerived, contentClass, articleIdRescue: resolved.rescue, unsourcedRefusal }
 }
 
 async function executeGenerateVideo(
@@ -2220,12 +2724,27 @@ async function executeGenerateVideo(
   // (WHICH). WHETHER the piece expects sources is decided by server-side turn state (U10 / R21), so an
   // omitted article_id in a research turn can't force a source-less "creative" video.
   const articleId = args.article_id != null ? String(args.article_id).trim() : ''
-  const { sources: provSources, researchDerived, contentClass } = await resolveArticleSources(
+  const { sources: provSources, researchDerived, contentClass, articleIdRescue, unsourcedRefusal } = await resolveArticleSources(
     serviceClient,
     articleId,
     userId,
-    context?.research
+    context?.research,
+    {
+      toolName: 'generate_video',
+      audit: {
+        taskId: context?.agentTaskId,
+        workspaceId,
+        toolCallId: context?.toolCallId,
+      },
+    },
   )
+  // ENG-298 R7/AE8 — refuse an unsourced editorial article HERE, before routing, the brand-kit read,
+  // the route-decision row, or any credit-bearing submit. Nothing has been created yet at this line.
+  if (unsourcedRefusal) {
+    return { success: false, error: unsourcedRefusal }
+  }
+  // R5 — the same machine-readable block the pipeline returns, on every route this tool can take.
+  const rescueFields = articleIdRescue ? articleIdRescueFields(articleIdRescue) : {}
 
   const script = args.script != null ? String(args.script) : null
   const requestedSeconds =
@@ -2381,6 +2900,7 @@ async function executeGenerateVideo(
     return {
       success: true,
       data: {
+        ...rescueFields,
         route: 'multi_scene',
         decisionId,
         needsReview: true,
@@ -2420,7 +2940,7 @@ async function executeGenerateVideo(
       return res
     }
     await finalizeRouteOutcome('avatar', 'succeeded')
-    return { success: true, data: { route: 'avatar', decisionId, ...(res.data as Record<string, unknown>) } }
+    return { success: true, data: { ...rescueFields, route: 'avatar', decisionId, ...(res.data as Record<string, unknown>) } }
   }
 
   // single_scene: a self-contained Seedance clip (ambient audio), workspace-scoped in the feed.
@@ -2442,7 +2962,7 @@ async function executeGenerateVideo(
     return { success: false, error: typeof scene.body.error === 'string' ? scene.body.error : 'Scene submission failed' }
   }
   await finalizeRouteOutcome('single_scene', 'succeeded')
-  return { success: true, data: { route: 'single_scene', decisionId, ...scene.body } }
+  return { success: true, data: { ...rescueFields, route: 'single_scene', decisionId, ...scene.body } }
 }
 
 // ─── AI Avatar Tool Executors (talking-avatar video) ───
@@ -2515,6 +3035,33 @@ async function executeGenerateAvatar(
     return { success: false, error: `Voice "${voiceSlug}" is not an active voice for this workspace. Use a system voice or the workspace's configured voice.` }
   }
 
+  // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish
+  // (WHICH). WHETHER sources are expected comes from server-side turn state (U10 / R21) — an omitted
+  // article_id in a research turn can't force a source-less "creative" avatar (AE11).
+  //
+  // ENG-298 R7/KTD2 — resolved BEFORE `submitAvatarGeneration`, not after it as this call used to be.
+  // The refusal it can now return has to land before the paid work: an avatar is billed at submit,
+  // so resolving afterwards would mean refusing a video the client has already been charged for. The
+  // resolve itself is a read plus a best-effort rescue record, so moving it earlier changes nothing
+  // on the happy path.
+  const { sources: provSources, researchDerived, contentClass, articleIdRescue, unsourcedRefusal } = await resolveArticleSources(
+    serviceClient,
+    args.article_id != null ? String(args.article_id).trim() : '',
+    userId,
+    context?.research,
+    {
+      toolName: 'generate_avatar',
+      audit: {
+        taskId: context?.agentTaskId,
+        workspaceId,
+        toolCallId: context?.toolCallId,
+      },
+    },
+  )
+  if (unsourcedRefusal) {
+    return { success: false, error: unsourcedRefusal }
+  }
+
   try {
     const result = await submitAvatarGeneration(serviceClient, userId, {
       avatarSource,
@@ -2526,16 +3073,6 @@ async function executeGenerateAvatar(
       workspaceVoiceSlug: configuredVoiceSlug,
       // consent intentionally omitted — upload is unreachable from this surface.
     })
-
-    // #provenance: an avatar scripted from research (article_id passed) cites its sources at publish
-    // (WHICH). WHETHER sources are expected comes from server-side turn state (U10 / R21) — an omitted
-    // article_id in a research turn can't force a source-less "creative" avatar (AE11).
-    const { sources: provSources, researchDerived, contentClass } = await resolveArticleSources(
-      serviceClient,
-      args.article_id != null ? String(args.article_id).trim() : '',
-      userId,
-      context?.research
-    )
 
     // Bridge the publisher-scoped generation into the workspace feed (stamp workspace id + create a
     // content_outputs row). BEST-EFFORT: the paid avatar already succeeded, so a linking miss is
@@ -2560,7 +3097,15 @@ async function executeGenerateAvatar(
       console.error('[executeGenerateAvatar] feed link failed:', bridgeErr instanceof Error ? bridgeErr.message : bridgeErr)
     }
 
-    return { success: true, data: { id: result.id, status: result.status } }
+    return {
+      success: true,
+      data: {
+        id: result.id,
+        status: result.status,
+        // R5 — name the article the avatar's sources came from when it was not the one asked for.
+        ...(articleIdRescue ? articleIdRescueFields(articleIdRescue) : {}),
+      },
+    }
   } catch (err) {
     if (err instanceof AvatarSubmitError) {
       // Provider messages are untrusted and can contain credentials, request bodies, or upstream

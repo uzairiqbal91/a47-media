@@ -4,40 +4,55 @@
  * flag — a staff account with a false flag must still see Mission Control. And the retired ops entries
  * (Dashboard / Create / Templates / Automations / Clients) are gone for everyone.
  */
-import { describe, it, expect, vi } from 'vitest'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { NavSheetContent } from '../NavSheetContent'
 
-vi.mock('next/navigation', () => ({ usePathname: () => '/dashboard/ai-videos' }))
+let pathname = '/dashboard'
 
-const CREATOR_TOOLS = [
-  'AI Videos',
-  'AI Images',
-  'AI Avatars',
-  'Story Studio',
-  'Reels',
-  'Settings',
-  // Help joined the nav list with ENG-303 — it was a hardcoded card below the list
-  // before that, which the mobile More sheet could not partition out of `navItems`.
-  'Help',
-]
-const RETIRED_OPS = ['Dashboard', 'Create', 'Templates', 'Automations', 'Clients']
+vi.mock('next/navigation', () => ({ usePathname: () => pathname }))
 
-describe('NavSheetContent — two-tier persona nav', () => {
-  it('shows only the five creator tools + Settings for a non-staff user (no ops, no Mission Control)', () => {
+const PRIMARY_NAV = ['Home', 'Image', 'Video', 'Voice', 'Library']
+const REMOVED_FROM_SIDEBAR = ['Settings', 'Help', 'AI Avatars', 'Story Studio', 'Reels', 'Create']
+const RETIRED_OPS = ['Dashboard', 'Templates', 'Automations', 'Clients']
+
+describe('NavSheetContent — simplified navigation', () => {
+  beforeEach(() => {
+    pathname = '/dashboard'
+  })
+
+  it('shows the public tools in the exact order without deprecated sidebar entries', () => {
     render(<NavSheetContent isStaff={false} />)
-    for (const label of CREATOR_TOOLS) {
-      expect(screen.getByRole('link', { name: label })).toBeInTheDocument()
-    }
+
+    const links = screen.getAllByRole('link')
+      .map((link) => link.textContent?.trim())
+      .filter(Boolean)
+
+    expect(links.filter((label) => PRIMARY_NAV.includes(label as string))).toEqual(PRIMARY_NAV)
+    expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('href', '/dashboard')
+    expect(screen.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page')
     expect(screen.queryByRole('link', { name: 'Mission Control' })).not.toBeInTheDocument()
+
+    for (const label of REMOVED_FROM_SIDEBAR) {
+      expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
+    }
+
     for (const label of RETIRED_OPS) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
   })
 
+  it('marks Image active instead of Home on the Image route', () => {
+    pathname = '/dashboard/ai-images'
+    render(<NavSheetContent isStaff={false} />)
+
+    expect(screen.getByRole('link', { name: 'Image' })).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current')
+  })
+
   it('adds Mission Control for a staff user — keyed on isStaff alone', () => {
     render(<NavSheetContent isStaff />)
-    for (const label of CREATOR_TOOLS) {
+    for (const label of PRIMARY_NAV) {
       expect(screen.getByRole('link', { name: label })).toBeInTheDocument()
     }
     const missionControl = screen.getByRole('link', { name: 'Mission Control' })
@@ -47,17 +62,5 @@ describe('NavSheetContent — two-tier persona nav', () => {
     for (const label of RETIRED_OPS) {
       expect(screen.queryByRole('link', { name: label })).not.toBeInTheDocument()
     }
-  })
-
-  it('no longer renders the hardcoded "Need Help?" card (ENG-303)', () => {
-    render(<NavSheetContent isStaff={false} />)
-
-    expect(screen.queryByText('Need Help?')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'View Docs' })).not.toBeInTheDocument()
-    // Help survives as a real nav entry, reachable by exactly one link.
-    expect(screen.getByRole('link', { name: 'Help' })).toHaveAttribute(
-      'href',
-      '/dashboard/help'
-    )
   })
 })

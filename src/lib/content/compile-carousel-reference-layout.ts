@@ -251,7 +251,7 @@ export function compileCarouselReferenceLayouts(
 
   return carouselStyleProfileSchema.parse({
     ...profile,
-    layoutAnalysisVersion: 4,
+    layoutAnalysisVersion: 5,
     referenceSequence,
   })
 }

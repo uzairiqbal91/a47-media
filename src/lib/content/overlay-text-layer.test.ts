@@ -21,8 +21,10 @@ import { describe, it, expect } from 'vitest'
 import { ImageResponse } from 'next/og'
 import sharp from 'sharp'
 import {
+  hasOverlayFont,
   loadOverlayFonts,
   overlayWeight,
+  registerOverlayFonts,
   renderAbsoluteTextLayer,
   OVERLAY_FONT_FAMILY,
   OVERLAY_FONT_STACK,
@@ -97,6 +99,17 @@ describe('U3 font fallback (R4)', () => {
 
   it('exposes a CSS stack with Montserrat first', () => {
     expect(OVERLAY_FONT_STACK.startsWith('Montserrat, ')).toBe(true)
+  })
+
+  it('registerOverlayFonts copy-on-writes so in-flight renders keep their font list', () => {
+    const snapshot = loadOverlayFonts()
+    const lengthBefore = snapshot.length
+    const name = `CacheIsolationFace-${lengthBefore}`
+    registerOverlayFonts([{ name, data: snapshot[0]!.data, weight: 400 }])
+    expect(snapshot.length).toBe(lengthBefore)
+    expect(hasOverlayFont(name)).toBe(true)
+    expect(loadOverlayFonts()).not.toBe(snapshot)
+    expect(loadOverlayFonts().length).toBe(lengthBefore + 1)
   })
 
   it.each([

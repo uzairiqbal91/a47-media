@@ -11,9 +11,10 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
-import { Settings, User, LogOut, Zap } from 'lucide-react'
+import { LogOut, Zap } from 'lucide-react'
 import { NotificationBell } from '@/components/notifications/NotificationBell'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
+import { accountMenuItems } from '@/lib/dashboard/nav-items'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
 
 interface DashboardHeaderProps {
@@ -30,6 +31,7 @@ function formatCredits(balance: number | null): string {
 }
 
 const PAGE_TITLES: Record<string, string> = {
+  '/dashboard': 'Home',
   '/dashboard/settings': 'Settings',
   '/dashboard/articles': 'Sources',
   '/dashboard/history': 'Content Detail',
@@ -40,9 +42,11 @@ const PAGE_TITLES: Record<string, string> = {
   '/dashboard/handbook': 'Template Handbook',
   '/dashboard/help': 'Help & Docs',
   '/dashboard/ai-images': 'AI Images',
+  '/dashboard/ai-voice': 'AI Voice',
+  '/dashboard/library': 'Library',
 }
 
-function getPageTitle(pathname: string | null): string {
+export function getPageTitle(pathname: string | null): string {
   if (!pathname) return 'Dashboard'
   if (PAGE_TITLES[pathname]) return PAGE_TITLES[pathname]
   const match = Object.entries(PAGE_TITLES).find(
@@ -70,7 +74,11 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
   const avatarDropdown = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="relative h-9 w-9 rounded-full p-0">
+        <Button
+          variant="ghost"
+          className="relative h-9 w-9 rounded-full p-0"
+          aria-label="Open account menu"
+        >
           <Avatar className="h-9 w-9 cursor-pointer border border-border">
             <AvatarFallback className="bg-secondary text-white text-xs font-bold">
               {initials}
@@ -84,14 +92,15 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
           <p className="text-xs text-muted-foreground truncate">{user.email}</p>
         </div>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => router.push('/dashboard/settings')}>
-          <User className="mr-2 h-4 w-4" />
-          Profile
-        </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => router.push('/dashboard/settings')}>
-          <Settings className="mr-2 h-4 w-4" />
-          Settings
-        </DropdownMenuItem>
+        {accountMenuItems.map((item) => {
+          const Icon = item.icon
+          return (
+            <DropdownMenuItem key={item.href} onClick={() => router.push(item.href)}>
+              <Icon className="mr-2 h-4 w-4" />
+              {item.label}
+            </DropdownMenuItem>
+          )
+        })}
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onClick={handleSignOut}
@@ -106,23 +115,15 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
 
   return (
     <>
-      {/* Mobile Header — ink compact bar: title + credits + actions.
-          The hamburger and its slide-out drawer retired with ENG-303; the bottom tab
-          bar is the mobile navigation now, and two nav systems on one screen read as
-          unfinished. The drawer's `NavSheetContent` lives on in the desktop sidebar. */}
+      {/* Mobile navigation lives in the bottom tab bar; keep this header focused on
+          page context and account actions. */}
       <header className="lg:hidden sticky top-0 z-30 bg-secondary px-4 py-3">
         <div className="flex items-center justify-between gap-2">
-          {/* Left: Page Title — `min-w-0` so it truncates instead of pushing the
-              actions off a 320px screen. */}
           <h2 className="text-white font-display font-bold text-base truncate min-w-0 flex-1">
             {pageTitle}
           </h2>
 
-          {/* Right: Credits + Bell + Avatar */}
           <div className="flex items-center gap-1 flex-shrink-0">
-            {/* R21 — a phone user should see what they have left BEFORE they spend it,
-                not only after a refusal. Same provider as the desktop pill; the label
-                is the only thing that drops, so 320px keeps the number. */}
             <button
               onClick={() => router.push('/dashboard/settings?tab=billing')}
               className="flex min-h-[44px] items-center gap-1 rounded-sm px-2 text-white/80 transition-colors hover:text-white"
@@ -135,7 +136,6 @@ export function DashboardHeader({ user }: DashboardHeaderProps) {
                 {formatCredits(creditBalance)}
               </span>
             </button>
-
             <div className="text-white [&_button]:text-white/80 [&_button:hover]:text-white">
               <NotificationBell />
             </div>

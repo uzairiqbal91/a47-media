@@ -74,6 +74,7 @@ beforeEach(() => {
     total: 1,
     imageUrls: htmlVariant.imageUrls,
     decisions: [],
+    layoutMetrics: [{ position: 1, backgroundUrl: 'https://example.com/bg-1.png', fontsUsed: { headline: 'Bebas Neue', body: 'Montserrat' } }],
   })
   createVariantMock.mockResolvedValue({ ...htmlVariant, status: 'rendering' })
   completeVariantMock.mockResolvedValue(htmlVariant)
@@ -89,6 +90,24 @@ beforeEach(() => {
 })
 
 describe('carousel render variants', () => {
+  it('an omitted method defaults to the LAYERED renderer (plan U5) — AI whole-slide stays opt-in', async () => {
+    // Browser-free since U3, so the layered path is safe as the implicit default again; the
+    // 2026-08-13 missing-Chrome failure cannot recur.
+    const result = await renderCarouselVariantsForRun({
+      runId: 'run-1',
+      client: serviceClient(),
+      expectedWorkspaceId: 'workspace-1',
+    })
+
+    expect(result.ok).toBe(true)
+    expect(renderHtmlMock).toHaveBeenCalledTimes(1)
+    expect(renderAiMock).not.toHaveBeenCalled()
+    // U4 export contract: the variant record must carry the per-slide metrics.
+    expect(completeVariantMock.mock.calls[0][0].renderMetadata.layout_metrics).toEqual([
+      expect.objectContaining({ backgroundUrl: 'https://example.com/bg-1.png' }),
+    ])
+  })
+
   it('preserves the legacy HTML renderer before the hand-run variants migration exists', async () => {
     createVariantMock.mockRejectedValue(new Error(
       'render variant attempt query failed: relation content_render_variants does not exist',
@@ -131,5 +150,22 @@ describe('carousel render variants', () => {
     expect(selectVariantMock).toHaveBeenCalledTimes(1)
     expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'html-1' }))
     expect(result.variants).toEqual([htmlVariant, aiVariant])
+  })
+
+  it('a renderer CRASH settles the html variant as failed instead of leaving it rendering forever', async () => {
+    // QA-021 aftermath: Puppeteer's "Could not find Chrome" crash left variant rows frozen at
+    // 'rendering'. A crash must settle the row before the error propagates.
+    renderHtmlMock.mockRejectedValue(new Error('Could not find Chrome (ver. 146.0.7680.153).'))
+
+    await expect(renderCarouselVariantsForRun({
+      runId: 'run-1',
+      client: serviceClient(),
+      method: 'html_css',
+      expectedWorkspaceId: 'workspace-1',
+    })).rejects.toThrow('Could not find Chrome')
+
+    expect(completeVariantMock).toHaveBeenCalledTimes(1)
+    expect(completeVariantMock.mock.calls[0][0]).toMatchObject({ status: 'failed' })
+    expect(completeVariantMock.mock.calls[0][0].renderMetadata.error).toContain('Could not find Chrome')
   })
 })

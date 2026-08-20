@@ -58,6 +58,7 @@ import {
   type VerifiedSource,
   type FetchedSourcePage,
 } from '@/lib/ai/verify-sources'
+import { PAID_SCAN_HEAD_CHARS } from '@/lib/ai/source-quality'
 import { EXCERPT_MAX_CHARS, MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
 import { fetchXPost, isXHost, isXArticle } from '@/lib/ai/x-post'
 import { isSocialHost } from '@/lib/net/social-hosts'
@@ -226,6 +227,12 @@ function pinnedSurvivorFromPage(
       excerptHash,
       excerptVersion: EXCERPT_VERSION,
       score: OPERATOR_SOURCE_SCORE,
+      // ENG-276 KTD3 — populated for shape, never read on this path. A pasted URL IS the source
+      // (ENG-176) and never enters the quality gate, so nothing scans this slice today. It is filled
+      // rather than left optional so the field stays REQUIRED on `VerifiedSource`: an optional head
+      // slice is one a future producer can silently forget, and a source with no head slice is a
+      // source the paid scan cannot see while looking exactly like one it cleared.
+      headSlice: page.text.slice(0, PAID_SCAN_HEAD_CHARS),
     },
     // A page with neither an `<h1>` nor a `<title>` gave us no subject to score windows against, so
     // the excerpt fell back to the head slice. Reported, never acted on.

@@ -9,6 +9,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { NewsArticle } from '@/types/database'
 import { callOpenRouter, parseAIResponse } from '@/lib/ai'
 import { ARTICLE_SELECTION_PROMPT } from '@/lib/ai/audio-prompts'
+import { articleHasSources } from '@/lib/content/sources'
 
 const DEFAULT_CANDIDATE_LIMIT = 50
 const DEFAULT_RECENCY_DAYS = 7
@@ -17,6 +18,7 @@ const MIN_ARTICLES = 3
 /**
  * Fetch a broad pool of recent articles (no category filter).
  * Privacy-filtered: editorial articles visible to all, user_search only to owner.
+ * Source-filtered (ENG-298 R2): an article with no sources never enters the candidate pool.
  */
 export async function fetchCandidateArticles(
   publisherId: string,
@@ -40,7 +42,11 @@ export async function fetchCandidateArticles(
     throw new Error(`Candidate article fetch failed: ${error.message}`)
   }
 
-  return (articles || []) as NewsArticle[]
+  // ENG-298 R2 — sourced-only pool, filtered in app code AFTER the fetch (KTD1: no jsonb predicate
+  // expresses it). Before ranking, not after: the AI selector only ever sees articles that could
+  // legitimately back an episode, so an unsourced one cannot be picked and then quietly published.
+  // A pool that falls under MIN_ARTICLES here takes the existing not-enough-articles path.
+  return ((articles || []) as NewsArticle[]).filter((a) => articleHasSources(a.sources))
 }
 
 /**

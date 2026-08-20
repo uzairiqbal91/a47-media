@@ -1,4 +1,6 @@
 import { z } from 'zod'
+
+import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import {
   calculateAvatarCreditCost,
   MAX_AVATAR_DURATION_SECONDS,
@@ -70,13 +72,51 @@ const pipelineInputShape = {
 }
 const currentPipelineInputShape = {
   ...pipelineInputShape,
+  /**
+   * ENG-334 — OPTIONAL on the current (v2) shape, and a widening only.
+   *
+   * The model used to have to retype the 36-character `news_id` `research_topic` had just returned
+   * it. On 2026-08-17 it got one character wrong; the value was still a well-formed UUID, so nothing
+   * rejected it, the article lookup found no row, and the run died before anything was saved. Making
+   * the field optional lets the server use the identity it recorded itself — the one value it never
+   * had to be told.
+   *
+   * Widening, not a repair hook: every previously recorded v2 call carries `article_id`, so they all
+   * keep validating, and `legacyPipelineInputSchema` replays v1 calls untouched. (A `repairToolCall`
+   * hook is a function, and the durable runtime serialises a step's arguments — that route took
+   * production chat down; see `numericCount` above.) Wording copied from `generate_video`'s own
+   * optional id.
+   */
+  article_id: id(
+    'The news_id of the article to use. OMIT this when research_topic ran in this same message — the '
+    + 'server uses the article it created, and retyping the id from memory is how runs die. Pass it '
+    + 'only to generate from a DIFFERENT existing article, copied verbatim from a tool result.',
+  ).optional(),
   format_description: z.string().trim().min(1).describe(
-    'The operator\'s desired format, in your words, as specifically as they expressed it.',
+    'WHAT to produce — the deliverable itself, in your words, as specifically as the operator expressed it ("a short commentary article", "a 5-slide explainer carousel"). Craft direction does NOT go here; it goes in instructions.',
+  ),
+  /**
+   * ENG-343 — the field the model kept inventing, now declared. OPTIONAL, no default: a pure
+   * widening, so every recorded v2 call still validates (the `article_id` / `widen_search`
+   * precedent above).
+   *
+   * Across two incidents the model reached for `instructions`, then `angle_instructions`, then
+   * `angle` — three names for one missing affordance. `additionalProperties: false` rejected each
+   * one namelessly, so the retry was a blind guess; by the call that finally validated, the tone,
+   * the length, the hook and four named lesson angles had all been dropped, and `format_intent`
+   * held a single line of description. Naming the box is the fix; a repair hook is not (a function
+   * cannot cross the durable step boundary — see `numericCount` above).
+   */
+  instructions: z.string().trim().max(2_000).optional().describe(
+    'HOW to write it — the operator\'s craft direction, verbatim: the angle to take, tone and voice, structure and hook, reading level, what to open and close on, length guidance in prose. This is the ONLY home for angle direction; there is no separate angle parameter. Omit when the operator gave none — never invent direction they did not ask for.',
   ),
   // ENG-197's carousel controls live on the CURRENT (v2) shape only. `legacyPipelineInputSchema`
   // replays v1 inputs, which predate these fields and must keep validating exactly as they did.
+  // MERGED on rebase 2026-08-17: upstream's numericCount helper (#579 — accepts a quoted numeric
+  // string, models quote numbers) + this branch's ALWAYS-set instruction (QA-022 — the count must
+  // arrive as data, not prose). clampIntentInt already coerces the string form downstream.
   target_slides: numericCount(
-    'Optional slide count for a carousel. With a selected style, exact_reference uses the reference count even when this differs.',
+    'Slide count for a carousel. ALWAYS set this whenever the operator names a count ("5-slide carousel" → 5) — stating it only in format_description is not sufficient. Omit only when no count was stated. With a selected style, exact_reference uses the reference count even when this differs.',
   ).optional(),
   carousel_fidelity_mode: z.enum(['exact_reference', 'brand_adapted']).optional().describe(
     'Selected-style count policy for carousels. exact_reference (default) preserves the selected carousel count and position mapping. brand_adapted honors target_slides by extrapolating the brand design language and is not an exact structural match.',
@@ -85,7 +125,7 @@ const currentPipelineInputShape = {
     'Set true only after the operator explicitly chooses brand_adapted despite being told that a different target_slides count cannot match the selected reference position-for-position.',
   ),
   carousel_render_method: z.enum(['html_css', 'ai_reference', 'compare']).optional().describe(
-    'How carousel pixels should be produced. html_css is deterministic and remains the default; ai_reference generates a whole slide while conditioning on the selected reference images; compare produces both and keeps HTML/CSS selected until the operator chooses otherwise.',
+    'How carousel pixels should be produced. html_css (the LAYERED default) paints a text-free GPT Image 2 background and draws brand typography over it — its Canva export stays editable; ai_reference generates each whole slide with Seedream 5.0 Pro conditioning on the selected references (typography baked into pixels); compare produces both.',
   ),
   carousel_image_model: z.enum(['auto', 'gpt-image-2', 'nano-banana-pro', 'seedream', 'seedream-pro']).optional().describe(
     'Whole-slide AI model for ai_reference or compare. Choose seedream-pro when the operator wants the selected visual references followed closely or expects later point/bounding-box edits. If an explicit non-auto model is provided without carousel_render_method, ai_reference is implied. Explicit selections never silently fall back to another provider.',
@@ -98,22 +138,55 @@ const legacyPipelineInputSchema = z.object({
   ),
   text_kind: pipelineTextKind.optional(),
 })
-const currentPipelineInputSchema = z.discriminatedUnion('modality', [
-  z.object({
-    ...currentPipelineInputShape,
-    modality: z.literal('text').describe(
-      'Written content. text_kind is required so article safeguards cannot be bypassed.',
-    ),
-    text_kind: pipelineTextKind,
-  }),
-  z.object({
-    ...currentPipelineInputShape,
-    modality: z.enum(['carousel', 'audio', 'image']).describe(
-      'Non-text generation machinery.',
-    ),
-    text_kind: pipelineTextKind.optional(),
-  }),
-])
+/**
+ * ENG-343/ENG-346 — FLAT OBJECT, and the text-requires-text_kind rule enforced in the SERIALIZED
+ * schema rather than by the shape.
+ *
+ * The discriminated union (0c44db13) bought the article safeguard at the cost of the model's
+ * ability to read the form: it serialized as a bare `{oneOf: […]}` with no top-level `type` and no
+ * top-level `required` list, and a failure came back as "data must match exactly one schema in
+ * oneOf" — branch noise naming nothing. One run burned 11 straight rejected calls against it.
+ *
+ * WHY `.meta()` AND NOT `superRefine` ALONE. The zod schema is never executed where the model sees
+ * errors. The SDK serializes it once (`asSchema(inputSchema).jsonSchema`) and validates on the far
+ * side of the durable step with a bare `new Ajv()` — refinements are dropped from the serialized
+ * output, so a `superRefine`-only rule would enforce nothing at that boundary. zod spreads
+ * `.meta()` keys verbatim into the serialized schema, so a draft-07 if/then compiles under that
+ * exact ajv instance and yields `data must have required property 'text_kind'` — the field named,
+ * no oneOf noise.
+ *
+ * `if` and `then` are SIBLINGS (ajv strict mode throws on an `if` with no sibling `then`), and the
+ * `if` carries `required: ['modality']` so a call that omits modality entirely is told about
+ * `modality` rather than about `text_kind`.
+ *
+ * The `superRefine` below is defense-in-depth for the executor path, which DOES run zod
+ * (`safeParse` in `src/lib/agent/effects/executor.ts`). Both arms state the same rule; neither is
+ * load-bearing alone.
+ *
+ * Pure widening (ENG-343 KTD3): the flat object accepts every input the union accepted — the
+ * if/then adds no rejection the union did not already make — so no version bump, and
+ * `legacyPipelineInputSchema` replays v1 calls untouched.
+ */
+const currentPipelineInputSchema = z.object({
+  ...currentPipelineInputShape,
+  modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
+    'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (multi-slide graphic), "image" (one graphic/infographic), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
+  ),
+  text_kind: pipelineTextKind.optional(),
+})
+  .meta({
+    if: { properties: { modality: { const: 'text' } }, required: ['modality'] },
+    then: { required: ['text_kind'] },
+  })
+  .superRefine((value, ctx) => {
+    if (value.modality === 'text' && !value.text_kind) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['text_kind'],
+        message: "text_kind is required when modality is 'text'; allowed values: 'article', 'non_article'.",
+      })
+    }
+  })
 
 export function createAgentToolRegistry(
   register: (input: RegistrationInput) => AgentToolRegistration<unknown, unknown>,
@@ -124,8 +197,13 @@ export function createAgentToolRegistry(
       description:
         'Research a topic with LIVE WEB SEARCH and create a source article for content generation. Live research gathers verified evidence; it does not automatically turn the operator\'s subject into a breaking-news story. This is your PRIMARY way to source content for any topic the operator names, including evergreen, local, niche, or very recent subjects. Returns an article_id to pass to generate_full_pipeline.',
       inputSchema: z.object({
+        // ENG-335 R2 — NO YEAR IN THE EXAMPLE. The old example ("Malaysia 2026 budget housing
+        // measures") taught the model to bake a year into the query, and the model has never been
+        // told what year it is: on 2026-08-17 it guessed, guessed wrong, and the search dutifully
+        // returned a 17-month-old story. Time bounds now come from the recency window the server
+        // derives from the operator's own message, never from this string.
         topic: z.string().trim().min(3).max(200).describe(
-          'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia 2026 budget housing measures", not "trending news".',
+          'The specific topic, event, or question to research (3-200 characters). Be concrete — e.g. "Malaysia budget housing measures", not "trending news". Do NOT put a year or a date in here; the server bounds the search by date on its own.',
         ),
         source_urls: z.array(workflowHttpUrl('An operator-pasted source URL to pin during research'))
           .max(10)
@@ -133,7 +211,23 @@ export function createAgentToolRegistry(
           .describe('Operator-pasted source URLs that research must read and preserve as sources.'),
         research_posture: z.enum(['evergreen', 'current_news'])
           .optional()
-          .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news.'),
+          .describe('Optional research framing. Omit to use the workspace-approved default, then legacy current news. Does NOT remove a date window: if the operator used time words, the search stays in news mode with their window.'),
+        /**
+         * ENG-335 R4/KTD2 — the model may WIDEN the server's window, never narrow it.
+         *
+         * A STABLE-TOKEN ENUM, not a number of days, and that is not a style choice: the durable
+         * runtime serialises a step's tool arguments and no repair hook exists or may be added (one
+         * took production chat down across the step-serialization boundary), so the schema itself has
+         * to accept exactly what the model sends. An enum cannot arrive as the string `"7"` the way a
+         * number can. Optional with NO default — a pure schema widening, so every previously recorded
+         * `research_topic` call still validates (the same argument that made `article_id` optional).
+         *
+         * Named deliberately unlike `search_articles`' `recency_days`, which is a different tool's
+         * different knob on a different corpus.
+         */
+        widen_search: z.enum(WIDEN_TOKENS)
+          .optional()
+          .describe('Widen the date window for this search: week, month, year, or all (no limit). Use it only when the operator asks to look further back, or when a previous result said it found nothing in the window. It can only WIDEN — a value narrower than the operator\'s own request is ignored.'),
       }),
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 180_000, retry: 'proven_pre_submit_only',
@@ -142,7 +236,9 @@ export function createAgentToolRegistry(
     register({
       name: 'search_articles',
       description:
-        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). Returns a list of matching articles.',
+        'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). '
+        + 'Returns ONLY articles that carry at least one source: an unsourced library article can never back a piece, so it is never offered here. '
+        + 'Every result carries a `sourcing` block saying how many matches were withheld for missing sources — read it before telling the operator the library has nothing on a topic.',
       inputSchema: z.object({
         keywords: z.string().max(500).describe('Search keywords or topic'),
         recency_days: z.number().min(1).max(90).optional().default(7)
@@ -155,8 +251,19 @@ export function createAgentToolRegistry(
       name: 'generate_full_pipeline',
       version: 2,
       replayInputSchemas: { 1: legacyPipelineInputSchema },
+      // ENG-346 — the description IS the contract the model reads. It used to open with
+      // "(select angle, storyboard, generate)", which invited exactly the `angle` field that has
+      // never existed, and it named neither `text_kind` nor modality's four values. ajv never
+      // surfaces enum values or key names in its errors, so anything the model is not told here it
+      // has to guess at from a nameless rejection.
       description:
-        'Generate content from an article through the full pipeline (select angle, storyboard, generate). You choose the MODALITY (which machinery runs) and describe the exact format the operator asked for. For text (modality "text") you are NOT limited to a fixed list — produce ANY written form the operator wants. Put their request verbatim in format_description. Use "carousel" for multi-slide graphics, "image" for a single graphic/infographic, "audio" for a podcast/voice piece. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
+        'Generate content from an article through the full pipeline. THE FORM, IN FULL:\n'
+        + '- modality (REQUIRED) — exactly one of "text" | "carousel" | "image" | "audio". "text" is ANY written form (article, script, caption, poem, newsletter, thread); "carousel" is a multi-slide graphic; "image" is a single graphic/infographic; "audio" is a podcast/voice piece.\n'
+        + '- text_kind — when modality is "text" you MUST also pass text_kind: "article" | "non_article". "article" is a text_kind, NEVER a modality.\n'
+        + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
+        + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
+        + '- target_words / target_slides / target_seconds (optional) — numeric targets.\n'
+        + 'Pass no other fields: any key not listed above is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: 1, timeoutMs: 300_000, retry: 'observe_existing',
@@ -175,7 +282,7 @@ export function createAgentToolRegistry(
     register({
       name: 'edit_carousel_image',
       description:
-        'Edit one already-generated AI carousel slide with Seedream 5.0 Pro. Use a point for a precise add/replace near one location, or a bounding box to replace/remove a bounded region. Coordinates are normalized integers from 0 to 999, measured from the upper-left of the slide. This creates a new flattened review variant; it never overwrites or selects the source variant.',
+        'Edit one already-generated AI carousel slide with Seedream 5.0 Pro. This creates a new flattened review variant; it never overwrites or selects the source variant. THE SELECTION FIELD: selection.type is "point" or "bbox". For "point" pass selection.x and selection.y. For "bbox" pass selection.x1, selection.y1, selection.x2, selection.y2, with x1 < x2 and y1 < y2. Coordinates are normalized integers from 0 to 999, measured from the upper-left of the slide. Use a point for a precise add/replace near one location, a bounding box to replace/remove a bounded region.',
       inputSchema: z.object({
         content_output_id: id('The carousel content output ID'),
         variant_id: workflowUuid('The existing AI + references render variant to edit'),
@@ -183,23 +290,73 @@ export function createAgentToolRegistry(
         instruction: z.string().trim().min(3).max(1_000).describe(
           'The exact localized change. State what should change and what nearby content must remain unchanged.',
         ),
-        selection: z.discriminatedUnion('type', [
-          z.object({
-            type: z.literal('point'),
-            x: z.number().int().min(0).max(999),
-            y: z.number().int().min(0).max(999),
-          }).strict(),
-          z.object({
-            type: z.literal('bbox'),
-            x1: z.number().int().min(0).max(999),
-            y1: z.number().int().min(0).max(999),
-            x2: z.number().int().min(0).max(999),
-            y2: z.number().int().min(0).max(999),
-          }).strict().refine(
-            (value) => value.x1 < value.x2 && value.y1 < value.y2,
-            'Bounding box must have positive width and height.',
+        /**
+         * ENG-343 — flat, with the per-kind requirement in the SERIALIZED schema.
+         *
+         * This was a nested `z.discriminatedUnion('type', …)`, which serializes as `{oneOf: […]}`:
+         * omit `y` on a point and the model is told "must match exactly one schema in oneOf",
+         * naming neither the field nor the kind. Flat + a pair of draft-07 if/thens names the exact
+         * missing coordinate instead. `type` keeps its name and its two values — that is the name on
+         * the wire and in `seedreamEditSelectionSchema`, which the handler formats against.
+         *
+         * `allOf` rather than if/then/else on purpose: with `else`, a call that omits `type`
+         * entirely would be told about the bbox coordinates instead of about `type`.
+         *
+         * THAT PREFERENCE IS SAFE ONLY BECAUSE THIS `allOf` IS NESTED, inside the `selection`
+         * property. Anthropic refuses `oneOf`/`allOf`/`anyOf` at the TOP level of a tool's
+         * input_schema, and the tool set ships as one payload, so the same shape one level up takes
+         * every workspace's chat down — it did, in PR #609. `generate_avatar` expresses the same
+         * two-branch rule with a nested if/then inside `else` for exactly that reason.
+         *
+         * The coordinate ordering rule stays a zod refinement — executor-side only, exactly where it
+         * ran before. Widening the wire, not the executor.
+         */
+        selection: z.object({
+          type: z.enum(['point', 'bbox']).describe(
+            'Which kind of target: "point" (one x,y location) or "bbox" (a rectangle x1,y1 to x2,y2).',
           ),
-        ]).describe('Normalized edit target. The upper-left is 0,0 and the lower-right is 999,999.'),
+          x: z.number().int().min(0).max(999).optional().describe('Point selections only: horizontal position, 0-999.'),
+          y: z.number().int().min(0).max(999).optional().describe('Point selections only: vertical position, 0-999.'),
+          x1: z.number().int().min(0).max(999).optional().describe('Bounding-box selections only: left edge, 0-999.'),
+          y1: z.number().int().min(0).max(999).optional().describe('Bounding-box selections only: top edge, 0-999.'),
+          x2: z.number().int().min(0).max(999).optional().describe('Bounding-box selections only: right edge, must exceed x1.'),
+          y2: z.number().int().min(0).max(999).optional().describe('Bounding-box selections only: bottom edge, must exceed y1.'),
+        })
+          .meta({
+            allOf: [
+              {
+                if: { properties: { type: { const: 'point' } }, required: ['type'] },
+                then: { required: ['x', 'y'] },
+              },
+              {
+                if: { properties: { type: { const: 'bbox' } }, required: ['type'] },
+                then: { required: ['x1', 'y1', 'x2', 'y2'] },
+              },
+            ],
+          })
+          .superRefine((value, ctx) => {
+            if (value.type === 'point') {
+              for (const key of ['x', 'y'] as const) {
+                if (value[key] === undefined) {
+                  ctx.addIssue({ code: 'custom', path: [key], message: `selection.${key} is required when selection.type is 'point'.` })
+                }
+              }
+              return
+            }
+            for (const key of ['x1', 'y1', 'x2', 'y2'] as const) {
+              if (value[key] === undefined) {
+                ctx.addIssue({ code: 'custom', path: [key], message: `selection.${key} is required when selection.type is 'bbox'.` })
+              }
+            }
+            if (
+              value.x1 !== undefined && value.x2 !== undefined
+              && value.y1 !== undefined && value.y2 !== undefined
+              && !(value.x1 < value.x2 && value.y1 < value.y2)
+            ) {
+              ctx.addIssue({ code: 'custom', path: [], message: 'Bounding box must have positive width and height.' })
+            }
+          })
+          .describe('Normalized edit target. The upper-left is 0,0 and the lower-right is 999,999.'),
         protected_areas: z.array(z.object({
           type: z.literal('bbox'),
           x1: z.number().int().min(0).max(999),
@@ -224,11 +381,20 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'review_content',
-      description: 'Approve or reject a content output. Use after reviewing content in the feed.',
+      description:
+        'Approve or reject a content output. Use after reviewing content in the feed. action is "approve" or "reject"; when it is "reject" you MUST also pass reason.',
+      // ENG-343 — "(required when rejecting)" lived only in prose, where nothing enforced it. The
+      // if/then puts it in the serialized schema, so a reject with no reason is told which field is
+      // missing. Wire-side only: no `superRefine`, so the executor decodes in-flight commands
+      // exactly as before. All 5 recorded `review_content` calls are rejects carrying a reason, so
+      // this tightening rejects nothing the tool has ever been sent.
       inputSchema: z.object({
         content_output_id: id('The content output ID to review'),
-        action: z.enum(['approve', 'reject']).describe('Whether to approve or reject'),
-        reason: z.string().trim().max(2_000).optional().describe('Reason for rejection (required when rejecting)'),
+        action: z.enum(['approve', 'reject']).describe('Whether to approve or reject. "reject" requires reason.'),
+        reason: z.string().trim().max(2_000).optional().describe('Why the piece was rejected. REQUIRED when action is "reject"; omit it when approving.'),
+      }).meta({
+        if: { properties: { action: { const: 'reject' } }, required: ['action'] },
+        then: { required: ['reason'] },
       }),
       executionClass: 'local_cas', approval: 'never', availability: 'default',
       maxCredits: 0, timeoutMs: 30_000, retry: 'none', operationKeys: ['review_status'],
@@ -248,7 +414,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'publish_content',
-      description: 'Publish approved content to social media platforms.',
+      description:
+        'Publish approved content to social media platforms. platforms is a non-empty array drawn from exactly these values: "youtube", "tiktok", "facebook", "instagram", "linkedin", "x".',
       inputSchema: z.object({
         content_output_id: id('The content output ID to publish'),
         platforms: z.array(z.enum(['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x']))
@@ -309,15 +476,47 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'generate_avatar',
-      description: 'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. Uploading a real person\'s photo is not available to the agent.',
+      description:
+        'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. avatar_source is "preset" or "generated": with "preset" you MUST also pass preset_id, with "generated" you MUST also pass portrait_url. Uploading a real person\'s photo is not available to the agent.',
+      // ENG-343 — the source→field mapping was prose on two `.describe()` calls and enforced
+      // nowhere, so either source could arrive with neither id. Wire-side only (no `superRefine`),
+      // and the single recorded call is a preset carrying its preset_id. The conditional's shape is
+      // load-bearing and is explained where it is written, on the `.meta()` below.
       inputSchema: z.object({
-        avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source.'),
-        preset_id: id('Required for a curated preset avatar').optional(),
-        portrait_url: workflowHttpUrl('Required for an AI-generated portrait').max(2_000).optional(),
+        avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source: "preset" (a curated avatar, needs preset_id) or "generated" (an AI portrait, needs portrait_url).'),
+        preset_id: id('The curated preset avatar id. REQUIRED when avatar_source is "preset".').optional(),
+        portrait_url: workflowHttpUrl('The AI-generated portrait URL. REQUIRED when avatar_source is "generated".').max(2_000).optional(),
         script: z.string().min(1).max(MAX_SCRIPT_CHARS)
           .describe(`The spoken script (≤${MAX_SCRIPT_CHARS} characters).`),
         voice_slug: z.string().trim().min(1).max(200).describe('An active video voice slug.'),
         article_id: id('Optional backing research article ID for source citations').optional(),
+      }).meta({
+        // NO TOP-LEVEL `allOf` HERE — IT TOOK PRODUCTION CHAT DOWN.
+        //
+        // This shipped as a top-level `allOf` of two if/thens on 2026-08-19 and every model call
+        // in every workspace died on its first step: Anthropic rejects the whole request with
+        // `input_schema does not support oneOf, allOf, or anyOf at the top level` when one of those
+        // sits alongside `type: 'object'` and `properties`. The tool set is sent as ONE payload, so
+        // a single bad schema fails every call, not just this tool's.
+        //
+        // Probed against the live provider (2026-08-19): top-level `if`/`then` PASSES, `if/then/else`
+        // PASSES, the same keywords NESTED inside a property PASS, and a bare `{oneOf: […]}` with no
+        // sibling `type`/`properties` PASSES — which is why the old discriminated union survived for
+        // weeks. Only the top-level-alongside-properties form is rejected.
+        //
+        // The nested if/then inside `else` is what a flat `else: { required: ['portrait_url'] }`
+        // cannot do: a call that omits `avatar_source` entirely falls into `else`, and a flat one
+        // would answer it with advice about `portrait_url` — a field for a source it never chose.
+        // Nested, that call is told about `avatar_source`, which is the thing that is missing.
+        //
+        // `scripts/check-tool-schemas-against-provider.ts` is the only check that can see this
+        // class; ajv accepts all of these happily.
+        if: { properties: { avatar_source: { const: 'preset' } }, required: ['avatar_source'] },
+        then: { required: ['preset_id'] },
+        else: {
+          if: { properties: { avatar_source: { const: 'generated' } }, required: ['avatar_source'] },
+          then: { required: ['portrait_url'] },
+        },
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
       maxCredits: calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
@@ -403,6 +602,18 @@ export function createAgentToolRegistry(
       executionClass: 'external_effect', approval: 'never', availability: 'default',
       maxCredits: WATCH_VIDEO_CREDIT_COST, timeoutMs: 210_000,
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
+    }),
+    register({
+      name: 'remember_desk_habit',
+      description:
+        'Save a durable desk working habit for future turns in this workspace (default format, language, reply length, just-draft). Call this when the operator says remember / from now on / always / never about HOW they want to be helped. Pass their request in candidate — the server keeps or drops it; you do not write the stored line. Never use this for House Lens, brand voice, facts, URLs, or personal likes. After the result: if kept, confirm you will follow it; if dropped, say you only keep desk habits. Never claim you cannot remember between conversations. Never offer Brand Voice, Editorial Guidelines, or Topics Covered.',
+      inputSchema: z.object({
+        candidate: z.string().trim().min(3).max(2_000).describe(
+          'The operator\'s working-habit request, in their words.',
+        ),
+      }),
+      executionClass: 'control', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'none', operationKeys: [],
     }),
     register({
       name: 'complete_task',

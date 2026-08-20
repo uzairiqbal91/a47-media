@@ -14,6 +14,49 @@
 
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 
+/**
+ * ENG-276 R7/KTD7 — the structured source label that travels with a source row.
+ *
+ * ── Why it lives HERE and not beside the gate that derives it ──
+ * `Source` is this file's type and this file is reachable from client components, so the enum has to
+ * sit somewhere with no server-only imports. `source-quality.ts` — where the URL is inspected — pulls
+ * in `grounded-judge`, and through it `node:crypto`. Splitting the VALUE (here, pure) from the
+ * DERIVATION (there, server) is what lets a citation chip render a label without dragging the judge
+ * into the browser bundle.
+ *
+ * A closed enum of SERVER-DERIVED values, never page text. That is what makes it a safe named
+ * exception to the writer-block rule: the writer gains a visible line whose content this codebase
+ * authored, not one a fetched page can populate.
+ *
+ * One member today. It is an enum rather than a boolean because the next label anyone wants — an
+ * opinion column, a client-declared preferred outlet (ENG-339) — is a sibling of this one, and an
+ * `is_press_release: true` field would have to be replaced rather than extended.
+ */
+export const SOURCE_CLASSES = ['press_release'] as const
+export type SourceClass = (typeof SOURCE_CLASSES)[number]
+
+/** Narrow an untrusted jsonb value to the closed enum. Anything else is treated as unlabelled. */
+export function isSourceClass(value: unknown): value is SourceClass {
+  return typeof value === 'string' && (SOURCE_CLASSES as readonly string[]).includes(value)
+}
+
+/**
+ * The one place a source class is rendered into prose, shared by the writer prompt and the
+ * claim-check judge's outlet line.
+ *
+ * ONE string, two consumers, deliberately: the writer is told how to attribute and the judge is told
+ * what to enforce, and the two disagreeing about what the label MEANS is how a rule becomes
+ * unenforceable — the writer attributes one way while the judge checks for another and neither is
+ * wrong. Imperative in shape because the writer is the side that can act on it.
+ */
+export function sourceClassNote(sourceClass: SourceClass): string {
+  switch (sourceClass) {
+    case 'press_release':
+      return 'company press release — attribute as the company\'s own statement, never as an '
+        + 'independent study or finding'
+  }
+}
+
 export interface Source {
   url: string
   title?: string
@@ -39,6 +82,18 @@ export interface Source {
    */
   excerpt_v?: number
   final_url?: string
+  /**
+   * ENG-276 R7/KTD7 — what KIND of source this is, when the server could tell.
+   *
+   * `'press_release'` today. A structured field rather than a suffix on {@link Source.source_name},
+   * because that string renders verbatim in the reader-facing citation chip and is read as outlet
+   * IDENTITY by the claim-check judge — a parenthetical there pollutes both.
+   *
+   * ABSENT means "ordinary reporting, or a row written before this field existed". The two are
+   * deliberately indistinguishable: there is no migration, and treating an unlabelled legacy row as
+   * unlabelled is correct in both readings.
+   */
+  source_class?: SourceClass
 }
 
 /**
@@ -112,10 +167,46 @@ export function normalizeSources(raw: unknown): Source[] {
       // absent (legacy), which is the fail-safe direction — it skips U8 rather than judging chrome.
       excerpt_v: typeof e.excerpt_v === 'number' ? e.excerpt_v : undefined,
       final_url: typeof e.final_url === 'string' ? e.final_url : undefined,
+      // ENG-276 KTD7 — the label rides the SAME `news.sources → content_outputs.sources` hop as the
+      // verification carriage. A whitelist that dropped it would make the writer's note and the
+      // judge's outlet line disagree with the persisted row the moment anything re-reads it.
+      //
+      // Re-validated against the closed enum rather than copied as a string: this normalizer is the
+      // boundary where a hand-edited or legacy jsonb row becomes typed data, and an arbitrary string
+      // reaching `sourceClassNote` would render an unhandled case into a writer prompt.
+      source_class: isSourceClass(e.source_class) ? e.source_class : undefined,
     })
     if (out.length >= MAX_SOURCES) break
   }
   return out
+}
+
+/**
+ * ENG-298 KTD1 — does this `news` row carry any source at all? The ONE owner of that question.
+ *
+ * Every lane that reaches an article for new work (agent search, the podcast picker, the
+ * scheduled-automation picker, by-ID resolution, the watchdog's daily count) asks it, and they must
+ * all agree: a lane with its own idea of "sourced" is how 16,847 unsourced editorial rows stayed
+ * reachable while the class rule said the feed carried provenance.
+ *
+ * Applied in APP CODE after the fetch, never as a DB filter — no jsonb predicate in this repo can
+ * express it, because `news.sources` holds two shapes (live profile, 2026-08-19):
+ *
+ *   - jsonb ARRAY (29,224 rows) — the current shape. {@link normalizeSources} answers it, which also
+ *     drops junk entries, so an array of malformed objects reads as unsourced rather than sourced.
+ *   - jsonb STRING (519 rows) — Jan–Mar 2026 editorial rows storing ONE bare URL. `normalizeSources`
+ *     returns `[]` for these (it only walks arrays), so testing it alone would mark 506 genuinely
+ *     sourced rows unsourced. They were sourced when the audit counted them and they stay sourced
+ *     here; the emptiness test is on the trimmed string, matching the 13 empty-string rows that are
+ *     genuinely unsourced.
+ *
+ * Deliberately NOT a URL-validity test on the string arm: the audit's sourced/unsourced split — the
+ * number this whole plan is measured against — counted non-empty strings as sourced, and a stricter
+ * test here would silently re-classify rows nobody re-examined.
+ */
+export function articleHasSources(rawSources: unknown): boolean {
+  if (typeof rawSources === 'string') return rawSources.trim().length > 0
+  return normalizeSources(rawSources).length > 0
 }
 
 /** Display label for a source: publication name if we have one, else the hostname. */

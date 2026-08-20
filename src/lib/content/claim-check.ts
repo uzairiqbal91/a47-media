@@ -229,6 +229,26 @@ function entryFraming(index: number, outlet: string): string {
 }
 
 /**
+ * ENG-276 R7/KTD7 — the outlet label, with the source's CLASS appended when it has one.
+ *
+ * The judge already treats these labels as meaningful identity data (`considerSourceLabels`), which
+ * is what lets it check that an attribution in the body matches a source that actually said it. This
+ * adds the second half of that check: not only WHO spoke, but in what capacity. A body that writes
+ * "a study found" against an excerpt from the subject's own release is the audited APME FX failure,
+ * and until now the judge had no way to see the difference.
+ *
+ * Appended to the OUTLET, not spliced into the excerpt: the excerpt is the verified evidence and must
+ * stay byte-identical to the persisted string. Unlabelled sources render exactly as before, so every
+ * piece already measured against the ENG-171 corpus produces the same prompt it always did.
+ */
+function outletLabel(source: Source): string {
+  const outlet =
+    scrubStructural(source.source_name || source.title || '').trim().slice(0, MAX_OUTLET_LABEL_CHARS) ||
+    'unknown outlet'
+  return source.source_class ? `${outlet} (${source.source_class.replace(/_/g, ' ')})` : outlet
+}
+
+/**
  * Build the untrusted verified-set block: each source's outlet name + the excerpt that was verified
  * from it. This is the attacker-influenced page text; it goes in `judgeGrounded`'s wrapped slot.
  * Only sources that actually carry an excerpt are included — an entry with no verified excerpt has
@@ -251,25 +271,45 @@ function entryFraming(index: number, outlet: string): string {
  * reaches it is no longer hypothetical, which is why the ten-source case is now asserted directly.
  */
 export function buildVerifiedSet(sources: Source[], budget: number): VerifiedSet {
-  const entries: { outlet: string; excerpt: string; version: number }[] = []
-  for (const s of sources) {
+  const entries: { outlet: string; excerpt: string; version: number; citationIndex: number }[] = []
+  sources.forEach((s, sourceIndex) => {
     const excerpt = scrubStructural(typeof s.excerpt === 'string' ? s.excerpt : '').trim()
-    if (!excerpt) continue
-    const outlet =
-      scrubStructural(s.source_name || s.title || '').trim().slice(0, MAX_OUTLET_LABEL_CHARS) ||
-      'unknown outlet'
+    if (!excerpt) return
+    const outlet = outletLabel(s)
     // `Number.isFinite`, NOT a bare `typeof === 'number'`: NaN IS a number, and `NaN >= 2` is false,
     // so a NaN would read as legacy evidence and take the U5 skip — i.e. it would OPEN the gate. This
     // repo has already shipped that exact bug class once (the NaN `CONTENT_CLASS_MIGRATION_TS`
     // gate-open caught in the ENG-90 round-2 review). JSON cannot carry NaN so the persisted path is
     // safe today, but this function is exported and the guard costs nothing.
-    entries.push({ outlet, excerpt, version: Number.isFinite(s.excerpt_v) ? (s.excerpt_v as number) : 0 })
-  }
+    entries.push({
+      outlet,
+      excerpt,
+      version: Number.isFinite(s.excerpt_v) ? (s.excerpt_v as number) : 0,
+      // ENG-287 — the citation index is this source's position in the CALLER'S array, NOT its position
+      // among the excerpt-bearing survivors. Those two agree until a source without an excerpt appears
+      // before one that has an excerpt, and then they silently disagree BY ONE MEANING: the writer is
+      // shown `[2] Outlet: Bloomberg` while `formatSourceFootnote` — which numbers the whole normalized
+      // array (`sources.ts`) — ships the reader `2. Reuters`. Nothing reconciles them, so an in-text
+      // marker the writer emits against its evidence block points at a DIFFERENT outlet in the printed
+      // list, and no check anywhere would notice.
+      //
+      // Numbering off the caller's array makes `[n]` and `n.` the same referent by construction, which
+      // is the precondition for ever validating a marker at all
+      // (`docs/analysis/2026-08-18-eng287-attribution-investigation.md`, R1).
+      //
+      // This is PREVENTION, and deliberately the no-op-shaped fix: when every source carries an excerpt
+      // — all 73 current live outputs, measured 2026-08-18 — filtered position and array position are
+      // equal, so the emitted string is BYTE-IDENTICAL and the judge reads exactly what ENG-171's
+      // measured false-flag/detection pair was established on. A fix that renumbered the reader's
+      // footnote instead would have dropped cited URLs and tripped the citation-drop guard.
+      citationIndex: sourceIndex + 1,
+    })
+  })
   if (entries.length === 0) {
     return { text: '', count: 0, excerptChars: [], trimmed: false, hasPostFixEvidence: false }
   }
 
-  const framing = entries.map((e, i) => entryFraming(i + 1, e.outlet))
+  const framing = entries.map((e) => entryFraming(e.citationIndex, e.outlet))
   // Framing + the '\n\n' separators between entries are not available to excerpt text.
   const overhead = framing.reduce((sum, f) => sum + f.length, 0) + (entries.length - 1) * 2
   let remaining = Math.max(0, budget - overhead)

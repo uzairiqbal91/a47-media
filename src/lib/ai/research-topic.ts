@@ -13,12 +13,46 @@ import {
   verifySources,
   createByteBudget,
   EXCERPT_MAX_CHARS,
+  MAX_BATCH_BYTES,
+  PER_SOURCE_TIMEOUT_MS,
+  VERIFY_CONCURRENCY,
+  type ByteBudget,
   type VerifiedSource,
   type VerifySourcesResult,
 } from '@/lib/ai/verify-sources'
+import {
+  NEWS_DEFAULT_WINDOW_DAYS,
+  formatDateInTimezone,
+  nextLadderStep,
+  resolveTimezone,
+  windowStartDate,
+  windowStartInstant,
+  type WindowDays,
+} from '@/lib/ai/recency-window'
+// Type-only in the other direction — `research-ranking.ts` imports `SearchedSource` from here with
+// `import type`, which is erased, so this pair has no runtime cycle.
+import {
+  rankSearchedSurvivors,
+  researchRecencySourceRecords,
+  undatedDropRecords,
+  type RankedSource,
+} from '@/lib/ai/research-ranking'
 // The cycle here is TYPE-ONLY in the other direction: `read-operator-url.ts` imports `WebSource` from
 // this module with `import type`, which is erased, so there is no runtime cycle.
 import { readOperatorUrls, type OperatorUrlRead } from '@/lib/ai/read-operator-url'
+// ENG-276 — the quality gate's primitives. Pure module plus one judge call; no cycle back to here.
+import {
+  RELEVANCE_JUDGE_FAILED,
+  assessSourceQuality,
+  deriveSourceClass,
+  judgeSourceRelevance,
+  scanPaidPlacement,
+  type DroppedSourceRecord,
+  type RelevanceOutcome,
+  type SourceQualityAssessment,
+} from '@/lib/ai/source-quality'
+import { sourceClassNote, type SourceClass } from '@/lib/content/sources'
+import type { SourceQualityReport } from '@/lib/agent/source-quality-fields'
 import {
   MAX_CITED_SOURCES,
   MAX_PINNED_SOURCES,
@@ -128,8 +162,47 @@ export interface ResearchedArticle {
     source_name: string
     published_date?: string
     excerpt_chars: number
+    /** ENG-276 R7 — a server-derived label, safe to cross back because it is not page text. */
+    source_class?: SourceClass
     pinned?: true
   }>
+  /**
+   * ENG-335 R12 — the recency window this run actually searched under, present on EVERY success.
+   *
+   * Not only on widened runs: the agent has to be able to answer "how far back did you look?" on a
+   * follow-up turn, and it has to be able to size a `widen_search` request against a real number
+   * rather than a guess. A field that appears only when something went unusually is a field the model
+   * cannot reason about when nothing did.
+   */
+  recency: {
+    /** Days the operator's words asked for. Null means no window bound this search. */
+    requested_days: number | null
+    /** Days the search finished on — larger than `requested_days` exactly when it widened. */
+    effective_days: number | null
+    widened: boolean
+    /** Newest publish date seen among the candidates, dated or not. Null when nothing was dated. */
+    newest_source_date: string | null
+    posture: ResearchPosture
+    /** True when the operator's own time words forced news mode over the workspace default (R13). */
+    forced_news: boolean
+  }
+  /**
+   * ENG-276 R8/R11 — what the source quality gate did on this run, present on EVERY success.
+   *
+   * Always present, like `recency` above it and for the same reason: a field that appears only when
+   * something unusual happened is a field the model cannot reason about when nothing did, and "did
+   * you filter anything out?" is a question an operator asks on an ordinary turn.
+   */
+  source_quality: SourceQualityReport
+  /**
+   * ENG-276 — how many searched sources the cited set was aiming for on this run
+   * (`MAX_CITED_SOURCES` minus the operator's pinned URLs).
+   *
+   * Returned rather than re-derived by the marker builder, because the builder cannot see the pinned
+   * count and a hardcoded 5 would tell an operator who pasted four URLs that their one-source search
+   * fell short of five.
+   */
+  search_fill_target: number
   /** URLs the operator supplied that were read and pinned, in paste order. Empty for a plain topic. */
   pinned_urls: string[]
   /**
@@ -205,12 +278,39 @@ const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
  *  unbounded latency under the 120s route budget. A timeout aborts to `null` → the Grok fallback. */
 const TAVILY_TIMEOUT_MS = 8_000
 
+/** The shipped result count for every ordinary search. Named so the refill's larger ask below reads
+ *  as a deliberate deviation from a baseline rather than as two unrelated magic numbers. */
+const TAVILY_DEFAULT_MAX_RESULTS = 8
+
+/**
+ * ENG-276 KTD9 — the result count the thin-evidence refill asks for.
+ *
+ * Deeper, not different: same query, same window, same score floor, more of the provider's ranked
+ * tail. Bounded well short of unlimited because the refill still has to fetch and judge whatever
+ * comes back inside the SAME byte budget and deadline as the round that preceded it — an unbounded
+ * ask would simply exhaust the budget before the gate could use any of it.
+ */
+const REFILL_MAX_RESULTS = 20
+
 /** Bound the Grok `:online` FALLBACK when it runs under the `researchTopicToArticle` route budget.
  *  `callOpenRouter` defaults to a 180s timeout AND 3 retries (~540s worst case); left unbounded, a
  *  Tavily outage that falls through to Grok would blow the 120s route and hard-kill it as a raw 504
  *  instead of returning the graceful `backend_unavailable` (503). Brand deep-research (`searchWeb`)
  *  keeps the generous defaults — it is not under this route budget. */
 const GROK_FALLBACK_TIMEOUT_MS = 30_000
+
+/**
+ * ENG-276 KTD7 — the label a survivor carries into persistence, the writer prompt and the judge.
+ *
+ * Reads the class the GATE derived where one is present (a searched survivor), and falls back to
+ * deriving it from the URL otherwise. The fallback is what covers the operator-pinned path: a pasted
+ * URL never enters the gate (R5), so nothing has labelled it — but a pasted press release is still a
+ * press release, and the exemption is from BLOCKING and RANKING, not from being described honestly.
+ */
+function sourceClassOfSurvivor(sv: VerifiedSource): SourceClass | null {
+  const gated = (sv as Partial<SearchedSource>).sourceClass
+  return gated ?? deriveSourceClass(sv.finalUrl || sv.candidate.url)
+}
 
 /** A readable source name from a URL host (e.g. `https://www.reuters.com/…` → "reuters.com"). */
 function sourceNameFromUrl(url: string): string {
@@ -230,6 +330,23 @@ interface TavilySearchOptions {
   includeRawContent?: boolean
   /** Drop results whose relevance `score` is below this floor. Results with NO score are kept. */
   scoreFloor?: number
+  /**
+   * ENG-335 R6 — the window's date floor as `YYYY-MM-DD`. Opt-in per caller and spread in
+   * conditionally, so the brand-research request stays byte-for-byte what it was: a soft
+   * prompt-level preference for recent coverage is not a substitute for a real date bound, but
+   * neither may the bound leak onto a caller that never asked for one.
+   */
+  startDate?: string | null
+  /**
+   * ENG-276 KTD9 — how many results to ask for. Opt-in per caller; omitted keeps the shipped default
+   * so every existing request is byte-for-byte unchanged.
+   *
+   * The thin-evidence refill is the only caller that raises it. Asking for a deeper result set is the
+   * one way to broaden an UNWINDOWED re-search that does not relax a quality control — the score
+   * floor and the window both stay exactly where they were, and every extra candidate still faces the
+   * full verify pass and the quality gate.
+   */
+  maxResults?: number
 }
 
 /**
@@ -251,8 +368,41 @@ export async function tavilySearch(
   topic: 'general' | 'news' = 'general',
   options: TavilySearchOptions = {},
 ): Promise<WebSource[] | null> {
+  return (await tavilySearchWithStatus(query, topic, options)).sources
+}
+
+/**
+ * Why an outage and an empty window cannot share one `null` (ENG-335 KTD3).
+ *
+ * `tavilySearch` collapses "no API key", "the request failed", and "the search legitimately matched
+ * nothing" into a single `null`. That was harmless while every caller's next move was the same — fall
+ * through to Grok — and became load-bearing the moment the widening ladder existed: an EMPTY WINDOW
+ * is precisely the ladder's trigger and must widen, while a DOWN PROVIDER must not climb four rungs
+ * of a ladder it cannot answer. Same value, opposite correct behaviours.
+ *
+ * So the status comes out separately and `tavilySearch` stays exactly what it was for every existing
+ * caller, including the byte-identical brand-research request.
+ */
+export type TavilySearchStatus =
+  /** Results came back. */
+  | 'ok'
+  /** The provider answered and matched nothing — for a windowed search, an empty window. */
+  | 'empty'
+  /** No key, a transport failure, or a non-2xx — the provider did not answer at all. */
+  | 'unavailable'
+
+export interface TavilySearchOutcome {
+  sources: WebSource[] | null
+  status: TavilySearchStatus
+}
+
+export async function tavilySearchWithStatus(
+  query: string,
+  topic: 'general' | 'news' = 'general',
+  options: TavilySearchOptions = {},
+): Promise<TavilySearchOutcome> {
   const key = process.env.TAVILY_API_KEY
-  if (!key) return null
+  if (!key) return { sources: null, status: 'unavailable' }
   try {
     const resp = await fetch(TAVILY_ENDPOINT, {
       method: 'POST',
@@ -260,15 +410,16 @@ export async function tavilySearch(
       body: JSON.stringify({
         query,
         search_depth: 'advanced',
-        max_results: 8,
+        max_results: options.maxResults ?? TAVILY_DEFAULT_MAX_RESULTS,
         topic,
         // Opt-in per caller — omit the key entirely when off so the brand-research request is byte-for-byte unchanged.
         ...(options.includeRawContent ? { include_raw_content: true } : {}),
+        ...(options.startDate ? { start_date: options.startDate } : {}),
       }),
       // A slow Tavily must not stall the whole route — abort to `null` (→ Grok fallback) on timeout.
       signal: AbortSignal.timeout(TAVILY_TIMEOUT_MS),
     })
-    if (!resp.ok) return null
+    if (!resp.ok) return { sources: null, status: 'unavailable' }
     const data = (await resp.json()) as {
       results?: Array<{
         title?: string
@@ -297,9 +448,11 @@ export async function tavilySearch(
         ...(typeof r.score === 'number' ? { score: r.score } : {}),
         key_facts: [],
       }))
-    return sources.length > 0 ? sources : null
+    return sources.length > 0
+      ? { sources, status: 'ok' }
+      : { sources: null, status: 'empty' }
   } catch {
-    return null
+    return { sources: null, status: 'unavailable' }
   }
 }
 
@@ -325,11 +478,17 @@ function isHttpUrl(value: unknown): value is string {
  */
 async function grokSearch(
   topic: string,
-  options: { timeout?: number; maxRetries?: number; posture?: ResearchPosture } = {},
+  options: {
+    timeout?: number
+    maxRetries?: number
+    posture?: ResearchPosture
+    /** ENG-335 R6 — the effective window as concrete dates. Null/absent when no window binds. */
+    window?: { startDate: string; endDate: string } | null
+  } = {},
 ): Promise<WebSource[] | null> {
-  const { posture = 'current_news', ...completionOptions } = options
+  const { posture = 'current_news', window, ...completionOptions } = options
   const raw = await callOpenRouter(
-    topicResearchSystemPrompt(posture),
+    topicResearchSystemPrompt(posture, window),
     `Research this topic thoroughly: ${topic}`,
     // Bounded per-caller: the research route passes a short timeout + a single retry so a Tavily
     // outage that falls through here fails FAST and graceful; brand deep-research passes nothing and
@@ -377,18 +536,130 @@ type VerifyResearchCandidates = (args: {
   topic: string
   model: string
   budget?: Parameters<typeof verifySources>[0]['budget']
+  /** ENG-335 KTD3 — the caller's absolute deadline, threaded down as an abort + a per-source cap. */
+  signal?: AbortSignal
+  perSourceTimeoutMs?: number
 }) => Promise<VerifySourcesResult>
 
+/**
+ * ENG-276 — the quality gate as an injected dependency, mirroring `verify`.
+ *
+ * Injected rather than module-mocked for the reason the ENG-335 tests already settled: a suite that
+ * mocks the module cannot also exercise the real ladder, and this gate has to be observed running on
+ * BOTH providers' survivors and on the refill round's. One judged source at a time — the caller
+ * batches — so a test can drive a per-URL verdict table without stubbing OpenRouter.
+ */
+type JudgeSourceQuality = (args: {
+  excerpt: string
+  topic: string
+  deadlineAt: number
+}) => Promise<RelevanceOutcome>
+
 interface VerifiedResearchFallbackDeps {
-  tavily: typeof tavilySearch
+  tavily: typeof tavilySearchWithStatus
   grok: typeof grokSearch
   verify: VerifyResearchCandidates
+  judgeRelevance: JudgeSourceQuality
+}
+
+/**
+ * ENG-335 — a survivor plus the two facts the ranking and the audit record need about WHERE it came
+ * from (R9, R10 / KTD4).
+ *
+ * `provider` separates the primary and fallback populations: R9's undated rules bind only the primary
+ * provider's results, and ENG-338 has to be able to tell one population from the other in the
+ * persisted record. `providerIndex` is captured BEFORE any re-ordering — it is the frozen baseline
+ * the study measures our ranking against, so it must be the provider's own position, not ours.
+ */
+export interface SearchedSource extends VerifiedSource {
+  provider: 'tavily' | 'grok'
+  providerIndex: number
+  /**
+   * ENG-276 R1/R12 — what the quality gate learned about this source's topic aboutness.
+   *
+   * Present on EVERY survivor that reaches the ranking, `judge_failed` included: the gate runs on the
+   * whole post-verify batch, so a missing value would mean the gate never ran, not that it found
+   * nothing. Blocked sources never appear in this array at all — they are removed before ranking
+   * (KTD4), which is what keeps the single cut untouched.
+   */
+  relevance: RelevanceOutcome
+  /** ENG-276 R7/KTD7 — the structured label, derived from the URL. Absent for ordinary reporting. */
+  sourceClass?: SourceClass
+}
+
+/** What a caller asks the search to run under (R6). Every field is the caller's, none is inferred. */
+export interface ResearchWindowRequest {
+  /** What the operator's words asked for, in days. Null means no window at all. */
+  requestedDays: WindowDays
+  /** What the search STARTS at, after the model's widen clamp has been applied. */
+  effectiveDays: WindowDays
+  /** The IANA zone the date floor is computed in (R14). */
+  timezone: string
+  /** Injected clock — the whole window is testable at a fixed instant. */
+  now: Date
+}
+
+/** What the search reports back about the window it actually ran under (R12). */
+export interface ResearchWindowOutcome {
+  requestedDays: WindowDays
+  effectiveDays: WindowDays
+  /** True when the ladder had to climb — the operator must be told (R5, R12). */
+  widened: boolean
+  /** The newest publish date SEEN, survivor or not. Null when nothing dated was ever returned. */
+  newestSourceDate: string | null
+  /** The ladder ran all the way to its unbounded rung and still found nothing. */
+  ladderExhausted: boolean
+  /** The deadline or the byte budget stopped the ladder before its last rung. */
+  stoppedEarly: boolean
+}
+
+/** ENG-276 R8/R11 — what the quality gate did to this run, for the operator-facing marker. */
+export interface SourceQualityOutcome {
+  /** Every removal the gate made, in the order they were made. Never page text (KTD8). */
+  dropped: DroppedSourceRecord[]
+  /** True when the thin-evidence refill round actually ran (R8). */
+  refillRan: boolean
+  /**
+   * True when survivors were below the fill target but no refill was possible — the deadline or the
+   * byte budget was already spent. Disclosed separately from `refillRan` because "we tried and it did
+   * not help" and "we could not try" are different things to tell an operator, and collapsing them
+   * into one flag is how a budget problem gets reported as a coverage problem.
+   */
+  refillSkippedNoBudget: boolean
 }
 
 export interface VerifiedResearchFallbackResult {
-  verified: VerifiedSource[]
+  verified: SearchedSource[]
   /** True when at least one backend returned candidates and verification completed definitively. */
   hadDefinitiveVerdict: boolean
+  window: ResearchWindowOutcome
+  /** ENG-276 — the gate's record for this run. Always present; empty when the gate removed nothing. */
+  quality: SourceQualityOutcome
+}
+
+/**
+ * A survivor as it leaves verification, BEFORE the quality gate has anything to say about it.
+ *
+ * A distinct type rather than a partial `SearchedSource`, so `relevance` can stay REQUIRED on the
+ * ranked shape. An optional relevance would let a survivor reach the ranking un-gated and score as
+ * `judge_failed` — indistinguishable from a real outage, and exactly the "the gate silently did not
+ * run" failure that has no symptom.
+ */
+type UngatedSearchedSource = Omit<SearchedSource, 'relevance' | 'sourceClass'>
+
+/** The identity two ladder rungs compare candidates on, so a rerun does not re-judge the same page. */
+function judgeKey(url: string): string {
+  return canonicalizePastedUrl(url) || url
+}
+
+/** Newest of two ISO-ish date strings, tolerating the garbage a provider can put in the field. */
+function newerDate(a: string | null, b: string | null | undefined): string | null {
+  if (!b) return a
+  const parsed = Date.parse(b)
+  if (Number.isNaN(parsed)) return a
+  if (!a) return b
+  const current = Date.parse(a)
+  return Number.isNaN(current) || parsed > current ? b : a
 }
 
 /**
@@ -397,38 +668,86 @@ export interface VerifiedResearchFallbackResult {
  * try Grok before reporting no survivors. Both attempts spend the SAME byte budget, preserving the
  * per-invocation network bound.
  *
+ * ── ENG-335: the window and the widening ladder (R5, R6 / KTD3) ──
+ * The search now runs under a real date bound, and an EMPTY WINDOW WIDENS INSIDE THIS CALL rather
+ * than being handed back to the model to retry. Three existing facts make model-driven retry-as-widen
+ * unworkable: `checkRateLimit` counts calls (five per minute per user), every successful call
+ * persists a new `news` row and moves the turn's recorded article identity, and the model gets no
+ * retry signal it could branch on. So the ladder is server-side and bounded here.
+ *
+ * WHAT EACH RUNG COSTS. A rung re-runs only the SEARCH — cheap, one HTTP call. Verification is the
+ * expensive half (up to eight fetches of attacker-chosen pages plus eight judge calls), so it is the
+ * half the deadline and the byte budget gate, and a URL judged at one rung is never re-judged at a
+ * wider one. That asymmetry is why the ladder can afford to climb at all.
+ *
+ * WHAT A STOP OWES THE OPERATOR. Stopping early must not degrade into "nothing found": before it
+ * reports, the ladder runs ONE unbounded search-only probe purely to learn the newest date that
+ * exists. "Nothing in the last 48 hours; the newest coverage is from March 2025" is a usable answer.
+ * "No sources" is the answer that let a 17-month-old story pass as recent in the first place.
+ *
  * Exported only to make the provider transition independently regression-testable.
  */
 export async function findVerifiedResearchSources(
   query: string,
   topic: string,
-  budget: Parameters<typeof verifySources>[0]['budget'],
+  budget: ByteBudget,
   // Posture is REQUIRED, not defaulted. This helper replaced an inline call site that already
   // varied the Tavily search type, the score floor and the Grok prompt by posture; a default here
   // would have let an evergreen request be researched as breaking news with no visible symptom.
   posture: ResearchPosture,
+  // The window and the deadline are required for the same reason, one ticket later: a defaulted
+  // window is an unwindowed search wearing the shape of a windowed one, and a defaulted deadline is
+  // a ladder that does not know which route's ceiling it is climbing under.
+  window: ResearchWindowRequest,
+  deadlineAt: number,
+  /**
+   * ENG-276 R8 — how many searched slots the cited set has to fill (`MAX_CITED_SOURCES` minus the
+   * operator's pinned sources). The refill's trigger, and the ONLY thing that makes "thin" a defined
+   * word here: a run with four pinned URLs needs one searched source, not five.
+   */
+  fillTarget: number,
   deps: VerifiedResearchFallbackDeps = {
-    tavily: tavilySearch,
+    tavily: tavilySearchWithStatus,
     grok: grokSearch,
     verify: verifySources,
+    judgeRelevance: judgeSourceRelevance,
   },
 ): Promise<VerifiedResearchFallbackResult> {
   let hadDefinitiveVerdict = false
+  let newestSourceDate: string | null = null
+  const judged = new Set<string>()
+  /** ENG-276 KTD8 — every removal this run made, accumulated across providers and rungs. */
+  const dropped: DroppedSourceRecord[] = []
+
+  const noteDates = (candidates: readonly WebSource[]): void => {
+    for (const candidate of candidates) {
+      newestSourceDate = newerDate(newestSourceDate, candidate.published_date)
+    }
+  }
 
   const verifyProvider = async (
     provider: 'tavily' | 'grok',
     candidates: WebSource[] | null,
-  ): Promise<VerifiedSource[]> => {
+    indexOf: (candidate: WebSource) => number | undefined,
+  ): Promise<SearchedSource[]> => {
     if (!candidates?.length) {
       console.info('[researchTopic] provider returned no candidates', { provider })
       return []
     }
 
+    // The verify half is the only half that spends real money and real wall clock, so it is the only
+    // half the deadline binds. `verifySources` already accepts both knobs (an abort signal that does
+    // not cover dns.lookup, plus a per-source deadline that does).
+    const remainingMs = deadlineAt - Date.now()
     const result = await deps.verify({
       candidates,
       topic,
       model: HAIKU_MODEL,
       budget,
+      signal: AbortSignal.timeout(Math.max(1_000, remainingMs)),
+      ...(remainingMs < PER_SOURCE_TIMEOUT_MS
+        ? { perSourceTimeoutMs: Math.max(1_000, remainingMs) }
+        : {}),
     })
     if (!result.outage) hadDefinitiveVerdict = true
 
@@ -440,24 +759,282 @@ export async function findVerifiedResearchSources(
       outage: result.outage,
       urls: candidates.map((candidate) => candidate.url),
     })
-    return result.verified
+    // The provider's own position where we can identify the candidate, and otherwise the position it
+    // came back in. NOT `?? 0`: zero is a REAL position, so a fallback of zero silently collides with
+    // the provider's first result and reorders the set around it.
+    const searched = result.verified.map((sv, index) => ({
+      ...sv,
+      provider,
+      providerIndex: indexOf(sv.candidate) ?? index,
+    }))
+
+    // ENG-276 KTD4 — the quality gate, HERE: after verify, before anything ranks or cuts.
+    //
+    // This is the shared post-verify path, so the Grok fallback's survivors and the ladder's later
+    // rungs pass through it identically — a gate wired at the Tavily call site alone would have left
+    // the fallback ungated with no visible symptom. Pinned sources never reach this function at all
+    // (they are read on a separate path and joined only at `selectCitedSurvivors`), which is what
+    // satisfies R5 by construction rather than by a rule this code has to remember.
+    return await gateSearchedSurvivors(searched)
   }
 
-  const tavilyCandidates = await deps.tavily(
+  /**
+   * ENG-276 R3/R6/R12 — remove the junk, mark the unjudged, record every removal.
+   *
+   * BATCHED, bounded by the same `VERIFY_CONCURRENCY` the verify pass uses: one relevance call per
+   * survivor, at most four in flight. The judge calls are independent, so serialising them would add
+   * (survivors x latency) to a route that already has no deadline slack.
+   */
+  const gateSearchedSurvivors = async (
+    searched: UngatedSearchedSource[],
+  ): Promise<SearchedSource[]> => {
+    if (searched.length === 0) return []
+
+    // Bounded worker pool — shared cursor, the same VERIFY_CONCURRENCY the verify pass runs at, a
+    // per-item catch so one failure cannot kill the batch. Mirrors `verifySources`' pool exactly; the
+    // per-item catch resolves to keep-and-mark, never to a drop (KTD5).
+    const assessed: SourceQualityAssessment[] = new Array(searched.length)
+    let next = 0
+    const worker = async () => {
+      while (next < searched.length) {
+        const i = next++
+        const sv = searched[i]
+        try {
+          // The deterministic scan first and unconditionally. It has no failure mode, no cost and no
+          // latency, and the audited paid placement was maximally ON TOPIC — so a run that skipped it
+          // whenever the judge was unavailable would miss the exact case it exists for. When it hits,
+          // the judge call is skipped: the source is already blocked and its verdict unreadable, so
+          // spending a Sonnet call on it would buy nothing.
+          const paid = scanPaidPlacement(sv.headSlice)
+          const relevance: RelevanceOutcome = paid.paid
+            ? { verdict: RELEVANCE_JUDGE_FAILED, score: null }
+            // The judge reads the SAME excerpt the writer will read and the claim check will judge,
+            // per the gate-evidence convention: a verdict about a different string than the one the
+            // decision acts on is evidence about a different thing.
+            : await deps.judgeRelevance({ excerpt: sv.excerpt, topic, deadlineAt })
+          assessed[i] = assessSourceQuality(relevance, paid)
+        } catch {
+          // KTD5 all the way down. A thrown gate is an outage on OUR side, and the adverse action
+          // here is deleting evidence that already cleared the fail-closed substantiation gate.
+          assessed[i] = assessSourceQuality(
+            { verdict: RELEVANCE_JUDGE_FAILED, score: null },
+            { paid: false, phrase: null },
+          )
+        }
+      }
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(VERIFY_CONCURRENCY, searched.length) }, worker),
+    )
+
+    const kept: SearchedSource[] = []
+    for (const [index, sv] of searched.entries()) {
+      const assessment = assessed[index]
+      if (assessment.blocked && assessment.blockReason) {
+        dropped.push({
+          url: sv.finalUrl || sv.candidate.url,
+          provider: sv.provider,
+          reason: assessment.blockReason,
+        })
+        // Page text NEVER enters the persisted record (KTD8), but the matched phrase is OUR string
+        // from a closed list, so it is safe in a server log and is the only thing that makes a paid
+        // block explicable after the fact.
+        console.info('[source-quality] source blocked before the cut', {
+          provider: sv.provider,
+          finalUrl: sv.finalUrl || sv.candidate.url,
+          reason: assessment.blockReason,
+          phrase: assessment.paid.phrase,
+        })
+        continue
+      }
+      // ENG-276 KTD7 — derived from the FINAL url (post-redirect), the page we actually read, so a
+      // release that redirects through a wire is labelled by where its content really came from.
+      const sourceClass = deriveSourceClass(sv.finalUrl || sv.candidate.url)
+      kept.push({
+        ...sv,
+        relevance: assessment.relevance,
+        ...(sourceClass ? { sourceClass } : {}),
+      })
+    }
+    return kept
+  }
+
+  const searchAt = async (days: WindowDays) => await deps.tavily(
     query,
     posture === 'evergreen' ? 'general' : 'news',
     {
       includeRawContent: true,
       ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
+      startDate: windowStartDate(days, window.timezone, window.now),
     },
   )
-  const tavilyVerified = await verifyProvider('tavily', tavilyCandidates)
-  if (tavilyVerified.length > 0) {
-    return { verified: tavilyVerified, hadDefinitiveVerdict }
+
+  /** Is there budget left to VERIFY another round? Search itself is never gated on this. */
+  const canVerifyMore = () => budget.used < MAX_BATCH_BYTES && Date.now() < deadlineAt
+
+  /**
+   * ENG-276 R8/KTD9 — ONE broader search round when the gate leaves the cited set short.
+   *
+   * ── Why it lives inside this call ──
+   * Handing "the set is thin" back to the model as a retry signal is the shape ENG-335 already
+   * rejected for widening, for three reasons that all still hold: `checkRateLimit` counts calls, every
+   * successful research call persists a new `news` row and moves the turn's article identity, and the
+   * model gets no signal it could branch on. So recovery is server-side and bounded here.
+   *
+   * ── What "broader" means, and why it differs by window (the plan's open question, resolved) ──
+   * WINDOWED: the ladder's own next rung. KTD9 is explicit that the recency contract is never relaxed
+   * outside its own ladder, and the ladder is exactly the sanctioned way to look further back.
+   * UNWINDOWED (evergreen, or a ladder already at its unbounded rung): there is no next rung, and
+   * re-running the identical query returns only pages the shared `judged` set already excludes — the
+   * refill would silently do nothing. So the query is re-run asking the provider for MORE RESULTS.
+   * That is the one axis that produces genuinely new candidates without relaxing a quality control:
+   * the Tavily score floor stays where it is (KTD11), the window stays where it is, and every new
+   * candidate faces the same verify pass and the same gate. Deepening the pool is not the same thing
+   * as lowering the bar, and lowering the bar to fix a quality gate's output would be self-defeating.
+   *
+   * ── What it never does ──
+   * Never extends the deadline or the byte budget: both are checked through the SAME `canVerifyMore()`
+   * the ladder uses, and the round is skipped outright when either is spent. A skipped refill is still
+   * disclosed (R8) — `refillSkippedNoBudget` is why the marker can say "we could not look further"
+   * rather than implying we looked and found nothing.
+   */
+  const refillIfThin = async (
+    current: SearchedSource[],
+    atDays: WindowDays,
+  ): Promise<{ added: SearchedSource[]; ran: boolean; skippedNoBudget: boolean }> => {
+    if (current.length >= fillTarget) return { added: [], ran: false, skippedNoBudget: false }
+    // GATED ON A DROP, not merely on thinness. R8's trigger is causal — "when BLOCKING leaves fewer
+    // usable sources than the target" — and every acceptance example is a gate-thinned run.
+    //
+    // The looser reading (refill any thin set) would change behaviour for runs this ticket never
+    // touched: ENG-335's ladder deliberately STOPS at the first rung that yields a survivor, and a
+    // thinness-triggered refill would climb one rung further on every small-result search, adding a
+    // search, up to eight fetches and eight judge calls to runs where nothing was removed and nothing
+    // is wrong. A quiet news day is not a defect this gate should be spending the deadline on.
+    if (dropped.length === 0) return { added: [], ran: false, skippedNoBudget: false }
+    // A run whose primary provider never answered has nothing to re-ask. Reported as "no budget"
+    // rather than as a refill that found nothing: both leave the set thin, but only one of them is a
+    // statement about what exists to find.
+    if (providerUnavailable) return { added: [], ran: false, skippedNoBudget: true }
+    if (!canVerifyMore()) return { added: [], ran: false, skippedNoBudget: true }
+
+    const nextRung = nextLadderStep(atDays)
+    const broaderDays = nextRung === undefined ? atDays : nextRung
+    const outcome = nextRung === undefined
+      ? await deps.tavily(
+        query,
+        posture === 'evergreen' ? 'general' : 'news',
+        {
+          includeRawContent: true,
+          ...(posture === 'current_news' ? { scoreFloor: RESEARCH_SCORE_FLOOR } : {}),
+          startDate: windowStartDate(atDays, window.timezone, window.now),
+          maxResults: REFILL_MAX_RESULTS,
+        },
+      )
+      : await searchAt(broaderDays)
+
+    if (outcome.status !== 'ok' || !outcome.sources?.length) {
+      return { added: [], ran: true, skippedNoBudget: false }
+    }
+    noteDates(outcome.sources)
+
+    // The SHARED dedupe set, which is the whole reason a second round costs anything less than a
+    // second run: a URL judged at any earlier rung is never fetched or judged again.
+    const positions = new Map(outcome.sources.map((candidate, index) => [candidate.url, index]))
+    const fresh = outcome.sources.filter((candidate) => !judged.has(judgeKey(candidate.url)))
+    if (fresh.length === 0) return { added: [], ran: true, skippedNoBudget: false }
+    for (const candidate of fresh) judged.add(judgeKey(candidate.url))
+
+    console.info('[source-quality] refilling a thin searched set', {
+      have: current.length,
+      fillTarget,
+      broaderDays,
+      freshCandidates: fresh.length,
+    })
+    // The refill's candidates go through the SAME verify + gate path — `verifyProvider` is that path.
+    // A refill round that bypassed the gate would refill a set the gate had just cleaned with exactly
+    // the junk it removed.
+    const added = await verifyProvider('tavily', fresh, (c) => positions.get(c.url))
+    return { added, ran: true, skippedNoBudget: false }
+  }
+
+  let effectiveDays = window.effectiveDays
+  let widened = false
+  let stoppedEarly = false
+  let ladderExhausted = false
+  let providerUnavailable = false
+  let verified: SearchedSource[] = []
+
+  for (;;) {
+    const outcome = await searchAt(effectiveDays)
+    if (outcome.status === 'unavailable') {
+      // The provider did not answer. Climbing a ladder it cannot answer would spend four rungs to
+      // learn the same thing, so hand straight to the fallback at the window we are on (KTD3).
+      providerUnavailable = true
+      break
+    }
+    const candidates = outcome.sources ?? []
+    if (candidates.length > 0) {
+      noteDates(candidates)
+      const positions = new Map(candidates.map((candidate, index) => [candidate.url, index]))
+      const fresh = candidates.filter((candidate) => !judged.has(judgeKey(candidate.url)))
+      if (fresh.length > 0) {
+        if (!canVerifyMore()) {
+          stoppedEarly = true
+          break
+        }
+        for (const candidate of fresh) judged.add(judgeKey(candidate.url))
+        verified = await verifyProvider('tavily', fresh, (c) => positions.get(c.url))
+        if (verified.length > 0) break
+      }
+    }
+
+    const next = nextLadderStep(effectiveDays)
+    if (next === undefined) {
+      ladderExhausted = true
+      break
+    }
+    if (!canVerifyMore()) {
+      stoppedEarly = true
+      break
+    }
+    effectiveDays = next
+    widened = true
+  }
+
+  // R5's honesty clause. A stop that never reached the unbounded rung still owes the operator the
+  // date of the newest thing that exists — one search, no verification, no budget spent on fetches.
+  if (verified.length === 0 && effectiveDays !== null && !providerUnavailable) {
+    const probe = await searchAt(null)
+    if (probe.sources?.length) noteDates(probe.sources)
+  }
+
+  if (verified.length > 0) {
+    // ENG-276 R8/KTD9 — one refill round when the gate left the set thin. Inside the SAME invocation,
+    // on the SAME byte budget and the SAME deadline; it never extends either.
+    const refill = await refillIfThin(verified, effectiveDays)
+    return {
+      verified: [...verified, ...refill.added],
+      hadDefinitiveVerdict,
+      window: {
+        requestedDays: window.requestedDays,
+        effectiveDays,
+        widened,
+        newestSourceDate,
+        ladderExhausted: false,
+        stoppedEarly: false,
+      },
+      quality: {
+        dropped,
+        refillRan: refill.ran,
+        refillSkippedNoBudget: refill.skippedNoBudget,
+      },
+    }
   }
 
   console.info('[researchTopic] falling back to Grok', {
-    reason: tavilyCandidates?.length ? 'zero_verified_survivors' : 'no_candidates',
+    reason: providerUnavailable ? 'provider_unavailable' : 'zero_verified_survivors',
+    effectiveDays,
   })
   let grokCandidates: WebSource[] | null = null
   try {
@@ -465,14 +1042,68 @@ export async function findVerifiedResearchSources(
       timeout: GROK_FALLBACK_TIMEOUT_MS,
       maxRetries: 1,
       posture,
+      // R6 — the fallback gets the window as CONCRETE DATES in its prompt, not the soft "prefer
+      // recent" line it used to carry. A prompt-level preference is not a date bound; that is the
+      // whole finding this ticket rests on.
+      window: grokWindowInstruction(effectiveDays, window),
     })
   } catch (error) {
     console.warn('[researchTopic] Grok fallback failed', {
       error: error instanceof Error ? error.message : 'unknown_error',
     })
   }
-  const grokVerified = await verifyProvider('grok', grokCandidates)
-  return { verified: grokVerified, hadDefinitiveVerdict }
+  if (grokCandidates?.length) noteDates(grokCandidates)
+
+  // The fallback has no date parameter, so the window is enforced on its RESULTS: a dated result
+  // outside the window is dropped. An UNDATED one survives (R9's explicit exemption) — Grok returns
+  // almost nothing dated, so dropping undated results here would delete the fallback entirely and
+  // turn every Tavily miss into a refusal.
+  const windowFloor = windowStartInstant(effectiveDays, window.now)
+  const inWindow = grokCandidates?.filter((candidate) => {
+    if (!windowFloor || !candidate.published_date) return true
+    const published = Date.parse(candidate.published_date)
+    return Number.isNaN(published) || published >= windowFloor.getTime()
+  }) ?? null
+
+  const grokPositions = new Map((inWindow ?? []).map((candidate, index) => [candidate.url, index]))
+  const grokVerified = await verifyProvider('grok', inWindow, (c) => grokPositions.get(c.url))
+  // The fallback's survivors get the same thin-set treatment. The refill searches the PRIMARY
+  // provider — the fallback ran because the primary found nothing verifiable at this window, and a
+  // second Grok call would re-ask a model that has already answered, while a Tavily call at a wider
+  // rung or a bigger result set genuinely has somewhere new to look.
+  const grokRefill = await refillIfThin(grokVerified, effectiveDays)
+  return {
+    verified: [...grokVerified, ...grokRefill.added],
+    hadDefinitiveVerdict,
+    window: {
+      requestedDays: window.requestedDays,
+      effectiveDays,
+      widened,
+      newestSourceDate,
+      ladderExhausted: grokVerified.length === 0 && ladderExhausted,
+      stoppedEarly: grokVerified.length === 0 && stoppedEarly,
+    },
+    quality: {
+      dropped,
+      refillRan: grokRefill.ran,
+      refillSkippedNoBudget: grokRefill.skippedNoBudget,
+    },
+  }
+}
+
+/**
+ * The window as two concrete dates for the fallback's prompt, or null when nothing binds.
+ *
+ * Dates rather than "the last N days" because the model has no reliable idea what today is — the
+ * same root cause this whole ticket addresses, one layer along.
+ */
+function grokWindowInstruction(
+  days: WindowDays,
+  window: ResearchWindowRequest,
+): { startDate: string; endDate: string } | null {
+  const startDate = windowStartDate(days, window.timezone, window.now)
+  if (!startDate) return null
+  return { startDate, endDate: formatDateInTimezone(window.now, window.timezone) }
 }
 
 /**
@@ -653,10 +1284,20 @@ export function buildSourceBlock(sv: VerifiedSource, corpus: string): string {
   // raw into the markdown heading outside the wrapper. Carry it as a `Title:` line INSIDE the
   // `web_source` block so it is delimited as data and strip-scrubbed alongside the rest of the
   // page fields (outlet/url/body). The heading is now a fixed, non-attacker string.
+  // ENG-276 R7/KTD7 — the FIFTH named field, and a deliberate named exception to R1 rather than a
+  // drift from it. Its content is a constant this codebase authored, selected by a closed enum the
+  // SERVER derived from the URL: a fetched page cannot populate it, cannot influence which value is
+  // chosen beyond the host it is served from, and cannot inject through it. That is exactly the test
+  // the other four named fields pass and the removed `Key facts:` line failed — that one carried a
+  // search provider's SUMMARY OF THE PAGE, which is page-derived assertion wearing a label.
+  //
+  // Emitted only when a class applies, so an ordinary source's block is byte-identical to before.
+  const sourceClass = sourceClassOfSurvivor(sv)
+  const noteLine = sourceClass ? `Note: ${sourceClassNote(sourceClass)}\n` : ''
   return `Title: ${scrubLabel(s.title) || 'Untitled'}
 Source: ${scrubLabel(s.source_name) || 'Unknown'}
 URL: ${scrubLabel(sv.finalUrl || s.url) || 'N/A'}
-Summary: ${corpus}`
+${noteLine}Summary: ${corpus}`
 }
 
 /**
@@ -844,11 +1485,63 @@ export function buildCorroborationQuery(topic: string, pinned: VerifiedSource[])
     : query
 }
 
+/**
+ * R5's terminal message: the ladder ran out and nothing survived.
+ *
+ * NAMES TWO THINGS the old string named neither of: how far back we actually looked, and the date of
+ * the newest thing that exists on the topic. "We couldn't verify reliable sources" is true of a
+ * genuinely uncovered subject and equally true of a subject whose coverage is simply older than the
+ * operator asked for — and only the second is something they can act on. This is the same shape as
+ * the pinned-read refusal above: say what happened, then say what they can do.
+ */
+function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): string {
+  const looked = outcome.effectiveDays === null
+    ? 'with no date limit at all'
+    : `going back ${outcome.effectiveDays} day${outcome.effectiveDays === 1 ? '' : 's'}`
+  const widened = outcome.widened && outcome.requestedDays !== null
+    ? ` (widened from the ${outcome.requestedDays}-day window you asked for)`
+    : ''
+  const newest = outcome.newestSourceDate
+    ? ` The newest coverage I could find anywhere is dated ${outcome.newestSourceDate}.`
+    : ' Nothing dated came back at all, so I cannot say how old the available coverage is.'
+  return (
+    `I searched ${looked}${widened} and could not verify a single reliable source on "${topic}".`
+    + `${newest} Tell the operator that plainly — do NOT present older coverage as recent — and offer `
+    + 'either a wider window (`widen_search`) or a more specific description of the subject.'
+  )
+}
+
 export async function researchTopicToArticle(params: {
   topic: string
   posture?: ResearchPosture
   userId: string
   serviceClient: SupabaseClient
+  /**
+   * ENG-335 KTD3 — an ABSOLUTE epoch-ms deadline, set by each caller from its OWN route cap.
+   *
+   * Required, and deliberately not defaulted: the widening ladder re-runs the search several times
+   * inside one call, so "how long may this take" stops being a property of the pipeline and becomes a
+   * property of the surface calling it (agent chat's 180s tool timeout under a 300s route; the Studio
+   * search route's 120s). A default here would be one of those numbers silently applied to the other.
+   */
+  deadlineAt: number
+  /**
+   * ENG-335 R3/R6 — the window to search under.
+   *
+   * OMITTED and EXPLICITLY NULL mean different things. Omitted (no operator message to read time
+   * words from) falls back to the posture default — 7 days for news, none for evergreen. A present
+   * object with `requestedDays: null` is a caller stating that NO window binds, which is what the
+   * Studio search box does for a topic carrying no time words (R16).
+   */
+  recency?: {
+    requestedDays: WindowDays
+    effectiveDays: WindowDays
+    timezone: string
+    /** R13 — the operator's own time words forced news mode for this call. Recorded, not decided here. */
+    forcedNews?: boolean
+    /** Injected clock. */
+    now?: Date
+  }
   /**
    * Operator-pasted source URLs (ENG-176 U5 / KTD15). Read BEFORE any search runs, pinned into the
    * cited set in paste order, and never displaced by retrieval. Absent for a plain topic request, in
@@ -873,6 +1566,18 @@ export async function researchTopicToArticle(params: {
 
   const topic = sanitizeForPrompt(params.topic, 200)
   const posture: ResearchPosture = params.posture === 'evergreen' ? 'evergreen' : 'current_news'
+  // ENG-335 — resolve the window once, here, so every path below (search, ranking, the persisted
+  // audit record, the report back to the model) reads the SAME numbers. A caller that supplied no
+  // recency block gets the posture default; one that supplied `requestedDays: null` gets no window.
+  const now = params.recency?.now ?? new Date()
+  const recencyTimezone = resolveTimezone(params.recency?.timezone)
+  const requestedWindowDays: WindowDays = params.recency
+    ? params.recency.requestedDays
+    : (posture === 'evergreen' ? null : NEWS_DEFAULT_WINDOW_DAYS)
+  const startingWindowDays: WindowDays = params.recency
+    ? params.recency.effectiveDays
+    : requestedWindowDays
+  const forcedNews = params.recency?.forcedNews === true
   if (topic.length < 3) {
     return {
       ok: false,
@@ -988,6 +1693,33 @@ export async function researchTopicToArticle(params: {
   const searchSlots = Math.max(0, MAX_CITED_SOURCES - pinned.length)
 
   let searchedSurvivors: VerifiedSource[] = []
+  /** The ranked searched survivors, carrying their component scores for the audit record (R10). */
+  let rankedSearched: RankedSource[] = []
+  /**
+   * ENG-276 — what the quality gate did, for the persisted audit (R6) and the operator marker (R11).
+   *
+   * Defaults to the no-search case: a run whose cited set was filled entirely by the operator's
+   * pasted URLs never ran the gate at all, and reporting zero drops from a gate that never ran is the
+   * honest answer — pasted URLs are exempt by design (R5), not cleared by inspection.
+   */
+  let qualityOutcome: SourceQualityOutcome = {
+    dropped: [],
+    refillRan: false,
+    refillSkippedNoBudget: false,
+  }
+  /**
+   * What the window actually did. Defaults to the un-searched case — a run whose cited set was
+   * filled entirely by the operator's pasted URLs never searched at all, so its window neither bound
+   * anything nor widened, and reporting a widening that never happened would be a lie about the run.
+   */
+  let windowOutcome: ResearchWindowOutcome = {
+    requestedDays: requestedWindowDays,
+    effectiveDays: startingWindowDays,
+    widened: false,
+    newestSourceDate: null,
+    ladderExhausted: false,
+    stoppedEarly: false,
+  }
   if (searchSlots > 0) {
     // Sanitised before it reaches a search prompt. `buildCorroborationQuery` derives this from the
     // PINNED EXCERPT — attacker-authored post text — and `grokSearch` interpolates its argument into
@@ -1002,14 +1734,50 @@ export async function researchTopicToArticle(params: {
       // Same budget the pinned reads drew from — see `fetchBudget` above.
       fetchBudget,
       posture,
+      {
+        requestedDays: requestedWindowDays,
+        effectiveDays: startingWindowDays,
+        timezone: recencyTimezone,
+        now,
+      },
+      params.deadlineAt,
+      // ENG-276 R8 — the searched slots the cited set has to fill. `searchSlots`, not
+      // `MAX_CITED_SOURCES`: a run whose operator pasted four URLs needs one searched source to be
+      // full, and calling that run thin would refill against a target it can never reach.
+      searchSlots,
     )
-    searchedSurvivors = searchResult.verified
+    windowOutcome = searchResult.window
+    // ENG-335 R7/R9/R11 — the ONE re-ordering, on the searched array only, BEFORE the cut below.
+    // Nothing after `selectCitedSurvivors` may reorder, re-filter or re-cap: array position is how
+    // the writer's `[n]` and the reader's `n.` line up (#601), so a later reorder desynchronises them.
+    const rankingOptions = {
+      posture,
+      effectiveDays: searchResult.window.effectiveDays,
+      now,
+    }
+    rankedSearched = rankSearchedSurvivors(searchResult.verified, rankingOptions)
+    // ENG-276 KTD8 — R9's undated drop has always been silent. It removes a survivor INSIDE the
+    // ranker, so nothing downstream could tell an article that cited three sources because only three
+    // existed from one that cited three because two were dropped for being undated. Recording it here
+    // closes that blind spot in the same pass that opens the record.
+    qualityOutcome = {
+      dropped: [
+        ...searchResult.quality.dropped,
+        ...undatedDropRecords(searchResult.verified, rankingOptions),
+      ],
+      refillRan: searchResult.quality.refillRan,
+      refillSkippedNoBudget: searchResult.quality.refillSkippedNoBudget,
+    }
+    searchedSurvivors = rankedSearched
     if (searchedSurvivors.length === 0 && !hasPinned) {
       if (!searchResult.hadDefinitiveVerdict) return outageResult()
       return {
         ok: false,
         reason: 'no_survivors',
-        error: "We couldn't verify reliable sources for this topic. Try a more specific description.",
+        // R5's terminal case: a refusal that names the ladder outcome and the newest thing that
+        // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
+        // sources" is the answer that let a 17-month-old story pass as recent.
+        error: describeEmptyWindow(searchResult.window, topic),
         status: 422,
       }
     }
@@ -1097,6 +1865,15 @@ export async function researchTopicToArticle(params: {
         // legacy skip and silently disable U8 entirely.
         excerpt_v: sv.excerptVersion,
         final_url: sv.finalUrl,
+        // ENG-276 R7/KTD7 — the structured label, on the row rather than folded into `source_name`.
+        //
+        // NOT `source_name: "Reuters (press release)"`. Three reasons, and each is a real consumer:
+        // `source_name` renders VERBATIM in the reader-facing citation chip; the claim-check judge
+        // weighs it as outlet IDENTITY when matching attributions (`considerSourceLabels`), so a
+        // parenthetical would corrupt the match; and a string suffix cannot be read by anything
+        // programmatically. Omitted entirely for ordinary reporting, so a legacy row and an
+        // unlabelled new row parse identically — absent-field semantics, not a migration.
+        ...(sourceClassOfSurvivor(sv) ? { source_class: sourceClassOfSurvivor(sv) } : {}),
       }
     })
 
@@ -1115,6 +1892,12 @@ export async function researchTopicToArticle(params: {
     // Carried through to the citation chip's freshness label (#360.1); omitted when absent.
     ...(s.published_date ? { published_date: s.published_date } : {}),
     excerpt_chars: s.excerpt.length,
+    // ENG-276 KTD7 — EMITTED, not merely declared. The schemas downstream mark `source_class`
+    // optional (a legacy row legitimately has none), so a producer that omits it fails SILENTLY: the
+    // field simply never reaches the agent or the chat chip while every schema claims to carry it.
+    // The durable-parity twin is `citationOnlySource` in `effects/handlers/content.ts`; the two must
+    // emit the same fields or one runtime path shows a label the other does not.
+    ...(s.source_class ? { source_class: s.source_class } : {}),
     ...(pinnedUrlSet.has(s.url) ? { pinned: true as const } : {}),
   }))
 
@@ -1146,6 +1929,41 @@ export async function researchTopicToArticle(params: {
     publisher_id: params.userId,
     search_keyword: topic,
     research_posture: posture,
+    // ENG-335 R10/KTD6 — the audit record: the window this run searched under plus every searched
+    // source's component scores and the provider's own ordering position.
+    //
+    // ITS OWN COLUMN, never inside `news.sources`. Three separate layers would eat it there: the
+    // `normalizeSources` whitelist silently drops unknown keys on the copy into
+    // `content_outputs.sources`, `message-store.ts`'s strict source schema THROWS on them, and
+    // `pipeline.ts` stringifies `news.sources` straight into generation prompts — so a score would
+    // reach the writer as if it were evidence.
+    //
+    // ADVISORY BY CONSTRUCTION: nothing may gate on this column. It exists so ENG-338 can run its
+    // ranking study on real production data, and so any citation's position can be explained after
+    // the fact.
+    research_recency: {
+      window: {
+        requested_days: windowOutcome.requestedDays,
+        effective_days: windowOutcome.effectiveDays,
+        widened: windowOutcome.widened,
+        newest_source_date: windowOutcome.newestSourceDate,
+        posture,
+        forced_news: forcedNews,
+      },
+      sources: researchRecencySourceRecords(rankedSearched),
+      // ENG-276 R6/KTD8 — every removal this run made, as a third top-level key.
+      //
+      // WRITING HERE IS SANCTIONED, and the distinction matters. The advisory-flag convention
+      // (`docs/solutions/conventions/an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md`)
+      // constrains READS of this column — no gate may ever branch on it — not writes to it. The
+      // column exists so a run can be explained after the fact, and "which sources were removed, and
+      // why" is precisely that.
+      //
+      // Page text NEVER enters this record: url, provider and a closed reason enum only. The matched
+      // paid-placement phrase stays in the server log, where it explains a block to an engineer
+      // without persisting attacker-influenced text to a row that ships to a browser.
+      dropped: qualityOutcome.dropped,
+    },
   })
 
   if (insertError) {
@@ -1181,6 +1999,28 @@ export async function researchTopicToArticle(params: {
       summary,
       deep_research_article: synthesizedArticle,
       sources,
+      recency: {
+        requested_days: windowOutcome.requestedDays,
+        effective_days: windowOutcome.effectiveDays,
+        widened: windowOutcome.widened,
+        newest_source_date: windowOutcome.newestSourceDate,
+        posture,
+        forced_news: forcedNews,
+      },
+      // ENG-276 R8/R11 — the gate's report, built from the SAME `qualityOutcome` the persisted audit
+      // was written from, so the operator-facing count and the queryable row cannot disagree.
+      //
+      // `final_searched_count` is `rankedSearched.length`, deliberately: that is the array the cut
+      // reads, so it is post-gate AND post-R9-undated-drop. Counting `searchResult.verified` instead
+      // would report sources the article does not have.
+      source_quality: {
+        dropped_count: qualityOutcome.dropped.length,
+        reasons: Array.from(new Set(qualityOutcome.dropped.map((d) => d.reason))),
+        refill_ran: qualityOutcome.refillRan,
+        refill_skipped_no_budget: qualityOutcome.refillSkippedNoBudget,
+        final_searched_count: rankedSearched.length,
+      },
+      search_fill_target: searchSlots,
       pinned_urls: pinned.map((sv) => sv.candidate.url),
       ...(pinnedThin.length > 0 ? { thin_urls: pinnedThin } : {}),
       ...(unreadUrls.length > 0 ? { unread_urls: unreadUrls } : {}),

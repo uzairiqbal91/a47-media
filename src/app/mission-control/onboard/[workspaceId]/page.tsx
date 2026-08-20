@@ -15,7 +15,7 @@ import {
   type AppliedWriterConstraints,
 } from '@/lib/clients/lens-writer-constraints'
 import { countableLimitsFromGuideline } from '@/lib/clients/guideline-countable-limits'
-import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
+import { classifyEditorialGuidelineApproval } from '@/lib/brand/brand-identity'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
   findWorkspaceMasterLensId,
@@ -81,14 +81,32 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   }
   const workspace = workspaceData as WorkspaceRow
 
-  const [sampleLens, qaLens, masterLens, interview, editorialGuidelineState, compliance] =
-    await Promise.all([
+  const [
+    sampleLens,
+    qaLens,
+    masterLens,
+    interview,
+    editorialGuidelineState,
+    compliance,
+    guidelineApproval,
+  ] = await Promise.all([
       getCurrentLensVersion(service, { workspaceId, lensType: 'sample' }),
       getCurrentLensVersion(service, { workspaceId, lensType: 'qa' }),
       getCurrentLensVersion(service, { workspaceId, lensType: 'master' }),
       getCurrentInterview(service, workspaceId),
       loadCurrentEditorialGuideline(workspaceId, service),
       loadComplianceConfig(service, workspaceId),
+      // ENG-316 (R2 · U2) — read UNCONDITIONALLY, here, and exactly once.
+      //
+      // The guideline read this replaces sat two conditionals deep: inside `if (masterLens)` and
+      // inside the writer-constraints success branch. A banner computed down there would vanish for
+      // a workspace with no master-lens version yet, and for one whose constraints read failed —
+      // which are precisely the half-built workspaces this banner exists to expose (AE6).
+      //
+      // The classifier is the SILENT read (KTD1): opening an operator page is not a generation run,
+      // so it must never raise the "generating without the guideline" alert. Its result is a
+      // superset of the old read, so the constraints card below consumes this same answer.
+      classifyEditorialGuidelineApproval(workspaceId, service),
     ])
 
   // Master Lens Definitive lookup — Step 5 gate (R1) + stale-badge timestamp.
@@ -309,11 +327,11 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       // 25 for weeks. The numbers PRE-FILL the card (outranking the lens regex, because this is the
       // client writing their own rule), and any remaining disagreement is shown beside the boxes.
       //
-      // Best-effort and never fatal: `loadApprovedEditorialGuideline` does not throw, and a
-      // workspace with no approved guideline gets null, which leaves this card exactly as it was.
-      const guideline = await loadApprovedEditorialGuideline(workspaceId, service)
-      const statedLimits = guideline.guideline
-        ? countableLimitsFromGuideline(guideline.guideline.markdown)
+      // Best-effort and never fatal: the classifier does not throw, and a workspace with no
+      // approved guideline gets null, which leaves this card exactly as it was. The read already
+      // happened above (ENG-316 U2) — one read, one belief, for both the card and the banner.
+      const statedLimits = guidelineApproval.guideline
+        ? countableLimitsFromGuideline(guidelineApproval.guideline.markdown)
         : null
 
       writerConstraints = {
@@ -407,6 +425,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   return (
     <OnboardingFlow
       showLockedNotice={locked === 'master_lens'}
+      guidelineNeverApproved={guidelineApproval.state === 'never_approved'}
       workspaceName={workspace.name}
       basics={{
         workspaceId,
