@@ -39,6 +39,40 @@ function isRunningToolPart(part: UIMessage['parts'][number]): part is UIMessage[
 }
 
 /**
+ * ENG-245 Cause B — a tool that never returned, then the model called the same tool again.
+ *
+ * The SDK keeps the first part at `input-available` forever, so the accordion shows two spinning
+ * "Creating the content" rows. Mutating `chat.messages` does not hold: the next stream chunk
+ * restores the original state. The projection is the seam that can close the first spinner on
+ * every render without fighting the SDK.
+ *
+ * Later same-name (running or settled) supersedes an earlier running call. Different tools in
+ * parallel are left spinning — research then generate is a real overlap, not a retry.
+ */
+export function supersededRunningToolCallIds(messages: readonly UIMessage[]): Set<string> {
+  const tools: { id: string; name: string; running: boolean }[] = []
+  for (const message of messages) {
+    if (message.role === 'user') continue
+    for (const part of message.parts) {
+      if (!isToolUIPart(part)) continue
+      tools.push({
+        id: part.toolCallId,
+        name: getToolName(part),
+        running: RUNNING_TOOL_STATES.has(part.state),
+      })
+    }
+  }
+  const superseded = new Set<string>()
+  for (let i = 0; i < tools.length; i++) {
+    if (!tools[i].running) continue
+    if (tools.slice(i + 1).some((later) => later.name === tools[i].name)) {
+      superseded.add(tools[i].id)
+    }
+  }
+  return superseded
+}
+
+/**
  * ENG-245 — stop a live spinner the stream never settled.
  *
  * `all-failed`: the turn died. Every still-running tool becomes a failed row so the accordion
@@ -187,6 +221,7 @@ export function uiMessagesToChatMessages(
   messages: readonly UIMessage[],
 ): ChatMessageData[] {
   const rows: ChatMessageData[] = []
+  const superseded = supersededRunningToolCallIds(messages)
 
   for (const message of messages) {
     if (message.role === 'user') {
@@ -221,7 +256,16 @@ export function uiMessagesToChatMessages(
         return
       }
       if (isToolUIPart(part)) {
-        rows.push(toolRow(getToolName(part), part.toolCallId, part))
+        const toolCallId = part.toolCallId
+        rows.push(
+          superseded.has(toolCallId)
+            ? toolRow(getToolName(part), toolCallId, {
+                state: 'output-available',
+                input: part.input,
+                output: { success: true, superseded: true },
+              })
+            : toolRow(getToolName(part), toolCallId, part),
+        )
       }
       // Everything else (reasoning, files, sources, data parts, step markers) has no row in this
       // panel today — the bespoke parser ignored those chunk types too.

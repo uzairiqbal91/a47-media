@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest'
 import type { UIMessage } from 'ai'
 
-import { uiMessagesToChatMessages, settleRunningToolParts, CONTENT_PRODUCING_TOOLS } from '../chat-ui-messages'
+import { uiMessagesToChatMessages, settleRunningToolParts, CONTENT_PRODUCING_TOOLS, supersededRunningToolCallIds } from '../chat-ui-messages'
 
 function assistant(parts: UIMessage['parts'], id = 'm1'): UIMessage {
   return { id, role: 'assistant', parts }
@@ -233,5 +233,68 @@ describe('settleRunningToolParts (ENG-245)', () => {
     const messages: UIMessage[] = [assistant([{ type: 'text', text: 'hi' }])]
     expect(settleRunningToolParts(messages, 'all-failed')).toBe(messages)
     expect(settleRunningToolParts(messages, 'oldest-content-done')).toBe(messages)
+  })
+})
+
+describe('superseded running tools (ENG-245)', () => {
+  it('closes the first spinner when the same tool is called again without a result', () => {
+    const first = {
+      type: 'tool-generate_full_pipeline',
+      toolCallId: 'gen-1',
+      state: 'input-available',
+      input: { modality: 'article' },
+    } as UIMessage['parts'][number]
+    const second = {
+      type: 'tool-generate_full_pipeline',
+      toolCallId: 'gen-2',
+      state: 'input-available',
+      input: { modality: 'article' },
+    } as UIMessage['parts'][number]
+    const messages: UIMessage[] = [assistant([first, second])]
+
+    expect([...supersededRunningToolCallIds(messages)]).toEqual(['gen-1'])
+
+    const rows = uiMessagesToChatMessages(messages)
+    expect(rows.map((row) => row.content)).toEqual([
+      'generate_full_pipeline: Done',
+      'Calling generate_full_pipeline',
+    ])
+    expect(rows[0].metadata).toMatchObject({ done: true, success: true })
+  })
+
+  it('does not close a different tool that is still running in parallel', () => {
+    const research = toolPart('input-available', {}, 'research-1')
+    const generate = {
+      type: 'tool-generate_full_pipeline',
+      toolCallId: 'gen-1',
+      state: 'input-available',
+      input: { modality: 'article' },
+    } as UIMessage['parts'][number]
+    const rows = uiMessagesToChatMessages([assistant([research, generate])])
+    expect(rows.map((row) => row.content)).toEqual([
+      'Calling research_topic',
+      'Calling generate_full_pipeline',
+    ])
+  })
+
+  it('closes the hung first call when the retry has already finished', () => {
+    const first = {
+      type: 'tool-generate_full_pipeline',
+      toolCallId: 'gen-1',
+      state: 'input-available',
+      input: { modality: 'article' },
+    } as UIMessage['parts'][number]
+    const second = {
+      type: 'tool-generate_full_pipeline',
+      toolCallId: 'gen-2',
+      state: 'output-available',
+      input: { modality: 'article' },
+      output: { success: true },
+    } as UIMessage['parts'][number]
+    const rows = uiMessagesToChatMessages([assistant([first, second])])
+    expect(rows.map((row) => row.content)).toEqual([
+      'generate_full_pipeline: Done',
+      'generate_full_pipeline: Done',
+    ])
   })
 })

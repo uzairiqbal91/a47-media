@@ -2,7 +2,6 @@
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useChat } from '@ai-sdk/react'
-import { getToolName, isToolUIPart } from 'ai'
 import { useWorkspace } from './WorkspaceProvider'
 import { ChatMessage, type ChatMessageData } from './ChatMessage'
 import {
@@ -583,15 +582,19 @@ export function ChatPanel() {
     if (chat.status === 'streaming') setActiveTask(promoteDispatchingTask)
   }, [chat.status])
 
-  // Feed placeholder, derived rather than toggled: true exactly while a content-producing tool runs.
+  // Feed placeholder, derived from the same projection the operator sees — a superseded retry
+  // (first generate still `input-available` in the SDK, later generate already running) must not
+  // keep the placeholder up after the visible step has settled.
   useEffect(() => {
-    const generating = chat.messages.some((message) => message.parts.some((part) => (
-      isToolUIPart(part)
-      && CONTENT_PRODUCING_TOOLS.has(getToolName(part))
-      && (part.state === 'input-streaming' || part.state === 'input-available')
-    )))
+    const generating = messages.some((message) => {
+      if (message.messageType !== 'tool_group') return false
+      const steps = (message.metadata?.steps as ToolGroupStep[] | undefined) ?? []
+      return steps.some((step) => (
+        step.status === 'running' && CONTENT_PRODUCING_TOOLS.has(step.toolName)
+      ))
+    })
     setPendingGeneration(generating)
-  }, [chat.messages, setPendingGeneration])
+  }, [messages, setPendingGeneration])
 
   const streamingRef = useRef(streaming)
   streamingRef.current = streaming
