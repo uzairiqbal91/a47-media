@@ -85,7 +85,7 @@ Only the last row fails. The fourth row is why the old discriminated union survi
 
 ### The fix
 
-Express a two-branch requirement as `if`/`then` with a **nested** `if`/`then` inside `else`, never as a top-level `allOf` — `src/lib/agent/tool-registrations.ts:507-512`:
+Express a two-branch requirement as `if`/`then` with a **nested** `if`/`then` inside `else`, never as a top-level `allOf` — `src/lib/agent/tool-registrations.ts:514-519` (the reasoning sits in the comment directly above, at `:500-513`):
 
 ```ts
 // before — took production chat down
@@ -143,7 +143,11 @@ The blast radius comes from a separate fact worth stating on its own: **the agen
 npx tsx scripts/check-tool-schemas-against-provider.ts
 ```
 
-`scripts/check-tool-schemas-against-provider.ts` posts every registered tool schema to the live API — **one at a time first**, then the full set as the app actually sends it — and exits non-zero on any refusal (`:106`). One at a time is load-bearing: with the whole set attached the provider names only the first offender (`:81-82`), so a second bad schema would hide behind the first and resurface on the next deploy. The whole-set pass then catches failures no single schema shows, such as a total size limit or a duplicate name (`:93-94`). It makes real API calls and needs a live key, which is why it is not in CI. Costs a few cents per run.
+`scripts/check-tool-schemas-against-provider.ts` posts every registered tool schema to the live API — **one at a time first**, then the full set as the app actually sends it — and exits non-zero on any refusal (`:106`).
+
+> **Known gap: the probe has no control.** It sends only our *current* schemas and asks whether they are accepted. It never sends a known-bad one — a top-level `allOf` beside `type: 'object'` and `properties`, the exact shape from the outage above — to confirm the provider still refuses it. So a green run is also what you would see if Anthropic relaxed the rule, or if the probe's own refusal-detection stopped working. That is this document's own thesis pointed at its remedy: a check that can only report success is not yet known to be able to report failure. Adding one deliberately-rejected payload and failing when it is *accepted* closes it. See
+> [`../conventions/verify-a-provider-fix-by-replaying-the-failed-payload-twice.md`](../conventions/verify-a-provider-fix-by-replaying-the-failed-payload-twice.md)
+> for the general form (**Live control**, in `CONCEPTS.md`). One at a time is load-bearing: with the whole set attached the provider names only the first offender (`:81-82`), so a second bad schema would hide behind the first and resurface on the next deploy. The whole-set pass then catches failures no single schema shows, such as a total size limit or a duplicate name (`:93-94`). It makes real API calls and needs a live key, which is why it is not in CI. Costs a few cents per run.
 
 **2. Keep the offline guard exactly as wide as the probed rule.** `src/lib/agent/__tests__/tool-schema-wire-contract.test.ts:89-115`:
 
