@@ -4,8 +4,8 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { cn } from '@/lib/utils'
 import { A47Logo } from '@/components/brand/A47Logo'
-// The nav arrays live in a plain data module so server-side consumers (the Help Assistant's
-// prompt assembly) can read the live nav without importing this `'use client'` component.
+// The nav arrays live in a plain data module so server-side consumers can read the live nav
+// without importing this `'use client'` component.
 import { navItems, staffOnlyNavItems } from '@/lib/dashboard/nav-items'
 import { DEFAULT_DASHBOARD_ROUTE, isDashboardRouteActive } from '@/lib/dashboard/routes'
 

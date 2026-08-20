@@ -267,7 +267,7 @@ export function AiImageStudio({ initialImages }: Props) {
   // `hidden lg:flex` — see AiVideoStudio: the hook reports desktop for the first render,
   // and a phone must not paint the split-pane while waiting for it.
   return (
-    <div className="hidden lg:flex h-[calc(100vh-80px)] bg-background text-foreground">
+    <div className="hidden lg:flex h-[calc(100vh-105px)] bg-background text-foreground">
       {/* ── LEFT PANEL ── */}
       <div className="w-[340px] flex-shrink-0 border-r border-border flex flex-col bg-background">
         {/* Model selector dropdown */}

@@ -524,7 +524,7 @@ Breakpoints: default 0px (mobile-first) · `sm:` 640px · `md:` 768px · `lg:` 1
 Below `lg` the product navigates by a **bottom tab bar**, not a hamburger drawer. Two navigation systems on one screen read as unfinished, so the drawer was retired rather than run alongside it.
 
 - `fixed inset-x-0 bottom-0 z-40 lg:hidden`, a `<nav>` landmark with an accessible label, a `h-16` row plus the device's bottom safe-area inset.
-- **Four pinned tools** — AI Videos, AI Images, AI Avatars, AI Voice — plus **More**, a bottom sheet holding Story Studio, Reels, Settings, Help, and Mission Control for staff. Both halves are derived from `src/lib/dashboard/nav-items.ts`; never restate the list.
+- **Supported pinned tools** — AI Videos, AI Images, and AI Voice. Story Studio, Reels, and AI Avatars are retired and unsupported; any remaining navigation entry is legacy UI pending code cleanup, not a product requirement. Navigation is derived from `src/lib/dashboard/nav-items.ts`; do not treat the current legacy list as product truth.
 - The active tab is marked by `aria-current="page"` **and a rust rule above it** — §12 forbids signalling state by colour alone. More reports itself active for *any* of its destinations.
 - Suppressed on the OAuth callback routes under `/dashboard/settings`, which auto-redirect within seconds.
 - Adding a nav destination means touching the gated-route allowlist too (`ALLOWED_ROUTES_FOR_GATED_USERS`); drift there is a clean server 200 followed by a client-side redirect that reads as a router bug.

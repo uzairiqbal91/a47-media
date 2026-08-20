@@ -258,6 +258,9 @@ After rebasing on upstream/main, ALWAYS run `grep -c` checks on critical pattern
 
 ## AI Avatars / Avatar Studio (extracted from CLAUDE.md, Jul 2026)
 
+> [!CAUTION]
+> **RETIRED AND UNSUPPORTED — August 20, 2026.** AI Avatars/Avatar Studio is no longer part of the A47 product. Its routes, cron, table, storage, HeyGen/ElevenLabs integration, and UI remain temporarily as legacy code pending safe removal. Do not onboard users, market it, extend it, or perform feature maintenance. The notes below are retained only for incident containment, data preservation, security work, and removal planning.
+
 > Script → 9:16 talking-avatar video via HeyGen, voiced by ElevenLabs. Surface: `/dashboard/ai-avatars` (on main since 2026-06-23, PR #272). Plan: `docs/plans/2026-06-22-feat-heygen-avatar-studio-plan.md`.
 
 - **Three avatar sources, two render engines**: `preset` → HeyGen v2 stock avatar (`/v2/video/generate`, `avatar_id`, dimension 1080x1920) = native full-bleed vertical; `generated` (GPT Image 2 9:16 portrait) and `upload` (user photo) → HeyGen **Avatar IV** (v3 `/v3/videos`, `type:image`, `aspect_ratio:'9:16'`). The submit route branches `preset` vs everything-else; generated + upload share the Avatar IV path.
@@ -271,13 +274,13 @@ After rebasing on upstream/main, ALWAYS run `grep -c` checks on critical pattern
 
 ## Seedance 2.0 prompt kit (shared substrate — extracted from CLAUDE.md, Jul 2026)
 
-> One module every Seedance 2.0 path pulls from, so prompt structure is consistent instead of scattered: `src/lib/ai/seedance-prompt-kit.ts`. Consumed by AI-Videos, the shared drain worker, and Story Studio.
+> One module every Seedance 2.0 path pulls from, so prompt structure is consistent instead of scattered: `src/lib/ai/seedance-prompt-kit.ts`. Consumed by supported AI Videos and the shared drain worker, plus retired Story Studio legacy code pending removal.
 
-- **Seedance 2.0 has NO `negative_prompt` API field** — negatives MUST ride inline as a trailing `Avoid:` line. `constraintTail()`/`withConstraintTail()` build/append it; `negativesList()` returns the raw fragments. `withConstraintTail` is **idempotent** (skips a prompt that already has an `Avoid:` line), so the shared drainer never double-negates a Story Studio row that already carries one.
+- **Seedance 2.0 has NO `negative_prompt` API field** — negatives MUST ride inline as a trailing `Avoid:` line. `constraintTail()`/`withConstraintTail()` build/append it; `negativesList()` returns the raw fragments. `withConstraintTail` is **idempotent** (skips a prompt that already has an `Avoid:` line), so the shared drainer never double-negates a retired legacy Story Studio row that already carries one.
 - **Duplicate-subject fix ("2-cars")**: the negatives pin subject count (`exactly one <subject>`) + kill `duplicate or cloned subjects` and `warping/melting objects` — verified via live A/B (naked T2V duplicated the car; anchor + these negatives = one clean car).
 - **Reference syntax is `@Image N` / `@Video N` / `@Audio N`** (via `refToken`), NEVER the retired `[Image N]` bracket form — Seedance 2.0 binds refs by the `@`-token. The AI-Videos enhance-prompt route + UI tips were corrected to match.
-- **Applied at**: AI-Videos Seedance 2.0 submit (`ai-videos/route.ts`), the shared drainer (`drain-pending-jobs.ts`), and Story Studio storyboard negatives (sourced from `negativesList`). i2v adds a first-frame-preservation clause via `withConstraintTail(p, { i2v: true })`.
-- **Camera vocabulary**: `CAMERA_VOCAB` (validated named moves, each with `intensity` band + emotional `effect`) + `cameraPhrase`/`cameraMovesFor`. Surfaced as a "+ Camera move" picker in `VideoGeneratorForm`; Story Studio's `cameraGuidance` (`src/lib/story-studio/emotion.ts`) steers the storyboard's camera by the beat's emotion.
+- **Applied at**: supported AI Videos Seedance 2.0 submit (`ai-videos/route.ts`) and the shared drainer (`drain-pending-jobs.ts`), plus retired legacy Story Studio storyboard negatives pending removal. i2v adds a first-frame-preservation clause via `withConstraintTail(p, { i2v: true })`.
+- **Camera vocabulary**: `CAMERA_VOCAB` (validated named moves, each with `intensity` band + emotional `effect`) + `cameraPhrase`/`cameraMovesFor`. Surfaced as a "+ Camera move" picker in `VideoGeneratorForm`; retired legacy Story Studio code also consumes it pending removal.
 
 ## Additional AI Videos gotchas (extracted from CLAUDE.md, Jul 2026)
 

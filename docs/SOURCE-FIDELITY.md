@@ -227,7 +227,7 @@ as a status.
 It must stay **unreachable from any source path** — for a post it is fabrication, not
 retrieval.
 
-`src/lib/net/extract-text.ts` is untouched (the reels path keeps it). A **module-graph
+`src/lib/net/extract-text.ts` is untouched (the retired legacy reels path still imports it pending removal). A **module-graph
 test** in `read-operator-url.test.ts` walks the reader's real import graph to keep it out.
 
 ---

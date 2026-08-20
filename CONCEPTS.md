@@ -205,7 +205,7 @@ A checkpoint advances only after a clean verify, and is invalidated the moment a
 ## Credits
 
 ### Credit
-The prepaid usage unit a publisher spends to produce AI output; each generation (video, image, avatar, etc.) costs a number of credits priced to preserve margin over the underlying provider cost.
+The prepaid usage unit a publisher spends to produce AI output; each supported generation (video, image, voice, etc.) costs a number of credits priced to preserve margin over the underlying provider cost. Retired avatar records may still carry historical credit transactions.
 
 ### Credit grant
 The act of adding credits to a publisher's balance, as the counterpart to a **Credit deduction**. Grants arrive from a completed purchase of a bundled tier, and from operator or signup allowances.
@@ -270,6 +270,8 @@ Whether a request is strict-frame is a property of the **payload**, never of the
 
 ## Story Studio
 
+> **Legacy vocabulary — retired August 20, 2026.** Story Studio is unsupported and outside the current product. These definitions remain only to interpret legacy code/data safely during incident containment and removal.
+
 ### Story project
 The top-level Story Studio unit: a publisher's idea, brief, or chapter turned into a multi-shot vertical video. Its creation-time choices — genre (with an optional drama sub-genre), visual style, spoken language, aspect ratio, and narration voice — are locks that apply to every render in the project and are not edited later.
 
@@ -312,6 +314,8 @@ A scene whose number no longer maps to any beat after a re-shape shortened or re
 Story Studio's recoverable soft-delete for media: deleting a project or shot removes the database rows but moves the associated images, clips, and narration audio under an archive prefix instead of erasing them. It is best-effort — a storage failure never blocks the row delete.
 
 ## Reels
+
+> **Legacy vocabulary — retired August 20, 2026.** Reels and Paper Explainer are unsupported and outside the current product. These definitions remain only to interpret legacy code/data safely during incident containment and removal.
 
 ### Reel
 A short vertical (9:16) video the Reel generator produces from a script, brief, or URL and finishes through a local Handover rather than a server render. A reel is produced in one of a few formats — a presenter-led ad, a faceless voiceover-and-cutaway cut, or a Paper-explainer — that share one generation pipeline.
@@ -405,7 +409,7 @@ Which generation machinery a free-form run uses: text, carousel, video, audio, o
 The pattern that keeps free-form runs renderable: a free-form run still anchors to the nearest preset format spec — chosen honoring the format intent's numeric hints — so the pipeline keeps the output structure its renderers require, while the intent overlays the operator's actual request as guidance. An anchor chosen blind to the intent's hints contradicts the very request it carries, which is the pattern's characteristic failure mode.
 
 ### Feed bridge
-The mechanism that surfaces a publisher-scoped media generation (an agent-made avatar or scene clip) inside a client workspace: it stamps the generation with the workspace and creates a workspace-scoped content-feed entry anchored to a lightweight run, so a generation that physically belongs to a publisher becomes attributable and visible to the workspace. It runs as the human actor and is best-effort — a linking miss is logged, never fatal to the already-paid generation.
+The mechanism that surfaces a publisher-scoped media generation (for example, a scene clip) inside a client workspace: it stamps the generation with the workspace and creates a workspace-scoped content-feed entry anchored to a lightweight run, so a generation that physically belongs to a publisher becomes attributable and visible to the workspace. It runs as the human actor and is best-effort — a linking miss is logged, never fatal to the already-paid generation. Retired avatar records may still use this bridge until removal.
 
 The feed entry and its anchor run must mirror the generation's real state across the *whole* lifecycle: a status is derived from the generation, never hardcoded, and every terminal transition — completed, failed, and a permanent-storage give-up (which resolves to failed) — re-syncs both. The reconcilers that finalize a generation outside its original request create-or-sync rather than update-only, so they heal a missed link instead of only patching an existing entry, and a charged generation can never be stranded out of the feed.
 

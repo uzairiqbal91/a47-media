@@ -83,6 +83,8 @@ export interface AiImageGeneration {
   deleted_at?: string | null
   created_at: string
   updated_at: string
+  /** Present only in the unified Creative archive. */
+  sourceLabel?: string
 }
 
 export const SEEDREAM_MODEL = 'seedream-5-0-260128'

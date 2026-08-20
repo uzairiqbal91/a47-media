@@ -149,6 +149,8 @@ export interface AiVoiceGeneration {
   completed_at: string | null
   /** Signed URL minted by the API — the bucket is private. */
   audioUrl?: string | null
+  /** Present only in the unified Creative archive. */
+  sourceLabel?: string
 }
 
 /**

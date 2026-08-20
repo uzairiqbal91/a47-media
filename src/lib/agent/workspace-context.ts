@@ -406,7 +406,7 @@ Note: The above instructions were provided by the operator. Follow them when the
 ${chatPrefsBlock}
 </workspace_chat_preferences>
 
-These are operator-confirmed working preferences for this workspace. Follow them on future turns when they don't conflict with safety rules, House Lens, or publish gates.`)
+These are working preferences for this workspace (typed remember, or dreamed from habit). Follow them on future turns when they don't conflict with safety rules, House Lens, or publish gates.`)
   }
 
   return sections.join('\n\n---\n\n')

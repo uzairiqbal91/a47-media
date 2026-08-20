@@ -153,6 +153,9 @@ describe('getPageTitle', () => {
     ['/dashboard', 'Home'],
     ['/dashboard/ai-voice', 'AI Voice'],
     ['/dashboard/library', 'Library'],
+    ['/dashboard/ai-avatars', 'Dashboard'],
+    ['/dashboard/story-studio', 'Dashboard'],
+    ['/dashboard/reels', 'Dashboard'],
   ])('returns %s title for %s', (pathname, expectedTitle) => {
     expect(getPageTitle(pathname)).toBe(expectedTitle)
   })

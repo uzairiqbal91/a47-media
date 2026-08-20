@@ -1,5 +1,5 @@
 /**
- * ENG-303 U11 — the three media viewers at phone widths (R2, R11).
+ * ENG-303 U11 — the media viewers at phone widths (R2, R11).
  *
  * `Test expectation`: stacking-versus-side-by-side and "fits the screen" are CSS-only
  * outcomes, unassertable under jsdom with `css: false` — the Verification Contract's
@@ -13,10 +13,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { VideoLightbox } from '@/components/ai-videos/VideoLightbox'
 import { ImageLightbox } from '@/components/ai-images/ImageLightbox'
-import { AvatarLightbox } from '@/components/ai-avatars/AvatarLightbox'
 import type { AiVideoGeneration } from '@/lib/ai/ai-video-models'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
-import type { AiAvatarGeneration } from '@/lib/ai/ai-avatar-models'
 
 const video = {
   id: 'vid-1',
@@ -39,15 +37,7 @@ const image = {
   created_at: new Date('2026-08-14T00:00:00Z').toISOString(),
 } as unknown as AiImageGeneration
 
-const avatar = {
-  id: 'av-1',
-  status: 'completed',
-  script: 'Good morning.',
-  video_url: 'https://example.com/a.mp4',
-  created_at: new Date('2026-08-14T00:00:00Z').toISOString(),
-} as unknown as AiAvatarGeneration
-
-describe('R11 — every viewer closes through a control with an accessible name', () => {
+describe('R11 — every remaining viewer closes through a control with an accessible name', () => {
   it('the video viewer', () => {
     render(
       <VideoLightbox
@@ -76,13 +66,6 @@ describe('R11 — every viewer closes through a control with an accessible name'
       />
     )
     expect(screen.getByRole('button', { name: 'Close image viewer' })).toBeInTheDocument()
-  })
-
-  it('the avatar viewer', () => {
-    render(
-      <AvatarLightbox avatars={[avatar]} currentIndex={0} onClose={vi.fn()} onDelete={vi.fn()} />
-    )
-    expect(screen.getByRole('button', { name: 'Close avatar viewer' })).toBeInTheDocument()
   })
 })
 

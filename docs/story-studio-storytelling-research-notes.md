@@ -1,6 +1,8 @@
 # Story Studio — Storytelling Research Notes
 
-Living notes for storytelling-quality work on the generation pipeline. Grounds the
+> **RETIRED RESEARCH — August 20, 2026.** Story Studio is retired and unsupported. These notes are frozen historical input for legacy interpretation and removal only; they are not a roadmap and must not drive feature work.
+
+Frozen notes from storytelling-quality work on the retired generation pipeline. They ground the
 prompt/architecture changes in screenwriting craft + AI long-form-narrative research.
 Companion to `story-studio-storytelling-flow.html` and `story-studio-workflow-audit.html`.
 
