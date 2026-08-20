@@ -23,7 +23,7 @@ const TAB_CLASS =
   'relative flex h-full min-h-[44px] min-w-[44px] flex-1 flex-col items-center justify-center gap-1 px-1 text-[10px] font-medium leading-none transition-colors'
 
 /**
- * The product's mobile navigation below `lg` — Home and the creator tools, plus More for staff.
+ * The product's mobile navigation below `lg` — Home and Library, with creation tools in More.
  *
  * `fixed`, and rendered outside the dashboard shell's `flex h-screen` row (KTD1).
  * A static or sticky sibling of `<main>` becomes a horizontal flex item there and

@@ -22,11 +22,18 @@ type LoadState<T> = {
   data: T
   error?: string
 }
+type PaginatedLoadState<T> = LoadState<T[]> & {
+  hasMore: boolean
+  nextOffset: number
+  loadingMore: boolean
+  loadMoreError?: string
+}
+
+const VIDEO_PAGE_SIZE = 50
 
 const endpoints = {
-  images: '/api/ai-images',
-  videos: '/api/ai-videos?offset=0',
-  voice: '/api/ai-voice',
+  images: '/api/media-library?type=images&offset=0',
+  voice: '/api/media-library?type=voice&offset=0',
 } as const
 
 const tabDetails = {
@@ -57,9 +64,7 @@ const voices: VoiceWithSample[] = AI_VOICE_MODELS[ILMU_TTS_MODEL].voices.map((vo
 
 type ActiveRequest = {
   id: number
-  tab: LibraryTab
   controller: AbortController
-  restore: () => void
 }
 
 function errorMessage(error: unknown, fallback: string) {
@@ -77,9 +82,15 @@ async function responseBody(response: Response): Promise<Record<string, unknown>
 
 export function MediaLibrary() {
   const [activeTab, setActiveTab] = useState<LibraryTab>('images')
-  const [images, setImages] = useState<LoadState<AiImageGeneration[]>>({ status: 'idle', data: [] })
-  const [videos, setVideos] = useState<LoadState<AiVideoGeneration[]>>({ status: 'idle', data: [] })
-  const [voice, setVoice] = useState<LoadState<AiVoiceGeneration[]>>({ status: 'idle', data: [] })
+  const [images, setImages] = useState<PaginatedLoadState<AiImageGeneration>>({
+    status: 'idle', data: [], hasMore: false, nextOffset: VIDEO_PAGE_SIZE, loadingMore: false,
+  })
+  const [videos, setVideos] = useState<PaginatedLoadState<AiVideoGeneration>>({
+    status: 'idle', data: [], hasMore: false, nextOffset: VIDEO_PAGE_SIZE, loadingMore: false,
+  })
+  const [voice, setVoice] = useState<PaginatedLoadState<AiVoiceGeneration>>({
+    status: 'idle', data: [], hasMore: false, nextOffset: VIDEO_PAGE_SIZE, loadingMore: false,
+  })
   const [voiceVersion, setVoiceVersion] = useState(0)
 
   const imagesRef = useRef(images)
@@ -89,77 +100,99 @@ export function MediaLibrary() {
   videosRef.current = videos
   voiceRef.current = voice
 
-  const requestSequence = useRef(0)
-  const activeRequest = useRef<ActiveRequest | null>(null)
+  const requestSequence = useRef<Record<LibraryTab, number>>({ images: 0, videos: 0, voice: 0 })
+  const activeRequests = useRef<Partial<Record<LibraryTab, ActiveRequest>>>({})
 
   const loadTab = useCallback(async (tab: LibraryTab) => {
-    const currentRequest = activeRequest.current
-    let restore: () => void
-
-    if (currentRequest) {
-      currentRequest.controller.abort()
-      requestSequence.current += 1
-      if (currentRequest.tab === tab) {
-        restore = currentRequest.restore
-      } else {
-        currentRequest.restore()
-        restore = () => {}
-      }
-      activeRequest.current = null
-    } else {
-      restore = () => {}
-    }
+    activeRequests.current[tab]?.controller.abort()
 
     if (tab === 'images') {
       const previous = imagesRef.current
-      if (!currentRequest || currentRequest.tab !== tab) restore = () => setImages(previous)
-      setImages({ status: 'loading', data: previous.data })
+      setImages({ ...previous, status: 'loading', loadingMore: false, loadMoreError: undefined })
     } else if (tab === 'videos') {
       const previous = videosRef.current
-      if (!currentRequest || currentRequest.tab !== tab) restore = () => setVideos(previous)
-      setVideos({ status: 'loading', data: previous.data })
+      setVideos({ ...previous, status: 'loading', loadingMore: false, loadMoreError: undefined })
     } else {
       const previous = voiceRef.current
-      if (!currentRequest || currentRequest.tab !== tab) restore = () => setVoice(previous)
-      setVoice({ status: 'loading', data: previous.data })
+      setVoice({ ...previous, status: 'loading', loadingMore: false, loadMoreError: undefined })
     }
 
     const controller = new AbortController()
-    const id = ++requestSequence.current
-    activeRequest.current = { id, tab, controller, restore }
+    const id = ++requestSequence.current[tab]
+    activeRequests.current[tab] = { id, controller }
 
     try {
-      const response = await fetch(endpoints[tab], { signal: controller.signal })
+      const endpoint = tab === 'videos' ? '/api/media-library?type=videos&offset=0' : endpoints[tab]
+      const response = await fetch(endpoint, { signal: controller.signal })
       const body = await responseBody(response)
-      if (requestSequence.current !== id) return
+      if (requestSequence.current[tab] !== id) return
 
       if (tab === 'images') {
         if (!Array.isArray(body.images)) throw new Error('The image history response was invalid.')
-        setImages({ status: 'ready', data: body.images as AiImageGeneration[] })
+        setImages({ status: 'ready', data: body.images as AiImageGeneration[], hasMore: body.hasMore === true, nextOffset: VIDEO_PAGE_SIZE, loadingMore: false })
       } else if (tab === 'videos') {
         if (!Array.isArray(body.videos)) throw new Error('The video history response was invalid.')
-        setVideos({ status: 'ready', data: body.videos as AiVideoGeneration[] })
+        setVideos({
+          status: 'ready',
+          data: body.videos as AiVideoGeneration[],
+          hasMore: body.hasMore === true,
+          nextOffset: VIDEO_PAGE_SIZE,
+          loadingMore: false,
+        })
       } else {
         if (!Array.isArray(body.generations)) throw new Error('The voice history response was invalid.')
-        setVoice({ status: 'ready', data: body.generations as AiVoiceGeneration[] })
+        setVoice({ status: 'ready', data: body.generations as AiVoiceGeneration[], hasMore: body.hasMore === true, nextOffset: VIDEO_PAGE_SIZE, loadingMore: false })
         setVoiceVersion((version) => version + 1)
       }
     } catch (error) {
-      if (requestSequence.current !== id) return
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        restore()
-        return
-      }
+      if (requestSequence.current[tab] !== id || (error instanceof DOMException && error.name === 'AbortError')) return
 
       if (tab === 'images') {
-        setImages({ status: 'error', data: imagesRef.current.data, error: errorMessage(error, 'Images could not be loaded.') })
+        setImages((previous) => ({ ...previous, status: 'error', error: errorMessage(error, 'Images could not be loaded.') }))
       } else if (tab === 'videos') {
-        setVideos({ status: 'error', data: videosRef.current.data, error: errorMessage(error, 'Videos could not be loaded.') })
+        setVideos((previous) => ({ ...previous, status: 'error', error: errorMessage(error, 'Videos could not be loaded.') }))
       } else {
-        setVoice({ status: 'error', data: voiceRef.current.data, error: errorMessage(error, 'Voice history could not be loaded.') })
+        setVoice((previous) => ({ ...previous, status: 'error', error: errorMessage(error, 'Voice history could not be loaded.') }))
       }
     } finally {
-      if (activeRequest.current?.id === id) activeRequest.current = null
+      if (activeRequests.current[tab]?.id === id) delete activeRequests.current[tab]
+    }
+  }, [])
+
+  const loadMore = useCallback(async (tab: LibraryTab) => {
+    const current = tab === 'images' ? imagesRef.current : tab === 'videos' ? videosRef.current : voiceRef.current
+    if (current.status !== 'ready' || !current.hasMore || current.loadingMore) return
+
+    activeRequests.current[tab]?.controller.abort()
+    const controller = new AbortController()
+    const id = ++requestSequence.current[tab]
+    activeRequests.current[tab] = { id, controller }
+    if (tab === 'images') setImages((previous) => ({ ...previous, loadingMore: true, loadMoreError: undefined }))
+    else if (tab === 'videos') setVideos((previous) => ({ ...previous, loadingMore: true, loadMoreError: undefined }))
+    else setVoice((previous) => ({ ...previous, loadingMore: true, loadMoreError: undefined }))
+
+    try {
+      const response = await fetch(`/api/media-library?type=${tab}&offset=${current.nextOffset}`, { signal: controller.signal })
+      const body = await responseBody(response)
+      if (requestSequence.current[tab] !== id) return
+      const key = tab === 'voice' ? 'generations' : tab
+      const next = body[key]
+      if (!Array.isArray(next)) throw new Error(`The ${tab} archive response was invalid.`)
+      const append = <T extends { id: string }>(previous: PaginatedLoadState<T>, items: T[]): PaginatedLoadState<T> => {
+        const existingIds = new Set(previous.data.map((item) => item.id))
+        return { ...previous, data: [...previous.data, ...items.filter((item) => !existingIds.has(item.id))], hasMore: body.hasMore === true, nextOffset: current.nextOffset + VIDEO_PAGE_SIZE, loadingMore: false }
+      }
+      if (tab === 'images') setImages((previous) => append(previous, next as AiImageGeneration[]))
+      else if (tab === 'videos') setVideos((previous) => append(previous, next as AiVideoGeneration[]))
+      else setVoice((previous) => append(previous, next as AiVoiceGeneration[]))
+    } catch (error) {
+      if (requestSequence.current[tab] !== id || (error instanceof DOMException && error.name === 'AbortError')) return
+      const patch = { loadingMore: false, loadMoreError: errorMessage(error, `More ${tab} could not be loaded.`) }
+      if (tab === 'images') setImages((previous) => ({ ...previous, ...patch }))
+      else if (tab === 'videos') setVideos((previous) => ({ ...previous, ...patch }))
+      else setVoice((previous) => ({ ...previous, ...patch }))
+    } finally {
+      if (activeRequests.current[tab]?.id === id) delete activeRequests.current[tab]
     }
   }, [])
 
@@ -173,28 +206,19 @@ export function MediaLibrary() {
   }, [activeTab, loadTab])
 
   useEffect(() => () => {
-    activeRequest.current?.controller.abort()
-    activeRequest.current = null
-    requestSequence.current += 1
+    Object.values(activeRequests.current).forEach((request) => request?.controller.abort())
+    activeRequests.current = {}
   }, [])
 
   const changeTab = (value: string) => {
-    const nextTab = value as LibraryTab
-    const request = activeRequest.current
-    if (request && request.tab !== nextTab) {
-      request.controller.abort()
-      request.restore()
-      activeRequest.current = null
-      requestSequence.current += 1
-    }
-    setActiveTab(nextTab)
+    setActiveTab(value as LibraryTab)
   }
 
   return (
     <div className="mx-auto w-full max-w-7xl">
       <div className="mb-6">
         <p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">Creative archive</p>
-        <h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Library</h1>
+        <h1 className="font-display text-3xl font-semibold text-foreground lg:text-5xl">Creative archive</h1>
         <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
           Review your latest generated images, videos, and voiceovers.
         </p>
@@ -218,15 +242,15 @@ export function MediaLibrary() {
 
         <TabsContent value="images" className="mt-6">
           <TabHeader tab="images" onRefresh={() => void loadTab('images')} />
-          <ImagesPanel state={images} onRetry={() => void loadTab('images')} />
+          <ImagesPanel state={images} onRetry={() => void loadTab('images')} onLoadMore={() => void loadMore('images')} />
         </TabsContent>
         <TabsContent value="videos" className="mt-6">
           <TabHeader tab="videos" onRefresh={() => void loadTab('videos')} />
-          <VideosPanel state={videos} onRetry={() => void loadTab('videos')} />
+          <VideosPanel state={videos} onRetry={() => void loadTab('videos')} onLoadMore={() => void loadMore('videos')} />
         </TabsContent>
         <TabsContent value="voice" className="mt-6">
           <TabHeader tab="voice" onRefresh={() => void loadTab('voice')} />
-          <VoicePanel key={voiceVersion} state={voice} onRetry={() => void loadTab('voice')} />
+          <VoicePanel key={voiceVersion} state={voice} onRetry={() => void loadTab('voice')} onLoadMore={() => void loadMore('voice')} />
         </TabsContent>
       </Tabs>
     </div>
@@ -294,12 +318,13 @@ function EmptyState({ children }: { children: string }) {
   )
 }
 
-function ImagesPanel({ state, onRetry }: { state: LoadState<AiImageGeneration[]>; onRetry: () => void }) {
+function ImagesPanel({ state, onRetry, onLoadMore }: { state: PaginatedLoadState<AiImageGeneration>; onRetry: () => void; onLoadMore: () => void }) {
   if (state.status === 'idle' || state.status === 'loading') return <LoadingState label="images" />
   if (state.status === 'error') return <ErrorState tab="images" message={state.error} onRetry={onRetry} />
   if (state.data.length === 0) return <EmptyState>No images yet.</EmptyState>
 
   return (
+    <div>
     <div data-testid="library-image-grid" className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
       {state.data.map((image) => (
         <article key={image.id}>
@@ -312,20 +337,32 @@ function ImagesPanel({ state, onRetry }: { state: LoadState<AiImageGeneration[]>
           />
           <p className="mt-2 line-clamp-2 text-xs text-foreground">{image.prompt}</p>
           <MediaStatus status={image.status} />
+          {image.sourceLabel && <p className="mt-1 text-xs text-muted-foreground">{image.sourceLabel}</p>}
         </article>
       ))}
+    </div>
+    <LoadMoreControl tab="images" state={state} onLoadMore={onLoadMore} />
     </div>
   )
 }
 
-function VideosPanel({ state, onRetry }: { state: LoadState<AiVideoGeneration[]>; onRetry: () => void }) {
+function VideosPanel({
+  state,
+  onRetry,
+  onLoadMore,
+}: {
+  state: PaginatedLoadState<AiVideoGeneration>
+  onRetry: () => void
+  onLoadMore: () => void
+}) {
   if (state.status === 'idle' || state.status === 'loading') return <LoadingState label="videos" />
   if (state.status === 'error') return <ErrorState tab="videos" message={state.error} onRetry={onRetry} />
   if (state.data.length === 0) return <EmptyState>No videos yet.</EmptyState>
 
   return (
-    <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-      {state.data.map((video) => {
+    <div>
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        {state.data.map((video) => {
         const active = video.status === 'pending' || video.status === 'processing' || video.status === 'downloading'
         return (
           <article key={video.id}>
@@ -339,9 +376,21 @@ function VideosPanel({ state, onRetry }: { state: LoadState<AiVideoGeneration[]>
                 }
               }}
             />
-            <div className="mt-2 flex min-h-6 items-center justify-between gap-3">
-              <MediaStatus status={video.status} />
-              {active && (
+            <div className="mt-2 flex min-h-11 items-center justify-between gap-3">
+              <div>
+                <MediaStatus status={video.status} />
+                {video.sourceLabel && <p className="text-xs text-muted-foreground">{video.sourceLabel}</p>}
+              </div>
+              {video.status === 'completed' && video.video_url ? (
+                <a
+                  href={video.video_url}
+                  download
+                  aria-label="Download video"
+                  className="inline-flex min-h-11 items-center px-2 text-sm font-semibold text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                >
+                  Download
+                </a>
+              ) : active && (
                 <Link href="/dashboard/ai-videos" className="text-sm font-semibold text-primary underline-offset-4 hover:underline">
                   Open Video
                 </Link>
@@ -349,17 +398,29 @@ function VideosPanel({ state, onRetry }: { state: LoadState<AiVideoGeneration[]>
             </div>
           </article>
         )
-      })}
+        })}
+      </div>
+      <LoadMoreControl tab="videos" state={state} onLoadMore={onLoadMore} />
     </div>
   )
 }
 
-function VoicePanel({ state, onRetry }: { state: LoadState<AiVoiceGeneration[]>; onRetry: () => void }) {
+function VoicePanel({ state, onRetry, onLoadMore }: { state: PaginatedLoadState<AiVoiceGeneration>; onRetry: () => void; onLoadMore: () => void }) {
   if (state.status === 'idle' || state.status === 'loading') return <LoadingState label="voice history" />
   if (state.status === 'error') return <ErrorState tab="voice" message={state.error} onRetry={onRetry} />
   if (state.data.length === 0) return <EmptyState>No voiceovers yet.</EmptyState>
 
-  return <VoiceHistoryList generations={state.data} voices={voices} showHeading={false} />
+  return <div><VoiceHistoryList generations={state.data} voices={voices} showHeading={false} /><LoadMoreControl tab="voice" state={state} onLoadMore={onLoadMore} /></div>
+}
+
+function LoadMoreControl({ tab, state, onLoadMore }: { tab: LibraryTab; state: PaginatedLoadState<unknown>; onLoadMore: () => void }) {
+  if (!state.hasMore && !state.loadMoreError) return null
+  return <>
+    {state.loadMoreError && <p role="alert" className="mt-4 text-sm text-destructive">{state.loadMoreError}</p>}
+    {state.hasMore && <button type="button" onClick={onLoadMore} disabled={state.loadingMore} className="mt-5 min-h-11 rounded-md border border-editorial-rule bg-card px-4 text-sm font-medium text-foreground transition-colors hover:border-editorial-ink/40 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+      {state.loadingMore ? `Loading more ${tab}…` : `Load more ${tab}`}
+    </button>}
+  </>
 }
 
 function MediaStatus({ status }: { status: string }) {

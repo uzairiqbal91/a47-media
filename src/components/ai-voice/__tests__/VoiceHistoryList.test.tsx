@@ -91,6 +91,7 @@ describe('VoiceHistoryList — phone pass (ENG-303 U10)', () => {
       'href',
       'https://signed.example/a.mp3'
     )
+    expect(document.querySelector('audio')?.parentElement).toHaveClass('min-w-0')
   })
 
   it('sizes the delete control for a thumb below the desktop breakpoint', () => {

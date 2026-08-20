@@ -2,8 +2,8 @@
  * Dashboard navigation — plain data, no React.
  *
  * Lives here rather than inside `NavSheetContent` (a `'use client'` module) so server-side
- * consumers — notably the Help Assistant's prompt assembly in `src/lib/help/knowledge-facts.ts`
- * — can read the live nav without dragging a client component across the boundary.
+ * consumers such as static Help content can read the live nav without dragging a client component
+ * across the boundary.
  *
  * Two-tier persona model (dashboard-consolidation, Jul 2026):
  *   - Every user sees `navItems`.
@@ -49,12 +49,9 @@ export const staffOnlyNavItems: readonly NavItem[] = [
   { label: 'Mission Control', href: '/mission-control', icon: LayoutDashboard },
 ]
 
-/** Home plus the four creator surfaces. Staff reach Mission Control via More. */
+/** Home and Library stay within thumb reach; creation tools and staff controls live in More. */
 export const PINNED_NAV_HREFS: readonly string[] = [
   '/dashboard',
-  '/dashboard/ai-images',
-  '/dashboard/ai-videos',
-  '/dashboard/ai-voice',
   '/dashboard/library',
 ]
 

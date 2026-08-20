@@ -16,9 +16,11 @@ Identify the register from the surface in focus. Both render the editorial palet
 
 A47 Media is the **agentic newsroom for digital publishers**. It runs a publisher's entire content operation on a team of six AI agents — monitoring sources, verifying facts, writing in the masthead's voice, producing every format (video, audio, text, graphics), and publishing everywhere. Source to verified, on-brand, multi-format story at **$0.20 each, with no editors in the loop**. An agency relationship with a software cost structure: the output of a 50-person newsroom at the headcount of two.
 
+> **Current product boundary (August 20, 2026):** Story Studio, Reels/Paper Explainer, and AI Avatars are retired and unsupported. Legacy routes and code may remain during removal, but these capabilities are not part of the product, must not be marketed or onboarded, and receive no feature support. Supported self-serve media tools are AI Videos, AI Images, and AI Voice.
+
 ## Users
 
-- **Product surface** — two tiers sharing one interface (split on `is_staff`). **Staff operators** run the agentic newsroom: monitoring news, managing client workspaces through Mission Control, and shipping multi-format content through the compliance gate. **Creator-tier users** reach for the self-serve AI studio tools (video, images, avatars, story, reels) for ad-hoc work. Both are power users who need efficiency, speed, and control; the interface should make them feel **in command of a sophisticated newsroom**, not babysitting a tool.
+- **Product surface** — two tiers sharing one interface (split on `is_staff`). **Staff operators** run the agentic newsroom: monitoring news, managing client workspaces through Mission Control, and shipping multi-format content through the compliance gate. **Creator-tier users** reach for the supported self-serve AI studio tools (video, images, and voice) for ad-hoc work. Both are power users who need efficiency, speed, and control; the interface should make them feel **in command of a sophisticated newsroom**, not babysitting a tool.
 - **Marketing surface** — publishers, editors-in-chief, and investors evaluating A47. They buy from operators they can see and customers they can name. They read like editors, not like SaaS buyers.
 
 ## Brand Personality

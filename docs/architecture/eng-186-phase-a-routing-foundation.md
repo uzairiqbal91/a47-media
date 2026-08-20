@@ -1,5 +1,7 @@
 # ENG-186 Phase A: Mission Control Routing Foundation
 
+> **Retirement note — August 20, 2026:** `paper_explainer` and `avatar` are retired, unsupported route values pending safe removal. `single_scene` and `multi_scene_storyboard` remain supported agent-native video routes; `multi_scene_storyboard` is distinct from the retired Story Studio dashboard/domain. Treat this document as architecture history wherever it discusses the two retired values.
+
 Date: 2026-07-27
 
 ## Decision

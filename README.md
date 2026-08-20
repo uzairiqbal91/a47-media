@@ -1,8 +1,10 @@
 # A47 Media Workbench
 
-*Last Updated: July 24, 2026*
+*Last Updated: August 20, 2026*
 
-The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. Alongside the agentic newsroom sit a set of **self-serve AI studio tools** (video, images, avatars, story, reels) any signed-in user can drive directly.
+The **agentic newsroom for digital publishers**. A47 runs a publisher's content operation on a team of AI agents — source to verified, on-brand, multi-format story (video, audio, text, graphic) in the masthead's voice via the "House Lens" brand-voice system, with no editors in the loop. The supported self-serve generation tools are **AI Videos, AI Images, and AI Voice**.
+
+> **Product retirement — August 20, 2026:** Story Studio, Reels (including Paper Explainer), and AI Avatars are retired and unsupported. Their routes, jobs, tables, provider integrations, and documentation remain temporarily as legacy implementation detail pending code and data removal. Do not onboard users, route new product work to them, fix or extend them as features, or describe them as part of the current product. Only incident containment, data preservation, security work, and removal work are in scope.
 
 **Stack**: Next.js 16 (App Router) + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
@@ -32,14 +34,12 @@ A47 is **two products sharing one editorial design system** (see [PRODUCT.md](PR
 - **Marketing site** (`src/app/(marketing)/**`) — serves `a47media.com`: homepage, how-it-works, solutions, customers, company, investors, legal.
 - **Product** — gated behind auth, split into two tiers by the `publishers.is_staff` flag (dashboard-consolidation refactor, Jul 2026 — the old `full_platform_access` flag is dormant):
 
-  **Creator tier (every signed-in user)** — self-serve AI studio tools for ad-hoc work:
+  **Creator tier (every signed-in user)** — supported self-serve AI studio tools for ad-hoc work:
   | Tool | Route |
   |---|---|
   | AI Videos (multi-provider T2V/I2V/R2V) | `/dashboard/ai-videos` |
   | AI Images (multi-model T2I) | `/dashboard/ai-images` |
-  | AI Avatars (talking-head) | `/dashboard/ai-avatars` |
-  | Story Studio (idea → multi-shot vertical film) | `/dashboard/story-studio` |
-  | Reels (UGC / paper-explainer) | `/dashboard/reels` |
+  | AI Voice | `/dashboard/ai-voice` |
   | Settings, Help, Notifications | `/dashboard/settings`, `/dashboard/help`, `/dashboard/notifications` |
 
   **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
@@ -52,7 +52,7 @@ A47 is **two products sharing one editorial design system** (see [PRODUCT.md](PR
 
 Workspace access follows **one predicate** — `created_by = actor OR is_staff(actor)` — for both reads and writes (see the Workspace Model note in CLAUDE.md).
 
-> **Retired surfaces** (kept as redirect stubs so bookmarks don't 404): `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/templates` + `/dashboard/video-templates` → `/dashboard/handbook`; `/dashboard/history` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), and Brand RAG (`src/lib/rag`, `/api/rag/*`). **The standalone podcast surface is NOT removed**: the ENG-243 retirement (#524) was reverted by team direction — `/dashboard/podcasts` and `/api/podcasts/*` are live, and the podcast generate route reads the lens through the shared lens assembly (R27 · #533). The pipeline's **audio formats** — Audio Short, Audio Essay and Podcast (2-person) — are live content-pipeline formats separate from that page.
+> **Retired and unsupported, with legacy code still present:** `/dashboard/ai-avatars`, `/dashboard/story-studio`, and `/dashboard/reels`. They are not supported product surfaces even if a route remains reachable. Existing redirect stubs remain: `/dashboard/create` (the 6-step content wizard, #370) → `/dashboard/ai-videos`; `/dashboard/brand-rag` (cross-client leak) → `/dashboard`; `/dashboard/templates` + `/dashboard/video-templates` → `/dashboard/handbook`; `/dashboard/history` → `/mission-control`; the top-level Clients roster → `/mission-control`; dashboard-level Automations → `/dashboard/ai-videos` (automations now live inside each client workspace). **Fully removed**: the Figma template engine, the standalone House Lens UI (the lens *data model* lives on in client workspaces), and Brand RAG (`src/lib/rag`, `/api/rag/*`). **The standalone podcast surface is NOT removed**: the ENG-243 retirement (#524) was reverted by team direction — `/dashboard/podcasts` and `/api/podcasts/*` are live, and the podcast generate route reads the lens through the shared lens assembly (R27 · #533). The pipeline's **audio formats** — Audio Short, Audio Essay and Podcast (2-person) — are live content-pipeline formats separate from that page.
 
 ---
 
@@ -64,7 +64,8 @@ src/
 │   ├── (marketing)/        # a47media.com — homepage, solutions, how-it-works, customers, investors, legal
 │   ├── auth/               # login, sign-up, password reset, OAuth callbacks
 │   ├── dashboard/          # Creator studio tools + staff client-detail routes
-│   │   ├── ai-videos/ ai-images/ ai-avatars/ story-studio/ reels/   # studio tools
+│   │   ├── ai-videos/ ai-images/ ai-voice/   # supported studio tools
+│   │   ├── ai-avatars/ story-studio/ reels/  # retired legacy surfaces pending removal
 │   │   ├── clients/[workspaceId]/   # staff: master/sample/qa lens, approvals, compliance
 │   │   ├── handbook/ help/ settings/ notifications/ articles/
 │   │   └── (redirect stubs: create, brand-rag, templates, history, automations)
@@ -78,7 +79,8 @@ src/
 │   ├── compliance/         # approval queue, config form
 │   ├── workspace/          # WorkspaceTabs, persistent ChatPanel, content feed
 │   ├── automations/        # workspace-scoped automation cards + create dialog
-│   ├── ai-videos/ ai-images/ ai-avatars/ story-studio/ reels/
+│   ├── ai-videos/ ai-images/ ai-voice/
+│   ├── ai-avatars/ story-studio/ reels/ # retired legacy components
 │   ├── marketing/editorial/  # editorial component library (marketing surface)
 │   ├── articles/ help/ handbook/
 │   └── ui/                 # shadcn/ui (new-york) primitives
@@ -87,7 +89,7 @@ src/
 │   ├── agent/              # agentic tool executors, tool-policy, agent video pipeline
 │   ├── automation/         # agent-driven automation engine (orchestrator, scheduler, selectors, notify)
 │   ├── lens/               # lens data model (parser, QA templates, types)
-│   ├── story-studio/ reel/ # feature domain logic
+│   ├── story-studio/ reel/ # retired legacy domain logic pending removal
 │   ├── credits/            # deduct/refund RPCs + constants
 │   ├── workspace/          # resolveWorkspaceActor (the single access predicate)
 │   ├── net/                # safe-fetch SSRF guard
@@ -127,9 +129,8 @@ README.md    # this file
 |---|---|
 | `agent` | Per-workspace agentic chat — conversations, messages, active runs |
 | `automations` | Automation CRUD, run, toggle, run history |
-| `ai-videos` / `ai-images` / `ai-avatars` | Studio generation CRUD, uploads, enhance/refine |
-| `story-studio` | Projects/episodes/scenes/shots — briefs, beats, scripts, storyboards, keyframes, renders, narration |
-| `reels` | UGC reels — plan, from-url, paper-explainer, still approval, handover |
+| `ai-videos` / `ai-images` / `ai-voice` | Supported studio generation CRUD, uploads, enhance/refine |
+| `ai-avatars` / `story-studio` / `reels` | **Retired legacy APIs** pending safe removal; unsupported except for incident containment, data preservation, security, and removal work |
 | `clients` | Client-workspace mgmt — brand research, editorial guidelines, master/sample/QA lens versioning, compliance config |
 | `compliance` | Compliance queue + per-piece submit/approve/reject/retract |
 | `content-feed` / `feed` | Workspace content feed — detail, publish, review, regenerate |
@@ -158,12 +159,12 @@ README.md    # this file
 - **Source verification + claim check** (ENG-90, Jul 2026) — verify-before-writer research, a server-managed `content_class` publish gate that refuses unverified factual pieces, and a publish-time claim check judging the shipping body (fail-closed; `CLAIM_CHECK_ENABLED` kill switch).
 - **Source-photo heroes** — article hero images use real source photos with a per-client watermark (no AI-generated heroes).
 
-**Self-serve AI studio** (every user):
+**Supported self-serve AI studio** (every user):
 - **AI Videos** — multi-provider T2V/I2V/R2V (Seedance 2.0, Wan 2.7, HappyHorse 1.0, Gemini Omni Flash) with credit billing and webhook + polling reconciliation.
 - **AI Images** — multi-model T2I (Seedream 5.0 + Pro, GPT Image 2 via OpenRouter) with reference uploads and aspect-ratio config.
-- **AI Avatars** — script → 9:16 talking-avatar video via HeyGen, voiced by ElevenLabs.
-- **Story Studio** — idea → brief → beats → scenes → references → shots → narrated, assembled vertical film with auto-routed video models.
-- **Reels** — script/URL → 9:16 reel (presenter ad, faceless, or paper-explainer) finished via a local ffmpeg handover.
+- **AI Voice** — supported voice-generation surface.
+
+**Retired legacy media:** AI Avatars, Story Studio, and Reels/Paper Explainer are unsupported and excluded from the product. Their code and data structures remain only until safe removal.
 
 **Platform**:
 - **Credit system** — atomic upfront deduction (Postgres RPC), idempotent refunds, cap-and-reconcile billing, Realtime balance sync.
@@ -177,7 +178,7 @@ README.md    # this file
 
 ## 🗄️ Database (Supabase / Postgres)
 
-**Key tables**: `publishers` (accounts; `is_staff` gates the staff tier), `lenses` / `lens_versions` (brand voice), `client_workspaces` (onboarding lifecycle), `news` (editorial + user-searched articles), `runs` / `artifacts` / `content_outputs` (generation pipeline), `content_output_posts` + `social_connections` (publishing), `ai_video_generations` / `ai_image_generations` (studio), `story_*` (Story Studio), `ugc_reels` (reels), `compliance_pieces` + audit tables (regulated), `credits`, `automations`, `notifications`.
+**Key tables**: `publishers` (accounts; `is_staff` gates the staff tier), `lenses` / `lens_versions` (brand voice), `client_workspaces` (onboarding lifecycle), `news` (editorial + user-searched articles), `runs` / `artifacts` / `content_outputs` (generation pipeline), `content_output_posts` + `social_connections` (publishing), `ai_video_generations` / `ai_image_generations` (studio), `compliance_pieces` + audit tables (regulated), `credits`, `automations`, `notifications`. Legacy `story_*`, `ugc_reels`, and avatar-generation tables remain for retired features pending safe removal; their presence does not imply product support.
 
 **Patterns**: RLS on all tables (service role for admin ops); artifact versioning (`is_active`, `is_definitive`, `version_number`); pgvector on `feed_articles.embedding` + `feed_cluster_centroids.centroid`; several tables carry **server-managed columns** (onboarding status, approval attribution, generated-asset state) enforced at the DB boundary, not the app route. Many `story_*` and downloadable-template migrations are **hand-run** against production, then graduated onto the schema baseline — see CLAUDE.md before writing DDL.
 
@@ -208,7 +209,7 @@ TOS_ACCESS_KEY=
 TOS_SECRET_KEY=
 TOS_BUCKET=
 
-# Avatar / talking-head
+# Retired legacy avatar integration — retained only until safe removal
 HEYGEN_API_KEY=
 ELEVENLABS_API_KEY=
 

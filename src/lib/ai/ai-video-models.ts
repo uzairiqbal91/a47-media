@@ -1317,4 +1317,6 @@ export interface AiVideoGeneration {
   queue_position?: number | null
   parent_video_id?: string | null
   reupload_status?: 'pending' | 'uploading' | 'completed' | 'failed' | null
+  /** Present only in the unified Creative archive. */
+  sourceLabel?: string
 }

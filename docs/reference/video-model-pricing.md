@@ -3,6 +3,8 @@
 **Last updated:** 2026-07-31 (Kling + Seedance 2.0 added, ENG-205)
 **Sources:** BytePlus ModelArk pricing page (token-based), Alibaba Cloud DashScope pricing page, Kling rate card (`kling.ai/document-api/pricing/base/video`, cross-checked live 2026-07-31)
 
+> **Product boundary (August 20, 2026):** AI Videos remains supported. Story Studio, Reels/Paper Explainer, and AI Avatars are retired and unsupported; mentions of their routing, b-roll, margins, or competing avatar models below describe historical/legacy cost exposure pending removal, not current product offerings.
+
 ## API Costs (What We Pay)
 
 ### Seedance 1.5 Pro (BytePlus ModelArk — `seedance-1-5-pro-251215`)
@@ -165,7 +167,7 @@ applies — at 30fps the 720p rate would rise to ~$0.19/s):
   model that breaks the "1080p must cost ≤2× 720p" rule the 2-credit rate assumes; offering
   1080p would lose money at Pro and Enterprise ($0.37 cost vs $0.334 Enterprise revenue = −11%).
 - Margin at 720p: **40% Starter, 10% Enterprise** — the thinnest in the roster, and the
-  auto-route default for face-less Story Studio shots and reel b-roll. This is the margin
+  historical auto-route default for retired face-less Story Studio shots and retired reel b-roll. This is the legacy margin
   problem ENG-205 exists to fix.
 - Real/AI faces gated behind BytePlus Advanced Creation Rights ($14k/yr minimum + company
   KYC "High" + per-face QR verification) — `docs/reference/seedance-2-0-byteplus-tier-brief.md`.
@@ -220,7 +222,7 @@ Per-second cost at list ($0.14/unit) and margins at the resolution-only credit r
   (3.0+audio at 720p). A package consumed at 60% costs $0.21 per used unit and pushes that
   worst config negative. Buy sizes we expect to consume ≥70% of inside the validity window.
 - **Excluded**: 4K ($0.42/s — ~16% at Starter, negative at Enterprise; needs its own credit
-  rate); Kling Avatar ($0.056/s — duplicates HeyGen Avatar Studio); Kling 2.6/2.5-Turbo at
+  rate); Kling Avatar ($0.056/s — historically duplicated the now-retired HeyGen Avatar Studio); Kling 2.6/2.5-Turbo at
   $0.042/s (ENG-207 — half the price of 3.0, deserves its own evaluation).
 - No likeness licensing tier exists (unlike BytePlus) — enforcement is runtime moderation
   (error 1301). 0 refusals in 6 live face-bearing probes; block rate beyond n=6 unmeasured.
