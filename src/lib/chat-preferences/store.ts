@@ -15,26 +15,39 @@ function parseSource(value: unknown): ChatPreferenceSource {
   }
 }
 
+export function preferExplicitChatPreferences<T extends { source: ChatPreferenceSource }>(
+  rows: T[],
+  limit: number,
+): T[] {
+  const explicit = rows.filter((row) => row.source === 'explicit')
+  const rest = rows.filter((row) => row.source !== 'explicit')
+  return [...explicit, ...rest].slice(0, limit)
+}
+
 export async function loadChatPreferences(
   client: SupabaseClient,
   workspaceId: string,
   limit = PROMPT_LIMIT,
 ): Promise<Array<{ id: string; rule_text: string; signature: string; source: ChatPreferenceSource }>> {
+  const queryLimit = limit <= PROMPT_LIMIT ? Math.max(limit * 4, 32) : limit
   const { data, error } = await client
     .from('workspace_chat_preferences')
     .select('id, rule_text, signature, source')
     .eq('client_workspace_id', workspaceId)
     .order('created_at', { ascending: false })
-    .limit(limit)
+    .limit(queryLimit)
 
   if (error || !data) return []
 
-  return data.map((row) => ({
-    id: String(row.id),
-    rule_text: String(row.rule_text),
-    signature: String(row.signature),
-    source: parseSource(row.source),
-  }))
+  return preferExplicitChatPreferences(
+    data.map((row) => ({
+      id: String(row.id),
+      rule_text: String(row.rule_text),
+      signature: String(row.signature),
+      source: parseSource(row.source),
+    })),
+    limit,
+  )
 }
 
 export function formatChatPreferencesForPrompt(
@@ -175,19 +188,8 @@ export async function loadRecentUserMessages(
 
 /** Newest-created open threads. Caps Haiku calls on the Config scan. */
 export const WORKSPACE_PASSIVE_SCAN_CAP = 20
-/** Page size while walking a desk's open threads for overnight dream. */
-export const DREAM_CONVERSATION_PAGE = 100
-/** Safety ceiling per desk so one pipeline cannot unbounded-spend on distill. */
+/** Overnight dream: one query per desk, newest first. */
 export const DREAM_CONVERSATION_HARD_CAP = 200
-
-function mapConversationRows(
-  data: Array<{ id?: unknown; title?: unknown }> | null,
-): Array<{ id: string; title: string | null }> {
-  return (data ?? []).map((row) => ({
-    id: String(row.id),
-    title: row.title ? String(row.title) : null,
-  }))
-}
 
 export async function loadWorkspaceConversationsForNap(
   client: SupabaseClient,
@@ -203,37 +205,10 @@ export async function loadWorkspaceConversationsForNap(
     .limit(limit)
 
   if (error) throw error
-  return mapConversationRows(data)
-}
-
-/** Every open thread on a desk, newest first. Used by the per-workspace dream pipeline. */
-export async function loadOpenWorkspaceConversations(
-  client: SupabaseClient,
-  workspaceId: string,
-  cap = DREAM_CONVERSATION_HARD_CAP,
-): Promise<{ conversations: Array<{ id: string; title: string | null }>; capped: boolean }> {
-  const conversations: Array<{ id: string; title: string | null }> = []
-  let offset = 0
-  while (conversations.length < cap) {
-    const room = cap - conversations.length
-    const take = Math.min(DREAM_CONVERSATION_PAGE, room) + 1
-    const { data, error } = await client
-      .from('agent_conversations')
-      .select('id, title')
-      .eq('workspace_id', workspaceId)
-      .is('archived_at', null)
-      .order('created_at', { ascending: false })
-      .range(offset, offset + take - 1)
-    if (error) throw error
-    const rows = mapConversationRows(data)
-    if (rows.length === 0) break
-    const overflow = rows.length > room
-    conversations.push(...rows.slice(0, room))
-    if (overflow) return { conversations, capped: true }
-    if (rows.length < take) break
-    offset += rows.length
-  }
-  return { conversations, capped: false }
+  return (data ?? []).map((row) => ({
+    id: String(row.id),
+    title: row.title ? String(row.title) : null,
+  }))
 }
 
 export async function loadLatestWorkspaceConversationId(
@@ -246,19 +221,6 @@ export async function loadLatestWorkspaceConversationId(
   } catch {
     return null
   }
-}
-
-export function uniqueIdsInOrder(ids: Array<string | null | undefined>): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const raw of ids) {
-    if (!raw) continue
-    const id = String(raw)
-    if (seen.has(id)) continue
-    seen.add(id)
-    out.push(id)
-  }
-  return out
 }
 
 const WORKSPACE_PAGE = 1000

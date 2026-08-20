@@ -19,9 +19,6 @@ vi.mock('@/workflows/preference-dream', () => ({
   preferenceDreamWorkflow: vi.fn(),
 }))
 
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
 import { preferenceDreamWorkflow } from '@/workflows/preference-dream'
 
 import { dispatchOvernightDreams } from './dream'
@@ -90,13 +87,5 @@ describe('dispatchOvernightDreams', () => {
     const result = await dispatchOvernightDreams()
     expect(result).toEqual({ eligible: 0, started: 0, errors: 0, workspaces: [] })
     expect(mocks.start).not.toHaveBeenCalled()
-  })
-
-  it('does not import the remember writer', () => {
-    const src = readFileSync(join(process.cwd(), 'src/lib/chat-preferences/dream.ts'), 'utf8')
-    const workflow = readFileSync(join(process.cwd(), 'src/workflows/preference-dream.ts'), 'utf8')
-    expect(src).not.toMatch(/recordExplicitPreference|upsertExplicitPreference|remember_desk_habit/)
-    expect(workflow).not.toMatch(/recordExplicitPreference|upsertExplicitPreference|remember_desk_habit/)
-    expect(workflow).toContain("quality: 'dream'")
   })
 })

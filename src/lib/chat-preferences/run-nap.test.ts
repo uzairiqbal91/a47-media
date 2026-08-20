@@ -32,6 +32,7 @@ vi.mock('./store', async (importOriginal) => {
   }
 })
 
+import { DREAM_CONVERSATION_HARD_CAP } from './store'
 import { recordExplicitPreference, runPreferenceNap, scanWorkspacePassiveNap } from './run-nap'
 
 describe('runPreferenceNap', () => {
@@ -417,5 +418,10 @@ describe('runPreferenceNap', () => {
     expect(mocks.distillDreamPreference).toHaveBeenCalled()
     expect(mocks.distillPassivePreference).not.toHaveBeenCalled()
     expect(mocks.upsertExplicitPreference).not.toHaveBeenCalled()
+    expect(mocks.loadChatPreferences).toHaveBeenCalledWith(
+      expect.anything(),
+      '11111111-1111-4111-8111-111111111111',
+      DREAM_CONVERSATION_HARD_CAP,
+    )
   })
 })

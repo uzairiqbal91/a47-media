@@ -1,12 +1,17 @@
 import { z } from 'zod'
 
 import { scanWorkspacePassiveNap } from '@/lib/chat-preferences/run-nap'
-import { loadOpenWorkspaceConversations } from '@/lib/chat-preferences/store'
+import { DREAM_CONVERSATION_HARD_CAP, loadWorkspaceConversationsForNap } from '@/lib/chat-preferences/store'
 import { createServiceClient } from '@/lib/supabase/service'
 
 const preferenceDreamInputSchema = z.strictObject({
   workspaceId: z.string().uuid(),
   actorUserId: z.string().uuid(),
+})
+
+const conversationSchema = z.strictObject({
+  id: z.string().uuid(),
+  title: z.string().nullable(),
 })
 
 export type PreferenceDreamWorkflowInput = z.infer<typeof preferenceDreamInputSchema>
@@ -20,18 +25,21 @@ export interface PreferenceDreamWorkflowResult {
   errors: number
 }
 
-const conversationSchema = z.strictObject({
-  id: z.string().uuid(),
-  title: z.string().nullable(),
-})
-
 async function listDreamConversationsFromStep(workspaceId: string): Promise<{
   conversations: Array<{ id: string; title: string | null }>
   capped: boolean
 }> {
   'use step'
   const client = await createServiceClient()
-  return loadOpenWorkspaceConversations(client, workspaceId)
+  const listed = await loadWorkspaceConversationsForNap(
+    client,
+    workspaceId,
+    DREAM_CONVERSATION_HARD_CAP + 1,
+  )
+  return {
+    conversations: listed.slice(0, DREAM_CONVERSATION_HARD_CAP),
+    capped: listed.length > DREAM_CONVERSATION_HARD_CAP,
+  }
 }
 
 async function dreamConversationFromStep(input: {
@@ -46,13 +54,10 @@ async function dreamConversationFromStep(input: {
       workspaceId: input.workspaceId,
       actorUserId: input.actorUserId,
       dryRun: false,
-      conversations: [{ id: conversation.id, title: conversation.title }],
+      conversations: [conversation],
       quality: 'dream',
     })
-    return {
-      recorded: scan.keeps.length,
-      empty: scan.empty,
-    }
+    return { recorded: scan.keeps.length, empty: scan.empty }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'dream failed'
     console.error(
@@ -64,12 +69,9 @@ async function dreamConversationFromStep(input: {
 }
 
 /**
- * One durable pipeline per live desk. The 4-hour cron only starts this;
- * every open thread on this workspace runs here, not on a shared timer.
- *
- * New because: overnight dream used one Vercel invocation for every desk in
- * a slot; a slow desk could starve the rest. Chat already uses this
- * start-a-workflow shape (`preferenceNapWorkflow`).
+ * One durable pipeline per live desk. Cron only `start()`s this (returns
+ * immediately). Each open chat is its own step so one long thread cannot
+ * kill the rest of this desk. Remember / you-asked writes are not on this path.
  */
 export async function preferenceDreamWorkflow(
   input: PreferenceDreamWorkflowInput,

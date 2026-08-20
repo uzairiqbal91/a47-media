@@ -7,6 +7,7 @@ import {
   distillPassivePreference,
 } from './distill'
 import {
+  DREAM_CONVERSATION_HARD_CAP,
   insertDreamedPreference,
   loadChatPreferences,
   loadRecentUserMessages,
@@ -123,7 +124,7 @@ export async function scanWorkspacePassiveNap(input: {
   workspaceId: string
   actorUserId: string
   dryRun?: boolean
-  /** When set, scan these threads only (overnight dream). */
+  /** Durable dream steps pass one thread so a long desk does not share one step timeout. */
   conversations?: Array<{ id: string; title: string | null }>
   conversationLimit?: number
   /** Dream cron uses the stricter A47-work quality bar. */
@@ -144,7 +145,11 @@ export async function scanWorkspacePassiveNap(input: {
     capped = listed.length > limit
     conversations = listed.slice(0, limit)
   }
-  const existing = await loadChatPreferences(client, input.workspaceId)
+  const existing = await loadChatPreferences(
+    client,
+    input.workspaceId,
+    input.quality === 'dream' ? DREAM_CONVERSATION_HARD_CAP : undefined,
+  )
   const signatures = existing.map((pref) => pref.signature)
   const keeps: WorkspacePassiveScanKeep[] = []
   const threads: WorkspacePassiveScanThread[] = []

@@ -21,12 +21,9 @@ export interface OvernightDreamResult {
 }
 
 /**
- * Kick one durable dream pipeline per live desk. The cron must not scan
- * chats itself — each workspace owns its own Workflow DevKit run, which
- * then walks that desk's open threads. Dynamic: 6 desks today, 20 later,
- * still one `start()` each.
- *
- * New because: a shared 800s cron loop let one slow desk starve the others.
+ * Kick one durable dream pipeline per live desk. The cron only calls
+ * `start()` from `workflow/api` — it returns immediately and must not scan
+ * chats. Each workspace then runs `preferenceDreamWorkflow` on its own.
  */
 export async function dispatchOvernightDreams(): Promise<OvernightDreamResult> {
   const client = await createServiceClient()
@@ -42,20 +39,15 @@ export async function dispatchOvernightDreams(): Promise<OvernightDreamResult> {
         const run = await start(preferenceDreamWorkflow, [
           { workspaceId: owner.id, actorUserId: owner.created_by },
         ])
-        return { workspaceId: owner.id, runId: run.runId }
+        return run.runId
       }),
     )
-    for (let j = 0; j < settled.length; j++) {
-      const owner = batch[j]
-      const result = settled[j]
-      if (!owner || !result) continue
+    for (const [index, result] of settled.entries()) {
+      const owner = batch[index]
+      if (!owner) continue
       if (result.status === 'fulfilled') {
         started += 1
-        workspaces.push({
-          workspaceId: owner.id,
-          started: true,
-          runId: result.value.runId,
-        })
+        workspaces.push({ workspaceId: owner.id, started: true, runId: result.value })
         continue
       }
       errors += 1
@@ -66,10 +58,5 @@ export async function dispatchOvernightDreams(): Promise<OvernightDreamResult> {
     }
   }
 
-  return {
-    eligible: owners.length,
-    started,
-    errors,
-    workspaces,
-  }
+  return { eligible: owners.length, started, errors, workspaces }
 }
