@@ -6,7 +6,7 @@
  * Status values: submitted (→ pending), processing, succeeded, failed
  */
 
-import { AI_VIDEO_MODELS, isSeedance2 } from '@/lib/ai/ai-video-models'
+import { AI_VIDEO_MODELS, isSeedance2, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
 import { parseSeedance25TotalTokens, type Seedance25InputTier } from '@/lib/ai/seedance-2-5-pricing'
 
 // ============================================================
@@ -157,12 +157,18 @@ export async function submitSeedance2Job(
   const apiKey = apiKeyOverride || process.env.BYTEPLUS_MODELARK_API_KEY || process.env.ARK_API_KEY || process.env.BYTEPLUS_API_KEY
   if (!apiKey) throw new Error('BYTEPLUS_MODELARK_API_KEY / BYTEPLUS_API_KEY not configured')
 
-  const content = buildSeedance2Content(prompt, options.references ?? [])
+  const references = options.references ?? []
+  const content = buildSeedance2Content(prompt, references)
 
   const requestBody = JSON.stringify({
     model: modelId,
     content,
-    ratio: options.ratio,
+    // Last line of defence for the strict-frame constraint: every submit path funnels through
+    // here (API route, drain cron replaying a stored row, reel b-roll), so a caller that builds
+    // its own options can never reach BytePlus with a ratio the request shape forbids. The API
+    // route applies the SAME resolver before persisting, so the stored row and the wire agree —
+    // this call is the backstop, not the only application. Idempotent: adaptive → adaptive.
+    ratio: resolveStrictFrameRatio(modelId, options.ratio, references),
     duration: options.duration,
     resolution: options.resolution,
     generate_audio: options.generate_audio,

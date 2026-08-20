@@ -178,6 +178,38 @@ describe('POST /api/ai-videos persisted options', () => {
     expect(options.referenceUrls).toEqual([OWN('ref.png')])
   })
 
+  it('stores the strict-frame ratio that actually went to the provider', async () => {
+    const options = await storedOptions({
+      model: 'seedance-2-5',
+      options: {
+        ratio: '9:16',
+        references: [
+          { type: 'image', role: 'first_frame', url: OWN('first.png') },
+          { type: 'image', role: 'last_frame', url: OWN('last.png') },
+        ],
+      },
+    })
+
+    // BytePlus rejects an explicit ratio on a frame-pinned request, so `adaptive` is what gets
+    // submitted. Persisting the caller's 9:16 would make the row describe a request that was
+    // never sent — the history badge renders options.ratio verbatim and Try Again prefills it.
+    expect(options.ratio).toBe('adaptive')
+    expect((state.submitted[0] as Record<string, unknown>).ratio).toBe('adaptive')
+  })
+
+  it('keeps the caller ratio when no frame is pinned', async () => {
+    const options = await storedOptions({
+      model: 'seedance-2-5',
+      options: {
+        ratio: '9:16',
+        references: [{ type: 'image', role: 'reference_image', url: OWN('ref.png') }],
+      },
+    })
+
+    expect(options.ratio).toBe('9:16')
+    expect((state.submitted[0] as Record<string, unknown>).ratio).toBe('9:16')
+  })
+
   it('persists the same image alias the ownership guard checked', async () => {
     const options = await storedOptions({
       model: 'wan2.7-i2v',
