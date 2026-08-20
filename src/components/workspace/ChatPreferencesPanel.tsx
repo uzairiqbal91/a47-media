@@ -144,11 +144,11 @@ export function ChatPreferencesPanel({ workspaceId }: { workspaceId: string }) {
       </h2>
       <p className="font-sans text-xs text-muted-foreground mb-4">
         Desk habits saved from chat. Saying remember / from now on still saves immediately.
-        Every few messages a quiet pass may add a dreamed line. Every few hours a
-        background dream pass also looks across every live desk for high-quality
-        production habits (format, platform, length, language). Nothing is
-        auto-deleted — only you can remove a line. Custom Instructions above stays
-        the note you type yourself.
+        Every few messages a quiet pass may add a dreamed line. Every few hours
+        each live desk gets its own dream job, which walks that desk's open
+        chats for high-quality production habits (format, platform, length,
+        language). Nothing is auto-deleted — only you can remove a line. Custom
+        Instructions above stays the note you type yourself.
       </p>
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <Button

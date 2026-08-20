@@ -416,5 +416,6 @@ describe('runPreferenceNap', () => {
 
     expect(mocks.distillDreamPreference).toHaveBeenCalled()
     expect(mocks.distillPassivePreference).not.toHaveBeenCalled()
+    expect(mocks.upsertExplicitPreference).not.toHaveBeenCalled()
   })
 })

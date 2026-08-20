@@ -2,17 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import vercelConfig from '../../../../../vercel.json'
 
 const dreamMock = vi.fn(async () => ({
-  slot: 22,
-  eligible: 0,
-  workspaces: [],
-  scannedWorkspaces: 0,
-  recorded: 0,
+  eligible: 2,
+  started: 2,
   errors: 0,
-  truncated: false,
+  workspaces: [
+    { workspaceId: '11111111-1111-4111-8111-111111111111', started: true, runId: 'run-a' },
+    { workspaceId: '22222222-2222-4222-8222-222222222222', started: true, runId: 'run-b' },
+  ],
 }))
 
 vi.mock('@/lib/chat-preferences/dream', () => ({
-  runOvernightDream: () => dreamMock(),
+  dispatchOvernightDreams: () => dreamMock(),
 }))
 
 import { GET } from './route'
@@ -45,20 +45,14 @@ describe('GET /api/cron/preference-dream', () => {
     expect(dreamMock).not.toHaveBeenCalled()
   })
 
-  it('runs the overnight dream for the authenticated cron', async () => {
+  it('dispatches one dream pipeline per live desk', async () => {
     const response = await GET(req(`Bearer ${SECRET}`))
     const body = await response.json()
     expect(response.status).toBe(200)
     expect(dreamMock).toHaveBeenCalledTimes(1)
-    expect(body).toEqual({
-      slot: 22,
-      eligible: 0,
-      workspaces: [],
-      scannedWorkspaces: 0,
-      recorded: 0,
-      errors: 0,
-      truncated: false,
-    })
+    expect(body.eligible).toBe(2)
+    expect(body.started).toBe(2)
+    expect(body.workspaces).toHaveLength(2)
   })
 
   it('is registered as an every-4-hour Vercel cron', () => {
