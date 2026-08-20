@@ -793,12 +793,8 @@ describe('ChatPanel durable workflow integration', () => {
     expect(screen.getByTitle('Stop')).toBeInTheDocument()
   })
 
-  /**
-   * ENG-245 — the stream stays open (no `onFinish`) while the durable task has already died.
-   * Re-attach never runs. The poll has to notice `task: null` + a failed `latest` and take the
-   * spinner down, or Thinking lasts forever.
-   */
   it('stops Thinking when the durable task dies under a hung stream', async () => {
+    // Only fake setInterval — faking Date/Promise timers hangs the chat SDK.
     vi.useFakeTimers({ toFake: ['setInterval'] })
     try {
       mocks.sendMessages.mockImplementation(async () => {

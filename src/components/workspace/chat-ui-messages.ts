@@ -31,23 +31,10 @@ export const CONTENT_PRODUCING_TOOLS = new Set([
   'generate_video',
 ])
 
-function isRunningToolPart(part: UIMessage['parts'][number]): part is UIMessage['parts'][number] & {
-  state: string
-  toolCallId: string
-} {
-  return isToolUIPart(part) && RUNNING_TOOL_STATES.has(part.state)
-}
-
 /**
- * ENG-245 Cause B — a tool that never returned, then the model called the same tool again.
- *
- * The SDK keeps the first part at `input-available` forever, so the accordion shows two spinning
- * "Creating the content" rows. Mutating `chat.messages` does not hold: the next stream chunk
- * restores the original state. The projection is the seam that can close the first spinner on
- * every render without fighting the SDK.
- *
- * Later same-name (running or settled) supersedes an earlier running call. Different tools in
- * parallel are left spinning — research then generate is a real overlap, not a retry.
+ * A later call of the same tool name supersedes an earlier one that never returned.
+ * Mutating `chat.messages` does not hold — the next stream chunk restores `input-available`.
+ * Parallel *different* tools (research then generate) stay running.
  */
 export function supersededRunningToolCallIds(messages: readonly UIMessage[]): Set<string> {
   const tools: { id: string; name: string; running: boolean }[] = []
@@ -62,27 +49,17 @@ export function supersededRunningToolCallIds(messages: readonly UIMessage[]): Se
       })
     }
   }
+  const seenLater = new Set<string>()
   const superseded = new Set<string>()
-  for (let i = 0; i < tools.length; i++) {
-    if (!tools[i].running) continue
-    if (tools.slice(i + 1).some((later) => later.name === tools[i].name)) {
-      superseded.add(tools[i].id)
-    }
+  for (let i = tools.length - 1; i >= 0; i--) {
+    const tool = tools[i]
+    if (tool.running && seenLater.has(tool.name)) superseded.add(tool.id)
+    seenLater.add(tool.name)
   }
   return superseded
 }
 
-/**
- * ENG-245 — stop a live spinner the stream never settled.
- *
- * `all-failed`: the turn died. Every still-running tool becomes a failed row so the accordion
- * stops spinning, including a `generate_full_pipeline` that already wrote its article (the feed
- * is the source of truth for that; the step just has to leave `running`).
- *
- * `oldest-content-done`: an article (or other feed row) landed while a producing tool was still
- * `input-available`. Mark the oldest such step done — the user can see the piece; the stream
- * never said so. Returns the same array reference when nothing changed.
- */
+/** Settle live tool parts the stream never closed. Same array when nothing changed. */
 export function settleRunningToolParts(
   messages: readonly UIMessage[],
   mode: 'all-failed' | 'oldest-content-done',
@@ -92,7 +69,7 @@ export function settleRunningToolParts(
   const next = messages.map((message) => {
     let partsChanged = false
     const parts = message.parts.map((part) => {
-      if (!isRunningToolPart(part)) return part
+      if (!isToolUIPart(part) || !RUNNING_TOOL_STATES.has(part.state)) return part
       if (mode === 'all-failed') {
         partsChanged = true
         return { ...part, state: 'output-error', errorText: 'This step stopped before it finished.' }

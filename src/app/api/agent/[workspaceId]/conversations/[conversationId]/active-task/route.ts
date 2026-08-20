@@ -77,9 +77,8 @@ export async function GET(
     .maybeSingle()
   if (error) return Response.json({ error: 'Active task lookup failed' }, { status: 500 })
   if (!task) {
-    // ENG-245 — `task: null` used to mean "nothing to resume", which is still true. The chat also
-    // needs to know WHETHER the last turn died or finished, or a hung stream keeps Thinking after
-    // a successful save. `latest` is that terminal row; absent means this conversation never ran.
+    // `task: null` still means nothing to resume. `latest` is the terminal row so a hung stream
+    // can tell a finished save from a death.
     const { data: latest, error: latestError } = await service
       .from('agent_tasks')
       .select('id, status, last_error_code')

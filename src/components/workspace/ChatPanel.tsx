@@ -132,10 +132,12 @@ function formatRelativeTime(dateStr: string): string {
  */
 const MAX_STREAM_REATTACHES = 5
 
-/** How often to re-check whether the durable task is still alive (ENG-245). */
 export const ACTIVE_TASK_POLL_MS = 8_000
-/** Consecutive empty polls, after we have a task id, before the spinner is treated as a dead turn. */
 export const ACTIVE_TASK_GONE_POLLS = 2
+const DEAD_TURN_NOTICE =
+  "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going."
+const SLOW_TURN_NOTICE =
+  "This turn is taking too long. If the article already appeared in the feed, it's saved — you can keep going."
 
 interface PendingAttachment {
   id: string
@@ -368,7 +370,6 @@ export function ChatPanel() {
   const reattachCountRef = useRef(0)
   /** `handleTurnFinish` is defined above `loadActiveTask` and needs to call it. */
   const loadActiveTaskRef = useRef<((conversationId: string) => Promise<void>) | null>(null)
-  const settleDeadTurnRef = useRef<((notice: string) => void) | null>(null)
   const deadTurnHandledRef = useRef(false)
 
   const transport = useMemo(() => {
@@ -472,7 +473,6 @@ export function ChatPanel() {
     setPendingGeneration(false)
     appendNote(notice)
   }, [appendNote, setPendingGeneration])
-  settleDeadTurnRef.current = settleDeadTurn
 
   const handleTurnFinish = useCallback(async (
     { isAbort, finishReason }: { isAbort: boolean; finishReason?: string },
@@ -498,13 +498,10 @@ export function ChatPanel() {
       // it finished while we were disconnected, `loadActiveTask` finds no active task, clears the
       // spinner, and pulls the persisted messages in. Bounded, because a re-attach that cannot stop
       // is a poll: five reconnections cover ~25 minutes, far past any real turn. Past that bound a
-      // still-running spinner is the hang. A `waiting` turn ending its stream is the normal wait-card
-      // path — do not treat it as a death.
+      // still-running spinner is the hang. A `waiting` turn ending its stream is the wait-card path.
       if (reattachCountRef.current >= MAX_STREAM_REATTACHES) {
         if (activeTaskRef.current?.status !== 'waiting') {
-          settleDeadTurnRef.current?.(
-            "This turn is taking too long. If the article already appeared in the feed, it's saved — you can keep going.",
-          )
+          settleDeadTurn(SLOW_TURN_NOTICE)
         }
         return
       }
@@ -517,7 +514,7 @@ export function ChatPanel() {
     bumpFeedRefresh()
     refreshConversationsRef.current?.()
     await refreshPersistedMessages()
-  }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration])
+  }, [bumpFeedRefresh, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
 
   const chat = useChat({
     id: chatKey,
@@ -582,9 +579,7 @@ export function ChatPanel() {
     if (chat.status === 'streaming') setActiveTask(promoteDispatchingTask)
   }, [chat.status])
 
-  // Feed placeholder, derived from the same projection the operator sees — a superseded retry
-  // (first generate still `input-available` in the SDK, later generate already running) must not
-  // keep the placeholder up after the visible step has settled.
+  // Feed placeholder follows the visible steps, not the SDK's leftover `input-available` parts.
   useEffect(() => {
     const generating = messages.some((message) => {
       if (message.messageType !== 'tool_group') return false
@@ -599,13 +594,7 @@ export function ChatPanel() {
   const streamingRef = useRef(streaming)
   streamingRef.current = streaming
 
-  /**
-   * ENG-245 — a hung open stream never fires `onFinish`, so re-attach never runs. Poll the durable
-   * task while this conversation looks busy. Two empty reads after we have a task id means the turn
-   * left the active set; `latest.status` distinguishes a finished save from a death.
-   *
-   * Does NOT call `loadActiveTask` (that bumps `streamScopeRef` and would abort a live resume).
-   */
+  // Hung open streams never fire onFinish. Do not call loadActiveTask here — that aborts a live resume.
   useEffect(() => {
     if (!conversationId) return
     let cancelled = false
@@ -644,11 +633,9 @@ export function ChatPanel() {
           return
         }
         cancelled = true
-        settleDeadTurn(
-          "This turn stopped before it finished. If the article already appeared in the feed, it's saved — you can keep going.",
-        )
+        settleDeadTurn(DEAD_TURN_NOTICE)
       } catch {
-        // Next tick retries. A dead endpoint must not freeze the spinner by itself.
+        // Next tick retries.
       }
     }
     const timer = setInterval(() => { void poll() }, ACTIVE_TASK_POLL_MS)
@@ -658,8 +645,7 @@ export function ChatPanel() {
     }
   }, [conversationId, workspace.id, refreshPersistedMessages, setPendingGeneration, settleDeadTurn])
 
-  // Cause B: a feed INSERT (or any other bump) while a producing tool is still spinning means the
-  // piece landed and the stream never said so. Mark the oldest such step done.
+  // A feed INSERT while a producing tool is still spinning: the piece landed, the stream never said so.
   const seenFeedKeyRef = useRef(feedRefreshKey)
   useEffect(() => {
     if (feedRefreshKey === seenFeedKeyRef.current) return

@@ -117,11 +117,6 @@ describe('reconcileAgentTasks', () => {
     expect(results[0]).toMatchObject({ action: 'mirror_workflow_terminal', outcome: 'repaired' })
   })
 
-  /**
-   * ENG-245 — bind succeeded (`dispatching` / `workflow_bound`) but the run never started. The
-   * Workflow accessor can report `running` for an unknown status, which used to leave this row
-   * untouched forever and the chat on Thinking.
-   */
   it('fails a dispatching task that has not progressed past the Workflow bind', async () => {
     expect(DISPATCH_STUCK_AFTER_MS).toBe(2 * 60 * 1000)
     const deps = makeDeps([{

@@ -102,12 +102,9 @@ export interface ReconcileAgentTasksOptions {
 const DEFAULT_BATCH_SIZE = 25
 
 /**
- * ENG-245 — how long a task may sit at `dispatching` / `workflow_bound` after the Workflow bind
- * before it is a zombie, not a slow start. Bind itself is a CAS plus `start()`; if the run has not
- * reached `running` in this window, nothing in the turn will. Shorter than the 15-minute stranded
- * reaper because that reaper does not touch WorkflowAgent statuses at all.
- *
- * Local `next dev` restart after bind orphans the run until this fires (or the operator hits Stop).
+ * How long a task may sit at `dispatching` after Workflow bind before it is a zombie.
+ * Shorter than the 15-minute stranded reaper, which does not touch WorkflowAgent statuses.
+ * Local `next dev` restart after bind orphans the run until this fires (or Stop).
  */
 export const DISPATCH_STUCK_AFTER_MS = 2 * 60 * 1000
 
@@ -194,10 +191,7 @@ async function reconcileOne(
     }
   }
 
-  // ENG-245 — a bound run that never leaves `dispatching` is not "still starting". The Workflow
-  // status check above can report `running` for an unknown/missing accessor, which used to leave
-  // this row untouched forever. Age it to `failed` (not `needs_reconciliation`): the chat spinner
-  // hides terminal statuses and keeps spinning on `needs_reconciliation`.
+  // Age to `failed`, not `needs_reconciliation`: the chat spinner keeps spinning on the latter.
   if (
     task.status === 'dispatching'
     && isOlderThan(task.updatedAt, now, DISPATCH_STUCK_AFTER_MS)
