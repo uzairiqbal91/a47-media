@@ -123,13 +123,25 @@ export async function insertLensVersion(
     jsonPayload: Record<string, unknown>
     createdByUserId: string
     lensType: LensType
+    /**
+     * Extra row columns for THIS insert, merged under the fields above.
+     *
+     * Deliberately opaque: the master generator uses it to carry
+     * `writer_target_article_words` onto a regenerated version (ENG-317 R9), and this helper stays
+     * generic rather than learning about that column — sample and Q&A lenses have no such field,
+     * and a lens-type-specific branch here is a shared helper acquiring one caller's schema.
+     *
+     * Merged FIRST, so the identity fields below (`lens_id`, `is_current`, `lens_type`, …) cannot
+     * be overridden by a caller. Those are this helper's contract, not a parameter.
+     */
+    columns?: Record<string, unknown>
   }
 ): Promise<{
   versionId: string
   versionNumber: number
   jsonPayload: Record<string, unknown>
 }> {
-  const { lensId, jsonPayload, createdByUserId, lensType } = params
+  const { lensId, jsonPayload, createdByUserId, lensType, columns } = params
 
   const { error: updateError } = await client
     .from('lens_versions')
@@ -164,6 +176,7 @@ export async function insertLensVersion(
   const { data: inserted, error: insertError } = await client
     .from('lens_versions')
     .insert({
+      ...columns,
       lens_id: lensId,
       version_number: nextVersion,
       json_payload: jsonPayload,

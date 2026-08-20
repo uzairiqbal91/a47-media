@@ -8,6 +8,7 @@ import {
 } from './lens-persistence'
 import { validateMasterLensStructure } from './master-lens-validator'
 import { parseMasterMarkdown } from './master-lens-parser'
+import { targetToCarryForward } from './lens-target-carry-forward'
 
 /**
  * Business logic for `POST /api/clients/[workspaceId]/master-lens/generate` (U7).
@@ -129,7 +130,21 @@ export async function generateMasterLensForClient(
     createdByUserId: params.createdByUserId,
   })
 
+  // ENG-317 R9 / KTD6 — read the version being superseded BEFORE it is superseded, so the article
+  // length this publication writes to survives a regeneration.
+  //
+  // Without this, every regenerate silently reverted the workspace to "no stated length" and the
+  // storyboard went back to inventing one — the pre-ENG-310 behaviour, returning at the moment the
+  // new lens was promoted, with nothing on screen saying so. The band and the confirmation columns
+  // are deliberately NOT carried: they are attestations about prose this row does not contain.
+  const superseded = await readCurrentMasterVersionRow(client, lensId)
+
   await supersedeInFlightDraft(client, lensId)
+
+  const carriedTarget = await targetToCarryForward(client, {
+    lensId,
+    replacedVersion: superseded,
+  })
 
   // ─── Step 6: build hybrid json_payload + insert ───
   const jsonPayload: Record<string, unknown> = {
@@ -159,6 +174,7 @@ export async function generateMasterLensForClient(
     jsonPayload,
     createdByUserId: params.createdByUserId,
     lensType: 'master',
+    columns: { writer_target_article_words: carriedTarget },
   })
 
   return {
@@ -169,6 +185,31 @@ export async function generateMasterLensForClient(
     jsonPayload: version.jsonPayload,
     masterLensMd: aiOutput,
   }
+}
+
+/**
+ * The current master version's writer columns, or null when the lens has none yet.
+ *
+ * Best-effort by contract: a failed read resolves to null and the carry-forward then falls back to
+ * the in-force version. Raising here would fail a whole lens generation over a convenience.
+ */
+async function readCurrentMasterVersionRow(
+  client: SupabaseClient,
+  lensId: string,
+): Promise<Record<string, unknown> | null> {
+  const { data, error } = await client
+    .from('lens_versions')
+    .select('id, writer_target_article_words')
+    .eq('lens_id', lensId)
+    .eq('lens_type', 'master')
+    .eq('is_current', true)
+    .maybeSingle()
+
+  if (error) {
+    console.error('[master-lens-generator] current-version read failed', { lensId, error: error.message })
+    return null
+  }
+  return (data as Record<string, unknown> | null) ?? null
 }
 
 /**

@@ -415,6 +415,12 @@ The record of the external sources an agent consulted to produce a piece, surfac
 ### Internal publish
 The client-workspace publish action that runs the entire publish gate chain and flips a piece's Review status to published without posting to any external account — a deliberate dry run of everything except the outward call. It now sits alongside real external posting on the same client-workspace surface rather than standing in for it: the two are separate actions, and marking a piece published internally still posts nothing outward. An audit that reads the internal publish as proof no real publishing exists is misreading a gate as an absence.
 
+### Length target vs length band
+Two article-length numbers on a lens version with deliberately different powers. The **target** is what we ask the writer for — seeded from the client's own onboarding samples, it shapes the prompt and nothing else; no check ever reads it, and it is deliberately excluded from the confirmation write path because it claims nothing about who approved it. The **band** is the min/max the finished piece is checked against — confirmation-attributed, and the only thing a length violation can be measured from. A workspace with a target but no band produces articles nothing can judge for length; collapsing the two, or letting a check fall back to the target, would enforce a rule the client never confirmed.
+
+### Suggested band
+A length band computed from the target (±15%, bounds rounded to the nearest 25 words) and rendered on the writer-constraints card as a visually distinct suggestion for workspaces with no saved band. It enforces nothing and writes nothing until the operator edits or confirms it, at which point it becomes the real confirmation-attributed band. Confirming one arms a publish gate — a violating piece is saved but held from publishing once the length check runs — which is why the confirm surface states that consequence rather than treating the click as bookkeeping.
+
 ## Prompt safety
 
 ### Wrapper tag

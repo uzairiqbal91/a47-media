@@ -37,6 +37,7 @@ import { createServiceClient } from '@/lib/supabase/service'
 import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-client'
 import { recordConfirmedConstraints } from '@/lib/clients/lens-writer-constraints'
 import {
+  PLAUSIBLE_ARTICLE_WORDS,
   PLAUSIBLE_PARAGRAPH_SENTENCES,
   PLAUSIBLE_SENTENCE_WORDS,
 } from '@/lib/lens/writer-constraints'
@@ -264,6 +265,71 @@ describe('body validation', () => {
       max_paragraph_sentences: PLAUSIBLE_PARAGRAPH_SENTENCES.max,
     })
     expect(res.status).toBe(200)
+  })
+})
+
+/**
+ * ENG-317 U4 — the `target_article_words` branch, which shipped with zero coverage.
+ *
+ * The distinction worth a test more than any other here is ABSENT vs `null`. They are two different
+ * instructions to the same column: absent leaves the stored value alone, null clears it. Collapsing
+ * them would make every ordinary confirmation — someone ticking the voice rules and never touching
+ * length — silently wipe a target seeded from the client's own onboarding samples, on all 9 live
+ * workspaces, with a green suite.
+ */
+describe('body validation — the article-length target', () => {
+  const targetArg = () =>
+    (vi.mocked(recordConfirmedConstraints).mock.calls[0][1] as { targetArticleWords?: unknown })
+      .targetArticleWords
+
+  it('leaves the column ALONE when the field is absent — a plain confirm never wipes a seed', async () => {
+    const res = await post(VALID)
+
+    expect(res.status).toBe(200)
+    // `undefined`, not `null`. The helper's update spreads nothing for undefined, so the column is
+    // not named in the patch at all — which is the only shape that leaves a stored value standing.
+    expect(targetArg()).toBeUndefined()
+  })
+
+  it('clears the column on an explicit null — "this publication states no length" is an answer', async () => {
+    const res = await post({ ...VALID, target_article_words: null })
+
+    expect(res.status).toBe(200)
+    expect(targetArg()).toBeNull()
+  })
+
+  it('writes an in-bounds integer', async () => {
+    const res = await post({ ...VALID, target_article_words: 250 })
+
+    expect(res.status).toBe(200)
+    expect(targetArg()).toBe(250)
+  })
+
+  it('accepts the exact plausibility edges', async () => {
+    for (const edge of [PLAUSIBLE_ARTICLE_WORDS.min, PLAUSIBLE_ARTICLE_WORDS.max]) {
+      vi.mocked(recordConfirmedConstraints).mockClear()
+      const res = await post({ ...VALID, target_article_words: edge })
+      expect(res.status, String(edge)).toBe(200)
+      expect(targetArg()).toBe(edge)
+    }
+  })
+
+  it.each([
+    ['below the band', PLAUSIBLE_ARTICLE_WORDS.min - 1],
+    ['above the band', PLAUSIBLE_ARTICLE_WORDS.max + 1],
+    ['fractional', 250.5],
+    ['a numeric string', '250'],
+    ['a boolean', true],
+  ])('400 on %s, naming the constraint, and writes nothing', async (_label, value) => {
+    const res = await post({ ...VALID, target_article_words: value })
+
+    expect(res.status).toBe(400)
+    // Refused, not clamped or coerced — a clamped target is a number nobody chose reaching a prompt.
+    expect(recordConfirmedConstraints).not.toHaveBeenCalled()
+    const body = (await res.json()) as { error?: string }
+    expect(body.error).toMatch(
+      new RegExp(`target_article_words .*${PLAUSIBLE_ARTICLE_WORDS.min}.*${PLAUSIBLE_ARTICLE_WORDS.max}`),
+    )
   })
 })
 

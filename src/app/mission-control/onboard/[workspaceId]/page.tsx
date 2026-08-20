@@ -24,12 +24,16 @@ import {
 } from '@/lib/lens/approved-lens'
 import {
   deriveConstraintsFromLens,
+  seedTargetFromSampleAverage,
   NO_LENS_SENTINEL,
   type DerivedConstraints,
 } from '@/lib/lens/writer-constraints'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import type { ClientConfirmationState } from '@/components/clients/ClientConfirmationCard'
-import type { WriterConstraintsState } from '@/components/clients/WriterConstraintsCard'
+import type {
+  ArticleTargetState,
+  WriterConstraintsState,
+} from '@/components/clients/WriterConstraintsCard'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
@@ -270,6 +274,31 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // write is an unconditional UPDATE, so a failed read rendered as "not confirmed" would offer to
   // replace values a person already chose with numbers a regex guessed. `loadConfirmedConstraints`
   // never throws, so the page cannot be lost to it either.
+  /**
+   * ENG-317 R3 / KTD3 — the SEED, recomputed here from the sample lens already in hand.
+   *
+   * Server-side because the numbers live on the SAMPLE lens's payload, a row the writer-constraints
+   * card has no business fetching, and because the equality that drives the provenance label must
+   * be computed against the same arithmetic the 2026-08-16 backfill used — one helper, shared with
+   * the migration's band, rather than a second definition in a component.
+   *
+   * Null-safe on every step: a workspace with no sample lens, a payload with no measured average,
+   * or an average outside the plausibility band all resolve to "no seed", which renders as no
+   * provenance line and no target prefill rather than an invented number (AE5).
+   */
+  const sampleTargetSeed: ArticleTargetState['seed'] = (() => {
+    const payload = sampleLens?.jsonPayload
+    if (!payload) return null
+    const avgWords = seedTargetFromSampleAverage(
+      typeof payload.avg_words_per_sample === 'number' ? payload.avg_words_per_sample : null,
+    )
+    const sampleCount = typeof payload.sample_count === 'number' ? payload.sample_count : null
+    // BOTH numbers or neither: the label names a sample count, and "derived from null onboarding
+    // samples" is worse than saying nothing.
+    if (avgWords === null || sampleCount === null || sampleCount <= 0) return null
+    return { sampleCount, avgWords }
+  })()
+
   let writerConstraints: WriterConstraintsState = { ok: false }
   if (masterLens) {
     // `assembleLensText` THROWS `LensBudgetExceededError` for an over-budget lens document
@@ -340,6 +369,19 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         suggestion: prefillFromExtraction(suggestionSource, statedLimits),
         suggestedFields: suggestionSource?.derivedFields ?? [],
         statedLimits,
+        // ENG-317 R1/R3 — the stored target, its seed, and whether the two still agree.
+        //
+        // Threaded only on this arm, which is the arm where the read WORKED. The card keys its
+        // whole target surface on the presence of this prop: absent means it posts no
+        // `target_article_words` at all, so a failed read can never wipe a seeded value.
+        articleTarget: {
+          stored: read.targetArticleWords,
+          seed: sampleTargetSeed,
+          derivedFromSeed:
+            read.targetArticleWords !== null
+            && sampleTargetSeed !== null
+            && read.targetArticleWords === sampleTargetSeed.avgWords,
+        },
       }
     }
   } else {
@@ -416,6 +458,9 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       applied = {
         versionId: approved.version?.id ?? null,
         confirmationCoverage: resolved.confirmationCoverage,
+        // ENG-317 KTD4 — the band on the version generation actually judges against, so the
+        // band-arming warning describes what would really happen rather than what the draft says.
+        articleBand: resolved.articleLength ?? null,
       }
     }
   }

@@ -14,12 +14,17 @@ import type { ReactElement } from 'react'
 
 const classifyMock = vi.fn(async () => ({ state: 'never_approved' as string, guideline: null as unknown }))
 const loadApprovedMock = vi.fn(async () => ({ outcome: 'none', guideline: null }))
-const loadConfirmedConstraintsMock = vi.fn(async () => ({ status: 'confirmed', constraints: {} }))
+const loadConfirmedConstraintsMock = vi.fn(async () => ({
+  status: 'confirmed' as string,
+  constraints: {} as unknown,
+  targetArticleWords: null as number | null,
+}))
 const getCurrentLensVersionMock = vi.fn(async (_c: unknown, args: { lensType: string }) =>
-  args.lensType === 'master' ? masterLensFixture : null,
+  args.lensType === 'master' ? masterLensFixture : args.lensType === 'sample' ? sampleLensFixture : null,
 )
 
 let masterLensFixture: unknown = null
+let sampleLensFixture: unknown = null
 
 vi.mock('next/navigation', () => ({ redirect: vi.fn(), notFound: vi.fn() }))
 vi.mock('@/lib/brand/brand-identity', () => ({
@@ -54,9 +59,17 @@ vi.mock('@/lib/lens/approved-lens', () => ({
   findWorkspaceMasterLensId: async () => ({ ok: true, lensId: null, lensName: null }),
   resolveApprovedLensVersion: async () => ({ outcome: 'awaiting_promotion', version: null }),
 }))
-vi.mock('@/lib/lens/writer-constraints', () => ({
+vi.mock('@/lib/lens/writer-constraints', async (importOriginal) => ({
   deriveConstraintsFromLens: () => ({ derivedFields: [] }),
   NO_LENS_SENTINEL: 'NO_LENS',
+  // The REAL seed arithmetic, not a stub. This module's mock is an explicit export list (see the
+  // file header's landmine note), so a page importing a new derivation from here resolves
+  // `undefined` and throws at call time — but only on the fixture that reaches the call, which is
+  // exactly how a mocked dep silently disables a new code path. Importing the original keeps the
+  // provenance equality below checked against the arithmetic the migration used.
+  seedTargetFromSampleAverage: (
+    await importOriginal<typeof import('@/lib/lens/writer-constraints')>()
+  ).seedTargetFromSampleAverage,
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: async () => undefined }))
 vi.mock('@/components/mission-control/OnboardingFlow', () => ({
@@ -114,8 +127,92 @@ beforeEach(() => {
   loadApprovedMock.mockClear()
   loadConfirmedConstraintsMock.mockClear()
   classifyMock.mockResolvedValue({ state: 'never_approved', guideline: null })
-  loadConfirmedConstraintsMock.mockResolvedValue({ status: 'confirmed', constraints: {} })
   masterLensFixture = { versionId: 'v-1', versionNumber: 3, lensId: 'lens-1', jsonPayload: {} }
+  sampleLensFixture = null
+  loadConfirmedConstraintsMock.mockResolvedValue({
+    status: 'confirmed',
+    constraints: {},
+    targetArticleWords: null,
+  })
+})
+
+/** The card's own prop object, as the page hands it to `OnboardingFlow`. */
+async function articleTargetProp() {
+  const props = await renderPageProps()
+  const writerConstraints = props.writerConstraints as { state: Record<string, unknown> }
+  return (writerConstraints.state.articleTarget ?? null) as {
+    stored: number | null
+    seed: { sampleCount: number; avgWords: number } | null
+    derivedFromSeed: boolean
+  } | null
+}
+
+describe('onboard page — article-length target and its seed (ENG-317 U2)', () => {
+  it('recomputes the seed from the sample lens and reports it AGREES with the stored value (AE1)', async () => {
+    // xyz-2: six onboarding samples averaging 198 words, seeded by the 2026-08-16 backfill. The
+    // card renders "derived from 6 onboarding samples, avg 198 words" off exactly this.
+    sampleLensFixture = { versionId: 's-1', versionNumber: 1, lensId: 'sl-1', jsonPayload: { sample_count: 6, avg_words_per_sample: 198 } }
+    loadConfirmedConstraintsMock.mockResolvedValue({
+      status: 'confirmed',
+      constraints: {},
+      targetArticleWords: 198,
+    } as never)
+
+    expect(await articleTargetProp()).toEqual({
+      stored: 198,
+      seed: { sampleCount: 6, avgWords: 198 },
+      derivedFromSeed: true,
+    })
+  })
+
+  it('reports NO provenance once the stored value and the seed differ (AE1, second half)', async () => {
+    // An operator saved 250 over the seeded 198. The label deliberately goes silent rather than
+    // claiming an edited number was derived — the target carries no attribution columns, and a
+    // wrong label is worse than none.
+    sampleLensFixture = { versionId: 's-1', versionNumber: 1, lensId: 'sl-1', jsonPayload: { sample_count: 6, avg_words_per_sample: 198 } }
+    loadConfirmedConstraintsMock.mockResolvedValue({
+      status: 'confirmed',
+      constraints: {},
+      targetArticleWords: 250,
+    } as never)
+
+    const target = await articleTargetProp()
+    expect(target?.stored).toBe(250)
+    expect(target?.derivedFromSeed).toBe(false)
+    // …and the seed still travels: it is the target input's own prefill offer.
+    expect(target?.seed).toEqual({ sampleCount: 6, avgWords: 198 })
+  })
+
+  it('carries NO seed for a workspace with no sample lens at all (AE5)', async () => {
+    sampleLensFixture = null
+
+    expect(await articleTargetProp()).toEqual({ stored: null, seed: null, derivedFromSeed: false })
+  })
+
+  it('carries no seed when the sample average is outside the plausibility band (AE5)', async () => {
+    // ZZ Gate Test pasted whole reports and averages 4,240; Asad_test pasted fragments and averages
+    // 33. The backfill SKIPPED both rather than clamping, and this recompute must agree with it —
+    // a clamp would manufacture a confident target out of a test workspace's paste.
+    for (const avg of [33, 4240]) {
+      sampleLensFixture = { versionId: 's-1', versionNumber: 1, lensId: 'sl-1', jsonPayload: { sample_count: 3, avg_words_per_sample: avg } }
+      expect((await articleTargetProp())?.seed, String(avg)).toBeNull()
+    }
+  })
+
+  it('carries no seed when the payload states an average but no sample count', async () => {
+    // The label names a count. "derived from null onboarding samples" is worse than silence.
+    sampleLensFixture = { versionId: 's-1', versionNumber: 1, lensId: 'sl-1', jsonPayload: { avg_words_per_sample: 198 } }
+
+    expect((await articleTargetProp())?.seed).toBeNull()
+  })
+
+  it('threads NOTHING when the constraints read FAILED — a failed read must not wipe a target', async () => {
+    // The card keys its whole target surface on this prop's presence: absent means it posts no
+    // `target_article_words` at all, so nothing a failed read renders can clear a seeded value.
+    loadConfirmedConstraintsMock.mockResolvedValue({ status: 'read_failed', error: 'boom', targetArticleWords: null } as never)
+
+    expect(await articleTargetProp()).toBeNull()
+  })
 })
 
 describe('onboard page — guideline approval read (U2)', () => {

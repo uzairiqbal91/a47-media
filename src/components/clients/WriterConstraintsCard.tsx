@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import {
+  confirmingWouldArmArticleBand,
   confirmingWouldArmRequirements,
   validateWriterConstraintValues,
   type AppliedWriterConstraints,
@@ -19,6 +20,7 @@ import {
   type GuidelineCountableLimits,
 } from '@/lib/clients/guideline-countable-limits'
 import {
+  suggestedArticleWordBand,
   PLAUSIBLE_ARTICLE_WORDS,
   PLAUSIBLE_PARAGRAPH_SENTENCES,
   PLAUSIBLE_PARAGRAPH_WORDS,
@@ -56,6 +58,36 @@ import {
  */
 
 /**
+ * ENG-317 — everything the card needs to render and edit the article-length TARGET.
+ *
+ * Computed on the server and handed down whole (KTD3), because the seed comes from the SAMPLE
+ * lens's payload — a row this card has no business fetching. The one thing derived in the browser
+ * is the suggested band, from the draft target via the single shared formula, so a freshly typed
+ * target produces a live suggestion instead of a save-reload-re-enter loop.
+ *
+ * OPTIONAL on the state, like `statedLimits` beside it. Absent means "this page did not thread the
+ * target" — and the card then posts no `target_article_words` at all rather than posting null,
+ * because a mis-threaded prop must never wipe a seeded value.
+ */
+export interface ArticleTargetState {
+  /** The stored target on the version this card shows. Null = this publication states no length. */
+  stored: number | null
+  /**
+   * The seed recomputed from the CURRENT sample lens, or null when there is nothing to recompute
+   * (no sample lens, no measured average, or an average outside the plausibility band).
+   */
+  seed: { sampleCount: number; avgWords: number } | null
+  /**
+   * R3 — does the stored value still equal the recomputed seed?
+   *
+   * Computed on the page, not here, and deliberately a heuristic: an operator who re-types the
+   * exact seeded number gets the derived label. The alternative is an attribution column on a value
+   * that carries none by design, and a wrong label is worse than no label.
+   */
+  derivedFromSeed: boolean
+}
+
+/**
  * The read's THREE-way result (KTD7), plus the pre-fill.
  *
  * `{ ok: false }` means the read failed and we do not know whether a confirmation exists. That is
@@ -80,6 +112,8 @@ export type WriterConstraintsState =
        * — the card then behaves exactly as it did before this shipped.
        */
       statedLimits?: GuidelineCountableLimits | null
+      /** ENG-317 R1/R3 — the article-length target, its seed, and whether the two still agree. */
+      articleTarget?: ArticleTargetState
     }
   | { ok: false }
 
@@ -102,6 +136,88 @@ export interface WriterConstraintsCardProps {
   applied?: AppliedWriterConstraints | null
 }
 
+/**
+ * The R3 provenance line, as ONE string both the card and its tests read.
+ *
+ * A negative assertion that re-spells the sentence rots silently: the copy changes, the test still
+ * asserts the absence of a string nothing renders any more, and it stays green while the label
+ * leaks onto every edited target. `test-needles-must-derive-from-the-production-string` is the
+ * convention; this is the export it needs.
+ */
+export function articleTargetProvenanceLabel(seed: { sampleCount: number; avgWords: number }): string {
+  return `derived from ${seed.sampleCount} onboarding sample${seed.sampleCount === 1 ? '' : 's'}, avg ${seed.avgWords} words`
+}
+
+/**
+ * R7 — what confirming a word band ARMS, said before it is done.
+ *
+ * The honest tense matters and is the reason this sentence is not "is blocked from publishing": the
+ * length check does not run on almost any output yet (ENG-371), so a band confirmed today changes
+ * nothing until that lands. Claiming a live gate would be a lie in one direction; saying nothing
+ * would be the ENG-326 failure in the other — an operator ticking a box that later starts holding
+ * their client's work back.
+ *
+ * The writer currently overshoots its target by 7-23%, so day-one hold-backs are the expected
+ * outcome once the check runs, not a surprise. That is stated too.
+ */
+export const BAND_ARMING_CONSEQUENCE =
+  'Once the length check runs, an article outside this band is still saved but held back from '
+  + 'publishing until someone clears it. The writer currently runs 7-23% over target, so expect '
+  + 'held-back pieces on day one.'
+
+/**
+ * KTD7 — the target's own validator, deliberately NOT part of `validateWriterConstraintValues`.
+ *
+ * That validator's value shape is pinned by the confirmation-patch guard test: every key it returns
+ * must be a column `buildConfirmationPatch` writes. The target is explicitly the one column a
+ * confirmation does NOT write, so adding it there would either break the guard or route the target
+ * into the attributed patch — which is the whole distinction this feature rests on.
+ *
+ * Message shape matches the existing band errors ("X must be between MIN and MAX") so one form
+ * error line can carry either.
+ */
+export function validateTargetArticleWords(
+  raw: string,
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  if (raw.trim() === '') return { ok: true, value: null }
+  // `Number`, not `parseInt`, for the reason the four voice rules use it: `parseInt('250.5')` is
+  // 250, so an operator who typed a fraction would get a success toast for a number they never
+  // chose. `Number` keeps the refusal on the integer check below.
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+    return { ok: false, error: 'Target article words must be a whole number' }
+  }
+  if (parsed < PLAUSIBLE_ARTICLE_WORDS.min || parsed > PLAUSIBLE_ARTICLE_WORDS.max) {
+    return {
+      ok: false,
+      error: `Target article words must be between ${PLAUSIBLE_ARTICLE_WORDS.min} and ${PLAUSIBLE_ARTICLE_WORDS.max}`,
+    }
+  }
+  return { ok: true, value: parsed }
+}
+
+/**
+ * R10 — the target and the band contradicting each other, as a NON-blocking notice.
+ *
+ * Whichever number the operator meant, the other is stale: asking the writer for 700 words while
+ * capping the piece at 400 manufactures a violation on every single article. It does not block the
+ * save, because the operator may be mid-way through changing both and a refusal here would make the
+ * form impossible to get through in the natural order.
+ */
+export function targetOutsideBandWarning(
+  target: number | null,
+  band: { min: number | null; max: number | null },
+): string | null {
+  if (target === null) return null
+  if (band.min !== null && target < band.min) {
+    return `The target (${target}) is below the minimum article words (${band.min}) — every article would violate the band.`
+  }
+  if (band.max !== null && target > band.max) {
+    return `The target (${target}) is above the maximum article words (${band.max}) — every article would violate the band.`
+  }
+  return null
+}
+
 interface Draft {
   /**
    * The numerics are held as STRINGS while the operator types.
@@ -122,6 +238,14 @@ interface Draft {
   /** §15 U9 — the article word band. Empty string means "this publication states no length". */
   articleMinWords: string
   articleMaxWords: string
+  /**
+   * ENG-317 R1 — the article-length TARGET, the number the writer is asked to aim at.
+   *
+   * A string like every numeric above, and an empty box means "this publication states no length" —
+   * never a zero and never a house number. There is no house article length and there must not be
+   * one: it would be this system inventing the same figure the storyboard used to invent.
+   */
+  targetArticleWords: string
 }
 
 function draftFrom(state: WriterConstraintsState): Draft {
@@ -169,6 +293,12 @@ function draftFrom(state: WriterConstraintsState): Draft {
     // number nobody typed would be confirmed as the second.
     articleMinWords: values.articleMinWords === null ? '' : String(values.articleMinWords),
     articleMaxWords: values.articleMaxWords === null ? '' : String(values.articleMaxWords),
+    // From the TARGET prop, not from `values`: the target is not part of the confirmation, so it
+    // does not travel with the confirmed values or the extraction's suggestion. An absent prop and
+    // a null stored value both render an empty box; what tells them apart is the POST, which omits
+    // the field entirely when the prop was never supplied.
+    targetArticleWords:
+      state.ok && state.articleTarget?.stored != null ? String(state.articleTarget.stored) : '',
   }
 }
 
@@ -200,6 +330,31 @@ const CONFIRMED_STATUS_COPY: Record<WriterStatus, string> = {
   nothing_promoted:
     'Not in force yet — no version of this lens is promoted, so nothing generates from it at all. Promoting this version to Definitive is what puts these in effect.',
   unknown: 'Could not check which version the writer is currently generating from.',
+}
+
+/**
+ * ENG-317 U3.5 — the target's OWN promotion-state sentence, as a third table.
+ *
+ * A dedicated entry rather than a branch of the two tables below, and the plan left this call open.
+ * Those two are about the CONFIRMATION — which version a person vouched for — and the target is
+ * deliberately not part of any confirmation: it is a lens fact that carries no attribution. Wedging
+ * a target sentence into either would make one string answer two different questions, which is the
+ * exact shape that taught a case to one twin and not the other, three review rounds running.
+ *
+ * Keyed on the SAME `WriterStatus`, so adding a member still forces all three tables to answer.
+ */
+const TARGET_STATUS_COPY: Record<WriterStatus, string> = {
+  in_force: 'in force now — the writer is asked for this length.',
+  // Both "other" cases collapse ON PURPOSE: `applied` carries the promoted version's BAND (KTD4),
+  // not its target, so the honest sentence for either is the same one. Naming a promoted target we
+  // did not read would be a confident claim backed by evidence about a different row.
+  other_confirmed:
+    'saved on this draft version; in force after promotion. The writer currently uses whatever length the promoted version states.',
+  other_house:
+    'saved on this draft version; in force after promotion. The writer currently uses whatever length the promoted version states.',
+  nothing_promoted:
+    'saved on this draft version; no version of this lens is promoted, so nothing generates from it at all.',
+  unknown: 'saved on this version; we could not check which version the writer generates from.',
 }
 
 const UNCONFIRMED_STATUS_COPY: Record<WriterStatus, string> = {
@@ -257,6 +412,38 @@ export function WriterConstraintsCard({
    * exactly what it sent before).
    */
   const [armingAcknowledged, setArmingAcknowledged] = useState(false)
+  /**
+   * ENG-317 R7 / KTD4 — consent to ARMING a word band, separate from the structure tick.
+   *
+   * Two consequences, two ticks. Folding the band into the structure acknowledgment would put one
+   * checkbox in front of two different behaviours, which is how a consent prompt becomes a
+   * formality — the ENG-326 lesson pointed at itself.
+   */
+  const [bandArmingAcknowledged, setBandArmingAcknowledged] = useState(false)
+  /**
+   * R4 — has the operator touched a band box in THIS sitting?
+   *
+   * The suggestion must never overwrite or shadow a value someone typed, including one they typed
+   * and then cleared. Emptiness alone cannot tell "never filled in" from "just deleted", and only
+   * the first of those should be offered a suggestion.
+   */
+  const [bandTouched, setBandTouched] = useState(false)
+  /**
+   * The TARGET the server just persisted, held until `router.refresh()` delivers it as a prop.
+   *
+   * The save response cannot echo it back — the route returns the CONFIRMATION, and the target is
+   * deliberately not part of that (it carries no attribution). Without this the card would settle
+   * out of edit mode showing the pre-save number, and the provenance line beside it would describe
+   * that stale number: the operator saves 250 over a seeded 198 and is told their 198 is derived,
+   * for as long as the refetch takes.
+   *
+   * Version-tagged for the same reason `justConfirmed` is: a response landing after a re-generate
+   * is about a version this card no longer shows.
+   */
+  const [justSavedTarget, setJustSavedTarget] = useState<{
+    versionId: string
+    value: number | null
+  } | null>(null)
 
   /**
    * The confirmation the SERVER just persisted, held until `router.refresh()` delivers it as a prop.
@@ -300,6 +487,9 @@ export function WriterConstraintsCard({
     // A tick belongs to the version and the sitting it was given in. Carrying it across a
     // re-generate would arm a checker for prose the operator never saw (ENG-326 R11).
     setArmingAcknowledged(false)
+    setBandArmingAcknowledged(false)
+    setBandTouched(false)
+    setJustSavedTarget(null)
   }
 
   if (!lensId || !currentVersionId || currentVersionNumber == null) return null
@@ -403,10 +593,102 @@ export function WriterConstraintsCard({
    */
   const armingWouldStart = confirmingWouldArmRequirements(applied)
 
+  // ─── ENG-317: the article-length target ───
+
+  /**
+   * Absent means "this page did not thread the target", and the card then leaves the column alone
+   * entirely (see the POST body). A mis-threaded prop must never post null over a seeded value.
+   */
+  const articleTarget = state.articleTarget
+  const targetThreaded = articleTarget !== undefined
+  const targetParsed = validateTargetArticleWords(draft.targetArticleWords)
+
+  /**
+   * The target to DISPLAY: our own just-saved value while it is still newer than the prop.
+   *
+   * Same bridge as `justConfirmed` above and cleared the same way. The provenance line below is
+   * derived from whichever value this resolves to, so the label and the number can never describe
+   * different things.
+   */
+  const pendingTarget =
+    justSavedTarget && justSavedTarget.versionId === currentVersionId ? justSavedTarget : null
+  /**
+   * RELEASED the moment the refetch catches up.
+   *
+   * A bridge across one refresh, not a second store. `justConfirmed` beside it settles the same
+   * question with a `confirmedAt` comparison; the target has no timestamp, so the release condition
+   * is the prop simply agreeing with what we wrote. Without it, another operator's later change to
+   * the same version stays invisible behind this operator's own cache for as long as the card is
+   * mounted — round 1's stale-prop bug inverted into a stale-local-state bug.
+   */
+  if (pendingTarget && articleTarget && articleTarget.stored === pendingTarget.value) {
+    setJustSavedTarget(null)
+  }
+  const displayedTarget = pendingTarget ? pendingTarget.value : (articleTarget?.stored ?? null)
+  const targetSeed = articleTarget?.seed ?? null
+  /**
+   * R3 — the provenance line renders only while the stored target still equals the recomputed seed.
+   *
+   * The page computes that equality for the STORED value (KTD3). For a value we have just written
+   * and the refetch has not delivered, the same one-line comparison is made here against the same
+   * `seed.avgWords`, so the two cannot answer differently — and the label never describes a number
+   * that is no longer on screen.
+   */
+  const targetProvenance =
+    targetSeed && (pendingTarget ? pendingTarget.value === targetSeed.avgWords : articleTarget?.derivedFromSeed)
+      ? articleTargetProvenanceLabel(targetSeed)
+      : null
+
+  /**
+   * R4 — the derived band suggestion, offered only into genuinely empty band boxes.
+   *
+   * Three exclusions, and each is a value somebody chose: a SAVED band, a §15-stated prefill (the
+   * client's own written rule, which outranks a number derived from an average), and anything the
+   * operator typed this sitting. All three land in the draft fields, so a non-empty box is the
+   * common signal — `bandTouched` covers the one case emptiness cannot, a value typed and deleted.
+   *
+   * Derived from the DRAFT target, not the stored one (KTD3): typing a target and seeing its band
+   * appear is what makes this usable in one sitting instead of a save-reload-re-enter loop.
+   */
+  const bandBoxesEmpty =
+    draft.articleMinWords.trim() === '' && draft.articleMaxWords.trim() === ''
+  const bandSuggestion =
+    bandBoxesEmpty && !bandTouched && targetParsed.ok
+      ? suggestedArticleWordBand(targetParsed.value)
+      : null
+
+  /** The band the form is about to WRITE — what the arming question is really about. */
+  const draftBand = parsed.ok
+    ? { min: parsed.values.articleMinWords, max: parsed.values.articleMaxWords }
+    : { min: null, max: null }
+  const bandArmingWouldStart = confirmingWouldArmArticleBand(applied, draftBand)
+
+  /** R10 — the target and the band contradicting each other. Surfaced, never blocking. */
+  const targetBandConflict = targetParsed.ok
+    ? targetOutsideBandWarning(targetParsed.value, draftBand)
+    : null
+
+  /**
+   * The single form-error line (KTD7): the four voice rules' validator, then the target's.
+   *
+   * Merged rather than rendered twice, so an operator with two problems reads one sentence at a
+   * time and the button's disabled reason is never ambiguous.
+   */
+  const formError = !parsed.ok ? parsed.error : !targetParsed.ok ? targetParsed.error : null
+  const canSubmit =
+    formError === null
+    && !isSubmitting
+    && !(armingWouldStart && !armingAcknowledged)
+    && !(bandArmingWouldStart && !bandArmingAcknowledged)
+
   async function handleSubmit() {
     // The arming consent is re-checked here, not only on the button's `disabled`: a disabled button
     // is a UI affordance, and this is the write that arms a checker which can flag a client's work.
-    if (!parsed.ok || isSubmitting || (armingWouldStart && !armingAcknowledged)) return
+    // BOTH ticks, on the same reasoning — a band that holds a client's article back from publishing
+    // is exactly as consequential as the structure checker that flags it.
+    if (!parsed.ok || !targetParsed.ok || isSubmitting) return
+    if (armingWouldStart && !armingAcknowledged) return
+    if (bandArmingWouldStart && !bandArmingAcknowledged) return
     setIsSubmitting(true)
     try {
       const res = await fetch(
@@ -430,6 +712,16 @@ export function WriterConstraintsCard({
             research_posture: parsed.values.researchPosture,
             article_min_words: parsed.values.articleMinWords,
             article_max_words: parsed.values.articleMaxWords,
+            // ENG-317 KTD1 — the target rides the SAME confirm action, and the route writes it
+            // outside the attributed patch.
+            //
+            // Included only when the prop was threaded. Absent means this page never told the card
+            // what the stored target is, and posting `null` from that state would clear a seeded
+            // value on every unrelated confirm — the failure that made a target-only save path
+            // unnecessary in the first place. With the prop present, an empty box IS null: the
+            // operator cleared it, which is a real answer meaning "this publication states no
+            // length".
+            ...(targetThreaded ? { target_article_words: targetParsed.value } : {}),
           }),
           signal: AbortSignal.timeout(60_000),
         },
@@ -453,6 +745,14 @@ export function WriterConstraintsCard({
         setJustConfirmed({ versionId: currentVersionId, values: body.constraints })
       }
 
+      // The target has no echo in the response (the route returns the confirmation, which the
+      // target is deliberately not part of), so the card holds what it POSTED until the refetch
+      // lands — otherwise it settles out of edit mode showing the pre-save number with a provenance
+      // line describing it.
+      if (targetThreaded && currentVersionId) {
+        setJustSavedTarget({ versionId: currentVersionId, value: targetParsed.value })
+      }
+
       toast.success('Writing constraints confirmed')
       setEditing(false)
       router.refresh()
@@ -466,10 +766,20 @@ export function WriterConstraintsCard({
   const numberField = (
     id: string,
     label: string,
-    key: 'maxSentenceWords' | 'maxParagraphSentences' | 'maxParagraphWords' | 'openingSummaryBulletCount' | 'openingSummaryMaxWordsPerBullet' | 'articleMinWords' | 'articleMaxWords',
+    key: 'maxSentenceWords' | 'maxParagraphSentences' | 'maxParagraphWords' | 'openingSummaryBulletCount' | 'openingSummaryMaxWordsPerBullet' | 'articleMinWords' | 'articleMaxWords' | 'targetArticleWords',
     band: { min: number; max: number },
     /** Optional fields render a blank box for "no bound", never a zero or a house number. */
     optional = false,
+    /**
+     * ENG-317 R3 — an extra line under the bounds, for something true about THIS field's value.
+     *
+     * Currently one caller: the target's provenance line. A slot rather than a special-cased branch
+     * because the alternative is a second copy of this input markup, and two number inputs that
+     * drift is how a field acquires different disabled or bound behaviour by accident.
+     */
+    helperText: React.ReactNode = null,
+    /** Notified on every change, so a caller can tell "never filled in" from "typed and cleared". */
+    onEdited?: () => void,
   ) => (
     <div className="space-y-1">
       <label htmlFor={id} className="font-sans text-xs text-muted-foreground">
@@ -483,12 +793,16 @@ export function WriterConstraintsCard({
         max={band.max}
         value={draft[key]}
         // The raw string, unparsed. See the `Draft` docblock.
-        onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))}
+        onChange={(e) => {
+          onEdited?.()
+          setDraft((d) => ({ ...d, [key]: e.target.value }))
+        }}
         disabled={isSubmitting}
       />
       <p className="font-sans text-xs text-muted-foreground">
         {band.min}–{band.max}{optional ? ' · leave blank for none' : ''}
       </p>
+      {helperText}
     </div>
   )
 
@@ -612,6 +926,28 @@ export function WriterConstraintsCard({
         </p>
       )}
 
+      {/*
+        ENG-317 — the target, always visible, with its own promotion-state sentence.
+
+        Rendered from `displayedTarget`, which is our just-saved value until the refetch lands: the
+        card must never settle out of edit mode showing the pre-save number, and the provenance line
+        is derived from the same value so the two cannot describe different things.
+      */}
+      {targetThreaded ? (
+        <p className="font-sans text-sm text-muted-foreground">
+          {displayedTarget === null ? (
+            <>No target article length — the writer is asked for no length.</>
+          ) : (
+            <>
+              Target article length:{' '}
+              <strong className="text-foreground">{displayedTarget} words</strong> —{' '}
+              {TARGET_STATUS_COPY[writerStatus]}
+              {targetProvenance ? ` (${targetProvenance})` : ''}
+            </>
+          )}
+        </p>
+      ) : null}
+
       {editing ? (
         <div className="space-y-3 pt-1">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -667,6 +1003,46 @@ export function WriterConstraintsCard({
             )}
           </div>
           {/*
+            ENG-317 R1 — the TARGET, the number the writer is asked to aim at.
+            Rendered only when the page threaded the prop: without it the card cannot tell a null
+            stored value from a value it was never told about, and offering a box for the second
+            would post a clear over a seeded number.
+          */}
+          {targetThreaded ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {numberField(
+                'writer-target-article-words',
+                'Target article words',
+                'targetArticleWords',
+                PLAUSIBLE_ARTICLE_WORDS,
+                true,
+                <>
+                  {targetProvenance ? (
+                    <p className="font-sans text-xs text-muted-foreground">{targetProvenance}</p>
+                  ) : null}
+                  {/*
+                    The SEED offered back into an empty box (U3.1). A workspace regenerated before
+                    R9 landed lost its seeded target, and the authoritative number is one click away
+                    rather than a database query — applied by the operator, never auto-saved.
+                  */}
+                  {draft.targetArticleWords.trim() === '' && targetSeed ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((d) => ({ ...d, targetArticleWords: String(targetSeed.avgWords) }))
+                      }
+                      disabled={isSubmitting}
+                      className="font-sans text-xs text-foreground underline underline-offset-2"
+                    >
+                      Use {targetSeed.avgWords} ({articleTargetProvenanceLabel(targetSeed)})
+                    </button>
+                  ) : null}
+                </>,
+              )}
+            </div>
+          ) : null}
+
+          {/*
             §15 U9 — the article word band. Optional on BOTH bounds: a publication that states no
             length confirms none, and `validateArticleLength` then checks nothing. A house default
             here would refuse a client's article on a cap they never agreed to.
@@ -678,6 +1054,8 @@ export function WriterConstraintsCard({
               'articleMinWords',
               PLAUSIBLE_ARTICLE_WORDS,
               true,
+              null,
+              () => setBandTouched(true),
             )}
             {numberField(
               'writer-article-max-words',
@@ -685,8 +1063,51 @@ export function WriterConstraintsCard({
               'articleMaxWords',
               PLAUSIBLE_ARTICLE_WORDS,
               true,
+              null,
+              () => setBandTouched(true),
             )}
           </div>
+
+          {/*
+            R4/R5/R6 — the DERIVED band suggestion.
+
+            Visually distinct from a saved value (the dashed-border precedent from
+            `EditorialGuidelineFieldControl`) and inert until clicked: nothing is written, and an
+            unapplied suggestion is never posted. KTD2 is the reason it lives outside the draft —
+            the form posts the band fields unconditionally, so a prefilled suggestion would be
+            written by any unrelated confirm, as a band nobody chose.
+          */}
+          {bandSuggestion ? (
+            <div className="rounded-md border border-dashed border-amber-400 bg-amber-50/60 p-3">
+              <p className="font-sans text-xs text-amber-900">
+                No word band is set for this client. Suggested from the target:{' '}
+                <strong>
+                  {bandSuggestion.min}–{bandSuggestion.max} words
+                </strong>{' '}
+                (±15%, rounded to the nearest 25).
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setBandTouched(true)
+                  setDraft((d) => ({
+                    ...d,
+                    articleMinWords: String(bandSuggestion.min),
+                    articleMaxWords: String(bandSuggestion.max),
+                  }))
+                }}
+                disabled={isSubmitting}
+                className="mt-1.5 font-sans text-xs font-semibold text-amber-900 underline underline-offset-2"
+              >
+                Use this band
+              </button>
+            </div>
+          ) : null}
+
+          {/* R10 — the two numbers contradicting each other. Never blocks the save. */}
+          {targetBandConflict ? (
+            <p className="font-sans text-xs text-amber-700">{targetBandConflict}</p>
+          ) : null}
 
           {/*
             R5 / F3 — the client's own §15 disagreeing with what is currently in these boxes.
@@ -735,8 +1156,8 @@ export function WriterConstraintsCard({
             </select>
           </div>
 
-          {!parsed.ok ? (
-            <p className="font-sans text-sm text-amber-700">{parsed.error}</p>
+          {formError ? (
+            <p className="font-sans text-sm text-amber-700">{formError}</p>
           ) : null}
 
           {/*
@@ -758,8 +1179,15 @@ export function WriterConstraintsCard({
               <li>
                 A piece that breaks one gets one automatic fix attempt. If the fix would change any
                 fact, the piece is saved as written and flagged for a human to read — nothing is
-                thrown away, and nothing is blocked from publishing.
+                thrown away.
               </li>
+              {/*
+                R7 — the claim that used to close the bullet above ("and nothing is blocked from
+                publishing") was removed, not softened. It is a blanket statement about the whole
+                card, and a confirmed word band makes it false: once the length check runs, a piece
+                outside the band is held back. The two claims must never render together, so the
+                absolute one is gone and the band's consequence is stated where the band is armed.
+              */}
             </ul>
           </div>
 
@@ -786,16 +1214,40 @@ export function WriterConstraintsCard({
             </label>
           ) : null}
 
+          {/*
+            ENG-317 R7 / KTD4 — the SECOND tick, for the word band.
+
+            Its own predicate and its own box, deliberately stacked below the structure one rather
+            than merged: they arm different behaviours, and both can fire in the same sitting for
+            exactly the clients the operator sweep targets. Stacked, each consequence is read on its
+            own; merged, one tick would cover two things nobody read separately.
+
+            Shown only when the PROMOTED version — the one generation judges against — holds no
+            band and this form is about to write one. Re-confirming an already-banded client does
+            not ask again, on the same reasoning as the structure tick.
+          */}
+          {bandArmingWouldStart ? (
+            <label className="flex cursor-pointer items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3">
+              <input
+                type="checkbox"
+                checked={bandArmingAcknowledged}
+                onChange={(e) => setBandArmingAcknowledged(e.target.checked)}
+                disabled={isSubmitting}
+                className="mt-0.5 h-4 w-4 shrink-0"
+              />
+              <span className="font-sans text-xs text-amber-900">
+                I understand I am setting this client&rsquo;s first word band. {BAND_ARMING_CONSEQUENCE}
+              </span>
+            </label>
+          ) : null}
+
           <p className="font-sans text-xs text-muted-foreground">
             Confirming records these against v{currentVersionNumber}. Editing the lens later creates
             a new version, which starts unconfirmed.
           </p>
 
           <div className="flex gap-2">
-            <Button
-              onClick={handleSubmit}
-              disabled={!parsed.ok || isSubmitting || (armingWouldStart && !armingAcknowledged)}
-            >
+            <Button onClick={handleSubmit} disabled={!canSubmit}>
               {isSubmitting ? 'Saving…' : 'Confirm constraints'}
             </Button>
             <Button
@@ -808,6 +1260,8 @@ export function WriterConstraintsCard({
                 setDraft(draftFrom(effectiveState))
                 setEditing(false)
                 setArmingAcknowledged(false)
+                setBandArmingAcknowledged(false)
+                setBandTouched(false)
               }}
               disabled={isSubmitting}
             >
@@ -827,6 +1281,8 @@ export function WriterConstraintsCard({
             // Fresh consent per sitting (R11): a tick left over from an abandoned edit must never
             // arm a checker in the next one.
             setArmingAcknowledged(false)
+            setBandArmingAcknowledged(false)
+            setBandTouched(false)
           }}
           className="pt-1 font-sans text-sm text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground"
         >

@@ -127,15 +127,49 @@ Educate, signal taste, convert.
 | Conflicts resolved (samples won) | 2 |
 `
 
-// Minimal Supabase client stub — supersedeInFlightDraft fires an UPDATE chain;
-// we wire it to a no-op resolution so the test stays focused on generator
-// behaviour.
-function buildClient() {
+/**
+ * Minimal Supabase client stub.
+ *
+ * Two chains, because the generator issues two shapes: `supersedeInFlightDraft`'s UPDATE, and the
+ * ENG-317 read of the version being superseded (a SELECT with `.maybeSingle()`). `rows` seeds what
+ * that SELECT returns — the `writer_target_article_words` on the row about to be replaced.
+ *
+ * The DEFINITIVE lookup (`resolveApprovedLensVersion`, the carry-forward's fallback) runs through
+ * the same SELECT chain and is served by `definitiveRow`.
+ */
+function buildClient(
+  options: { currentRow?: Record<string, unknown> | null; definitiveRow?: Record<string, unknown> | null } = {},
+) {
+  const selectCalls: Array<Record<string, unknown>> = []
   const eq3 = vi.fn().mockResolvedValue({ data: null, error: null })
   const eq2 = vi.fn().mockReturnValue({ eq: eq3 })
   const eq1 = vi.fn().mockReturnValue({ eq: eq2 })
   const update = vi.fn().mockReturnValue({ eq: eq1 })
-  return { from: vi.fn().mockReturnValue({ update }) } as never
+
+  const makeSelect = () => {
+    // The chain answers `.eq()` any number of times, and `.maybeSingle()` decides which row this
+    // particular read was for: the resolver filters on `is_definitive`, the generator's own read on
+    // `is_current`.
+    const filters: Record<string, unknown> = {}
+    const chain: Record<string, unknown> = {}
+    chain.eq = vi.fn((column: string, value: unknown) => {
+      filters[column] = value
+      return chain
+    })
+    chain.maybeSingle = vi.fn(async () => {
+      selectCalls.push({ ...filters })
+      if (filters.is_definitive === true) {
+        return { data: options.definitiveRow ?? null, error: null }
+      }
+      return { data: options.currentRow ?? null, error: null }
+    })
+    return chain
+  }
+
+  const client = {
+    from: vi.fn().mockReturnValue({ update, select: vi.fn(() => makeSelect()) }),
+  } as never
+  return Object.assign(client as object, { __selectCalls: selectCalls }) as never
 }
 
 beforeEach(() => {
@@ -333,5 +367,103 @@ describe('generateMasterLensForClient', () => {
     expect(userPrompt).toContain('QA_CONTENT_MARKER')
     expect(userPrompt).toContain('Acme')
     expect(userPrompt).toContain('Andre')
+  })
+})
+
+/**
+ * ENG-317 R9 / KTD6 — the article-length target survives a REGENERATE.
+ *
+ * The defect: a fresh `lens_versions` row carries none of the `writer_*` columns, so the target
+ * seeded from a client's own onboarding samples silently died on the first regeneration. The
+ * workspace then generated with no stated length, which is exactly the pre-ENG-310 state where the
+ * storyboard invents a number — and nothing in the product said it had happened.
+ *
+ * Asserted on the GENERATOR path specifically. `master-lens-saver.test.ts` asserts the same on the
+ * markdown-save path, because there are two producers and fixing one is how a carry-forward ships
+ * half-working.
+ */
+describe('the target survives regeneration; attestations do not (R9, AE7)', () => {
+  function generate(client: never) {
+    vi.mocked(getCurrentLensVersion)
+      .mockResolvedValueOnce({ lensId: 'sample', versionId: 'sv', versionNumber: 1, jsonPayload: { sample_lens_md: '# s' } })
+      .mockResolvedValueOnce({ lensId: 'qa', versionId: 'qv', versionNumber: 1, jsonPayload: { qa_lens_md: '# q' } })
+    vi.mocked(callOpenRouter).mockResolvedValue(VALID_MASTER_MD)
+    return generateMasterLensForClient(client, {
+      workspaceId: WORKSPACE_ID,
+      workspaceName: 'Acme',
+      createdByUserId: USER_ID,
+      clientMetadata: CLIENT_META,
+    })
+  }
+
+  const insertedColumns = () =>
+    (vi.mocked(insertLensVersion).mock.calls[0][1] as { columns?: Record<string, unknown> }).columns
+
+  it('carries the replaced version’s target onto the new row (AE7)', async () => {
+    await generate(
+      buildClient({
+        currentRow: {
+          id: 'v-old',
+          writer_target_article_words: 700,
+          // Present on the row and deliberately NOT copied: a band is an attestation about prose
+          // this new row does not contain.
+          writer_article_min_words: 600,
+          writer_article_max_words: 800,
+          writer_constraints_confirmed_by_name: 'Andre',
+        },
+      }),
+    )
+
+    expect(insertedColumns()).toEqual({ writer_target_article_words: 700 })
+  })
+
+  it('carries NOTHING but the target — the omission is the decision', async () => {
+    await generate(
+      buildClient({ currentRow: { id: 'v-old', writer_target_article_words: 700, writer_article_max_words: 800 } }),
+    )
+
+    const columns = insertedColumns() ?? {}
+    expect(Object.keys(columns)).toEqual(['writer_target_article_words'])
+    // Named individually too, so a future `...priorRow` spread fails here rather than quietly
+    // forging a confirmation onto prose nobody read.
+    for (const forbidden of [
+      'writer_article_min_words',
+      'writer_article_max_words',
+      'writer_constraints_confirmed_at',
+      'writer_constraints_confirmed_by',
+      'writer_constraints_confirmed_by_name',
+    ]) {
+      expect(Object.keys(columns), forbidden).not.toContain(forbidden)
+    }
+  })
+
+  it('falls back to the IN-FORCE version when the replaced one holds no target', async () => {
+    // A draft created before the seed would otherwise launder a live target away the moment it is
+    // promoted: the workspace was generating on 700 and silently starts generating on nothing.
+    await generate(
+      buildClient({
+        currentRow: { id: 'v-draft', writer_target_article_words: null },
+        definitiveRow: { id: 'v-definitive', writer_target_article_words: 700 },
+      }),
+    )
+
+    expect(insertedColumns()).toEqual({ writer_target_article_words: 700 })
+  })
+
+  it('invents nothing when neither the replaced nor the in-force version states a length', async () => {
+    await generate(
+      buildClient({
+        currentRow: { id: 'v-draft', writer_target_article_words: null },
+        definitiveRow: { id: 'v-definitive', writer_target_article_words: null },
+      }),
+    )
+
+    expect(insertedColumns()).toEqual({ writer_target_article_words: null })
+  })
+
+  it('carries nothing on a FIRST generate, where there is no prior version at all', async () => {
+    await generate(buildClient({ currentRow: null, definitiveRow: null }))
+
+    expect(insertedColumns()).toEqual({ writer_target_article_words: null })
   })
 })

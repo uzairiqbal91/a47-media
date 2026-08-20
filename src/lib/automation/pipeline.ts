@@ -473,7 +473,10 @@ export async function generateStoryboardForRun(
   // text because the column measures ARTICLES; applying it to a carousel or a podcast would be the
   // same category error in the other direction. When nothing is left the field is dropped: a model
   // asked for a length with no answer available will supply one, and the only fix is to stop asking.
-  const storyboardLensLength = articleLengthPhrase(storyboardConstraints.targetArticleWords)
+  const storyboardLensLength = articleLengthPhrase(
+    storyboardConstraints.targetArticleWords,
+    storyboardConstraints.articleLength ?? null,
+  )
   const targetLength =
     intentLength
     || specDetails.duration
@@ -1285,12 +1288,21 @@ ${wrapUserContent('web_source', verifiedSet.text, MAX_MULTI_SOURCE_BODY_LENGTH)}
       // carries per-section word budgets, so "no fixed length" was overridden by an outline the
       // writer treated as the spec. Saying NOTHING leaves the storyboard as the only voice on
       // length, which is honest, and the storyboard no longer invents one (see its own comment).
-      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords)
+      //
+      // The CONFIRMED band is passed because it is what the finished piece is counted against
+      // (`articleBand` below, at the guideline check). Instructing a ±25% range and judging a ±15%
+      // one is two derivations of the same length disagreeing, which manufactures violations the
+      // writer was never asked to avoid.
+      const confirmedBand = writerConstraints.articleLength ?? null
+      const lensLengthPhrase = articleLengthPhrase(writerConstraints.targetArticleWords, confirmedBand)
+      const hasConfirmedBand = confirmedBand?.min != null || confirmedBand?.max != null
       const operatorWords = operatorWordTarget(intent)
       const lengthLine = operatorWords
         ? `Target length: about ${operatorWords} words.`
         : lensLengthPhrase
-          ? `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
+          ? hasConfirmedBand
+            ? `Target length: ${lensLengthPhrase} — the length this publication requires, and the piece is checked against it.`
+            : `Target length: ${lensLengthPhrase} — the length this publication actually writes.`
           : ''
 
       // The run already paid for angle selection + an intent-aware storyboard
