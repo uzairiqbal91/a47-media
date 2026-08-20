@@ -1084,7 +1084,6 @@ Unsupported; paths remain documented only for incident containment, data preserv
 - `/src/app/api/webhook/{byteplus-video,apify,n8n-images,n8n-callback,stripe}` — provider callbacks
 - `/src/app/api/v1/clients/[workspaceId]/master-lens.md/route.ts` — public master-lens export (`MASTER_LENS_EXPORT_TOKEN`)
 - `/src/app/api/automations/[id]/run/route.ts` — manual "Run Now"
-- `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter)
 - `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
 
 ### Automations

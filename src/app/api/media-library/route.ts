@@ -31,6 +31,8 @@ export async function GET(request: NextRequest) {
 
   const offset = Math.max(0, Number.parseInt(request.nextUrl.searchParams.get('offset') ?? '0', 10) || 0)
   const end = offset + PAGE_SIZE - 1
+  // One extra row per source so merged `hasMore` is true when a single source has a full page.
+  const fetchLimit = offset + PAGE_SIZE + 1
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -51,7 +53,6 @@ export async function GET(request: NextRequest) {
   }
 
   if (type === 'videos') {
-    const fetchLimit = end + 1
     const [videoResult, avatarResult] = await Promise.all([
       supabase.from('ai_video_generations').select('*').eq('publisher_id', user.id).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
       supabase.from('ai_avatar_generations').select('*').eq('publisher_id', user.id).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
@@ -82,7 +83,6 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ videos: result.items, hasMore: result.hasMore })
   }
 
-  const fetchLimit = end + 1
   const [voiceResult, storyResult, reelResult] = await Promise.all([
     supabase.from('ai_voice_generations').select('*').eq('publisher_id', user.id).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
     supabase.from('story_scenes').select('id, publisher_id, script_text, narration_audio_url, narration_status, created_at, updated_at').eq('publisher_id', user.id).not('narration_audio_url', 'is', null).order('created_at', { ascending: false }).range(0, fetchLimit - 1),
