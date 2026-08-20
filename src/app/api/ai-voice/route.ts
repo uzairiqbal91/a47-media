@@ -1,6 +1,6 @@
 /**
  * AI Voice Studio API
- * POST: Generate speech from text (ILMU ilmu-tts-v2), billed per word
+ * POST: Generate speech from text with a stock or owned cloned voice, billed per word
  * GET:  Fetch the caller's generation history with fresh signed URLs
  *
  * Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md (U4)
@@ -12,10 +12,15 @@
 export const maxDuration = 300
 
 import { NextRequest, NextResponse } from 'next/server'
+import { createHash, randomUUID } from 'node:crypto'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   AI_VOICE_BUCKET,
+  AI_VOICE_MAX_OUTPUT_BYTES,
+  AI_VOICE_MODELS,
   AI_VOICE_SELECT_COLUMNS,
+  ILMU_TTS_MODEL,
+  STUDIO_CLONE_LIMITS,
   SYNTHESIS_BUDGET_MS,
   billableWords,
   calculateVoiceCreditCost,
@@ -23,7 +28,14 @@ import {
   isValidVoiceModelId,
   maxCharsFor,
 } from '@/lib/ai/ai-voice-models'
-import { ilmuSynthesize, isIlmuQuotaError } from '@/lib/ai/ilmu-tts'
+import { chunkTextForTTS } from '@/lib/ai/audio-utils'
+import { isIlmuQuotaError } from '@/lib/ai/ilmu-tts'
+import {
+  StudioVoiceSynthesisError,
+  synthesizeStudioVoice,
+  type ResolvedStudioVoice,
+} from '@/lib/ai/studio-voice-synthesis'
+import type { StudioVoiceSelection } from '@/lib/ai/voice-clones'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
@@ -49,8 +61,9 @@ const MP3_BYTES_PER_SECOND = 16_000
  */
 function classifyError(error: unknown): 'quota' | 'timeout' | 'provider' {
   if (isIlmuQuotaError(error)) return 'quota'
+  if (error instanceof StudioVoiceSynthesisError && error.code === 'TIMEOUT') return 'timeout'
   const msg = error instanceof Error ? error.message : String(error)
-  if (msg.includes('[ilmu-timeout]')) return 'timeout'
+  if (msg.includes('[ilmu-timeout]') || msg.includes('[dashscope-timeout]')) return 'timeout'
   return 'provider'
 }
 
@@ -60,13 +73,119 @@ function classifyError(error: unknown): 'quota' | 'timeout' | 'provider' {
  * Deliberately fixed strings. The upstream provider's own error text used to be
  * interpolated straight into the 502 body and into `error_message`, which the
  * library renders — so vendor internals, and any text the provider echoed back,
- * reached the browser. The detailed message stays in `console.error` for
- * operators.
+ * reached the browser. Provider adapters log only fixed status/attempt/category
+ * metadata, never raw provider text or user input.
  */
 const USER_FACING_ERROR: Record<'quota' | 'timeout' | 'provider', string> = {
   quota: 'Voice generation is temporarily unavailable. Please try again shortly.',
   timeout: 'That script took too long to synthesise. Try splitting it into shorter pieces.',
   provider: 'Voice generation failed. Please try again.',
+}
+
+const CLONE_UNAVAILABLE_ERROR = 'That cloned voice is unavailable.'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
+  const actual = Object.keys(value).sort()
+  const expected = [...keys].sort()
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index])
+}
+
+function parseVoiceSelection(value: unknown): StudioVoiceSelection | null {
+  if (!isRecord(value)) return null
+
+  if (value.type === 'stock') {
+    if (!hasExactKeys(value, ['type', 'model', 'voiceId'])) return null
+    return typeof value.model === 'string' && typeof value.voiceId === 'string'
+      ? { type: 'stock', model: value.model, voiceId: value.voiceId }
+      : null
+  }
+
+  if (value.type === 'clone') {
+    if (!hasExactKeys(value, ['type', 'cloneId'])) return null
+    return typeof value.cloneId === 'string' && value.cloneId.length > 0
+      ? { type: 'clone', cloneId: value.cloneId }
+      : null
+  }
+
+  return null
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key))
+}
+
+interface NormalizedGenerationRequest {
+  selection: StudioVoiceSelection
+  generationId: string
+  legacyWithoutId: boolean
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
+function normalizeGenerationRequest(body: unknown): NormalizedGenerationRequest | null {
+  if (!isRecord(body)) return null
+
+  if ('voice' in body) {
+    if (!hasOnlyKeys(body, ['text', 'voice', 'wordCount', 'generationId'])) return null
+    const selection = parseVoiceSelection(body.voice)
+    if (!selection || !isUuid(body.generationId)) return null
+    return { selection, generationId: body.generationId, legacyWithoutId: false }
+  }
+
+  if (!hasOnlyKeys(body, ['text', 'model', 'voiceId', 'wordCount', 'generationId'])) return null
+  if (typeof body.model !== 'string' || typeof body.voiceId !== 'string') return null
+  if (body.generationId !== undefined && !isUuid(body.generationId)) return null
+  return {
+    selection: { type: 'stock', model: body.model, voiceId: body.voiceId },
+    generationId: typeof body.generationId === 'string' ? body.generationId : randomUUID(),
+    legacyWithoutId: body.generationId === undefined,
+  }
+}
+
+function generationFingerprint(text: string, selection: StudioVoiceSelection) {
+  return createHash('sha256')
+    .update(JSON.stringify({ text, voice: selection }))
+    .digest('hex')
+}
+
+function publicGeneration(row: Record<string, unknown>) {
+  const result: Record<string, unknown> = {}
+  for (const column of AI_VOICE_SELECT_COLUMNS.split(',').map((value) => value.trim())) {
+    if (column === 'storage_path') continue
+    result[column] = row[column] ?? null
+  }
+  const storagePath = typeof row.storage_path === 'string' ? row.storage_path.toLowerCase() : ''
+  result.audio_format = storagePath.endsWith('.wav') ? 'wav' : storagePath.endsWith('.mp3') ? 'mp3' : null
+  return result
+}
+
+function cloneInputError(text: string): string | null {
+  if (text.length > STUDIO_CLONE_LIMITS.maxInputChars) {
+    return `Text is ${text.length.toLocaleString()} characters — the cloned-voice limit is ${STUDIO_CLONE_LIMITS.maxInputChars.toLocaleString()}.`
+  }
+  if (chunkTextForTTS(text, STUDIO_CLONE_LIMITS.chunkChars).length > STUDIO_CLONE_LIMITS.maxChunks) {
+    return 'That cloned-voice script needs too many audio segments. Try shorter paragraphs or sentences.'
+  }
+  return null
+}
+
+function userFacingError(error: unknown, errorCode: 'quota' | 'timeout' | 'provider'): string {
+  if (error instanceof StudioVoiceSynthesisError) {
+    if (error.code === 'OUTPUT_LIMIT') {
+      return 'The generated audio is too large to save. Try a shorter script.'
+    }
+    if (error.code === 'INPUT_LIMIT' || error.code === 'CHUNK_LIMIT') {
+      return 'That cloned-voice script is too long. Try splitting it into shorter pieces.'
+    }
+  }
+  return USER_FACING_ERROR[errorCode]
 }
 
 export async function POST(request: NextRequest) {
@@ -83,25 +202,138 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json().catch(() => null)
     const text = typeof body?.text === 'string' ? body.text.trim() : ''
-    const model = typeof body?.model === 'string' ? body.model : ''
-    const voiceId = typeof body?.voiceId === 'string' ? body.voiceId : ''
+    const normalizedRequest = normalizeGenerationRequest(body)
+    const selection = normalizedRequest?.selection ?? null
 
     // ---- Validation, all BEFORE any spend --------------------------------
-    if (!isValidVoiceModelId(model)) {
-      return NextResponse.json({ error: `Unknown voice model: ${model}` }, { status: 400 })
-    }
-    if (!isValidVoiceForModel(model, voiceId)) {
-      return NextResponse.json({ error: `Unknown voice for ${model}: ${voiceId}` }, { status: 400 })
+    if (!selection) {
+      return NextResponse.json({ error: 'Invalid voice selection' }, { status: 400 })
     }
     if (!text) {
       return NextResponse.json({ error: 'Text is required' }, { status: 400 })
     }
-    const maxChars = maxCharsFor(model)
-    if (text.length > maxChars) {
-      return NextResponse.json(
-        { error: `Text is ${text.length.toLocaleString()} characters — the limit for this model is ${maxChars.toLocaleString()}.` },
-        { status: 400 }
-      )
+
+    if (selection.type === 'stock') {
+      if (!isValidVoiceModelId(selection.model)) {
+        return NextResponse.json({ error: `Unknown voice model: ${selection.model}` }, { status: 400 })
+      }
+      if (!isValidVoiceForModel(selection.model, selection.voiceId)) {
+        return NextResponse.json({ error: `Unknown voice for ${selection.model}: ${selection.voiceId}` }, { status: 400 })
+      }
+      const maxChars = maxCharsFor(selection.model)
+      if (text.length > maxChars) {
+        return NextResponse.json(
+          { error: `Text is ${text.length.toLocaleString()} characters — the limit for this model is ${maxChars.toLocaleString()}.` },
+          { status: 400 }
+        )
+      }
+    } else {
+      const inputError = cloneInputError(text)
+      if (inputError) return NextResponse.json({ error: inputError }, { status: 400 })
+    }
+
+    const serviceClient = await createServiceClient()
+    const generationId = normalizedRequest!.generationId
+    const requestFingerprint = generationFingerprint(text, selection)
+
+    const loadExistingGeneration = async () => serviceClient
+      .from('ai_voice_generations')
+      .select(`publisher_id, request_fingerprint, ${AI_VOICE_SELECT_COLUMNS}`)
+      .eq('id', generationId)
+      .maybeSingle()
+
+    const respondToExistingGeneration = async (existingValue: unknown): Promise<NextResponse | null> => {
+      if (!isRecord(existingValue)) return null
+      if (existingValue.publisher_id !== user.id) {
+        return NextResponse.json({ error: 'That generation ID is already in use.' }, { status: 409 })
+      }
+      if (existingValue.request_fingerprint !== requestFingerprint) {
+        return NextResponse.json(
+          { error: 'That generation ID belongs to a different request.' },
+          { status: 409 },
+        )
+      }
+
+      const generation = publicGeneration(existingValue)
+      if (existingValue.status === 'pending' || existingValue.status === 'processing') {
+        return NextResponse.json({
+          error: 'This generation is still being processed. Its outcome is unconfirmed; retry with the same generation ID or refresh.',
+          generation,
+          outcome: 'pending',
+        }, { status: 202 })
+      }
+      if (existingValue.status === 'failed') {
+        return NextResponse.json({
+          error: 'This generation has already finished unsuccessfully. Start a new attempt.',
+          generation,
+          outcome: 'failed',
+        }, { status: 409 })
+      }
+      if (existingValue.status === 'completed') {
+        let audioUrl: string | null = null
+        const storagePath = typeof existingValue.storage_path === 'string'
+          && existingValue.storage_path.startsWith(`${user.id}/`)
+          ? existingValue.storage_path
+          : null
+        if (storagePath) {
+          try {
+            const { data: signed } = await serviceClient.storage
+              .from(AI_VOICE_BUCKET)
+              .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS)
+            audioUrl = signed?.signedUrl ?? null
+          } catch {
+            // A completed retry remains successful even when URL minting is transiently unavailable.
+          }
+        }
+        return NextResponse.json({ generation, audioUrl, outcome: 'completed' })
+      }
+      return NextResponse.json({ error: 'That generation ID is already in use.' }, { status: 409 })
+    }
+
+    // Browser-owned IDs are looked up before clone resolution or spend. A retry
+    // therefore returns the original lifecycle without another debit/provider call.
+    if (!normalizedRequest!.legacyWithoutId) {
+      const { data: existing, error: existingError } = await loadExistingGeneration()
+      if (existingError) {
+        console.error('[ai-voice] generation id lookup failed')
+        return NextResponse.json({ error: 'Could not verify that generation ID.' }, { status: 500 })
+      }
+      const existingResponse = await respondToExistingGeneration(existing)
+      if (existingResponse) return existingResponse
+    }
+
+    let resolvedVoice: ResolvedStudioVoice
+    let model: string
+    let voiceId: string
+    let voiceLabel: string
+
+    if (selection.type === 'stock') {
+      const stockVoice = AI_VOICE_MODELS[selection.model].voices.find((voice) => voice.id === selection.voiceId)!
+      resolvedVoice = { type: 'stock', voiceId: selection.voiceId }
+      model = selection.model
+      voiceId = selection.voiceId
+      voiceLabel = stockVoice.label
+    } else {
+      const { data: clone, error: cloneError } = await serviceClient
+        .from('cloned_voices')
+        .select('id, name, dashscope_voice_id, dashscope_model')
+        .eq('id', selection.cloneId)
+        .eq('publisher_id', user.id)
+        .eq('status', 'ready')
+        .not('dashscope_voice_id', 'is', null)
+        .maybeSingle()
+      if (cloneError || !clone || !clone.dashscope_voice_id) {
+        if (cloneError) console.error('[ai-voice] owned clone lookup failed')
+        return NextResponse.json({ error: CLONE_UNAVAILABLE_ERROR }, { status: 404 })
+      }
+      resolvedVoice = {
+        type: 'clone',
+        dashscopeVoiceId: clone.dashscope_voice_id,
+        model: clone.dashscope_model,
+      }
+      model = clone.dashscope_model
+      voiceId = clone.id
+      voiceLabel = clone.name
     }
 
     // Billing inputs are computed SERVER-SIDE — a client-supplied count is never trusted.
@@ -109,36 +341,44 @@ export async function POST(request: NextRequest) {
     // any text with its spaces removed) is a single whitespace-delimited word, and
     // charging it one credit for a full-length synthesis let one caller drain the
     // shared prepaid provider pool for free.
-    const wordCount = billableWords(model, text)
+    const wordCount = billableWords(ILMU_TTS_MODEL, text)
     if (wordCount === 0) {
       return NextResponse.json({ error: 'Text contains no words' }, { status: 400 })
     }
-    const creditCost = calculateVoiceCreditCost(model, wordCount)
-
-    const serviceClient = await createServiceClient()
+    const creditCost = calculateVoiceCreditCost(ILMU_TTS_MODEL, wordCount)
 
     // ---- Pre-insert the row so its id anchors deduct idempotency ---------
     const { data: row, error: insertError } = await serviceClient
       .from('ai_voice_generations')
       .insert({
+        id: generationId,
         publisher_id: user.id,
         model,
         voice_id: voiceId,
+        voice_label: voiceLabel,
         input_text: text,
         word_count: wordCount,
         char_count: text.length,
         credits_charged: creditCost,
+        request_fingerprint: requestFingerprint,
         status: 'pending',
       })
       .select()
       .single()
     if (insertError || !row) {
+      if (insertError && isRecord(insertError) && insertError.code === '23505') {
+        const { data: raced, error: racedError } = await loadExistingGeneration()
+        if (!racedError) {
+          const racedResponse = await respondToExistingGeneration(raced)
+          if (racedResponse) return racedResponse
+        }
+      }
       console.error('[ai-voice] insert failed:', insertError)
       return NextResponse.json({ error: 'Failed to create generation record. No credits were taken.' }, { status: 500 })
     }
 
     // ---- Deduct upfront (atomic; dedupe on the row id) --------------------
-    const { error: deductError } = await serviceClient.rpc('deduct_credits', {
+    const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: user.id,
       p_amount: creditCost,
       p_description: `AI Voice — ${wordCount} words (${model}/${voiceId}) — ${creditCost} credits`,
@@ -207,6 +447,29 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    // This row was just inserted, so a generic ledger replay sentinel cannot be
+    // proof that this generation paid. Refuse provider capacity rather than turn
+    // an unrelated historical debit with the same UUID into a free synthesis.
+    if (deductResult === -1) {
+      const { error: markError } = await serviceClient.from('ai_voice_generations')
+        .update({
+          status: 'failed',
+          error_code: 'validation',
+          error_message: 'Could not safely start the generation.',
+        })
+        .eq('id', row.id)
+      if (markError) console.error(`[ai-voice] failed to quarantine debit collision for ${row.id}`)
+      await reportRefundFailure(serviceClient, {
+        dedupeKey: row.id,
+        message: `AI Voice new generation received an unrelated debit replay sentinel for ${row.id}`,
+        context: { table: 'ai_voice_generations', publisherId: user.id, amount: creditCost },
+      })
+      return NextResponse.json(
+        { error: 'That generation ID could not be used safely. Start a new attempt.' },
+        { status: 409 },
+      )
+    }
+
     // ---- Charged from here on: every failure path must refund -------------
     // Tracked so a failure AFTER the object landed can remove it. Without this a
     // failed finalize leaves a paid-for orphan in a private bucket that no row
@@ -221,18 +484,22 @@ export async function POST(request: NextRequest) {
       }
 
       // The provider gets the remaining budget, not a fresh per-attempt timeout.
-      const audio = await ilmuSynthesize(text, voiceId, 'mp3', { deadlineMs })
+      const synthesis = await synthesizeStudioVoice(text, resolvedVoice, deadlineMs)
+      if (synthesis.audio.byteLength > AI_VOICE_MAX_OUTPUT_BYTES) {
+        throw new StudioVoiceSynthesisError('OUTPUT_LIMIT')
+      }
 
-      const storagePath = `${user.id}/${row.id}.mp3`
+      const storagePath = `${user.id}/${row.id}.${synthesis.extension}`
       const { error: uploadError } = await serviceClient.storage
         .from(AI_VOICE_BUCKET)
-        .upload(storagePath, audio, { contentType: 'audio/mpeg', upsert: true })
+        .upload(storagePath, synthesis.audio, { contentType: synthesis.contentType, upsert: true })
       if (uploadError) {
         throw new Error(`Storage upload failed: ${uploadError.message}`)
       }
       uploadedPath = storagePath
 
-      const durationSec = Math.round((audio.byteLength / MP3_BYTES_PER_SECOND) * 10) / 10
+      const durationSec = synthesis.durationSec
+        ?? Math.round((synthesis.audio.byteLength / MP3_BYTES_PER_SECOND) * 10) / 10
       const { data: completed, error: completeError } = await serviceClient
         .from('ai_voice_generations')
         .update({
@@ -274,11 +541,11 @@ export async function POST(request: NextRequest) {
         console.error(`[ai-voice] signed URL mint failed for ${storagePath}:`, signError)
       }
 
-      return NextResponse.json({ generation: completed, audioUrl: signedUrl })
+      return NextResponse.json({ generation: publicGeneration(completed as Record<string, unknown>), audioUrl: signedUrl })
     } catch (error) {
       const errorCode = classifyError(error)
-      const message = error instanceof Error ? error.message : 'Generation failed'
-      console.error(`[ai-voice] generation ${row.id} failed (${errorCode}):`, message)
+      const safeError = userFacingError(error, errorCode)
+      console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`)
 
       // The object outlived the row's usefulness — drop it before we mark the row
       // failed, so a paid-for orphan is not left behind in a private bucket.
@@ -292,7 +559,7 @@ export async function POST(request: NextRequest) {
       // An empty prepaid pool fails everyone at once — one deduped ops alert (R18),
       // never one per user; the user-facing message stays generic.
       if (errorCode === 'quota') {
-        await reportProviderQuotaExhausted(serviceClient, 'ilmu', message)
+        await reportProviderQuotaExhausted(serviceClient, 'ilmu', safeError)
       }
 
       // The RETURN VALUE is load-bearing. `refundVoiceCredits` resolves false for a
@@ -317,7 +584,7 @@ export async function POST(request: NextRequest) {
           // single renderer of refund state (VoiceHistoryList reads that column), and
           // freezing a verdict here would both duplicate that sentence in the UI and
           // keep asserting "not refunded" forever after an operator remediates.
-          error_message: USER_FACING_ERROR[errorCode].slice(0, 500),
+          error_message: safeError.slice(0, 500),
         })
         .eq('id', row.id)
       if (failedWriteError) {
@@ -328,7 +595,7 @@ export async function POST(request: NextRequest) {
       }
 
       return NextResponse.json(
-        { error: `${USER_FACING_ERROR[errorCode]} ${refundNote}`, refunded },
+        { error: `${safeError} ${refundNote}`, refunded },
         { status: 502 }
       )
     }
@@ -375,7 +642,7 @@ export async function GET() {
 
     return NextResponse.json({
       generations: (rows ?? []).map((r) => ({
-        ...r,
+        ...publicGeneration(r as Record<string, unknown>),
         audioUrl: r.storage_path ? urlByPath.get(r.storage_path) ?? null : null,
       })),
     })

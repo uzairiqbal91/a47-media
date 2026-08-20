@@ -4,6 +4,11 @@ vi.mock('workflow', () => ({
   getWorkflowMetadata: vi.fn(() => ({ workflowRunId: 'run-1' })),
   getWritable: vi.fn(),
   sleep: vi.fn(async () => undefined),
+  RetryableError: class RetryableError extends Error {},
+  FatalError: class FatalError extends Error {},
+}))
+vi.mock('workflow/api', () => ({
+  start: vi.fn(async () => ({ runId: 'nap-run-1' })),
 }))
 
 import {
@@ -35,6 +40,7 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
     buildSystemPrompt: vi.fn(async () => 'System prompt'),
     loadHistory: vi.fn(async () => []),
     generateConversationTitle: vi.fn(async () => 'Generated title'),
+    enqueuePreferenceNap: vi.fn(async () => ({ started: false })),
     upsertMessage: vi.fn(async () => ({})),
     appendEvent: vi.fn(async () => ({})),
     markTaskTerminal: vi.fn(async () => true),
@@ -151,6 +157,7 @@ describe('production agent turn', () => {
       [production.buildSystemPrompt, 'buildSystemPromptFromDatabase'],
       [production.loadHistory, 'loadHistoryFromDatabase'],
       [production.generateConversationTitle, 'generateConversationTitleFromDatabase'],
+      [production.enqueuePreferenceNap, 'enqueuePreferenceNapFromStep'],
       [production.upsertMessage, 'upsertTaskMessageFromStep'],
       [production.appendEvent, 'appendTaskEventFromStep'],
       [production.markTaskTerminal, 'markTaskTerminalFromStep'],
@@ -272,6 +279,74 @@ describe('production agent turn', () => {
       conversationId,
       'Write the story',
     )
+  })
+
+  it('enqueues a preference nap after success without blocking completion', async () => {
+    const deps = runtime()
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+
+    expect(deps.enqueuePreferenceNap).toHaveBeenCalledWith({
+      workspaceId,
+      actorUserId,
+      userMessage: 'Write the story',
+      conversationId,
+    })
+    expect(deps.markTaskTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'completed',
+    }))
+  })
+
+  it('still completes the turn when preference nap enqueue fails', async () => {
+    const deps = runtime({
+      enqueuePreferenceNap: vi.fn(async () => {
+        throw new Error('nap start failed')
+      }),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+  })
+
+  it('skips preference nap when remember_desk_habit already handled this turn', async () => {
+    const deps = runtime({
+      runAgentStream: vi.fn(async () => ({
+        messages: [
+          { role: 'user' as const, content: 'can you remember that I like ice cream?' },
+          {
+            role: 'assistant' as const,
+            content: [
+              {
+                type: 'tool-call' as const,
+                toolCallId: 'c1',
+                toolName: 'remember_desk_habit',
+                input: { candidate: 'I like ice cream' },
+              },
+            ],
+          },
+          {
+            role: 'tool' as const,
+            content: [
+              {
+                type: 'tool-result' as const,
+                toolCallId: 'c1',
+                toolName: 'remember_desk_habit',
+                output: { kept: false },
+              },
+            ],
+          },
+        ],
+        inputMessageCount: 1,
+      })),
+    })
+
+    await expect(runProductionAgent({ taskId, runtime: deps })).resolves.toMatchObject({
+      status: 'completed',
+    })
+    expect(deps.enqueuePreferenceNap).not.toHaveBeenCalled()
   })
 
   it('persists tool step results with stable keys that include the original toolCallId', async () => {

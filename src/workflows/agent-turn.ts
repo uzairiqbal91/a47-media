@@ -1,6 +1,7 @@
 import { WorkflowAgent, type ModelCallStreamPart } from '@ai-sdk/workflow'
 import { isStepCount, type ModelMessage, type StepResult } from 'ai'
 import { FatalError, getWorkflowMetadata, getWritable, RetryableError, sleep } from 'workflow'
+import { start } from 'workflow/api'
 import { z } from 'zod'
 
 import {
@@ -51,6 +52,11 @@ import {
   type WorkspaceActorResult,
 } from '@/lib/workspace/resolve-workspace-actor'
 import {
+  looksLikeExplicitRemember,
+  rememberDeskHabitHandledInMessages,
+} from '@/lib/chat-preferences/detect'
+import type { PreferenceNapInput } from '@/lib/chat-preferences/types'
+import {
   createWorkflowToolAdapters,
   type ExecuteLocalWorkflowTool,
   type PrepareWorkflowApproval,
@@ -58,6 +64,7 @@ import {
   type SendWorkflowEffectCommand,
   type WaitForSubmittedWorkflowEffect,
 } from './agent-tool-adapters'
+import { preferenceNapWorkflow } from './preference-nap'
 
 const AGENT_MODEL = 'anthropic/claude-sonnet-4.5'
 const MAX_CONVERSATION_MESSAGES = 20
@@ -131,6 +138,7 @@ export interface ProductionAgentRuntime {
     conversationId: string,
     userInstruction: string,
   ) => Promise<string | null>
+  enqueuePreferenceNap: (input: PreferenceNapInput) => Promise<{ started: boolean }>
   upsertMessage: (input: UpsertTaskMessageInput) => Promise<unknown>
   appendEvent: (input: AppendTaskEventInput) => Promise<unknown>
   markTaskTerminal: (input: MarkTaskTerminalInput) => Promise<boolean>
@@ -311,6 +319,21 @@ async function generateConversationTitleFromDatabase(
     .update({ title })
     .eq('id', conversationId)
   return title
+}
+
+async function enqueuePreferenceNapFromStep(
+  input: PreferenceNapInput,
+): Promise<{ started: boolean }> {
+  'use step'
+  if (!looksLikeExplicitRemember(input.userMessage)) return { started: false }
+  try {
+    await start(preferenceNapWorkflow, [input])
+    return { started: true }
+  } catch (error) {
+    throw new RetryableError(
+      error instanceof Error ? error.message : 'preference nap start failed',
+    )
+  }
 }
 
 async function runWorkflowAgentStream(
@@ -675,6 +698,7 @@ export function createProductionAgentRuntime(): ProductionAgentRuntime {
     loadHistory: (conversationId) => loadHistoryFromDatabase(conversationId),
     generateConversationTitle: (conversationId, userInstruction) =>
       generateConversationTitleFromDatabase(conversationId, userInstruction),
+    enqueuePreferenceNap: (input) => enqueuePreferenceNapFromStep(input),
     upsertMessage: (input) => upsertTaskMessageFromStep(input),
     appendEvent: (input) => appendTaskEventFromStep(input),
     markTaskTerminal: (input) => markTaskTerminalFromStep(input),
@@ -924,6 +948,14 @@ export async function runProductionAgent(input: {
         loaded.task.conversationId,
         loaded.userInstruction,
       ).catch(() => null)
+    }
+    if (!rememberDeskHabitHandledInMessages(result.messages)) {
+      await runtime.enqueuePreferenceNap({
+        workspaceId: loaded.task.workspaceId,
+        actorUserId: loaded.task.actorUserId,
+        userMessage: loaded.userInstruction,
+        conversationId: loaded.task.conversationId,
+      }).catch(() => null)
     }
     await runtime.markTaskTerminal({
       taskId: input.taskId,

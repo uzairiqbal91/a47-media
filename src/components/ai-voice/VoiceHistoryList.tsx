@@ -24,13 +24,16 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
     )
   }
 
-  const voiceLabel = (id: string) => voices.find((v) => v.id === id)?.label ?? id
+  const legacyVoiceLabel = (id: string) => voices.find((v) => v.id === id)?.label ?? id
 
   return (
     <section className="border-t border-editorial-rule pt-6">
       {showHeading && <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground mb-3">Library</div>}
       <ul className="space-y-4">
-        {generations.map((g) => (
+        {generations.map((g) => {
+          const downloadFormat = g.audio_format === 'wav' ? 'WAV' : 'MP3'
+          const downloadExtension = downloadFormat.toLowerCase()
+          return (
           <li key={g.id} className="border border-editorial-rule rounded-md p-3 lg:p-4">
             <div className="flex items-start justify-between gap-3">
               <p className="min-w-0 text-sm text-foreground line-clamp-2" title={g.input_text}>
@@ -48,7 +51,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
               )}
             </div>
             <div className="mt-1 text-xs text-muted-foreground">
-              {voiceLabel(g.voice_id)} · {g.word_count.toLocaleString()} words · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
+              {g.voice_label ?? legacyVoiceLabel(g.voice_id)} · {g.word_count.toLocaleString()} words · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
               {g.duration_sec ? ` · ~${Math.round(g.duration_sec)}s` : ''}
               {' · '}
               {new Date(g.created_at).toLocaleString()}
@@ -70,8 +73,8 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
                 />
                 <a
                   href={g.audioUrl}
-                  download={`voiceover-${g.id.slice(0, 8)}.mp3`}
-                  aria-label="Download MP3"
+                  download={`voiceover-${g.id.slice(0, 8)}.${downloadExtension}`}
+                  aria-label={`Download ${downloadFormat}`}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground hover:text-foreground lg:h-auto lg:w-auto"
                 >
                   <Download className="h-4 w-4" />
@@ -117,7 +120,8 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
               <p className="mt-2 text-xs text-muted-foreground">Generating…</p>
             )}
           </li>
-        ))}
+          )
+        })}
       </ul>
     </section>
   )

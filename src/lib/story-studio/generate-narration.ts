@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { synthesizeSpeech, type QwenTTSVoice } from '@/lib/ai/dashscope-tts'
-import { chunkTextForTTS, concatenateWavBuffers } from '@/lib/ai/audio-utils'
+import { chunkTextForTTS, concatenateWavBuffers, wavDurationSec } from '@/lib/ai/audio-utils'
 import { callOpenRouter, HAIKU_MODEL } from '@/lib/ai/openrouter'
 import { deliveryInstruction } from '@/lib/story-studio/emotion'
 import { createFilterBudget, filterAtSeam } from '@/lib/content/slop/seam'
@@ -27,24 +27,6 @@ const TTS_CHUNK_SIZE = 500
 const FIT_TOLERANCE_SEC = 0.4      // grace before we consider it "over"
 const FIT_MAX_ATTEMPTS = 2         // re-voice attempts after shortening
 const TTS_WORDS_PER_SEC = 2.3      // measured spoken rate (with dramatic pauses)
-
-/** Duration (seconds) of a WAV buffer, read from its fmt byteRate + data size. */
-function wavDurationSec(buf: ArrayBuffer): number {
-  const dv = new DataView(buf)
-  let off = 12, byteRate = 0, dataSize = 0
-  while (off + 8 <= buf.byteLength) {
-    const id = String.fromCharCode(dv.getUint8(off), dv.getUint8(off + 1), dv.getUint8(off + 2), dv.getUint8(off + 3))
-    const sz = dv.getUint32(off + 4, true)
-    // ByteRate is at fmt-data offset 8 → off+16 (off+8 AudioFormat, off+10
-    // NumChannels, off+12 SampleRate, off+16 ByteRate). Reading off+12
-    // (SampleRate) inflated duration by blockAlign (~2x mono 16-bit), so the
-    // fit loop almost never accepted a take and every scene needlessly re-voiced.
-    if (id === 'fmt ') byteRate = dv.getUint32(off + 16, true)
-    if (id === 'data') { dataSize = sz; break }
-    off += 8 + sz + (sz % 2)
-  }
-  return byteRate > 0 ? dataSize / byteRate : 0
-}
 
 /** TTS one scene's full script (chunked for the length limit) → one WAV buffer. */
 async function synthesizeScene(script: string, voice: QwenTTSVoice, language: string, instructions: string): Promise<ArrayBuffer> {

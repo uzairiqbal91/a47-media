@@ -405,6 +405,18 @@ export function createAgentToolRegistry(
       retry: 'proven_pre_submit_only', operationKeys: ['analyze_video'],
     }),
     register({
+      name: 'remember_desk_habit',
+      description:
+        'Save a durable desk working habit for future turns in this workspace (default format, language, reply length, just-draft). Call this when the operator says remember / from now on / always / never about HOW they want to be helped. Pass their request in candidate — the server keeps or drops it; you do not write the stored line. Never use this for House Lens, brand voice, facts, URLs, or personal likes. After the result: if kept, confirm you will follow it; if dropped, say you only keep desk habits. Never claim you cannot remember between conversations. Never offer Brand Voice, Editorial Guidelines, or Topics Covered.',
+      inputSchema: z.object({
+        candidate: z.string().trim().min(3).max(2_000).describe(
+          'The operator\'s working-habit request, in their words.',
+        ),
+      }),
+      executionClass: 'control', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 30_000, retry: 'none', operationKeys: [],
+    }),
+    register({
       name: 'complete_task',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       inputSchema: z.object({ summary: z.string().trim().min(1).max(4_000).describe('Brief summary of what was accomplished') }),

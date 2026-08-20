@@ -1,9 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { VoiceStudio } from '../VoiceStudio'
 import { calculateVoiceCreditCost, countWords, ILMU_TTS_MODEL } from '@/lib/ai/ai-voice-models'
+import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+const creditState = vi.hoisted(() => ({ balance: null as number | null }))
+vi.mock('@/components/credits/CreditBalanceProvider', () => ({
+  useCreditBalance: () => ({ balance: creditState.balance, refresh: vi.fn() }),
+}))
 import { toast } from 'sonner'
 
 const VOICES = [
@@ -11,8 +17,18 @@ const VOICES = [
   { id: 'voice_2', slug: 'ilmu-male-1', label: 'Male 1', gender: 'male' as const, sampleUrl: null },
 ]
 
-function setup(initialGenerations = []) {
-  return render(<VoiceStudio voices={VOICES} initialGenerations={initialGenerations} />)
+const READY_CLONE: StudioClonedVoice = {
+  id: 'clone-1', name: 'Maya', status: 'ready', sampleDurationSeconds: 24,
+  sampleUrl: null, creditsCharged: 5, creditsRefunded: false, errorCode: null,
+  errorMessage: null, createdAt: '2026-08-18T00:00:00.000Z',
+}
+
+function studio(clones: StudioClonedVoice[] = [], initialGenerations = []) {
+  return <VoiceStudio stockVoices={VOICES} initialClones={clones} initialGenerations={initialGenerations} />
+}
+
+function setup(initialGenerations = [], clones: StudioClonedVoice[] = []) {
+  return render(studio(clones, initialGenerations))
 }
 
 const scriptBox = () => screen.getByPlaceholderText(/paste or write the script/i)
@@ -21,6 +37,7 @@ const generateButton = () => screen.getByRole('button', { name: /generate voiceo
 describe('VoiceStudio', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    creditState.balance = null
     vi.stubGlobal('fetch', vi.fn())
   })
 
@@ -74,13 +91,15 @@ describe('VoiceStudio', () => {
   })
 
   it('a successful generation lands at the top of the library', async () => {
+    const generationId = '44444444-4444-4444-8444-444444444444'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(generationId)
     ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
       json: async () => ({
         generation: {
-          id: 'gen-1', model: ILMU_TTS_MODEL, voice_id: 'voice_1', input_text: 'Ujian suara.',
-          word_count: 2, credits_charged: 1, status: 'completed', storage_path: 'u/gen-1.mp3',
+          id: generationId, model: ILMU_TTS_MODEL, voice_id: 'voice_1', voice_label: 'Female 1', input_text: 'Ujian suara.',
+          word_count: 2, credits_charged: 1, status: 'completed', audio_format: 'mp3',
           duration_sec: 2, error_message: null, created_at: new Date().toISOString(), completed_at: new Date().toISOString(),
         },
         audioUrl: 'https://signed.example/gen-1.mp3',
@@ -107,6 +126,410 @@ describe('VoiceStudio', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect(scriptBox()).toHaveValue('Ujian gagal.')
   })
+
+  it('sends a clone record ID, never a provider ID', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: false, status: 500, json: async () => ({ error: 'not generated' }),
+    })
+    setup([], [READY_CLONE])
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.type(scriptBox(), 'Ujian suara.')
+    await userEvent.click(generateButton())
+    const call = (fetch as ReturnType<typeof vi.fn>).mock.calls.at(-1)
+    expect(JSON.parse(call?.[1]?.body as string)).toMatchObject({
+      generationId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      text: 'Ujian suara.', voice: { type: 'clone', cloneId: 'clone-1' },
+    })
+    expect(call?.[1]?.body).not.toContain('provider')
+  })
+
+  it('preserves the stock payload and current default', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: false, status: 500, json: async () => ({ error: 'not generated' }),
+    })
+    setup()
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
+    fireEvent.click(generateButton())
+    await waitFor(() => expect(fetch).toHaveBeenCalled())
+    expect(JSON.parse((fetch as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1]?.body as string)).toMatchObject({
+      generationId: expect.stringMatching(/^[0-9a-f-]{36}$/i),
+      text: 'Ujian suara.',
+      voice: { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'voice_1' },
+    })
+  })
+
+  it.each([
+    ['stock', false],
+    ['clone', true],
+  ])('retains one browser generation ID across a lost %s response and retry', async (_kind, useClone) => {
+    const generationId = '33333333-3333-4333-8333-333333333333'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(generationId)
+    ;(fetch as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new TypeError('connection lost'))
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 202,
+        json: async () => ({ error: 'Outcome is unconfirmed; still processing.', outcome: 'pending' }),
+      })
+    setup([], useClone ? [READY_CLONE] : [])
+    if (useClone) await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
+
+    fireEvent.click(generateButton())
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/outcome.*unconfirmed/i)))
+    fireEvent.click(generateButton())
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+
+    const bodies = (fetch as ReturnType<typeof vi.fn>).mock.calls.map((call) => JSON.parse(call[1]?.body as string))
+    expect(bodies.map((body) => body.generationId)).toEqual([generationId, generationId])
+    expect(globalThis.crypto.randomUUID).toHaveBeenCalledOnce()
+    expect(scriptBox()).toHaveValue('Ujian suara.')
+  })
+
+  it('uses explicit outcome-unconfirmed copy after a network loss', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockRejectedValue(new TypeError('connection lost'))
+    setup()
+    fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
+    fireEvent.click(generateButton())
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(/outcome.*unconfirmed/i)))
+    expect(toast.error).not.toHaveBeenCalledWith(expect.stringMatching(/nothing was generated/i))
+  })
+
+  it('disables clone creation from the known balance while stock generation stays usable', () => {
+    creditState.balance = 3
+    setup()
+    expect(screen.getByRole('button', { name: /new clone/i })).toBeDisabled()
+    fireEvent.change(scriptBox(), { target: { value: 'Stock remains usable.' } })
+    expect(generateButton()).toBeEnabled()
+    expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute('href', '/dashboard/settings?tab=billing')
+  })
+
+  it('does not overwrite a manual stock selection when a clone finishes registering', async () => {
+    const registering = { ...READY_CLONE, status: 'registering' as const }
+    const view = render(studio([registering]))
+    await userEvent.click(screen.getByRole('button', { name: 'Male 1' }))
+    view.rerender(studio([{ ...registering, status: 'ready' }]))
+    expect(screen.getByRole('button', { name: 'Male 1' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('reconstructs every ambiguous clone from server-safe initial rows after a full reload', async () => {
+    vi.useFakeTimers()
+    const ambiguous = [
+      { ...READY_CLONE, id: 'clone-a', name: 'Maya', status: 'registering' as const },
+      {
+        ...READY_CLONE,
+        id: 'clone-b',
+        name: 'Rafi',
+        status: 'failed' as const,
+        errorCode: 'timeout' as const,
+        creditsCharged: 0,
+      },
+    ]
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ voices: ambiguous }),
+    })
+    const view = render(studio(ambiguous))
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    expect(screen.getByRole('button', { name: /check maya again/i })).toBeVisible()
+    expect(screen.getByRole('button', { name: /check rafi again/i })).toBeVisible()
+    view.unmount()
+    vi.useRealTimers()
+  })
+
+  it('falls back to the first stock voice after deleting the active clone', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url === '/api/voices/clone-1' && options?.method === 'DELETE') {
+        return { ok: true, status: 200, json: async () => ({ success: true }) }
+      }
+      if (url === '/api/voices') return { ok: true, status: 200, json: async () => ({ voices: [] }) }
+      return { ok: false, status: 500, json: async () => ({}) }
+    })
+    setup([], [READY_CLONE])
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true'))
+  })
+
+  it('keeps stock fallback and the durable deleting row when cleanup returns 502', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices/clone-1' && options?.method === 'DELETE') {
+        return Promise.resolve({ ok: false, status: 502, json: async () => ({ error: 'private provider failure' }) })
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({ voices: [{ ...READY_CLONE, status: 'deleting', sampleUrl: null }] }),
+      })
+    })
+    setup([], [READY_CLONE])
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /retry cleanup for maya/i })).toBeVisible())
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('private provider failure')
+  })
+
+  it('never revives a deleting clone when a pre-delete list request returns cached ready state', async () => {
+    let resolveStaleList: ((value: unknown) => void) | undefined
+    let resolveAuthoritativeList: ((value: unknown) => void) | undefined
+    let listCalls = 0
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices/clone-1' && options?.method === 'DELETE') {
+        return Promise.resolve({ ok: false, status: 502, json: async () => ({ error: 'private cleanup detail' }) })
+      }
+      if (url === '/api/voices') {
+        listCalls += 1
+        return new Promise((resolve) => {
+          if (listCalls === 1) resolveStaleList = resolve
+          else resolveAuthoritativeList = resolve
+        })
+      }
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup([], [READY_CLONE])
+
+    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(listCalls).toBe(1)
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+
+    resolveStaleList?.({ ok: true, status: 200, json: async () => ({ voices: [READY_CLONE] }) })
+    await waitFor(() => expect(listCalls).toBe(2))
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+
+    resolveAuthoritativeList?.({
+      ok: true,
+      status: 200,
+      json: async () => ({ voices: [{ ...READY_CLONE, status: 'deleting', sampleUrl: null }] }),
+    })
+    await waitFor(() => expect(screen.getByRole('button', { name: /retry cleanup for maya/i })).toBeVisible())
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('private cleanup detail')
+  })
+
+  it('keeps the delete tombstone through stale ready state after successful cleanup', async () => {
+    let resolveStaleList: ((value: unknown) => void) | undefined
+    let resolveAuthoritativeList: ((value: unknown) => void) | undefined
+    let listCalls = 0
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices/clone-1' && options?.method === 'DELETE') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ success: true }) })
+      }
+      if (url === '/api/voices') {
+        listCalls += 1
+        return new Promise((resolve) => {
+          if (listCalls === 1) resolveStaleList = resolve
+          else resolveAuthoritativeList = resolve
+        })
+      }
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup([], [READY_CLONE])
+
+    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
+    await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
+
+    resolveStaleList?.({ ok: true, status: 200, json: async () => ({ voices: [READY_CLONE] }) })
+    await waitFor(() => expect(listCalls).toBe(2))
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+
+    resolveAuthoritativeList?.({ ok: true, status: 200, json: async () => ({ voices: [] }) })
+    await waitFor(() => expect(screen.queryByText('Maya')).not.toBeInTheDocument())
+  })
+
+  it('keeps the script composer visible while My Voices is empty or creating', async () => {
+    setup()
+    expect(screen.getByText('My Voices')).toBeVisible()
+    expect(scriptBox()).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
+    expect(screen.getByRole('dialog', { name: /clone your voice/i })).toBeVisible()
+    expect(screen.getByText(/review the credit reservation/i)).toBeVisible()
+  })
+
+  it('stops the stock preview exactly once when a clone preview starts', async () => {
+    const play = vi.fn(async () => undefined)
+    const pause = vi.fn()
+    class AudioDouble {
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      play = play
+      pause = pause
+    }
+    vi.stubGlobal('Audio', AudioDouble)
+    render(
+      <VoiceStudio
+        stockVoices={[{ ...VOICES[0], sampleUrl: 'https://signed.example/stock' }]}
+        initialClones={[{ ...READY_CLONE, sampleUrl: 'https://signed.example/clone' }]}
+        initialGenerations={[]}
+      />,
+    )
+    await userEvent.click(screen.getByRole('button', { name: /play female 1 sample/i }))
+    expect(pause).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(pause).toHaveBeenCalledTimes(1)
+  })
+
+  it('creates one stable-ID card immediately and reconciles the returned durable row without a duplicate', async () => {
+    const cloneId = '11111111-1111-4111-8111-111111111111'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(cloneId)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    let finishPost: ((value: unknown) => void) | undefined
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices' && options?.method === 'POST') {
+        return new Promise((resolve) => { finishPost = resolve })
+      }
+      if (url === '/api/voices') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, id: cloneId, status: 'registering' }] }) })
+      }
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup()
+    await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
+    await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
+
+    expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
+    expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation|usually ready/i)
+
+    await waitFor(() => expect(finishPost).toBeTypeOf('function'))
+    finishPost?.({
+      ok: true,
+      status: 200,
+      json: async () => ({ voice: { ...READY_CLONE, id: cloneId, status: 'registering' } }),
+    })
+    await waitFor(() => expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/usually ready in under a minute/i))
+    expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
+  })
+
+  it('closes the creation sheet before the provider response and keeps stock/script controls usable', async () => {
+    const cloneId = '11111111-1111-4111-8111-111111111111'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(cloneId)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices' && options?.method === 'POST') return new Promise(() => undefined)
+      if (url === '/api/voices') return Promise.resolve({ ok: true, status: 200, json: async () => ({ voices: [] }) })
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup()
+    await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
+    await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
+
+    expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Female 1' })).toBeEnabled()
+    fireEvent.change(scriptBox(), { target: { value: 'Write while the clone is processing.' } })
+    expect(scriptBox()).toHaveValue('Write while the clone is processing.')
+    expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation/i)
+  })
+
+  it('bounds an event storm to one active and one trailing refresh before a new cycle', async () => {
+    let resolveFirst: ((value: unknown) => void) | undefined
+    let resolveSecond: ((value: unknown) => void) | undefined
+    let resolveThird: ((value: unknown) => void) | undefined
+    let listCalls = 0
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
+      if (url !== '/api/voices') return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+      listCalls += 1
+      return new Promise((resolve) => {
+        if (listCalls === 1) resolveFirst = resolve
+        else if (listCalls === 2) resolveSecond = resolve
+        else resolveThird = resolve
+      })
+    })
+    setup()
+
+    const triggerRefresh = async () => {
+      await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+      await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    }
+    await triggerRefresh()
+    await triggerRefresh()
+    await triggerRefresh()
+    expect(listCalls).toBe(1)
+
+    resolveFirst?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'First' }] }) })
+    await waitFor(() => expect(listCalls).toBe(2))
+    await triggerRefresh()
+    await triggerRefresh()
+    await triggerRefresh()
+    expect(listCalls).toBe(2)
+    resolveSecond?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'Newest' }] }) })
+    await waitFor(() => expect(screen.getByText('Newest')).toBeVisible())
+    await waitFor(() => expect(listCalls).toBe(2))
+    expect(screen.queryByText('First')).not.toBeInTheDocument()
+
+    await triggerRefresh()
+    await waitFor(() => expect(listCalls).toBe(3))
+    resolveThird?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'Later' }] }) })
+    await waitFor(() => expect(screen.getByText('Later')).toBeVisible())
+  })
+
+  it('deduplicates sheet success close and finish into one list request', async () => {
+    const cloneId = '11111111-1111-4111-8111-111111111111'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(cloneId)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    let listCalls = 0
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices' && options?.method === 'POST') {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ voice: { ...READY_CLONE, id: cloneId } }) })
+      }
+      if (url === '/api/voices') {
+        listCalls += 1
+        return new Promise(() => undefined)
+      }
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup()
+    await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
+    await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument())
+    expect(listCalls).toBe(1)
+  })
+
+  it('aborts an in-flight list refresh on unmount', async () => {
+    let signal: AbortSignal | undefined
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((_url: string, options?: RequestInit) => {
+      signal = options?.signal ?? undefined
+      return new Promise(() => undefined)
+    })
+    const view = setup()
+    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(signal).toBeDefined())
+    view.unmount()
+    expect(signal?.aborted).toBe(true)
+  })
 })
 
 /**
@@ -115,8 +538,9 @@ describe('VoiceStudio', () => {
  * in-place spinner is still the feedback mechanism and still says so out loud.
  *
  * `Test expectation`: padding, tab-bar clearance and legibility at 320px are CSS-only
- * outcomes, unassertable under jsdom with `css: false` — the Verification Contract's
- * viewport sweep covers them.
+ * outcomes, unassertable under jsdom with `css: false`. Real layout proof belongs to
+ * the Task 9 browser walkthrough; this suite only asserts structural overflow guards
+ * and touch-target classes under jsdom.
  */
 describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
   beforeEach(() => {
@@ -146,12 +570,18 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
   it('leaves the voice picker fully operable — label and sample are separate controls', () => {
     render(
       <VoiceStudio
-        voices={[{ ...VOICES[0], sampleUrl: 'https://example.test/s.mp3' }]}
+        stockVoices={[{ ...VOICES[0], sampleUrl: 'https://example.test/s.mp3' }]}
+        initialClones={[]}
         initialGenerations={[]}
       />
     )
 
-    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: /play female 1 sample/i })).toBeInTheDocument()
+    const select = screen.getByRole('button', { name: 'Female 1' })
+    const preview = screen.getByRole('button', { name: /play female 1 sample/i })
+    expect(select).toHaveAttribute('aria-pressed', 'true')
+    expect(select).toHaveClass('min-h-[44px]', 'min-w-[44px]')
+    expect(preview).toHaveClass('h-11', 'w-11')
+    expect(`${select.className} ${preview.className}`).not.toMatch(/lg:(?:min-h-0|h-auto|w-auto)/)
+    expect(select.closest('section')?.innerHTML).not.toContain('border-editorial-rule')
   })
 })

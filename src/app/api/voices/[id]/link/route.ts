@@ -19,15 +19,22 @@ export async function PATCH(
   }
 
   const { linked } = await request.json()
+  if (typeof linked !== 'boolean') {
+    return NextResponse.json({ error: 'linked must be a boolean' }, { status: 400 })
+  }
 
-  // Verify the voice belongs to the user (RLS also enforces this)
+  const service = await createServiceClient()
+
+  // Authenticated access to cloned_voices is revoked: raw provider rows are
+  // service-only and every read is explicitly fenced to the actor + ready state.
   if (linked) {
-    const { data: voice, error: voiceError } = await supabase
+    const { data: voice, error: voiceError } = await service
       .from('cloned_voices')
       .select('id')
       .eq('id', id)
       .eq('publisher_id', user.id)
-      .single()
+      .eq('status', 'ready')
+      .maybeSingle()
 
     if (voiceError || !voice) {
       return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
@@ -37,7 +44,6 @@ export async function PATCH(
   // #344 — set/clear cloned_voice_id on the user's brand kit, workspace-first (their personal
   // workspace) with a legacy fallback, creating a workspace kit if they have none. (This is the
   // PERSONAL dashboard voice link — the workspace/client voice link lives in the /w/ brand-kit route.)
-  const service = await createServiceClient()
   const target = await getOrCreatePersonalBrandKitId(service, user.id)
   if (!target.ok) {
     console.error('[voices/link] Prepare error:', target.reason)

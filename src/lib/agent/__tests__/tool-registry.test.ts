@@ -154,6 +154,14 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     model: 'google/gemini',
     note: 'Ephemeral.',
   },
+  remember_desk_habit: {
+    kept: true,
+    status: 'recorded',
+    rule_text: 'Default to LinkedIn carousel.',
+    signature: 'default_format_linkedin',
+    drop_reason: '',
+    operator_note: 'Saved. Confirm you will follow this on future turns.',
+  },
   complete_task: { summary: 'done' },
 }
 
@@ -169,7 +177,7 @@ function injectUnknownFields(value: unknown): unknown {
 }
 
 describe('production agent tool registry', () => {
-  it('is the exact duplicate-free 21-tool inventory', () => {
+  it('is the exact duplicate-free 22-tool inventory', () => {
     const names = AGENT_TOOL_REGISTRY.map((tool) => tool.name)
 
     expect(names).toEqual(EXPECTED_AGENT_TOOLS)
@@ -516,7 +524,7 @@ describe('production agent tool registry', () => {
     }
   })
 
-  it('validates representative success and invalid success results for all 21 tools', () => {
+  it('validates representative success and invalid success results for all 22 tools', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       const envelope = {
         success: true,

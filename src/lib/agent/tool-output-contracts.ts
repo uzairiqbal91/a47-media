@@ -197,6 +197,14 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     model: z.string(),
     note: z.string(),
   })),
+  remember_desk_habit: outputSchema(z.object({
+    kept: z.boolean(),
+    status: z.enum(['recorded', 'duplicate', 'dropped']),
+    rule_text: z.string(),
+    signature: z.string(),
+    drop_reason: z.string(),
+    operator_note: z.string(),
+  })),
   complete_task: outputSchema(z.object({ summary: z.string() }), { completed: true }),
 }
 
@@ -589,6 +597,14 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
     source_url: safeUrl,
     model: safeStatus,
     note: safeText,
+  })),
+  remember_desk_habit: safeOutputContract(safeObject({
+    kept: safeValue(z.boolean()),
+    status: safeValue(z.enum(['recorded', 'duplicate', 'dropped'])),
+    rule_text: safeString(200),
+    signature: safeString(64),
+    drop_reason: safeString(120),
+    operator_note: safeString(400),
   })),
   complete_task: safeOutputContract(
     safeObject({ summary: safeString(4_000) }),

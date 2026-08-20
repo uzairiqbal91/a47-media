@@ -16,6 +16,17 @@ export const ILMU_TTS_MODEL = 'ilmu-tts-v2'
 
 /** Private storage bucket for generated voiceovers (signed-URL access only). */
 export const AI_VOICE_BUCKET = 'ai-voice'
+/** Mirrors the bucket's 25 MiB hard limit so oversized provider output never reaches upload. */
+export const AI_VOICE_MAX_OUTPUT_BYTES = 25 * 1_024 * 1_024
+
+/** Shared by the route's pre-debit validation and the synthesis adapter's defense in depth. */
+export const STUDIO_CLONE_LIMITS = {
+  maxInputChars: 6_000,
+  chunkChars: 500,
+  maxChunks: 10,
+  // One MiB below the bucket limit so WAV assembly/upload retains headroom.
+  maxOutputBytes: 24 * 1_024 * 1_024,
+} as const
 
 /**
  * Wall-clock the route may spend INSIDE the provider call, and the reason it is
@@ -126,6 +137,8 @@ export interface AiVoiceGeneration {
   id: string
   model: string
   voice_id: string
+  /** Display-name snapshot; null only on generations created before snapshots shipped. */
+  voice_label: string | null
   input_text: string
   word_count: number
   credits_charged: number
@@ -136,7 +149,8 @@ export interface AiVoiceGeneration {
    */
   credits_refunded: boolean
   status: 'pending' | 'processing' | 'completed' | 'failed'
-  storage_path: string | null
+  /** Safe format hint supplied by the server; private storage keys never reach the browser. */
+  audio_format: 'mp3' | 'wav' | null
   duration_sec: number | null
   /**
    * `'validation'` means the charge itself is UNKNOWN — the deduct returned an
@@ -161,7 +175,7 @@ export interface AiVoiceGeneration {
  * narrowed, and neither returned `credits_refunded`, which the UI needs.
  */
 export const AI_VOICE_SELECT_COLUMNS =
-  'id, model, voice_id, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
+  'id, model, voice_id, voice_label, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
 
 /** A voice with its public preview URL (joined from voice_samples at page load). */
 export interface VoiceWithSample extends VoiceModelVoice {

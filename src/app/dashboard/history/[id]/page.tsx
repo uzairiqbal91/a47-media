@@ -70,10 +70,10 @@ export default async function HistoryDetailPage({ params }: PageProps) {
 
   // Refresh audio signed URLs where present (signed URLs expire after 1 hour)
   const hasAudioFiles = !!rawContentVersions?.some(version => version.audio_file?.storage_path)
-  const serviceClient = hasAudioFiles ? await createServiceClient() : null
-  const contentVersions = await Promise.all((rawContentVersions || []).map(async (version) => {
+  const serviceClient = await createServiceClient()
+  const signedContentVersions = await Promise.all((rawContentVersions || []).map(async (version) => {
     let audioFile = version.audio_file || null
-    if (audioFile?.storage_path && serviceClient) {
+    if (audioFile?.storage_path && hasAudioFiles) {
       const { data: signedUrlData } = await serviceClient.storage
         .from('audio-files')
         .createSignedUrl(audioFile.storage_path, 3600)
@@ -84,18 +84,41 @@ export default async function HistoryDetailPage({ params }: PageProps) {
     return { ...version, audio_file: audioFile }
   }))
 
-  const { data: clonedVoices } = await supabase
-    .from('cloned_voices')
-    .select('name, preferred_name, dashscope_voice_id')
-    .eq('publisher_id', user.id)
-    .not('dashscope_voice_id', 'is', null)
-
-  const clonedVoiceNameMap = Object.fromEntries(
-    (clonedVoices || []).map((voice: any) => [
-      voice.dashscope_voice_id,
-      voice.name || voice.preferred_name || voice.dashscope_voice_id,
-    ])
-  )
+  const cloneCoordinate = (voiceId: unknown) =>
+    typeof voiceId === 'string' && voiceId.startsWith('clone:') ? voiceId.slice('clone:'.length) : null
+  const cloneCoordinates = Array.from(new Set(signedContentVersions.flatMap((version) => [
+    cloneCoordinate(version.audio_file?.voice_id),
+    cloneCoordinate(version.audio_file?.guest_voice_id),
+  ]).filter((id): id is string => Boolean(id))))
+  const cloneNameByCoordinate = new Map<string, string>()
+  if (cloneCoordinates.length > 0) {
+    const { data: clonedVoices } = await serviceClient
+      .from('cloned_voices')
+      .select('name, dashscope_voice_id')
+      .eq('publisher_id', user.id)
+      .in('dashscope_voice_id', cloneCoordinates)
+    for (const voice of clonedVoices ?? []) {
+      if (voice.dashscope_voice_id && voice.name) {
+        cloneNameByCoordinate.set(voice.dashscope_voice_id, voice.name)
+      }
+    }
+  }
+  const safeVoiceLabel = (voiceId: unknown) => {
+    const coordinate = cloneCoordinate(voiceId)
+    if (!coordinate) return voiceId
+    const name = cloneNameByCoordinate.get(coordinate)
+    return name ? `Cloned (${name})` : 'Cloned voice'
+  }
+  const contentVersions = signedContentVersions.map((version) => version.audio_file
+    ? {
+        ...version,
+        audio_file: {
+          ...version.audio_file,
+          voice_id: safeVoiceLabel(version.audio_file.voice_id),
+          guest_voice_id: safeVoiceLabel(version.audio_file.guest_voice_id),
+        },
+      }
+    : version)
 
   const anglesArtifact = artifacts?.find(a => a.artifact_type === 'angles')
   const stylesArtifact = artifacts?.find(a => a.artifact_type === 'styles')
@@ -582,7 +605,6 @@ export default async function HistoryDetailPage({ params }: PageProps) {
             articleTitle={article?.title || null}
             articleSummary={article?.summary || null}
             articleCategory={article?.category || null}
-            clonedVoiceNameMap={clonedVoiceNameMap}
           />
         </div>
       </details>

@@ -22,12 +22,13 @@ function gen(over: Partial<AiVoiceGeneration> = {}): AiVoiceGeneration {
     id: 'gen-1',
     model: 'ilmu-tts-v2',
     voice_id: 'voice_1',
+    voice_label: 'Female 1',
     input_text: 'Selamat pagi.',
     word_count: 2,
     credits_charged: 7,
     credits_refunded: false,
     status: 'failed',
-    storage_path: null,
+    audio_format: null,
     duration_sec: null,
     error_code: 'provider',
     error_message: 'Voice generation failed. Please try again.',
@@ -71,6 +72,40 @@ describe('VoiceHistoryList refund state', () => {
     show(gen({ status: 'processing', error_code: null, error_message: null }))
     expect(screen.getByText(/generating/i)).toBeTruthy()
     expect(screen.queryByText(/refunded|could not be returned/i)).toBeNull()
+  })
+})
+
+describe('VoiceHistoryList voice snapshots and downloads', () => {
+  it('keeps the cloned voice label after the clone is renamed or deleted', () => {
+    show(gen({ voice_id: 'clone-1', voice_label: 'Maya' }))
+
+    expect(screen.getByText(/Maya · 2 words/)).toBeInTheDocument()
+  })
+
+  it('falls back to the stock roster for a legacy row without a snapshot', () => {
+    show(gen({ voice_label: null }))
+
+    expect(screen.getByText(/Female 1 · 2 words/)).toBeInTheDocument()
+  })
+
+  it('falls back to the stored voice id when a legacy voice is no longer in the roster', () => {
+    show(gen({ voice_id: 'legacy-voice', voice_label: null }))
+
+    expect(screen.getByText(/legacy-voice · 2 words/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['wav', 'Download WAV', 'voiceover-gen-1.wav'],
+    ['mp3', 'Download MP3', 'voiceover-gen-1.mp3'],
+  ] as const)('uses the safe output format %s without needing a private path', (audioFormat, label, filename) => {
+    show(gen({
+      status: 'completed',
+      audio_format: audioFormat,
+      audioUrl: 'https://signed.example/audio',
+      error_message: null,
+    }))
+
+    expect(screen.getByLabelText(label)).toHaveAttribute('download', filename)
   })
 })
 

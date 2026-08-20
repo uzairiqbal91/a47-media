@@ -27,7 +27,9 @@
  * ─── ONE NORMALISER PER DIMENSION, APPLIED TO BOTH SIDES ───
  *
  * The documented failure in this repo is two arms normalising the same token differently and
- * reporting a change nobody made (`matcher-across-differently-normalised-text`). Every arm below
+ * reporting a change nobody made — see "Two arms of one comparator must normalize the same event the
+ * same way" in `docs/solutions/logic-errors/a-gate-that-refuses-the-repair-it-licenses.md`, where one
+ * arm stripped trailing punctuation and its sibling did not. Every arm below
  * is ONE exported extractor called twice — never a pair of similar regexes — so `$1.2bn` and
  * `$1.2 bn` cannot disagree by construction rather than by care.
  *
