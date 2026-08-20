@@ -22,8 +22,9 @@ import type {
 } from '@/lib/content/carousel-render-variants'
 import {
   CAROUSEL_AI_IMAGE_MODEL_OPTIONS,
-  DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
+  DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
   carouselAiImageModelLabel,
+  type CarouselAiReferenceMode,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
 import {
@@ -32,6 +33,7 @@ import {
   type CarouselTypographyMode,
 } from '@/lib/content/carousel-typography-mode'
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
+import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 
 // The Tiptap/ProseMirror editor stack (~167KB gzip) is only reachable behind the Edit toggle, so
@@ -338,34 +340,70 @@ function CarouselDetail({
   const [openIdx, setOpenIdx] = useState<number | null>(null)
   const [feedback, setFeedback] = useState('')
   const [qa, setQa] = useState(qaSnapshot)
-  // html_css mirrors the pipeline default: the LAYERED renderer (GPT Image 2 background + satori
-  // brand typography) — browser-free, so the old deprecation reason is gone.
-  const [method, setMethod] = useState<CarouselRenderMethod>('html_css')
-  const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_CAROUSEL_AI_IMAGE_MODEL)
+  const [method, setMethod] = useState<CarouselRenderMethod>(DEFAULT_CAROUSEL_RENDER_METHOD)
+  const [imageModel, setImageModel] = useState<CarouselAiImageModel>(DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL)
+  const [referenceMode, setReferenceMode] = useState<CarouselAiReferenceMode>('raw')
   const [typographyMode, setTypographyMode] = useState<CarouselTypographyMode>(DEFAULT_CAROUSEL_TYPOGRAPHY_MODE)
   const [variants, setVariants] = useState(renderVariants)
   const [exportingVariant, setExportingVariant] = useState<string | null>(null)
+  const [preparingVariant, setPreparingVariant] = useState<string | null>(null)
   const [partialExportVariants, setPartialExportVariants] = useState<Set<string>>(() => new Set())
   const [exportReasonCodes, setExportReasonCodes] = useState<Record<string, string[]>>({})
   const [exportClassifications, setExportClassifications] = useState<Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>>({})
+  const [exportPreparations, setExportPreparations] = useState<Record<string, {
+    required: boolean
+    status: string
+    completedSlides: number
+    expectedSlides: number
+  }>>({})
   const [exportFontReports, setExportFontReports] = useState<Record<string, Array<{
     slide: number; role: string; detected: string; selected: string; match: boolean;
     requestedSizePx: number; exportSizePx: number; requestedSizePt: number; exportSizePt: number
   }>>>({})
   const selectedExportVariantId = variants.find((variant) => variant.isSelected)?.id
 
+  const preflightCanvaExport = async (variantId: string, retries = 2) => {
+    const endpoint = `/api/content-feed/${contentId}/render-variants/${variantId}/export-canva`
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        const response = await fetch(endpoint)
+        const data = await response.json().catch(() => ({}))
+        const reasonCodes = Array.isArray(data.reasonCodes) ? data.reasonCodes : []
+        const retryableAssetFailure = data.retryableAssetFailure === true
+          && reasonCodes.includes('asset_unresolvable')
+        if (attempt < retries && retryableAssetFailure) {
+          await new Promise((resolve) => window.setTimeout(resolve, 600))
+          continue
+        }
+        return { response, data }
+      } catch (error) {
+        if (attempt >= retries) throw error
+        await new Promise((resolve) => window.setTimeout(resolve, 600))
+      }
+    }
+    throw new Error('Canva export preflight failed')
+  }
+
   useEffect(() => {
     if (!selectedExportVariantId || exportClassifications[selectedExportVariantId]) return
     setExportClassifications((current) => ({ ...current, [selectedExportVariantId]: 'checking' }))
     let cancelled = false
-    fetch(`/api/content-feed/${contentId}/render-variants/${selectedExportVariantId}/export-canva`)
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({}))
+    preflightCanvaExport(selectedExportVariantId)
+      .then(({ response, data }) => {
         if (cancelled) return
         const classification = response.ok && ['layered', 'partial', 'unavailable'].includes(data.classification)
           ? data.classification as 'layered' | 'partial' | 'unavailable'
           : 'unavailable'
         setExportClassifications((current) => ({ ...current, [selectedExportVariantId]: classification }))
+        setExportPreparations((current) => ({
+          ...current,
+          [selectedExportVariantId]: {
+            required: data.requiresPreparation === true,
+            status: typeof data.preparationStatus === 'string' ? data.preparationStatus : 'not_started',
+            completedSlides: Number(data.completedSlides ?? 0),
+            expectedSlides: Number(data.expectedSlides ?? 0),
+          },
+        }))
         if (Array.isArray(data.fonts)) {
           setExportFontReports((current) => ({ ...current, [selectedExportVariantId]: data.fonts }))
         }
@@ -387,13 +425,65 @@ function CarouselDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentId, selectedExportVariantId])
 
+  async function prepareCanvaPptx(variant: CarouselRenderVariant) {
+    setPreparingVariant(variant.id)
+    const endpoint = `/api/content-feed/${contentId}/render-variants/${variant.id}/prepare-canva`
+    try {
+      const started = await fetch(endpoint, { method: 'POST' })
+      const first = await started.json().catch(() => ({}))
+      if (!started.ok) throw new Error(first.error || 'Editable export preparation could not start')
+      setExportPreparations((current) => ({
+        ...current,
+        [variant.id]: {
+          required: true,
+          status: first.status ?? 'queued',
+          completedSlides: Number(first.completedSlides ?? 0),
+          expectedSlides: Number(first.expectedSlides ?? variant.imageUrls.length),
+        },
+      }))
+
+      for (let attempt = 0; attempt < 150; attempt += 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 2_000))
+        const response = await fetch(endpoint)
+        const data = await response.json().catch(() => ({}))
+        if (!response.ok) throw new Error(data.error || 'Editable export status could not be loaded')
+        const status = typeof data.status === 'string' ? data.status : 'failed'
+        setExportPreparations((current) => ({
+          ...current,
+          [variant.id]: {
+            required: !['ready', 'partial'].includes(status),
+            status,
+            completedSlides: Number(data.completedSlides ?? 0),
+            expectedSlides: Number(data.expectedSlides ?? variant.imageUrls.length),
+          },
+        }))
+        if (status === 'failed') throw new Error(data.error || 'Editable export preparation failed')
+        if (status === 'ready' || status === 'partial') {
+          const { data: result } = await preflightCanvaExport(variant.id)
+          const classification = result.classification === 'partial' ? 'partial' : result.classification === 'layered' ? 'layered' : 'unavailable'
+          setExportClassifications((current) => ({ ...current, [variant.id]: classification }))
+          if (classification === 'partial') {
+            setPartialExportVariants((current) => new Set(current).add(variant.id))
+          }
+          toast.success(status === 'ready' ? 'Editable PPTX is ready' : 'Partially editable PPTX is ready for review')
+          return
+        }
+      }
+      throw new Error('Editable export preparation is still running. You can leave this page and check again later.')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Editable export preparation failed')
+    } finally {
+      setPreparingVariant(null)
+    }
+  }
+
   async function downloadCanvaPptx(variant: CarouselRenderVariant, allowPartial = false) {
     setExportingVariant(variant.id)
     try {
       const suffix = allowPartial ? '?allowPartial=1' : ''
       const response = await fetch(
         `/api/content-feed/${contentId}/render-variants/${variant.id}/export-canva${suffix}`,
-        { method: 'POST' },
+        { method: 'POST', headers: { Accept: 'application/json' } },
       )
       if (response.status === 409) {
         const data = await response.json().catch(() => ({}))
@@ -403,7 +493,7 @@ function CarouselDetail({
       }
       if (!response.ok) {
         const data = await response.json().catch(() => ({}))
-        if (data.classification === 'unavailable') {
+        if (data.classification === 'unavailable' && data.retryableAssetFailure !== true) {
           setExportClassifications((current) => ({ ...current, [variant.id]: 'unavailable' }))
           setPartialExportVariants((current) => {
             const next = new Set(current)
@@ -413,16 +503,32 @@ function CarouselDetail({
         }
         throw new Error(data.error || 'Canva export failed')
       }
-      const blob = await response.blob()
-      const disposition = response.headers.get('content-disposition') ?? ''
-      const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'carousel-canva-editable.pptx'
-      const url = URL.createObjectURL(blob)
+      const contentType = response.headers.get('content-type') ?? ''
+      if (contentType.includes('presentationml.presentation')) {
+        const blob = await response.blob()
+        const disposition = response.headers.get('content-disposition') ?? ''
+        const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'carousel-canva-editable.pptx'
+        const url = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = filename
+        anchor.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
+        toast.success('Canva-ready PPTX download started')
+        return
+      }
+      const data = await response.json().catch(() => ({}))
+      if (typeof data.downloadUrl !== 'string' || data.downloadUrl.length === 0) {
+        throw new Error('Canva export download link could not be prepared')
+      }
+      const filename = typeof data.filename === 'string' && data.filename.length > 0
+        ? data.filename
+        : 'carousel-canva-editable.pptx'
       const anchor = document.createElement('a')
-      anchor.href = url
+      anchor.href = data.downloadUrl
       anchor.download = filename
       anchor.click()
-      window.setTimeout(() => URL.revokeObjectURL(url), 1_000)
-      toast.success('Canva-ready PPTX downloaded')
+      toast.success('Canva-ready PPTX download started')
     } catch (exportError) {
       toast.error(exportError instanceof Error ? exportError.message : 'Canva export failed')
     } finally {
@@ -445,7 +551,7 @@ function CarouselDetail({
       const res = await fetch(`/api/content-feed/${contentId}/render-carousel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ method, imageModel, typographyMode }),
+        body: JSON.stringify({ method, imageModel, typographyMode, referenceMode }),
       })
       const data = await res.json().catch(() => ({}))
       if (Array.isArray(data.variants)) {
@@ -501,7 +607,7 @@ function CarouselDetail({
   const latestVariants = (['html_css', 'ai_reference'] as StoredCarouselRenderMethod[])
     .map((candidateMethod) => variants.find((variant) => variant.method === candidateMethod))
     .filter((variant): variant is CarouselRenderVariant => Boolean(variant))
-  const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? 'html_css'
+  const selectedMethod = variants.find((variant) => variant.isSelected)?.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
 
   async function retrySlide(position: number, retryFeedback?: string) {
     setRetryingSlide(position)
@@ -538,7 +644,7 @@ function CarouselDetail({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-black/10 bg-muted/30 p-3">
         <div>
           <p className="text-[13px] font-medium">Carousel render method</p>
-          <p className="text-[11px] text-muted-foreground">Layered (GPT Image 2 background + editable text) is the default; AI whole-slide (Seedream 5.0 Pro) bakes typography into the pixels.</p>
+          <p className="text-[11px] text-muted-foreground">AI whole-slide uses the selected style and article image directly with GPT Image 2. Layered remains available for immediately editable text.</p>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <select
@@ -548,23 +654,35 @@ function CarouselDetail({
             disabled={renderingAll}
             className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
           >
-            <option value="html_css">Layered — GPT Image 2 + editable text (default)</option>
-            <option value="ai_reference">AI whole-slide — Seedream 5.0 Pro</option>
+            <option value="ai_reference">AI whole-slide — GPT Image 2 (default)</option>
+            <option value="html_css">Layered — GPT Image 2 + editable text</option>
             <option value="compare">Compare both</option>
           </select>
           {method !== 'html_css' && (
             <>
               <select
-                aria-label="Carousel typography source"
-                value={typographyMode}
-                onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
+                aria-label="Carousel reference guidance"
+                value={referenceMode}
+                onChange={(event) => setReferenceMode(event.target.value as CarouselAiReferenceMode)}
                 disabled={renderingAll}
                 className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
               >
-                <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
-                <option value="force_brand">Use brand fonts</option>
-                <option value="match_reference">Match reference typography</option>
+                <option value="raw">Raw references — no layout scan</option>
+                <option value="structured">Structured — use detected layout</option>
               </select>
+              {referenceMode === 'structured' && (
+                <select
+                  aria-label="Carousel typography source"
+                  value={typographyMode}
+                  onChange={(event) => setTypographyMode(event.target.value as CarouselTypographyMode)}
+                  disabled={renderingAll}
+                  className="h-8 rounded-md border border-black/10 bg-background px-2 text-[12px]"
+                >
+                  <option value="adapt_brand_to_reference">Adapt brand fonts to reference</option>
+                  <option value="force_brand">Use brand fonts</option>
+                  <option value="match_reference">Match reference typography</option>
+                </select>
+              )}
               <select
                 aria-label="Carousel image model"
                 value={imageModel}
@@ -586,7 +704,9 @@ function CarouselDetail({
       </div>
       {method !== 'html_css' && (
         <div className="-mt-4 space-y-0.5 text-right text-[10px] text-muted-foreground">
-          <p>{carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.</p>
+          <p>{referenceMode === 'raw'
+              ? 'Raw mode uses the selected image as visual evidence and does not require its Gemini/OCR layout scan.'
+              : `${carouselTypographyModeLabel(typographyMode)} · the resolved choice is stored with this attempt.`}</p>
           <p>{imageModel === 'auto'
               ? 'Automatic uses GPT Image 2 → Nano Banana Pro → Seedream 5.0.'
               : `${carouselAiImageModelLabel(imageModel)} only — no silent provider fallback.`}</p>
@@ -598,11 +718,14 @@ function CarouselDetail({
           selectingVariant={selectingVariant}
           onSelect={selectVariant}
           exportingVariant={exportingVariant}
+          preparingVariant={preparingVariant}
           partialExportVariants={partialExportVariants}
           exportReasonCodes={exportReasonCodes}
           exportClassifications={exportClassifications}
+          exportPreparations={exportPreparations}
           exportFontReports={exportFontReports}
           onExport={downloadCanvaPptx}
+          onPrepareExport={prepareCanvaPptx}
         />
       )}
       {styleContract && (
@@ -700,24 +823,32 @@ function CarouselVariantComparison({
   selectingVariant,
   onSelect,
   exportingVariant,
+  preparingVariant,
   partialExportVariants,
   exportReasonCodes,
   exportClassifications,
+  exportPreparations,
   exportFontReports,
   onExport,
+  onPrepareExport,
 }: {
   variants: CarouselRenderVariant[]
   selectingVariant: string | null
   onSelect: (variant: CarouselRenderVariant) => Promise<void>
   exportingVariant: string | null
+  preparingVariant: string | null
   partialExportVariants: Set<string>
   exportReasonCodes: Record<string, string[]>
   exportClassifications: Record<string, 'checking' | 'layered' | 'partial' | 'unavailable'>
+  exportPreparations: Record<string, {
+    required: boolean; status: string; completedSlides: number; expectedSlides: number
+  }>
   exportFontReports: Record<string, Array<{
     slide: number; role: string; detected: string; selected: string; match: boolean;
     requestedSizePx: number; exportSizePx: number; requestedSizePt: number; exportSizePt: number
   }>>
   onExport: (variant: CarouselRenderVariant, allowPartial?: boolean) => Promise<void>
+  onPrepareExport: (variant: CarouselRenderVariant) => Promise<void>
 }) {
   return (
     <div className={`grid gap-4 ${variants.length > 1 ? 'md:grid-cols-2' : 'mx-auto max-w-[520px]'}`}>
@@ -727,6 +858,10 @@ function CarouselVariantComparison({
         const exportClassification = exportClassifications[variant.id] ?? 'checking'
         const exportUnavailable = exportClassification === 'unavailable'
         const exportChecking = exportClassification === 'checking'
+        const preparation = exportPreparations[variant.id]
+        const preparationRequired = variant.method === 'ai_reference' && preparation?.required === true
+        const preparationActive = preparingVariant === variant.id
+          || ['queued', 'analysing', 'cleaning', 'reconstructing'].includes(preparation?.status ?? '')
         const fontMismatch = exportFontReports[variant.id]?.find((font) => !font.match)
         const typographyMode = typeof variant.renderMetadata.typography_mode === 'string'
           ? variant.renderMetadata.typography_mode as CarouselTypographyMode
@@ -791,19 +926,27 @@ function CarouselVariantComparison({
                     size="sm"
                     variant="outline"
                     className="h-7 text-[11px]"
-                    disabled={exportingVariant !== null || exportUnavailable || exportChecking}
-                    aria-label={exportUnavailable
+                    disabled={exportingVariant !== null || preparingVariant !== null || exportChecking || (exportUnavailable && !preparationRequired)}
+                    aria-label={preparationRequired
+                      ? 'Prepare editable PPTX'
+                      : exportUnavailable
                       ? 'PPTX export unavailable'
                       : partialExportVariants.has(variant.id)
                         ? 'Download partially editable PPTX'
                         : 'Download Canva-ready PPTX'}
-                    onClick={() => onExport(variant, partialExportVariants.has(variant.id))}
+                    onClick={() => preparationRequired
+                      ? onPrepareExport(variant)
+                      : onExport(variant, partialExportVariants.has(variant.id))}
                   >
-                    {exportingVariant === variant.id
+                    {exportingVariant === variant.id || preparationActive
                       ? <Loader2 className="mr-1 h-3 w-3 animate-spin" />
                       : <Download className="mr-1 h-3 w-3" />}
                     {exportChecking
                       ? 'Checking editability…'
+                      : preparationRequired
+                        ? preparationActive
+                          ? `Preparing ${preparation?.completedSlides ?? 0}/${preparation?.expectedSlides ?? variant.imageUrls.length}…`
+                          : 'Prepare editable PPTX'
                       : exportUnavailable
                         ? 'PPTX unavailable'
                         : partialExportVariants.has(variant.id)
@@ -823,7 +966,7 @@ function CarouselVariantComparison({
                         : ` · ${fontMismatch.exportSizePx}px = ${fontMismatch.exportSizePt}pt in Canva`}
                     </span>
                   )}
-                  {exportUnavailable && (
+                  {exportUnavailable && !preparationRequired && (
                     <span className="max-w-[210px] text-right text-[10px] leading-tight text-red-700">
                       Required editable assets could not be reconstructed safely.
                     </span>

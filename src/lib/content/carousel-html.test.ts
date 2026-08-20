@@ -77,6 +77,53 @@ describe('buildCarouselSlideHtml', () => {
     expect(html).not.toContain('.headline-highlight{color:#ff5500;font-family:A47SelectedAccent')
   })
 
+  it('uses detected semantic base and emphasis colours for reference-layout headline text', () => {
+    const slide = {
+      ...input.slides[0],
+      headline: 'Habib Akiki leads regional research',
+      highlightPhrase: 'Habib Akiki',
+    }
+    const styleProfile = {
+      ...DEFAULT_CAROUSEL_STYLE_PROFILE,
+      layoutAnalysisVersion: 8,
+      referenceSequence: [{
+        position: 1,
+        archetypeId: 'cover',
+        slideClass: 'cover' as const,
+        layout: {
+          source: 'reconciled_component_analysis' as const,
+          confidence: 0.9,
+          warnings: [],
+          headlineSlot: {
+            ...DEFAULT_CAROUSEL_STYLE_PROFILE.slideArchetypes[0].slots.headline,
+            typography: {
+              family: 'sans' as const,
+              sizePx: 54,
+              weight: 400,
+              lineHeight: 1.1,
+              letterSpacingEm: 0,
+              color: '#ffffff',
+            },
+            colorSemantics: {
+              baseColor: '#ffffff',
+              emphasisColor: '#e6bd32',
+              emphasisMode: 'phrase' as const,
+              confidence: 0.92,
+              observedRuns: [
+                { text: 'Habib Akiki', color: '#e6bd32', role: 'emphasis' as const },
+              ],
+            },
+          },
+        },
+      }],
+    }
+
+    const html = buildCarouselSlideHtml({ ...input, styleProfile, slides: [slide] }, slide)
+
+    expect(html).toContain('color:#ffffff')
+    expect(html).toContain('<span class="headline-highlight" style="color:#e6bd32">Habib Akiki</span>')
+  })
+
   it('declares a variable catalog face as a usable weight range', () => {
     const html = buildCarouselSlideHtml({
       ...input,

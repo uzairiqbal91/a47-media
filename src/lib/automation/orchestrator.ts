@@ -25,7 +25,11 @@ import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import { readFormatIntent, type FormatIntent } from '@/lib/content/format-intent'
+import {
+  DEFAULT_CAROUSEL_RENDER_METHOD,
+  readFormatIntent,
+  type FormatIntent,
+} from '@/lib/content/format-intent'
 // ENG-334 — the accessibility predicate and the self-correcting not-found text live with the
 // rescue helper so this lookup and the rescue probe can never disagree about what "accessible"
 // means. A miss at one layer that resolves at the other would silently skip the rescue.
@@ -332,10 +336,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
       const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
       const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
-      // Default = the LAYERED path (GPT Image 2 text-free background + satori brand typography,
-      // browser-free since plan 2026-08-17-001). The 2026-08-13 Puppeteer/Chrome failure is
-      // structurally gone; Seedream Pro whole-slide remains the explicit ai_reference option.
-      const method = intent?.carouselRenderMethod ?? 'html_css'
+      const method = intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD
       const render = await renderCarouselVariantsForRun({
         runId,
         client,

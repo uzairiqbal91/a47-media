@@ -7,6 +7,7 @@
  * while carrying the real request as a `formatIntent` (description + words). These tests prove a
  * "long-form post" reaches that free-form text path with its length honored, rather than being flattened.
  */
+import Ajv from 'ajv'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const prepareRunMock = vi.fn(async (..._a: unknown[]) => ({ skipped: true, reason: 'test-shortcircuit' }))
@@ -95,7 +96,10 @@ describe('#369 tool schema', () => {
     expect(parameters.then).toEqual({ required: ['text_kind'] })
     // ENG-197's carousel controls sit on the shared v2 shape.
     expect(properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
-    expect(properties.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
+    expect(properties.target_slides).toBeDefined()
+    expect(properties.carousel_slide_count).toBeDefined()
+    expect(properties.carousel_render_method).toBeUndefined()
+    expect(properties.carousel_image_model).toBeUndefined()
     expect(parameters.required).not.toContain('carousel_fidelity_mode')
     // ENG-343 — the craft-direction box the model kept inventing.
     expect(properties.instructions.type).toBe('string')
@@ -112,6 +116,35 @@ describe('#369 tool schema', () => {
     expect(schema.safeParse({ ...base, modality: 'text' }).success).toBe(false)
     expect(schema.safeParse({ ...base, modality: 'text', text_kind: 'article' }).success).toBe(true)
     expect(schema.safeParse({ ...base, modality: 'image' }).success).toBe(true)
+  })
+
+  it('canonicalizes the deprecated carousel count alias to target_slides', () => {
+    const schema = getAgentToolRegistration('generate_full_pipeline')!.inputSchema
+    const result = schema.safeParse({
+      article_id: 'news-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      carousel_slide_count: '3',
+    })
+
+    expect(result.success).toBe(true)
+    if (!result.success) return
+    expect(result.data).toMatchObject({ target_slides: '3' })
+    expect(result.data).not.toHaveProperty('carousel_slide_count')
+  })
+
+  it('accepts the resurfaced legacy count at WorkflowAgent\'s serialized AJV boundary', () => {
+    const definition = AGENT_TOOL_DEFINITIONS.find(
+      (candidate) => candidate.function.name === 'generate_full_pipeline',
+    )!
+    const validate = new Ajv().compile(definition.function.parameters)
+
+    expect(validate({
+      article_id: '600087e5-1cda-4ff7-b3d7-9c5b693bfe36',
+      modality: 'carousel',
+      format_description: '3-slide carousel covering the key details of the Malaysia lottery dispute attack',
+      carousel_slide_count: '3',
+    })).toBe(true)
   })
 })
 
@@ -294,34 +327,14 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     })
   })
 
-  it('persists the requested carousel render method without changing the default path', async () => {
+  it('pins chat carousels to the AI whole-slide default despite stale caller fields', async () => {
     await executeAgentTool(
       'generate_full_pipeline',
       {
         article_id: 'news-1',
         modality: 'carousel',
-        format_description: 'Compare deterministic and AI-reference output',
+        format_description: 'Use my selected style for this carousel',
         carousel_render_method: 'compare',
-      },
-      WS,
-      USER,
-      makeClient(),
-    )
-
-    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
-    expect(arg.formatIntent).toMatchObject({
-      modality: 'carousel',
-      carouselRenderMethod: 'compare',
-    })
-  })
-
-  it('routes an explicit Seedream Pro selection through AI-reference rendering', async () => {
-    await executeAgentTool(
-      'generate_full_pipeline',
-      {
-        article_id: 'news-1',
-        modality: 'carousel',
-        format_description: 'Use the selected references to generate the complete slide artwork',
         carousel_image_model: 'seedream-pro',
       },
       WS,
@@ -333,18 +346,17 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(arg.formatIntent).toMatchObject({
       modality: 'carousel',
       carouselRenderMethod: 'ai_reference',
-      carouselImageModel: 'seedream-pro',
     })
+    expect(arg.formatIntent).not.toHaveProperty('carouselImageModel')
   })
 
-  it('keeps the legacy render default when the carousel model is auto', async () => {
+  it('uses AI whole-slide rendering for a selected style', async () => {
     await executeAgentTool(
       'generate_full_pipeline',
       {
         article_id: 'news-1',
         modality: 'carousel',
-        format_description: 'Create a carousel',
-        carousel_image_model: 'auto',
+        format_description: 'Create a carousel using the selected reference as its visual style',
       },
       WS,
       USER,
@@ -354,8 +366,28 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
     expect(arg.formatIntent).toMatchObject({
       modality: 'carousel',
-      carouselImageModel: 'auto',
+      carouselRenderMethod: 'ai_reference',
     })
-    expect(arg.formatIntent).not.toHaveProperty('carouselRenderMethod')
+  })
+
+  it('records the AI whole-slide renderer explicitly for an ordinary carousel request', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'Create a carousel',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({
+      modality: 'carousel',
+      carouselRenderMethod: 'ai_reference',
+    })
+    expect(arg.formatIntent).not.toHaveProperty('carouselImageModel')
   })
 })

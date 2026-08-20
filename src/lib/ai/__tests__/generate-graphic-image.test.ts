@@ -122,6 +122,50 @@ describe('an explicit model choice is exclusive', () => {
   })
 })
 
+describe('an explicit primary may declare a bounded fallback', () => {
+  it('uses GPT Image 2 first and does not call Seedream when GPT succeeds', async () => {
+    const result = await generateGraphicImage({
+      prompt: 'a text-free carousel background',
+      model: 'gpt-image-2',
+      fallbackModels: ['seedream'],
+    })
+
+    expect(result.model).toBe('gpt-image-2')
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(modelOf(imageGenMock.mock.calls[0])).toBe(GPT_IMAGE_2_OPENROUTER_MODEL)
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+
+  it('falls directly from GPT Image 2 to Seedream and records the provider failure', async () => {
+    imageGenMock.mockRejectedValue(new Error('OpenRouter unavailable'))
+
+    const result = await generateGraphicImage({
+      prompt: 'a text-free carousel background',
+      model: 'gpt-image-2',
+      fallbackModels: ['seedream'],
+    })
+
+    expect(imageGenMock).toHaveBeenCalledTimes(1)
+    expect(seedreamMock).toHaveBeenCalledTimes(1)
+    expect(result.model).toBe('seedream')
+    expect(result.fellBackFrom).toEqual([
+      { model: 'gpt-image-2', error: 'OpenRouter unavailable' },
+    ])
+  })
+
+  it('does not fall back after a moderation refusal', async () => {
+    imageGenMock.mockRejectedValue(new Error('Request blocked by content policy'))
+
+    await expect(generateGraphicImage({
+      prompt: 'a text-free carousel background',
+      model: 'gpt-image-2',
+      fallbackModels: ['seedream'],
+    })).rejects.toBeInstanceOf(GraphicModerationError)
+
+    expect(seedreamMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('falling back', () => {
   it('GPT failing falls to Nano Banana Pro, and RECORDS that it did', async () => {
     imageGenMock.mockImplementation(async (_p: string, o: { model: string }) => {

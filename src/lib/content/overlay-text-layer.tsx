@@ -141,6 +141,9 @@ export function hasOverlayFont(name: string): boolean {
 /** One pre-wrapped line, positioned by its SVG-style baseline (mirrors the old `<text x y>`). */
 export interface AbsoluteTextItem {
   text: string
+  /** Optional semantic colour runs. They remain in one flex line so the font engine, rather than
+   *  caller-supplied width estimates, owns glyph advances and the spaces between adjacent runs. */
+  runs?: Array<{ text: string; color: string }>
   /** Left edge (align 'left') or the center/right anchor x (align 'center'/'right', needs boxWidth). */
   x: number
   /** SVG baseline y (same value the old `<text y=…>` used). */
@@ -183,7 +186,10 @@ function absoluteChild(it: AbsoluteTextItem, key: number): React.ReactElement {
     style.width = Math.round(it.boxWidth)
     style.justifyContent = 'flex-end'
   }
-  return React.createElement('div', { key, style }, it.text)
+  const content = it.runs?.length
+    ? it.runs.map((run, index) => React.createElement('span', { key: index, style: { color: run.color } }, run.text))
+    : it.text
+  return React.createElement('div', { key, style }, content)
 }
 
 /** Serializes ALL satori renders in-process (the reentrancy warning above): Fluid compute runs

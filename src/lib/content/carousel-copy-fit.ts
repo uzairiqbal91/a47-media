@@ -9,6 +9,8 @@ import type {
   CarouselSlideKind,
 } from '@/lib/content/carousel-render-contract'
 import {
+  resolveCarouselReferenceEntry,
+  resolveCarouselSemanticStyleHints,
   resolveCarouselSlideTextSlots,
   type CarouselArchetypeRole,
   type CarouselStyleProfile,
@@ -53,6 +55,17 @@ export interface CarouselGenerationCopyContract {
   archetypeRole: CarouselArchetypeRole
   source: 'reference_layout' | 'archetype'
   narrativeJob: string
+  semanticPattern: Array<{
+    visualRole: string
+    contentKind: string
+    intent?: string
+  }>
+  semanticStyleHints: Array<{
+    visualRole: string
+    contentKind: string
+    baseColor?: string
+    emphasisColor?: string
+  }>
   headline: CarouselTextSlotContract & { textMode: CarouselTextMode }
   body: CarouselTextSlotContract & { textMode: CarouselTextMode }
 }
@@ -154,6 +167,19 @@ export function compileCarouselGenerationCopyContracts(
     const position = index + 1
     const kind = carouselSlideKindForPosition(position, totalSlides)
     const slots = resolveCarouselSlideTextSlots(profile, { position, kind })
+    const semanticPattern = resolveCarouselReferenceEntry(profile, { position, kind })
+      ?.layout?.semanticElements?.map((element) => ({
+        visualRole: element.role,
+        contentKind: element.kind,
+        ...(element.intent ? { intent: element.intent } : {}),
+      })) ?? []
+    const semanticStyleHints = resolveCarouselSemanticStyleHints(profile, { position, kind })
+      .map((style) => ({
+        visualRole: style.visualRole,
+        contentKind: style.contentKind,
+        ...(style.colorSemantics?.baseColor ? { baseColor: style.colorSemantics.baseColor } : {}),
+        ...(style.colorSemantics?.emphasisColor ? { emphasisColor: style.colorSemantics.emphasisColor } : {}),
+      }))
     return {
       position,
       kind,
@@ -161,6 +187,8 @@ export function compileCarouselGenerationCopyContracts(
       archetypeRole: slots.archetype.role,
       source: slots.source,
       narrativeJob: narrativeJob(kind),
+      semanticPattern,
+      semanticStyleHints,
       headline: {
         ...slots.headline,
         textMode: resolveCarouselTextMode('headline', slots.archetype.role, slots.headline),
@@ -179,7 +207,22 @@ export function formatCarouselGenerationCopyContracts(
   return contracts.map((contract) => [
     `Slide ${contract.position} (${contract.kind}; ${contract.archetypeRole}; ${contract.source}):`,
     `- narrative job: ${contract.narrativeJob}`,
+    ...(contract.semanticPattern.length > 0
+      ? [`- reference information pattern: ${contract.semanticPattern.map((element) =>
+          `${element.visualRole}=${element.contentKind}${element.intent ? ` (${element.intent})` : ''}`,
+        ).join('; ')}. Use equivalent article facts only; never reuse reference facts.`]
+      : []),
+    ...(contract.semanticStyleHints.length > 0
+      ? [`- semantic style hints: ${contract.semanticStyleHints.map((hint) => [
+          `${hint.visualRole}=${hint.contentKind}`,
+          hint.baseColor ? `base ${hint.baseColor}` : '',
+          hint.emphasisColor ? `emphasis ${hint.emphasisColor}` : '',
+        ].filter(Boolean).join(' ')).join('; ')}. Apply these categories to equivalent new-story facts only. A category-specific base colour applies only when that field contains that semantic category; it is not a global text-colour rule. Prefer highlight_phrase from the highest-confidence styled headline category that is actually present in the new story.`]
+      : []),
     `- headline: ${contract.headline.presence}; ${contract.headline.minWords}-${contract.headline.maxWords} words; target ${contract.headline.targetLines}, max ${contract.headline.maxLines} rendered lines; ${contract.headline.textMode}`,
+    ...(contract.headline.colorSemantics?.emphasisColor
+      ? [`- headline colour semantics: base ${contract.headline.colorSemantics.baseColor}; emphasis ${contract.headline.colorSemantics.emphasisColor}; ${contract.headline.colorSemantics.emphasisMode} emphasis. Choose highlight_phrase from the new story's most meaningful entity, outcome, statistic, or action; never copy the reference words.`]
+      : []),
     `- body: ${contract.body.presence}; ${contract.body.minWords}-${contract.body.maxWords} words; target ${contract.body.targetLines}, max ${contract.body.maxLines} rendered lines; ${contract.body.textMode}`,
   ].join('\n')).join('\n')
 }
@@ -351,7 +394,9 @@ Never invent facts, quotes, consequences, dates, figures, or background informat
 Do not add filler merely to reach a length target.
 The headline must be a complete, compelling phrase.
 The body must be complete prose, not fragments.
-Choose a meaningful phrase copied exactly from the rewritten headline for highlightPhrase.
+Choose a meaningful phrase copied exactly from the rewritten headline for highlightPhrase. When
+semantic emphasis colours are supplied, prefer the story's key entity, outcome, statistic, or
+action; never emphasize filler words.
 Return JSON only.`
 
 export async function rewriteCarouselCopyToFit(params: {
@@ -401,6 +446,9 @@ Required capacity:
 - body: ${bodySlot.minWords}-${bodySlot.maxWords} words, target ${bodySlot.targetLines} rendered lines
 - if a slot is forbidden, return an empty string for it
 - highlighted phrase: empty when headline is forbidden; otherwise 2-5 words copied exactly from the headline
+${headlineSlot.colorSemantics?.emphasisColor
+  ? `- detected colour pattern: base ${headlineSlot.colorSemantics.baseColor}, emphasis ${headlineSlot.colorSemantics.emphasisColor}, mode ${headlineSlot.colorSemantics.emphasisMode}`
+  : '- no detected semantic emphasis colour; keep highlightPhrase meaningful for the brand accent fallback'}
 
 Return:
 {"headline":"...","body":"...","highlightPhrase":"..."}`

@@ -8,6 +8,9 @@ export const YOUTUBE_VISION_MODEL = 'meta-llama/llama-3.2-90b-vision-instruct'
 // Shared fast multimodal Gemini model. Keep this centralized: the previous 2.0 Flash pin was
 // removed from OpenRouter, and hardcoded callers silently drifted onto a model with zero endpoints.
 export const GEMINI_FLASH_MODEL = 'google/gemini-3.6-flash'
+// OpenRouter's moving alias for the newest model in the Gemini Flash family. Use only where
+// automatic upgrades are intentional; measurement-sensitive paths remain pinned above.
+export const GEMINI_FLASH_LATEST_MODEL = '~google/gemini-flash-latest'
 // For native video analysis ("watch this video"). Kept on the provider-routing-probed 2.5 model
 // until the AI Studio/Vertex compatibility matrix is revalidated for the newer Gemini generation.
 // Flash is served by BOTH google-ai-studio and google-vertex with video input. See
@@ -58,6 +61,8 @@ interface OpenRouterVisionMessage {
   role: 'system' | 'user' | 'assistant'
   content: string | VisionContentPart[]
 }
+
+type OpenRouterResponseFormat = { type: 'json_object' }
 
 interface OpenRouterRequest {
   model: string
@@ -337,7 +342,7 @@ export async function callOpenRouterWithMessages(
     maxTokens?: number
     model?: string
     timeout?: number
-    responseFormat?: { type: 'json_object' }
+    responseFormat?: OpenRouterResponseFormat
     provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<string> {
@@ -367,14 +372,14 @@ export async function callOpenRouter(
     maxTokens?: number
     model?: string
     timeout?: number
-    responseFormat?: { type: 'json_object' }
+    responseFormat?: OpenRouterResponseFormat
     maxRetries?: number
     provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<string> {
   const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider } = options
 
-  const payload: OpenRouterRequest & { response_format?: { type: string }; provider?: OpenRouterProviderRouting } = {
+  const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
@@ -405,13 +410,13 @@ export async function callOpenRouterWithFinishReason(
     maxTokens?: number
     model?: string
     timeout?: number
-    responseFormat?: { type: 'json_object' }
+    responseFormat?: OpenRouterResponseFormat
     maxRetries?: number
     provider?: OpenRouterProviderRouting
   } = {}
 ): Promise<OpenRouterCompletion> {
   const { temperature = 0.7, maxTokens = 4096, model, timeout = 180_000, responseFormat, maxRetries, provider } = options
-  const payload: OpenRouterRequest & { response_format?: { type: string }; provider?: OpenRouterProviderRouting } = {
+  const payload: OpenRouterRequest & { response_format?: OpenRouterResponseFormat; provider?: OpenRouterProviderRouting } = {
     model: model || MODEL,
     messages: [
       { role: 'system', content: systemPrompt },
@@ -882,9 +887,17 @@ export async function callOpenRouterVision(
     model?: string
     timeout?: number
     provider?: OpenRouterProviderRouting
+    responseFormat?: OpenRouterResponseFormat
   } = {}
 ): Promise<string> {
-  const { temperature = 0.3, maxTokens = 4096, model, timeout = 180_000, provider } = options
+  const {
+    temperature = 0.3,
+    maxTokens = 4096,
+    model,
+    timeout = 180_000,
+    provider,
+    responseFormat,
+  } = options
 
   const contentParts: VisionContentPart[] = images.map((img) => {
     if ('url' in img) {
@@ -908,6 +921,7 @@ export async function callOpenRouterVision(
     max_tokens: maxTokens,
     stream: false,
     ...(provider && { provider }),
+    ...(responseFormat && { response_format: responseFormat }),
   }
 
   return callOpenRouterBase(payload, timeout, 'Vision API')

@@ -147,6 +147,13 @@ export function createWorkflowToolAdapters(
       description: registration.description,
       inputSchema: registration.inputSchema,
       execute: async (args, options) => {
+        // WorkflowAgent serializes Zod schemas to JSON Schema before its durable step, so Zod
+        // preprocessors do not run at the AJV boundary. Re-parse here to apply canonicalization
+        // before args enter the effect ledger or its idempotency hash.
+        const canonicalArgs = registration.name === 'generate_full_pipeline'
+          ? registration.inputSchema.parse(args) as Record<string, unknown>
+          : args
+
         if (isLocalExecutionClass(registration.executionClass)) {
           if (!executeLocalTool) {
             throw new Error(`Workflow local execution is not configured for ${registration.name}`)
@@ -155,21 +162,21 @@ export function createWorkflowToolAdapters(
             taskId: dependencies.task.id,
             toolCallId: options.toolCallId,
             toolName: registration.name,
-            args,
+            args: canonicalArgs,
             workspaceId: dependencies.task.workspaceId,
             actorUserId: dependencies.task.actorUserId,
             conversationId: dependencies.task.conversationId,
           })
         }
 
-        if (requiresApproval(registration.approval, args)) {
+        if (requiresApproval(registration.approval, canonicalArgs)) {
           if (!dependencies.requestApproval || !dependencies.prepareApproval) {
             throw new Error(`Workflow approval is not configured for ${registration.name}`)
           }
           const action = await dependencies.prepareApproval({
             toolName: registration.name,
             operationKey: registration.operationKeys[0] ?? '',
-            args,
+            args: canonicalArgs,
           })
           const decision = await dependencies.requestApproval({
             toolName: registration.name,
@@ -191,7 +198,7 @@ export function createWorkflowToolAdapters(
         let lastResult: unknown = null
         const operationKeys = registration.name === 'resolve_partial_video'
           ? registration.operationKeys.filter((operationKey) =>
-              args.action === 'accept_partial'
+              canonicalArgs.action === 'accept_partial'
                 ? operationKey === 'accept_partial_stitch'
                 : operationKey === 'retry_failed_scenes')
           : registration.operationKeys
@@ -206,7 +213,7 @@ export function createWorkflowToolAdapters(
                 toolName: registration.name,
                 toolVersion: registration.version,
                 operationKey,
-                args,
+                args: canonicalArgs,
               })
             } catch (error) {
               const failure = effectExecutionFailure(error)

@@ -17,6 +17,12 @@ function firstValid(values: unknown[]): string | undefined {
   return values.find(validHex) as string | undefined
 }
 
+function websiteSignalPalette(identity: BrandIdentity): string[] {
+  const signal = identity.visualIdentity?.website_signal
+  if (!signal || typeof signal !== 'object' || !Array.isArray(signal.colors)) return []
+  return Array.from(new Set(signal.colors.filter(validHex).map((color) => color.toLowerCase())))
+}
+
 function rgb(hex: string): { r: number; g: number; b: number } {
   const value = Number.parseInt(hex.slice(1), 16)
   return { r: value >> 16, g: (value >> 8) & 255, b: value & 255 }
@@ -70,13 +76,21 @@ export function resolveCarouselTheme(identity: BrandIdentity): CarouselRenderThe
   const hasOperatorStyle =
     Array.isArray(identity.visualIdentity?.style_reference_asset_ids) &&
     identity.visualIdentity.style_reference_asset_ids.length > 0
-  const palette = identity.palette.filter(validHex)
-  const hasDetectedPalette = Boolean(identity.visualIdentity) && palette.length > 0
+  const imagePalette = identity.palette.filter(validHex).map((color) => color.toLowerCase())
+  const websitePalette = websiteSignalPalette(identity)
+  // Website CSS is corroborating/fallback evidence. It must not silently replace a role from the
+  // operator-selected image palette; the profile records the 80/20 provenance separately.
+  const palette = imagePalette.length > 0 ? imagePalette : websitePalette
+  const hasImagePalette = Boolean(identity.visualIdentity) && imagePalette.length > 0
+  const hasWebsitePalette = websitePalette.length > 0
+  const hasDetectedPalette = hasImagePalette || hasWebsitePalette
   const detected = detectedBrandColorRoles(palette)
   const evidenceSource: BrandColorSource = hasOperatorStyle
     ? 'selected_style'
-    : hasDetectedPalette
+    : hasImagePalette
       ? 'detected'
+      : hasWebsitePalette
+        ? 'website'
       : 'default'
 
   const background = hasDetectedPalette

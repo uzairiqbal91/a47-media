@@ -48,6 +48,7 @@ export type TextKind = 'article' | 'non_article'
  */
 export type CarouselFidelityMode = 'exact_reference' | 'brand_adapted'
 export type CarouselRenderMethod = 'html_css' | 'ai_reference' | 'compare'
+export const DEFAULT_CAROUSEL_RENDER_METHOD: CarouselRenderMethod = 'ai_reference'
 
 export function isCarouselFidelityMode(value: unknown): value is CarouselFidelityMode {
   return value === 'exact_reference' || value === 'brand_adapted'
@@ -58,10 +59,10 @@ export function isCarouselRenderMethod(value: unknown): value is CarouselRenderM
 }
 
 /**
- * An explicitly selected AI model is an instruction to render AI pixels, not
- * merely a provider preference. An omitted method resolves downstream to the
- * layered html_css default; an explicit non-auto model implies ai_reference so
- * the choice is never silently ignored.
+ * Compatibility for persisted/manual render intents: an explicit whole-slide
+ * model implies ai_reference when an older record omitted the method. New chat
+ * runs write the AI whole-slide default explicitly, so a chosen model is never
+ * silently ignored.
  */
 export function resolveCarouselRenderMethod(
   method: unknown,
@@ -120,7 +121,7 @@ export interface FormatIntent {
    * from an accidental count mismatch.
    */
   carouselStyleMismatchAcknowledged?: boolean
-  /** Pixel-production strategy. Omitted resolves to the layered html_css default; ai_reference (Seedream 5.0 Pro) runs when explicitly requested. */
+  /** Pixel-production strategy. Omitted resolves downstream to the AI whole-slide default. */
   carouselRenderMethod?: CarouselRenderMethod
   /** Explicit whole-slide AI provider. Omitted preserves the renderer's automatic choice. */
   carouselImageModel?: CarouselAiImageModel

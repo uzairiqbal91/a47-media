@@ -378,6 +378,32 @@ describe('content effect handlers', () => {
     expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).not.toHaveProperty('textKind')
   })
 
+  it('pins durable chat carousels to the AI whole-slide default despite stale arguments', async () => {
+    const caps = capabilities()
+    const api = effects({})
+
+    await createContentEffectHandlers(caps).generate_full_pipeline!(context(
+      'generate_full_pipeline',
+      'prepare',
+      {
+        article_id: 'article-1',
+        lens_id: 'lens-1',
+        format_spec_id: 'carousel-id',
+        modality: 'carousel',
+        format_description: 'Use the selected image as the carousel style',
+        carousel_render_method: 'ai_reference',
+        carousel_image_model: 'seedream-pro',
+      },
+      api,
+    ))
+
+    expect(vi.mocked(caps.prepare).mock.calls[0][0].formatIntent).toEqual({
+      modality: 'carousel',
+      description: 'Use the selected image as the carousel style',
+      carouselRenderMethod: 'ai_reference',
+    })
+  })
+
   it('lets an explicit posture win without reading workspace defaults', async () => {
     const from = vi.fn(() => { throw new Error('workspace defaults must not be read') })
     await expect(resolveResearchPosture(

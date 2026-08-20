@@ -1,0 +1,224 @@
+import { NextRequest } from 'next/server'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const getUserMock = vi.fn()
+const serviceMock = vi.fn()
+const resolveWorkspaceActorMock = vi.fn()
+const isApifyConfiguredMock = vi.fn()
+const startIngestMock = vi.fn()
+const extractWebsiteBrandMock = vi.fn()
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => ({ auth: { getUser: getUserMock } }),
+  createServiceClient: async () => serviceMock(),
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', async (orig) => {
+  const actual = await orig<typeof import('@/lib/workspace/resolve-workspace-actor')>()
+  return {
+    ...actual,
+    resolveWorkspaceActor: (...args: unknown[]) => resolveWorkspaceActorMock(...args),
+  }
+})
+vi.mock('@/lib/api/advisory-lock', async (orig) => {
+  const actual = await orig<typeof import('@/lib/api/advisory-lock')>()
+  return {
+    ...actual,
+    withAdvisoryLock: async (_client: unknown, _key: number, work: () => Promise<unknown>) => ({
+      acquired: true,
+      result: await work(),
+    }),
+  }
+})
+vi.mock('@/lib/ingest/apify', () => ({
+  isApifyConfigured: () => isApifyConfiguredMock(),
+  normalizeInstagramUsername: (value: string) => value.replace(/^@/, ''),
+  startIngest: (...args: unknown[]) => startIngestMock(...args),
+}))
+vi.mock('@/lib/ingest/website', () => ({
+  extractWebsiteBrand: (...args: unknown[]) => extractWebsiteBrandMock(...args),
+}))
+vi.mock('@/lib/net/public-base-url', () => ({
+  publicBaseUrl: () => 'https://app.example',
+}))
+
+import { POST } from './route'
+
+const KIT = 'kit-1'
+const WS = '11111111-1111-1111-1111-111111111111'
+const USER = 'user-1'
+const params = Promise.resolve({ id: KIT })
+
+function request(body: unknown) {
+  return new NextRequest(`http://localhost/api/brand-kits/${KIT}/ingest`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  })
+}
+
+function makeService(opts: { visualIdentity?: unknown } = {}) {
+  const inserts: Array<{ table: string; payload: Record<string, unknown> }> = []
+  const updates: Array<{ table: string; payload: Record<string, unknown> }> = []
+  const client = {
+    from: (table: string) => {
+      let selected = ''
+      const query: Record<string, unknown> = {}
+      query.select = (columns: string) => {
+        selected = columns
+        return query
+      }
+      query.eq = () => query
+      query.in = () => query
+      query.limit = () => query
+      query.maybeSingle = async () => {
+        if (table === 'brand_kits' && selected.includes('client_workspace_id')) {
+          return { data: { id: KIT, client_workspace_id: WS }, error: null }
+        }
+        if (table === 'brand_kits' && selected.includes('visual_identity')) {
+          return { data: { visual_identity: opts.visualIdentity ?? null }, error: null }
+        }
+        return { data: null, error: null }
+      }
+      query.insert = (payload: Record<string, unknown>) => {
+        inserts.push({ table, payload })
+        return {
+          select: () => ({
+            single: async () => ({ data: { id: 'run-1' }, error: null }),
+          }),
+        }
+      }
+      query.update = (payload: Record<string, unknown>) => {
+        updates.push({ table, payload })
+        return { eq: async () => ({ error: null }) }
+      }
+      return query
+    },
+  }
+
+  return { client, inserts, updates }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  delete process.env.APIFY_WEBHOOK_SECRET
+  getUserMock.mockResolvedValue({ data: { user: { id: USER } } })
+  isApifyConfiguredMock.mockReturnValue(false)
+  resolveWorkspaceActorMock.mockResolvedValue({
+    ok: true,
+    actorUserId: USER,
+    workspaceId: WS,
+    via: 'owner',
+  })
+})
+
+describe('POST brand-kit ingest', () => {
+  it('completes website ingest without Apify config and stores website_signal separately', async () => {
+    const svc = makeService({
+      visualIdentity: {
+        palette: ['#111111'],
+        operator_note: 'keep me',
+      },
+    })
+    serviceMock.mockReturnValue(svc.client)
+    const extractedSignal = {
+      url: 'https://brand.example',
+      title: 'Brand',
+      description: 'Declared by site',
+      colors: ['#0f7b6c', '#e8b04b'],
+      fonts: ['Sora'],
+      logoUrl: 'https://brand.example/logo.svg',
+      tokens: { '--brand-primary': '#0F7B6C' },
+      extracted_at: '2026-08-17T00:00:00.000Z',
+    }
+    const websiteSignal = {
+      url: 'https://brand.example',
+      title: 'Brand',
+      description: 'Declared by site',
+      colors: ['#0f7b6c', '#e8b04b'],
+      fonts: ['Sora'],
+      tokens: { '--brand-primary': '#0F7B6C' },
+      extracted_at: '2026-08-17T00:00:00.000Z',
+    }
+    extractWebsiteBrandMock.mockResolvedValue(extractedSignal)
+
+    const res = await POST(request({ sourceType: 'website', sourceRef: 'brand.example' }), { params })
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      ingestRunId: 'run-1',
+      sourceType: 'website',
+      status: 'completed',
+      itemCount: 2,
+      websiteSignal,
+    })
+    expect(startIngestMock).not.toHaveBeenCalled()
+    expect(extractWebsiteBrandMock).toHaveBeenCalledWith('https://brand.example')
+    expect(svc.inserts).toContainEqual({
+      table: 'brand_kit_ingest_runs',
+      payload: expect.objectContaining({
+        brand_kit_id: KIT,
+        source_type: 'website',
+        source_ref: 'https://brand.example',
+        status: 'running',
+      }),
+    })
+    expect(svc.updates).toContainEqual({
+      table: 'brand_kits',
+      payload: {
+        visual_identity: {
+          palette: ['#111111'],
+          operator_note: 'keep me',
+          website_signal: websiteSignal,
+        },
+        updated_at: expect.any(String),
+      },
+    })
+    expect(svc.updates).toContainEqual({
+      table: 'brand_kit_ingest_runs',
+      payload: expect.objectContaining({
+        status: 'completed',
+        failure_reason: null,
+        item_count: 2,
+      }),
+    })
+  })
+
+  it('marks a website run failed and returns non-2xx when extraction fails', async () => {
+    const svc = makeService()
+    serviceMock.mockReturnValue(svc.client)
+    extractWebsiteBrandMock.mockRejectedValue(new Error('SSRF: blocked'))
+
+    const res = await POST(request({ sourceType: 'website', sourceRef: 'https://blocked.example' }), { params })
+
+    expect(res.status).toBe(502)
+    expect(await res.json()).toEqual({
+      ingestRunId: 'run-1',
+      sourceType: 'website',
+      status: 'failed',
+      itemCount: 0,
+      error: 'SSRF: blocked',
+    })
+    expect(svc.updates).toContainEqual({
+      table: 'brand_kit_ingest_runs',
+      payload: expect.objectContaining({
+        status: 'failed',
+        failure_reason: 'website_extract_failed',
+        item_count: 0,
+      }),
+    })
+    expect(svc.updates.some((update) => update.table === 'brand_kits')).toBe(false)
+  })
+
+  it('keeps Instagram gated on Apify config', async () => {
+    const svc = makeService()
+    serviceMock.mockReturnValue(svc.client)
+
+    const res = await POST(request({ sourceType: 'instagram', sourceRef: '@brand' }), { params })
+
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({
+      error: 'Ingestion is not configured (APIFY_TOKEN is unset).',
+    })
+    expect(svc.inserts).toHaveLength(0)
+    expect(extractWebsiteBrandMock).not.toHaveBeenCalled()
+  })
+})

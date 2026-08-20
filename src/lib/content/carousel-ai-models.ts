@@ -36,6 +36,21 @@ export type ExplicitCarouselAiImageModel = Exclude<CarouselAiImageModel, 'auto'>
 export const DEFAULT_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'seedream-pro'
 
 /**
+ * Raw whole-slide generation is intentionally carousel-scoped. Do not reuse the shared `auto`
+ * ladder here: the comparison needs to prove GPT Image 2's behaviour and record any operator-
+ * chosen retry explicitly instead of silently changing visual engines between slides.
+ */
+export const DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL: CarouselAiImageModel = 'gpt-image-2'
+
+export const CAROUSEL_AI_REFERENCE_MODES = ['structured', 'raw'] as const
+export type CarouselAiReferenceMode = typeof CAROUSEL_AI_REFERENCE_MODES[number]
+export const DEFAULT_CAROUSEL_AI_REFERENCE_MODE: CarouselAiReferenceMode = 'raw'
+
+export function isCarouselAiReferenceMode(value: unknown): value is CarouselAiReferenceMode {
+  return CAROUSEL_AI_REFERENCE_MODES.includes(value as CarouselAiReferenceMode)
+}
+
+/**
  * The render route has a 300s ceiling. Keep the provider portion within 240s so reference loading,
  * storage uploads, variant selection, and the final response retain roughly one minute of headroom.
  * Five slides render concurrently, so larger carousels divide this window across processing waves.

@@ -16,6 +16,8 @@ vi.mock('@/lib/content/article-shape', async (importOriginal) => {
   }
 })
 
+import type { AgentEffectCommand } from '@/lib/agent/effects/command-contracts'
+
 vi.mock('workflow', () => ({
   getWorkflowMetadata: vi.fn(() => ({ workflowRunId: 'run-1' })),
   getWritable: vi.fn(),
@@ -847,7 +849,7 @@ describe('tool_input_rejected (ENG-343)', () => {
 
 describe('workflow tool adapters', () => {
   it('requires structured text intent on new pipeline calls and dispatches current tool version 2', async () => {
-    const sendEffectCommand = vi.fn(async () => ({
+    const sendEffectCommand = vi.fn(async (_command: AgentEffectCommand) => ({
       version: 1 as const,
       ok: true as const,
       state: 'succeeded' as const,
@@ -883,6 +885,34 @@ describe('workflow tool adapters', () => {
       toolVersion: 2,
       args: expect.objectContaining({ text_kind: 'article' }),
     }))
+  })
+
+  it('canonicalizes a legacy carousel count before dispatching the durable effect', async () => {
+    const sendEffectCommand = vi.fn(async (_command: AgentEffectCommand) => ({
+      version: 1 as const,
+      ok: true as const,
+      state: 'succeeded' as const,
+      effectId: 'effect-1',
+      replayed: false,
+      result: { runId: 'run-1' },
+    }))
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    await adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      carousel_slide_count: '3',
+    }, { toolCallId: 'pipeline-carousel-legacy-count' })
+
+    expect(sendEffectCommand).toHaveBeenCalledWith(expect.objectContaining({
+      args: expect.objectContaining({ target_slides: '3' }),
+    }))
+    expect(sendEffectCommand.mock.calls[0]?.[0].args).not.toHaveProperty('carousel_slide_count')
   })
 
   it('routes read/local tools to the in-process executor with durable identity', async () => {

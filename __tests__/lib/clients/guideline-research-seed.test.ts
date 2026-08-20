@@ -43,6 +43,7 @@ const RESEARCH: BrandResearch = {
     fonts: ['Sora'],
     logoUrl: 'https://purehealth.ae/logo.svg',
     tokens: {},
+    extracted_at: '2026-08-17T00:00:00.000Z',
   },
   sources: ['instagram.com/purehealthae', 'https://purehealth.ae'],
 }

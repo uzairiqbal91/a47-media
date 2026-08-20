@@ -7,6 +7,36 @@ import {
 } from './carousel-style-contract'
 
 describe('resolveCarouselStyleContract', () => {
+  it('keeps an explicit five-slide request when one image was selected as a style seed', () => {
+    expect(resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['single-image'],
+      selectedReferenceSlideCount: 1,
+      selectedReferenceComplete: true,
+      selectedReferenceKind: 'single_image_seed',
+      requestedSlideCount: 5,
+    })).toMatchObject({
+      slideCount: 5,
+      fidelityMode: 'brand_adapted',
+      countMismatch: true,
+      exactPositionMapping: false,
+      reasonCode: 'single_image_seed_adapted',
+      warning: expect.stringContaining('remaining 4 slide(s)'),
+    })
+  })
+
+  it('treats a legacy one-image selection as a style seed before reference-kind metadata existed', () => {
+    expect(resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['single-image'],
+      selectedReferenceSlideCount: 1,
+      selectedReferenceComplete: true,
+      requestedSlideCount: 5,
+    })).toMatchObject({
+      slideCount: 5,
+      fidelityMode: 'brand_adapted',
+      reasonCode: 'single_image_seed_adapted',
+    })
+  })
+
   it('enforces the selected two-slide carousel over a five-slide request', () => {
     expect(resolveCarouselStyleContract({
       selectedReferenceAssetIds: ['cover', 'second'],
