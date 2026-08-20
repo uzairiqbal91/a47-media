@@ -175,15 +175,43 @@ export async function GET(request: NextRequest) {
   //
   // The `runs` sweeps below are deliberately NOT scoped: a run row is not bound to a per-environment
   // workflow store, and once Preview points at its own database no run row can cross environments.
+  // READ the ids, THEN update by id. The obvious one-statement form does not work:
+  //
+  //   .update(...).in('status', …).lt('created_at', …).or('origin_env.is.null,…').select(…)
+  //
+  // PostgREST accepts a logical `or=` on a SELECT, and on a mutation WITHOUT `select=`, but the
+  // combination of a mutation AND `select=` renders the or-tree with the table qualified —
+  // `agent_tasks.origin_env` — while the UPDATE target is aliased, so Postgres answers
+  // 42703 "column agent_tasks.origin_env does not exist". Measured on production 2026-08-20: this
+  // cron logged that error on every run for the first minutes after deploy, while the identical
+  // filter on the reconciler's SELECT was fine. A test double cannot catch it — emulating a
+  // recorded filter list is not emulating PostgREST's SQL generation.
+  //
+  // The read keeps the environment scope; the write re-checks `status` so a task that finished in
+  // between is not marked failed by a stale id list. That status re-check is what makes the extra
+  // round trip safe, and it is the same shape the `runs` sweeps below already use.
   const ownEnvironment = ownEnvironmentFilter()
-  const strandedTasks = client
+  const strandedQuery = client
     .from('agent_tasks')
-    .update({ status: 'failed', error: STRANDED_ERROR })
+    .select('id, workspace_id')
     .in('status', IN_FLIGHT_TASK_STATUSES)
     .lt('created_at', cutoff)
-  const { data: tasks, error: taskError } = await (
-    ownEnvironment ? strandedTasks.or(ownEnvironment) : strandedTasks
-  ).select('id, workspace_id')
+  const { data: candidates, error: candidateError } = await (
+    ownEnvironment ? strandedQuery.or(ownEnvironment) : strandedQuery
+  )
+
+  let tasks: { id: string; workspace_id: string }[] | null = []
+  let taskError = candidateError
+  if (!taskError && candidates && candidates.length > 0) {
+    const written = await client
+      .from('agent_tasks')
+      .update({ status: 'failed', error: STRANDED_ERROR })
+      .in('id', candidates.map((row) => (row as { id: string }).id))
+      .in('status', IN_FLIGHT_TASK_STATUSES)
+      .select('id, workspace_id')
+    tasks = written.data as { id: string; workspace_id: string }[] | null
+    taskError = written.error
+  }
 
   if (taskError) {
     console.error('[reap-stranded] task sweep failed:', taskError.message)

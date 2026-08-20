@@ -1159,12 +1159,14 @@ describe('the task sweep is scoped to this environment (origin_env)', () => {
     else process.env.VERCEL_ENV = ORIGINAL
   })
 
-  const taskSweep = () => sweeps.find((s) => s.table === 'agent_tasks' && s.update)
+  /** The environment scope lives on the READ now, not the write. See the route comment for why. */
+  const taskRead = () => sweeps.find((s) => s.table === 'agent_tasks' && !s.update)
+  const taskWrites = () => sweeps.filter((s) => s.table === 'agent_tasks' && s.update)
 
   it('running as production, keeps its own and unstamped tasks in scope and nothing else', async () => {
     process.env.VERCEL_ENV = 'production'
     await GET(req(`Bearer ${SECRET}`))
-    expect(taskSweep()!.filters).toContainEqual({
+    expect(taskRead()!.filters).toContainEqual({
       op: 'or',
       column: 'origin_env.is.null,origin_env.eq.production',
       value: undefined,
@@ -1174,7 +1176,7 @@ describe('the task sweep is scoped to this environment (origin_env)', () => {
   it('running as preview, scopes to preview', async () => {
     process.env.VERCEL_ENV = 'preview'
     await GET(req(`Bearer ${SECRET}`))
-    expect(taskSweep()!.filters).toContainEqual({
+    expect(taskRead()!.filters).toContainEqual({
       op: 'or',
       column: 'origin_env.is.null,origin_env.eq.preview',
       value: undefined,
@@ -1184,16 +1186,37 @@ describe('the task sweep is scoped to this environment (origin_env)', () => {
   it('off-platform, applies no scope at all — local behaviour is unchanged', async () => {
     delete process.env.VERCEL_ENV
     await GET(req(`Bearer ${SECRET}`))
-    expect(taskSweep()!.filters.some((f) => f.op === 'or')).toBe(false)
+    expect(taskRead()!.filters.some((f) => f.op === 'or')).toBe(false)
   })
 
-  it('leaves the runs sweeps unscoped', async () => {
+  /**
+   * THE REGRESSION THIS FILE EXISTS FOR NOW.
+   *
+   * The first version put the scope on the UPDATE itself. PostgREST accepts a logical `or=` on a
+   * SELECT, and on a mutation without `select=`, but a mutation WITH `select=` renders the or-tree
+   * with the table qualified while the UPDATE target is aliased — Postgres answers 42703 "column
+   * agent_tasks.origin_env does not exist". It shipped to production and this cron failed on every
+   * run until it was caught in the logs.
+   *
+   * The double could not catch it, and no double of this kind can: recording a filter list is not
+   * emulating PostgREST's SQL generation. So the check is structural instead — no mutation on any
+   * table may carry an `or` filter — which is a rule this double CAN enforce.
+   */
+  it('never puts an or-filter on a MUTATION, on any table', async () => {
     process.env.VERCEL_ENV = 'production'
     await GET(req(`Bearer ${SECRET}`))
-    const runSweeps = sweeps.filter((s) => s.table === 'runs')
-    expect(runSweeps.length).toBeGreaterThan(0)
-    for (const sweep of runSweeps) {
-      expect(sweep.filters.some((f) => f.op === 'or')).toBe(false)
+    const offenders = sweeps
+      .filter((s) => s.update)
+      .filter((s) => s.filters.some((f) => f.op === 'or'))
+      .map((s) => s.table)
+    expect(offenders).toEqual([])
+  })
+
+  it('the write re-checks status, so a task that finished in between is not failed', async () => {
+    process.env.VERCEL_ENV = 'production'
+    await GET(req(`Bearer ${SECRET}`))
+    for (const write of taskWrites()) {
+      expect(write.filters.some((f) => f.op === 'in' && f.column === 'status')).toBe(true)
     }
   })
 })
