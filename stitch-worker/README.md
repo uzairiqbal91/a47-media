@@ -2,7 +2,7 @@
 
 Combines an **approved** multi-scene agent video into one **9:16 MP4** with the voiceover mixed in, and
 reports it back into the workspace feed. This is the server-side equivalent of the local-ffmpeg handover
-(`src/lib/story-studio/build-handover.ts`) — the recipe is matched exactly.
+originally shared with `src/lib/story-studio/build-handover.ts` — the recipe is matched exactly. Story Studio is retired and unsupported; this worker remains supported for the separate agent-native multi-scene video pipeline. Do not infer Story Studio support from the legacy recipe dependency.
 
 Vercel has no ffmpeg, so this runs as a tiny standalone service (Node + ffmpeg) on a managed platform
 (Railway). It is **separate from** the legacy VPS presenter worker (`../worker/`) and does not touch it.

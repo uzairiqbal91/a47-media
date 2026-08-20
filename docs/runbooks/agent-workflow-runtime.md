@@ -1,6 +1,6 @@
 # Agent Workflow Runtime Runbook
 
-Last updated: July 24, 2026
+Last updated: August 20, 2026
 
 This runbook operates the production WorkflowAgent runtime. The default topology is one Next.js deployment:
 
@@ -28,10 +28,11 @@ WorkflowAgent is the only chat runtime. Do not reintroduce the request-bound loo
 | Provider keys | yes | only for non-agent owners | yes | DashScope, HeyGen, ElevenLabs, Postforme, TOS/storage. |
 | `CRON_SECRET` | yes | yes | no | Control-plane crons only. |
 
-In isolated mode, executor provider keys must not be configured on the control-plane project unless a non-agent route still owns that provider path. Current known non-agent owners:
+In isolated mode, executor provider keys must not be configured on the control-plane project unless a non-agent route still owns that provider path. Retired code is still an operational owner until its routes and jobs are safely disabled and removed; retirement alone is not permission to remove a key. Current known non-agent owners:
 
-- AI Videos and Story Studio: DashScope/video storage may still be required by dashboard routes and drain crons until those surfaces are split.
-- AI Avatars: HeyGen and ElevenLabs may still be required by dashboard avatar routes until isolated.
+- AI Videos: DashScope/video storage remains required by the supported dashboard route. Retired Story Studio may also retain that dependency until its routes and drain cron are safely removed.
+- Retired AI Avatars: HeyGen and ElevenLabs may still be required by legacy dashboard routes and maintenance jobs until safe removal.
+- Retired Reels/Paper Explainer: provider and storage keys may remain required by legacy jobs until safe removal.
 - Social posting: Postforme may still be required by non-agent publishing and webhook routes.
 
 Do not report a key as removed from WorkflowAgent access merely because it is still present for one of those non-agent owners. Record the owner and removal ticket.

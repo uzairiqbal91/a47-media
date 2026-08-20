@@ -1,5 +1,8 @@
 # UGC Reels + Paper-Explainer — Implementation Reference
 
+> [!CAUTION]
+> **RETIRED AND UNSUPPORTED — August 20, 2026.** Reels, including UGC formats and Paper Explainer, are no longer part of the A47 product. Their routes, jobs, database table, provider integrations, assets, and UI remain temporarily as legacy code pending safe removal. Do not onboard users, market them, extend them, or perform feature maintenance. This document is retained only for incident containment, data preservation, security work, and removal planning; the safety invariants below remain mandatory until the legacy system is deleted.
+
 *Script/URL → 9:16 reel, finished via a **LOCAL ffmpeg handover** (no server render). Extracted verbatim from CLAUDE.md on July 22, 2026 (lossless relocation during the CLAUDE.md consolidation). The safety-critical subset remains in CLAUDE.md with a pointer here.*
 
 > Surface: `/dashboard/reels` (on main since 2026-07-03; lib code in `src/lib/reel/`). Three `reel_format`s over ONE pipeline + the `ugc_reels` table: `ugc_ad` (HeyGen presenter + b-roll), `faceless` (VO + b-roll), `paper_explainer` (URL → ink/torn-paper-collage news explainer). Plans: `docs/plans/2026-07-02-001-…` (reels) + `2026-07-03-002-…` (paper-explainer).

@@ -14,7 +14,8 @@ Three products, three repos. **Pick the repo first** — wrong checkout wastes h
 
 | Task | Repo | Key paths | Notes |
 |------|------|-----------|-------|
-| Agency workbench, workspace chat, House Lens, AI video/images/avatars, Story Studio, reels, social publish, mission control | **a47-newsroom-platform-andre** | `src/app/`, `src/lib/agent/`, `src/lib/ai/`, `src/lib/social/` | Supabase; Vercel Workflow agent |
+| Agency workbench, workspace chat, House Lens, supported AI video/images/voice, social publish, mission control | **a47-newsroom-platform-andre** | `src/app/`, `src/lib/agent/`, `src/lib/ai/`, `src/lib/social/` | Supabase; Vercel Workflow agent |
+| Retired Story Studio, Reels/Paper Explainer, or AI Avatar incident/security/removal work | **a47-newsroom-platform-andre** | Legacy `src/app/`, `src/lib/story-studio/`, `src/lib/reel/`, avatar paths | Unsupported product areas; do not extend or route new feature work here |
 | Public A47 News site, Verify/Briefing, admin, Clerk, mobile APIs | **a47news-nextjs** | `src/pages/`, `src/components/`, `src/pages/api/` | Pages Router; Neon `story` reads |
 | RSS ingest, clustering, intel agents, podcast, SEO monitor, client news pipelines | **a47-trigger** | `src/trigger/`, `src/intel/` | Trigger project `proj_ntbjbrjuxjuduajhliae` |
 | menafintech / southera / newsroom-agent Trigger paths | **a47-trigger** | `src/trigger/clients/`, `src/intel/…` | Same Engine project — not this newsroom App Router |

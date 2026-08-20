@@ -1,13 +1,15 @@
 # A47 Media
 
-*Last Updated: August 9, 2026*
+*Last Updated: August 20, 2026*
 
 The **agentic newsroom for digital publishers**: six AI agents run a publisher's content operation — source to verified, on-brand, multi-format story, in the masthead's voice via the "House Lens" system, no editors in the loop.
 
 **Stack**: Next.js 16 (App Router) · React 19 · TypeScript · Supabase · OpenRouter (Claude Sonnet 4.5)
 
-> **Docs**: [Design](DESIGN.md) · [Architecture](docs/ARCHITECTURE.md) · [Workspaces](docs/WORKSPACE-MODEL.md) · [Agent](docs/AGENT-ARCHITECTURE.md) · [Agent Runtime](docs/runbooks/agent-workflow-runtime.md) · [Source Fidelity](docs/SOURCE-FIDELITY.md) · [Constraints](docs/CONSTRAINT-ENFORCEMENT.md) · [AI Videos](docs/AI-VIDEOS.md) · [Story Studio](docs/STORY-STUDIO.md) · [Reels](docs/UGC-REELS.md) · [Social](docs/SOCIAL-POSTING.md) · [History](docs/HISTORY.md)
+> **Docs**: [Design](DESIGN.md) · [Architecture](docs/ARCHITECTURE.md) · [Workspaces](docs/WORKSPACE-MODEL.md) · [Agent](docs/AGENT-ARCHITECTURE.md) · [Agent Runtime](docs/runbooks/agent-workflow-runtime.md) · [Source Fidelity](docs/SOURCE-FIDELITY.md) · [Constraints](docs/CONSTRAINT-ENFORCEMENT.md) · [AI Videos](docs/AI-VIDEOS.md) · [Social](docs/SOCIAL-POSTING.md) · [History](docs/HISTORY.md). [Story Studio](docs/STORY-STUDIO.md) and [Reels](docs/UGC-REELS.md) are legacy removal references only.
 > **[`docs/solutions/`](docs/solutions/)** — past problem writeups; **grep before debugging**. Vocabulary: [`CONCEPTS.md`](CONCEPTS.md).
+
+> **RETIRED AND UNSUPPORTED — August 20, 2026:** Story Studio, Reels/Paper Explainer, and AI Avatars are outside the product even though their code, routes, jobs, tables, and provider integrations remain. Do not extend, market, onboard, or route new work to them. Only incident containment, data preservation, security, and safe removal are authorized. Preserve their safety invariants until the corresponding code and data are removed.
 
 ## How to talk to Andre (ALWAYS ON — every response)
 
@@ -65,11 +67,11 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **`idempotencyKey` ≠ exactly-once**, and **no remaining-budget gate exists**: `registration.timeoutMs` binds only the isolated-executor HTTP path, not the default embedded one.
 - **Routing reuses the EXISTING generators** (ENG-186) — never add parallel ones, never store chain-of-thought.
 
-### Media pipelines (safety-critical — [AI Videos](docs/AI-VIDEOS.md) · [Story Studio](docs/STORY-STUDIO.md) · [Reels](docs/UGC-REELS.md))
+### Media pipelines (AI Videos/Voice supported; retired media remains safety-critical until removal)
 - **New provider = SSRF allowlist + `media-src` + `connect-src`** — a miss fails silently. New model = manual widening migration or inserts 500; never hardcode model IDs.
 - **Credits**: upfront `deduct_credits` → refund on failure; webhook + poll claim via CAS `processing → downloading`. **Always the model-specific refund RPC** (`refund_credits` / `refund_avatar_credits` / `refund_voice_credits`) — each hardcodes a different table in its idempotency guard, so reuse silently no-ops.
 - **Kling**: **HTTP 200 with a non-zero body `code` is a failure**; over-limit re-queues with the charge held, NEVER refunds. Always `klingSubmitOptionsFromStored()`. The webhook leg is **unproven**.
-- **Story Studio**: all `story_*` DDL is manual-run (probe `pg_proc` first); delete = ARCHIVE; re-render must null `video_generation_id` on **both** paths or the reconciler silently re-charges.
+- **Retired Story Studio/Reels/Avatars**: do not add features or restore exposure. Existing safety rules still apply during incident containment and removal: all `story_*` DDL is manual-run (probe `pg_proc` first); Story Studio delete = ARCHIVE; re-render must null `video_generation_id` on **both** paths or the reconciler silently re-charges; use the generation-type-specific refund RPC.
 - **AI Voice**: bill server-side via `billableWords`, never `countWords` (CJK/spaceless drains the shared prepaid pool).
 
 ### TypeScript / build

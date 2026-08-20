@@ -6,6 +6,8 @@ Guidance for Codex, Cursor, Claude Code, and other coding agents working in **a4
 
 Agentic newsroom for digital publishers (a47media.com): workspace chat, House Lens, multi-format generation, social publish.
 
+**Retired product areas (August 20, 2026):** Story Studio, Reels/Paper Explainer, and AI Avatars are unsupported even though their code, routes, jobs, and tables remain. Do not extend, market, onboard, or route new feature work to them. Work in those areas is limited to incident containment, data preservation, security, and safe removal.
+
 **Stack:** Next.js 16 App Router · React 19 · TypeScript · Supabase · OpenRouter · Vercel Workflow DevKit
 
 ## Read first
@@ -50,4 +52,4 @@ npm run build  # prebuild fetches internal template manifest
 ```
 ## Repo specific git rules
 
-Never include unrelated files (eg. design/plan/progress.md files or temporary artifacts) in PRs. 
+Never include unrelated files (eg. design/plan/progress.md files or temporary artifacts) in PRs.

@@ -1,10 +1,12 @@
 # Agent Architecture
 
-Last updated: August 1, 2026
+Last updated: August 20, 2026
 
 The production agent runtime is WorkflowAgent on Vercel Workflow, backed by Supabase task, message, wait, approval, event, and effect-ledger tables. One human chat instruction creates one durable `agent_tasks` row and one Workflow run. The browser streams through the A47 task ID, not a vendor run ID, so work can continue after the initiating browser disconnects.
 
 WorkflowAgent is the only active agent runtime. The request-bound loop, developer spike workflow, spike API routes, and spike UI are removed; there is no feature flag or workspace selector that can reactivate a second chat runtime.
+
+> **Retired media routes:** Reels/Paper Explainer and AI Avatar destinations are retired and unsupported as of August 20, 2026. Their tool registrations, route-decision values, effect handlers, approvals, and records remain documented because legacy code still exists pending safe removal. Do not enable or extend these destinations for new product work. Existing safety controls remain mandatory for incident containment, data preservation, security, and removal. The supported agent-native `single_scene` and `multi_scene_storyboard` video routes are separate from the retired Story Studio dashboard/domain.
 
 ## Runtime Flow
 
@@ -32,7 +34,7 @@ It never stores raw vendor run IDs. Reconnect maps the A47 task ID to `/api/agen
 
 ## Tool Surfaces
 
-The canonical tool registry is `src/lib/agent/tool-registry.ts`. It declares exactly 20 tools:
+The canonical tool registry is `src/lib/agent/tool-registry.ts`. Its legacy code declares exactly 20 tools; avatar tools remain registered pending removal but are not supported product capabilities:
 
 1. `research_topic`
 2. `search_articles`
@@ -94,7 +96,7 @@ Browsers receive only safe wait summaries:
 
 Approval decisions go through `/api/agent/[workspaceId]/approvals/[approvalId]/decision`. User input goes through `/api/agent/[workspaceId]/tasks/[taskId]/input`. Neither route accepts or exposes hook tokens.
 
-`publish_content`, destructive avatar deletion, and accepting partial video output require exact action-bound approval. The action hash binds current resource versions, platform/account, and quoted credits.
+`publish_content`, legacy destructive avatar deletion, and accepting partial video output require exact action-bound approval. Retirement does not weaken approval requirements while the legacy avatar path remains executable. The action hash binds current resource versions, platform/account, and quoted credits.
 
 ## Effect Executor
 
@@ -209,9 +211,11 @@ Debugging runbook: [`docs/runbooks/eng-186-routing-debugging.md`](runbooks/eng-1
 
 ### Two-stage routing, existing generators
 
+> **Legacy routing warning:** `paper_explainer` and `avatar` describe retired destinations. They remain below only so engineers can interpret and safely remove the current adapter. They must not be treated as supported routing outcomes or extended. `single_scene` and `multi_scene_storyboard` remain supported agent-native video routes and are not the retired Story Studio product.
+
 Normalized intent first selects `text | carousel | image | audio | video`. Non-video routes
 map to the existing `generate_full_pipeline` modality; video maps to `generate_video` and
-then to `paper_explainer | avatar | single_scene | multi_scene_storyboard`.
+then, in the current implementation, to `paper_explainer | avatar | single_scene | multi_scene_storyboard`. `single_scene` and `multi_scene_storyboard` remain supported; `paper_explainer` and `avatar` are legacy values pending removal.
 
 > **Do NOT introduce parallel carousel, infographic, audio, text, or video generators.**
 
@@ -237,7 +241,7 @@ name.
 
 > Wiring the adapter on string equality will **silently drop every storyboard route**.
 
-### `avatar` requires a real script, not just a presenter
+### Retired legacy: `avatar` required a real script, not just a presenter
 
 Eligibility is `presenter && 0 < scriptCharacterCount <= AVATAR_SCRIPT_CHARACTER_LIMIT` —
 **both bounds**. `scriptCharacterCount` defaults to `0`, so an upper-bound-only check made a
