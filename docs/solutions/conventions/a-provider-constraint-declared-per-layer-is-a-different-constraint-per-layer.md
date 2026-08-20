@@ -269,6 +269,12 @@ reverted one line at a time, each guard confirmed to go red for its own reason, 
 One guard per layer: `src/components/ai-videos/VideoGeneratorForm.test.ts` (form),
 `src/app/api/ai-videos/route.persisted-options.test.ts` (route) and
 `src/lib/ai/__tests__/ai-video-providers.test.ts` (provider client).
+
+That is the **offline** half of this PR's evidence: it proves our own guards bind. It does not
+prove BytePlus still refuses the old payload — a **Mutation probe** and a **Live control** answer
+different questions. The live half is
+[`verify-a-provider-fix-by-replaying-the-failed-payload-twice.md`](verify-a-provider-fix-by-replaying-the-failed-payload-twice.md),
+which is how the wide predicate in section 3 was actually settled.
 A guard nobody has seen fail is not known to work, and this repo has an unusually long list of
 green-but-vacuous ones. Do it per guard, not per PR: a suite that goes red *somewhere* tells you
 much less than each guard going red *for its own reason*.
