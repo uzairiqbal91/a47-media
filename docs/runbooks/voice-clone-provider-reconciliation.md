@@ -11,15 +11,18 @@ lifecycle marker, known provider voice ID, and the required action.
    `error_message = 'provider_registration_started'`.
 3. Treat `cloned_voices.voice_clone_billing_id` as the only billing identity. Load that exact
    `voice_clone_billing` row and its immutable `voice_clone_billing_events`; a generic transaction whose
-   dedupe UUID happens to equal the clone ID is not proof. If the authoritative status is `charged`
-   and the clone cannot remain usable, use the idempotent clone refund RPC. A `reserved` outcome may be
-   released only after a definite provider rejection and complete cleanup. Never release or refund a
-   `reconciliation_required` outcome automatically.
-4. If a provider voice exists, either persist its returned voice ID and resume the fenced lifecycle or
-   delete it. Delete the owned `${publisher_id}/...` private sample only after the row durably records a
-   terminal cleanup state.
-5. If no provider voice exists, move the clone to a controlled failed state and delete its owned sample.
-   Resolve the alert only after provider, storage, row lifecycle, and ledger agree.
+   dedupe UUID happens to equal the clone ID is not proof. Never release or refund a
+   `reconciliation_required` outcome through a generic billing RPC.
+4. Claim the exact unresolved row with `claim_voice_clone_reconciliations`. Its lease is independent
+   from alert delivery, so a delivered alert remains resolvable. Keep the returned `claim_token`; a stale
+   or wrong token, owner, clone ID, or resolution is rejected atomically.
+5. If the provider confirms a voice exists, call the service-only
+   `resolve_voice_clone_reconciliation(clone_id, publisher_id, 'success', claim_token,
+   provider_voice_id, provider_model, false)`. It atomically converts the five-credit reservation to a
+   charge, makes the clone ready, and appends `reconciliation_resolved_success`. If the provider confirms
+   absence, first delete only the owned `${publisher_id}/...` sample, then call the same RPC with
+   `'absence'`, null provider coordinates, and `cleanup_complete = true`; it releases the reservation and
+   appends `reconciliation_resolved_absence`. Replaying the same token and decision is idempotent.
 
 The existing `reap-stranded-tasks` cron claims delivery from
 `voice_clone_billing.reconciliation_delivery_state`, independently of the clone's failed lifecycle row.

@@ -214,6 +214,23 @@ function makeClient() {
         })
         return { data: [{ outcome: 'released', balance: 20 }], error: null }
       }
+      if (name === 'complete_voice_clone_recovery') {
+        const row = strandedCloneReaps.find((candidate) => candidate.id === args.p_clone_id)
+        if (!row) return { data: null, error: { message: 'clone not found' } }
+        if (args.p_action === 'commit') {
+          mockCommitClone(args)
+          Object.assign(row, { status: 'ready', credits_charged: 5, error_code: null, error_message: null })
+          return { data: [{ outcome: 'charged', balance: 20 }], error: null }
+        }
+        const injectedError = mockReleaseClone(args) as { message?: string } | undefined
+        if (injectedError?.message) return { data: null, error: injectedError }
+        Object.assign(row, {
+          status: 'failed', error_code: 'timeout', error_message: 'clone_registration_timeout',
+          credits_charged: 0,
+          ...(args.p_cleanup_complete ? { dashscope_voice_id: null, ref_audio_path: null } : {}),
+        })
+        return { data: [{ outcome: 'released', balance: 20 }], error: null }
+      }
       if (name === 'commit_voice_clone_charge') {
         mockCommitClone(args)
         const row = strandedCloneReaps.find((candidate) => candidate.id === args.p_clone_id)
@@ -252,6 +269,7 @@ function makeClient() {
             const recoveryAction = row.recovery_action
               ?? (row.dashscope_voice_id && row.error_message === 'provider_registration_succeeded' ? 'commit' : 'release')
             const claimMarker = `voice_clone_reaper_claimed:${String(recoveryAction)}:${String(row.id)}:${Date.now()}`
+            const claimToken = `00000000-0000-4000-8000-${String(Date.now()).slice(-12)}`
             row.error_message = claimMarker
             row.updated_at = claimedAt
             return {
@@ -265,6 +283,7 @@ function makeClient() {
               debit_confirmed: row.debit_confirmed ?? false,
               billing_id: row.billing_id ?? `billing-${String(row.id)}`,
               recovery_action: recoveryAction,
+              claim_token: claimToken,
               claim_marker: claimMarker,
             }
           }),

@@ -57,13 +57,16 @@ describe('voice clone domain billing ledger', () => {
             'release_voice_clone_reservation',
             'mark_voice_clone_provider_unknown',
             'claim_voice_clone_reconciliation_alerts',
+            'claim_voice_clone_reconciliations',
             'complete_voice_clone_reconciliation_alert',
+            'complete_voice_clone_recovery',
+            'resolve_voice_clone_reconciliation',
             'refund_clone_credits'
           )
         ORDER BY p.proname`,
     ))
 
-    expect(grants.rows).toHaveLength(7)
+    expect(grants.rows).toHaveLength(10)
     for (const row of grants.rows) {
       expect(row).toMatchObject({ anon: false, authenticated: false, service_role: true })
       expect(row.config).toContain('search_path=pg_catalog, public')
@@ -493,5 +496,150 @@ describe('voice clone domain billing ledger', () => {
       { id: commitFixture.cloneId, recovery_action: 'commit' },
       { id: releaseFixture.cloneId, recovery_action: 'release' },
     ])
+  })
+
+  it('fences a claimed provider acceptance through commit and never reinterprets it as release', async () => {
+    const fixture = await seedRegistration()
+    await reserve(fixture.publisherId, fixture.cloneId)
+    await asAdmin((db) => db.query(
+      `UPDATE cloned_voices
+          SET dashscope_voice_id = 'provider-accepted',
+              error_message = 'provider_registration_succeeded',
+              updated_at = now() - interval '30 minutes'
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+
+    const claim = await asAdmin((db) => db.query<{
+      recovery_action: string
+      claim_token: string
+    }>(
+      `SELECT recovery_action, claim_token
+         FROM claim_stale_voice_clone_reaps(now() - interval '15 minutes', now() - interval '5 minutes', 25)
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+    expect(claim.rows[0].recovery_action).toBe('commit')
+
+    const completed = await asAdmin((db) => db.query(
+      `SELECT * FROM complete_voice_clone_recovery($1, $2, 'commit', $3, false)`,
+      [fixture.cloneId, fixture.publisherId, claim.rows[0].claim_token],
+    ))
+    expect(completed.rows[0]).toMatchObject({ outcome: 'charged', balance: 15 })
+
+    await asAdmin((db) => db.query(
+      `UPDATE voice_clone_billing SET recovery_claimed_at = now() - interval '30 minutes' WHERE clone_id = $1`,
+      [fixture.cloneId],
+    ))
+    const afterExpiry = await asAdmin((db) => db.query(
+      `SELECT recovery_action FROM claim_stale_voice_clone_reaps(now(), now() - interval '5 minutes', 25) WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+    expect(afterExpiry.rows).toEqual([])
+  })
+
+  it('resolves unknown provider outcomes with a fenced, idempotent success or absence decision', async () => {
+    const success = await seedRegistration()
+    await reserve(success.publisherId, success.cloneId)
+    await asAdmin((db) => db.query(
+      `SELECT * FROM mark_voice_clone_provider_unknown($1, $2, 'timeout')`,
+      [success.cloneId, success.publisherId],
+    ))
+    const successClaim = await asAdmin((db) => db.query<{
+      claim_token: string
+    }>(
+      `SELECT claim_token FROM claim_voice_clone_reconciliations(now() - interval '1 second', 25)
+        WHERE clone_id = $1`,
+      [success.cloneId],
+    ))
+    const wrongToken = await asRole('service_role', success.publisherId, (db) => db.query(
+      `SELECT * FROM resolve_voice_clone_reconciliation($1, $2, 'success', $3, 'provider-confirmed', 'clone-model', false)`,
+      [success.cloneId, success.publisherId, crypto.randomUUID()],
+    ).then(() => null, (error) => error))
+    expect((wrongToken as Error).message).toMatch(/claim|token|lease/i)
+
+    const confirmed = await asAdmin((db) => db.query(
+      `SELECT * FROM resolve_voice_clone_reconciliation($1, $2, 'success', $3, 'provider-confirmed', 'clone-model', false)`,
+      [success.cloneId, success.publisherId, successClaim.rows[0].claim_token],
+    ))
+    const replay = await asAdmin((db) => db.query(
+      `SELECT * FROM resolve_voice_clone_reconciliation($1, $2, 'success', $3, 'provider-confirmed', 'clone-model', false)`,
+      [success.cloneId, success.publisherId, successClaim.rows[0].claim_token],
+    ))
+    expect(confirmed.rows[0]).toMatchObject({ outcome: 'charged', balance: 15 })
+    expect(replay.rows[0]).toEqual(confirmed.rows[0])
+
+    const absent = await seedRegistration()
+    await reserve(absent.publisherId, absent.cloneId)
+    await asAdmin((db) => db.query(
+      `SELECT * FROM mark_voice_clone_provider_unknown($1, $2, 'timeout')`,
+      [absent.cloneId, absent.publisherId],
+    ))
+    const absenceClaim = await asAdmin((db) => db.query<{ claim_token: string }>(
+      `SELECT claim_token FROM claim_voice_clone_reconciliations(now() - interval '1 second', 25)
+        WHERE clone_id = $1`,
+      [absent.cloneId],
+    ))
+    const released = await asAdmin((db) => db.query(
+      `SELECT * FROM resolve_voice_clone_reconciliation($1, $2, 'absence', $3, NULL, NULL, true)`,
+      [absent.cloneId, absent.publisherId, absenceClaim.rows[0].claim_token],
+    ))
+    expect(released.rows[0]).toMatchObject({ outcome: 'released', balance: 20 })
+
+    const state = await asAdmin(async (db) => ({
+      success: (await db.query(`SELECT status FROM voice_clone_billing WHERE clone_id = $1`, [success.cloneId])).rows[0],
+      absent: (await db.query(`SELECT status FROM voice_clone_billing WHERE clone_id = $1`, [absent.cloneId])).rows[0],
+      events: (await db.query(
+        `SELECT event_type FROM voice_clone_billing_events
+          WHERE billing_id IN (SELECT id FROM voice_clone_billing WHERE clone_id IN ($1, $2))
+            AND event_type LIKE 'reconciliation_resolved_%'
+          ORDER BY event_type`,
+        [success.cloneId, absent.cloneId],
+      )).rows,
+    }))
+    expect(state).toEqual({
+      success: { status: 'charged' },
+      absent: { status: 'released' },
+      events: [
+        { event_type: 'reconciliation_resolved_absence' },
+        { event_type: 'reconciliation_resolved_success' },
+      ],
+    })
+  })
+
+  it('preserves anonymized billing events when an account is deleted', async () => {
+    const fixture = await seedRegistration()
+    const held = await reserve(fixture.publisherId, fixture.cloneId)
+
+    await asAdmin((db) => db.query(`DELETE FROM auth.users WHERE id = $1`, [fixture.publisherId]))
+
+    const audit = await asAdmin(async (db) => ({
+      billing: (await db.query(
+        `SELECT publisher_id, reservation_transaction_id FROM voice_clone_billing WHERE id = $1`,
+        [held.rows[0].billing_id],
+      )).rows[0],
+      events: (await db.query(
+        `SELECT event_type FROM voice_clone_billing_events WHERE billing_id = $1`,
+        [held.rows[0].billing_id],
+      )).rows,
+    }))
+    expect(audit).toEqual({
+      billing: { publisher_id: null, reservation_transaction_id: null },
+      events: [{ event_type: 'reserved' }],
+    })
+  })
+
+  it('blocks an authenticated user from deleting a clone with unresolved billing', async () => {
+    const fixture = await seedRegistration()
+    await reserve(fixture.publisherId, fixture.cloneId)
+
+    const deletion = await asRole('authenticated', fixture.publisherId, (db) => db.query(
+      `DELETE FROM cloned_voices WHERE id = $1`,
+      [fixture.cloneId],
+    ).then(() => null, (error) => error))
+
+    expect((deletion as Error).message).toMatch(/billing.*unresolved/i)
+    const row = await asAdmin((db) => db.query(`SELECT id FROM cloned_voices WHERE id = $1`, [fixture.cloneId]))
+    expect(row.rows).toHaveLength(1)
   })
 })

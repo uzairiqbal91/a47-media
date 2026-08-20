@@ -387,6 +387,7 @@ export class DashScopeVoiceCloneError extends Error {
     public readonly code: DashScopeVoiceErrorCode,
     message: string,
     public readonly status?: number,
+    public readonly providerRequestStarted = true,
     options?: ErrorOptions,
   ) {
     super(message, options)
@@ -435,7 +436,7 @@ export async function registerVoiceClone(options: {
 
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
-    throw new DashScopeVoiceCloneError('CONFIG', 'DASHSCOPE_API_KEY is not configured')
+    throw new DashScopeVoiceCloneError('CONFIG', 'DASHSCOPE_API_KEY is not configured', undefined, false)
   }
 
   // Convert to base64 data URI
@@ -456,7 +457,9 @@ export async function registerVoiceClone(options: {
   }
 
   const remainingMs = deadlineMs - Date.now()
-  if (remainingMs <= 0) throw new DashScopeVoiceCloneError('TIMEOUT', 'Voice enrollment deadline exhausted.')
+  if (remainingMs <= 0) {
+    throw new DashScopeVoiceCloneError('TIMEOUT', 'Voice enrollment deadline exhausted.', undefined, false)
+  }
 
   let response: Response
   try {
@@ -473,9 +476,9 @@ export async function registerVoiceClone(options: {
     })
   } catch (error) {
     if (error instanceof DOMException && error.name === 'TimeoutError') {
-      throw new DashScopeVoiceCloneError('TIMEOUT', 'Voice enrollment timed out.', undefined, { cause: error })
+      throw new DashScopeVoiceCloneError('TIMEOUT', 'Voice enrollment timed out.', undefined, true, { cause: error })
     }
-    throw new DashScopeVoiceCloneError('PROVIDER', 'Voice enrollment request failed.', undefined, { cause: error })
+    throw new DashScopeVoiceCloneError('PROVIDER', 'Voice enrollment request failed.', undefined, true, { cause: error })
   }
 
   if (!response.ok) {

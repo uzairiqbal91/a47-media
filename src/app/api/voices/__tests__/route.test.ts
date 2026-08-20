@@ -396,8 +396,48 @@ describe('POST /api/voices', () => {
     expect(JSON.stringify(body)).not.toContain('request xyz')
   })
 
+  it.each([
+    ['CONFIG', 'provider_configuration_failed'],
+    ['AUTH', 'provider_authentication_failed'],
+  ])('releases a definite %s failure instead of opening reconciliation', async (code, errorMessage) => {
+    mockRegister.mockRejectedValue(Object.assign(new Error('definite provider failure'), { code }))
+
+    const response = await POST(cloneRequest())
+
+    expect(response.status).toBe(502)
+    expect(mockRelease).toHaveBeenCalledWith(expect.objectContaining({
+      p_clone_id: CLONE_ID,
+      p_publisher_id: USER_ID,
+      p_error_code: 'provider',
+      p_error_message: errorMessage,
+      p_cleanup_complete: true,
+    }))
+    expect(mockMarkUnknown).not.toHaveBeenCalled()
+    expect(objects.size).toBe(0)
+  })
+
+  it('releases a deadline exhausted before the provider request begins', async () => {
+    mockRegister.mockRejectedValue(Object.assign(new Error('deadline exhausted'), {
+      code: 'TIMEOUT',
+      providerRequestStarted: false,
+    }))
+
+    const response = await POST(cloneRequest())
+
+    expect(response.status).toBe(502)
+    expect(mockRelease).toHaveBeenCalledWith(expect.objectContaining({
+      p_error_code: 'timeout',
+      p_error_message: 'provider_deadline_exhausted',
+      p_cleanup_complete: true,
+    }))
+    expect(mockMarkUnknown).not.toHaveBeenCalled()
+    expect(objects.size).toBe(0)
+  })
+
   it('durably marks reconciliation when enrollment times out and never releases the reservation', async () => {
-    mockRegister.mockRejectedValue(Object.assign(new Error('enrollment reply was lost'), { code: 'TIMEOUT' }))
+    mockRegister.mockRejectedValue(Object.assign(new Error('enrollment reply was lost'), {
+      code: 'TIMEOUT', providerRequestStarted: true,
+    }))
     const response = await POST(cloneRequest())
     expect(response.status).toBe(502)
     expect(mockMarkUnknown).toHaveBeenCalledWith(expect.objectContaining({

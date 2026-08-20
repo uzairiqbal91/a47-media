@@ -154,7 +154,6 @@ const STRANDED_CLONE_ALERT_LEASE_MS = 5 * 60 * 1000
 /** Cleanup work is leased separately from provider-attempt reconciliation. */
 const STRANDED_CLONE_BATCH = envInt('STRANDED_CLONE_BATCH', 25)
 const STRANDED_CLONE_CLAIM_LEASE_MS = 5 * 60 * 1000
-const VOICE_CLONE_TIMEOUT = 'clone_registration_timeout'
 const CLONE_CLEANUP_ITEM_MAX_MS = 15_000
 const CLONE_CLEANUP_HEADROOM_MS = 10_000
 
@@ -169,6 +168,7 @@ type StrandedCloneClaim = {
   debit_confirmed: boolean
   billing_id: string
   recovery_action: 'commit' | 'release'
+  claim_token: string
   claim_marker: string
 }
 
@@ -604,9 +604,12 @@ export async function GET(request: NextRequest) {
 
   await Promise.all(((strandedClones ?? []) as StrandedCloneClaim[]).map(async (row) => {
     if (row.recovery_action === 'commit') {
-      const committed = await client.rpc('commit_voice_clone_charge', {
+      const committed = await client.rpc('complete_voice_clone_recovery', {
         p_clone_id: row.id,
         p_publisher_id: row.publisher_id,
+        p_action: 'commit',
+        p_claim_token: row.claim_token,
+        p_cleanup_complete: false,
       })
       if (committed.error) {
         cloneCreditUnconfirmed++
@@ -672,11 +675,11 @@ export async function GET(request: NextRequest) {
       return
     }
 
-    const released = await client.rpc('release_voice_clone_reservation', {
+    const released = await client.rpc('complete_voice_clone_recovery', {
       p_clone_id: row.id,
       p_publisher_id: row.publisher_id,
-      p_error_code: 'timeout',
-      p_error_message: VOICE_CLONE_TIMEOUT,
+      p_action: 'release',
+      p_claim_token: row.claim_token,
       p_cleanup_complete: true,
     })
     if (released.error) {

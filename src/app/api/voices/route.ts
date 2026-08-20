@@ -48,9 +48,22 @@ type Row = StudioClonedVoiceServerRow & {
 type RpcResult<T> = { data: T | T[] | null; error: { message?: string } | null }
 
 function baseMime(value: string) { return value.split(';', 1)[0].trim().toLowerCase() }
-function providerCode(error: unknown): 'validation' | 'timeout' | 'provider' {
+function providerCode(error: unknown): 'timeout' | 'provider' {
   const code = (error as { code?: string })?.code
-  return code === 'VALIDATION' ? 'validation' : code === 'TIMEOUT' ? 'timeout' : 'provider'
+  return code === 'TIMEOUT' ? 'timeout' : 'provider'
+}
+function definiteProviderFailure(error: unknown): {
+  code: 'validation' | 'timeout' | 'provider'
+  marker: string
+} | null {
+  const providerError = error as { code?: string; providerRequestStarted?: boolean }
+  if (providerError.code === 'VALIDATION') return { code: 'validation', marker: 'provider_rejected_sample' }
+  if (providerError.code === 'CONFIG') return { code: 'provider', marker: 'provider_configuration_failed' }
+  if (providerError.code === 'AUTH') return { code: 'provider', marker: 'provider_authentication_failed' }
+  if (providerError.code === 'TIMEOUT' && providerError.providerRequestStarted === false) {
+    return { code: 'timeout', marker: 'provider_deadline_exhausted' }
+  }
+  return null
 }
 function firstRpcRow<T>(result: RpcResult<T>): T | null {
   return (Array.isArray(result.data) ? result.data[0] : result.data) ?? null
@@ -362,13 +375,20 @@ export async function POST(request: Request) {
         })
       } catch (error) {
         console.error(`[voices] provider registration failed for clone ${cloneId}:`, error)
-        const code = providerCode(error)
-        if (code === 'validation') {
+        const definite = definiteProviderFailure(error)
+        if (definite) {
           const cleaned = await cleanupDefinite(service, row)
-          const failed = await releaseReservation(service, row, 'validation', 'provider_rejected_sample', cleaned)
-          return failResponse(service, failed, 422,
-            'The voice sample was not accepted. Check the format and recording guidance.')
+          const failed = await releaseReservation(service, row, definite.code, definite.marker, cleaned)
+          return failResponse(
+            service,
+            failed,
+            definite.code === 'validation' ? 422 : 502,
+            definite.code === 'validation'
+              ? 'The voice sample was not accepted. Check the format and recording guidance.'
+              : 'Voice registration could not start. Please try again later.',
+          )
         }
+        const code = providerCode(error)
         const failed = await markProviderUnknown(service, row, code)
         return failResponse(service, failed, 502,
           'Voice registration outcome is unconfirmed. We are still checking it; do not start another clone.')

@@ -5736,18 +5736,21 @@ export type Database = {
           id: string
           preferred_name: string
           provider_outcome: string | null
-          publisher_id: string
+          publisher_id: string | null
           reconciliation_attempts: number
           reconciliation_claim_token: string | null
           reconciliation_claimed_at: string | null
           reconciliation_delivery_state: string
+          resolution_attempts: number
+          resolution_claim_token: string | null
+          resolution_claimed_at: string | null
           recovery_claim_token: string | null
           recovery_claimed_at: string | null
           refund_transaction_id: string | null
           refunded_at: string | null
           release_transaction_id: string | null
           released_at: string | null
-          reservation_transaction_id: string
+          reservation_transaction_id: string | null
           status: string
           updated_at: string
         }
@@ -5759,18 +5762,21 @@ export type Database = {
           id?: string
           preferred_name: string
           provider_outcome?: string | null
-          publisher_id: string
+          publisher_id: string | null
           reconciliation_attempts?: number
           reconciliation_claim_token?: string | null
           reconciliation_claimed_at?: string | null
           reconciliation_delivery_state?: string
+          resolution_attempts?: number
+          resolution_claim_token?: string | null
+          resolution_claimed_at?: string | null
           recovery_claim_token?: string | null
           recovery_claimed_at?: string | null
           refund_transaction_id?: string | null
           refunded_at?: string | null
           release_transaction_id?: string | null
           released_at?: string | null
-          reservation_transaction_id: string
+          reservation_transaction_id?: string | null
           status: string
           updated_at?: string
         }
@@ -5782,18 +5788,21 @@ export type Database = {
           id?: string
           preferred_name?: string
           provider_outcome?: string | null
-          publisher_id?: string
+          publisher_id?: string | null
           reconciliation_attempts?: number
           reconciliation_claim_token?: string | null
           reconciliation_claimed_at?: string | null
           reconciliation_delivery_state?: string
+          resolution_attempts?: number
+          resolution_claim_token?: string | null
+          resolution_claimed_at?: string | null
           recovery_claim_token?: string | null
           recovery_claimed_at?: string | null
           refund_transaction_id?: string | null
           refunded_at?: string | null
           release_transaction_id?: string | null
           released_at?: string | null
-          reservation_transaction_id?: string
+          reservation_transaction_id?: string | null
           status?: string
           updated_at?: string
         }
@@ -6314,6 +6323,39 @@ export type Database = {
         }
         Returns: boolean
       }
+      claim_voice_clone_reconciliations: {
+        Args: { p_claim_stale_before: string; p_limit?: number }
+        Returns: {
+          billing_id: string
+          claim_token: string
+          clone_id: string
+          dashscope_voice_id: string | null
+          preferred_name: string
+          publisher_id: string
+        }[]
+      }
+      complete_voice_clone_recovery: {
+        Args: {
+          p_action: string
+          p_claim_token: string
+          p_cleanup_complete?: boolean
+          p_clone_id: string
+          p_publisher_id: string
+        }
+        Returns: { balance: number; outcome: string }[]
+      }
+      resolve_voice_clone_reconciliation: {
+        Args: {
+          p_claim_token: string
+          p_cleanup_complete?: boolean
+          p_clone_id: string
+          p_provider_model?: string | null
+          p_provider_voice_id?: string | null
+          p_publisher_id: string
+          p_resolution: string
+        }
+        Returns: { balance: number; outcome: string }[]
+      }
       claim_voice_clone_provider_attempt: {
         Args: { p_clone_id: string; p_publisher_id: string }
         Returns: boolean
@@ -6348,6 +6390,7 @@ export type Database = {
         }
         Returns: {
           billing_id: string
+          claim_token: string
           claim_marker: string
           credits_charged: number
           credits_refunded: boolean

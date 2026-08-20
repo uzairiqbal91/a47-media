@@ -8,6 +8,7 @@ const MAX_NAME_LENGTH = 100
 const CLONE_SELECT = [
   'id', 'publisher_id', 'name', 'status', 'dashscope_voice_id', 'ref_audio_path',
   'ref_audio_bucket',
+  'voice_clone_billing_id',
   'sample_duration_seconds', 'credits_charged', 'credits_refunded', 'error_code', 'created_at',
 ].join(', ')
 
@@ -16,6 +17,7 @@ type CloneRow = StudioClonedVoiceServerRow & {
   dashscope_voice_id: string | null
   ref_audio_path: string | null
   ref_audio_bucket?: string | null
+  voice_clone_billing_id?: string | null
 }
 
 async function actor() {
@@ -74,6 +76,17 @@ export async function DELETE(
   if (!voice) return NextResponse.json({ error: 'Voice not found' }, { status: 404 })
   if (voice.status === 'registering') {
     return NextResponse.json({ error: 'Voice creation is still in progress' }, { status: 409 })
+  }
+  if (voice.voice_clone_billing_id) {
+    const { data: billing, error: billingError } = await service.from('voice_clone_billing')
+      .select('status').eq('id', voice.voice_clone_billing_id).eq('publisher_id', user.id).maybeSingle()
+    if (billingError) {
+      console.error(`[voices] billing lookup failed for clone ${id}:`, billingError)
+      return NextResponse.json({ error: 'Failed to verify voice billing state' }, { status: 500 })
+    }
+    if (billing?.status === 'reserved' || billing?.status === 'reconciliation_required') {
+      return NextResponse.json({ error: 'Voice creation reconciliation is still in progress' }, { status: 409 })
+    }
   }
 
   if (voice.status !== 'deleting') {

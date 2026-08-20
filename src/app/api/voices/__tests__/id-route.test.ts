@@ -5,6 +5,7 @@ const mockGetUser = vi.fn()
 const mockDeleteProvider = vi.fn()
 const mockDeleteSample = vi.fn()
 const rows = new Map<string, Record<string, unknown>>()
+const billingRows = new Map<string, Record<string, unknown>>()
 const updates: Record<string, unknown>[] = []
 let deleteCount = 0
 
@@ -24,6 +25,7 @@ class Query {
   private operation = 'select'
   private patch: Record<string, unknown> = {}
   private filters: Array<[string, unknown]> = []
+  constructor(private table: string) {}
   select() { return this }
   eq(column: string, value: unknown) { this.filters.push([column, value]); return this }
   update(patch: Record<string, unknown>) { this.operation = 'update'; this.patch = patch; updates.push(patch); return this }
@@ -32,7 +34,8 @@ class Query {
   single() { return this.execute(true) }
   then(resolve: (value: unknown) => unknown, reject?: (reason: unknown) => unknown) { return this.execute(false).then(resolve, reject) }
   private async execute(single: boolean) {
-    const matches = [...rows.values()].filter((candidate) => this.filters.every(([key, value]) => candidate[key] === value))
+    const source = this.table === 'voice_clone_billing' ? billingRows : rows
+    const matches = [...source.values()].filter((candidate) => this.filters.every(([key, value]) => candidate[key] === value))
     if (this.operation === 'update') for (const candidate of matches) Object.assign(candidate, this.patch)
     if (this.operation === 'delete') for (const candidate of matches) { rows.delete(String(candidate.id)); deleteCount += 1 }
     return { data: single ? (matches[0] ?? null) : matches, error: null }
@@ -40,7 +43,7 @@ class Query {
 }
 
 const serviceClient = {
-  from: () => new Query(),
+  from: (table: string) => new Query(table),
 }
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -69,6 +72,7 @@ function jsonRequest(body: unknown) {
 beforeEach(() => {
   vi.clearAllMocks()
   rows.clear()
+  billingRows.clear()
   updates.length = 0
   deleteCount = 0
   rows.set('clone-1', row())
@@ -98,6 +102,26 @@ describe('PATCH /api/voices/:id', () => {
     expect((await PATCH(jsonRequest({ name: 'Stolen' }), context())).status).toBe(404)
     expect(rows.get('clone-1')?.name).toBe('Maya')
   })
+
+  it.each(['reserved', 'reconciliation_required'])(
+    'returns a controlled conflict without cleanup for unresolved %s billing',
+    async (status) => {
+      rows.set('clone-1', row({
+        status: 'failed',
+        voice_clone_billing_id: 'billing-1',
+        error_code: 'timeout',
+      }))
+      billingRows.set('billing-1', { id: 'billing-1', publisher_id: USER_ID, status })
+
+      const response = await DELETE(request, context())
+
+      expect(response.status).toBe(409)
+      expect((await response.json()).error).toMatch(/reconciliation|progress/i)
+      expect(mockDeleteProvider).not.toHaveBeenCalled()
+      expect(mockDeleteSample).not.toHaveBeenCalled()
+      expect(rows.has('clone-1')).toBe(true)
+    },
+  )
 })
 
 describe('DELETE /api/voices/:id', () => {
