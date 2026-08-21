@@ -7,6 +7,7 @@ import {
   synthesizeSpeech,
   synthesizeSpeechWithConfig,
 } from '../dashscope-tts'
+import { parsePcmWav } from '../audio-utils'
 
 function synthesisApiResponse(onJson?: () => void) {
   return {
@@ -25,6 +26,30 @@ function audioResponse() {
     status: 200,
     arrayBuffer: async () => new ArrayBuffer(44),
   } as Response
+}
+
+function streamingPcmWav(): ArrayBuffer {
+  const buffer = new ArrayBuffer(48)
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  const writeFourCc = (offset: number, value: string) => {
+    for (let index = 0; index < 4; index++) bytes[offset + index] = value.charCodeAt(index)
+  }
+
+  writeFourCc(0, 'RIFF')
+  view.setUint32(4, 0x7fffffbf, true)
+  writeFourCc(8, 'WAVE')
+  writeFourCc(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, 24_000, true)
+  view.setUint32(28, 48_000, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  writeFourCc(36, 'data')
+  view.setUint32(40, 0x7fffff9b, true)
+  return buffer
 }
 
 describe('registerVoiceClone deadline', () => {
@@ -175,6 +200,26 @@ describe('DashScope synthesis deadline compatibility', () => {
     expect(timeoutSpy.mock.calls.every(([remaining]) => remaining > 0 && remaining <= 30_000)).toBe(true)
     expect(fetchMock.mock.calls[0][1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(fetchMock.mock.calls[1][1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }))
+  })
+
+  it('normalizes DashScope streaming WAV size placeholders after download', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(synthesisApiResponse())
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => streamingPcmWav(),
+      } as Response)
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await synthesizeCloneSpeech({
+      text: 'Streaming WAV',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs: Date.now() + 30_000,
+    })
+
+    expect(parsePcmWav(result.audioBuffer)).toMatchObject({ dataOffset: 44, dataSize: 4 })
+    expect(new DataView(result.audioBuffer).getUint32(4, true)).toBe(40)
   })
 
   it('does not start synthesis after an opted-in deadline is exhausted', async () => {

@@ -651,6 +651,15 @@ describe('POST /api/ai-voice', () => {
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'provider' }))
   })
 
+  it('labels rejected WAV data as audio validation instead of transport', async () => {
+    mockStudioSynthesis.mockRejectedValue(new StudioVoiceSynthesisError('INVALID_AUDIO'))
+    await POST(req(CLONE))
+    expect(console.error).toHaveBeenCalledWith(
+      `[ai-voice] generation ${CLONE.generationId} failed (provider)`,
+      { stage: 'audio-validation', status: null, code: 'INVALID_AUDIO', requestId: null },
+    )
+  })
+
   it('a quota failure refunds, is classified quota, and raises ONE provider-deduped ops alert', async () => {
     mockStudioSynthesis.mockRejectedValue(new Error('[non-retryable] [ilmu-quota] ILMU account cannot be billed'))
     const res = await POST(req(STOCK))

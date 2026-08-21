@@ -564,7 +564,13 @@ export async function POST(request: NextRequest) {
     } catch (error) {
       const errorCode = classifyError(error)
       const safeError = userFacingError(error, errorCode)
-      console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`)
+      if (error instanceof StudioVoiceSynthesisError && error.code === 'INVALID_AUDIO') {
+        console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, {
+          stage: 'audio-validation', status: null, code: error.code, requestId: null,
+        })
+      } else {
+        console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`)
+      }
 
       // The object outlived the row's usefulness — drop it before we mark the row
       // failed, so a paid-for orphan is not left behind in a private bucket.

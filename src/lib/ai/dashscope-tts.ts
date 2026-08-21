@@ -18,6 +18,7 @@ const DASHSCOPE_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/
 const DASHSCOPE_CUSTOMIZATION_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/api/v1/services/audio/tts/customization'
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
+const STREAMING_WAV_SIZE_FLOOR = 0x7fff0000
 
 class DashScopeTtsRequestError extends Error {}
 
@@ -41,6 +42,38 @@ function rejectionMetadata(stage: 'synthesis' | 'audio-download', status: number
     code: safeProviderIdentifier(record?.code),
     requestId: safeProviderIdentifier(record?.request_id),
   }
+}
+
+function normalizeDashScopeStreamingWav(buffer: ArrayBuffer): ArrayBuffer {
+  if (buffer.byteLength < 44) return buffer
+
+  const bytes = new Uint8Array(buffer)
+  const view = new DataView(buffer)
+  if (
+    String.fromCharCode(...bytes.subarray(0, 4)) !== 'RIFF'
+    || String.fromCharCode(...bytes.subarray(8, 12)) !== 'WAVE'
+    || String.fromCharCode(...bytes.subarray(12, 16)) !== 'fmt '
+    || view.getUint32(16, true) !== 16
+    || String.fromCharCode(...bytes.subarray(36, 40)) !== 'data'
+  ) {
+    return buffer
+  }
+
+  const declaredRiffSize = view.getUint32(4, true)
+  const declaredDataSize = view.getUint32(40, true)
+  if (
+    declaredRiffSize < STREAMING_WAV_SIZE_FLOOR
+    || declaredDataSize < STREAMING_WAV_SIZE_FLOOR
+    || declaredRiffSize !== declaredDataSize + 36
+  ) {
+    return buffer
+  }
+
+  const normalized = buffer.slice(0)
+  const normalizedView = new DataView(normalized)
+  normalizedView.setUint32(4, normalized.byteLength - 8, true)
+  normalizedView.setUint32(40, normalized.byteLength - 44, true)
+  return normalized
 }
 
 // Default models
@@ -306,7 +339,7 @@ async function synthesizeTTS(
         throw new DashScopeTtsRequestError(`Failed to download audio WAV: ${audioResponse.status}`)
       }
 
-      const audioBuffer = await audioResponse.arrayBuffer()
+      const audioBuffer = normalizeDashScopeStreamingWav(await audioResponse.arrayBuffer())
 
       return {
         audioBuffer,
