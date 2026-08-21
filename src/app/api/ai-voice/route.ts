@@ -17,15 +17,15 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   AI_VOICE_BUCKET,
   AI_VOICE_MAX_OUTPUT_BYTES,
-  AI_VOICE_MODELS,
   AI_VOICE_SELECT_COLUMNS,
+  DASHSCOPE_FLASH_TTS_MODEL,
   ILMU_TTS_MODEL,
   STUDIO_CLONE_LIMITS,
   SYNTHESIS_BUDGET_MS,
   billableWords,
   calculateVoiceCreditCost,
-  isValidVoiceForModel,
-  isValidVoiceModelId,
+  getStockVoice,
+  getVoiceModel,
   maxCharsFor,
 } from '@/lib/ai/ai-voice-models'
 import { chunkTextForTTS } from '@/lib/ai/audio-utils'
@@ -35,6 +35,7 @@ import {
   synthesizeStudioVoice,
   type ResolvedStudioVoice,
 } from '@/lib/ai/studio-voice-synthesis'
+import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { StudioVoiceSelection } from '@/lib/ai/voice-clones'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
@@ -214,11 +215,10 @@ export async function POST(request: NextRequest) {
     }
 
     if (selection.type === 'stock') {
-      if (!isValidVoiceModelId(selection.model)) {
-        return NextResponse.json({ error: `Unknown voice model: ${selection.model}` }, { status: 400 })
-      }
-      if (!isValidVoiceForModel(selection.model, selection.voiceId)) {
-        return NextResponse.json({ error: `Unknown voice for ${selection.model}: ${selection.voiceId}` }, { status: 400 })
+      const stockVoice = getStockVoice(selection.model, selection.voiceId)
+      const modelConfig = getVoiceModel(selection.model)
+      if (!stockVoice || !modelConfig || !modelConfig.available || stockVoice.provider !== modelConfig.provider) {
+        return NextResponse.json({ error: 'Unknown voice selection' }, { status: 400 })
       }
       const maxChars = maxCharsFor(selection.model)
       if (text.length > maxChars) {
@@ -306,12 +306,31 @@ export async function POST(request: NextRequest) {
     let model: string
     let voiceId: string
     let voiceLabel: string
+    // Clones retain their established ILMU-published price, independent of the
+    // DashScope model used to render their audio. Stock selections replace this
+    // with their registry model below.
+    let billingModel = ILMU_TTS_MODEL
 
     if (selection.type === 'stock') {
-      const stockVoice = AI_VOICE_MODELS[selection.model].voices.find((voice) => voice.id === selection.voiceId)!
-      resolvedVoice = { type: 'stock', voiceId: selection.voiceId }
-      model = selection.model
-      voiceId = selection.voiceId
+      const stockVoice = getStockVoice(selection.model, selection.voiceId)
+      const modelConfig = getVoiceModel(selection.model)
+      if (!stockVoice || !modelConfig || !modelConfig.available || stockVoice.provider !== modelConfig.provider) {
+        return NextResponse.json({ error: 'Unknown voice selection' }, { status: 400 })
+      }
+      if (stockVoice.provider === 'ilmu') {
+        resolvedVoice = { type: 'stock', voiceId: stockVoice.id }
+      } else if (modelConfig.id === DASHSCOPE_FLASH_TTS_MODEL) {
+        resolvedVoice = {
+          type: 'dashscope',
+          voiceId: stockVoice.id as QwenTTSVoice,
+          model: DASHSCOPE_FLASH_TTS_MODEL,
+        }
+      } else {
+        return NextResponse.json({ error: 'Unknown voice selection' }, { status: 400 })
+      }
+      model = modelConfig.id
+      billingModel = modelConfig.id
+      voiceId = stockVoice.id
       voiceLabel = stockVoice.label
     } else {
       const { data: clone, error: cloneError } = await serviceClient
@@ -341,11 +360,11 @@ export async function POST(request: NextRequest) {
     // any text with its spaces removed) is a single whitespace-delimited word, and
     // charging it one credit for a full-length synthesis let one caller drain the
     // shared prepaid provider pool for free.
-    const wordCount = billableWords(ILMU_TTS_MODEL, text)
+    const wordCount = billableWords(billingModel, text)
     if (wordCount === 0) {
       return NextResponse.json({ error: 'Text contains no words' }, { status: 400 })
     }
-    const creditCost = calculateVoiceCreditCost(ILMU_TTS_MODEL, wordCount)
+    const creditCost = calculateVoiceCreditCost(billingModel, wordCount)
 
     // ---- Pre-insert the row so its id anchors deduct idempotency ---------
     const { data: row, error: insertError } = await serviceClient

@@ -147,7 +147,13 @@ vi.mock('@/lib/ops/report-provider-quota', () => ({
 }))
 
 import { POST, GET } from '../route'
-import { ILMU_TTS_MODEL, billableWords, calculateVoiceCreditCost } from '@/lib/ai/ai-voice-models'
+import {
+  AI_VOICE_MODELS,
+  DASHSCOPE_FLASH_TTS_MODEL,
+  ILMU_TTS_MODEL,
+  billableWords,
+  calculateVoiceCreditCost,
+} from '@/lib/ai/ai-voice-models'
 import { StudioVoiceSynthesisError } from '@/lib/ai/studio-voice-synthesis'
 
 function req(body: unknown) {
@@ -234,6 +240,83 @@ describe('POST /api/ai-voice', () => {
     expect(mockRpc).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['Neil with the ILMU model', { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'Neil' }],
+    ['voice_1 with the DashScope model', { type: 'stock', model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'voice_1' }],
+    ['an unpriced DashScope voice', { type: 'stock', model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'Neil' }],
+  ])('rejects %s before inserting, charging, or synthesising', async (_name, voice) => {
+    const res = await POST(req({ ...STOCK, voice }))
+    expect(res.status).toBe(400)
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+  })
+
+  it('routes an enabled DashScope stock voice and bills its measured model rate', async () => {
+    const dashscopeModel = AI_VOICE_MODELS[DASHSCOPE_FLASH_TTS_MODEL]
+    const original = {
+      available: dashscopeModel.available,
+      wordsPerCredit: dashscopeModel.wordsPerCredit,
+    }
+    Object.assign(dashscopeModel, { available: true, wordsPerCredit: 3 })
+    mockStudioSynthesis.mockResolvedValue({
+      audio: new ArrayBuffer(96_044),
+      extension: 'wav',
+      contentType: 'audio/wav',
+      durationSec: 3.25,
+      providerModel: DASHSCOPE_FLASH_TTS_MODEL,
+    })
+
+    try {
+      const dashscopeStock = {
+        generationId: '33333333-3333-4333-8333-333333333333',
+        text: 'One two three four five.',
+        voice: { type: 'stock' as const, model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'Neil' },
+      }
+      const res = await POST(req(dashscopeStock))
+
+      expect(res.status).toBe(200)
+      expect(mockStudioSynthesis).toHaveBeenCalledWith(
+        dashscopeStock.text,
+        { type: 'dashscope', voiceId: 'Neil', model: DASHSCOPE_FLASH_TTS_MODEL },
+        expect.any(Number),
+      )
+      expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: 2 }))
+      expect(inserted[0]).toMatchObject({
+        model: DASHSCOPE_FLASH_TTS_MODEL,
+        voice_id: 'Neil',
+        voice_label: 'Neil',
+        word_count: 5,
+        credits_charged: 2,
+      })
+    } finally {
+      Object.assign(dashscopeModel, original)
+    }
+  })
+
+  it('uses the enabled DashScope model character limit before any spend', async () => {
+    const dashscopeModel = AI_VOICE_MODELS[DASHSCOPE_FLASH_TTS_MODEL]
+    const original = {
+      available: dashscopeModel.available,
+      wordsPerCredit: dashscopeModel.wordsPerCredit,
+    }
+    Object.assign(dashscopeModel, { available: true, wordsPerCredit: 3 })
+
+    try {
+      const res = await POST(req({
+        ...STOCK,
+        text: 'x'.repeat(601),
+        voice: { type: 'stock', model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'Neil' },
+      }))
+      expect(res.status).toBe(400)
+      expect(inserted).toEqual([])
+      expect(mockRpc).not.toHaveBeenCalled()
+      expect(mockStudioSynthesis).not.toHaveBeenCalled()
+    } finally {
+      Object.assign(dashscopeModel, original)
+    }
+  })
+
   it('normalizes the deployed legacy stock request into the typed stock path', async () => {
     const res = await POST(req(LEGACY_STOCK))
     expect(res.status).toBe(200)
@@ -245,7 +328,7 @@ describe('POST /api/ai-voice', () => {
     expect(inserted[0]).toMatchObject({
       model: ILMU_TTS_MODEL,
       voice_id: 'voice_1',
-      voice_label: 'Female 1',
+      voice_label: 'Malaysian Female',
     })
   })
 
@@ -466,7 +549,7 @@ describe('POST /api/ai-voice', () => {
     expect(inserted[0]).toMatchObject({
       model: ILMU_TTS_MODEL,
       voice_id: 'voice_1',
-      voice_label: 'Female 1',
+      voice_label: 'Malaysian Female',
     })
     expect(mockStudioSynthesis).toHaveBeenCalledWith(
       STOCK.text,
