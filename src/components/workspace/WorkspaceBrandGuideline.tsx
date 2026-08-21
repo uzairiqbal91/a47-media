@@ -13,6 +13,15 @@ import type { EditorialGuidelineVersion } from '@/types/database'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
 import Link from 'next/link'
 import { GUIDELINE_OPTIONAL } from '@/lib/clients/onboarding-copy'
+import {
+  GUIDELINE_ACCOUNT_MANAGER,
+  GUIDELINE_APPROVAL_NOTE,
+  GUIDELINE_DRAFT_CLIENT,
+  GUIDELINE_DRAFT_STAFF,
+  GUIDELINE_EDITS_PENDING,
+  GUIDELINE_EDITS_PENDING_STAFF,
+  IMMEDIATE_SECTIONS_NOTE,
+} from '@/lib/clients/brand-setup-copy'
 
 /**
  * O3 — the canonical Brand-doc editorial guideline surface (workspace Brand tab).
@@ -120,6 +129,14 @@ export function WorkspaceBrandGuideline({
 
   return (
     <div className="space-y-4">
+      {/* ENG-367 · R1/R2 — the scoping line, rendered in EVERY state including "nothing pending".
+          That is deliberate: the confusion this fixes arose when nothing was pending at all, so a
+          notice conditioned on the pending state would have been absent exactly when it was needed.
+          It is also the only thing on this page that says the OTHER sections do not wait. */}
+      <p className="font-sans text-sm text-muted-foreground">
+        {GUIDELINE_APPROVAL_NOTE} {IMMEDIATE_SECTIONS_NOTE}
+      </p>
+
       {/* Approval status line */}
       {version.is_approved ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -134,7 +151,11 @@ export function WorkspaceBrandGuideline({
           {editsSinceApproval && (
             <Badge variant="outline" className="gap-1 border-amber-200 bg-amber-50 text-amber-700">
               <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-              Edited since approval — re-approve to update the agent
+              {/* KTD4 — this badge has ALWAYS rendered for every viewer; only the language moves.
+                  The editor above is staff-only, so the old "Edited since approval" told a client
+                  they had left something half-done. Second person appears in the staff variant
+                  alone, where there is actually a button to press. */}
+              {canApprove ? GUIDELINE_EDITS_PENDING_STAFF : GUIDELINE_EDITS_PENDING}
             </Badge>
           )}
         </div>
@@ -142,9 +163,11 @@ export function WorkspaceBrandGuideline({
         <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden="true" />
           <p className="font-sans text-sm text-amber-800">
-            This guideline is a <strong>draft</strong> — the agent is not reading it yet. Approve it
-            to switch on the agent’s brand document and the per-masthead anti-slop check.
-            {onboardingStatus === 'onboarding'
+            {/* KTD3 — same fork as the empty state below. The severe never-approved LAYOUT banner
+                stays staff-only (ENG-316); this in-block line explains the state to whoever is
+                looking, and only names an action for the person who has one. */}
+            {canApprove ? GUIDELINE_DRAFT_STAFF : GUIDELINE_DRAFT_CLIENT}
+            {canApprove && onboardingStatus === 'onboarding'
               ? ' It does not affect whether this workspace is live — promoting the Master Lens does that.'
               : ''}
           </p>
@@ -169,7 +192,7 @@ export function WorkspaceBrandGuideline({
         readOnly={!canApprove || state.isApproving}
       />
 
-      {canApprove && (
+      {canApprove ? (
         <div className="flex justify-end">
           <Button
             type="button"
@@ -181,6 +204,18 @@ export function WorkspaceBrandGuideline({
             {version.is_approved ? 'Re-approve current edits' : 'Approve & feed the agent'}
           </Button>
         </div>
+      ) : (
+        // KTD3 — where the action would be, a viewer who has none is told who does. NO LINK:
+        // `/mission-control/...` hard-redirects a non-staff caller to `/dashboard`, the defect #2
+        // this component's empty state already shipped and fixed once.
+        //
+        // Gated on there being something pending, so an approved-and-unedited guideline shows the
+        // client nothing but the scoping line above — a standing "your account manager approves
+        // changes" on a settled document is a nag about a decision nobody needs to make. The draft
+        // state carries its own pointer inside GUIDELINE_DRAFT_CLIENT, so it is excluded here too.
+        editsSinceApproval && (
+          <p className="font-sans text-sm text-muted-foreground">{GUIDELINE_ACCOUNT_MANAGER}</p>
+        )
       )}
 
       <EditorialGuidelineApproveDialog

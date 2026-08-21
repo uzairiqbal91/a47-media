@@ -100,7 +100,7 @@ describe('mergeDeepResearchIntoGuideline', () => {
    * and "the payload changed" were the same statement and the caller could bump `version` on a
    * successful CAS alone. Narrowing to one finding broke that silently: both remaining guards
    * decline in ordinary operation, and the route then bumped `version` past `version_at_approval`
-   * on a byte-identical payload — lighting "Edited since approval" and asking a human to re-approve
+   * on a byte-identical payload — lighting "Recent changes are awaiting approval" and asking a human to re-approve
    * a zero-byte diff. These pin the distinction that stops it.
    */
   describe('wroteFields — the caller must be able to tell a no-op merge from a real one', () => {

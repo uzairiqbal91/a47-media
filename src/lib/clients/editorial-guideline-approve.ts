@@ -127,7 +127,7 @@ export async function approveCurrentVersion(
   // the research merge un-approved the row (demoting it to a draft, so the next Approve took the
   // fresh path). With both closed, this short-circuit was the only remaining way to publish edits,
   // and it did nothing: the agent would stay pinned to the FIRST approved text forever while the
-  // "Edited since approval — re-approve to update the agent" badge stayed lit and its button did
+  // "Recent changes are awaiting approval" badge stayed lit and its button did
   // nothing. Approving is the one intended way content reaches the agent, so it has to work on the
   // second press as well as the first.
   //
