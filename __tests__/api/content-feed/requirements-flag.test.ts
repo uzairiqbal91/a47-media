@@ -511,8 +511,18 @@ describe('the flag is NOT a publish gate (R8, KTD3, AE4)', () => {
       'src/lib/automation/pipeline.ts', // the only writer
       'src/app/api/content-feed/route.ts', // the badge + filter read
       'src/app/api/content-feed/[id]/edit-text/route.ts', // the clear-on-edit
+      // ENG-370 — the opened-article payload, so the attention panel can say IN PLAIN ENGLISH which
+      // rule the piece missed. A DISPLAY read: it renders the stored record and decides nothing.
+      // Declared here on purpose, which is the moment the question "does it gate a publish?" gets
+      // asked — the answer is no, and the gate-read list above is what holds that.
+      'src/app/api/content-feed/[id]/detail/route.ts',
       'src/types/content-output.ts', // the row type
       'src/components/workspace/ContentFeedFilters.tsx', // names the column in a COMMENT only
+      // ENG-371's vocabulary module. A DOC-COMMENT reference only — it explains that its own NULL
+      // semantics follow `article_requirements_status`'s rule. The file imports nothing at all and
+      // therefore cannot read a database. The question this allowlist exists to force was asked:
+      // it gates nothing.
+      'src/lib/content/writing-rule-flag.ts',
     ])
     const found = execFileSync('git', ['grep', '-l', 'article_requirements', '--', 'src'], {
       cwd: process.cwd(),
@@ -525,10 +535,11 @@ describe('the flag is NOT a publish gate (R8, KTD3, AE4)', () => {
     expect(found.filter((path) => !allowed.has(path))).toEqual([])
   })
 
-  it('the two surfaces that DO read it still do', () => {
+  it('the three surfaces that DO read it still do', () => {
     // The inverse assertion: an allowlist proves nothing if the real readers dropped the column.
     expect(read('src/app/api/content-feed/route.ts')).toContain('article_requirements_status')
     expect(read('src/app/api/content-feed/[id]/edit-text/route.ts')).toContain('article_requirements_status')
+    expect(read('src/app/api/content-feed/[id]/detail/route.ts')).toContain('article_requirements_status')
   })
 })
 
@@ -625,8 +636,14 @@ describe('the writing-rule flag is NOT a publish gate (ENG-371 R4, KTD1)', () =>
       'src/lib/automation/pipeline.ts', // the only writer
       'src/app/api/content-feed/[id]/edit-text/route.ts', // the clear-on-edit
       'src/types/content-output.ts', // the row type
-      // NOT the content feed: the badge and the operator-facing wording are ENG-370's seam, and
-      // this plan deliberately ships the record before anything displays it.
+      // NOT the content feed card: ENG-370 puts the operator-facing wording in the DETAIL view, and
+      // the feed route never reads these two columns.
+      //
+      // ENG-370 — the opened-article payload, so the attention panel can quote the offending
+      // sentence this record stores. A DISPLAY read: it renders the record and decides nothing. The
+      // question this allowlist exists to force was asked at the read site, and the answer is no —
+      // the gate-read assertions above are what hold it.
+      'src/app/api/content-feed/[id]/detail/route.ts',
     ])
     const found = execFileSync('git', ['grep', '-l', 'writing_rule', '--', 'src'], {
       cwd: process.cwd(),

@@ -11,8 +11,82 @@ import {
   resolveArticleTextTitle,
 } from '@/lib/content/article-title'
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
+import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
+import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
+import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
+import { sourcesGateReason } from '@/lib/content/publish-sources'
+import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
+import type { GuidelineCheckRecord } from '@/lib/content/guideline-verdict'
+import type { ContentClass } from '@/lib/content/content-class'
 
 export const maxDuration = 30
+
+/**
+ * ENG-370 KTD1 — the diagnostic columns this route reads so the opened piece can explain itself.
+ *
+ * ⚠ DISPLAY ONLY. None of these may ever reach a publish-gate select
+ * (`src/lib/social/verify-ownership.ts`, the publish routes). `article_requirements_*` and
+ * `writing_rule_*` are ADVISORY records — there is no clearance path for either, so a gate reading
+ * one could never be cleared. The allowlist test in
+ * `__tests__/api/content-feed/requirements-flag.test.ts` names this route as a declared reader.
+ */
+
+/**
+ * The selected row.
+ *
+ * Spelled out because the select list is built at RUNTIME (two column pairs are present or absent
+ * depending on whether their hand-applied migration has landed), and supabase-js can only infer a
+ * row shape from a literal select string. Without this the row would be `any` and a typo in a field
+ * name would compile. Same reason as the feed route's `FeedRow`.
+ */
+interface DetailRow {
+  id: string
+  run_id: string | null
+  client_workspace_id: string | null
+  content: unknown
+  review_status: string | null
+  rejection_reason: string | null
+  created_at: string | null
+  carousel_structure: unknown
+  carousel_copy: unknown
+  generated_image_urls: unknown
+  infographic_image: unknown
+  audio_file: unknown
+  video_url: string | null
+  video_status: string | null
+  hero_image: unknown
+  content_class: ContentClass | null
+  sources: unknown
+  research_derived: boolean | null
+  guideline_verdict: string | null
+  guideline_check: GuidelineCheckRecord | null
+  /** Absent (not null) in the pre-migration window — the fallback select does not name it. */
+  article_requirements_status?: string | null
+  article_requirements_check?: ArticleRequirementsCheckRecord | null
+  /** Absent where ENG-371's migration has not been applied. Absent renders no length line (R3). */
+  writing_rule_status?: string | null
+  writing_rule_check?: WritingRuleCheck | null
+  runs: unknown
+}
+
+/**
+ * ONE builder for every attempt. The attempts differ in the SELECT LIST alone, so a hand-written
+ * fallback cannot drift from the primary — the same discipline the feed route's `feedSelect` keeps.
+ */
+const detailSelect = (columns: { requirements: boolean; writingRule: boolean }) =>
+  [
+    'id, run_id, client_workspace_id, content, review_status, rejection_reason, created_at',
+    'carousel_structure, carousel_copy, generated_image_urls, infographic_image',
+    'audio_file, video_url, video_status, hero_image',
+    // The sources-gate inputs. `created_at` above and `research_derived` here are load-bearing: the
+    // NULL-class grandfather branch reads both, and a missing `created_at` fails CLOSED — which on
+    // a DISPLAY surface would print a fabricated "cannot be published" line against a legacy row.
+    'content_class, sources, research_derived',
+    'guideline_verdict, guideline_check',
+    ...(columns.requirements ? ['article_requirements_status, article_requirements_check'] : []),
+    ...(columns.writingRule ? ['writing_rule_status, writing_rule_check'] : []),
+    'runs!inner ( publisher_id, metadata, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )',
+  ].join(',\n      ')
 
 /**
  * GET /api/content-feed/[id]/detail
@@ -37,16 +111,42 @@ export async function GET(
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const service = await createServiceClient()
-  const { data: row, error } = await service
-    .from('content_outputs')
-    .select(`
-      id, run_id, client_workspace_id, content, review_status, rejection_reason,
-      carousel_structure, carousel_copy, generated_image_urls, infographic_image,
-      audio_file, video_url, video_status, hero_image,
-      runs!inner ( publisher_id, metadata, format_specs!runs_format_spec_id_fkey ( spec_name, format ), news ( title, summary ) )
-    `)
-    .eq('id', id)
-    .single()
+
+  // Both diagnostic column pairs ship behind a HAND-APPLIED migration, so both orders happen:
+  // apply-then-merge (intended) and merge-then-apply (an accident this must survive). A PostgREST
+  // select naming an absent column fails the WHOLE query, so each pair is dropped on its own
+  // undefined_column error and the piece still opens — with no line for that check, which is the
+  // honest rendering of "nothing was recorded" (R3, R7). Loud, because the state is invisible
+  // from the UI otherwise.
+  const columns = { requirements: true, writingRule: true }
+  let row: DetailRow | null = null
+  let error: { code?: string | null; message?: string | null } | null = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const result = await service
+      .from('content_outputs')
+      .select(detailSelect(columns))
+      .eq('id', id)
+      .single()
+    row = (result.data as unknown as DetailRow | null) ?? null
+    error = result.error
+    if (!error) break
+    if (columns.writingRule && isMissingWritingRuleColumn(error)) {
+      console.warn(
+        `[content-feed detail] writing_rule_* columns are missing — serving without the length lines: ${error.message}`,
+      )
+      columns.writingRule = false
+      continue
+    }
+    if (columns.requirements && isMissingArticleRequirementsColumn(error)) {
+      console.warn(
+        '[content-feed detail] article_requirements_* columns are missing — serving without the structure lines '
+        + `(apply supabase/migrations/20260818_content_output_article_requirements_flag.sql): ${error.message}`,
+      )
+      columns.requirements = false
+      continue
+    }
+    break
+  }
 
   if (error || !row) {
     return NextResponse.json({ error: 'Content not found' }, { status: 404 })
@@ -145,6 +245,37 @@ export async function GET(
     console.error('[content-feed detail] content_output_posts query failed:', postsError)
   }
 
+  // ─── ENG-370 — the attention panel's inputs (KTD1) ─────────────────────────────────────────
+  //
+  // Everything below is a READ of an already-stored record. Nothing here decides anything, nothing
+  // here writes, and no value is invented: a check that never ran contributes no field, which is
+  // what lets the panel say "not checked" rather than implying a pass (R7).
+
+  // The §15 record's FINAL arm — the verdict the row actually carries, after any repair. Only the
+  // violation entries travel; the repair's `refusedCandidate` (up to 60,000 characters of text that
+  // never shipped) stays on the row where it is useful to an analyst and useless to a reader.
+  const guidelineViolations = (row.guideline_check?.final?.violations ?? []).map((violation) => ({
+    redLine: violation.redLine,
+    reason: violation.reason,
+    category: violation.category ?? null,
+  }))
+
+  // The other two records are trimmed the same way in the response below: the statuses, the counts
+  // and the violation codes travel; the ENG-326 record's own 60,000-char refused candidate does not.
+  const requirementsCheck = row.article_requirements_check ?? null
+  const writingRuleCheck = row.writing_rule_check ?? null
+
+  // #399 — the review route 403s a regulated workspace by design (the compliance gate decides), so
+  // the panel has to know BEFORE it renders an approve/reject button rather than letting someone
+  // click into a dead 403. Computed here, with the same helper that route calls, so the answer is
+  // the server's and not a client-supplied field.
+  //
+  // ⚠ It gates ACTIONS ONLY. No content is withheld on this branch — see the note in
+  // `regulated-caption.test.ts` for why that distinction is load-bearing here.
+  const regulated = row.client_workspace_id
+    ? await isRegulatedWorkspace(service, row.client_workspace_id)
+    : false
+
   const title = fmt?.format === 'text'
     ? resolveArticleTextTitle({
         modality: fmt.format,
@@ -176,6 +307,46 @@ export async function GET(
     publishOptions,
     socialConnections: connections ?? [],
     socialPosts: posts ?? [],
+    createdAt: row.created_at ?? null,
+    // #399 — who may act, never what may be read.
+    regulated,
+    // ─── The stored checks the attention panel renders (ENG-370 R1, R3) ───
+    // Each field is null/empty when its check never ran. NULL means "never judged" here exactly as
+    // it does on the row; it is never rendered as a pass.
+    guidelineVerdict: row.guideline_verdict ?? null,
+    guidelineViolations,
+    requirementsStatus: row.article_requirements_status ?? null,
+    requirementsCheck: requirementsCheck
+      ? {
+          status: requirementsCheck.status ?? null,
+          initialViolations: requirementsCheck.initialViolations ?? [],
+          remainingViolations: requirementsCheck.remainingViolations ?? [],
+          // KTD5 — the discriminator that says whether the measures above describe the body on
+          // screen. The panel refuses to quote text without it.
+          describesBody: requirementsCheck.describesBody ?? null,
+          failureReason: requirementsCheck.failureReason ?? null,
+        }
+      : null,
+    writingRuleStatus: row.writing_rule_status ?? null,
+    writingRuleCheck: writingRuleCheck
+      ? {
+          status: writingRuleCheck.status ?? null,
+          capsCounted: writingRuleCheck.capsCounted ?? false,
+          violations: writingRuleCheck.violations ?? [],
+          sourceCount: writingRuleCheck.sourceCount ?? null,
+          sourceMinimum: writingRuleCheck.sourceMinimum ?? null,
+          describesBody: writingRuleCheck.describesBody ?? null,
+          failureReason: writingRuleCheck.failureReason ?? null,
+        }
+      : null,
+    // The sources publish gate's own reason string, computed with the gate's own helper so the
+    // panel cannot describe a refusal the gate would not make. Null when the piece is clear.
+    sourcesGateReason: sourcesGateReason({
+      sources: row.sources,
+      research_derived: row.research_derived,
+      content_class: row.content_class,
+      created_at: row.created_at,
+    }),
     // Canonical default caption for the publish composer. Computed here with
     // the same helper the Library composer uses, so blog / newsletter / thread
     // shapes (which need their sections assembled, not a single key lookup)

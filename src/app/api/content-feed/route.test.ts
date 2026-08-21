@@ -499,6 +499,80 @@ describe('GET /api/content-feed — §15 clearance visibility (R20)', () => {
     const primary = queries.find((q) => q.table === 'content_outputs')!
     expect(primary.eq).toContainEqual(['review_status', 'approved'])
   })
+
+  /**
+   * ENG-370 R6 / KTD4 — "not checked yet" is a THIRD state, and it fires on an eligibility
+   * predicate rather than on a bare empty column.
+   *
+   * The trap this pins is the ENG-368 one: a NULL verdict on a row created before the check existed
+   * is a fact about the calendar, not about the piece. Rendering the chip on a bare NULL would tag
+   * ~94% of the live table, and a chip that fires on almost everything tells nobody anything.
+   */
+  describe('the "not checked yet" chip (R6)', () => {
+    const ELIGIBLE = { created_at: '2026-08-19T00:00:00Z' }
+
+    it('marks an article-text piece created after the check shipped with no verdict', async () => {
+      const { client } = makeActorClient({
+        contentOutputs: [coItem({ ...ELIGIBLE, guideline_verdict: null })],
+      })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(true)
+    })
+
+    it('marks a judge_failed piece too — the judge ran and could not decide', async () => {
+      const { client } = makeActorClient({
+        contentOutputs: [coItem({ ...ELIGIBLE, guideline_verdict: 'judge_failed' })],
+      })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(true)
+    })
+
+    it.each(['compliant', 'violated', 'stale_after_violation', 'not_applicable'])(
+      'does NOT mark a %s piece — that is a real answer',
+      async (verdict) => {
+        const { client } = makeActorClient({
+          contentOutputs: [coItem({ ...ELIGIBLE, guideline_verdict: verdict })],
+        })
+        authorize(client)
+        expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(false)
+      },
+    )
+
+    it('does NOT mark a carousel — the check never enters a format it cannot read', async () => {
+      const { client } = makeActorClient({
+        contentOutputs: [
+          coItem({
+            ...ELIGIBLE,
+            guideline_verdict: null,
+            runs: {
+              ...coItem().runs,
+              format_specs: { id: 'fs-2', spec_name: 'Carousel 7', format: 'carousel' },
+            },
+          }),
+        ],
+      })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(false)
+    })
+
+    it('does NOT mark a piece created BEFORE the check shipped', async () => {
+      // The default fixture's 2026-07-22 predates the boundary — the legacy case, which is most of
+      // the table and none of the chip's business.
+      const { client } = makeActorClient({ contentOutputs: [coItem({ guideline_verdict: null })] })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(false)
+    })
+
+    it('does NOT mark a row whose created_at cannot be read', async () => {
+      // Every uncertain input answers "no chip": a missing chip on an unchecked piece is a gap in
+      // the data; a chip on a piece that passed reads as a defect in the product.
+      const { client } = makeActorClient({
+        contentOutputs: [coItem({ created_at: 'not-a-timestamp', guideline_verdict: null })],
+      })
+      authorize(client)
+      expect((await (await GET(req())).json()).items[0].notCheckedYet).toBe(false)
+    })
+  })
 })
 
 describe('GET /api/content-feed — ENG-365: the confidence score is gone', () => {

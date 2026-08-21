@@ -74,6 +74,19 @@ export interface FeedItem {
    * `unchecked` case, nobody ever found.
    */
   requirementsStatus?: string | null
+  /**
+   * ENG-370 R6 — the standing-rules check was EXPECTED to judge this piece and never came back.
+   *
+   * Not a third badge. `awaitingGuidelineClearance` and `requirementsFlagged` above both say
+   * something was FOUND; this one says nothing is known either way, which is why it renders as a
+   * dashed outline rather than as another filled pill. An empty verdict column and a clean pass are
+   * indistinguishable on a card that shows nothing for both, and the difference matters to whoever
+   * decides to publish.
+   *
+   * Server-computed (`guidelineCheckNeverRan`): article-text format, created after the check
+   * shipped, no completed verdict. False for a legacy piece, a carousel, and a clean pass alike.
+   */
+  notCheckedYet?: boolean
 }
 
 /** Marker for the agent multi-scene storyboard (mirrors AGENT_VIDEO_STORYBOARD_KIND, kept as a literal
@@ -245,6 +258,17 @@ function ItemFooterMeta({ item, className }: { item: FeedItem; className?: strin
           title="This piece breaks one of the publication's own standing editorial rules. A member of the A47 team has to clear it before it can be published."
         >
           Awaiting clearance
+        </span>
+      )}
+      {item.notCheckedYet && (
+        // DASHED and HOLLOW, deliberately: the two pills above are statements about the piece, and
+        // this is a statement about the absence of one. A solid chip would read as a third status
+        // to triage; an outline reads as "unknown", which is what it means.
+        <span
+          className="flex-shrink-0 rounded border border-dashed border-current/40 px-1.5 py-0.5 text-muted-foreground"
+          title="Nobody has checked this piece against the publication's standing writing rules — it has neither passed nor failed them."
+        >
+          Not checked yet
         </span>
       )}
       {item.requirementsFlagged && (
