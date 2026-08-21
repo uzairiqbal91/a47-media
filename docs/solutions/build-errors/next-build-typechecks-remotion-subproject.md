@@ -10,10 +10,12 @@ symptoms:
   - "Type error: Cannot find module 'remotion' (from remotion/src/*.tsx)"
   - "Type error: Cannot find module '@/components/marketing/DemoModal' (a test imports a deleted component)"
   - "A PR whose entire diff is under docs/ and scripts/ shows a red Vercel check (2026-08-20 recurrence)"
+  - "`npm run test:run` is fully green and `npm run build` fails on the same tree — 152 tests pass with and without the fix (2026-08-21 recurrence)"
+  - "main merges clean, then the production deployment goes ERROR and every branch cut from that commit inherits a red build gate"
 root_cause: "Root tsconfig include **/*.tsx type-checks the isolated /remotion authoring subproject whose deps live only in remotion/node_modules (absent on Vercel's root-only install), plus a leftover test importing a deleted component; next dev's lazy per-route compile skips the project-wide type-check that next build runs, so both were masked locally"
 date_resolved: "2026-05-22"
 last_updated: "2026-08-21"
-tags: [vercel, next-build, next-dev, tsconfig, remotion, type-check, subproject, dead-test, scripts-dir, investigation-script]
+tags: [vercel, next-build, next-dev, tsconfig, remotion, type-check, subproject, dead-test, scripts-dir, investigation-script, vitest, gate-coverage, discriminated-union, red-main]
 ---
 
 # next dev passes but Vercel next build fails: root tsconfig type-checks an uninstalled /remotion subproject (and a dead test)
@@ -132,9 +134,106 @@ no `src/` file is not evidence that the build is unaffected.
 comments pointing at `pipeline.ts:1804`, `:1924` and `:2028-2046`, all of which moved by +12 when PR #624
 landed hours later. Cite the symbol alongside the line whenever a comment has to survive a merge.
 
+## Recurrence — 2026-08-21: on `main`, from code the test suite passed both ways
+
+The first two instances were caught **before** merge, on a PR check. This one was not, and the
+difference is the point: the mechanism here is not tsconfig scope at all. The file is ordinary
+`src/` app code that every rule above already covers. What failed was the *gate coverage*.
+
+PR #625 (`fix(ENG-245): stop chat hanging on a dead turn`) merged at 08:31Z as `05e2bab6`. Its
+production deployment `dpl_32dXVGaMtsxb8kBqLNWpVfYAVFin` went to **ERROR** and stayed there for
+**79 minutes**, until PR #633 landed the fix at 09:50Z.
+
+**Production did not go down** — Vercel kept the previous READY deployment serving. The cost was
+that nothing merged to `main` could reach production for 79 minutes, and every branch cut from
+`05e2bab6` inherited a red build gate and could not prove its own work. That is how it was found:
+an unrelated feature branch ran `npm run build` as its own verification step and hit someone
+else's failure.
+
+### The suite passed identically with and without the bug
+
+Measured by swapping the broken revision of `src/components/workspace/chat-ui-messages.ts` in and
+back out on a clean tree:
+
+| Gate | Broken revision | Fixed revision |
+|---|---|---|
+| `npx vitest run src/components/workspace` | **12 files, 152 tests, all pass** | 12 files, 152 tests, all pass |
+<!-- The 12/152 figures are the measurement taken at the time of the incident. Re-running today
+     reports 13/177, because two ENG-370 commits added a test file in this folder later the same
+     day — the property that matters (identical result with and without the fix) reproduces at
+     either count. -->
+| `npx tsc --noEmit` | `chat-ui-messages.ts(86,20): error TS2322` | no error in that file |
+| Vercel production build | ERROR | READY |
+
+This is not a coverage gap that more tests would close. `vitest.config.ts` has no `typecheck`
+block, and Vitest's default transform *strips* TypeScript annotations rather than checking them —
+so by the time a test runs, the offending value is a plain string on a plain object and every
+behavioural assertion is true. **A type error with no runtime consequence is outside the class of
+thing this suite reports on.**
+
+The defect itself was a spread used to move an object between members of a discriminated union
+(settling a live tool part by `{...part, state: 'output-error'}`). Three things break at once and
+only the first appears in the error headline: the literal widens `state` to `string`; `input` is
+optional on the running variant and *required* on both settled ones; and `approval.approved` is
+`never` before the move and `true` after. The fix is `as typeof part` — the narrowed member the
+callback is already holding — with zero runtime change. Note also that `tsc` reported the failure
+**eleven lines below** the spread that caused it, at the function's own correct `return`: the
+widened type propagates through two `.map()` calls and only fails on assignment to the declared
+return type. Read these errors bottom-up.
+
+### Which gate in this repo actually sees a type error — measured, not assumed
+
+| Gate | Sees this class? | Scope |
+|---|---|---|
+| `npm run test:run` | **No** | types stripped, never checked |
+| `npm run build` | **Yes** | only what the app module graph reaches — **not** test files |
+| `npx tsc --noEmit -p tsconfig.json` | Yes | everything in `include` (`**/*.ts`), test files included |
+| GitHub Actions | **No** | see below |
+
+Two consequences follow, and both were verified on this tree:
+
+- **`tsc --noEmit` and `next build` are not interchangeable, and the difference is test files.**
+  `npm run build` passes today while `npx tsc --noEmit` reports one error in
+  `src/workflows/__tests__/agent-turn.test.ts:335`. `tsconfig.json` globs `**/*.ts`, so tsc checks
+  it; `next build` type-checks what the application imports, and no route imports a test. **A type
+  error inside a test file therefore cannot fail any gate this repo runs** — which is why that one
+  has stood for days with no effect. The deploying gate is `npm run build`; the wider net is
+  `npx tsc --noEmit`, and it has a non-zero standing baseline, so "clean" there means *diffed
+  against `main`*, never *zero errors*.
+- **No CI workflow runs either one.** `unit.yml` runs `test:run`, `integration.yml` the Postgres
+  suite, `static-guards.yml` the RPC/NUL guards, `migrations-fresh-replay.yml` the schema replay.
+  None runs `npm run build` or `tsc`, and there is no `typecheck` script in `package.json`. So the
+  GitHub Actions billing block (live since 2026-08-18, jobs returning `conclusion: failure` with
+  `steps: 0`) removed a backstop **that never covered this class in the first place.** The only
+  automated type check is the Vercel deploy, and on `main` that runs *after* the merge — so the
+  first automated signal that a type error exists is a broken production deployment.
+
+### The rules this adds
+
+- **Run `npm run build` on the BASE COMMIT before starting work in a fresh worktree.** Discovering
+  a red base after your feature is finished means you cannot separate your breakage from the one
+  you inherited, and the tempting move is to absorb someone else's fix into your PR. Here the fix
+  was deliberately authored as the first commit on the feature branch, parented directly on the
+  broken merge, then cherry-picked into its own PR (`2694ebff` → `80d4694b`, identical patch-id)
+  so it could land alone.
+- **"The tests are green" answers a narrower question than it sounds like.** State which gate
+  proved which claim when reporting a branch green — this repo has now had three instances of a
+  build-only failure, and in this one the suite was not merely silent but structurally incapable
+  of speaking.
+
+### A stale remedy this recurrence disproves
+
+`typescript-multi-error-vercel-deployment-failure.md` has prescribed a husky pre-push
+`npm run typecheck` hook since 2026-03. There is no `typecheck` script in `package.json` and no
+`.husky/` directory. The remedy was never implemented, and five months of recurrences happened
+under a documented fix that does not exist — worth reading as evidence that a prescribed hook
+nobody installs is not a control.
+
 ## Related Issues
 
-- `docs/solutions/build-errors/typescript-multi-error-vercel-deployment-failure.md` — same dev-passes / Vercel-build-fails theme (TypeScript errors only caught by the production build).
+- `docs/solutions/build-errors/typescript-multi-error-vercel-deployment-failure.md` — same dev-passes / Vercel-build-fails theme (TypeScript errors only caught by the production build). **Its prescribed husky `typecheck` hook does not exist** — see the 2026-08-21 recurrence.
+- `docs/solutions/conventions/an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md` — the sibling shape one layer up: there the *checking* tool and the *acting* tool shared a primitive; here the checking tools cover disjoint file sets and neither covers the other's blind spot.
+- 2026-08-21 recurrence: PR #625 (broke `main`), PR #633 (fix). Deployments `dpl_32dXVGaM…` (ERROR) → `dpl_2yy1ZFFh…` (READY).
 - `docs/solutions/build-errors/remotion-deployment-stale-source-overwrite.md` and `docs/solutions/integration-issues/remotion-bundle-cache-public-dir-mismatch.md` — other Remotion-on-this-repo deployment learnings.
 - `docs/solutions/integration-issues/vercel-fork-auth-gate-per-commit-sha.md` — Vercel PR/build behavior in this repo's fork setup.
 - Surfaced while merging PR #234 (the a47media.com marketing overhaul). Fix commit `b116d0b5`.
