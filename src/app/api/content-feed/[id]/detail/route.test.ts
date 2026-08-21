@@ -158,9 +158,10 @@ describe('the §15 record travels verbatim', () => {
     expect(body.guidelineViolations).toEqual([])
   })
 
-  it('a word-band block names the band and the count, from the STORED measure (ENG-385)', async () => {
+  it('a word-band miss travels in its OWN field, never as a blocking violation', async () => {
     row = baseRow({
-      guideline_verdict: 'violated',
+      // A band miss warns since 2026-08-22, so the verdict beside it is the JUDGE's own.
+      guideline_verdict: 'compliant',
       guideline_check: {
         final: {
           outcome: 'compliant',
@@ -179,12 +180,13 @@ describe('the §15 record travels verbatim', () => {
       },
     })
     const body = await payload()
-    expect(body.guidelineVerdict).toBe('violated')
-    expect(body.guidelineViolations).toEqual([
+    expect(body.guidelineVerdict).toBe('compliant')
+    // NOT in the blocking list — the panel renders that one under "this stops it publishing".
+    expect(body.guidelineViolations).toEqual([])
+    expect(body.guidelineLengthViolations).toEqual([
       {
         redLine: 'Article length: at most 400 words',
         reason: 'This piece is 749 words — 349 over the cap this publication confirmed.',
-        category: null,
       },
     ])
   })
@@ -214,6 +216,7 @@ describe('the §15 record travels verbatim', () => {
     const body = await payload()
     expect(body.guidelineVerdict).toBe('violated')
     expect(body.guidelineViolations).toEqual([])
+    expect(body.guidelineLengthViolations).toEqual([])
   })
 })
 

@@ -17,11 +17,12 @@
  *
  * ── The three row shapes that are NOT judge false positives, and are labelled so ──
  *
- *   EMPTY VIOLATIONS LIST → the ENG-317 word band. `verdictFrom` resolves `violated` on a length
- *     breach ALONE, even when the judge came back clean, and the breach is never written into
- *     `final.violations`. Counting one of these as a judge error would be counting a length policy
- *     as a judge error. The measure genuinely is not on the row — the count and the limit travel to
- *     the chat notice and are never persisted — so the card says so rather than inventing a number.
+ *   EMPTY VIOLATIONS LIST → the ENG-317 word band, on a row written before 2026-08-22. Until that
+ *     date `verdictFrom` resolved `violated` on a length breach ALONE, even when the judge came
+ *     back clean, and the breach was never written into the record. A band miss now WARNS instead,
+ *     so no NEW row can reach this shape. Counting one of these as a judge error would be counting
+ *     a length policy as a judge error. On these legacy rows the measure genuinely is not stored,
+ *     so the card re-derives it and says that it did.
  *
  *   `stale_after_violation` → the piece broke a rule and was EDITED afterwards (R13). The rule is
  *     still true; the reason quotes prose that may no longer exist. Screened separately and
@@ -237,11 +238,12 @@ async function main() {
    *
    * ─── WHY THIS IS RECOMPUTED RATHER THAN READ ───
    *
-   * `lengthViolations` — the count and the cap — travels to the chat notice and is NEVER persisted,
-   * so the row genuinely cannot say why it was blocked. Production's panel is right to refuse to
-   * invent a number. A script is not in the same position: it can re-run the SAME deterministic
-   * counter (`countArticleWords`) over the SAME stored body, and resolve the SAME band from the run's
-   * own `lens_version_id` — not "the workspace's current lens", which would answer about a different
+   * ⚠ ONLY for rows written before 2026-08-22. Since ENG-385 `lengthViolations` IS persisted, and
+   * the card above reads it — a recomputation would be a second, drifting answer beside the stored
+   * one. On the legacy rows the measure genuinely is not there, so the row cannot say why it was
+   * blocked. A script can do what the panel rightly will not: re-run the SAME deterministic counter
+   * (`countArticleWords`) over the SAME stored body, and resolve the SAME band from the run's own
+   * `lens_version_id` — not "the workspace's current lens", which would answer about a different
    * version's numbers.
    *
    * The recomputation is labelled as one on every card. It is evidence about why the block fired,
@@ -356,12 +358,11 @@ async function main() {
       }
     } else if (violations.length === 0) {
       console.log(
-        '\n  BLOCKED WITH NOTHING NAMED → the ENG-317 word band, on a row from before ENG-385\n' +
-          '    persisted the measure (2026-08-22).\n' +
-          '    `verdictFrom` resolves `violated` on a length breach alone, and the breach was not written\n' +
-          '    into the record. NOT a judge call — excluded from the judge false-positive\n' +
-          '    denominator. The stored row cannot say which bound it missed, so the numbers below are\n' +
-          '    RE-DERIVED, not read:',
+        '\n  BLOCKED WITH NOTHING NAMED → the ENG-317 word band, on a row from before 2026-08-22,\n' +
+          '    when a band breach still REFUSED and the measure was not yet persisted.\n' +
+          '    NOT a judge call — excluded from the judge false-positive denominator. And under the\n' +
+          '    current warn policy this row would not be refused at all. The stored row cannot say\n' +
+          '    which bound it missed, so the numbers below are RE-DERIVED, not read:',
       )
       const band = bandByOutputId.get(row.id)
       const words = body === null ? null : countArticleWords(body)

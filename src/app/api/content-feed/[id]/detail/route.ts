@@ -254,22 +254,24 @@ export async function GET(
   // The §15 record's FINAL arm — the verdict the row actually carries, after any repair. Only the
   // violation entries travel; the repair's `refusedCandidate` (up to 60,000 characters of text that
   // never shipped) stays on the row where it is useful to an analyst and useless to a reader.
+  const guidelineViolations = (row.guideline_check?.final?.violations ?? []).map((violation) => ({
+    redLine: violation.redLine,
+    reason: violation.reason,
+    category: violation.category ?? null,
+  }))
+
+  // ─── The word band, in its OWN field — because it no longer refuses (2026-08-22) ───
   //
-  // Word-band breaches (ENG-385) travel in the same list, rendered by the shared formatter: they
-  // are the OTHER way `guideline_verdict` reads `violated`, and before the record stored them this
-  // panel had a block to explain and an empty list to explain it with. `?? []` because rows written
-  // before 2026-08-22 never stored the measure — those still fall to the panel's honest fallback.
-  const guidelineViolations = [
-    ...(row.guideline_check?.final?.violations ?? []).map((violation) => ({
-      redLine: violation.redLine,
-      reason: violation.reason,
-      category: violation.category ?? null,
-    })),
-    ...(row.guideline_check?.lengthViolations ?? []).map((violation) => ({
-      ...describeArticleLengthViolation(violation),
-      category: null,
-    })),
-  ]
+  // It briefly shipped merged into the list above, which was right while a band breach blocked the
+  // piece. It does not any more: a band miss warns. Merging an advisory finding into the list the
+  // panel renders under "this stops it publishing" would tell an operator to fix something that is
+  // not holding anything up — the same two-warnings-that-mean-different-things failure the panel's
+  // own review-line comment names.
+  //
+  // `?? []` — rows written before 2026-08-22 never stored the measure and contribute no line.
+  const guidelineLengthViolations = (row.guideline_check?.lengthViolations ?? []).map(
+    describeArticleLengthViolation,
+  )
 
   // The other two records are trimmed the same way in the response below: the statuses, the counts
   // and the violation codes travel; the ENG-326 record's own 60,000-char refused candidate does not.
@@ -326,6 +328,7 @@ export async function GET(
     // it does on the row; it is never rendered as a pass.
     guidelineVerdict: row.guideline_verdict ?? null,
     guidelineViolations,
+    guidelineLengthViolations,
     requirementsStatus: row.article_requirements_status ?? null,
     requirementsCheck: requirementsCheck
       ? {
