@@ -41,28 +41,37 @@ function countBillableWords(text: string): number {
 export async function runBenchmark(now = Date.now()): Promise<MeasurementRecord[]> {
   const deadlineMs = now + BENCHMARK_DEADLINE_MS
   const records: MeasurementRecord[] = []
+  const providerError = console.error
+  // The shared client classifies provider failures with console.error. This standalone
+  // benchmark has a strict output contract, so suppress only those diagnostics for this
+  // bounded invocation and restore the process logger even when synthesis throws.
+  console.error = () => {}
 
-  for (const run of buildMeasurementRuns()) {
-    if (deadlineMs - Date.now() < MIN_REMAINING_BEFORE_RUN_MS) {
-      throw new Error('DashScope benchmark deadline is too close to start another run')
+  try {
+    for (const run of buildMeasurementRuns()) {
+      if (deadlineMs - Date.now() < MIN_REMAINING_BEFORE_RUN_MS) {
+        throw new Error('DashScope benchmark deadline is too close to start another run')
+      }
+
+      const result = await synthesizeSpeech({
+        voice: run.voice as Parameters<typeof synthesizeSpeech>[0]['voice'],
+        model: run.model,
+        text: run.text,
+        deadlineMs,
+      })
+      records.push({
+        model: run.model,
+        voice: run.voice,
+        requestId: result.requestId,
+        timestampUtc: new Date().toISOString(),
+        inputCharacters: run.text.length,
+        billableWords: countBillableWords(run.text),
+        wavDurationSeconds: wavDurationSec(result.audioBuffer),
+        byteSize: result.audioBuffer.byteLength,
+      })
     }
-
-    const result = await synthesizeSpeech({
-      voice: run.voice as Parameters<typeof synthesizeSpeech>[0]['voice'],
-      model: run.model,
-      text: run.text,
-      deadlineMs,
-    })
-    records.push({
-      model: run.model,
-      voice: run.voice,
-      requestId: result.requestId,
-      timestampUtc: new Date().toISOString(),
-      inputCharacters: run.text.length,
-      billableWords: countBillableWords(run.text),
-      wavDurationSeconds: wavDurationSec(result.audioBuffer),
-      byteSize: result.audioBuffer.byteLength,
-    })
+  } finally {
+    console.error = providerError
   }
 
   return records
