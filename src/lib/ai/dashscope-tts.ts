@@ -19,6 +19,30 @@ const DASHSCOPE_CUSTOMIZATION_ENDPOINT = 'https://dashscope-intl.aliyuncs.com/ap
 const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
 
+class DashScopeTtsRequestError extends Error {}
+
+function safeProviderIdentifier(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(value)) return null
+  return value
+}
+
+function rejectionMetadata(stage: 'synthesis' | 'audio-download', status: number, body?: string) {
+  let payload: unknown = null
+  if (body) {
+    try { payload = JSON.parse(body) } catch { /* non-JSON error bodies have no safe structured fields */ }
+  }
+  const record = typeof payload === 'object' && payload !== null && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null
+
+  return {
+    stage,
+    status,
+    code: safeProviderIdentifier(record?.code),
+    requestId: safeProviderIdentifier(record?.request_id),
+  }
+}
+
 // Default models
 const STOCK_TTS_MODEL_INSTRUCT = 'qwen3-tts-instruct-flash'
 const STOCK_TTS_MODEL_FLASH = 'qwen3-tts-flash'
@@ -255,7 +279,11 @@ async function synthesizeTTS(
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '')
-        throw new Error(`DashScope API error ${response.status}: ${errorBody}`)
+        console.error(
+          `[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`,
+          rejectionMetadata('synthesis', response.status, errorBody),
+        )
+        throw new DashScopeTtsRequestError(`DashScope API error ${response.status}`)
       }
 
       const data = await response.json()
@@ -271,7 +299,11 @@ async function synthesizeTTS(
         ? await fetch(audioUrl, { signal: downloadSignal })
         : await fetch(audioUrl)
       if (!audioResponse.ok) {
-        throw new Error(`Failed to download audio WAV: ${audioResponse.status}`)
+        console.error(
+          `[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`,
+          rejectionMetadata('audio-download', audioResponse.status),
+        )
+        throw new DashScopeTtsRequestError(`Failed to download audio WAV: ${audioResponse.status}`)
       }
 
       const audioBuffer = await audioResponse.arrayBuffer()
@@ -298,7 +330,9 @@ async function synthesizeTTS(
       }
       // Provider payloads may echo input or identifiers. Keep logs classifiable
       // without copying their text into a consumer-adjacent server log.
-      console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`)
+      if (!(error instanceof DashScopeTtsRequestError)) {
+        console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`)
+      }
 
       if (attempt < MAX_RETRIES - 1) {
         const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt)

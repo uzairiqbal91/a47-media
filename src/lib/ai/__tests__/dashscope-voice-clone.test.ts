@@ -220,6 +220,38 @@ describe('DashScope synthesis deadline compatibility', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('logs safe DashScope rejection metadata without the provider response body', async () => {
+    const providerMessage = 'Voice provider-1 rejected script: private input text'
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      text: async () => JSON.stringify({
+        code: 'InvalidParameter.VoiceNotReady',
+        message: providerMessage,
+        request_id: 'dashscope-request-123',
+      }),
+    } as Response)
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeCloneSpeech({
+      text: 'private input text',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs: Date.now() + 500,
+    })).rejects.toThrow(/\[dashscope-timeout\]/)
+
+    expect(console.error).toHaveBeenCalledWith(
+      '[DashScope TTS] Attempt 1/3 failed.',
+      {
+        stage: 'synthesis',
+        status: 400,
+        code: 'InvalidParameter.VoiceNotReady',
+        requestId: 'dashscope-request-123',
+      },
+    )
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(providerMessage)
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('provider-1')
+  })
+
   it('translates an opted-in fetch abort to a tagged timeout without retrying', async () => {
     const fetchMock = vi.fn().mockRejectedValue(new DOMException('provider detail', 'AbortError'))
     vi.stubGlobal('fetch', fetchMock)
