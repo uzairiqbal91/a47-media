@@ -13,6 +13,8 @@
  */
 
 export const ILMU_TTS_MODEL = 'ilmu-tts-v2'
+/** Exact Singapore-compatible Qwen model used for every curated DashScope stock voice. */
+export const DASHSCOPE_FLASH_TTS_MODEL = 'qwen3-tts-flash'
 
 /** Private storage bucket for generated voiceovers (signed-URL access only). */
 export const AI_VOICE_BUCKET = 'ai-voice'
@@ -81,6 +83,14 @@ const SYNTHESIS_SAFETY_MARGIN = 1.45
  */
 const MIN_CHARS_PER_BILLABLE_WORD = 12
 
+export type StockVoiceProvider = 'ilmu' | 'dashscope'
+
+export type VoiceGroup =
+  | 'malaysian-local'
+  | 'news-documentary'
+  | 'warm-conversational'
+  | 'international-character'
+
 export interface VoiceModelVoice {
   /** Provider-native voice id — what the TTS API receives (e.g. 'voice_1'). */
   id: string
@@ -88,14 +98,26 @@ export interface VoiceModelVoice {
   slug: string
   label: string
   gender: 'male' | 'female'
+  provider: StockVoiceProvider
+  providerLabel: string
+  languageOrCharacter: string
+  characteristics: string
+  group: VoiceGroup
+  bestFor: readonly [string, string]
 }
 
 export interface VoiceModelConfig {
   id: string
   name: string
-  provider: 'ilmu'
+  provider: StockVoiceProvider
+  /** Only available models may reach the Studio picker, API, billing, or synthesis. */
+  available: boolean
   /** Words per 1 credit. Charge = max(1, ceil(words / wordsPerCredit)). */
-  wordsPerCredit: number
+  wordsPerCredit: number | null
+  /** Provider model sent to synthesis; it is intentionally independent of legacy routing. */
+  providerModel: string
+  outputFormat: 'mp3' | 'wav'
+  supportsInstructions: boolean
   /**
    * Provider's OWN hard input cap in characters. This is the vendor's limit, not
    * ours — the cap the route enforces is `maxCharsFor()`, which is the smaller of
@@ -116,21 +138,138 @@ export const AI_VOICE_MODELS: Record<string, VoiceModelConfig> = {
     id: ILMU_TTS_MODEL,
     name: 'ILMU TTS v2',
     provider: 'ilmu',
+    available: true,
     wordsPerCredit: 150,
+    providerModel: ILMU_TTS_MODEL,
+    outputFormat: 'mp3',
+    supportsInstructions: false,
     providerMaxChars: 10_000,
     // Measured on ilmu-tts-v2 2026-08-03: a 7.2s clip generated in ~3s.
     realtimeFactor: 2.4,
     wordsPerMinute: 153,
     charsPerWord: 6,
     voices: [
-      { id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female' },
-      { id: 'voice_2', slug: 'ilmu-male-1', label: 'Male 1', gender: 'male' },
-      { id: 'voice_3', slug: 'ilmu-male-2', label: 'Male 2', gender: 'male' },
+      {
+        id: 'voice_1', slug: 'ilmu-female-1', label: 'Malaysian Female', gender: 'female',
+        provider: 'ilmu', providerLabel: 'ILMU',
+        languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+        characteristics: 'A natural Malaysian female voice.',
+        group: 'malaysian-local', bestFor: ['News', 'Explainers'],
+      },
+      {
+        id: 'voice_2', slug: 'ilmu-male-1', label: 'Malaysian Male', gender: 'male',
+        provider: 'ilmu', providerLabel: 'ILMU',
+        languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+        characteristics: 'A natural Malaysian male voice.',
+        group: 'malaysian-local', bestFor: ['News', 'Explainers'],
+      },
+      {
+        id: 'voice_3', slug: 'ilmu-male-2', label: 'Malaysian Male — Light', gender: 'male',
+        provider: 'ilmu', providerLabel: 'ILMU',
+        languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+        characteristics: 'A lighter-tone Malaysian male voice.',
+        group: 'malaysian-local', bestFor: ['Explainers', 'Conversational'],
+      },
+    ],
+  },
+  [DASHSCOPE_FLASH_TTS_MODEL]: {
+    id: DASHSCOPE_FLASH_TTS_MODEL,
+    name: 'DashScope Qwen Flash',
+    provider: 'dashscope',
+    // The account-linked billing measurement is still pending. Keep this model
+    // discoverable for administrative catalogue checks, but unavailable everywhere
+    // that could bill or synthesize until a measured rate is approved.
+    available: false,
+    wordsPerCredit: null,
+    providerModel: DASHSCOPE_FLASH_TTS_MODEL,
+    outputFormat: 'wav',
+    supportsInstructions: false,
+    providerMaxChars: 600,
+    // These timing values are unused while unavailable and must not be treated as calibration.
+    realtimeFactor: 1,
+    wordsPerMinute: 150,
+    charsPerWord: 6,
+    voices: [
+      {
+        id: 'Neil', slug: 'dashscope-neil', label: 'Neil', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Professional news anchor.', group: 'news-documentary', bestFor: ['News', 'Explainers'],
+      },
+      {
+        id: 'Arthur', slug: 'dashscope-arthur', label: 'Arthur', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Earthy, time-worn storyteller.', group: 'news-documentary', bestFor: ['Storytelling', 'Documentaries'],
+      },
+      {
+        id: 'Eldric Sage', slug: 'dashscope-eldric-sage', label: 'Eldric Sage', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Calm, wise elder.', group: 'news-documentary', bestFor: ['Documentaries', 'Storytelling'],
+      },
+      {
+        id: 'Kai', slug: 'dashscope-kai', label: 'Kai', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Soothing and measured.', group: 'news-documentary', bestFor: ['Explainers', 'Documentaries'],
+      },
+      {
+        id: 'Cherry', slug: 'dashscope-cherry', label: 'Cherry', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Sunny, friendly, and natural.', group: 'warm-conversational', bestFor: ['Conversational', 'Explainers'],
+      },
+      {
+        id: 'Ethan', slug: 'dashscope-ethan', label: 'Ethan', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Warm and energetic.', group: 'warm-conversational', bestFor: ['Conversational', 'Explainers'],
+      },
+      {
+        id: 'Serena', slug: 'dashscope-serena', label: 'Serena', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Gentle young woman.', group: 'warm-conversational', bestFor: ['Conversational', 'Storytelling'],
+      },
+      {
+        id: 'Maia', slug: 'dashscope-maia', label: 'Maia', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Intellect and gentleness.', group: 'warm-conversational', bestFor: ['Explainers', 'Storytelling'],
+      },
+      {
+        id: 'Aiden', slug: 'dashscope-aiden', label: 'Aiden', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'American English character',
+        characteristics: 'An American-English young man.', group: 'international-character', bestFor: ['Storytelling', 'Conversational'],
+      },
+      {
+        id: 'Andre', slug: 'dashscope-andre', label: 'Andre', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English character',
+        characteristics: 'Magnetic, natural, and steady.', group: 'international-character', bestFor: ['Storytelling', 'Conversational'],
+      },
+      {
+        id: 'Jennifer', slug: 'dashscope-jennifer', label: 'Jennifer', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'American English character',
+        characteristics: 'Premium cinematic American English.', group: 'international-character', bestFor: ['Storytelling', 'Explainers'],
+      },
+      {
+        id: 'Bodega', slug: 'dashscope-bodega', label: 'Bodega', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'Spanish character',
+        characteristics: 'Passionate Spanish man.', group: 'international-character', bestFor: ['Storytelling', 'Conversational'],
+      },
+      {
+        id: 'Sohee', slug: 'dashscope-sohee', label: 'Sohee', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'Korean character',
+        characteristics: 'Warm and cheerful Korean character.', group: 'international-character', bestFor: ['Conversational', 'Storytelling'],
+      },
     ],
   },
 }
 
 export type VoiceModelId = keyof typeof AI_VOICE_MODELS
+
+/** Retrieves catalogue data, including models deliberately unavailable for launch. */
+export function getVoiceModel(modelId: string): VoiceModelConfig | null {
+  return AI_VOICE_MODELS[modelId] ?? null
+}
+
+/** Retrieves approved stock-voice metadata without making the voice selectable. */
+export function getStockVoice(modelId: string, voiceId: string): VoiceModelVoice | null {
+  return getVoiceModel(modelId)?.voices.find((voice) => voice.id === voiceId) ?? null
+}
 
 /** Row shape of ai_voice_generations as the studio consumes it (API adds audioUrl). */
 export interface AiVoiceGeneration {
@@ -183,13 +322,12 @@ export interface VoiceWithSample extends VoiceModelVoice {
 }
 
 export function isValidVoiceModelId(id: string): boolean {
-  return id in AI_VOICE_MODELS
+  return getVoiceModel(id)?.available === true
 }
 
 export function isValidVoiceForModel(modelId: string, voiceId: string): boolean {
-  const model = AI_VOICE_MODELS[modelId]
-  if (!model) return false
-  return model.voices.some((v) => v.id === voiceId)
+  const model = getVoiceModel(modelId)
+  return model?.available === true && model.voices.some((voice) => voice.id === voiceId)
 }
 
 /**
@@ -228,7 +366,11 @@ export function billableWords(modelId: string, text: string): number {
 export function calculateVoiceCreditCost(modelId: string, wordCount: number): number {
   const model = AI_VOICE_MODELS[modelId]
   if (!model) throw new Error(`Unknown voice model: ${modelId}`)
-  return Math.max(1, Math.ceil(wordCount / model.wordsPerCredit))
+  const rate = model.wordsPerCredit
+  if (!model.available || rate === null || !Number.isFinite(rate) || rate <= 0) {
+    throw new Error(`Voice model is unavailable for billing: ${modelId}`)
+  }
+  return Math.max(1, Math.ceil(wordCount / rate))
 }
 
 /**

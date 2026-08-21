@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   AI_VOICE_MODELS,
+  DASHSCOPE_FLASH_TTS_MODEL,
   ILMU_TTS_MODEL,
   REFUND_HEADROOM_MS,
   ROUTE_MAX_DURATION_S,
@@ -12,6 +13,8 @@ import {
   countWords,
   deriveMaxChars,
   estimateSynthesisMs,
+  getStockVoice,
+  getVoiceModel,
   isValidVoiceForModel,
   isValidVoiceModelId,
   maxCharsFor,
@@ -122,6 +125,7 @@ describe('calculateVoiceCreditCost', () => {
 
   it('reads the rate from per-model config, not a hardcoded constant', () => {
     const rate = AI_VOICE_MODELS[ILMU_TTS_MODEL].wordsPerCredit
+    if (rate === null) throw new Error('ILMU must retain a configured credit rate')
     expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, rate * 7)).toBe(7)
   })
 
@@ -221,5 +225,70 @@ describe('model + voice validation', () => {
     expect(isValidVoiceModelId('elevenlabs-v3')).toBe(false)
     expect(isValidVoiceForModel(ILMU_TTS_MODEL, 'voice_4')).toBe(false)
     expect(isValidVoiceForModel('made-up-tts', 'voice_1')).toBe(false)
+  })
+})
+
+describe('curated stock voice registry', () => {
+  it('returns approved provider metadata for DashScope and ILMU voices', () => {
+    expect(getStockVoice(DASHSCOPE_FLASH_TTS_MODEL, 'Neil')).toMatchObject({
+      provider: 'dashscope',
+      providerLabel: 'DashScope Qwen',
+      gender: 'male',
+      languageOrCharacter: expect.stringContaining('English'),
+      group: 'news-documentary',
+    })
+    expect(getStockVoice(ILMU_TTS_MODEL, 'voice_1')).toMatchObject({
+      provider: 'ilmu',
+      languageOrCharacter: expect.stringContaining('Bahasa Melayu'),
+    })
+  })
+
+  it('keeps the unpriced DashScope model discoverable but unavailable for launch', () => {
+    expect(getVoiceModel(DASHSCOPE_FLASH_TTS_MODEL)).toMatchObject({
+      available: false,
+      provider: 'dashscope',
+      providerModel: DASHSCOPE_FLASH_TTS_MODEL,
+      outputFormat: 'wav',
+      providerMaxChars: 600,
+      wordsPerCredit: null,
+    })
+    expect(isValidVoiceModelId(DASHSCOPE_FLASH_TTS_MODEL)).toBe(false)
+    expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'Neil')).toBe(false)
+    expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'not-in-catalogue')).toBe(false)
+  })
+
+  it('contains exactly the 13 approved DashScope Flash voices', () => {
+    const model = getVoiceModel(DASHSCOPE_FLASH_TTS_MODEL)
+    if (!model) throw new Error('DashScope Flash model must remain in the catalogue')
+
+    expect(model.voices.map((voice) => voice.id)).toEqual([
+      'Neil', 'Arthur', 'Eldric Sage', 'Kai',
+      'Cherry', 'Ethan', 'Serena', 'Maia',
+      'Aiden', 'Andre', 'Jennifer', 'Bodega', 'Sohee',
+    ])
+    for (const voice of model.voices) {
+      expect(voice.provider).toBe('dashscope')
+      expect(voice.providerLabel).toBe('DashScope Qwen')
+    }
+  })
+
+  it('gives every enabled voice complete, unique catalogue metadata and a positive rate', () => {
+    const ids = new Set<string>()
+    const slugs = new Set<string>()
+
+    for (const model of Object.values(AI_VOICE_MODELS).filter((entry) => entry.available)) {
+      expect(model.wordsPerCredit).toBeGreaterThan(0)
+      for (const voice of model.voices) {
+        expect(voice.provider).toBe(model.provider)
+        expect(voice.providerLabel).not.toHaveLength(0)
+        expect(voice.languageOrCharacter).not.toHaveLength(0)
+        expect(voice.characteristics).not.toHaveLength(0)
+        expect(voice.bestFor).toHaveLength(2)
+        expect(ids.has(voice.id)).toBe(false)
+        expect(slugs.has(voice.slug)).toBe(false)
+        ids.add(voice.id)
+        slugs.add(voice.slug)
+      }
+    }
   })
 })
