@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   deriveCloneProviderName,
@@ -36,6 +38,22 @@ describe('voice clone contract', () => {
     expect(isQwenAudioCloneCreationEnabled({
       QWEN_AUDIO_VOICE_CLONING_ENABLED: 'false',
     })).toBe(false)
+  })
+
+  it('keeps Qwen-Audio deployment status at the charge and recovery boundaries', () => {
+    const migration = readFileSync(resolve(
+      process.cwd(),
+      'supabase/migrations/20260821001000_qwen_audio_voice_clone_adapter.sql',
+    ), 'utf8')
+
+    expect(migration).toMatch(/^BEGIN;/)
+    expect(migration).toMatch(/COMMIT;\s*$/)
+    expect(migration).toMatch(
+      /CREATE OR REPLACE FUNCTION public\.commit_voice_clone_charge[\s\S]*?v_clone\.provider_adapter = 'qwen_audio'[\s\S]*?v_clone\.provider_status IS DISTINCT FROM 'ok'/,
+    )
+    expect(migration).toMatch(
+      /CREATE OR REPLACE FUNCTION public\.complete_voice_clone_recovery[\s\S]*?v_clone\.provider_adapter = 'qwen_audio'[\s\S]*?v_clone\.provider_status IS DISTINCT FROM 'ok'/,
+    )
   })
 
   it('maps a server row without exposing provider identifiers, paths, or raw errors', () => {

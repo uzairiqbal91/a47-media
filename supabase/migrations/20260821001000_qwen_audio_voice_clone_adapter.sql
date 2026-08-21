@@ -1,5 +1,8 @@
+BEGIN;
+
 -- Preserve existing Qwen-TTS clones while recording the adapter and deployment
--- state needed by the Qwen-Audio enrollment flow.
+-- state needed by the Qwen-Audio enrollment flow. The transaction also keeps
+-- fresh SECURITY DEFINER functions from exposing their default PUBLIC grants.
 ALTER TABLE public.cloned_voices
   ADD COLUMN IF NOT EXISTS provider_adapter text NOT NULL DEFAULT 'qwen_tts_legacy',
   ADD COLUMN IF NOT EXISTS provider_status text;
@@ -11,6 +14,140 @@ ALTER TABLE public.cloned_voices
 ALTER TABLE public.cloned_voices
   ADD CONSTRAINT cloned_voices_provider_status_check
   CHECK (provider_status IS NULL OR provider_status IN ('deploying', 'ok', 'rejected', 'unknown'));
+
+CREATE OR REPLACE FUNCTION public.commit_voice_clone_charge(
+  p_clone_id uuid,
+  p_publisher_id uuid
+) RETURNS TABLE (outcome text, balance integer)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_clone public.cloned_voices%ROWTYPE;
+  v_billing public.voice_clone_billing%ROWTYPE;
+  v_balance integer;
+BEGIN
+  SELECT * INTO v_clone
+    FROM public.cloned_voices
+   WHERE id = p_clone_id
+   FOR UPDATE;
+  IF NOT FOUND OR v_clone.publisher_id <> p_publisher_id THEN
+    RAISE EXCEPTION 'Voice clone not found or not owned';
+  END IF;
+  IF v_clone.voice_clone_billing_id IS NULL THEN RAISE EXCEPTION 'Voice clone reservation not found'; END IF;
+
+  SELECT * INTO v_billing
+    FROM public.voice_clone_billing
+   WHERE id = v_clone.voice_clone_billing_id
+     AND clone_id = p_clone_id
+     AND publisher_id = p_publisher_id
+   FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Voice clone billing identity is inconsistent'; END IF;
+
+  SELECT c.balance INTO v_balance FROM public.credits AS c WHERE c.publisher_id = p_publisher_id;
+  IF v_billing.status = 'charged' AND v_clone.status = 'ready' THEN
+    outcome := 'charged'; balance := v_balance; RETURN NEXT; RETURN;
+  END IF;
+  IF v_billing.status <> 'reserved' THEN RAISE EXCEPTION 'Voice clone reservation is not chargeable'; END IF;
+  IF v_clone.dashscope_voice_id IS NULL
+     OR v_clone.error_message <> 'provider_registration_succeeded'
+     OR v_clone.status NOT IN ('registering', 'failed')
+     OR (v_clone.provider_adapter = 'qwen_audio' AND v_clone.provider_status IS DISTINCT FROM 'ok') THEN
+    RAISE EXCEPTION 'Provider acceptance is not durably recorded';
+  END IF;
+
+  UPDATE public.credit_transactions
+     SET type = 'deduction', description = 'Voice clone creation'
+   WHERE id = v_billing.reservation_transaction_id
+     AND publisher_id = p_publisher_id
+     AND type = 'reservation'
+     AND amount = -v_billing.amount
+     AND dedupe_id = v_billing.id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Voice clone reservation transaction is missing'; END IF;
+
+  UPDATE public.voice_clone_billing
+     SET status = 'charged', provider_outcome = 'accepted', charged_at = now(), updated_at = now(),
+         recovery_claim_token = NULL, recovery_claimed_at = NULL
+   WHERE id = v_billing.id;
+  UPDATE public.cloned_voices
+     SET status = 'ready', credits_charged = v_billing.amount,
+         credits_refunded = false, error_code = NULL, error_message = NULL,
+         updated_at = now()
+   WHERE id = p_clone_id AND publisher_id = p_publisher_id;
+  INSERT INTO public.voice_clone_billing_events(billing_id, event_type)
+  VALUES (v_billing.id, 'charged');
+
+  outcome := 'charged'; balance := v_balance; RETURN NEXT;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.complete_voice_clone_recovery(
+  p_clone_id uuid,
+  p_publisher_id uuid,
+  p_action text,
+  p_claim_token uuid,
+  p_cleanup_complete boolean DEFAULT false
+) RETURNS TABLE (outcome text, balance integer)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_clone public.cloned_voices%ROWTYPE;
+  v_billing public.voice_clone_billing%ROWTYPE;
+BEGIN
+  IF p_action NOT IN ('commit', 'release') THEN RAISE EXCEPTION 'Invalid voice clone recovery action'; END IF;
+  SELECT * INTO v_clone FROM public.cloned_voices WHERE id = p_clone_id FOR UPDATE;
+  IF NOT FOUND OR v_clone.publisher_id <> p_publisher_id THEN RAISE EXCEPTION 'Voice clone not found or not owned'; END IF;
+  SELECT * INTO v_billing
+    FROM public.voice_clone_billing
+   WHERE id = v_clone.voice_clone_billing_id
+     AND clone_id = p_clone_id
+     AND publisher_id = p_publisher_id
+   FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Voice clone billing identity is inconsistent'; END IF;
+
+  IF v_billing.recovery_claim_token <> p_claim_token THEN RAISE EXCEPTION 'Voice clone recovery claim token is stale'; END IF;
+  IF v_billing.status IN ('charged', 'released') THEN
+    IF (v_billing.status = 'charged' AND p_action <> 'commit')
+       OR (v_billing.status = 'released' AND p_action <> 'release') THEN
+      RAISE EXCEPTION 'Voice clone recovery action does not match terminal state';
+    END IF;
+    SELECT c.balance INTO balance FROM public.credits AS c WHERE c.publisher_id = p_publisher_id;
+    outcome := v_billing.status;
+    RETURN NEXT; RETURN;
+  END IF;
+  IF v_billing.status <> 'reserved'
+     OR v_billing.recovery_claimed_at IS NULL
+     OR v_clone.status <> 'failed'
+     OR v_clone.error_message <> 'voice_clone_reaper_claimed:' || p_action || ':' || p_claim_token::text THEN
+    RAISE EXCEPTION 'Voice clone recovery claim is not current';
+  END IF;
+
+  IF p_action = 'commit' THEN
+    IF v_clone.dashscope_voice_id IS NULL
+       OR (v_clone.provider_adapter = 'qwen_audio' AND v_clone.provider_status IS DISTINCT FROM 'ok') THEN
+      RAISE EXCEPTION 'Provider acceptance is not durably recorded';
+    END IF;
+    UPDATE public.cloned_voices
+       SET error_message = 'provider_registration_succeeded'
+     WHERE id = p_clone_id AND publisher_id = p_publisher_id;
+    SELECT c.outcome, c.balance INTO outcome, balance
+      FROM public.commit_voice_clone_charge(p_clone_id, p_publisher_id) AS c;
+  ELSE
+    SELECT r.outcome, r.balance INTO outcome, balance
+      FROM public.release_voice_clone_reservation(
+        p_clone_id, p_publisher_id, 'timeout', 'clone_registration_timeout', p_cleanup_complete
+      ) AS r;
+  END IF;
+
+  UPDATE public.voice_clone_billing
+     SET recovery_claim_token = p_claim_token, recovery_claimed_at = NULL, updated_at = now()
+   WHERE id = v_billing.id;
+  RETURN NEXT;
+END;
+$$;
 
 -- Recovery callers need adapter state. A Qwen-Audio enrollment is chargeable
 -- only after deployment reaches `ok`; `deploying` deliberately remains leased.
@@ -197,6 +334,10 @@ $$;
 
 REVOKE ALL ON FUNCTION public.claim_stale_voice_clone_reaps(timestamptz, timestamptz, integer)
   FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.commit_voice_clone_charge(uuid, uuid)
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.complete_voice_clone_recovery(uuid, uuid, text, uuid, boolean)
+  FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.claim_voice_clone_reconciliation_alerts(timestamptz, integer)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.claim_voice_clone_reconciliations(timestamptz, integer)
@@ -204,7 +345,13 @@ REVOKE ALL ON FUNCTION public.claim_voice_clone_reconciliations(timestamptz, int
 
 GRANT EXECUTE ON FUNCTION public.claim_stale_voice_clone_reaps(timestamptz, timestamptz, integer)
   TO service_role;
+GRANT EXECUTE ON FUNCTION public.commit_voice_clone_charge(uuid, uuid)
+  TO service_role;
+GRANT EXECUTE ON FUNCTION public.complete_voice_clone_recovery(uuid, uuid, text, uuid, boolean)
+  TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_voice_clone_reconciliation_alerts(timestamptz, integer)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_voice_clone_reconciliations(timestamptz, integer)
   TO service_role;
+
+COMMIT;
