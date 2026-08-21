@@ -1056,18 +1056,19 @@ function buildAttentionLines(
       })
     }
     if (violations.length === 0) {
-      // ─── The ENG-317 word band, which is the ONLY way this state arises ───
+      // ─── The ENG-317 word band, on a row recorded BEFORE the measure was stored ───
       //
       // `verdictFrom` (`src/lib/content/guideline-check-pass.ts`) resolves `violated` on a length
-      // breach ALONE, even when the judge came back clean — and the length breach is not written
-      // into `final.violations`. So "blocked, with nothing named" means exactly one thing: the
-      // article is outside the word band its publication set.
+      // breach ALONE, even when the judge came back clean — and until ENG-385 (2026-08-22) the
+      // breach was never written into the record, so "blocked, with nothing named" was the panel's
+      // only option. Rows written since carry `guideline_check.lengthViolations`, which the detail
+      // route renders into this list via the shared formatter — so this branch is now the LEGACY
+      // path, for rows recorded before that date whose record genuinely holds no measure.
       //
-      // ⚠ The MEASURE is genuinely not on the row. `lengthViolations` travels to the chat notice
-      // and is never persisted, so the count and the limit cannot be shown, and this line says so
-      // rather than inventing a number. Its own wording, never the structure checker's or the cap
-      // counter's — three systems measure length here and one's copy must never describe another's
-      // record (KTD6).
+      // ⚠ On those rows the measure is not on the row, so the count and the limit cannot be shown,
+      // and this line says so rather than inventing a number. Its own wording, never the structure
+      // checker's or the cap counter's — three systems measure length here and one's copy must
+      // never describe another's record (KTD6).
       lines.push({
         key: 'guideline-length',
         rule: 'This piece is outside the article length this publication set.',

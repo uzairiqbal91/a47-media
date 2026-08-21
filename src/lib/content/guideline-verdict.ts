@@ -15,6 +15,7 @@
 
 import type { RedLineCheckRecord, RedLineOutcome } from './red-line-check'
 import type { GuidelineRepairMismatch } from './guideline-repair-fidelity'
+import type { ArticleLengthViolation } from './article-requirements'
 
 /**
  * The persisted verdict.
@@ -149,7 +150,48 @@ export interface GuidelineCheckRecord {
    * mechanism enforces is visible rather than falling between the judge and the checker (R2).
    */
   unenforcedCountable: string[]
+  /**
+   * The word-band violations on the FINAL body (ENG-385) — the verdict's SECOND input, beside the
+   * judge's record it was decided with.
+   *
+   * The verdict column resolves `violated` on a length breach alone, even when the judge came back
+   * clean. For four days this measure was decided on and then thrown away: nine production rows
+   * read `violated` over a `final` whose only outcome said `compliant` with zero violations, so the
+   * record could not reproduce its own column, ENG-370's reason panel had a block with nothing to
+   * render, and every per-rule count under a length block named no rule. A record that cannot
+   * explain the verdict beside it is not a record.
+   *
+   * Absent (not `[]`) on rows written before 2026-08-22 — read it with `?? []`. Deliberately NOT
+   * folded into `final.violations`: `final` is the JUDGE's record (`model`, `latencyMs` describe a
+   * model call), and a deterministic counter's finding written as the judge's would be the same
+   * dishonesty in the other direction.
+   */
+  lengthViolations: ArticleLengthViolation[]
   judgedAt: string
+}
+
+/**
+ * ONE plain-English rendering of a word-band breach, shared by every surface that shows or counts
+ * it (the ENG-370 attention panel's feed route, the compliance report's per-rule table).
+ *
+ * Shared so the synthetic rule LINE cannot drift between surfaces: the report groups blocks by this
+ * exact string, and a second wording in the panel would show an operator a rule the report has no
+ * row for. Numbers come from the stored violation itself — never re-measured at render time, which
+ * is how a display ends up describing a different body than the one the verdict judged.
+ */
+export function describeArticleLengthViolation(
+  violation: ArticleLengthViolation,
+): { redLine: string; reason: string } {
+  if (violation.code === 'article_words_over') {
+    return {
+      redLine: `Article length: at most ${violation.max} words`,
+      reason: `This piece is ${violation.actual} words — ${violation.actual - violation.max} over the cap this publication confirmed.`,
+    }
+  }
+  return {
+    redLine: `Article length: at least ${violation.min} words`,
+    reason: `This piece is ${violation.actual} words — ${violation.min - violation.actual} short of the minimum this publication confirmed.`,
+  }
 }
 
 /**

@@ -41,6 +41,7 @@ function record(over: Partial<GuidelineCheckRecord> = {}): GuidelineCheckRecord 
     preRepair: null,
     repair: null,
     unenforcedCountable: [],
+    lengthViolations: [],
     judgedAt: '2026-08-17T00:00:00.000Z',
     ...over,
   }
@@ -166,6 +167,25 @@ describe('per-rule and per-workspace grouping (R16)', () => {
       })),
     ])[0]
     expect(report.repairTruncated).toBe(1)
+  })
+
+  it('a word-band block names its rule in the per-rule table (ENG-385)', () => {
+    // The live symptom this kills: MENA Fintech read `violated: 3, rules: []` — three blocks the
+    // table could name no rule for, because the length measure was decided on and never stored.
+    const report = buildGuidelineReport([
+      row('violated', record({ lengthViolations: [{ code: 'article_words_over', actual: 749, max: 400 }] })),
+      row('violated', record({ lengthViolations: [{ code: 'article_words_over', actual: 420, max: 400 }] })),
+    ])[0]
+    expect(report.violated).toBe(2)
+    expect(report.rules[0]).toMatchObject({ rule: 'Article length: at most 400 words', blocked: 2 })
+  })
+
+  it('a pre-ENG-385 record without the stored measure still counts the block, naming nothing', () => {
+    const legacy = record()
+    delete (legacy as { lengthViolations?: unknown }).lengthViolations
+    const report = buildGuidelineReport([row('violated', legacy)])[0]
+    expect(report.violated).toBe(1)
+    expect(report.rules).toEqual([])
   })
 
   it('names the countable limits nothing enforces (R2)', () => {

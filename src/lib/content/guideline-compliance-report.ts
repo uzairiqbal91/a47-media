@@ -26,10 +26,11 @@
 // NOTE the absence of an import from `gate-override.ts`. This module is read by the GENERATION
 // seam (the muted-rule lookup), so an edge to the clearance module would tie the generation landing
 // to the publish-block one. The disposition union lives in the vocabulary module for that reason.
-import type {
-  GuidelineCheckRecord,
-  GuidelineVerdict,
-  OverrideDisposition,
+import {
+  describeArticleLengthViolation,
+  type GuidelineCheckRecord,
+  type GuidelineVerdict,
+  type OverrideDisposition,
 } from './guideline-verdict'
 import type { StrictGuidelineCategory } from './writer-prompt-signals'
 
@@ -259,6 +260,18 @@ export function buildGuidelineReport(
             const existing = ruleBlocks.get(v.redLine)
             if (existing) existing.blocked += 1
             else ruleBlocks.set(v.redLine, { category: v.category, blocked: 1 })
+          }
+          // ENG-385 — word-band blocks, which name no judge rule. Before the record stored the
+          // measure, a length-only block contributed to `violated` and to NO rule row, so a
+          // workspace could read `violated: 3, rules: []` (ENG-327's live symptom). The shared
+          // formatter's line is the grouping key, so this table and the attention panel name the
+          // breach identically. `?? []` — pre-2026-08-22 rows never stored the measure and still
+          // count only toward the total.
+          for (const lv of row.guideline_check?.lengthViolations ?? []) {
+            const line = describeArticleLengthViolation(lv).redLine
+            const existing = ruleBlocks.get(line)
+            if (existing) existing.blocked += 1
+            else ruleBlocks.set(line, { category: null, blocked: 1 })
           }
           break
         case 'judge_failed':

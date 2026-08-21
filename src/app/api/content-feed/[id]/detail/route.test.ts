@@ -131,6 +131,7 @@ describe('the §15 record travels verbatim', () => {
         // 60,000 characters of text that never shipped — useful to an analyst, useless to a reader.
         repair: { attempted: true, accepted: false, outcome: 'fidelity_refused', mismatches: [], refusedCandidate: 'x'.repeat(2000) },
         unenforcedCountable: [],
+        lengthViolations: [],
         judgedAt: AFTER_MIGRATION,
       },
     })
@@ -154,6 +155,64 @@ describe('the §15 record travels verbatim', () => {
     row = baseRow()
     const body = await payload()
     expect(body.guidelineVerdict).toBeNull()
+    expect(body.guidelineViolations).toEqual([])
+  })
+
+  it('a word-band block names the band and the count, from the STORED measure (ENG-385)', async () => {
+    row = baseRow({
+      guideline_verdict: 'violated',
+      guideline_check: {
+        final: {
+          outcome: 'compliant',
+          redLineCount: 3,
+          categoriesChecked: ['red_lines'],
+          violations: [],
+          model: 'm',
+          latencyMs: 1,
+          checkedAt: AFTER_MIGRATION,
+        },
+        preRepair: null,
+        repair: null,
+        unenforcedCountable: [],
+        lengthViolations: [{ code: 'article_words_over', actual: 749, max: 400 }],
+        judgedAt: AFTER_MIGRATION,
+      },
+    })
+    const body = await payload()
+    expect(body.guidelineVerdict).toBe('violated')
+    expect(body.guidelineViolations).toEqual([
+      {
+        redLine: 'Article length: at most 400 words',
+        reason: 'This piece is 749 words — 349 over the cap this publication confirmed.',
+        category: null,
+      },
+    ])
+  })
+
+  it('a pre-ENG-385 record that never stored the measure yields an empty list, inventing nothing', async () => {
+    // Nine production rows were written while the measure was decided on and thrown away. Their
+    // panel keeps its honest fallback line; this route must not crash on the absent field.
+    const legacy = {
+      final: {
+        outcome: 'compliant',
+        redLineCount: 3,
+        categoriesChecked: ['red_lines'],
+        violations: [],
+        model: 'm',
+        latencyMs: 1,
+        checkedAt: AFTER_MIGRATION,
+      },
+      preRepair: null,
+      repair: null,
+      unenforcedCountable: [],
+      judgedAt: AFTER_MIGRATION,
+    }
+    row = baseRow({
+      guideline_verdict: 'violated',
+      guideline_check: legacy as never,
+    })
+    const body = await payload()
+    expect(body.guidelineVerdict).toBe('violated')
     expect(body.guidelineViolations).toEqual([])
   })
 })
