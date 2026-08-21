@@ -2595,6 +2595,8 @@ export type Database = {
           name: string
           preferred_name: string
           publisher_id: string
+          provider_adapter: string
+          provider_status: string | null
           ref_audio_bucket: string
           ref_audio_path: string | null
           ref_text: string | null
@@ -2615,6 +2617,8 @@ export type Database = {
           name: string
           preferred_name: string
           publisher_id: string
+          provider_adapter?: string
+          provider_status?: string | null
           ref_audio_bucket?: string
           ref_audio_path?: string | null
           ref_text?: string | null
@@ -2635,6 +2639,8 @@ export type Database = {
           name?: string
           preferred_name?: string
           publisher_id?: string
+          provider_adapter?: string
+          provider_status?: string | null
           ref_audio_bucket?: string
           ref_audio_path?: string | null
           ref_text?: string | null
@@ -6312,6 +6318,8 @@ export type Database = {
           clone_id: string
           dashscope_voice_id: string | null
           preferred_name: string
+          provider_adapter: string
+          provider_status: string | null
           publisher_id: string
         }[]
       }
@@ -6331,6 +6339,8 @@ export type Database = {
           clone_id: string
           dashscope_voice_id: string | null
           preferred_name: string
+          provider_adapter: string
+          provider_status: string | null
           publisher_id: string
         }[]
       }
@@ -6399,6 +6409,8 @@ export type Database = {
           id: string
           preferred_name: string
           publisher_id: string
+          provider_adapter: string
+          provider_status: string | null
           recovery_action: string
           ref_audio_bucket: string
           ref_audio_path: string | null

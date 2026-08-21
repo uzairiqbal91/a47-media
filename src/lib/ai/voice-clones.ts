@@ -11,6 +11,9 @@ export const VOICE_CLONE_PROVIDER_SUCCEEDED_MARKER = 'provider_registration_succ
 export const VOICE_CLONE_DEBIT_CONFIRMED_MARKER = 'voice_clone_debit_confirmed'
 export const VOICE_CLONE_CREDIT_RECONCILIATION_MARKER = 'credit_indeterminate'
 
+export type VoiceCloneProviderAdapter = 'qwen_tts_legacy' | 'qwen_audio'
+export type VoiceCloneProviderStatus = 'deploying' | 'ok' | 'rejected' | 'unknown'
+
 export type StudioVoiceSelection =
   | { type: 'stock'; model: string; voiceId: string }
   | { type: 'clone'; cloneId: string }
@@ -80,6 +83,17 @@ export function deriveCloneProviderName(cloneId: string): string {
   }
 
   return `a47_${token}`
+}
+
+/** A compact, provider-safe Qwen-Audio enrollment prefix derived from the clone UUID. */
+export function deriveQwenAudioClonePrefix(cloneId: string): string {
+  return deriveCloneProviderName(cloneId).replace('a47_', 'a47').slice(0, 10)
+}
+
+export function isQwenAudioCloneCreationEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.QWEN_AUDIO_VOICE_CLONING_ENABLED === 'true'
 }
 
 const ERROR_MESSAGES: Record<Exclude<StudioCloneErrorCode, null>, string> = {

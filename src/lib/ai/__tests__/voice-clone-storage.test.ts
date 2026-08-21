@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { deleteVoiceCloneSample, isExactVoiceCloneObjectMissing } from '../voice-clone-storage'
+import {
+  createVoiceCloneProviderSignedUrl,
+  deleteVoiceCloneSample,
+  isExactVoiceCloneObjectMissing,
+  PRIVATE_VOICE_CLONE_BUCKET,
+} from '../voice-clone-storage'
 
 const PATH = 'user-1/clones/clone-1/original.mp3'
 const BUCKET = 'voice-clone-samples'
@@ -44,5 +49,36 @@ describe('voice clone storage deletion', () => {
       { status: 404 },
     )))
     await expect(deleteVoiceCloneSample(BUCKET, PATH)).rejects.toThrow('Clone sample delete failed')
+  })
+
+  it('signs only the clone path in the existing private bucket', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      signedURL: '/object/sign/voice-clone-samples/user-1/clones/clone-1/original.mp3?token=token',
+    }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(createVoiceCloneProviderSignedUrl({
+      id: 'clone-1', ref_audio_bucket: PRIVATE_VOICE_CLONE_BUCKET, ref_audio_path: PATH,
+    })).resolves.toBe('https://project.supabase.co/storage/v1/object/sign/voice-clone-samples/user-1/clones/clone-1/original.mp3?token=token')
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://project.supabase.co/storage/v1/object/sign/voice-clone-samples/user-1%2Fclones%2Fclone-1%2Foriginal.mp3',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ expiresIn: 600 }),
+      }),
+    )
+  })
+
+  it('rejects a clone outside the private bucket', async () => {
+    await expect(createVoiceCloneProviderSignedUrl({
+      id: 'clone-1', ref_audio_bucket: 'other-bucket', ref_audio_path: PATH,
+    })).rejects.toThrow('private bucket')
+  })
+
+  it('rejects signed URLs longer than ten minutes', async () => {
+    await expect(createVoiceCloneProviderSignedUrl({
+      id: 'clone-1', ref_audio_bucket: PRIVATE_VOICE_CLONE_BUCKET, ref_audio_path: PATH,
+    }, 601)).rejects.toThrow('10 minutes')
   })
 })

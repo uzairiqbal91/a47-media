@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   deriveCloneProviderName,
+  deriveQwenAudioClonePrefix,
+  isQwenAudioCloneCreationEnabled,
   mapStudioClonedVoice,
   VOICE_CLONE_COST,
 } from '../voice-clones'
@@ -18,6 +20,22 @@ describe('voice clone contract', () => {
 
   it('rejects non-UUID identifiers instead of embedding arbitrary user text', () => {
     expect(() => deriveCloneProviderName('Maya voice ../../')).toThrow('valid UUID')
+  })
+
+  it('derives the compact Qwen-Audio prefix from a clone UUID', () => {
+    const prefix = deriveQwenAudioClonePrefix('29e8c28f-00f2-4f1d-9f87-1e3466065d6d')
+
+    expect(prefix).toMatch(/^a47[A-Za-z0-9]{7}$/)
+    expect(prefix).toHaveLength(10)
+  })
+
+  it('enables Qwen-Audio clone creation only for an explicit true flag', () => {
+    expect(isQwenAudioCloneCreationEnabled({
+      QWEN_AUDIO_VOICE_CLONING_ENABLED: 'true',
+    })).toBe(true)
+    expect(isQwenAudioCloneCreationEnabled({
+      QWEN_AUDIO_VOICE_CLONING_ENABLED: 'false',
+    })).toBe(false)
   })
 
   it('maps a server row without exposing provider identifiers, paths, or raw errors', () => {
