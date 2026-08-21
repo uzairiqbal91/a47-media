@@ -7,8 +7,12 @@ import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 const creditState = vi.hoisted(() => ({ balance: null as number | null }))
+const viewportState = vi.hoisted(() => ({ isPhone: false }))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({
   useCreditBalance: () => ({ balance: creditState.balance, refresh: vi.fn() }),
+}))
+vi.mock('@/hooks/useIsPhoneViewport', () => ({
+  useIsPhoneViewport: () => viewportState.isPhone,
 }))
 import { toast } from 'sonner'
 
@@ -33,12 +37,53 @@ function setup(initialGenerations = [], clones: StudioClonedVoice[] = []) {
 
 const scriptBox = () => screen.getByPlaceholderText(/paste or write the script/i)
 const generateButton = () => screen.getByRole('button', { name: /generate voiceover/i })
+async function openVoicePicker(tab?: 'My voices' | 'Stock voices') {
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Choose a voice' })).not.toBeInTheDocument())
+  await userEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
+  if (tab) await userEvent.click(screen.getByRole('tab', { name: tab }))
+}
+async function closeVoicePicker() {
+  await userEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Choose a voice' })).not.toBeInTheDocument())
+}
 
 describe('VoiceStudio', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     creditState.balance = null
+    viewportState.isPhone = false
     vi.stubGlobal('fetch', vi.fn())
+  })
+
+  it('separates the desktop composer from the voiceover library', () => {
+    setup()
+
+    expect(screen.getByRole('complementary', { name: 'New voiceover' })).toBeVisible()
+    expect(screen.getByRole('region', { name: 'My voiceovers' })).toBeVisible()
+  })
+
+  it('keeps voice cloning inside the selected-voice picker', async () => {
+    setup()
+
+    expect(screen.queryByRole('region', { name: 'Choose a voice' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /choose voice.*female 1 selected/i }))
+
+    expect(screen.getByRole('region', { name: 'Choose a voice' })).toBeVisible()
+    expect(screen.getByRole('tab', { name: 'My voices' })).toBeVisible()
+    expect(screen.getByRole('tab', { name: 'Stock voices' })).toBeVisible()
+    expect(screen.getByRole('button', { name: /new voice clone/i })).toBeVisible()
+  })
+
+  it('shows results first on phones and opens creation in a sheet', async () => {
+    viewportState.isPhone = true
+    setup()
+
+    expect(screen.getByRole('heading', { name: 'My voiceovers' })).toBeVisible()
+    expect(screen.queryByPlaceholderText(/paste or write the script/i)).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
+    expect(screen.getByRole('dialog', { name: 'New voiceover' })).toBeVisible()
+    expect(scriptBox()).toBeVisible()
   })
 
   // Covers R5: displayed cost matches calculateVoiceCreditCost and updates live
@@ -132,6 +177,7 @@ describe('VoiceStudio', () => {
       ok: false, status: 500, json: async () => ({ error: 'not generated' }),
     })
     setup([], [READY_CLONE])
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
     await userEvent.type(scriptBox(), 'Ujian suara.')
     await userEvent.click(generateButton())
@@ -148,7 +194,7 @@ describe('VoiceStudio', () => {
       ok: false, status: 500, json: async () => ({ error: 'not generated' }),
     })
     setup()
-    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeVisible()
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
     fireEvent.click(generateButton())
     await waitFor(() => expect(fetch).toHaveBeenCalled())
@@ -173,7 +219,10 @@ describe('VoiceStudio', () => {
         json: async () => ({ error: 'Outcome is unconfirmed; still processing.', outcome: 'pending' }),
       })
     setup([], useClone ? [READY_CLONE] : [])
-    if (useClone) await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    if (useClone) {
+      await openVoicePicker('My voices')
+      await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    }
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
 
     fireEvent.click(generateButton())
@@ -196,21 +245,25 @@ describe('VoiceStudio', () => {
     expect(toast.error).not.toHaveBeenCalledWith(expect.stringMatching(/nothing was generated/i))
   })
 
-  it('disables clone creation from the known balance while stock generation stays usable', () => {
+  it('disables clone creation from the known balance while stock generation stays usable', async () => {
     creditState.balance = 3
     setup()
-    expect(screen.getByRole('button', { name: /new clone/i })).toBeDisabled()
+    await openVoicePicker()
+    expect(screen.getByRole('button', { name: /new voice clone/i })).toBeDisabled()
+    await userEvent.click(screen.getByRole('tab', { name: 'My voices' }))
+    expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute('href', '/dashboard/settings?tab=billing')
+    await closeVoicePicker()
     fireEvent.change(scriptBox(), { target: { value: 'Stock remains usable.' } })
     expect(generateButton()).toBeEnabled()
-    expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute('href', '/dashboard/settings?tab=billing')
   })
 
   it('does not overwrite a manual stock selection when a clone finishes registering', async () => {
     const registering = { ...READY_CLONE, status: 'registering' as const }
     const view = render(studio([registering]))
+    await openVoicePicker('Stock voices')
     await userEvent.click(screen.getByRole('button', { name: 'Male 1' }))
     view.rerender(studio([{ ...registering, status: 'ready' }]))
-    expect(screen.getByRole('button', { name: 'Male 1' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: /choose voice.*male 1 selected/i })).toBeVisible()
   })
 
   it('reconstructs every ambiguous clone from server-safe initial rows after a full reload', async () => {
@@ -234,6 +287,8 @@ describe('VoiceStudio', () => {
     const view = render(studio(ambiguous))
 
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+    fireEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
+    fireEvent.click(screen.getByRole('tab', { name: 'My voices' }))
     expect(screen.getByRole('button', { name: /check maya again/i })).toBeVisible()
     expect(screen.getByRole('button', { name: /check rafi again/i })).toBeVisible()
     view.unmount()
@@ -249,11 +304,14 @@ describe('VoiceStudio', () => {
       return { ok: false, status: 500, json: async () => ({}) }
     })
     setup([], [READY_CLONE])
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
     await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true'))
+    await closeVoicePicker()
+    await waitFor(() => expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeVisible())
   })
 
   it('keeps stock fallback and the durable deleting row when cleanup returns 502', async () => {
@@ -268,15 +326,18 @@ describe('VoiceStudio', () => {
       })
     })
     setup([], [READY_CLONE])
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
     await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
-    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
 
     await waitFor(() => expect(screen.getByRole('button', { name: /retry cleanup for maya/i })).toBeVisible())
     expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
     expect(document.body.textContent).not.toContain('private provider failure')
+    await closeVoicePicker()
+    expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeVisible()
   })
 
   it('never revives a deleting clone when a pre-delete list request returns cached ready state', async () => {
@@ -298,19 +359,20 @@ describe('VoiceStudio', () => {
     })
     setup([], [READY_CLONE])
 
-    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+    await openVoicePicker()
+    await userEvent.click(screen.getByRole('button', { name: /new voice clone/i }))
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     expect(listCalls).toBe(1)
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
     await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
-    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
 
     resolveStaleList?.({ ok: true, status: 200, json: async () => ({ voices: [READY_CLONE] }) })
     await waitFor(() => expect(listCalls).toBe(2))
     expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
 
     resolveAuthoritativeList?.({
       ok: true,
@@ -320,6 +382,8 @@ describe('VoiceStudio', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /retry cleanup for maya/i })).toBeVisible())
     expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
     expect(document.body.textContent).not.toContain('private cleanup detail')
+    await closeVoicePicker()
+    expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeVisible()
   })
 
   it('keeps the delete tombstone through stale ready state after successful cleanup', async () => {
@@ -341,9 +405,12 @@ describe('VoiceStudio', () => {
     })
     setup([], [READY_CLONE])
 
-    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+    await openVoicePicker()
+    await userEvent.click(screen.getByRole('button', { name: /new voice clone/i }))
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /more actions for maya/i }))
     await userEvent.click(screen.getByRole('menuitem', { name: /delete/i }))
     await userEvent.click(screen.getByRole('button', { name: /delete maya permanently/i }))
@@ -351,14 +418,16 @@ describe('VoiceStudio', () => {
     resolveStaleList?.({ ok: true, status: 200, json: async () => ({ voices: [READY_CLONE] }) })
     await waitFor(() => expect(listCalls).toBe(2))
     expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Female 1' })).toHaveAttribute('aria-pressed', 'true')
 
     resolveAuthoritativeList?.({ ok: true, status: 200, json: async () => ({ voices: [] }) })
     await waitFor(() => expect(screen.queryByText('Maya')).not.toBeInTheDocument())
+    await closeVoicePicker()
+    expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeVisible()
   })
 
   it('keeps the script composer visible while My Voices is empty or creating', async () => {
     setup()
+    await openVoicePicker('My voices')
     expect(screen.getByText('My Voices')).toBeVisible()
     expect(scriptBox()).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
@@ -383,8 +452,10 @@ describe('VoiceStudio', () => {
         initialGenerations={[]}
       />,
     )
+    await openVoicePicker('Stock voices')
     await userEvent.click(screen.getByRole('button', { name: /play female 1 sample/i }))
     expect(pause).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('tab', { name: 'My voices' }))
     await userEvent.click(screen.getByRole('button', { name: /play maya sample/i }))
     expect(play).toHaveBeenCalledTimes(2)
     expect(pause).toHaveBeenCalledTimes(1)
@@ -406,6 +477,7 @@ describe('VoiceStudio', () => {
       return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
     })
     setup()
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -436,6 +508,7 @@ describe('VoiceStudio', () => {
       return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
     })
     setup()
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -443,7 +516,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
 
     expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Female 1' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeEnabled()
     fireEvent.change(scriptBox(), { target: { value: 'Write while the clone is processing.' } })
     expect(scriptBox()).toHaveValue('Write while the clone is processing.')
     expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation/i)
@@ -466,7 +539,8 @@ describe('VoiceStudio', () => {
     setup()
 
     const triggerRefresh = async () => {
-      await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+      await openVoicePicker()
+      await userEvent.click(screen.getByRole('button', { name: /new voice clone/i }))
       await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     }
     await triggerRefresh()
@@ -481,13 +555,16 @@ describe('VoiceStudio', () => {
     await triggerRefresh()
     expect(listCalls).toBe(2)
     resolveSecond?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'Newest' }] }) })
+    await openVoicePicker('My voices')
     await waitFor(() => expect(screen.getByText('Newest')).toBeVisible())
     await waitFor(() => expect(listCalls).toBe(2))
     expect(screen.queryByText('First')).not.toBeInTheDocument()
+    await closeVoicePicker()
 
     await triggerRefresh()
     await waitFor(() => expect(listCalls).toBe(3))
     resolveThird?.({ ok: true, status: 200, json: async () => ({ voices: [{ ...READY_CLONE, name: 'Later' }] }) })
+    await openVoicePicker('My voices')
     await waitFor(() => expect(screen.getByText('Later')).toBeVisible())
   })
 
@@ -508,6 +585,7 @@ describe('VoiceStudio', () => {
       return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
     })
     setup()
+    await openVoicePicker('My voices')
     await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
@@ -524,7 +602,8 @@ describe('VoiceStudio', () => {
       return new Promise(() => undefined)
     })
     const view = setup()
-    await userEvent.click(screen.getByRole('button', { name: /new clone/i }))
+    await openVoicePicker()
+    await userEvent.click(screen.getByRole('button', { name: /new voice clone/i }))
     await userEvent.click(screen.getByRole('button', { name: 'Close' }))
     await waitFor(() => expect(signal).toBeDefined())
     view.unmount()
@@ -533,9 +612,8 @@ describe('VoiceStudio', () => {
 })
 
 /**
- * ENG-303 U10 — the phone pass (R2, R6, R23). KTD4 rules out a creation sheet here and
- * leaves the synchronous generate lifecycle alone, so what is left to assert is that the
- * in-place spinner is still the feedback mechanism and still says so out loud.
+ * ENG-303 U10 — the phone pass (R2, R6, R23). Voice now follows the results-first
+ * creation-sheet pattern used by the image and video studios.
  *
  * `Test expectation`: padding, tab-bar clearance and legibility at 320px are CSS-only
  * outcomes, unassertable under jsdom with `css: false`. Real layout proof belongs to
@@ -545,6 +623,7 @@ describe('VoiceStudio', () => {
 describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    viewportState.isPhone = true
     vi.stubGlobal('fetch', vi.fn())
   })
 
@@ -557,6 +636,7 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
     )
 
     setup()
+    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
     fireEvent.change(scriptBox(), { target: { value: 'Ujian suara.' } })
     fireEvent.click(generateButton())
 
@@ -567,7 +647,7 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
   })
 
-  it('leaves the voice picker fully operable — label and sample are separate controls', () => {
+  it('leaves the voice picker fully operable — label and sample are separate controls', async () => {
     render(
       <VoiceStudio
         stockVoices={[{ ...VOICES[0], sampleUrl: 'https://example.test/s.mp3' }]}
@@ -576,10 +656,12 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
       />
     )
 
+    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
+    await openVoicePicker('Stock voices')
     const select = screen.getByRole('button', { name: 'Female 1' })
     const preview = screen.getByRole('button', { name: /play female 1 sample/i })
     expect(select).toHaveAttribute('aria-pressed', 'true')
-    expect(select).toHaveClass('min-h-[44px]', 'min-w-[44px]')
+    expect(select).toHaveClass('min-h-[44px]')
     expect(preview).toHaveClass('h-11', 'w-11')
     expect(`${select.className} ${preview.className}`).not.toMatch(/lg:(?:min-h-0|h-auto|w-auto)/)
     expect(select.closest('section')?.innerHTML).not.toContain('border-editorial-rule')
