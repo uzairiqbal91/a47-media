@@ -27,7 +27,7 @@ npm run build    # `prebuild` fetches the manifest from GitHub first
 npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 ```
 
-**Signup credits**: 30. (Routes: `ls src/app`.)
+**Signup credits**: 30. Current package and generation pricing: [`docs/reference/credit-pricing.md`](docs/reference/credit-pricing.md).
 
 ## Critical Gotchas
 

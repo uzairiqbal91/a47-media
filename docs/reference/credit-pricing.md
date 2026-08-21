@@ -1,0 +1,86 @@
+# Credit Pricing Reference
+
+**Last updated:** 2026-08-21
+
+This is the central current reference for A47 credit pricing. The executable sources listed below
+are authoritative when this document and an older plan or brainstorm disagree. Historical plans may
+retain the prices proposed or implemented at the time; they are not current commercial policy.
+
+## Credit value and packages
+
+There is no single fixed dollar value for a credit. The effective value depends on the package:
+
+| Package | Credits | Price | Effective price/credit |
+|---|---:|---:|---:|
+| Starter | 60 | $15 | $0.250 |
+| Basic | 300 | $60 | $0.200 |
+| Standard | 600 | $110 | $0.183 |
+| Pro | 1,800 | $310 | $0.172 |
+| Enterprise | 3,600 | $600 | $0.167 |
+
+New accounts receive 30 credits.
+
+Authoritative source: `src/lib/credits/constants.ts` (`PRICING_TIERS`,
+`DEFAULT_CREDIT_BALANCE`).
+
+## Current supported products
+
+| Product | Current charge |
+|---|---|
+| AI Images — Seedream 5.0, Seedream 5.0 Pro, GPT Image 2 | 1 credit per generated image; GPT Image 2 is limited to one image per request, while Seedream supports up to four |
+| AI Voice — ILMU TTS v2 | 1 credit per 150 billable words, minimum 1 credit per generation |
+| Voice clone creation | 5 credits per clone; using the clone for voiceover retains the normal word-based AI Voice price |
+| Standard AI Video | 1 credit/output-second at 720p; 2 credits/output-second at 1080p |
+
+Authoritative sources:
+
+- Images: `src/lib/ai/ai-image-models.ts` (`IMAGE_CREDITS_PER_IMAGE`)
+- Voice: `src/lib/ai/ai-voice-models.ts` (`wordsPerCredit`, `calculateVoiceCreditCost()`)
+- Voice clones: `src/lib/ai/voice-clones.ts` (`VOICE_CLONE_COST`)
+- Standard video: `src/lib/ai/ai-video-models.ts` (`calculateVideoCreditCost()`)
+
+## Video pricing exceptions
+
+The standard video rate is not the complete rule for every model:
+
+- Seedance 2.0 reference-video generations reserve credits using combined input/output duration,
+  model variant, and resolution, then reconcile downward from provider completion tokens.
+- Seedance 2.5 reserves against effective duration and input tier, then settles from
+  `usage.total_tokens`. Current examples: 4 seconds without a reference video reserves 8 credits;
+  4 seconds with a 10-second reference video reserves 16 credits; 10 seconds without a reference
+  video reserves 19 credits.
+- Gemini Omni Flash uses a 10-credit cap for its approximately 10-second generation/edit path and
+  reconciles edits from provider-observed output duration.
+- Kling Motion Control reserves the orientation cap: 10 credits for image orientation and 30
+  credits for video orientation, then reconciles to observed output.
+
+Full provider-cost and margin analysis is in
+[video-model-pricing.md](video-model-pricing.md). The live exception implementations are
+`src/lib/ai/seedance-2-5-pricing.ts`, `src/lib/ai/gemini-video-provider.ts`, and
+`src/lib/ai/ai-video-models.ts`.
+
+## Legacy content workflow
+
+The older `/create` content-output workflow has these configured costs:
+
+| Output format | Cost |
+|---|---:|
+| Text | 1 credit |
+| Graphic | 5 credits |
+| Audio | 10 credits |
+| Video | 30 credits |
+
+Authoritative source: `src/lib/credits/content-costs.ts` (`CONTENT_CREDIT_COSTS`).
+
+## Billing behavior
+
+Supported generation paths deduct credits before the provider call. A confirmed provider or
+storage failure refunds the stored charge through the generation-type-specific refund path.
+Successful model-aware jobs may receive a partial reconciliation refund. An indeterminate
+deduction is not automatically refunded until the ledger outcome is known.
+
+## Retired surfaces
+
+Story Studio, Reels/Paper Explainer, and AI Avatars were retired on August 20, 2026. Their old
+pricing notes and code remain only for incident containment, data preservation, security, and safe
+removal. They must not be used as current product pricing or extended with new billing behavior.

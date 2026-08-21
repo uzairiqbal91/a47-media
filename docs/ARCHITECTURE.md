@@ -17,6 +17,8 @@ This doc is the **hub**: system-level map, data-model overview, integration inve
 | [WORKSPACE-MODEL.md](WORKSPACE-MODEL.md) | Client workspaces, `resolveWorkspaceActor` authorization, RLS, onboarding gate, migration/cutover |
 | [AGENT-ARCHITECTURE.md](AGENT-ARCHITECTURE.md) | Agent loop, tools, memory, SSE streaming, confidence scorer |
 | [AI-VIDEOS.md](AI-VIDEOS.md) | AI video studio: providers (Seedance/Wan/HappyHorse/HeyGen/Gemini Omni Flash), credits, CAS claims, SSRF allowlist |
+| [Credit pricing reference](reference/credit-pricing.md) | Current credit packages, product rates, model-aware exceptions, and billing behavior |
+| [Video model pricing](reference/video-model-pricing.md) | Video provider costs, margins, and detailed video billing policy |
 | [STORY-STUDIO.md](STORY-STUDIO.md) | **Retired legacy reference:** Story Studio removal and incident-safety detail |
 | [UGC-REELS.md](UGC-REELS.md) | **Retired legacy reference:** Reels/Paper Explainer removal and incident-safety detail |
 | [SOCIAL-POSTING.md](SOCIAL-POSTING.md) | Post for Me (all 6 platforms), workspace-scoped via `client_workspace_id`; `content_output_posts` source of truth |

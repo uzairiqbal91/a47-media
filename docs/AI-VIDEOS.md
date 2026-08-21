@@ -102,7 +102,11 @@ Key files:
 
 **CSP**: `https://*.aliyuncs.com` required in both `media-src` and `connect-src` in `next.config.js`.
 
-**Credit pricing**: `duration × {720P:4, 1080P:6}` per video.
+**Credit pricing**: the standard product rate is `duration × {720P:1, 1080P:2}` credits per video,
+but Seedance 2.0 with reference video and Seedance 2.5 use model-aware, input-sensitive
+reservation and reconciliation rules. See [the credit pricing reference](reference/video-model-pricing.md)
+and `src/lib/ai/ai-video-models.ts` / `src/lib/ai/seedance-2-5-pricing.ts` for the authoritative
+calculation.
 
 **TODO: Scale concern** — DashScope has no webhook, so server-side polling cron is the primary completion mechanism. At scale (500+ concurrent Wan jobs), polling could hit DashScope rate limits (`Throttling.RateQuota`). Options: smart backoff, longer poll intervals, or batch polling. For hackathon-scale, prefer Seedance (has webhooks + multi-account keys).
 
@@ -172,7 +176,9 @@ After rebasing on upstream/main, ALWAYS run `grep -c` checks on critical pattern
 
 ### Credit billing & idempotency
 - Upfront `deduct_credits` RPC → refund on failure. 402 for insufficient credits.
-- **Unified rate**: 1 credit/s (720p), 2 credits/s (1080p) — all models. See [video-model-pricing.md](reference/video-model-pricing.md).
+- **Standard rate**: 1 credit/s (720p), 2 credits/s (1080p). Seedance 2.0 reference-video
+  generations and Seedance 2.5 are exceptions with model-aware reservation/reconciliation.
+  See [video-model-pricing.md](reference/video-model-pricing.md).
 - **Idempotency**: Both webhook and polling use CAS `processing → downloading` to claim the row.
 
 ### Swap-frame
