@@ -62,3 +62,51 @@ Preconditions before any blocking decision:
 ## Explicitly not done
 
 Per the ticket: no judge, rule, or writer changes; no widened sample; no rate recomputed. This is a reading, and the reading says: the three real pieces are evidence about the *instrument and one rule's phrasing*, not about the writer.
+
+## Addendum, 2026-08-22 — the re-pull the blocking comment required
+
+The ticket was held in Todo pending ENG-385. All three data corrections have since shipped, and the
+population was re-pulled read-only on 2026-08-22 (`scripts/eng313-violated-verdicts.ts` plus a
+census SQL over `content_outputs` with `guideline_verdict IS NOT NULL AND is_current = true`):
+
+- **ENG-385 (#644)** — the "phantom" rows were real word-band breaches whose measure was decided on
+  and never stored; `lengthViolations` now recorded, 9 rows backfilled, census 0 disagreements.
+- **Word-band policy (#645, ENG-327)** — a confirmed word band WARNS, never refuses; the 9
+  length-only refusals were retired to the judge's own outcome.
+- **ENG-384 (#648)** — piece 3's "replayed" verdict was the judge fabricating a violation from
+  example phrases quoted inside the rule text; evidence-grounding shipped; 2 rows (including
+  67cd33a0) corrected to `compliant` with an `eng384Correction` receipt preserving the original.
+
+### Post-correction census
+
+| bucket | judged | violated | rate |
+|---|---|---|---|
+| production | 11 | 2 | 18.2% |
+| test | 23 | 7 | 30.4% |
+| **total** | **34** | **9** | **26.5%** |
+
+The ticket's quoted figures — 16 judged, 7 violated (43.8%), production 3-of-3 — no longer describe
+the data. Production by client:
+
+- **Daman Markets (prod): 7 judged, 2 violated** — exactly pieces 1 and 2 above, both from
+  2026-08-17, judgements unchanged. Piece 3 now reads `compliant` and carries its correction receipt.
+- **MENA Fintech (prod): 4 judged, 0 violated** — its former refusals were all word-band length
+  misses, now advisory warnings on compliant rows.
+
+No new violated production row has appeared since 2026-08-17. Empty-violation rows: 0.
+`stale_after_violation`: 0. `judge_failed`: 0.
+
+### The ticket's question, answered over the corrected population
+
+| Explanation | Count |
+|---|---|
+| (a) unusually strict/broad rule phrasing, applied as written | 1 (piece 1) |
+| (b) the writer genuinely ignores the rules — the serious case | **0** |
+| (c) judge over-fire | 1 (piece 2) |
+| instrument defect | 0 remaining (piece 3 corrected in-data) |
+
+Precondition 1 of the ENG-313 list above is now **done** (both integrity defects fixed with
+receipts). Preconditions 2–4 (CTA-rule intent, client sign-off on `INFERRED` red lines, the
+deletion-remedy repair deadlock) still stand. One further context note for ENG-313: on today's
+`main` no publish surface reads `guideline_verdict` at all — a `violated` verdict paints the
+attention panel and filters but blocks nothing, so the blocking decision remains entirely ahead.
