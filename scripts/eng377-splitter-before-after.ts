@@ -40,6 +40,11 @@
  *  3. The enforcement loop's own stored counts were measured on text this cannot reproduce (it ran
  *     pre-footnote, and on `original-kept` rows the pre-repair string is gone unless `originalText`
  *     was stored). Those comparisons are printed as INFORMATIONAL and are outside the abort.
+ *  4. The masked arm calls `computeProtectedRanges` with EMPTY `disclaimerTexts` and `outletNames`;
+ *     production supplies the seam context's real values, which mask more text and therefore
+ *     suppress more violations. So the masked arm's absolute counts are an upper bound on what the
+ *     live loop sees. Both arms mask identically, so this cannot move a DELTA — it is the same
+ *     argument as the footnote reconstruction in (1), and the deltas are the finding.
  */
 
 import { readFileSync } from 'node:fs'
@@ -64,6 +69,9 @@ import {
   measureLensViolations as measureOld,
   closingCarveOutStart as closingStartOld,
 } from './eng377-frozen/lens-constraints-rules'
+import { scanText as scanTextNew } from '@/lib/content/slop/rules'
+import { scanText as scanTextOld } from './eng377-frozen/rules'
+import { PATTERN_IDS, type PatternId } from '@/lib/content/slop/catalogue'
 import type { WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import type { DerivedConstraints } from '@/lib/lens/writer-constraints'
 import {
@@ -148,6 +156,13 @@ function maskedScan(
   return { all, enforceable }
 }
 
+/** Flags per pattern id, for the whole catalogue scan. */
+function byPattern(flags: ReadonlyArray<{ patternId: PatternId }>): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const f of flags) out[f.patternId] = (out[f.patternId] ?? 0) + 1
+  return out
+}
+
 /** Per-kind counts, so a delta can be reported per RULE rather than as one lump. */
 function byKind(violations: readonly LensViolation[]): Record<string, number> {
   const out: Record<string, number> = {}
@@ -192,6 +207,19 @@ interface RowResult {
   freshOverlapping: number
   /** New enforceable violations on prose NO old violation covered. The KD4 number. */
   freshDisjoint: number
+  /**
+   * R6's other half: EVERY catalogue rule's flag count, old vs new boundaries, both read paths.
+   *
+   * `measureLensViolations` is only two of the splitter's six consumers. `rules.ts` (dramatic
+   * fragmentation, the rhetorical-trope opener, the fake-profound kicker) and `em-dash.ts`
+   * classification think in sentences too, and every one of them moves when the boundaries move.
+   * Running the whole 31-rule scan rather than the three found by grep is deliberate: a rule whose
+   * boundary dependence nobody noticed shows up here by construction.
+   */
+  slopOldRaw: Record<string, number>
+  slopNewRaw: Record<string, number>
+  slopOldMasked: Record<string, number>
+  slopNewMasked: Record<string, number>
   recordedPasses: number
   outcome: string | null
 }
@@ -303,6 +331,18 @@ async function main() {
     const maskOld = maskedScan(measureOld, closingStartOld, body, constraints, declared)
     const maskNew = maskedScan(measureNew, closingStartNew, body, constraints, declared)
 
+    // R6: the OTHER four consumers. `scanText` runs every catalogue rule, so a boundary-dependent
+    // rule nobody enumerated still shows up. The lens rules inside it run at HOUSE defaults here —
+    // their client-resolved numbers are what §2 reports, and re-reporting them would double-count.
+    const maskedBody = maskProtected(
+      body,
+      computeProtectedRanges({ text: body, disclaimerTexts: [], outletNames: [] }),
+    )
+    const slopOldRaw = byPattern(scanTextOld(body, PATTERN_IDS))
+    const slopNewRaw = byPattern(scanTextNew(body, PATTERN_IDS))
+    const slopOldMasked = byPattern(scanTextOld(maskedBody, PATTERN_IDS))
+    const slopNewMasked = byPattern(scanTextNew(maskedBody, PATTERN_IDS))
+
     // Split the newly surfaced enforceable violations by whether they land on prose the old
     // splitter had ALREADY flagged. A 71-word merged span becoming six real sentence flags raises
     // the count by five while pointing the rewriter at exactly the same text; a flag on prose no
@@ -346,6 +386,10 @@ async function main() {
       preEnforceNew,
       freshOverlapping,
       freshDisjoint,
+      slopOldRaw,
+      slopNewRaw,
+      slopOldMasked,
+      slopNewMasked,
       recordedPasses: record?.passes.length ?? 0,
       outcome: record?.outcome ?? null,
     })
@@ -449,6 +493,38 @@ async function main() {
         + `${String(gone((r) => r.maskedAllOld, (r) => r.maskedAllNew)).padStart(6)} ${String(gone((r) => r.maskedAllNew, (r) => r.maskedAllOld)).padStart(6)}`,
       )
     }
+  }
+
+  // ── 2b · R6's other half: every OTHER rule that reads these boundaries ──────────────────────
+  rule('2b · THE OTHER SPLITTER CONSUMERS — all 31 catalogue rules, old vs new boundaries')
+  console.log('  `measureLensViolations` is two of six consumers. `rules.ts` and `em-dash.ts` think in')
+  console.log('  sentences too. This runs the WHOLE catalogue scan under both boundary rules, so a rule')
+  console.log('  whose boundary dependence nobody enumerated appears here by construction.')
+  console.log('  (These 31 are detect-only in SHIPPED_SLOP_CONFIG, so a change moves RECORDS, not prose.)\n')
+  const movedPatterns = PATTERN_IDS.filter((id) =>
+    results.some(
+      (r) =>
+        (r.slopOldRaw[id] ?? 0) !== (r.slopNewRaw[id] ?? 0)
+        || (r.slopOldMasked[id] ?? 0) !== (r.slopNewMasked[id] ?? 0),
+    ),
+  )
+  if (movedPatterns.length === 0) {
+    console.log('  NO catalogue rule outside the four lens constraints changes on any measured row.')
+  } else {
+    console.log('    pattern                        | RAW before  after   gone   new | MASKED before  after   gone   new')
+    for (const id of movedPatterns) {
+      const sum = (pick: (r: RowResult) => Record<string, number>) =>
+        results.reduce((n, r) => n + (pick(r)[id] ?? 0), 0)
+      const gone = (a: (r: RowResult) => Record<string, number>, b: (r: RowResult) => Record<string, number>) =>
+        results.reduce((n, r) => n + Math.max(0, (a(r)[id] ?? 0) - (b(r)[id] ?? 0)), 0)
+      console.log(
+        `    ${id.padEnd(30)} | ${String(sum((r) => r.slopOldRaw)).padStart(6)} ${String(sum((r) => r.slopNewRaw)).padStart(6)} `
+        + `${String(gone((r) => r.slopOldRaw, (r) => r.slopNewRaw)).padStart(6)} ${String(gone((r) => r.slopNewRaw, (r) => r.slopOldRaw)).padStart(6)} `
+        + `| ${String(sum((r) => r.slopOldMasked)).padStart(9)} ${String(sum((r) => r.slopNewMasked)).padStart(6)} `
+        + `${String(gone((r) => r.slopOldMasked, (r) => r.slopNewMasked)).padStart(6)} ${String(gone((r) => r.slopNewMasked, (r) => r.slopOldMasked)).padStart(6)}`,
+      )
+    }
+    console.log(`\n  ${movedPatterns.length} of ${PATTERN_IDS.length} catalogue rules move.`)
   }
 
   // ── 3 · Per workspace, where the effect actually lands ──────────────────────────────────────

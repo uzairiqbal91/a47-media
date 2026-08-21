@@ -106,6 +106,31 @@ The shape is exactly the predicted mechanism: **sentence-length violations disap
 masked) because merged spans stop being over-long, and **paragraph-length violations appear** (20
 raw / 19 masked) because those same paragraphs now count their real sentences.
 
+### The other four consumers: all 31 catalogue rules, and only two move
+
+`measureLensViolations` is two of the splitter's **six** consumers. `rules.ts` (dramatic
+fragmentation, the rhetorical-trope opener, the fake-profound kicker) and `em-dash.ts`
+classification think in sentences too, and the plan's blast-radius diagram is explicit that "every
+anti-slop rule that thinks in sentences moves when its boundaries move".
+
+So rather than hand-pick the three found by grep, the measurement runs the **whole 31-rule
+`scanText`** under both boundary rules — a rule whose boundary dependence nobody enumerated shows up
+by construction. Result across all 424 measured rows:
+
+| pattern | RAW before | after | gone | new | MASKED before | after | gone | new |
+|---|---|---|---|---|---|---|---|---|
+| `lens-sentence-too-long` | 2,309 | 2,283 | 44 | 18 | 2,178 | 2,149 | 43 | 14 |
+| `lens-paragraph-too-long` | 162 | 182 | 0 | 20 | 144 | 163 | 0 | 19 |
+
+**2 of 31 catalogue rules move.** The other 29 — every regex pattern, all three sentence-consuming
+anti-slop rules, and em-dash classification — are byte-for-byte unchanged on every measured
+production body. The feared wider blast radius is empty in practice.
+
+(The lens rules run at **house defaults** inside `scanText`, which is why their absolute counts here
+differ from §2's client-resolved ones. §2 is the number to quote; this table exists to show what
+else moved, and the answer is nothing. All 31 are detect-only in `SHIPPED_SLOP_CONFIG`, so even a
+change here would move records, not prose.)
+
 ---
 
 ## 3 · Where it lands: one workspace
@@ -289,7 +314,11 @@ Stated with the tables, not underneath them.
 4. **Nothing here was retroactively corrected.** Recorded breach rows, `runs` enforcement metadata,
    and already-shipped bodies — including the Daman article the loop edited partly on phantom
    violations — stay as written (KD2). The report is restated; the history is not.
-5. **No compensation accounting** for the model passes spent on phantom violations.
+5. **The masked arm masks less than production does.** It calls `computeProtectedRanges` with empty
+   `disclaimerTexts` and `outletNames`; the live seam supplies real ones, which mask more text and
+   suppress more violations. The masked columns are therefore an **upper bound** on what the loop
+   actually sees. Both arms mask identically, so this cannot move a delta — same argument as (1).
+6. **No compensation accounting** for the model passes spent on phantom violations.
 
 ---
 
