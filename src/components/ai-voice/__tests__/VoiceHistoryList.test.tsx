@@ -14,7 +14,13 @@ import { VoiceHistoryList } from '../VoiceHistoryList'
 import type { AiVoiceGeneration, VoiceWithSample } from '@/lib/ai/ai-voice-models'
 
 const VOICES: VoiceWithSample[] = [
-  { id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female', sampleUrl: null },
+  {
+    id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female',
+    provider: 'ilmu', providerLabel: 'ILMU',
+    languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+    characteristics: 'A natural Malaysian female voice.',
+    group: 'malaysian-local', bestFor: ['News', 'Explainers'], sampleUrl: null,
+  },
 ]
 
 function gen(over: Partial<AiVoiceGeneration> = {}): AiVoiceGeneration {

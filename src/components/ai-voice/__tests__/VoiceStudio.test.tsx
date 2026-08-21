@@ -17,8 +17,20 @@ vi.mock('@/hooks/useIsPhoneViewport', () => ({
 import { toast } from 'sonner'
 
 const VOICES = [
-  { id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female' as const, sampleUrl: null },
-  { id: 'voice_2', slug: 'ilmu-male-1', label: 'Male 1', gender: 'male' as const, sampleUrl: null },
+  {
+    id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female' as const,
+    provider: 'ilmu' as const, providerLabel: 'ILMU',
+    languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+    characteristics: 'A natural Malaysian female voice.',
+    group: 'malaysian-local' as const, bestFor: ['News', 'Explainers'] as const, sampleUrl: null,
+  },
+  {
+    id: 'voice_2', slug: 'ilmu-male-1', label: 'Male 1', gender: 'male' as const,
+    provider: 'ilmu' as const, providerLabel: 'ILMU',
+    languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+    characteristics: 'A natural Malaysian male voice.',
+    group: 'malaysian-local' as const, bestFor: ['News', 'Explainers'] as const, sampleUrl: null,
+  },
 ]
 
 const READY_CLONE: StudioClonedVoice = {

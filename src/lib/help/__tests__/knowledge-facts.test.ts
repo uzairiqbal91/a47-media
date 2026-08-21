@@ -114,17 +114,25 @@ describe('renderImageModels — surface-scoped', () => {
 describe('AI Voice facts — derived from the model registry', () => {
   it('lists every selectable model and voice', () => {
     const out = renderVoiceModels()
-    for (const model of Object.values(AI_VOICE_MODELS)) {
+    for (const model of Object.values(AI_VOICE_MODELS).filter((model) => model.available)) {
       expect(out).toContain(model.name)
       for (const voice of model.voices) expect(out).toContain(voice.label)
+    }
+    for (const model of Object.values(AI_VOICE_MODELS).filter((model) => !model.available)) {
+      expect(out).not.toContain(model.name)
     }
   })
 
   it('states each model’s billing unit and a derived one-unit example', () => {
     const out = renderVoiceCosts()
-    for (const model of Object.values(AI_VOICE_MODELS)) {
-      expect(out).toContain(`${model.wordsPerCredit} words per credit`)
-      expect(out).toContain(`${calculateVoiceCreditCost(model.id, model.wordsPerCredit)} credit`)
+    for (const model of Object.values(AI_VOICE_MODELS).filter((model) => model.available)) {
+      const rate = model.wordsPerCredit
+      if (rate === null) throw new Error(`${model.name} is selectable without a credit rate`)
+      expect(out).toContain(`${rate} words per credit`)
+      expect(out).toContain(`${calculateVoiceCreditCost(model.id, rate)} credit`)
+    }
+    for (const model of Object.values(AI_VOICE_MODELS).filter((model) => !model.available)) {
+      expect(out).not.toContain(model.name)
     }
   })
 })

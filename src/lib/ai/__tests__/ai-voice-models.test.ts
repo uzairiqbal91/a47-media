@@ -255,6 +255,7 @@ describe('curated stock voice registry', () => {
     expect(isValidVoiceModelId(DASHSCOPE_FLASH_TTS_MODEL)).toBe(false)
     expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'Neil')).toBe(false)
     expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'not-in-catalogue')).toBe(false)
+    expect(() => calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, 1)).toThrow(/unavailable for billing/i)
   })
 
   it('contains exactly the 13 approved DashScope Flash voices', () => {
@@ -272,12 +273,12 @@ describe('curated stock voice registry', () => {
     }
   })
 
-  it('gives every enabled voice complete, unique catalogue metadata and a positive rate', () => {
+  it('gives every catalogue voice complete, unique metadata and every enabled model a positive rate', () => {
     const ids = new Set<string>()
     const slugs = new Set<string>()
 
-    for (const model of Object.values(AI_VOICE_MODELS).filter((entry) => entry.available)) {
-      expect(model.wordsPerCredit).toBeGreaterThan(0)
+    for (const model of Object.values(AI_VOICE_MODELS)) {
+      if (model.available) expect(model.wordsPerCredit).toBeGreaterThan(0)
       for (const voice of model.voices) {
         expect(voice.provider).toBe(model.provider)
         expect(voice.providerLabel).not.toHaveLength(0)
