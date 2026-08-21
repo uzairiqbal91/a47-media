@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "name": "Seagate FY2026 — Daman carousel reference matrix",
+  "workspaceId": "cca82c6b-ecfd-4717-876c-9dd1c582377a",
+  "news": {
+    "title": "Seagate closes fiscal 2026 with record free cash flow",
+    "publishedAt": "2026-07-29T00:00:00.000Z",
+    "articleSnapshot": "Seagate reported fiscal fourth-quarter revenue of $3.6 billion, GAAP gross margin of 52.3%, and free cash flow of $1.1 billion. Full-year revenue reached $12.2 billion, up 34%, while full-year free cash flow reached a record $3.1 billion. The company attributed performance to cloud data-centre demand and said AI-driven data generation supports durable demand for mass-capacity storage. For fiscal Q1 2027, Seagate guided to revenue of $4.1 billion plus or minus $100 million and non-GAAP diluted EPS of $7.30 plus or minus $0.20.",
+    "sources": [
+      {
+        "name": "Seagate Technology — SEC Exhibit 99.1",
+        "url": "https://www.sec.gov/Archives/edgar/data/1137789/000113778926000153/stxq42026pressreleasefinan.htm"
+      }
+    ],
+    "selectedAngle": "AI infrastructure demand is translating into record storage cash generation, with Seagate entering fiscal 2027 from a stronger margin and balance-sheet position.",
+    "storyboardSnapshot": "Cover with the record cash-flow result; establish the Q4 numbers; show full-year growth; explain the cloud and AI demand driver; show the Q1 2027 outlook; close with the investor takeaway without adding a CTA."
+  },
+  "slides": [
+    {
+      "position": 1,
+      "kind": "cover",
+      "eyebrow": "EARNINGS · STORAGE",
+      "dateLabel": "29 JUL 2026",
+      "headline": "Seagate ends 2026 with record free cash flow",
+      "highlightPhrase": "record free cash flow",
+      "body": "$3.1 billion for the full year",
+      "sourceLine": "SOURCE · SEAGATE"
+    },
+    {
+      "position": 2,
+      "kind": "news",
+      "eyebrow": "THE QUARTER",
+      "headline": "Fourth-quarter revenue reached $3.6 billion",
+      "highlightPhrase": "$3.6 billion",
+      "body": "GAAP gross margin rose to 52.3%, while quarterly free cash flow reached $1.1 billion.",
+      "sourceLine": "SOURCE · SEAGATE"
+    },
+    {
+      "position": 3,
+      "kind": "receipt",
+      "eyebrow": "THE FULL YEAR",
+      "headline": "Annual revenue climbed 34%",
+      "highlightPhrase": "34%",
+      "body": "Fiscal 2026 revenue reached $12.2 billion and GAAP diluted earnings were $13.90 per share.",
+      "sourceLine": "SOURCE · SEAGATE"
+    },
+    {
+      "position": 4,
+      "kind": "decode",
+      "eyebrow": "WHY IT MATTERS",
+      "headline": "Cloud demand is strengthening storage economics",
+      "highlightPhrase": "Cloud demand",
+      "body": "Seagate said robust cloud data-centre demand and disciplined execution drove the result, while AI is increasing long-term demand for mass-capacity storage.",
+      "sourceLine": "SOURCE · SEAGATE"
+    },
+    {
+      "position": 5,
+      "kind": "news",
+      "eyebrow": "THE OUTLOOK",
+      "headline": "Seagate guides for $4.1 billion next quarter",
+      "highlightPhrase": "$4.1 billion",
+      "body": "Its fiscal Q1 2027 revenue outlook carries a range of plus or minus $100 million.",
+      "sourceLine": "SOURCE · SEAGATE"
+    },
+    {
+      "position": 6,
+      "kind": "close",
+      "eyebrow": "THE TAKEAWAY",
+      "headline": "AI storage demand now has cash-flow evidence",
+      "highlightPhrase": "cash-flow evidence",
+      "body": "The next test is whether Seagate can sustain record profitability as exabyte demand expands.",
+      "sourceLine": "SOURCE · SEAGATE"
+    }
+  ],
+  "probePositions": [1, 4],
+  "cases": [
+    {
+      "id": "daman-selected",
+      "label": "Daman selected carousel",
+      "category": "same_brand",
+      "profile": "Daman Markets",
+      "references": { "type": "workspace_selected" }
+    },
+    {
+      "id": "no-reference",
+      "label": "No-reference brand control",
+      "category": "control",
+      "references": { "type": "none" }
+    }
+  ]
+}
