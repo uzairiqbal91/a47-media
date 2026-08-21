@@ -1,7 +1,7 @@
 ---
 title: "ENG-377 — the citation-marker sentence boundary, counted before and after"
 date: 2026-08-22
-status: "MEASURED and GATED. KD4 review: PROCEED — 5 genuinely new enforcement targets across 1,756 current production outputs, all on one workspace, all spot-checked genuine, against 43 phantom sentence flags removed and a net −10 enforceable violations. Before-arm validated against the ENG-371 counter's stored rows (n=1, the entire stored population — stated as a limit, not a pass). Cutover PINNED: merged 7dfbfbbe 2026-08-21T17:52:22Z, production deploy READY 2026-08-21T17:52:26Z."
+status: "MEASURED and GATED. KD4 review: PROCEED — 5 genuinely new enforcement targets across 1,756 current production outputs, all on one workspace, all spot-checked genuine, against 43 phantom sentence flags removed and a net −10 enforceable violations. Before-arm validated against the ENG-371 counter's stored rows (n=1, the entire stored population — stated as a limit, not a pass). Cutover PINNED: production deploy READY 2026-08-21T17:52:26Z. R8 SATISFIED 2026-08-21T18:02:44Z on Daman output bfc9779b — 1 recorded breach, genuine; the same body under the old splitter yields 7, of which 6 are phantom."
 issue: ENG-377 (follow-up ENG-386)
 plan: docs/plans/2026-08-21-2333-fix-eng377-citation-marker-sentence-splitter-plan.md
 harness: scripts/eng377-splitter-before-after.ts (READ-ONLY, zero model calls)
@@ -352,11 +352,36 @@ Stated with the tables, not underneath them.
   quoted span still **exists** in the body, and that it is still **over the cap** when re-measured.
   Both, separately — a check comparing only totals passes on a body it never read.
 
-  > **R8 STATUS: NOT YET ANSWERABLE — first run `2026-08-21T17:57Z`, five minutes after cutover.**
-  > Zero content outputs existed after the cutover instant, so there was nothing to verify. This is
-  > neither a pass nor a failure, and the script says so in those words rather than printing a
-  > reassuring zero. **Re-run it once a caps-confirmed workspace has generated** (Daman is the only
-  > production workspace with both caps confirmed) and record the result here.
+  > ### R8 STATUS: ✅ **SATISFIED — `2026-08-21T18:02:44Z`, ten minutes after cutover.**
+  >
+  > Daman generated `content_outputs.bfc9779b-0aac-44b9-9576-5c100e8b1a1c`. The script's verdict:
+  > **1 recorded breach, 1 genuine, 0 phantom.**
+  >
+  > ```
+  > [GENUINE] sentence_length 21/20
+  >   "The Cayman Islands Monetary Authority notes that CFDs can result in losing
+  >    "all your investments in the blink of an eye."⁽⁵⁾"
+  > ```
+  >
+  > A real 21-word sentence against a confirmed 20-word cap — and note it *ends in a citation
+  > marker*, so it is precisely the shape that used to be mis-split, now counted correctly.
+  >
+  > **Re-counting the same stored body with the OLD splitter yields 7 breaches.** Six of the seven
+  > are marker-glued sentence pairs that do not exist as sentences:
+  >
+  > | | old splitter | live splitter |
+  > |---|---|---|
+  > | sentence_length breaches recorded | **7** | **1** |
+  > | of which genuine | 1 | 1 |
+  > | of which phantom | **6** | **0** |
+  >
+  > On day one, on one article, the fix removed **six phantom flags out of seven** — and the
+  > enforcement record for that run reads `version: 5`, confirming KTD6's cutover marking works:
+  > post-fix rows are distinguishable from pre-fix rows without reference to any timestamp.
+  >
+  > (That run's masked/enforcement path counted `violationsBefore: 5`, `enforceableBefore: 4` — a
+  > different number from the counter's raw 1, which is the two-read-paths divergence of R6/AE4
+  > behaving exactly as the measurement said it would, not a discrepancy.)
 
   What a PASS will and will not mean, stated now so it is not overread later: it means every
   *recorded* breach is genuine. It cannot see a breach the counter **missed** — a false negative is
