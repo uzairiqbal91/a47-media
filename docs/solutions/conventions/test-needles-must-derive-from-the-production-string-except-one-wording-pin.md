@@ -25,6 +25,8 @@ related_components:
   - "src/lib/lens/writer-constraints.ts"
   - "__tests__/lib/lens/writer-constraints.test.ts"
   - "PR #526"
+  - "src/components/clients/WriterConstraintsCard.tsx — PR #624, the convention cited by slug in production code"
+  - "__tests__/components/clients/WriterConstraintsCard.test.tsx — the derived-negative usages, and the Rule 6 misapplication"
 ---
 
 # A test needle spelled twice can go stale; a needle imported cannot — and negative assertions go stale silently
@@ -37,10 +39,13 @@ related_components:
 > was measured, this doc says so rather than repeating it — see
 > [What the in-tree narrative gets wrong](#what-the-in-tree-narrative-gets-wrong).
 >
-> On `main` today the two most-cited lines have moved: `CONSTRAINTS_HEADING` is at
-> `src/lib/lens/writer-constraints.ts:579-580`, and `CONFIRMED_HEADING` — added post-basis by
-> PR #529 — at `:529`. The `__tests__/lib/lens/writer-constraints.test.ts:284` cite in Rule 4 is
-> deliberately *not* basis-pinned; it describes the post-basis tree and still resolves on `main`.
+> On `main` today (2026-08-21) the two most-cited lines have moved a second time — PR #624
+> (ENG-317) pushed them down: `CONSTRAINTS_HEADING` is at
+> `src/lib/lens/writer-constraints.ts:645-646`, and `CONFIRMED_HEADING` — added post-basis by
+> PR #529 — at `:595`. The `__tests__/lib/lens/writer-constraints.test.ts:284` cite in Rule 4 is
+> deliberately *not* basis-pinned; it describes the post-basis tree and still resolves on `main`
+> unchanged. **Prefer the symbol name to the line number** — these two have moved twice in fifteen
+> days, and that churn is itself the doc's thesis about hand-written references.
 
 ## Context
 
@@ -89,7 +94,8 @@ While it lasted, the suite was green and the ordering guard for the block's posi
 
 **Rule 1 — a needle spelled twice can go stale; a needle imported cannot.** Export the string from
 the module that owns it and import it into the test. This does not make the rename get *caught*; it
-makes the failure mode stop existing (`src/lib/lens/writer-constraints.ts:412`):
+makes the failure mode stop existing (at the basis commit, `src/lib/lens/writer-constraints.ts:412`; on
+`main` today the export is at `:645-646` and its consumer at `:666`):
 
 ```ts
 export const CONSTRAINTS_HEADING =
@@ -98,6 +104,11 @@ export const CONSTRAINTS_HEADING =
 export function renderConstraintsBlock(c: DerivedConstraints): string {
   const heading = CONSTRAINTS_HEADING
 ```
+
+On `main` the consumer is now a two-arm ternary — `renderConstraintsBlock(resolved:
+ResolvedWriterConstraints)` selecting `resolved.provenance === 'confirmed' ? CONFIRMED_HEADING :
+CONSTRAINTS_HEADING` (`:661`, `:666`). That is the rule holding under growth, not drifting from it:
+when a second load-bearing heading arrived it got its own export, not a second hand-spelling.
 
 **Rule 2 — know which of your assertions shout and which of them smile.** This is the asymmetry
 that makes a rename dangerous. Sort your assertions on a literal by what a *stale* needle does:
@@ -109,6 +120,7 @@ that makes a rename dangerous. Sort your assertions on a literal by what a *stal
 | `expect(x).not.toContain(needle)` | not found → *pass* | **silent** |
 | `expect(x.indexOf(needle)).toBeLessThan(n)` | `-1 < n` → *pass* | **silent** |
 | `expect(x).not.toMatch(re)` | no match → *pass* | **silent** |
+| `expect(screen.queryByText(needle)).toBeNull()` (RTL) | not rendered → *pass* | **silent** |
 
 Of the six test-side needles at the rename, exactly **two** would have failed loudly if missed. The
 other four — three `.not.toContain` and the `indexOf` — would all have passed silently.
@@ -182,6 +194,14 @@ satisfiable only at "derive everywhere, pin once."
 heading and re-running proves nothing: behaviour is unchanged, so the tests *should* still pass.
 Green there is the expected result of a correct suite and a vacuous one alike. See
 [Example 4](#4-the-mutation-that-actually-discriminates).
+
+**Rule 6 — a negative assertion is never the wording pin.** Rule 4's one deliberate literal is a
+*positive* whole-value pin (`expect(X).toBe(literal)`) and its entire job is to go **red** when the
+wording moves. A negative literal is the inverse: it can never go red, so it cannot be the thing
+that makes a rename argue with a human. If a sentence must never come back, pin the **replacement**
+copy positively — deleting the replacement is then what fails — and keep the negative as a cheap
+second line, derived wherever the string still exists to derive from. PR #624 got this backwards;
+see [Example 6](#6-the-rule-applied--and-the-hole-it-left-pr-624).
 
 ## Why This Matters
 
@@ -316,7 +336,48 @@ grep -rn 'OLD SPELLING' __tests__/ src/
 
 # the higher-value one: enumerate assertions that cannot tell you when they stop working
 grep -rnE "not\.toContain\('|not\.toMatch\(|indexOf\('" __tests__/
+
+# React Testing Library spells the same silent form differently, and the grep above finds NONE of
+# it. The card suite alone holds 20 such sites.
+grep -rnE "queryBy(Text|Role|LabelText|TestId)\(.*\)\)\.toBeNull\(\)" __tests__/ src/
 ```
+
+### 6. The rule applied — and the hole it left (PR #624)
+
+PR #624 (ENG-317) is this convention working. It is cited **by slug, in shipped production code**,
+`src/components/clients/WriterConstraintsCard.tsx:143-146`:
+
+> A negative assertion that re-spells the sentence rots silently: the copy changes, the test still
+> asserts the absence of a string nothing renders any more, and it stays green while the label leaks
+> onto every edited target. `test-needles-must-derive-from-the-production-string` is the convention;
+> this is the export it needs.
+
+Two copy constants were exported for the suite — `articleTargetProvenanceLabel()` and
+`BAND_ARMING_CONSEQUENCE` — and imported by
+`__tests__/components/clients/WriterConstraintsCard.test.tsx`. The best use is Rule 1 applied to
+Rule 2's *silent* row, which is where it pays most:
+
+```ts
+expect(screen.queryByText(new RegExp(articleTargetProvenanceLabel(SEED), 'i'))).toBeNull()
+```
+
+A **derived negative**: the copy can be reworded and the assertion still means what it says.
+
+**The hole, in the same suite** — a hand-spelled negative claiming this doc's licence:
+
+```ts
+// ENG-317 R7 — the blanket "nothing is blocked from publishing" claim was REMOVED, not
+// softened: ... This is the one wording pin the convention allows, and it is
+// negative on purpose — if the sentence comes back, the card is lying beside the band tick.
+expect(screen.queryByText(/nothing is blocked from publishing/i)).toBeNull()
+```
+
+Three things are wrong with calling that the pin. It can never fail, so it is not a pin (Rule 6).
+The needle is still spelled twice — the removed sentence survives verbatim in a production comment
+in `WriterConstraintsCard.tsx` — so the two-sources-of-truth shape is intact, with a comment as one
+of the sources. And it is satisfied by any reinstatement that changes a word: "we don't block
+anything from publishing" passes it. The loud version pins the *replacement* copy positively, and
+keeps the negative only as a cheap second line.
 
 ## What the in-tree narrative gets wrong
 

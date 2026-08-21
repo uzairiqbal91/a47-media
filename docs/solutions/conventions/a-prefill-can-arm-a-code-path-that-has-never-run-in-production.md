@@ -22,9 +22,10 @@ symptoms:
   - "The revert is asymmetric and surgical: nulling only the five migrated columns restores `legacy` while the confirmation timestamp, the 600/800 word band and the 20-word sentence cap all stay in force"
 tags: [writer-constraints, capability-switch, prefill-affordance, all-or-nothing-field-group, never-executed-path, enforcement, master-lens, delayed-causality, eng-326]
 related_components:
-  - "src/lib/clients/lens-writer-constraints.ts:687-823 — readConfirmationFromRow, the five-field all-or-nothing group yielding `legacy` vs `complete`"
-  - "src/lib/clients/lens-writer-constraints.ts:637-640 — the only place `resolved.articleRequirements` is ever populated"
-  - "src/lib/automation/pipeline.ts:1769-1924 — the armed validate → repair → re-validate arm. Its terminal throws were removed by ENG-326 (PR #596); every path now records a status and saves the piece"
+  - "src/lib/clients/lens-writer-constraints.ts:747-883 — readConfirmationFromRow. Now TWO all-or-nothing groups: the five migrated fields (`legacy` vs `complete`, mixed → throws) and, since §15 U9 / ENG-317, the article word band at :814-842 — mixed → NO BAND, deliberately not a throw"
+  - "src/lib/clients/lens-writer-constraints.ts:697-700 — the only place `resolved.articleRequirements` is ever populated"
+  - "src/lib/clients/lens-writer-constraints.ts:189-197 — `confirmingWouldArmArticleBand`, the SECOND arming predicate (ENG-317, PR #624), beside `confirmingWouldArmRequirements`"
+  - "src/lib/automation/pipeline.ts:1766-1940 — the armed validate → repair → re-validate arm (gate at :1784). Its terminal throws were removed by ENG-326 (PR #596); every path now records a status and saves the piece"
   - "src/lib/content/article-requirements.ts:235-238 — readerFacingProseIsPreserved, the acceptance predicate"
   - "ENG-326 (shipped 2026-08-17, PR #596) — the fix; see an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md"
 ---
@@ -55,7 +56,7 @@ and puts their stated numbers in the boxes. It exists for a measured reason, sta
 words while their confirmed constraint said 25, so the enforcement loop was actively rewriting their
 prose to *violate* the client's own guidance.
 
-`prefillFromExtraction` (`src/lib/clients/lens-writer-constraints.ts:833`) lets those stated limits
+`prefillFromExtraction` (`src/lib/clients/lens-writer-constraints.ts:893`) lets those stated limits
 outrank the lens regex extraction. For Daman it worked exactly as designed: the paragraph-words box
 pre-filled with **48**, from a real §15 line — *no paragraph exceeds 48 words*. Correctly read,
 correctly attributed, correctly displayed. The comment beside it is even right on its own terms:
@@ -63,6 +64,11 @@ correctly attributed, correctly displayed. The comment beside it is even right o
 > It still only PRE-FILLS. Nothing here is in force until a person confirms it.
 
 **That sentence is true about the value. It is false about the mode.**
+
+And since ENG-317 the same pre-fill fills a SECOND switch: `articleMinWords` / `articleMaxWords`
+from the client's stated §15 (`:923-924`). It refuses a house default for them, for this doc's
+reason — "filling one in would hold a client to a word cap they never agreed to, on a gate that
+refuses publishing" (`:920-922`).
 
 ## What happened
 
@@ -96,12 +102,17 @@ connected them.
 `opening_summary_enabled`, `opening_summary_bullet_count`, `opening_summary_max_words_per_bullet`
 and `research_posture` together, from one button, in one request.
 
+Since ENG-317 (PR #624, 2026-08-20) that same request also carries `article_min_words`,
+`article_max_words` and — when the page threads it — `target_article_words`
+(`WriterConstraintsCard.tsx:702-724`). One button now writes THREE independently-read groups, two
+of which are arming switches. The mechanism below is unchanged; the count is not.
+
 **2. The reader treats those five as one all-or-nothing group.** `readConfirmationFromRow`
-(`src/lib/clients/lens-writer-constraints.ts:687-823`) collects them into `migratedValues` and
+(`src/lib/clients/lens-writer-constraints.ts:747-883`) collects them into `migratedValues` and
 branches on the *group*, not the members: all five NULL → `confirmationCoverage: 'legacy'`; all five
 present and well-typed → `'complete'`; mixed → **throws**.
 
-**3. `complete` coverage populates `articleRequirements`** — `lens-writer-constraints.ts:637-640`:
+**3. `complete` coverage populates `articleRequirements`** — `lens-writer-constraints.ts:697-700`:
 
 ```ts
 if (parsed.confirmationCoverage === 'complete') {
@@ -113,7 +124,7 @@ if (parsed.confirmationCoverage === 'complete') {
 Nothing else in the file sets that field.
 
 **4. The pipeline gates an entire enforcement arm on that field being truthy** —
-`src/lib/automation/pipeline.ts:1769`:
+`src/lib/automation/pipeline.ts:1784`:
 
 ```ts
 if (isScalarArticleTextFormat && writerConstraints.articleRequirements) {
@@ -219,16 +230,16 @@ per direction."** The article-requirements arm had no test of a repair actually 
 
 Two conditions kept it invisible:
 
-- **No stated coupling.** Nothing on the card, in the route, or at `lens-writer-constraints.ts:637-640`
+- **No stated coupling.** Nothing on the card, in the route, or at `lens-writer-constraints.ts:697-700`
   says "populating these five fields switches on a checker that can discard articles." The coupling is
-  visible only by reading `pipeline.ts:1769` and asking what sets its predicate.
+  visible only by reading `pipeline.ts:1784` and asking what sets its predicate.
 - **No production signal.** With zero armed rows fleet-wide, every test, dogfood and production run
   took the `legacy` branch. **The arm was green because it was unreachable, not because it worked.**
 
 ### The mitigation, and why it was surgical
 
 The revert set only the five migrated fields back to NULL on the affected lens version. Coverage falls
-back to `legacy`, `articleRequirements` is never populated, `pipeline.ts:1769` is false, the arm is
+back to `legacy`, `articleRequirements` is never populated, `pipeline.ts:1784` is false, the arm is
 dark again.
 
 What survived, deliberately:
@@ -236,7 +247,7 @@ What survived, deliberately:
 - **The confirmation timestamp**, still 07:04:10. The operator's attestation is real and was not
   erased; that timestamp plus the original four voice rules is exactly a valid legacy confirmation.
 - **The article word band (600/800) and the sentence cap (20).** The band is read as its own
-  independent group and rides on any coverage including legacy — `lens-writer-constraints.ts:631-636`
+  independent group and rides on any coverage including legacy — `lens-writer-constraints.ts:691-696`
   says so, with the reason: making the band wait for a `complete` confirmation would silently check
   nothing.
 
@@ -255,7 +266,7 @@ As it stood on the morning of the incident (**since reconciled** — see below):
 | Check itself throws | no catch — it ends the run | outer catch records `judge_failed` and publishes |
 | Cost of a bad hour | An article | A record |
 
-The §15 block states its own contract at `pipeline.ts:1943-1946` (its middle clause was rewritten by
+The §15 block states its own contract at `pipeline.ts:1958-1961` (its middle clause was rewritten by
 ENG-326, once the other arm stopped throwing):
 
 > NOTHING IN THIS BLOCK MAY END THE RUN (R11). The article-requirements arm above now shares that
@@ -312,6 +323,21 @@ remaining two were deliberately not:
 - **Not taken — decoupling arming from the field's presence.** The switch remains a presence, and is
   now handled at the point of consent instead: the card discloses what confirming starts enforcing and
   takes a separate acknowledgment before newly arming a client.
+
+  **ENG-317 (PR #624, 2026-08-20) ran the same play a second time on this card**, which is the
+  strongest evidence the rule holds: the confirmed word band is its own switch, so it got its own
+  predicate (`confirmingWouldArmArticleBand`) and its own second tick, stacked rather than merged —
+  *"Two consequences, two ticks. Folding the band into the structure acknowledgment would put one
+  checkbox in front of two different behaviours, which is how a consent prompt becomes a formality"*
+  (`WriterConstraintsCard.tsx:418-420`). The same PR **deleted** the consequence panel's blanket
+  "and nothing is blocked from publishing", because a confirmed band falsifies it, and kept the band
+  *suggestion* outside the draft so an unrelated confirm cannot write a band nobody chose.
+
+  The operator runbook for this button, `docs/runbooks/writer-constraints-confirmation.md`, said
+  confirming "never gates anything" until 2026-08-21 — false for the structure checker since this
+  incident and for the word band since ENG-317. It was corrected in the same change that added this
+  paragraph; its "which clients are confirmed" SQL now carries a scope note saying it answers yes/no
+  only and cannot tell `legacy` from `complete`, nor say which clients have a band armed.
 
 **The protocol is retired.** "Do not press Confirm constraints on any client" no longer applies —
 Daman Markets was deliberately re-armed on 2026-08-17 at 17:45 UTC, with the migration applied to
