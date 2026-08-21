@@ -1,4 +1,5 @@
 import {
+  DASHSCOPE_FLASH_TTS_MODEL,
   ILMU_TTS_MODEL,
   STUDIO_CLONE_LIMITS,
   getVoiceModel,
@@ -6,11 +7,12 @@ import {
 import { chunkTextForTTS, concatenateWavBuffers, parsePcmWav, wavDurationSec } from './audio-utils'
 import { synthesizeCloneSpeech } from './dashscope-tts'
 import { synthesizeSpeech as synthesizeDashscopeSpeech } from './dashscope-tts'
+import type { QwenTTSVoice } from './dashscope-tts'
 import { ilmuSynthesize } from './ilmu-tts'
 
 export type ResolvedStudioVoice =
   | { type: 'stock'; voiceId: string }
-  | { type: 'dashscope'; voiceId: string; model: string }
+  | { type: 'dashscope'; voiceId: QwenTTSVoice; model: typeof DASHSCOPE_FLASH_TTS_MODEL }
   | { type: 'clone'; dashscopeVoiceId: string; model: string }
 
 export interface StudioSynthesisResult {
@@ -37,6 +39,8 @@ const SAFE_ERROR_MESSAGES: Record<StudioVoiceSynthesisErrorCode, string> = {
   TIMEOUT: 'Voice synthesis timed out.',
   PROVIDER: 'Voice synthesis failed.',
 }
+
+const DASHSCOPE_STOCK_CHUNK_CHARS = 600
 
 /** A stable, provider-neutral error Task 5 can classify and refund safely. */
 export class StudioVoiceSynthesisError extends Error {
@@ -124,7 +128,11 @@ export async function synthesizeStudioVoice(
   }
 
   if (voice.type === 'dashscope') {
-    const providerMaxChars = getVoiceModel(voice.model)?.providerMaxChars ?? 600
+    const model = getVoiceModel(voice.model)
+    if (voice.model !== DASHSCOPE_FLASH_TTS_MODEL || model?.provider !== 'dashscope') {
+      throw new StudioVoiceSynthesisError('PROVIDER')
+    }
+    const providerMaxChars = Math.min(model.providerMaxChars, DASHSCOPE_STOCK_CHUNK_CHARS)
     const audio = await synthesizeWavChunks(
       chunkTextForTTS(text, providerMaxChars),
       deadlineMs,

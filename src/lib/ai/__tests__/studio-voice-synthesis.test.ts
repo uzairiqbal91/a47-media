@@ -26,6 +26,7 @@ vi.mock('../ilmu-tts', () => ({ ilmuSynthesize: mockIlmuSynthesis }))
 import {
   StudioVoiceSynthesisError,
   synthesizeStudioVoice,
+  type ResolvedStudioVoice,
 } from '../studio-voice-synthesis'
 import {
   chunkTextForTTS,
@@ -45,7 +46,7 @@ const DASHSCOPE = {
   type: 'dashscope' as const,
   voiceId: 'Neil',
   model: 'qwen3-tts-flash',
-}
+} satisfies ResolvedStudioVoice
 
 function writeFourCc(bytes: Uint8Array, offset: number, value: string) {
   for (let index = 0; index < 4; index++) bytes[offset + index] = value.charCodeAt(index)
@@ -301,6 +302,21 @@ describe('synthesizeStudioVoice', () => {
       contentType: 'audio/wav',
       providerModel: 'qwen3-tts-flash',
     })
+  })
+
+  it('rejects a non-Flash DashScope model before a provider request', async () => {
+    const malformedVoice = {
+      type: 'dashscope',
+      voiceId: 'Neil',
+      model: 'ilmu-tts-v2',
+    } as unknown as ResolvedStudioVoice
+
+    const error = await synthesizeStudioVoice('x'.repeat(1_000), malformedVoice, Date.now() + 30_000)
+      .catch((caught) => caught)
+
+    expectStudioError(error, 'PROVIDER')
+    expect(mockDashscopeSynthesis).not.toHaveBeenCalled()
+    expect((error as Error).message).not.toMatch(/ilmu|Neil|1_000/i)
   })
 
   it('translates DashScope aborts into a controlled timeout', async () => {
