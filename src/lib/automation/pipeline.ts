@@ -128,7 +128,12 @@ import { synthesizeAudio, buildAudioFileMetadata } from '@/lib/audio/synthesize-
 // (ENG-179) — it is only needed at render time, and keeping it here would leave one more await on
 // the chat turn for no benefit.
 import { CAROUSEL_FORMATS } from '@/lib/wizard/format-config'
-import { readFormatIntent, clampSlideCount, operatorDirectionBlock } from '@/lib/content/format-intent'
+import {
+  readFormatIntent,
+  clampSlideCount,
+  operatorDirectionBlock,
+  CRAFT_PRECEDENCE_SENTENCE,
+} from '@/lib/content/format-intent'
 import { blogPostOutputSchema } from '@/types/text-content'
 import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/content/slop/enforce-constraints'
 import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
@@ -520,7 +525,7 @@ ${brandContext ? `\n${brandContext}\n` : ''}
 Output Format Specification:
 **FORMAT TYPE: ${formatType.toUpperCase()}** (Generate ${formatType}_structure in your response)
 Format Name: ${format.spec_name}
-Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${storyboardIntent?.instructions ? `\nOperator Direction (how to write it — follow this): ${storyboardIntent.instructions}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
+Category: ${format.format}${storyboardIntent?.description ? `\nRequested Format: ${storyboardIntent.description}` : ''}${storyboardIntent?.instructions ? `\nOperator Direction (how to write it — follow this): ${storyboardIntent.instructions} ${CRAFT_PRECEDENCE_SENTENCE}` : ''}${targetLength ? `\nTarget Length: ${targetLength}` : ''}
 Detailed Specs: ${JSON.stringify(specDetails, null, 2)}
 
 IMPORTANT: Based on the FORMAT TYPE above, generate the appropriate format-specific structure:

@@ -13,6 +13,8 @@
  * intent (unchanged pipeline).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { INTENT_BOUNDS } from '@/lib/content/format-intent'
+import { getFreeformTextMaxTokens, FREEFORM_TEXT_MAX_TOKENS_CEILING } from '@/lib/ai/text-prompts'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
@@ -253,7 +255,15 @@ describe('generate_full_pipeline — free-form format (#369)', () => {
     // Description bounded (it is stamped into runs.metadata and replayed into
     // prompts); words capped so the prompt's target never exceeds the token budget.
     expect(arg.formatIntent?.description).toHaveLength(1000)
-    expect(arg.formatIntent?.words).toBe(9000)
+    expect(arg.formatIntent?.words).toBe(INTENT_BOUNDS.maxWords)
+
+    // The bound is only worth anything if the clamped value is one the writer can actually be
+    // PAID to produce. This used to read `toBe(9000)` beside a comment asserting exactly that
+    // property, with nothing checking it — and 9,000 was a literal chosen against a token budget
+    // that has since been re-derived (ENG-366/ENG-390). Assert the property, not the number.
+    expect(getFreeformTextMaxTokens(arg.formatIntent!.words!)).toBeLessThanOrEqual(
+      FREEFORM_TEXT_MAX_TOKENS_CEILING,
+    )
   })
 
   it('clamps an absurd slide target at intake', async () => {
