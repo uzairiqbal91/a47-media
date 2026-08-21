@@ -109,10 +109,29 @@ async function fetchText(url: string, maxBytes: number): Promise<string> {
   })
   if (!response.ok) throw new Error(`Fetch failed (${response.status}) for ${url}`)
 
-  const buffer = Buffer.from(await response.arrayBuffer())
-  // Truncate rather than OOM. A page over the cap still yields its <head>, which is where most
-  // of the brand signal is anyway.
-  return buffer.subarray(0, maxBytes).toString('utf8')
+  const reader = response.body?.getReader()
+  if (!reader) throw new Error(`Fetch returned no body for ${url}`)
+
+  const chunks: Uint8Array[] = []
+  let collectedBytes = 0
+  while (collectedBytes < maxBytes) {
+    const { done, value } = await reader.read()
+    if (done) break
+
+    const remaining = maxBytes - collectedBytes
+    const accepted = value.byteLength <= remaining ? value : value.subarray(0, remaining)
+    chunks.push(accepted)
+    collectedBytes += accepted.byteLength
+
+    if (accepted.byteLength < value.byteLength || collectedBytes >= maxBytes) {
+      await reader.cancel()
+      break
+    }
+  }
+
+  // Truncate rather than reject. A page over the cap still yields its <head>, which is where most
+  // of the brand signal is anyway, without first buffering the complete response.
+  return Buffer.concat(chunks, collectedBytes).toString('utf8')
 }
 
 async function fetchStylesheets($: cheerio.CheerioAPI, pageUrl: string): Promise<string> {

@@ -90,16 +90,21 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   const { data: kit } = await service
     .from('brand_kits')
-    .select('id, client_workspace_id')
+    .select('id, client_workspace_id, publisher_id')
     .eq('id', brandKitId)
     .maybeSingle()
 
   if (!kit) return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
 
-  const clientWorkspaceId = (kit as { client_workspace_id: string | null }).client_workspace_id
+  const scopedKit = kit as { client_workspace_id: string | null; publisher_id: string | null }
+  const clientWorkspaceId = scopedKit.client_workspace_id
   if (clientWorkspaceId) {
     const actor = await resolveWorkspaceActor(clientWorkspaceId, user.id)
     if (!actor.ok) return workspaceActorErrorResponse(actor)
+  } else if (scopedKit.publisher_id !== user.id) {
+    // Legacy personal kits predate workspace scoping. The service client bypasses RLS, so retain
+    // the old publisher ownership boundary here and conceal whether a cross-user kit exists.
+    return NextResponse.json({ error: 'Brand kit not found' }, { status: 404 })
   }
 
   const outcome = await withAdvisoryLock(

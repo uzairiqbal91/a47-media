@@ -55,7 +55,10 @@ function request(body: unknown) {
   })
 }
 
-function makeService(opts: { visualIdentity?: unknown } = {}) {
+function makeService(opts: {
+  visualIdentity?: unknown
+  kit?: { client_workspace_id: string | null; publisher_id: string | null } | null
+} = {}) {
   const inserts: Array<{ table: string; payload: Record<string, unknown> }> = []
   const updates: Array<{ table: string; payload: Record<string, unknown> }> = []
   const client = {
@@ -71,7 +74,12 @@ function makeService(opts: { visualIdentity?: unknown } = {}) {
       query.limit = () => query
       query.maybeSingle = async () => {
         if (table === 'brand_kits' && selected.includes('client_workspace_id')) {
-          return { data: { id: KIT, client_workspace_id: WS }, error: null }
+          return {
+            data: opts.kit === null
+              ? null
+              : { id: KIT, ...(opts.kit ?? { client_workspace_id: WS, publisher_id: null }) },
+            error: null,
+          }
         }
         if (table === 'brand_kits' && selected.includes('visual_identity')) {
           return { data: { visual_identity: opts.visualIdentity ?? null }, error: null }
@@ -206,6 +214,58 @@ describe('POST brand-kit ingest', () => {
       }),
     })
     expect(svc.updates.some((update) => update.table === 'brand_kits')).toBe(false)
+  })
+
+  it('allows the owner of a legacy personal kit to ingest it', async () => {
+    const svc = makeService({
+      kit: { client_workspace_id: null, publisher_id: USER },
+    })
+    serviceMock.mockReturnValue(svc.client)
+    extractWebsiteBrandMock.mockResolvedValue({
+      url: 'https://brand.example',
+      title: 'Brand',
+      description: null,
+      colors: [],
+      fonts: [],
+      logoUrl: null,
+      tokens: {},
+      extracted_at: '2026-08-21T00:00:00.000Z',
+    })
+
+    const res = await POST(request({ sourceType: 'website', sourceRef: 'brand.example' }), { params })
+
+    expect(res.status).toBe(200)
+    expect(resolveWorkspaceActorMock).not.toHaveBeenCalled()
+    expect(svc.inserts).toContainEqual(expect.objectContaining({ table: 'brand_kit_ingest_runs' }))
+  })
+
+  it('conceals another user\'s legacy personal kit before making writes', async () => {
+    const svc = makeService({
+      kit: { client_workspace_id: null, publisher_id: 'another-user' },
+    })
+    serviceMock.mockReturnValue(svc.client)
+
+    const res = await POST(request({ sourceType: 'website', sourceRef: 'brand.example' }), { params })
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Brand kit not found' })
+    expect(resolveWorkspaceActorMock).not.toHaveBeenCalled()
+    expect(svc.inserts).toHaveLength(0)
+    expect(svc.updates).toHaveLength(0)
+    expect(extractWebsiteBrandMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects an unscoped ownerless kit before making writes', async () => {
+    const svc = makeService({
+      kit: { client_workspace_id: null, publisher_id: null },
+    })
+    serviceMock.mockReturnValue(svc.client)
+
+    const res = await POST(request({ sourceType: 'website', sourceRef: 'brand.example' }), { params })
+
+    expect(res.status).toBe(404)
+    expect(svc.inserts).toHaveLength(0)
+    expect(svc.updates).toHaveLength(0)
   })
 
   it('keeps Instagram gated on Apify config', async () => {

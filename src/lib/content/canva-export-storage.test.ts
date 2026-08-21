@@ -28,7 +28,7 @@ function makeClient(overrides?: {
 }
 
 describe('storeCanvaPptxExport', () => {
-  it('uploads the PPTX to a workspace-scoped hash path and returns a signed URL', async () => {
+  it('uploads the PPTX to a workspace-scoped export-instance path and returns a signed URL', async () => {
     const storage = makeClient()
     const result = await storeCanvaPptxExport({
       serviceClient: storage.client,
@@ -42,7 +42,7 @@ describe('storeCanvaPptxExport', () => {
 
     expect(storage.from).toHaveBeenCalledWith(CANVA_EXPORT_BUCKET)
     expect(storage.upload).toHaveBeenCalledWith(
-      expect.stringMatching(/^workspace-1\/content-outputs\/output-1\/render-variants\/variant-1\/[a-f0-9]{64}\.pptx$/),
+      expect.stringMatching(/^workspace-1\/content-outputs\/output-1\/render-variants\/variant-1\/[0-9a-f-]{36}-[a-f0-9]{16}\.pptx$/),
       Buffer.from('pptx'),
       { contentType: CANVA_EXPORT_MIME_TYPE, upsert: false },
     )
@@ -59,10 +59,19 @@ describe('storeCanvaPptxExport', () => {
     })
   })
 
-  it('reuses an existing identical hash object before signing it', async () => {
-    const storage = makeClient({ uploadError: { message: 'The resource already exists', statusCode: 409 } })
-    const result = await storeCanvaPptxExport({
-      serviceClient: storage.client,
+  it('gives identical exports independent storage lifecycles', async () => {
+    const firstStorage = makeClient()
+    const secondStorage = makeClient()
+    const first = await storeCanvaPptxExport({
+      serviceClient: firstStorage.client,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'output-1',
+      variantId: 'variant-1',
+      filename: 'deck.pptx',
+      pptx: Buffer.from('pptx'),
+    })
+    const second = await storeCanvaPptxExport({
+      serviceClient: secondStorage.client,
       workspaceId: 'workspace-1',
       contentOutputId: 'output-1',
       variantId: 'variant-1',
@@ -70,8 +79,23 @@ describe('storeCanvaPptxExport', () => {
       pptx: Buffer.from('pptx'),
     })
 
-    expect(result.downloadUrl).toBe('https://storage.example/signed')
-    expect(storage.createSignedUrl).toHaveBeenCalled()
+    expect(first.storagePath).not.toBe(second.storagePath)
+    expect(first.storagePath).toMatch(/-[a-f0-9]{16}\.pptx$/)
+    expect(second.storagePath).toMatch(/-[a-f0-9]{16}\.pptx$/)
+  })
+
+  it('does not sign a colliding export-instance path after an upload conflict', async () => {
+    const storage = makeClient({ uploadError: { message: 'The resource already exists', statusCode: 409 } })
+    await expect(storeCanvaPptxExport({
+      serviceClient: storage.client,
+      workspaceId: 'workspace-1',
+      contentOutputId: 'output-1',
+      variantId: 'variant-1',
+      filename: 'deck.pptx',
+      pptx: Buffer.from('pptx'),
+    })).rejects.toMatchObject({ category: 'upload_failed' } satisfies Partial<CanvaExportStorageError>)
+
+    expect(storage.createSignedUrl).not.toHaveBeenCalled()
   })
 
   it('rejects a PPTX above 50 MiB before uploading', async () => {

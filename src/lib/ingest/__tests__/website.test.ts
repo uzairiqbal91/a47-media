@@ -21,14 +21,30 @@ import { extractWebsiteBrand } from '../website'
 const PAGE = 'https://purehealth.ae'
 
 function html(body: string) {
-  return {
-    ok: true,
+  return new Response(body, {
     status: 200,
-    headers: new Headers({ 'content-type': 'text/html' }),
-    arrayBuffer: async () => {
-      const b = Buffer.from(body)
-      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)
+    headers: { 'content-type': 'text/html' },
+  })
+}
+
+function streamedHtml(chunks: string[]) {
+  const encoded = chunks.map((chunk) => new TextEncoder().encode(chunk))
+  let index = 0
+  const cancel = vi.fn()
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const chunk = encoded[index++]
+      if (chunk) controller.enqueue(chunk)
+      else controller.close()
     },
+    cancel,
+  })
+  return {
+    response: new Response(body, {
+      status: 200,
+      headers: { 'content-type': 'text/html' },
+    }),
+    cancel,
   }
 }
 
@@ -244,11 +260,32 @@ describe('extractWebsiteBrand', () => {
   })
 
   it('truncates an oversized page instead of OOMing on it', async () => {
-    const huge = `<style>.a{color:#abcdef}</style>` + 'x'.repeat(5 * 1024 * 1024)
-    safeFetchMock.mockResolvedValueOnce(html(huge))
+    const streamed = streamedHtml([
+      `<style>.a{color:#abcdef}</style>${'x'.repeat(2 * 1024 * 1024)}`,
+      'this chunk must never be read',
+    ])
+    safeFetchMock.mockResolvedValueOnce(streamed.response)
 
     const brand = await extractWebsiteBrand(PAGE)
 
     expect(brand.colors).toContain('#abcdef')
+    expect(streamed.cancel).toHaveBeenCalledOnce()
+  })
+
+  it('caps and cancels oversized stylesheets while retaining their prefix', async () => {
+    const page = html('<link rel="stylesheet" href="/theme.css">')
+    const stylesheet = streamedHtml([
+      `.brand { color: #123456; }${'x'.repeat(1024 * 1024)}`,
+      '.unread { color: #abcdef; }',
+    ])
+    safeFetchMock
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce(stylesheet.response)
+
+    const brand = await extractWebsiteBrand(PAGE)
+
+    expect(brand.colors).toContain('#123456')
+    expect(brand.colors).not.toContain('#abcdef')
+    expect(stylesheet.cancel).toHaveBeenCalledOnce()
   })
 })

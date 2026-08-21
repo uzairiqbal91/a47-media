@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 export const CANVA_EXPORT_BUCKET = 'content-exports'
 export const CANVA_EXPORT_MAX_BYTES = 50 * 1024 * 1024
@@ -56,10 +56,6 @@ export interface StoredCanvaPptxExport {
   signDurationMs: number
 }
 
-function isAlreadyExists(error: { message?: string; statusCode?: string | number }): boolean {
-  return String(error.statusCode ?? '') === '409' || /already exists|duplicate/i.test(error.message ?? '')
-}
-
 export async function storeCanvaPptxExport(params: StoreCanvaPptxExportParams): Promise<StoredCanvaPptxExport> {
   const pptx = Buffer.isBuffer(params.pptx) ? params.pptx : Buffer.from(params.pptx)
   if (pptx.length > CANVA_EXPORT_MAX_BYTES) throw new CanvaExportTooLargeError(pptx.length)
@@ -71,7 +67,7 @@ export async function storeCanvaPptxExport(params: StoreCanvaPptxExportParams): 
     params.contentOutputId,
     'render-variants',
     params.variantId,
-    `${hash}.pptx`,
+    `${randomUUID()}-${hash.slice(0, 16)}.pptx`,
   ].join('/')
 
   const bucket = params.serviceClient.storage.from(CANVA_EXPORT_BUCKET)
@@ -81,7 +77,7 @@ export async function storeCanvaPptxExport(params: StoreCanvaPptxExportParams): 
     upsert: false,
   })
   const uploadDurationMs = Date.now() - uploadStartedAt
-  if (uploadError && !isAlreadyExists(uploadError)) {
+  if (uploadError) {
     throw new CanvaExportStorageError(uploadError.message ?? 'Canva export upload failed', 'upload_failed')
   }
 
