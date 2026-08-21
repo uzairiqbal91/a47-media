@@ -20,14 +20,43 @@ const MAX_RETRIES = 3
 const RETRY_BASE_DELAY_MS = 1000
 const STREAMING_WAV_SIZE_FLOOR = 0x7fff0000
 
-class DashScopeTtsRequestError extends Error {}
+export interface DashScopeTtsDiagnostic {
+  stage: 'synthesis' | 'synthesis-response' | 'audio-download' | 'transport'
+  status: number | null
+  code: string | null
+  requestId: string | null
+  host?: string | null
+  transportCode?: string | null
+}
+
+export class DashScopeTtsRequestError extends Error {
+  constructor(message: string, public readonly diagnostic: DashScopeTtsDiagnostic) {
+    super(message)
+  }
+}
 
 function safeProviderIdentifier(value: unknown): string | null {
   if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(value)) return null
   return value
 }
 
-function rejectionMetadata(stage: 'synthesis' | 'audio-download', status: number, body?: string) {
+function safeUrlHost(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  try {
+    const hostname = new URL(value).hostname
+    return /^[A-Za-z0-9.-]{1,253}$/.test(hostname) ? hostname : null
+  } catch {
+    return null
+  }
+}
+
+function safeTransportCode(error: unknown): string | null {
+  const record = typeof error === 'object' && error !== null ? error as Record<string, unknown> : null
+  const cause = typeof record?.cause === 'object' && record.cause !== null ? record.cause as Record<string, unknown> : null
+  return safeProviderIdentifier(cause?.code) ?? safeProviderIdentifier(record?.code)
+}
+
+function rejectionMetadata(stage: DashScopeTtsDiagnostic['stage'], status: number, body?: string): DashScopeTtsDiagnostic {
   let payload: unknown = null
   if (body) {
     try { payload = JSON.parse(body) } catch { /* non-JSON error bodies have no safe structured fields */ }
@@ -300,15 +329,24 @@ async function synthesizeTTS(
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
       const requestSignal = deadlineSignal()
-      const response = await fetch(DASHSCOPE_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(requestBody),
-        ...(requestSignal ? { signal: requestSignal } : {}),
-      })
+      let response: Response
+      try {
+        response = await fetch(DASHSCOPE_ENDPOINT, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(requestBody),
+          ...(requestSignal ? { signal: requestSignal } : {}),
+        })
+      } catch (error) {
+        const name = typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : ''
+        if (name === 'AbortError' || name === 'TimeoutError') throw error
+        throw new DashScopeTtsRequestError('DashScope synthesis connection failed.', {
+          stage: 'transport', status: null, code: null, requestId: null, transportCode: safeTransportCode(error),
+        })
+      }
 
       if (!response.ok) {
         const errorBody = await response.text().catch(() => '')
@@ -316,27 +354,43 @@ async function synthesizeTTS(
           `[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`,
           rejectionMetadata('synthesis', response.status, errorBody),
         )
-        throw new DashScopeTtsRequestError(`DashScope API error ${response.status}`)
+        throw new DashScopeTtsRequestError(`DashScope API error ${response.status}`, rejectionMetadata('synthesis', response.status, errorBody))
       }
 
       const data = await response.json()
       const audioUrl = data?.output?.audio?.url
 
       if (!audioUrl) {
-        throw new Error('DashScope response missing audio URL')
+        // A 200 with no audio URL is still a provider failure. The response can
+        // contain user-controlled text, so extract only its structured request ID.
+        console.error(
+          `[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`,
+          rejectionMetadata('synthesis-response', response.status, JSON.stringify(data)),
+        )
+        throw new DashScopeTtsRequestError('DashScope response missing audio URL', rejectionMetadata('synthesis-response', response.status, JSON.stringify(data)))
       }
 
       // Download the WAV binary immediately before URL expires
       const downloadSignal = deadlineSignal()
-      const audioResponse = downloadSignal
-        ? await fetch(audioUrl, { signal: downloadSignal })
-        : await fetch(audioUrl)
+      let audioResponse: Response
+      try {
+        audioResponse = downloadSignal
+          ? await fetch(audioUrl, { signal: downloadSignal })
+          : await fetch(audioUrl)
+      } catch (error) {
+        const name = typeof error === 'object' && error !== null && 'name' in error ? String(error.name) : ''
+        if (name === 'AbortError' || name === 'TimeoutError') throw error
+        throw new DashScopeTtsRequestError('DashScope audio download connection failed.', {
+          stage: 'audio-download', status: null, code: null,
+          requestId: safeProviderIdentifier(data?.request_id), host: safeUrlHost(audioUrl), transportCode: safeTransportCode(error),
+        })
+      }
       if (!audioResponse.ok) {
         console.error(
           `[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`,
           rejectionMetadata('audio-download', audioResponse.status),
         )
-        throw new DashScopeTtsRequestError(`Failed to download audio WAV: ${audioResponse.status}`)
+        throw new DashScopeTtsRequestError(`Failed to download audio WAV: ${audioResponse.status}`, rejectionMetadata('audio-download', audioResponse.status))
       }
 
       const audioBuffer = normalizeDashScopeStreamingWav(await audioResponse.arrayBuffer())
@@ -363,7 +417,9 @@ async function synthesizeTTS(
       }
       // Provider payloads may echo input or identifiers. Keep logs classifiable
       // without copying their text into a consumer-adjacent server log.
-      if (!(error instanceof DashScopeTtsRequestError)) {
+      if (error instanceof DashScopeTtsRequestError && error.diagnostic.status === null) {
+        console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`, error.diagnostic)
+      } else if (!(error instanceof DashScopeTtsRequestError)) {
         console.error(`[DashScope TTS] Attempt ${attempt + 1}/${MAX_RETRIES} failed.`)
       }
 

@@ -1159,21 +1159,15 @@ Why this sat undetected is itself documented:
 Studio for Malaysian BM / Manglish text-to-speech. Plan:
 [`docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md`](plans/2026-08-03-001-feat-ai-voice-studio-plan.md).
 
-### Billed per WORD, not per second
+### Billed per input character, not per second or word
 
-`calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` — **1 credit / 150 words**
-(≈1 credit/min), floor 1. The rate is **PER-MODEL config** (`wordsPerCredit`), never a
-platform constant.
+`calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` charges **1 credit per 1,500
+billable input characters**, rounded up with a floor of 1 credit. The rate is **per-model
+configuration**, never a platform constant.
 
-Count **SERVER-side** via **`billableWords`**:
-
-```
-billableWords = max(whitespace words, chars / MIN_CHARS_PER_BILLABLE_WORD)
-```
-
-Never `countWords` alone — a spaceless or CJK script is **one whitespace word**, and
-charging it 1 credit for a full-length synthesis let one caller drain the shared prepaid
-pool.
+Count billable input characters **server-side**. Character billing matches provider metering and
+prices scripts consistently across whitespace-delimited, spaceless, CJK, and mixed-language text;
+never derive the charge from a whitespace word count.
 
 ### `maxCharsFor` is DERIVED from the time budget, not ILMU's 10k limit
 

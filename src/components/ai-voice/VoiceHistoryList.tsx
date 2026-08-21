@@ -33,6 +33,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
         {generations.map((g) => {
           const downloadFormat = g.audio_format === 'wav' ? 'WAV' : 'MP3'
           const downloadExtension = downloadFormat.toLowerCase()
+          const characterCount = g.char_count ?? Array.from(g.input_text.trim()).length
           return (
           <li key={g.id} className="border border-editorial-rule rounded-md p-3 lg:p-4">
             <div className="flex items-start justify-between gap-3">
@@ -51,7 +52,7 @@ export function VoiceHistoryList({ generations, voices, onDelete, showHeading = 
               )}
             </div>
             <div className="mt-1 text-xs text-muted-foreground">
-              {g.voice_label ?? legacyVoiceLabel(g.voice_id)} · {g.word_count.toLocaleString()} words · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
+              {g.voice_label ?? legacyVoiceLabel(g.voice_id)} · {characterCount.toLocaleString()} characters · {g.credits_charged} credit{g.credits_charged === 1 ? '' : 's'}
               {g.duration_sec ? ` · ~${Math.round(g.duration_sec)}s` : ''}
               {' · '}
               {new Date(g.created_at).toLocaleString()}

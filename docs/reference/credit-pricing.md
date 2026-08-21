@@ -25,21 +25,22 @@ Authoritative source: `src/lib/credits/constants.ts` (`PRICING_TIERS`,
 
 ## Current supported products
 
-DashScope stock voices (`qwen3-tts-flash`) are pending account-linked calibration. They are not
-enabled or customer-priced until the manual Model Studio Singapore billing-console measurement is
-recorded in [dashscope-tts-pricing.md](dashscope-tts-pricing.md).
+DashScope stock voices (`qwen3-tts-flash`) use the same customer rate as ILMU: 1 credit per 1,500
+billable input characters, rounded up with a minimum 1-credit charge. Alibaba's
+Singapore/International list price is $0.10 per 10,000
+input characters, with free output audio; see [dashscope-tts-pricing.md](dashscope-tts-pricing.md).
 
 | Product | Current charge |
 |---|---|
 | AI Images — Seedream 5.0, Seedream 5.0 Pro, GPT Image 2 | 1 credit per generated image; GPT Image 2 is limited to one image per request, while Seedream supports up to four |
-| AI Voice — ILMU TTS v2 | 1 credit per 150 billable words, minimum 1 credit per generation |
-| Voice clone creation | 5 credits per clone; using the clone for voiceover retains the normal word-based AI Voice price |
+| AI Voice — stock or cloned voice | 1 credit per 1,500 billable input characters, rounded up; minimum 1 credit per generation |
+| Voice clone creation | 2 credits per clone; using the clone for voiceover retains the normal character-based AI Voice price |
 | Standard AI Video | 1 credit/output-second at 720p; 2 credits/output-second at 1080p |
 
 Authoritative sources:
 
 - Images: `src/lib/ai/ai-image-models.ts` (`IMAGE_CREDITS_PER_IMAGE`)
-- Voice: `src/lib/ai/ai-voice-models.ts` (`wordsPerCredit`, `calculateVoiceCreditCost()`)
+- Voice: `src/lib/ai/ai-voice-models.ts` (per-model character rate, `calculateVoiceCreditCost()`)
 - Voice clones: `src/lib/ai/voice-clones.ts` (`VOICE_CLONE_COST`)
 - Standard video: `src/lib/ai/ai-video-models.ts` (`calculateVideoCreditCost()`)
 

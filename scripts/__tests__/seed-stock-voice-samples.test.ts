@@ -24,6 +24,7 @@ describe('stock voice sample seeder preflight', () => {
       models: Array<{ id: string; provider: string; available: boolean }>,
     ) => void
     expect(() => assertAdapters([{ id: 'ilmu-tts-v2', provider: 'ilmu', available: true }])).not.toThrow()
+    expect(() => assertAdapters([{ id: 'qwen3-tts-flash', provider: 'dashscope', available: true }])).not.toThrow()
     expect(() => assertAdapters([{ id: 'future-tts', provider: 'future', available: true }]))
       .toThrow('No approved sample synthesizer for enabled provider: future')
     expect(getBucket).not.toHaveBeenCalled()

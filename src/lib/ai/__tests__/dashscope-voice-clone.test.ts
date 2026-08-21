@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   deleteDashScopeVoice,
+  DashScopeTtsRequestError,
   registerVoiceClone,
   synthesizeCloneSpeech,
   synthesizeSpeech,
@@ -295,6 +296,83 @@ describe('DashScope synthesis deadline compatibility', () => {
     )
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(providerMessage)
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('provider-1')
+  })
+
+  it('logs safe transport metadata when the synthesis connection fails', async () => {
+    const connectionError = Object.assign(new TypeError('secret network detail'), {
+      cause: { code: 'ENETUNREACH' },
+    })
+    const fetchMock = vi.fn().mockRejectedValue(connectionError)
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeCloneSpeech({
+      text: 'private input text',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs: Date.now() + 500,
+    })).rejects.toThrow(/\[dashscope-timeout\]/)
+
+    expect(console.error).toHaveBeenCalledWith(
+      '[DashScope TTS] Attempt 1/3 failed.',
+      {
+        stage: 'transport',
+        status: null,
+        code: null,
+        requestId: null,
+        transportCode: 'ENETUNREACH',
+      },
+    )
+    const logged = JSON.stringify(vi.mocked(console.error).mock.calls)
+    expect(logged).not.toContain('secret network detail')
+    expect(logged).not.toContain('private input text')
+    expect(logged).not.toContain('provider-1')
+  })
+
+  it('logs the request ID when DashScope returns no audio URL', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ output: {}, request_id: 'dashscope-request-456' }),
+    } as Response)
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeCloneSpeech({
+      text: 'Short test',
+      dashscopeVoiceId: 'provider-1',
+      deadlineMs: Date.now() + 500,
+    })).rejects.toThrow(/\[dashscope-timeout\]/)
+
+    expect(console.error).toHaveBeenCalledWith(
+      '[DashScope TTS] Attempt 1/3 failed.',
+      {
+        stage: 'synthesis-response',
+        status: 200,
+        code: null,
+        requestId: 'dashscope-request-456',
+      },
+    )
+  })
+
+  it('labels an audio-download connection failure without logging its signed URL', async () => {
+    const signedUrl = 'https://audio-download.example/private/signed-token'
+    const synthesisResponse = {
+        ok: true,
+        status: 200,
+        json: async () => ({ output: { audio: { url: signedUrl } }, request_id: 'dashscope-request-999' }),
+      } as Response
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(synthesisResponse).mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(synthesisResponse).mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValueOnce(synthesisResponse).mockRejectedValueOnce(new TypeError('fetch failed'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeCloneSpeech({
+      text: 'Short test', dashscopeVoiceId: 'provider-1',
+    })).rejects.toMatchObject({
+      diagnostic: {
+        stage: 'audio-download', status: null, code: null, requestId: 'dashscope-request-999', host: 'audio-download.example',
+      },
+    } satisfies Partial<DashScopeTtsRequestError>)
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain(signedUrl)
   })
 
   it('translates an opted-in fetch abort to a tagged timeout without retrying', async () => {

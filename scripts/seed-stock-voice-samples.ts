@@ -20,6 +20,7 @@ import {
   type VoiceModelConfig,
   type VoiceModelVoice,
 } from '../src/lib/ai/ai-voice-models'
+import { synthesizeSpeech } from '../src/lib/ai/dashscope-tts'
 import { ilmuSynthesize } from '../src/lib/ai/ilmu-tts'
 
 config({ path: '.env.local' })
@@ -31,6 +32,8 @@ const SAMPLE_BUCKET = 'voice-samples'
 
 const ILMU_SAMPLE_TEXT =
   'Selamat datang ke A47. This is a preview of my voice — boleh guna untuk narration, voiceover, semua pun ok.'
+const DASHSCOPE_SAMPLE_TEXT =
+  'Welcome to A47 News. Here is your daily briefing on the stories that matter most, delivered with clarity and insight.'
 
 interface StockVoiceSample {
   audio: ArrayBuffer
@@ -53,6 +56,23 @@ const SAMPLE_ADAPTERS: Partial<Record<StockVoiceProvider, SampleAdapter>> = {
         extension: 'mp3',
         sampleText: ILMU_SAMPLE_TEXT,
         instructionsPrompt: 'None — ILMU voices take no style instructions.',
+      }
+    },
+  },
+  dashscope: {
+    async synthesize(voice) {
+      const result = await synthesizeSpeech({
+        text: DASHSCOPE_SAMPLE_TEXT,
+        voice: voice.id,
+        model: 'qwen3-tts-flash',
+        deadlineMs: Date.now() + 60_000,
+      })
+      return {
+        audio: result.audioBuffer,
+        contentType: 'audio/wav',
+        extension: 'wav',
+        sampleText: DASHSCOPE_SAMPLE_TEXT,
+        instructionsPrompt: 'None — Qwen Flash stock voices take no style instructions.',
       }
     },
   },
@@ -83,8 +103,11 @@ export async function seedStockVoiceSamples() {
   if (!URL || !KEY) {
     throw new Error(`Missing ${PROD ? 'prod' : 'staging'} Supabase URL/key in .env.local`)
   }
-  if (!process.env.ILMU_API_KEY) {
+  if (models.some((model) => model.provider === 'ilmu') && !process.env.ILMU_API_KEY) {
     throw new Error('Missing ILMU_API_KEY in .env.local')
+  }
+  if (models.some((model) => model.provider === 'dashscope') && !process.env.DASHSCOPE_API_KEY) {
+    throw new Error('Missing DASHSCOPE_API_KEY in .env.local')
   }
 
   console.log(`Seeding ${models.length} enabled stock-voice provider(s) → ${URL} (${PROD ? 'PROD' : 'staging'})\n`)

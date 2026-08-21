@@ -868,9 +868,9 @@ function firedCounts(violations: readonly LensViolation[]) {
 }
 
 /**
- * Mirrors `billableWords` in `src/lib/ai/ai-voice-models.ts` (its MIN_CHARS_PER_BILLABLE_WORD),
- * replicated with this pointer rather than imported — the voice-billing module is the owner of
- * that rule and this seam must not couple to a billing module's exports (#542 review F11). A
+ * This content-quality rule intentionally remains independent of voice billing, which now meters
+ * raw input characters. Its word-like floor still prevents a spaceless or CJK body from
+ * collapsing the shrink guard without coupling this module to billing exports (#542 review F11). A
  * spaceless or CJK script is ONE whitespace token, so the plain split collapsed the shrink guard:
  * a gutted CJK body still counted "1 word before, 1 word after" and sailed past the ratio.
  */

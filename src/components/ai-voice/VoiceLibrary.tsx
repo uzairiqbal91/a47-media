@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
+import { VOICE_CLONE_COST, type StudioClonedVoice } from '@/lib/ai/voice-clones'
 
 const POLL_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const
 const PREVIEW_EVENT = 'a47:voice-preview'
@@ -455,7 +455,7 @@ export function VoiceLibrary({
           type="button"
           variant="ghost"
           onClick={() => onCreate()}
-          disabled={availableCredits !== null && availableCredits < 5}
+          disabled={availableCredits !== null && availableCredits < VOICE_CLONE_COST}
           className="min-h-[44px] px-3 text-primary"
         >
           <Plus className="mr-1.5 h-4 w-4" aria-hidden="true" /> New clone
@@ -468,8 +468,8 @@ export function VoiceLibrary({
       {!hasCards && (
         <div className="min-w-0 rounded-sm border border-border bg-card p-4">
           <p className="text-sm font-medium text-foreground">Create a reusable voice from a clear 10–60 second sample.</p>
-          <p className="mt-1 text-xs text-muted-foreground">Creation temporarily reserves 5 credits and charges them only after provider acceptance. Voiceover generation keeps its normal word price.</p>
-          {availableCredits !== null && availableCredits < 5 && (
+          <p className="mt-1 text-xs text-muted-foreground">Creation temporarily reserves {VOICE_CLONE_COST} credits and charges them only after provider acceptance. Voiceover generation keeps its normal word price.</p>
+          {availableCredits !== null && availableCredits < VOICE_CLONE_COST && (
             <p className="mt-2 text-xs text-destructive">
               Your current balance is {availableCredits}.{' '}
               <Link href="/dashboard/settings?tab=billing" className="font-medium underline underline-offset-2">
@@ -481,10 +481,10 @@ export function VoiceLibrary({
           <Button
             type="button"
             onClick={() => onCreate()}
-            disabled={availableCredits !== null && availableCredits < 5}
+            disabled={availableCredits !== null && availableCredits < VOICE_CLONE_COST}
             className="mt-3 min-h-[44px] w-full whitespace-normal sm:w-auto"
           >
-            Create your first voice — 5 credits
+            Create your first voice — {VOICE_CLONE_COST} credits
           </Button>
         </div>
       )}

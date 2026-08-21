@@ -6,7 +6,7 @@ import {
 } from '../voice-clones'
 
 describe('voice clone contract', () => {
-  it('charges five credits', () => expect(VOICE_CLONE_COST).toBe(5))
+  it('charges two credits', () => expect(VOICE_CLONE_COST).toBe(2))
 
   it('derives a legal stable provider name from at least 60 bits of clone identity', () => {
     const name = deriveCloneProviderName('123e4567-e89b-12d3-a456-426614174000')
@@ -85,6 +85,6 @@ describe('voice clone contract', () => {
     }, null)
 
     expect(mapped.errorCode).toBe('insufficient_credits')
-    expect(mapped.errorMessage).toBe('You need 5 credits to create a voice.')
+    expect(mapped.errorMessage).toBe('You need 2 credits to create a voice.')
   })
 })

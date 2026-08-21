@@ -5,7 +5,7 @@ import {
   getVoiceModel,
 } from './ai-voice-models'
 import { chunkTextForTTS, concatenateWavBuffers, parsePcmWav, wavDurationSec } from './audio-utils'
-import { synthesizeCloneSpeech } from './dashscope-tts'
+import { DashScopeTtsRequestError, synthesizeCloneSpeech } from './dashscope-tts'
 import { synthesizeSpeech as synthesizeDashscopeSpeech } from './dashscope-tts'
 import type { QwenTTSVoice } from './dashscope-tts'
 import { ilmuSynthesize } from './ilmu-tts'
@@ -31,6 +31,15 @@ export type StudioVoiceSynthesisErrorCode =
   | 'TIMEOUT'
   | 'PROVIDER'
 
+export interface ProviderDiagnostic {
+  stage: 'synthesis' | 'synthesis-response' | 'audio-download' | 'transport'
+  status: number | null
+  code: string | null
+  requestId: string | null
+  host?: string | null
+  transportCode?: string | null
+}
+
 const SAFE_ERROR_MESSAGES: Record<StudioVoiceSynthesisErrorCode, string> = {
   INPUT_LIMIT: 'The cloned-voice script is too long.',
   CHUNK_LIMIT: 'The cloned-voice script needs too many audio segments.',
@@ -44,7 +53,10 @@ const DASHSCOPE_STOCK_CHUNK_CHARS = 600
 
 /** A stable, provider-neutral error Task 5 can classify and refund safely. */
 export class StudioVoiceSynthesisError extends Error {
-  constructor(public readonly code: StudioVoiceSynthesisErrorCode) {
+  constructor(
+    public readonly code: StudioVoiceSynthesisErrorCode,
+    public readonly diagnostic?: ProviderDiagnostic,
+  ) {
     super(SAFE_ERROR_MESSAGES[code])
     this.name = 'StudioVoiceSynthesisError'
   }
@@ -61,6 +73,9 @@ function isTimeout(error: unknown): boolean {
 
 function audioError(error: unknown): StudioVoiceSynthesisError {
   if (error instanceof StudioVoiceSynthesisError) return error
+  if (error instanceof DashScopeTtsRequestError) {
+    return new StudioVoiceSynthesisError('PROVIDER', error.diagnostic)
+  }
   return new StudioVoiceSynthesisError(isTimeout(error) ? 'TIMEOUT' : 'PROVIDER')
 }
 

@@ -168,10 +168,10 @@ export function renderVoiceCosts(): string {
   return Object.values(AI_VOICE_MODELS)
     .filter((model) => model.available)
     .map((model) => {
-      const rate = model.wordsPerCredit
+      const rate = model.charsPerCredit
       if (rate === null) throw new Error(`Selectable voice model has no credit rate: ${model.id}`)
       const example = calculateVoiceCreditCost(model.id, rate)
-      return `- AI Voice (${model.name}): ${rate} words per credit (${rate} words cost ${example} ${example === 1 ? 'credit' : 'credits'})`
+      return `- AI Voice (${model.name}): ${rate.toLocaleString()} characters per credit (${rate.toLocaleString()} characters cost ${example} ${example === 1 ? 'credit' : 'credits'})`
     })
     .join('\n')
 }

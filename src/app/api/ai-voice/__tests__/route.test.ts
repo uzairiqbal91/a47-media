@@ -151,7 +151,7 @@ import {
   AI_VOICE_MODELS,
   DASHSCOPE_FLASH_TTS_MODEL,
   ILMU_TTS_MODEL,
-  billableWords,
+  billableCharacters,
   calculateVoiceCreditCost,
 } from '@/lib/ai/ai-voice-models'
 import { StudioVoiceSynthesisError } from '@/lib/ai/studio-voice-synthesis'
@@ -243,7 +243,6 @@ describe('POST /api/ai-voice', () => {
   it.each([
     ['Neil with the ILMU model', { type: 'stock', model: ILMU_TTS_MODEL, voiceId: 'Neil' }],
     ['voice_1 with the DashScope model', { type: 'stock', model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'voice_1' }],
-    ['an unpriced DashScope voice', { type: 'stock', model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'Neil' }],
   ])('rejects %s before inserting, charging, or synthesising', async (_name, voice) => {
     const res = await POST(req({ ...STOCK, voice }))
     expect(res.status).toBe(400)
@@ -252,13 +251,7 @@ describe('POST /api/ai-voice', () => {
     expect(mockStudioSynthesis).not.toHaveBeenCalled()
   })
 
-  it('routes an enabled DashScope stock voice and bills its measured model rate', async () => {
-    const dashscopeModel = AI_VOICE_MODELS[DASHSCOPE_FLASH_TTS_MODEL]
-    const original = {
-      available: dashscopeModel.available,
-      wordsPerCredit: dashscopeModel.wordsPerCredit,
-    }
-    Object.assign(dashscopeModel, { available: true, wordsPerCredit: 3 })
+  it('routes a DashScope stock voice and bills the approved model rate', async () => {
     mockStudioSynthesis.mockResolvedValue({
       audio: new ArrayBuffer(96_044),
       extension: 'wav',
@@ -267,54 +260,39 @@ describe('POST /api/ai-voice', () => {
       providerModel: DASHSCOPE_FLASH_TTS_MODEL,
     })
 
-    try {
-      const dashscopeStock = {
+    const dashscopeStock = {
         generationId: '33333333-3333-4333-8333-333333333333',
         text: 'One two three four five.',
         voice: { type: 'stock' as const, model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'Neil' },
       }
-      const res = await POST(req(dashscopeStock))
+    const res = await POST(req(dashscopeStock))
 
-      expect(res.status).toBe(200)
-      expect(mockStudioSynthesis).toHaveBeenCalledWith(
+    expect(res.status).toBe(200)
+    expect(mockStudioSynthesis).toHaveBeenCalledWith(
         dashscopeStock.text,
         { type: 'dashscope', voiceId: 'Neil', model: DASHSCOPE_FLASH_TTS_MODEL },
         expect.any(Number),
       )
-      expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: 2 }))
-      expect(inserted[0]).toMatchObject({
+    expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: 1 }))
+    expect(inserted[0]).toMatchObject({
         model: DASHSCOPE_FLASH_TTS_MODEL,
         voice_id: 'Neil',
         voice_label: 'Neil',
         word_count: 5,
-        credits_charged: 2,
-      })
-    } finally {
-      Object.assign(dashscopeModel, original)
-    }
+      credits_charged: 1,
+    })
   })
 
   it('uses the enabled DashScope model character limit before any spend', async () => {
-    const dashscopeModel = AI_VOICE_MODELS[DASHSCOPE_FLASH_TTS_MODEL]
-    const original = {
-      available: dashscopeModel.available,
-      wordsPerCredit: dashscopeModel.wordsPerCredit,
-    }
-    Object.assign(dashscopeModel, { available: true, wordsPerCredit: 3 })
-
-    try {
-      const res = await POST(req({
+    const res = await POST(req({
         ...STOCK,
         text: 'x'.repeat(601),
         voice: { type: 'stock', model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'Neil' },
       }))
-      expect(res.status).toBe(400)
-      expect(inserted).toEqual([])
-      expect(mockRpc).not.toHaveBeenCalled()
-      expect(mockStudioSynthesis).not.toHaveBeenCalled()
-    } finally {
-      Object.assign(dashscopeModel, original)
-    }
+    expect(res.status).toBe(400)
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
   })
 
   it('normalizes the deployed legacy stock request into the typed stock path', async () => {
@@ -585,24 +563,21 @@ describe('POST /api/ai-voice', () => {
   })
 
   // Covers AE5
-  it('bills on the SERVER count — a client-sent count is ignored', async () => {
+  it('bills on the SERVER character count — a client-sent word count is ignored', async () => {
     const text = Array.from({ length: 320 }, (_, i) => `kata${i}`).join(' ')
-    // The server bills `billableWords` = max(whitespace words, ceil(chars/6)), so
-    // compute the expectation the same way rather than hardcoding 320.
-    const expectedWords = billableWords(ILMU_TTS_MODEL, text)
-    const expectedCredits = calculateVoiceCreditCost(ILMU_TTS_MODEL, expectedWords)
+    const expectedCharacters = billableCharacters(text)
+    const expectedCredits = calculateVoiceCreditCost(ILMU_TTS_MODEL, expectedCharacters)
     await POST(req({ ...STOCK, text, wordCount: 1 }))
     expect(mockRpc).toHaveBeenCalledWith('deduct_credits', expect.objectContaining({ p_amount: expectedCredits }))
-    expect(inserted[0]).toMatchObject({ word_count: expectedWords, credits_charged: expectedCredits })
+    expect(inserted[0]).toMatchObject({ char_count: expectedCharacters, credits_charged: expectedCredits })
   })
 
-  // The spaceless-script hole, asserted end-to-end at the route.
-  it('does not let a spaceless script buy a full synthesis for one credit', async () => {
+  it('charges a spaceless script by its characters', async () => {
     const spaceless = 'x'.repeat(6_000)
     await POST(req({ ...STOCK, text: spaceless }))
     const charged = (mockRpc.mock.calls[0][1] as { p_amount: number }).p_amount
     expect(charged).toBeGreaterThan(1)
-    expect(charged).toBe(calculateVoiceCreditCost(ILMU_TTS_MODEL, billableWords(ILMU_TTS_MODEL, spaceless)))
+    expect(charged).toBe(calculateVoiceCreditCost(ILMU_TTS_MODEL, billableCharacters(spaceless)))
   })
 
   it('402 on insufficient credits, names the required amount, provider never called', async () => {
@@ -649,6 +624,26 @@ describe('POST /api/ai-voice', () => {
     expect(res.status).toBe(502)
     expect(mockRefund).toHaveBeenCalledWith(expect.anything(), STOCK.generationId, 'user-1', 1, 'provider')
     expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', error_code: 'provider' }))
+  })
+
+  it('logs safe clone-provider diagnostics at the route boundary', async () => {
+    mockStudioSynthesis.mockRejectedValue(new StudioVoiceSynthesisError('PROVIDER', {
+      stage: 'synthesis', status: 400, code: 'InvalidParameter.VoiceNotReady', requestId: 'dashscope-request-789',
+    }))
+    await POST(req(CLONE))
+    expect(console.error).toHaveBeenCalledWith(
+      `[ai-voice] generation ${CLONE.generationId} failed (provider)`,
+      { stage: 'synthesis', status: 400, code: 'InvalidParameter.VoiceNotReady', requestId: 'dashscope-request-789' },
+    )
+  })
+
+  it('labels an unstructured clone-provider failure as transport at the route boundary', async () => {
+    mockStudioSynthesis.mockRejectedValue(new Error('fetch failed: provider-voice-secret'))
+    await POST(req(CLONE))
+    expect(console.error).toHaveBeenCalledWith(
+      `[ai-voice] generation ${CLONE.generationId} failed (provider)`,
+      { stage: 'transport', status: null, code: null, requestId: null },
+    )
   })
 
   it('labels rejected WAV data as audio validation instead of transport', async () => {

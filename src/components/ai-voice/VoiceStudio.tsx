@@ -16,14 +16,15 @@ import {
   AI_VOICE_MODELS,
   ILMU_TTS_MODEL,
   STUDIO_CLONE_LIMITS,
-  billableWords,
+  billableCharacters,
+  countWords,
   calculateVoiceCreditCost,
   getVoiceModel,
   maxCharsFor,
   type AiVoiceGeneration,
   type VoiceWithSample,
 } from '@/lib/ai/ai-voice-models'
-import type { StudioClonedVoice, StudioVoiceSelection } from '@/lib/ai/voice-clones'
+import { VOICE_CLONE_COST, type StudioClonedVoice, type StudioVoiceSelection } from '@/lib/ai/voice-clones'
 
 const PREVIEW_EVENT = 'a47:voice-preview'
 
@@ -141,19 +142,18 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     () => [...pendingClones.values()].map(({ id, name }) => ({ id, name })),
     [pendingClones],
   )
-  const wordCount = useMemo(
-    () => selectedModel ? billableWords(selectedModel.id, text) : 0,
-    [selectedModel, text],
-  )
+  const wordCount = useMemo(() => countWords(text), [text])
+  const characterCount = useMemo(() => billableCharacters(text), [text])
+  const charsPerCredit = selectedModel?.charsPerCredit ?? null
   const hasPricedSelectedModel = selectedModel?.available === true
-    && typeof selectedModel.wordsPerCredit === 'number'
-    && selectedModel.wordsPerCredit > 0
+    && typeof charsPerCredit === 'number'
+    && charsPerCredit > 0
   const creditCost = hasPricedSelectedModel
-    ? wordCount > 0 ? calculateVoiceCreditCost(selectedModel.id, wordCount) : 0
+    ? characterCount > 0 ? calculateVoiceCreditCost(selectedModel.id, characterCount) : 0
     : null
   const trimmedLength = text.trim().length
   const overCap = trimmedLength > maxChars
-  const canSubmit = !submitting && selectedModel !== null && wordCount > 0 && !overCap
+  const canSubmit = !submitting && selectedModel !== null && characterCount > 0 && !overCap
 
   useEffect(() => {
     setClones(() => {
@@ -597,10 +597,10 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       <Button
         type="button"
         onClick={() => openCloneFromPicker()}
-        disabled={availableCredits !== null && availableCredits < 5}
+        disabled={availableCredits !== null && availableCredits < VOICE_CLONE_COST}
         className="min-h-[44px] w-full"
       >
-        <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New voice clone — 5 credits
+        <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New voice clone — {VOICE_CLONE_COST} credits
       </Button>
 
       <Tabs defaultValue={selection.type === 'clone' ? 'mine' : 'stock'}>
@@ -632,7 +632,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
         <h2 className="font-display text-xl font-medium text-foreground">New voiceover</h2>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
           {hasPricedSelectedModel
-            ? `Turn text into voice. 1 credit ≈ 1 minute (${selectedModel.wordsPerCredit} words).`
+            ? `Turn text into voice. 1 credit per ${charsPerCredit!.toLocaleString()} characters.`
             : 'Turn text into voice. Pricing is unavailable for this model.'}
         </p>
       </header>
@@ -677,7 +677,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
         />
         <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className={overCap ? 'text-destructive' : ''}>
-            {wordCount.toLocaleString()} words · {trimmedLength.toLocaleString()}/{maxChars.toLocaleString()} characters{overCap && ' — over the model limit'}
+            {wordCount.toLocaleString()} words · {characterCount.toLocaleString()}/{maxChars.toLocaleString()} billable characters{overCap && ' — over the model limit'}
           </span>
           <span data-testid="credit-cost" className="font-medium text-foreground">
             {creditCost === null

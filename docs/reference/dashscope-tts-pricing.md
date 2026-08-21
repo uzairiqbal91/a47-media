@@ -1,10 +1,11 @@
 # DashScope TTS Pricing Calibration
 
-**Status:** Pending production-linked measurement
+**Status:** Approved customer pricing — 2026-08-21
 
-This record is the controlled calibration plan for the Singapore Model Studio account. It must
-only be updated with values copied from the Model Studio billing console after the benchmark
-script has run successfully. No rate is assumed from Alibaba's public documentation.
+Alibaba's Singapore/International pricing lists `qwen3-tts-flash` at USD 0.10 per 10,000 input
+characters, with output audio free. A47's approved customer price is 1 credit per 1,500 billable
+input characters, rounded up with a minimum 1-credit charge. The optional benchmark remains useful for validating observed account
+charges, but it is not required to establish this public list-price policy.
 
 ## Benchmark
 
@@ -16,10 +17,10 @@ script has run successfully. No rate is assumed from Alibaba's public documentat
   `scripts/measure-dashscope-stock-voice-cost.ts`
 - Deadline: one 240-second deadline for all three runs; a run is not started with less than 30
   seconds remaining
-- Output record: model, voice, request ID, UTC timestamp, input character count, billable word
-  count, WAV duration, and byte size
+- Output record: model, voice, request ID, UTC timestamp, billable input-character count, WAV
+  duration, and byte size
 
-## Console record (manual external gate)
+## Optional account verification
 
 | Voice | Request ID | UTC timestamp | Account charge (SGD/USD) |
 |---|---|---|---:|
@@ -33,9 +34,9 @@ script has run successfully. No rate is assumed from Alibaba's public documentat
 
 ## Credit-rate calculation
 
-`wordsPerCredit` remains unassigned until the approved commercial margin is applied to the
-measured account charge. The calculation must document the measured total, the selected package
-value per credit, the approved margin, rounding to an integer, and the resulting customer rate.
+The model configuration charges one credit for each started 1,500 billable input-character block.
+At the public list price, a full 1,500-character block costs roughly USD 0.015. One A47 credit
+sells for USD 0.167–0.250 by package, leaving capacity for storage, retries, payment fees, and
+support.
 
-The Model Studio billing-console action is still required. This document intentionally contains
-no measured rate and does not enable DashScope billing.
+Official pricing: https://www.alibabacloud.com/help/en/model-studio/model-pricing

@@ -54,14 +54,14 @@ describe('VoiceLibrary', () => {
     vi.stubGlobal('fetch', vi.fn())
   })
 
-  it('shows the five-credit first-voice empty state without hiding the rest of the studio', () => {
+  it('shows the two-credit first-voice empty state without hiding the rest of the studio', () => {
     renderLibrary([])
-    expect(screen.getByRole('button', { name: /create your first voice — 5 credits/i })).toBeVisible()
+    expect(screen.getByRole('button', { name: /create your first voice — 2 credits/i })).toBeVisible()
     expect(screen.getByText(/10–60 second sample/i)).toBeVisible()
   })
 
-  it('disables clone entry points and links to billing when a known balance is below five', () => {
-    renderLibrary([], { availableCredits: 2 })
+  it('disables clone entry points and links to billing when a known balance is below two', () => {
+    renderLibrary([], { availableCredits: 1 })
     expect(screen.getByRole('button', { name: /new clone/i })).toBeDisabled()
     expect(screen.getByRole('button', { name: /create your first voice/i })).toBeDisabled()
     expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute(
@@ -84,10 +84,10 @@ describe('VoiceLibrary', () => {
   })
 
   it.each([
-    [true, '5 credits returned'],
+    [true, '2 credits returned'],
     [false, 'could not be returned automatically'],
   ])('renders only verified refund copy', (creditsRefunded, copy) => {
-    renderLibrary([clone({ status: 'failed', sampleUrl: null, creditsCharged: 5, creditsRefunded, errorCode: 'provider' })])
+    renderLibrary([clone({ status: 'failed', sampleUrl: null, creditsCharged: 2, creditsRefunded, errorCode: 'provider' })])
     expect(screen.getByText(new RegExp(copy, 'i'))).toBeVisible()
   })
 

@@ -21,7 +21,7 @@ export interface MeasurementRecord {
   requestId: string
   timestampUtc: string
   inputCharacters: number
-  billableWords: number
+  billableCharacters: number
   wavDurationSeconds: number
   byteSize: number
 }
@@ -32,10 +32,6 @@ export function buildMeasurementRuns(): MeasurementRun[] {
     model: DASHSCOPE_FLASH_MODEL,
     text: EXPECTED_ENGLISH_TEXT,
   }))
-}
-
-function countBillableWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length
 }
 
 export async function runBenchmark(now = Date.now()): Promise<MeasurementRecord[]> {
@@ -65,7 +61,7 @@ export async function runBenchmark(now = Date.now()): Promise<MeasurementRecord[
         requestId: result.requestId,
         timestampUtc: new Date().toISOString(),
         inputCharacters: run.text.length,
-        billableWords: countBillableWords(run.text),
+        billableCharacters: Array.from(run.text.trim()).length,
         wavDurationSeconds: wavDurationSec(result.audioBuffer),
         byteSize: result.audioBuffer.byteLength,
       })

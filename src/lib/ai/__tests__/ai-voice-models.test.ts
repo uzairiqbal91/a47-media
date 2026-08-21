@@ -8,7 +8,7 @@ import {
   REFUND_HEADROOM_MS,
   ROUTE_MAX_DURATION_S,
   SYNTHESIS_BUDGET_MS,
-  billableWords,
+  billableCharacters,
   calculateVoiceCreditCost,
   countWords,
   deriveMaxChars,
@@ -35,96 +35,37 @@ describe('countWords', () => {
   })
 })
 
-/**
- * The spaceless-script hole, and why `countWords` alone cannot be the billing unit.
- *
- * ILMU bills us per input CHARACTER from a shared prepaid pool. A script with no
- * whitespace is one whitespace-delimited word, so at the character cap it was one
- * credit for a full-length synthesis — and because such a script also overruns the
- * time budget, the request aborted and the single credit was refunded. Repeatable,
- * free, and paid for out of the pool every other user draws on.
- */
-describe('billableWords', () => {
-  /**
-   * The floor must NEVER bind on real prose — asserted against corpus samples, not
-   * by restating the formula.
-   *
-   * The previous version of this test computed its expectation with the same
-   * `max(countWords, ceil(len/6))` the implementation uses, so it stayed green while
-   * the floor silently overcharged Bahasa Melayu — this model's headline language —
-   * by 40%. A test that recomputes the implementation cannot detect a wrong
-   * implementation.
-   */
-  const PROSE_SAMPLES: Array<[string, string]> = [
-    ['Bahasa Melayu', 'Selamat pagi semua, terima kasih kerana sudi mendengar siaran khas kami pada pagi ini mengenai perkembangan terkini ekonomi negara dan kesannya terhadap kehidupan seharian rakyat Malaysia.'],
-    ['English news register', 'The central bank announced yesterday that interest rates would remain unchanged, disappointing analysts who had anticipated a reduction following three consecutive quarters of slowing economic growth.'],
-    ['Manglish', 'Eh you all know or not, the price of everything also go up already, but salary still the same one lah, how to survive like that?'],
-    ['short words', 'the cat sat on the mat and the dog ran to the log by the sea'],
-  ]
-
-  it.each(PROSE_SAMPLES)('does not overcharge %s prose', (_label, text) => {
-    expect(billableWords(ILMU_TTS_MODEL, text)).toBe(countWords(text))
+describe('billableCharacters', () => {
+  it('counts trimmed input characters, including spaces within the script', () => {
+    expect(billableCharacters('  Hello world!  ')).toBe(12)
   })
 
-  it('the floor is generous enough that real prose never reaches it', () => {
-    for (const [label, text] of PROSE_SAMPLES) {
-      const charsPerWord = text.trim().length / countWords(text)
-      // If a sample ever exceeds the floor, billing silently repriced that language.
-      expect(charsPerWord, `${label} averages ${charsPerWord.toFixed(1)} chars/word`).toBeLessThan(12)
-    }
+  it('counts non-BMP characters once, matching the user-visible character unit', () => {
+    expect(billableCharacters('😀你好')).toBe(3)
   })
 
-  it('does not let a script without spaces bill as one word', () => {
-    const spaceless = 'x'.repeat(6_000)
-    expect(countWords(spaceless)).toBe(1)
-    expect(billableWords(ILMU_TTS_MODEL, spaceless)).toBe(500)
-  })
-
-  /**
-   * A spaceless script at the cap costs the SAME as spaced prose of that length.
-   *
-   * That equivalence is the point of the floor — not that spaceless input is
-   * punished, but that it cannot be cheaper. Before it, 6,000 characters with no
-   * whitespace billed one credit while the identical volume of ordinary prose
-   * billed four, and the difference was paid out of the shared prepaid pool.
-   */
-  it('prices a spaceless script like spaced prose of the same length', () => {
-    const spaceless = '这是一个测试'.repeat(1_000).slice(0, 6_000) // 6,000 chars, zero spaces
-    const spaced = Array.from({ length: 1_000 }, () => 'kata5').join(' ') // 5,999 chars, 1,000 words
-    expect(countWords(spaceless)).toBe(1)
-
-    const spacelessCredits = calculateVoiceCreditCost(ILMU_TTS_MODEL, billableWords(ILMU_TTS_MODEL, spaceless))
-    const spacedCredits = calculateVoiceCreditCost(ILMU_TTS_MODEL, billableWords(ILMU_TTS_MODEL, spaced))
-
-    expect(spacelessCredits).toBeGreaterThan(1)
-    expect(spacelessCredits).toBeLessThanOrEqual(spacedCredits)
-  })
-
-  it('is never lower than the plain word count', () => {
-    const many = Array.from({ length: 400 }, () => 'a').join(' ') // 400 one-letter words
-    expect(billableWords(ILMU_TTS_MODEL, many)).toBeGreaterThanOrEqual(countWords(many))
-  })
-
-  it('throws on an unknown model', () => {
-    expect(() => billableWords('made-up-tts', 'hi')).toThrow(/unknown voice model/i)
+  it('returns zero for empty and whitespace-only input', () => {
+    expect(billableCharacters('')).toBe(0)
+    expect(billableCharacters('  \n\t ')).toBe(0)
   })
 })
 
 describe('calculateVoiceCreditCost', () => {
   // AE1: floor of 1 — a short generation is never free
-  it('charges 1 credit for a 12-word input, never 0', () => {
+  it('charges 1 credit for a short input, never 0', () => {
     expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 12)).toBe(1)
   })
 
-  // AE2: rate boundary at 150 words/credit
-  it('charges 1 at 150 words, 2 at 151, 2 at 300', () => {
-    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 150)).toBe(1)
-    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 151)).toBe(2)
-    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 300)).toBe(2)
+  // AE2: provider-aligned rate boundary at 1,500 input characters/credit.
+  // This fails if billing is changed back to the previous word approximation.
+  it('charges 1 at 1,500 billable characters and 2 at 1,501', () => {
+    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 1_500)).toBe(1)
+    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 1_501)).toBe(2)
+    expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, 3_000)).toBe(2)
   })
 
   it('reads the rate from per-model config, not a hardcoded constant', () => {
-    const rate = AI_VOICE_MODELS[ILMU_TTS_MODEL].wordsPerCredit
+    const rate = AI_VOICE_MODELS[ILMU_TTS_MODEL].charsPerCredit
     if (rate === null) throw new Error('ILMU must retain a configured credit rate')
     expect(calculateVoiceCreditCost(ILMU_TTS_MODEL, rate * 7)).toBe(7)
   })
@@ -243,19 +184,20 @@ describe('curated stock voice registry', () => {
     })
   })
 
-  it('keeps the unpriced DashScope model discoverable but unavailable for launch', () => {
+  it('enables DashScope Flash at the approved 1,500-character credit rate', () => {
     expect(getVoiceModel(DASHSCOPE_FLASH_TTS_MODEL)).toMatchObject({
-      available: false,
+      available: true,
       provider: 'dashscope',
       providerModel: DASHSCOPE_FLASH_TTS_MODEL,
       outputFormat: 'wav',
       providerMaxChars: 600,
-      wordsPerCredit: null,
+      charsPerCredit: 1_500,
     })
-    expect(isValidVoiceModelId(DASHSCOPE_FLASH_TTS_MODEL)).toBe(false)
-    expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'Neil')).toBe(false)
+    expect(isValidVoiceModelId(DASHSCOPE_FLASH_TTS_MODEL)).toBe(true)
+    expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'Neil')).toBe(true)
     expect(isValidVoiceForModel(DASHSCOPE_FLASH_TTS_MODEL, 'not-in-catalogue')).toBe(false)
-    expect(() => calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, 1)).toThrow(/unavailable for billing/i)
+    expect(calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, 1_500)).toBe(1)
+    expect(calculateVoiceCreditCost(DASHSCOPE_FLASH_TTS_MODEL, 1_501)).toBe(2)
   })
 
   it('contains exactly the 13 approved DashScope Flash voices', () => {
@@ -278,7 +220,7 @@ describe('curated stock voice registry', () => {
     const slugs = new Set<string>()
 
     for (const model of Object.values(AI_VOICE_MODELS)) {
-      if (model.available) expect(model.wordsPerCredit).toBeGreaterThan(0)
+      if (model.available) expect(model.charsPerCredit).toBeGreaterThan(0)
       for (const voice of model.voices) {
         expect(voice.provider).toBe(model.provider)
         expect(voice.providerLabel).not.toHaveLength(0)

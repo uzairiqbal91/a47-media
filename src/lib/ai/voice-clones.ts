@@ -1,4 +1,4 @@
-export const VOICE_CLONE_COST = 5
+export const VOICE_CLONE_COST = 2
 export const VOICE_CLONE_MIN_SECONDS = 10
 export const VOICE_CLONE_MAX_SECONDS = 60
 export const VOICE_CLONE_MAX_BYTES = 10 * 1024 * 1024

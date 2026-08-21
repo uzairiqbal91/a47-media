@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event'
 import { VoiceStudio } from '../VoiceStudio'
 import {
   calculateVoiceCreditCost,
-  countWords,
   DASHSCOPE_FLASH_TTS_MODEL,
   ILMU_TTS_MODEL,
   type VoiceWithSample,
@@ -141,15 +140,15 @@ describe('VoiceStudio', () => {
     expect(screen.getByText(/DashScope Qwen.*Professional news anchor/i)).toHaveClass('truncate')
   })
 
-  it('shows the selected model limit and an honest pending-price state', async () => {
+  it('shows the selected model limit and approved DashScope price', async () => {
     setup([], [], [...VOICES, DASH_VOICE])
 
     await openVoicePicker('Stock voices')
     await userEvent.click(screen.getByRole('button', { name: /select neil/i }))
     fireEvent.change(scriptBox(), { target: { value: 'x'.repeat(601) } })
 
-    expect(screen.getByText(/601\/600 characters.*over the model limit/i)).toBeVisible()
-    expect(screen.getByTestId('credit-cost')).toHaveTextContent(/pricing unavailable/i)
+    expect(screen.getByText(/601\/600 billable characters.*over the model limit/i)).toBeVisible()
+    expect(screen.getByTestId('credit-cost')).toHaveTextContent(/1 credit/i)
     expect(generateButton()).toBeDisabled()
   })
 
@@ -224,9 +223,9 @@ describe('VoiceStudio', () => {
   // Covers R5: displayed cost matches calculateVoiceCreditCost and updates live
   it('shows the credit cost from the shared cost function as the text changes', () => {
     setup()
-    const text = Array.from({ length: 320 }, (_, i) => `kata${i}`).join(' ')
+    const text = 'x'.repeat(3_001)
     fireEvent.change(scriptBox(), { target: { value: text } })
-    const expected = calculateVoiceCreditCost(ILMU_TTS_MODEL, countWords(text))
+    const expected = calculateVoiceCreditCost(ILMU_TTS_MODEL, text.length)
     expect(expected).toBe(3)
     expect(screen.getByTestId('credit-cost').textContent).toBe('3 credits')
   })
@@ -381,7 +380,7 @@ describe('VoiceStudio', () => {
   })
 
   it('disables clone creation from the known balance while stock generation stays usable', async () => {
-    creditState.balance = 3
+    creditState.balance = 1
     setup()
     await openVoicePicker()
     expect(screen.getByRole('button', { name: /new voice clone/i })).toBeDisabled()
@@ -617,7 +616,7 @@ describe('VoiceStudio', () => {
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
 
     expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
     expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation|usually ready/i)
@@ -648,7 +647,7 @@ describe('VoiceStudio', () => {
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
 
     expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeEnabled()
@@ -725,7 +724,7 @@ describe('VoiceStudio', () => {
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
-    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 5 credits/i }))
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument())
     expect(listCalls).toBe(1)
   })

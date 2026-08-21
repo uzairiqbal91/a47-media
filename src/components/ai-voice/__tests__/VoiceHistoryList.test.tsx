@@ -31,6 +31,7 @@ function gen(over: Partial<AiVoiceGeneration> = {}): AiVoiceGeneration {
     voice_label: 'Female 1',
     input_text: 'Selamat pagi.',
     word_count: 2,
+    char_count: 13,
     credits_charged: 7,
     credits_refunded: false,
     status: 'failed',
@@ -85,19 +86,19 @@ describe('VoiceHistoryList voice snapshots and downloads', () => {
   it('keeps the cloned voice label after the clone is renamed or deleted', () => {
     show(gen({ voice_id: 'clone-1', voice_label: 'Maya' }))
 
-    expect(screen.getByText(/Maya · 2 words/)).toBeInTheDocument()
+    expect(screen.getByText(/Maya · 13 characters/)).toBeInTheDocument()
   })
 
   it('falls back to the stock roster for a legacy row without a snapshot', () => {
     show(gen({ voice_label: null }))
 
-    expect(screen.getByText(/Female 1 · 2 words/)).toBeInTheDocument()
+    expect(screen.getByText(/Female 1 · 13 characters/)).toBeInTheDocument()
   })
 
   it('falls back to the stored voice id when a legacy voice is no longer in the roster', () => {
     show(gen({ voice_id: 'legacy-voice', voice_label: null }))
 
-    expect(screen.getByText(/legacy-voice · 2 words/)).toBeInTheDocument()
+    expect(screen.getByText(/legacy-voice · 13 characters/)).toBeInTheDocument()
   })
 
   it.each([

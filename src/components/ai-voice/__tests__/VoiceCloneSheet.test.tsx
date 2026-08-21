@@ -215,24 +215,24 @@ describe('VoiceCloneSheet guided flow', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('describes the five-credit reservation separately from the final creation charge', async () => {
+  it('describes the two-credit reservation separately from the final creation charge', async () => {
     const user = userEvent.setup()
     renderSheet()
     await goToCapture(user)
     expect(screen.getByText('Use 10–60 seconds with one clear speaker and little background noise.')).toBeVisible()
 
     await uploadSample(user)
-    expect(screen.getByText(/temporarily reserves 5 credits/i)).toBeVisible()
+    expect(screen.getByText(/temporarily reserves 2 credits/i)).toBeVisible()
     expect(screen.getByText(/becomes a one-time creation charge only after the provider accepts/i)).toBeVisible()
-    expect(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' })).toBeEnabled()
   })
 
-  it('disables creation and links to billing when a known balance is below five credits', async () => {
+  it('disables creation and links to billing when a known balance is below two credits', async () => {
     const user = userEvent.setup()
-    renderSheet({ availableCredits: 4 })
+    renderSheet({ availableCredits: 1 })
     await goToReview(user)
 
-    expect(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' })).toBeDisabled()
     expect(screen.getByRole('link', { name: /get more credits/i })).toHaveAttribute(
       'href',
       '/dashboard/settings?tab=billing',
@@ -503,7 +503,7 @@ describe('VoiceCloneSheet create contract', () => {
     await goToReview(user)
     await user.type(screen.getByLabelText(/transcript/i), '  Hello newsroom.  ')
 
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     expect(onCreateStarted).toHaveBeenCalledWith({ cloneId: CLONE_ID, name: 'Maya' })
     const init = vi.mocked(fetch).mock.calls[0]?.[1]
@@ -526,7 +526,7 @@ describe('VoiceCloneSheet create contract', () => {
     await act(async () => vi.advanceTimersByTimeAsync(12_000))
     await user.click(screen.getByRole('button', { name: 'Stop recording' }))
 
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     const form = vi.mocked(fetch).mock.calls[0]?.[1]?.body as FormData
     expect(form.get('sample_duration_seconds')).toBe('12')
@@ -543,7 +543,7 @@ describe('VoiceCloneSheet create contract', () => {
     await goToReview(user)
     await user.type(screen.getByLabelText(/transcript/i), 'Original words')
 
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     expect(onCreateStarted).toHaveBeenCalledWith({ cloneId: CLONE_ID, name: 'Maya' })
     expect(screen.queryByRole('dialog', { name: 'Clone your voice' })).not.toBeInTheDocument()
@@ -564,7 +564,7 @@ describe('VoiceCloneSheet create contract', () => {
     vi.mocked(fetch).mockReturnValue(new Promise((resolve) => { resolveRequest = resolve }))
     renderSheet({ onCreateFinished })
     await goToReview(user)
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await act(async () => resolveRequest(lateResponse))
@@ -578,7 +578,7 @@ describe('VoiceCloneSheet create contract', () => {
     vi.mocked(fetch).mockReturnValue(new Promise((_resolve, reject) => { rejectRequest = reject }))
     renderSheet({ onCreateFinished })
     await goToReview(user)
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     await act(async () => rejectRequest(new TypeError('connection lost')))
     expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' })
@@ -596,7 +596,7 @@ describe('VoiceCloneSheet create contract', () => {
     await goToReview(user)
     const previewUrl = mockCreateObjectURL.mock.results[0]?.value
 
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(voice()))
     expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'created' })
@@ -620,7 +620,7 @@ describe('VoiceCloneSheet create contract', () => {
     renderSheet({ onCreated, onCreateFinished })
     await goToReview(user)
 
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(body.voice))
     expect(screen.queryByText(/raw provider secret|request xyz/i)).not.toBeInTheDocument()
@@ -636,7 +636,7 @@ describe('VoiceCloneSheet create contract', () => {
     renderSheet({ onCreateFinished })
     await goToReview(user)
 
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     await waitFor(() => expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' }))
     expect(document.body.textContent).not.toContain('refunded')
@@ -650,7 +650,7 @@ describe('VoiceCloneSheet create contract', () => {
     renderSheet({ onCreated, onCreateFinished })
     await goToReview(user)
 
-    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 5 credits' }))
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 
     await waitFor(() => expect(onCreateFinished).toHaveBeenCalledWith({ cloneId: CLONE_ID, outcome: 'ambiguous' }))
     expect(screen.queryByText(/provider token|abc123/i)).not.toBeInTheDocument()

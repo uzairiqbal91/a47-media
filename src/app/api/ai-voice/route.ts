@@ -1,6 +1,6 @@
 /**
  * AI Voice Studio API
- * POST: Generate speech from text with a stock or owned cloned voice, billed per word
+ * POST: Generate speech from text with a stock or owned cloned voice, billed per input character
  * GET:  Fetch the caller's generation history with fresh signed URLs
  *
  * Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md (U4)
@@ -22,7 +22,8 @@ import {
   ILMU_TTS_MODEL,
   STUDIO_CLONE_LIMITS,
   SYNTHESIS_BUDGET_MS,
-  billableWords,
+  billableCharacters,
+  countWords,
   calculateVoiceCreditCost,
   getStockVoice,
   getVoiceModel,
@@ -356,15 +357,14 @@ export async function POST(request: NextRequest) {
     }
 
     // Billing inputs are computed SERVER-SIDE — a client-supplied count is never trusted.
-    // `billableWords`, not `countWords`: a script written without spaces (CJK, or
-    // any text with its spaces removed) is a single whitespace-delimited word, and
-    // charging it one credit for a full-length synthesis let one caller drain the
-    // shared prepaid provider pool for free.
-    const wordCount = billableWords(billingModel, text)
-    if (wordCount === 0) {
-      return NextResponse.json({ error: 'Text contains no words' }, { status: 400 })
+    // DashScope meters input characters, including scripts without whitespace, so the
+    // direct character measure has no CJK/spaceless bypass.
+    const charCount = billableCharacters(text)
+    if (charCount === 0) {
+      return NextResponse.json({ error: 'Text contains no billable characters' }, { status: 400 })
     }
-    const creditCost = calculateVoiceCreditCost(billingModel, wordCount)
+    const wordCount = countWords(text)
+    const creditCost = calculateVoiceCreditCost(billingModel, charCount)
 
     // ---- Pre-insert the row so its id anchors deduct idempotency ---------
     const { data: row, error: insertError } = await serviceClient
@@ -377,7 +377,7 @@ export async function POST(request: NextRequest) {
         voice_label: voiceLabel,
         input_text: text,
         word_count: wordCount,
-        char_count: text.length,
+        char_count: charCount,
         credits_charged: creditCost,
         request_fingerprint: requestFingerprint,
         status: 'pending',
@@ -400,7 +400,7 @@ export async function POST(request: NextRequest) {
     const { data: deductResult, error: deductError } = await serviceClient.rpc('deduct_credits', {
       p_publisher_id: user.id,
       p_amount: creditCost,
-      p_description: `AI Voice — ${wordCount} words (${model}/${voiceId}) — ${creditCost} credits`,
+      p_description: `AI Voice — ${charCount} characters (${model}/${voiceId}) — ${creditCost} credits`,
       p_dedupe_id: row.id,
       // related_run_id is FK'd to runs(id); voice generations are not runs.
       p_related_id: null,
@@ -567,6 +567,15 @@ export async function POST(request: NextRequest) {
       if (error instanceof StudioVoiceSynthesisError && error.code === 'INVALID_AUDIO') {
         console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, {
           stage: 'audio-validation', status: null, code: error.code, requestId: null,
+        })
+      } else if (error instanceof StudioVoiceSynthesisError && error.diagnostic) {
+        console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, error.diagnostic)
+      } else if (selection.type === 'clone' && errorCode === 'provider') {
+        // The adapter received no structured DashScope response (for example a
+        // DNS/TLS connection failure). Keep the terminal trace useful without
+        // emitting the raw error, which may echo script text or a provider voice ID.
+        console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`, {
+          stage: 'transport', status: null, code: null, requestId: null,
         })
       } else {
         console.error(`[ai-voice] generation ${row.id} failed (${errorCode})`)

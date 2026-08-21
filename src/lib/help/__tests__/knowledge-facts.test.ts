@@ -126,9 +126,9 @@ describe('AI Voice facts — derived from the model registry', () => {
   it('states each model’s billing unit and a derived one-unit example', () => {
     const out = renderVoiceCosts()
     for (const model of Object.values(AI_VOICE_MODELS).filter((model) => model.available)) {
-      const rate = model.wordsPerCredit
+      const rate = model.charsPerCredit
       if (rate === null) throw new Error(`${model.name} is selectable without a credit rate`)
-      expect(out).toContain(`${rate} words per credit`)
+      expect(out).toContain(`${rate.toLocaleString()} characters per credit`)
       expect(out).toContain(`${calculateVoiceCreditCost(model.id, rate)} credit`)
     }
     for (const model of Object.values(AI_VOICE_MODELS).filter((model) => !model.available)) {

@@ -6,10 +6,9 @@
  * design (KTD4 in the plan): ElevenLabs costs ~10x ILMU per character, so a
  * platform-wide constant would either gouge ILMU users or lose money later.
  *
- * Billing unit is WORDS, not seconds — TTS duration is an output, so words are
- * the only unit whose price is visible in the textarea before the user spends.
- * Measured on ilmu-tts-v2: ~153 words/min, so 150 words/credit ≈ 1 credit per
- * minute of audio.
+ * Billing unit is input CHARACTERS, matching the provider's own meter. TTS
+ * duration is an output and language-dependent, so it cannot price a request
+ * reliably before the user spends.
  */
 
 export const ILMU_TTS_MODEL = 'ilmu-tts-v2'
@@ -67,22 +66,6 @@ export const REFUND_HEADROOM_MS = 45_000
  */
 const SYNTHESIS_SAFETY_MARGIN = 1.45
 
-/**
- * Anti-abuse floor for billing: the fewest characters that may count as one word.
- *
- * Deliberately NOT `charsPerWord`. That constant is a timing measurement (English,
- * ~6) and reusing it as a billing floor silently repriced every language whose
- * words are longer than English's: measured on Bahasa Melayu prose — this model's
- * headline language — a 605-word script billed 1,036 words, a 40% overcharge, on a
- * page whose own header promises "1 credit ≈ 1 minute of speech (150 words)".
- *
- * 12 is chosen to sit above the longest real prose we measured (BM ~10.3 chars per
- * word including the space, English news register ~11) so the floor NEVER binds on
- * genuine writing, while still catching the case it exists for: a script with no
- * whitespace at all, which would otherwise be one word for a full-length synthesis.
- */
-const MIN_CHARS_PER_BILLABLE_WORD = 12
-
 export type StockVoiceProvider = 'ilmu' | 'dashscope'
 
 export type VoiceGroup =
@@ -112,8 +95,8 @@ export interface VoiceModelConfig {
   provider: StockVoiceProvider
   /** Only available models may reach the Studio picker, API, billing, or synthesis. */
   available: boolean
-  /** Words per 1 credit. Charge = max(1, ceil(words / wordsPerCredit)). */
-  wordsPerCredit: number | null
+  /** Input characters per 1 credit. Charge = max(1, ceil(chars / charsPerCredit)). */
+  charsPerCredit: number | null
   /** Provider model sent to synthesis; it is intentionally independent of legacy routing. */
   providerModel: string
   outputFormat: 'mp3' | 'wav'
@@ -139,7 +122,7 @@ export const AI_VOICE_MODELS: Record<string, VoiceModelConfig> = {
     name: 'ILMU TTS v2',
     provider: 'ilmu',
     available: true,
-    wordsPerCredit: 150,
+    charsPerCredit: 1_500,
     providerModel: ILMU_TTS_MODEL,
     outputFormat: 'mp3',
     supportsInstructions: false,
@@ -176,11 +159,10 @@ export const AI_VOICE_MODELS: Record<string, VoiceModelConfig> = {
     id: DASHSCOPE_FLASH_TTS_MODEL,
     name: 'DashScope Qwen Flash',
     provider: 'dashscope',
-    // The account-linked billing measurement is still pending. Keep this model
-    // discoverable for administrative catalogue checks, but unavailable everywhere
-    // that could bill or synthesize until a measured rate is approved.
-    available: false,
-    wordsPerCredit: null,
+    // Official Singapore pricing is $0.10 per 10,000 input characters. A47's
+    // approved customer policy matches ILMU: one credit per 1,500 billable characters.
+    available: true,
+    charsPerCredit: 1_500,
     providerModel: DASHSCOPE_FLASH_TTS_MODEL,
     outputFormat: 'wav',
     supportsInstructions: false,
@@ -280,6 +262,8 @@ export interface AiVoiceGeneration {
   voice_label: string | null
   input_text: string
   word_count: number
+  /** Provider-aligned, trimmed Unicode character count used for billing. */
+  char_count: number
   credits_charged: number
   /**
    * Whether the charge was actually returned. Rendered by the library, because a
@@ -314,7 +298,7 @@ export interface AiVoiceGeneration {
  * narrowed, and neither returned `credits_refunded`, which the UI needs.
  */
 export const AI_VOICE_SELECT_COLUMNS =
-  'id, model, voice_id, voice_label, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
+  'id, model, voice_id, voice_label, input_text, word_count, char_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
 
 /** A voice with its public preview URL (joined from voice_samples at page load). */
 export interface VoiceWithSample extends VoiceModelVoice {
@@ -339,23 +323,13 @@ export function countWords(text: string): number {
 }
 
 /**
- * The word count BILLING and the time estimate both use — never `countWords` alone.
- *
- * `countWords` splits on whitespace, so a script with no spaces is one word. That
- * is not a curiosity: Chinese, Japanese and Thai are written without them, and any
- * Latin script survives having its spaces stripped. At the character cap such a
- * script counted as ONE word — one credit — while still asking the vendor for a
- * full-length synthesis. Since ILMU bills us per input CHARACTER out of a shared
- * prepaid pool, and the over-budget request is aborted and refunded, the caller got
- * a free, repeatable way to spend the pool everyone else draws on.
- *
- * Taking the larger of the two measures keeps the honest "1 credit / 150 words"
- * story for ordinary prose (where chars/6 ≈ words) and closes the spaceless case.
+ * Provider-aligned input character count. The route trims before sending text to
+ * the provider, so leading and trailing whitespace is never charged. `Array.from`
+ * counts Unicode code points rather than UTF-16 code units, keeping emoji and
+ * non-BMP scripts from being billed as two characters in the browser.
  */
-export function billableWords(modelId: string, text: string): number {
-  const model = AI_VOICE_MODELS[modelId]
-  if (!model) throw new Error(`Unknown voice model: ${modelId}`)
-  return Math.max(countWords(text), Math.ceil(text.trim().length / MIN_CHARS_PER_BILLABLE_WORD))
+export function billableCharacters(text: string): number {
+  return Array.from(text.trim()).length
 }
 
 /**
@@ -363,14 +337,14 @@ export function billableWords(modelId: string, text: string): number {
  * free and the endpoint becomes an open TTS API.
  * Throws on an unknown model rather than defaulting a rate.
  */
-export function calculateVoiceCreditCost(modelId: string, wordCount: number): number {
+export function calculateVoiceCreditCost(modelId: string, characterCount: number): number {
   const model = AI_VOICE_MODELS[modelId]
   if (!model) throw new Error(`Unknown voice model: ${modelId}`)
-  const rate = model.wordsPerCredit
+  const rate = model.charsPerCredit
   if (!model.available || rate === null || !Number.isFinite(rate) || rate <= 0) {
     throw new Error(`Voice model is unavailable for billing: ${modelId}`)
   }
-  return Math.max(1, Math.ceil(wordCount / rate))
+  return Math.max(1, Math.ceil(characterCount / rate))
 }
 
 /**
