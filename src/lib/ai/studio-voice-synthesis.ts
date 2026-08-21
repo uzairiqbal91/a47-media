@@ -1,13 +1,16 @@
 import {
   ILMU_TTS_MODEL,
   STUDIO_CLONE_LIMITS,
+  getVoiceModel,
 } from './ai-voice-models'
 import { chunkTextForTTS, concatenateWavBuffers, parsePcmWav, wavDurationSec } from './audio-utils'
 import { synthesizeCloneSpeech } from './dashscope-tts'
+import { synthesizeSpeech as synthesizeDashscopeSpeech } from './dashscope-tts'
 import { ilmuSynthesize } from './ilmu-tts'
 
 export type ResolvedStudioVoice =
   | { type: 'stock'; voiceId: string }
+  | { type: 'dashscope'; voiceId: string; model: string }
   | { type: 'clone'; dashscopeVoiceId: string; model: string }
 
 export interface StudioSynthesisResult {
@@ -57,31 +60,11 @@ function audioError(error: unknown): StudioVoiceSynthesisError {
   return new StudioVoiceSynthesisError(isTimeout(error) ? 'TIMEOUT' : 'PROVIDER')
 }
 
-export async function synthesizeStudioVoice(
-  text: string,
-  voice: ResolvedStudioVoice,
+async function synthesizeWavChunks(
+  chunks: string[],
   deadlineMs: number,
-): Promise<StudioSynthesisResult> {
-  if (voice.type === 'stock') {
-    const audio = await ilmuSynthesize(text, voice.voiceId, 'mp3', { deadlineMs })
-    return {
-      audio,
-      extension: 'mp3',
-      contentType: 'audio/mpeg',
-      durationSec: null,
-      providerModel: ILMU_TTS_MODEL,
-    }
-  }
-
-  if (text.length > STUDIO_CLONE_LIMITS.maxInputChars) {
-    throw new StudioVoiceSynthesisError('INPUT_LIMIT')
-  }
-
-  const chunks = chunkTextForTTS(text, STUDIO_CLONE_LIMITS.chunkChars)
-  if (chunks.length > STUDIO_CLONE_LIMITS.maxChunks) {
-    throw new StudioVoiceSynthesisError('CHUNK_LIMIT')
-  }
-
+  synthesizeChunk: (chunk: string) => Promise<ArrayBuffer>,
+): Promise<ArrayBuffer> {
   const buffers: ArrayBuffer[] = []
   let combinedDataBytes = 0
 
@@ -90,13 +73,7 @@ export async function synthesizeStudioVoice(
 
     let audioBuffer: ArrayBuffer
     try {
-      const result = await synthesizeCloneSpeech({
-        text: chunk,
-        dashscopeVoiceId: voice.dashscopeVoiceId,
-        model: voice.model,
-        deadlineMs,
-      })
-      audioBuffer = result.audioBuffer
+      audioBuffer = await synthesizeChunk(chunk)
     } catch (error) {
       throw audioError(error)
     }
@@ -127,6 +104,66 @@ export async function synthesizeStudioVoice(
   if (audio.byteLength > STUDIO_CLONE_LIMITS.maxOutputBytes) {
     throw new StudioVoiceSynthesisError('OUTPUT_LIMIT')
   }
+  return audio
+}
+
+export async function synthesizeStudioVoice(
+  text: string,
+  voice: ResolvedStudioVoice,
+  deadlineMs: number,
+): Promise<StudioSynthesisResult> {
+  if (voice.type === 'stock') {
+    const audio = await ilmuSynthesize(text, voice.voiceId, 'mp3', { deadlineMs })
+    return {
+      audio,
+      extension: 'mp3',
+      contentType: 'audio/mpeg',
+      durationSec: null,
+      providerModel: ILMU_TTS_MODEL,
+    }
+  }
+
+  if (voice.type === 'dashscope') {
+    const providerMaxChars = getVoiceModel(voice.model)?.providerMaxChars ?? 600
+    const audio = await synthesizeWavChunks(
+      chunkTextForTTS(text, providerMaxChars),
+      deadlineMs,
+      async (chunk) => (await synthesizeDashscopeSpeech({
+        text: chunk,
+        voice: voice.voiceId,
+        model: voice.model,
+        deadlineMs,
+      })).audioBuffer,
+    )
+
+    return {
+      audio,
+      extension: 'wav',
+      contentType: 'audio/wav',
+      durationSec: wavDurationSec(audio),
+      providerModel: voice.model,
+    }
+  }
+
+  if (text.length > STUDIO_CLONE_LIMITS.maxInputChars) {
+    throw new StudioVoiceSynthesisError('INPUT_LIMIT')
+  }
+
+  const chunks = chunkTextForTTS(text, STUDIO_CLONE_LIMITS.chunkChars)
+  if (chunks.length > STUDIO_CLONE_LIMITS.maxChunks) {
+    throw new StudioVoiceSynthesisError('CHUNK_LIMIT')
+  }
+
+  const audio = await synthesizeWavChunks(
+    chunks,
+    deadlineMs,
+    async (chunk) => (await synthesizeCloneSpeech({
+        text: chunk,
+        dashscopeVoiceId: voice.dashscopeVoiceId,
+        model: voice.model,
+        deadlineMs,
+      })).audioBuffer,
+  )
 
   return {
     audio,

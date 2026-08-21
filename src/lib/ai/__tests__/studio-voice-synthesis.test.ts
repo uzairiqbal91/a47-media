@@ -1,11 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockCloneSynthesis, mockIlmuSynthesis } = vi.hoisted(() => ({
+const {
+  MockDashScopeTtsRequestError,
+  mockCloneSynthesis,
+  mockDashscopeSynthesis,
+  mockIlmuSynthesis,
+} = vi.hoisted(() => ({
+  MockDashScopeTtsRequestError: class MockDashScopeTtsRequestError extends Error {
+    constructor(message: string, public readonly diagnostic: unknown) {
+      super(message)
+    }
+  },
   mockCloneSynthesis: vi.fn(),
+  mockDashscopeSynthesis: vi.fn(),
   mockIlmuSynthesis: vi.fn(),
 }))
 
-vi.mock('../dashscope-tts', () => ({ synthesizeCloneSpeech: mockCloneSynthesis }))
+vi.mock('../dashscope-tts', () => ({
+  DashScopeTtsRequestError: MockDashScopeTtsRequestError,
+  synthesizeCloneSpeech: mockCloneSynthesis,
+  synthesizeSpeech: mockDashscopeSynthesis,
+}))
 vi.mock('../ilmu-tts', () => ({ ilmuSynthesize: mockIlmuSynthesis }))
 
 import {
@@ -24,6 +39,12 @@ const CLONE = {
   type: 'clone' as const,
   dashscopeVoiceId: 'clone-provider-1',
   model: 'qwen3-tts-vc-2026-01-22',
+}
+
+const DASHSCOPE = {
+  type: 'dashscope' as const,
+  voiceId: 'Neil',
+  model: 'qwen3-tts-flash',
 }
 
 function writeFourCc(bytes: Uint8Array, offset: number, value: string) {
@@ -100,6 +121,7 @@ function expectStudioError(error: unknown, code: StudioVoiceSynthesisError['code
 describe('synthesizeStudioVoice', () => {
   beforeEach(() => {
     mockCloneSynthesis.mockReset()
+    mockDashscopeSynthesis.mockReset()
     mockIlmuSynthesis.mockReset()
   })
 
@@ -257,6 +279,77 @@ describe('synthesizeStudioVoice', () => {
 
     expectStudioError(error, 'PROVIDER')
     expect((error as Error).message).not.toMatch(/upstream|clone-provider-1|account secret/i)
+  })
+
+  it('synthesizes curated DashScope voices in bounded WAV chunks', async () => {
+    const deadlineMs = Date.now() + 30_000
+    mockDashscopeSynthesis.mockImplementation(async () => ({
+      audioBuffer: pcmWav({ dataBytes: 4_800 }),
+      requestId: 'request-1',
+    }))
+
+    const result = await synthesizeStudioVoice('Sentence. '.repeat(80), DASHSCOPE, deadlineMs)
+
+    const calls = mockDashscopeSynthesis.mock.calls.map(([options]) => options)
+    expect(calls.length).toBeGreaterThan(1)
+    expect(calls.every((options) => options.model === 'qwen3-tts-flash')).toBe(true)
+    expect(calls.every((options) => options.voice === 'Neil')).toBe(true)
+    expect(calls.every((options) => options.text.length <= 600)).toBe(true)
+    expect(calls.every((options) => options.deadlineMs === deadlineMs)).toBe(true)
+    expect(result).toMatchObject({
+      extension: 'wav',
+      contentType: 'audio/wav',
+      providerModel: 'qwen3-tts-flash',
+    })
+  })
+
+  it('translates DashScope aborts into a controlled timeout', async () => {
+    mockDashscopeSynthesis.mockRejectedValue(new DOMException('secret provider timeout detail', 'AbortError'))
+
+    const error = await synthesizeStudioVoice('Hello', DASHSCOPE, Date.now() + 30_000)
+      .catch((caught) => caught)
+
+    expect(mockDashscopeSynthesis).toHaveBeenCalledTimes(1)
+    expectStudioError(error, 'TIMEOUT')
+    expect((error as Error).message).not.toMatch(/secret|DashScope|Neil/i)
+  })
+
+  it('redacts raw DashScope provider failures', async () => {
+    mockDashscopeSynthesis.mockRejectedValue(new Error('upstream echoed Neil and account secret'))
+
+    const error = await synthesizeStudioVoice('Hello', DASHSCOPE, Date.now() + 30_000)
+      .catch((caught) => caught)
+
+    expect(mockDashscopeSynthesis).toHaveBeenCalledTimes(1)
+    expectStudioError(error, 'PROVIDER')
+    expect((error as Error).message).not.toMatch(/upstream|Neil|account secret/i)
+  })
+
+  it('rejects DashScope chunks whose PCM formats do not match', async () => {
+    mockDashscopeSynthesis
+      .mockResolvedValueOnce({ audioBuffer: pcmWav({ sampleRate: 24_000 }), requestId: 'one' })
+      .mockResolvedValueOnce({ audioBuffer: pcmWav({ sampleRate: 16_000 }), requestId: 'two' })
+
+    const error = await synthesizeStudioVoice('Sentence. '.repeat(80), DASHSCOPE, Date.now() + 30_000)
+      .catch((caught) => caught)
+
+    expectStudioError(error, 'INVALID_AUDIO')
+  })
+
+  it('stops before a second DashScope chunk when the propagated deadline expires', async () => {
+    let now = 1_000
+    vi.spyOn(Date, 'now').mockImplementation(() => now)
+    mockDashscopeSynthesis.mockImplementationOnce(async () => {
+      now = 2_001
+      return { audioBuffer: pcmWav(), requestId: 'one' }
+    })
+
+    const error = await synthesizeStudioVoice('Sentence. '.repeat(80), DASHSCOPE, 2_000)
+      .catch((caught) => caught)
+
+    expectStudioError(error, 'TIMEOUT')
+    expect(mockDashscopeSynthesis).toHaveBeenCalledTimes(1)
+    expect(mockDashscopeSynthesis).toHaveBeenCalledWith(expect.objectContaining({ deadlineMs: 2_000 }))
   })
 })
 
