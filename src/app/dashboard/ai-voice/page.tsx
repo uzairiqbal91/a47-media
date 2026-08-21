@@ -6,7 +6,6 @@ import {
   AI_VOICE_BUCKET,
   AI_VOICE_MODELS,
   AI_VOICE_SELECT_COLUMNS,
-  ILMU_TTS_MODEL,
   type AiVoiceGeneration,
   type VoiceWithSample,
 } from '@/lib/ai/ai-voice-models'
@@ -46,11 +45,13 @@ export default async function AiVoicePage() {
       .eq('publisher_id', user.id)
       .order('created_at', { ascending: false })
       .limit(50),
-    // Public preview clips seeded by scripts/seed-ilmu-voice-samples.ts.
+    // Public preview clips seeded for every enabled stock-voice provider.
     serviceClient
       .from('voice_samples')
-      .select('voice_id, public_url')
-      .eq('provider', 'ilmu'),
+      .select('provider, model, voice_id, public_url')
+      .in('provider', Object.values(AI_VOICE_MODELS)
+        .filter((model) => model.available)
+        .map((model) => model.provider)),
     serviceClient
       .from('cloned_voices')
       .select([
@@ -73,11 +74,16 @@ export default async function AiVoicePage() {
     }
   }
 
-  const sampleByVoice = new Map((samples ?? []).map((s) => [s.voice_id as string, s.public_url as string]))
-  const voices: VoiceWithSample[] = AI_VOICE_MODELS[ILMU_TTS_MODEL].voices.map((v) => ({
-    ...v,
-    sampleUrl: sampleByVoice.get(v.id) ?? null,
-  }))
+  const sampleByVoice = new Map((samples ?? []).map((sample) => [
+    `${sample.provider as string}:${sample.model as string}:${sample.voice_id as string}`,
+    sample.public_url as string,
+  ]))
+  const voices: VoiceWithSample[] = Object.values(AI_VOICE_MODELS)
+    .filter((model) => model.available)
+    .flatMap((model) => model.voices.map((voice) => ({
+      ...voice,
+      sampleUrl: sampleByVoice.get(`${model.provider}:${model.id}:${voice.id}`) ?? null,
+    })))
 
   const generations: AiVoiceGeneration[] = (rows ?? []).map((r) => {
     const { storage_path: storagePath, ...safeRow } = r

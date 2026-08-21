@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import { AI_VOICE_MODELS, DASHSCOPE_FLASH_TTS_MODEL, ILMU_TTS_MODEL } from '@/lib/ai/ai-voice-models'
 
 const USER_ID = '11111111-1111-4111-8111-111111111111'
 const ownedPath = `${USER_ID}/clones/clone-1/original.wav`
 
 let studioProps: Record<string, unknown> | null = null
 let generationRows: Record<string, unknown>[] = []
+let sampleRows: Record<string, unknown>[] = []
 let signedResult: { data: Array<{ path: string; signedUrl: string }> | null; error: unknown }
 const cloneEq = vi.fn()
 const createSignedUrls = vi.fn()
@@ -20,6 +22,7 @@ function query(result: unknown) {
       cloneEq(...args)
       return builder
     }),
+    in: vi.fn(() => builder),
     order: vi.fn(() => builder),
     limit: vi.fn(() => builder),
     then: value.then.bind(value),
@@ -95,6 +98,22 @@ describe('AI Voice server page clone loading', () => {
   beforeEach(() => {
     studioProps = null
     generationRows = []
+    sampleRows = [
+      {
+        provider: 'ilmu', model: ILMU_TTS_MODEL, voice_id: 'voice_1',
+        public_url: 'https://example/ilmu.mp3',
+      },
+      {
+        provider: 'dashscope', model: DASHSCOPE_FLASH_TTS_MODEL, voice_id: 'Neil',
+        public_url: 'https://example/neil.wav',
+      },
+      // A bare voice-id join would overwrite the approved ILMU preview with this
+      // row from another provider/model. The page must join on all three fields.
+      {
+        provider: 'dashscope', model: ILMU_TTS_MODEL, voice_id: 'voice_1',
+        public_url: 'https://example/collision.wav',
+      },
+    ]
     cloneEq.mockClear()
     createSignedUrls.mockReset()
     storageFrom.mockReset()
@@ -102,9 +121,41 @@ describe('AI Voice server page clone loading', () => {
     signedResult = { data: [{ path: ownedPath, signedUrl: 'https://signed.example/maya' }], error: null }
     createSignedUrls.mockImplementation(async () => signedResult)
     createServiceClient.mockResolvedValue({
-      from: vi.fn((table: string) => query({ data: table === 'cloned_voices' ? cloneRows : [] })),
+      from: vi.fn((table: string) => query({
+        data: table === 'cloned_voices' ? cloneRows : table === 'voice_samples' ? sampleRows : [],
+      })),
       storage: { from: storageFrom.mockImplementation(() => ({ createSignedUrls })) },
     })
+  })
+
+  it('passes provider-neutral metadata and previews when both provider fixtures are enabled', async () => {
+    const dashscope = AI_VOICE_MODELS[DASHSCOPE_FLASH_TTS_MODEL]
+    dashscope.available = true
+    try {
+      render(await AiVoicePage())
+
+      expect(studioProps?.stockVoices).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          id: 'voice_1', provider: 'ilmu', providerLabel: 'ILMU',
+          languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+          sampleUrl: 'https://example/ilmu.mp3',
+        }),
+        expect.objectContaining({
+          id: 'Neil', provider: 'dashscope', providerLabel: 'DashScope Qwen',
+          languageOrCharacter: 'English', sampleUrl: 'https://example/neil.wav',
+        }),
+      ]))
+    } finally {
+      dashscope.available = false
+    }
+  })
+
+  it('omits DashScope voices and previews while the provider is unavailable', async () => {
+    render(await AiVoicePage())
+
+    expect(studioProps?.stockVoices).toEqual(expect.not.arrayContaining([
+      expect.objectContaining({ provider: 'dashscope' }),
+    ]))
   })
 
   it('maps owned lifecycle rows to safe browser clones and signs only owner-prefixed paths', async () => {
