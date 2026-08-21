@@ -1,7 +1,7 @@
 ---
 title: "ENG-377 — the citation-marker sentence boundary, counted before and after"
 date: 2026-08-22
-status: "MEASURED and GATED. KD4 review: PROCEED — 5 genuinely new enforcement targets across 1,756 current production outputs, all on one workspace, all spot-checked genuine, against 43 phantom sentence flags removed and a net −10 enforceable violations. Before-arm validated against the ENG-371 counter's stored rows (n=1, the entire stored population — stated as a limit, not a pass). Cutover: PENDING DEPLOY, pinned below."
+status: "MEASURED and GATED. KD4 review: PROCEED — 5 genuinely new enforcement targets across 1,756 current production outputs, all on one workspace, all spot-checked genuine, against 43 phantom sentence flags removed and a net −10 enforceable violations. Before-arm validated against the ENG-371 counter's stored rows (n=1, the entire stored population — stated as a limit, not a pass). Cutover PINNED: merged 7dfbfbbe 2026-08-21T17:52:22Z, production deploy READY 2026-08-21T17:52:26Z."
 issue: ENG-377 (follow-up ENG-386)
 plan: docs/plans/2026-08-21-2333-fix-eng377-citation-marker-sentence-splitter-plan.md
 harness: scripts/eng377-splitter-before-after.ts (READ-ONLY, zero model calls)
@@ -290,11 +290,22 @@ the pre-enforcement text instead, which is why the two sections' numbers answer 
 - **The ENG-371 counter's record has no version field**, so its cutover is this pinned timestamp
   instead of a schema change:
 
-  > **ENG-371 counter cutover: `PENDING — pin the production deploy timestamp of the ENG-377 merge
-  > commit here.`** Every `content_outputs.writing_rule_check` written before this instant was
-  > counted with the pre-fix splitter; every one after it was not. There is exactly one such row
-  > written before the cutover (`3d560f06-…`, 2026-08-21T10:22:24Z), and both of its recorded
-  > sentence-length breaches are ENG-377 artefacts.
+  > ### ENG-371 counter cutover: **`2026-08-21T17:52:26Z`**
+  >
+  > Merge commit `7dfbfbbe` (PR #639), merged `2026-08-21T17:52:22Z`; the production deployment
+  > `a47-newsroom-platform-andre-ukgpe8pl3` reached READY at `2026-08-21T17:52:26Z`, and that instant
+  > is the cutover. The deploy instant is used rather than the merge instant because the merge does
+  > not change what production runs — nothing counted differently until the deployment served.
+  >
+  > Every `content_outputs.writing_rule_check` written **before** this instant was counted with the
+  > pre-fix splitter; every one written **after** it was not. There is exactly **one** such row in
+  > all of production (`3d560f06-1675-42a9-9920-565b5df1e9ec`, written `2026-08-21T10:22:24Z`), and
+  > **both** of its recorded sentence-length breaches are ENG-377 artefacts — re-counted with the
+  > fixed splitter, that article has zero sentence-length breaches.
+  >
+  > The counter's record carries no version field, which is why this timestamp exists (KTD6). The
+  > enforcement record does carry one: `version: 4` and below are pre-fix, `version: 5` and above are
+  > post-fix, and the two must never be pooled into one rate.
 
 ---
 
@@ -331,9 +342,22 @@ Stated with the tables, not underneath them.
   mandates them — deferred to **ENG-386**, because consuming `[` collides with markdown links.
 - **A spaced marker (`2026. ⁽⁷⁾ Next`) still does not split.** No production instance exists; the
   current behaviour is pinned by a test so the deferral stays a recorded decision.
-- **R8 — Daman's next production generation must be spot-checked against its stored body**, verifying
-  only genuine sentence-length breaches are recorded. That check cannot run until an article ships
-  after the deploy. **Owner: whoever merges this**, recorded here rather than left to inference:
+- **R8 — the post-deploy spot-check is a SCRIPT, not a promise.** The plan's review flagged that R8
+  lived only in the Definition of Done with no owning unit, and so risked being "satisfied by
+  inference". It is now `scripts/eng377-r8-post-deploy-check.ts` — read-only, run it with
+  `npx tsx scripts/eng377-r8-post-deploy-check.ts`.
 
-  > **R8 post-deploy check: NOT YET RUN.** Record the output id, its stored `writing_rule_check`, and
-  > whether each recorded breach is genuine against the stored body, in this section.
+  For every output generated after the cutover on a caps-confirmed workspace, it re-derives the count
+  from the **stored body** with the live splitter and checks each recorded breach twice: that the
+  quoted span still **exists** in the body, and that it is still **over the cap** when re-measured.
+  Both, separately — a check comparing only totals passes on a body it never read.
+
+  > **R8 STATUS: NOT YET ANSWERABLE — first run `2026-08-21T17:57Z`, five minutes after cutover.**
+  > Zero content outputs existed after the cutover instant, so there was nothing to verify. This is
+  > neither a pass nor a failure, and the script says so in those words rather than printing a
+  > reassuring zero. **Re-run it once a caps-confirmed workspace has generated** (Daman is the only
+  > production workspace with both caps confirmed) and record the result here.
+
+  What a PASS will and will not mean, stated now so it is not overread later: it means every
+  *recorded* breach is genuine. It cannot see a breach the counter **missed** — a false negative is
+  invisible to a check that reads recorded flags. That direction is bounded by §2 above, not by R8.
