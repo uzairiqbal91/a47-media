@@ -10,10 +10,13 @@
  *   npx tsx scripts/seed-stock-voice-samples.ts --prod   # production
  */
 
+import { pathToFileURL } from 'node:url'
+
 import { config } from 'dotenv'
 import { createClient } from '@supabase/supabase-js'
 import {
   AI_VOICE_MODELS,
+  type StockVoiceProvider,
   type VoiceModelConfig,
   type VoiceModelVoice,
 } from '../src/lib/ai/ai-voice-models'
@@ -29,25 +32,54 @@ const SAMPLE_BUCKET = 'voice-samples'
 const ILMU_SAMPLE_TEXT =
   'Selamat datang ke A47. This is a preview of my voice — boleh guna untuk narration, voiceover, semua pun ok.'
 
-function enabledModels(): VoiceModelConfig[] {
+interface StockVoiceSample {
+  audio: ArrayBuffer
+  contentType: string
+  extension: string
+  sampleText: string
+  instructionsPrompt: string
+}
+
+interface SampleAdapter {
+  synthesize(voice: VoiceModelVoice): Promise<StockVoiceSample>
+}
+
+const SAMPLE_ADAPTERS: Partial<Record<StockVoiceProvider, SampleAdapter>> = {
+  ilmu: {
+    async synthesize(voice) {
+      return {
+        audio: await ilmuSynthesize(ILMU_SAMPLE_TEXT, voice.id, 'mp3'),
+        contentType: 'audio/mpeg',
+        extension: 'mp3',
+        sampleText: ILMU_SAMPLE_TEXT,
+        instructionsPrompt: 'None — ILMU voices take no style instructions.',
+      }
+    },
+  },
+}
+
+export function enabledModels(): VoiceModelConfig[] {
   return Object.values(AI_VOICE_MODELS).filter((model) => model.available)
 }
 
-async function synthesizeApprovedSample(model: VoiceModelConfig, voice: VoiceModelVoice) {
-  if (model.provider === 'ilmu') {
-    return {
-      audio: await ilmuSynthesize(ILMU_SAMPLE_TEXT, voice.id, 'mp3'),
-      contentType: 'audio/mpeg',
-      extension: 'mp3',
-      sampleText: ILMU_SAMPLE_TEXT,
-      instructionsPrompt: 'None — ILMU voices take no style instructions.',
-    }
-  }
-
-  throw new Error(`No approved sample synthesizer for enabled provider: ${model.provider}`)
+/** Fails before bucket, Storage, or database access when an enabled provider lacks approval. */
+export function assertEnabledProvidersHaveSampleAdapters(
+  models: readonly Pick<VoiceModelConfig, 'id' | 'provider' | 'available'>[],
+): void {
+  const missing = models.find((model) => model.available && !SAMPLE_ADAPTERS[model.provider])
+  if (missing) throw new Error(`No approved sample synthesizer for enabled provider: ${missing.provider}`)
 }
 
-async function main() {
+async function synthesizeApprovedSample(model: VoiceModelConfig, voice: VoiceModelVoice) {
+  const adapter = SAMPLE_ADAPTERS[model.provider]
+  if (!adapter) throw new Error(`No approved sample synthesizer for enabled provider: ${model.provider}`)
+  return adapter.synthesize(voice)
+}
+
+export async function seedStockVoiceSamples() {
+  const models = enabledModels()
+  assertEnabledProvidersHaveSampleAdapters(models)
+
   if (!URL || !KEY) {
     throw new Error(`Missing ${PROD ? 'prod' : 'staging'} Supabase URL/key in .env.local`)
   }
@@ -55,7 +87,6 @@ async function main() {
     throw new Error('Missing ILMU_API_KEY in .env.local')
   }
 
-  const models = enabledModels()
   console.log(`Seeding ${models.length} enabled stock-voice provider(s) → ${URL} (${PROD ? 'PROD' : 'staging'})\n`)
   const supabase = createClient(URL, KEY)
 
@@ -95,7 +126,7 @@ async function main() {
           public_url: publicUrl.publicUrl,
           generated_at: now,
           updated_at: now,
-        }, { onConflict: 'voice_id' })
+        }, { onConflict: 'provider,model,voice_id' })
       if (upsertError) throw new Error(`upsert failed for ${voice.id}: ${upsertError.message}`)
 
       console.log(`ok → ${publicUrl.publicUrl}`)
@@ -103,7 +134,10 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error(`\nFAILED: ${error instanceof Error ? error.message : String(error)}`)
-  process.exit(1)
-})
+const invokedPath = process.argv[1]
+if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
+  seedStockVoiceSamples().catch((error) => {
+    console.error(`\nFAILED: ${error instanceof Error ? error.message : String(error)}`)
+    process.exitCode = 1
+  })
+}
