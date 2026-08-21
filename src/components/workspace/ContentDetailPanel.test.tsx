@@ -403,6 +403,7 @@ function attentionResponse(over: Record<string, unknown> = {}) {
     regulated: false,
     guidelineVerdict: null,
     guidelineViolations: [],
+    guidelineLengthViolations: [],
     requirementsStatus: null,
     requirementsCheck: null,
     writingRuleStatus: null,
@@ -600,10 +601,10 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     expect(screen.queryByText(/sentences\./i)).toBeNull()
   })
 
-  it('KTD6: a piece blocked with nothing named is the word band, and says so in its own words', async () => {
-    // `verdictFrom` resolves `violated` on a length breach alone and does NOT write it into the
-    // violation list, so this shape has exactly one meaning. Rendering nothing for it would leave
-    // the most common length block with no explanation anywhere on the screen.
+  it('KTD6: a LEGACY block with nothing named is the word band, and says so in its own words', async () => {
+    // Only reachable on a row from before 2026-08-22, when a band breach still refused and the
+    // measure was not yet stored. Rendering nothing for it would leave a blocked piece with no
+    // explanation anywhere on the screen.
     mockAttentionFetch({ guidelineVerdict: 'violated', guidelineViolations: [] })
     render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
 
@@ -612,6 +613,28 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     expect(screen.getByText(/were not saved alongside the result/i)).toBeTruthy()
     // …and it never borrows the other two length systems' wording.
     expect(screen.queryByText(/stay under/i)).toBeNull()
+  })
+
+  it('a word-band miss WARNS on a piece the verdict passed — the regression that would un-warn everyone', async () => {
+    // The whole point of the 2026-08-22 warn decision. These lines used to render only inside
+    // `guidelineVerdict === 'violated'`; once length stopped producing that verdict, keying off it
+    // would have made every length warning silently vanish while still being measured and stored.
+    mockAttentionFetch({
+      guidelineVerdict: 'compliant',
+      guidelineViolations: [],
+      guidelineLengthViolations: [{
+        redLine: 'Article length: at most 400 words',
+        reason: 'This piece is 749 words — 349 over the cap this publication confirmed.',
+      }],
+    })
+    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+
+    expect(await screen.findByText(/at most 400 words/i)).toBeTruthy()
+    expect(screen.getByText(/349 over the cap/i)).toBeTruthy()
+    // It asks for a trim, not for a rule to be honoured — this is not a blocking finding.
+    expect(screen.getByText(/Trim or extend it to fit/i)).toBeTruthy()
+    // …and it never claims the piece is held up: no legacy "measure was not saved" line either.
+    expect(screen.queryByText(/were not saved alongside the result/i)).toBeNull()
   })
 
   it('an unrunnable check reads as "not a pass", never as silence', async () => {

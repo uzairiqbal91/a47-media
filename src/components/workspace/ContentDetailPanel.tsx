@@ -92,6 +92,11 @@ interface ContentDetail {
   regulated?: boolean
   guidelineVerdict?: string | null
   guidelineViolations?: GuidelineViolationLine[]
+  /**
+   * Word-band misses — ADVISORY since 2026-08-22, so deliberately NOT in `guidelineViolations`.
+   * Rendered whatever the verdict says, because the verdict no longer mentions them.
+   */
+  guidelineLengthViolations?: { redLine: string; reason: string }[]
   requirementsStatus?: string | null
   requirementsCheck?: {
     status?: string | null
@@ -1056,19 +1061,16 @@ function buildAttentionLines(
       })
     }
     if (violations.length === 0) {
-      // ─── The ENG-317 word band, on a row recorded BEFORE the measure was stored ───
+      // ─── A BLOCK WITH NOTHING NAMED — only reachable on a row from before 2026-08-22 ───
       //
-      // `verdictFrom` (`src/lib/content/guideline-check-pass.ts`) resolves `violated` on a length
-      // breach ALONE, even when the judge came back clean — and until ENG-385 (2026-08-22) the
-      // breach was never written into the record, so "blocked, with nothing named" was the panel's
-      // only option. Rows written since carry `guideline_check.lengthViolations`, which the detail
-      // route renders into this list via the shared formatter — so this branch is now the LEGACY
-      // path, for rows recorded before that date whose record genuinely holds no measure.
+      // Two things had to be true for this: the word band used to REFUSE (it now only warns, and
+      // is rendered in its own advisory section below), and until ENG-385 the breach was never
+      // written into the record. So a row reaching here is a legacy length block whose measure was
+      // never stored — the count and the limit genuinely cannot be shown, and this line says so
+      // rather than inventing a number.
       //
-      // ⚠ On those rows the measure is not on the row, so the count and the limit cannot be shown,
-      // and this line says so rather than inventing a number. Its own wording, never the structure
-      // checker's or the cap counter's — three systems measure length here and one's copy must
-      // never describe another's record (KTD6).
+      // Its own wording, never the structure checker's or the cap counter's — three systems measure
+      // length here and one's copy must never describe another's record (KTD6).
       lines.push({
         key: 'guideline-length',
         rule: 'This piece is outside the article length this publication set.',
@@ -1164,7 +1166,26 @@ function buildAttentionLines(
     }
   }
 
-  // ─── 5. The decision the piece is waiting on ───
+  // ─── 5. The article's length against the band this publication confirmed (ENG-317) ───
+  //
+  // ADVISORY, and placed here deliberately. Until 2026-08-22 a band miss REFUSED the piece and this
+  // read as a blocking reason at the top of the panel. It warns now: a 420-word piece against a
+  // 400-word cap wants trimming, it is not a piece that must not go out. So it sits with the other
+  // two measurements, below everything that genuinely holds publication up.
+  //
+  // Rendered off the STORED measure and never off the verdict — which is the whole point of the
+  // move. Reading `guidelineVerdict === 'violated'` here would have made every one of these lines
+  // vanish the moment length stopped blocking, silently un-warning the operator.
+  for (const [index, line] of (detail.guidelineLengthViolations ?? []).entries()) {
+    lines.push({
+      key: `guideline-length-${index}`,
+      rule: line.redLine,
+      detail: line.reason,
+      action: `Trim or extend it to fit${orApprove}.`,
+    })
+  }
+
+  // ─── 6. The decision the piece is waiting on ───
   //
   // ⚠ ONLY when something else is already on the panel. Awaiting review is the NORMAL state of a
   // fresh draft — most of the live table sits in it — so letting it raise the panel on its own would
