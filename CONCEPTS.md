@@ -251,6 +251,8 @@ Crossing a ceiling is not necessarily a rejection at submit: a provider may ACCE
 The mandatory ordering for paid generation work: mint the work's Dedupe id, durably link it to the parent record, commit the Credit deduction, and only then create the drain-visible pending work — so the Drain can never submit uncharged work (the Free-render window). The pre-charge link is load-bearing, not bookkeeping: it is what keeps a charge traceable if the process dies before the work record exists, letting a background heal find the landed charge by its Dedupe id and refund it exactly. A failure to persist the link aborts before any money moves; compensation errs toward the house keeping an extra charge, never toward a free render or a double refund.
 
 ### Dedupe id
+*Not to be confused with* the caller-chosen key an Ops alert deduplicates on, which groups recurrences of one condition; this one guards a charge.
+
 The identifier minted before a Credit deduction that serves three roles at once: the charge's replay guard (a repeat charge with the same id is a no-op, not an error), the eventual work record's identity, and the durable trace that lets a heal find a charge whose work record was never created. A retry is a new Dedupe id — and therefore a distinct charge — by design; only a same-attempt replay dedupes.
 
 ### Free-render window
@@ -569,6 +571,15 @@ Alerts deduplicate on their kind and a caller-chosen key, so a persistently brok
 Context recorded on an alert survives its recurrences. A caller may therefore store a durable fact on the alert — the identity of a ticket it filed, the last failure of an external call it is retrying — and read it back on the next firing to decide what to do differently. This is what lets a recurring alarm reconcile an external artifact instead of re-creating one: without it, each recurrence forgets what the last one did and files a duplicate every time it fires.
 
 Its typical caller is a **never-throw boundary**: code that must not fail its caller (branding, image generation, a durable step that would otherwise strand a paid run) and therefore catches everything and returns a fallback. Such a catch is correct, but on its own it converts a deliberately loud failure into a silent one; the alert is what keeps the failure observable while the contract is preserved. Alert on the error path only — raising one for an ordinary absence floods the surface with false alarms that deduplication then keeps looking fresh.
+
+### Watchdog arm
+One independent outcome a scheduled health check can report, each with its own condition, its own dedupe key, and therefore its own Ops alert and ticket. A check is written as a set of arms rather than a single pass/fail because the conditions it watches for are not mutually exclusive and do not share a remedy.
+
+Two properties decide how an arm is read. **Arms differ in whether they are chained or independent**, and that is a deliberate choice rather than an implementation detail: arms in an if/else chain are mutually exclusive, so at most one speaks, while an arm evaluated outside the chain can fire on a run where every chained arm is clean. The independent ones are usually the *slow-burn* arms — the kind watching for a regression whose every individual day sits under the volume floor the daily arms require, which is precisely the class no chained arm can ever see. An arm firing alone next to clean short-window numbers is therefore a signature to read, not a contradiction to resolve.
+
+**Some arms report that the check could not measure**, and that is a real outcome rather than a silent pass. An arm reporting insufficient data is what stops "nothing to see" and "nothing was looked at" from producing the same clean result — the same discipline a correct skip owes anywhere else.
+
+Arms are the unit that gets muted, widened, or deleted when a check looks noisy, which is why naming them separately matters: quieting a check almost always means disabling one arm, and the arm most likely to look noisy is the one nothing else can replace.
 
 ## Testing & verification
 
