@@ -32,6 +32,12 @@ related_components:
 
 ## Context
 
+> **Reading note:** the short hex strings in this document — `218aab5f`, `f17cd33c`, `80d8cd52`,
+> `67cd33a0-…`, `567dfa3e-…` — are **database ids** (`runs` and `content_outputs` rows), not commit
+> SHAs. A claims validator will flag them as unresolvable commits; that flag is expected. The same
+> note sits on [a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md](a-prefill-can-arm-a-code-path-that-has-never-run-in-production.md),
+> which shares three of these ids.
+
 The content pipeline generates an article, then runs a series of checkers over the body before saving it. One of those checkers — the **article-requirements arm** — validates the client's confirmed structure rules (maximum words per paragraph, opening-summary shape). When it found a violation it asked a model for one repair, and if that repair was refused it **threw**. A throw at that point ends the run, and the run is what saves the article. No row is written. The generated piece is gone.
 
 On 2026-08-17 that fired for the first time on real traffic. Confirming a client's writing constraints armed the checker for a workspace it had never run for. Their house style routinely exceeds the paragraph cap they had just confirmed, so every generation entered the repair loop; the repair reworded prose; the acceptance gate `readerFacingProseIsPreserved` demands the same reader-facing words come back (`src/lib/content/article-requirements.ts:235`); the mismatch threw. Three runs created between 07:20:58 and 07:28:56 UTC all ended `failed` with **zero** `content_outputs` rows between them (verified against production: runs `218aab5f`, `f17cd33c`, `80d8cd52`).
