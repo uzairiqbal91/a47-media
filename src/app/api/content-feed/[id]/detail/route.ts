@@ -16,7 +16,11 @@ import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requir
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
-import { describeArticleLengthViolation, type GuidelineCheckRecord } from '@/lib/content/guideline-verdict'
+import {
+  describeArticleLengthViolation,
+  guidelineRecordDescribesCurrentBody,
+  type GuidelineCheckRecord,
+} from '@/lib/content/guideline-verdict'
 import type { ContentClass } from '@/lib/content/content-class'
 
 export const maxDuration = 30
@@ -269,9 +273,15 @@ export async function GET(
   // own review-line comment names.
   //
   // `?? []` — rows written before 2026-08-22 never stored the measure and contribute no line.
-  const guidelineLengthViolations = (row.guideline_check?.lengthViolations ?? []).map(
-    describeArticleLengthViolation,
-  )
+  //
+  // ⚠ WITHHELD once the verdict is voided (ENG-392). An edit voids the verdict but deliberately
+  // leaves `guideline_check` in place as forensics, so the stored count outlives the body it
+  // counted: an operator who trims a 749-word piece to 380 would otherwise still be told it runs
+  // 349 words over. `guidelineRecordDescribesCurrentBody` is the question — NOT "is it blocked",
+  // which is the coupling #645 removed.
+  const guidelineLengthViolations = guidelineRecordDescribesCurrentBody(row.guideline_verdict)
+    ? (row.guideline_check?.lengthViolations ?? []).map(describeArticleLengthViolation)
+    : []
 
   // The other two records are trimmed the same way in the response below: the statuses, the counts
   // and the violation codes travel; the ENG-326 record's own 60,000-char refused candidate does not.

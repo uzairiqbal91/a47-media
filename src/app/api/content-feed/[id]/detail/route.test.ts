@@ -191,6 +191,36 @@ describe('the §15 record travels verbatim', () => {
     ])
   })
 
+  it.each(['stale_after_violation', null])(
+    'WITHHOLDS the length warning once the verdict is voided (%s) — the count is about text that is gone',
+    async (verdict) => {
+      // ENG-392: an edit voids the verdict but keeps `guideline_check` as forensics, so the stored
+      // count outlives the body it counted. Shipping it would tell an operator who just trimmed a
+      // 749-word piece to 380 that it still runs 349 words over.
+      row = baseRow({
+        guideline_verdict: verdict,
+        guideline_check: {
+          final: {
+            outcome: 'compliant',
+            redLineCount: 3,
+            categoriesChecked: ['red_lines'],
+            violations: [],
+            model: 'm',
+            latencyMs: 1,
+            checkedAt: AFTER_MIGRATION,
+          },
+          preRepair: null,
+          repair: null,
+          unenforcedCountable: [],
+          lengthViolations: [{ code: 'article_words_over', actual: 749, max: 400 }],
+          judgedAt: AFTER_MIGRATION,
+        },
+      })
+      const body = await payload()
+      expect(body.guidelineLengthViolations).toEqual([])
+    },
+  )
+
   it('a pre-ENG-385 record that never stored the measure yields an empty list, inventing nothing', async () => {
     // Nine production rows were written while the measure was decided on and thrown away. Their
     // panel keeps its honest fallback line; this route must not crash on the absent field.

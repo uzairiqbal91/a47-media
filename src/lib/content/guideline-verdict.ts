@@ -91,6 +91,30 @@ export function guidelineCheckNeverRan(input: {
 }
 
 /**
+ * Does `guideline_check` still describe the body the row is carrying RIGHT NOW? (ENG-392)
+ *
+ * A verdict is bound to one body. Any write that replaces that body runs
+ * {@link guidelineVerdictAfterBodyChange}, which voids the verdict to NULL or
+ * `stale_after_violation` and clears the hash — so those two values are exactly the states in which
+ * the stored record is ABOUT TEXT THAT IS GONE. Every other value means the record and the body on
+ * screen are the same pair the judge saw.
+ *
+ * ─── WHY THIS IS A NAMED PREDICATE AND NOT AN INLINE CHECK ───
+ *
+ * It guards the advisory word-band line, and the obvious-looking inline condition for that
+ * (`verdict === 'violated'`) is a bug this codebase already shipped once: it hid every length
+ * warning the moment a band miss stopped producing `violated` (#645). The honest question is not
+ * "is this piece blocked" but "does the measurement still describe this text", and those two come
+ * apart precisely because a band miss no longer blocks.
+ *
+ * Answers FALSE for an unrecognised value: a verdict nobody can interpret cannot vouch for a body.
+ */
+export function guidelineRecordDescribesCurrentBody(verdict: string | null | undefined): boolean {
+  if (verdict == null || verdict === 'stale_after_violation') return false
+  return (GUIDELINE_VERDICT_VALUES as readonly string[]).includes(verdict)
+}
+
+/**
  * The two verdicts that refuse at publish (R12, KTD8). Everything else — including
  * `judge_failed` (KTD7) and `not_applicable` — publishes.
  *
@@ -251,6 +275,32 @@ export interface GuidelineVerdictColumns {
  *
  * The HASH is cleared in both cases. Leaving a hash beside a null verdict would leave the row
  * asserting a binding to a body that is gone, and the gate reads the pair.
+ *
+ * ─── WHO CALLS THIS, AND WHO DELIBERATELY DOES NOT (audited 2026-08-22, ENG-392) ───
+ *
+ * This shipped with ZERO callers, which made `stale_after_violation` a value four surfaces read and
+ * nothing could write. Every post-insert writer of `content_outputs.content` was swept; there are
+ * four, and only one needs this:
+ *
+ *   ✅ `content-feed/[id]/edit-text` — the human save, and the landing point for an accepted
+ *      selection rewrite (that route returns text and writes nothing itself). CALLS THIS. It is the
+ *      only path that replaces the client's prose with different prose.
+ *
+ *   ❌ `body-images.ts` — the pipeline's in-body image pass, which runs AFTER the insert. Sanctioned
+ *      by `gate-body-hash.ts`: `stripPipelineAdditions` excises exactly these images before hashing,
+ *      so the binding still holds. Calling this here would void every verdict on every run.
+ *
+ *   ❌ `compliance/gate.ts` `persistScanContent` — the disclaimer injection. It adds the
+ *      `_compliance_disclaimer` SIBLING KEY (`injectDisclaimerBlock`) and never touches the prose,
+ *      so `resolveArticleBody` returns the same string and the hash still matches. (That function
+ *      has a separate defect on string-shaped content — ENG-393 — which is not this one.)
+ *
+ *   ⚠ A direct PostgREST PATCH by the run's own publisher. `content_outputs_update_own` grants it
+ *      and the column-guard trigger does not cover `content`, so an owner can swap the body with no
+ *      route involved — and the same trigger then FORBIDS them clearing the verdict, so a stale one
+ *      survives. No app-code fix reaches this; it is precisely what the body HASH is for (KTD13),
+ *      and it is the argument for the gate honouring a verdict only while the hash still matches
+ *      rather than trusting that every write path was patched.
  */
 export function guidelineVerdictAfterBodyChange(
   current: string | null | undefined,
