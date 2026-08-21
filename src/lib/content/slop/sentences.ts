@@ -5,10 +5,18 @@
  * sentence is a `{ start, end }` pair into that string and never a detached copy. `text.slice(s.start,
  * s.end)` is the sentence, always.
  *
- * Deliberately small. This is not a linguistics problem worth a dependency: the rules that use it
- * (em dash classification, colon reveal, dramatic fragmentation, the closing kicker) and the U3
- * rewriter all degrade safely when a boundary is wrong — a mis-split sentence produces a flag that
- * a guard refuses, not an edit that lands in the wrong place.
+ * Deliberately small. This is not a linguistics problem worth a dependency — but "small" is not
+ * "low stakes", and the earlier version of this comment claimed it was. It said a wrong boundary
+ * only ever produces "a flag that a guard refuses, not an edit that lands in the wrong place".
+ * THAT WAS FALSE, and ENG-377 is what falsified it. Six consumers read these boundaries, and one of
+ * them — `enforce-constraints.ts`, live on every workspace since 2026-08-08 — spends model calls
+ * REWRITING a client's article on what this function says a sentence is. A merged span is not a
+ * refused flag; it is a paid pass that shortens prose which was already compliant.
+ *
+ * So a boundary change here is a production change to the rewriter, and both directions of it have
+ * to be counted before it ships: violations that disappear AND violations newly surfaced. ENG-377's
+ * marker fix was gated on exactly that measurement — `scripts/eng377-splitter-before-after.ts` and
+ * `docs/analysis/2026-08-22-eng377-splitter-before-after.md`. Change a boundary the same way.
  */
 
 /** Abbreviations whose trailing period does not end a sentence. */
@@ -18,6 +26,24 @@ const ABBREVIATIONS = new Set([
   'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
   'tan', 'sri', 'datuk', 'dato', 'tun', 'haji', 'hj',
 ])
+
+/**
+ * Superscript citation markers: superscript digits plus superscript parentheses (ENG-377, KTD2).
+ *
+ * Deliberately WIDER than `citationMarkers()` in `./furniture-parity.ts`, which matches
+ * `[⁰¹²³⁴⁵⁶⁷⁸⁹]+` only. That module compares markers across a rewrite and does not need the
+ * brackets; this one has to clear every character standing between the full stop and the space, so
+ * `⁽` (U+207D) and `⁾` (U+207E) belong here. The two charsets are not being harmonized — they
+ * answer different questions. Note ¹²³ are Latin-1 (U+00B9/B2/B3), not the U+207x block.
+ *
+ * Superscript LETTERS are excluded here and there: `ᵃ` after a stop is an ordinal or a footnote
+ * style nobody in production uses, and bracket styles (`[7]`, `[^7]`) are a separate, riskier
+ * change — consuming `[` collides with markdown links (ENG-386 follow-up).
+ */
+const CITATION_MARKER_CHARS = '⁰¹²³⁴⁵⁶⁷⁸⁹⁽⁾'
+
+/** Closing quotes/brackets and citation markers — one run, any interleaving. */
+const CLOSING_RUN_CHARS = `"'”’)]${CITATION_MARKER_CHARS}`
 
 export interface SentenceSpan {
   readonly start: number
@@ -67,10 +93,19 @@ export function splitSentences(text: string): SentenceSpan[] {
     }
 
     if (ch === '.' || ch === '!' || ch === '?') {
-      // Consume a run of terminators plus any closing quote/bracket.
+      // Consume a run of terminators, then ONE combined run of closing quotes/brackets and
+      // superscript citation markers, in any interleaving — `.⁽⁷⁾`, `."⁽¹²⁾`, `.⁽⁷⁾"`, `.⁽⁷⁾⁽⁸⁾`.
+      //
+      // The markers are part of the run rather than a separate lookahead because the boundary test
+      // below demands whitespace IMMEDIATELY after the run: a client whose confirmed house style
+      // puts a citation marker after every full stop (ENG-377) otherwise has three compliant
+      // sentences measured as one long violation — and the live rewriter edits real prose on that
+      // measurement. `j` still lands after the whole run, so the markers ride INSIDE the ending
+      // sentence, which the filter's flag-containment lookup, the fragmentation rule's adjacency
+      // test and the furniture gate's marker-survives-a-rewrite check all require.
       let j = i
       while (j < text.length && '.!?'.includes(text[j]!)) j++
-      while (j < text.length && '"\'”’)]'.includes(text[j]!)) j++
+      while (j < text.length && CLOSING_RUN_CHARS.includes(text[j]!)) j++
 
       const after = text.slice(j)
       const endsHere = j >= text.length || /^\s/.test(after)
