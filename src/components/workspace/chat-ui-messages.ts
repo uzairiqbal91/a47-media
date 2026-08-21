@@ -70,14 +70,33 @@ export function settleRunningToolParts(
     let partsChanged = false
     const parts = message.parts.map((part) => {
       if (!isToolUIPart(part) || !RUNNING_TOOL_STATES.has(part.state)) return part
+      // ─── WHY THE CAST, AND WHY IT IS NOT COSMETIC ───
+      //
+      // Settling a live tool part means moving it to a DIFFERENT member of the `UIMessagePart`
+      // union, and a spread cannot express that: the literal widens `state` to `string`, and the
+      // settled variants require fields the running ones declare differently (`input` is optional
+      // on `input-streaming`; `approval.approved` is `never` on `approval-requested` and `true`
+      // once settled). So the object is correct at runtime and unconstructible at the type level
+      // without saying what it has become.
+      //
+      // Without this `next build` fails its TypeScript pass while `npm run test:run` stays green —
+      // which is exactly how it reached production red (deployment dpl_32dXVGaM on 05e2bab6).
       if (mode === 'all-failed') {
         partsChanged = true
-        return { ...part, state: 'output-error', errorText: 'This step stopped before it finished.' }
+        return {
+          ...part,
+          state: 'output-error',
+          errorText: 'This step stopped before it finished.',
+        } as typeof part
       }
       if (settledContent || !CONTENT_PRODUCING_TOOLS.has(getToolName(part))) return part
       settledContent = true
       partsChanged = true
-      return { ...part, state: 'output-available', output: { success: true, landed: true } }
+      return {
+        ...part,
+        state: 'output-available',
+        output: { success: true, landed: true },
+      } as typeof part
     })
     if (!partsChanged) return message
     changed = true
