@@ -5,6 +5,7 @@ import { resolveArticleBody, replaceArticleBody } from '@/lib/content/article-bo
 import { citationDropError } from '@/lib/content/citation-guard'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
 import { isMissingWritingRuleColumn } from '@/lib/content/writing-rule-flag'
+import { guidelineVerdictAfterBodyChange } from '@/lib/content/guideline-verdict'
 import { onContentEdited } from '@/lib/compliance/gate'
 
 export const maxDuration = 30
@@ -63,7 +64,13 @@ export async function POST(
   const service = await createServiceClient()
   const { data: co } = await service
     .from('content_outputs')
-    .select('id, client_workspace_id, content, is_current, review_status')
+    // `guideline_verdict` is READ here, unlike the ENG-326/ENG-371 flags below which are cleared
+    // blind. It has to be: the §15 transition is value-dependent (`violated` becomes
+    // `stale_after_violation` and keeps refusing; anything else collapses to NULL), so a blind
+    // write could not tell those apart. Naming it in the select is safe where the blind-clear
+    // pattern was not — the 20260817 migration predates both of the hand-applied ones the retries
+    // below tolerate, and is applied on every database this route runs against.
+    .select('id, client_workspace_id, content, is_current, review_status, guideline_verdict')
     .eq('id', id)
     .single()
   if (!co) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
@@ -139,6 +146,23 @@ export async function POST(
   if (bodyChanged) {
     for (const key of flagKeys) contentUpdate[key] = null
     for (const key of writingRuleKeys) contentUpdate[key] = null
+    // ─── §15 U8 — the verdict describes ONE body, and that body is being replaced (ENG-392) ───
+    //
+    // The same reason the two pairs above are cleared, applied to the columns beside them. This
+    // unit shipped in August with zero callers, which made `stale_after_violation` a value four
+    // surfaces read and nothing could write, and left every edited piece asserting a verdict about
+    // prose that no longer exists.
+    //
+    // The transition is ASYMMETRIC and the helper owns it: `violated` becomes
+    // `stale_after_violation`, which STILL REFUSES — collapsing it to NULL would make "edit one
+    // character, save, publish" strictly cheaper than the clearance path, violating sentence
+    // intact and no audit row. Everything else collapses to NULL, because a stale PASS is exactly
+    // as wrong as a stale block. A never-judged row yields `{}` and is not stamped.
+    //
+    // `guideline_check` is deliberately NOT cleared — it is the forensic record, and the detail
+    // route already withholds its advisory length line once the verdict is voided
+    // (`guidelineRecordDescribesCurrentBody`).
+    Object.assign(contentUpdate, guidelineVerdictAfterBodyChange(co.guideline_verdict as string | null))
   }
 
   const saveEdit = () => service

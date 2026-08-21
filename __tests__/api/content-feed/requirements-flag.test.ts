@@ -319,6 +319,13 @@ describe('a body edit clears the flag (R16, KTD9, AE8)', () => {
   function makeEditService(options: {
     failOnFlagColumns?: boolean
     failOnWritingRuleColumns?: boolean
+    /**
+     * ENG-392 — the §15 verdict the row carries before the edit. The transition is
+     * VALUE-DEPENDENT (`violated` keeps refusing as `stale_after_violation`; anything else
+     * collapses to NULL), so unlike the two pairs above this one cannot be tested with a single
+     * fixture.
+     */
+    guidelineVerdict?: string | null
   } = {}) {
     const updates: Array<Record<string, unknown>> = []
     let attempt = 0
@@ -335,6 +342,7 @@ describe('a body edit clears the flag (R16, KTD9, AE8)', () => {
             content: { content: { body: BODY_BEFORE } },
             is_current: true,
             review_status: 'approved',
+            guideline_verdict: options.guidelineVerdict ?? null,
           },
           error: null,
         })
@@ -448,6 +456,62 @@ describe('a body edit clears the flag (R16, KTD9, AE8)', () => {
 
     expect('writing_rule_status' in updates[0]).toBe(false)
     expect('writing_rule_check' in updates[0]).toBe(false)
+  })
+
+  // ─── ENG-392 — the §15 verdict is voided on the SAME event, ASYMMETRICALLY ───
+
+  it('a VIOLATED piece becomes stale_after_violation — it must keep refusing', async () => {
+    // Collapsing this one to NULL would make "edit one character, save, publish" strictly cheaper
+    // than the clearance path, with the violating sentence intact and no audit row.
+    const { service, updates } = makeEditService({ guidelineVerdict: 'violated' })
+
+    const { status } = await callEdit(service, 'A rewritten body.\n\nSources: none')
+
+    expect(status).toBe(200)
+    expect(updates[0].guideline_verdict).toBe('stale_after_violation')
+    expect(updates[0].guideline_verdict_body_hash).toBeNull()
+    // The forensic record survives — only the verdict and its binding are voided.
+    expect('guideline_check' in updates[0]).toBe(false)
+  })
+
+  it.each(['compliant', 'judge_failed', 'not_applicable'])(
+    'a %s verdict collapses to NULL — a stale PASS is as wrong as a stale block',
+    async (verdict) => {
+      const { service, updates } = makeEditService({ guidelineVerdict: verdict })
+
+      const { status } = await callEdit(service, 'A rewritten body.\n\nSources: none')
+
+      expect(status).toBe(200)
+      expect(updates[0].guideline_verdict).toBeNull()
+      expect(updates[0].guideline_verdict_body_hash).toBeNull()
+    },
+  )
+
+  it('a never-judged row is NOT stamped — nothing to void', async () => {
+    const { service, updates } = makeEditService({ guidelineVerdict: null })
+
+    await callEdit(service, 'A rewritten body.\n\nSources: none')
+
+    expect('guideline_verdict' in updates[0]).toBe(false)
+    expect('guideline_verdict_body_hash' in updates[0]).toBe(false)
+  })
+
+  it('an already-stale verdict is not re-stamped on a second edit', async () => {
+    const { service, updates } = makeEditService({ guidelineVerdict: 'stale_after_violation' })
+
+    await callEdit(service, 'A rewritten body.\n\nSources: none')
+
+    expect('guideline_verdict' in updates[0]).toBe(false)
+  })
+
+  it('leaves the verdict alone when the submitted body is identical', async () => {
+    // Same rule as the two pairs above: a no-op save has not made the verdict stale, and voiding on
+    // it would let a re-save silently discard a live block.
+    const { service, updates } = makeEditService({ guidelineVerdict: 'violated' })
+
+    await callEdit(service, BODY_BEFORE)
+
+    expect('guideline_verdict' in updates[0]).toBe(false)
   })
 
   it('still saves the edit when only the ENG-371 columns are missing', async () => {
