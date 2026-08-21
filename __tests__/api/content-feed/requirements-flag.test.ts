@@ -316,7 +316,10 @@ describe('the pre-migration window (KTD4, AE6)', () => {
 
 describe('a body edit clears the flag (R16, KTD9, AE8)', () => {
   const BODY_BEFORE = 'The original body.\n\nSources: none'
-  function makeEditService(options: { failOnFlagColumns?: boolean } = {}) {
+  function makeEditService(options: {
+    failOnFlagColumns?: boolean
+    failOnWritingRuleColumns?: boolean
+  } = {}) {
     const updates: Array<Record<string, unknown>> = []
     let attempt = 0
     const service = {
@@ -339,11 +342,22 @@ describe('a body edit clears the flag (R16, KTD9, AE8)', () => {
           updates.push({ ...payload })
           attempt += 1
           const namesFlag = 'article_requirements_status' in payload
+          // ENG-371 — the SECOND advisory pair rides the same write, and the two migrations are
+          // hand-applied on different days, so the fake has to be able to be missing either one
+          // independently. A fake that could only fail on both together would let a retry that
+          // dropped the wrong pair's keys pass.
+          const namesWritingRule = 'writing_rule_status' in payload
           const chain: Record<string, unknown> = {}
           chain.eq = () => chain
-          chain.select = async () => (namesFlag && options.failOnFlagColumns
-            ? { data: null, error: { code: 'PGRST204', message: "Could not find the 'article_requirements_status' column of 'content_outputs' in the schema cache" } }
-            : { data: [{ id: CO }], error: null })
+          chain.select = async () => {
+            if (namesFlag && options.failOnFlagColumns) {
+              return { data: null, error: { code: 'PGRST204', message: "Could not find the 'article_requirements_status' column of 'content_outputs' in the schema cache" } }
+            }
+            if (namesWritingRule && options.failOnWritingRuleColumns) {
+              return { data: null, error: { code: 'PGRST204', message: "Could not find the 'writing_rule_status' column of 'content_outputs' in the schema cache" } }
+            }
+            return { data: [{ id: CO }], error: null }
+          }
           return chain
         }
         return builder
@@ -408,6 +422,66 @@ describe('a body edit clears the flag (R16, KTD9, AE8)', () => {
     expect('article_requirements_status' in updates[1]).toBe(false)
     expect(updates[1].content).toEqual(updates[0].content)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('article_requirements_* columns are missing'))
+    warn.mockRestore()
+  })
+
+  // ─── ENG-371 U4 — the writing-rule pair clears on the SAME event ───
+
+  it('nulls the writing-rule pair too when the body changes', async () => {
+    // The write guard forbids every non-service clear, so this route is the ONLY exit the flag has.
+    // Without this the "missed writing rules" queue could only grow.
+    const { service, updates } = makeEditService()
+
+    const { status } = await callEdit(service, 'A rewritten body.\n\nSources: none')
+
+    expect(status).toBe(200)
+    expect(updates).toHaveLength(1)
+    expect(updates[0].writing_rule_status).toBeNull()
+    expect(updates[0].writing_rule_check).toBeNull()
+  })
+
+  it('leaves the writing-rule pair alone when the submitted body is identical', async () => {
+    // A no-op save is not a fix. Clearing on it would ship a dismiss action nobody agreed to.
+    const { service, updates } = makeEditService()
+
+    await callEdit(service, BODY_BEFORE)
+
+    expect('writing_rule_status' in updates[0]).toBe(false)
+    expect('writing_rule_check' in updates[0]).toBe(false)
+  })
+
+  it('still saves the edit when only the ENG-371 columns are missing', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { service, updates } = makeEditService({ failOnWritingRuleColumns: true })
+
+    const { status } = await callEdit(service, 'A rewritten body.\n\nSources: none')
+
+    expect(status).toBe(200)
+    expect(updates).toHaveLength(2)
+    expect('writing_rule_status' in updates[1]).toBe(false)
+    // The OTHER pair's keys survived — a shared retry would have thrown them away with ours.
+    expect(updates[1].article_requirements_status).toBeNull()
+    expect(updates[1].content).toEqual(updates[0].content)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('writing_rule_* columns are missing'))
+    warn.mockRestore()
+  })
+
+  it('survives BOTH migrations being unapplied — two retries, one saved edit', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { service, updates } = makeEditService({
+      failOnFlagColumns: true,
+      failOnWritingRuleColumns: true,
+    })
+
+    const { status } = await callEdit(service, 'A rewritten body.\n\nSources: none')
+
+    expect(status).toBe(200)
+    expect(updates).toHaveLength(3)
+    expect('article_requirements_status' in updates[2]).toBe(false)
+    expect('writing_rule_status' in updates[2]).toBe(false)
+    expect(updates[2].content).toEqual(updates[0].content)
+    // The edit itself never depended on either flag — the article is worth more than the badge.
+    expect(updates[2].review_status).toBe('draft')
     warn.mockRestore()
   })
 })
@@ -514,5 +588,59 @@ describe('news.research_recency is advisory and can never become a gate (ENG-335
 
   it('the writer still writes it — an allowlist proves nothing if the producer dropped the column', () => {
     expect(readSource('src/lib/ai/research-topic.ts')).toContain('research_recency:')
+  })
+})
+
+/**
+ * ENG-371 — the writing-rule pair joins the SAME structural guard, for the SAME reason.
+ *
+ * `writing_rule_status` / `writing_rule_check` sit on `content_outputs` beside `content_class`,
+ * `guideline_verdict` and `article_requirements_*`. Three of those five ARE read by publish gates.
+ * A sweep that "added the new columns to the gate selects like the others" would turn `flagged` —
+ * a piece that shipped carrying a breach of a rule its client confirmed, with a human asked to
+ * look — into a publish refusal that nothing can clear, because the flag's only exit is a body
+ * edit. The ENG-326 incident is the standing evidence for the cost: a length arm that REFUSED
+ * destroyed three of Daman's articles in thirteen minutes on 2026-08-17.
+ */
+describe('the writing-rule flag is NOT a publish gate (ENG-371 R4, KTD1)', () => {
+  const readSource = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8')
+
+  it.each([
+    'src/lib/social/verify-ownership.ts', // social/post + x + all three linkedin routes
+    'src/lib/agent/agent-tools.ts', // executePublishContent gate select
+    'src/app/api/content-feed/[id]/publish/route.ts',
+    'src/app/api/social/wordpress/publish/route.ts',
+    'src/lib/content/publish-sources.ts',
+    'src/lib/content/claim-check.ts',
+  ])('%s does not read the writing-rule flag', (rel) => {
+    expect(readSource(rel)).not.toContain('writing_rule')
+  })
+
+  it('nothing outside this declared set names the columns at all', () => {
+    // An ALLOWLIST, not a denylist: the failure mode is a file nobody thought to check. Re-derived
+    // from the COLUMN NAME with `git grep`, never from a plan's file list — ENG-326's own review
+    // found the edit-text seam missing from exactly such a list.
+    const allowed = new Set([
+      'src/lib/content/writing-rule-flag.ts', // the vocabulary + the tolerance predicate
+      'src/lib/automation/pipeline.ts', // the only writer
+      'src/app/api/content-feed/[id]/edit-text/route.ts', // the clear-on-edit
+      'src/types/content-output.ts', // the row type
+      // NOT the content feed: the badge and the operator-facing wording are ENG-370's seam, and
+      // this plan deliberately ships the record before anything displays it.
+    ])
+    const found = execFileSync('git', ['grep', '-l', 'writing_rule', '--', 'src'], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+    })
+      .split('\n')
+      .filter(Boolean)
+      // Tests may name them freely — they assert, they do not gate.
+      .filter((path) => !/\.test\.tsx?$/.test(path) && !path.includes('__tests__/'))
+    expect(found.filter((path) => !allowed.has(path))).toEqual([])
+  })
+
+  it('the two writers still write it — an allowlist proves nothing if the producer dropped it', () => {
+    expect(readSource('src/lib/automation/pipeline.ts')).toContain('writing_rule_status')
+    expect(readSource('src/app/api/content-feed/[id]/edit-text/route.ts')).toContain('writing_rule_status')
   })
 })

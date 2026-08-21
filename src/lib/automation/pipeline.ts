@@ -66,6 +66,18 @@ import {
   isMissingArticleRequirementsColumn,
   type ArticleRequirementsStatus,
 } from '@/lib/content/article-requirements-flag'
+import {
+  isMissingWritingRuleColumn,
+  type WritingRuleCheck,
+  type WritingRuleStatus,
+} from '@/lib/content/writing-rule-flag'
+import {
+  buildUncheckedWritingRuleCheck,
+  buildWritingRuleCheck,
+  countIndependentSources,
+  countWritingRuleViolations,
+} from '@/lib/content/writing-rule-count'
+import { readConfirmedSourceMinimum } from '@/lib/brand/guideline-source-minimum'
 import { buildProtectedTopicPrompt } from '@/lib/content/topic-adherence'
 import { derivePipelineContentClass, hasNonSocialSource } from '@/lib/content/content-class'
 import { buildQueuedInfographicMetadata, resolveGraphicCaption } from '@/lib/content/infographic-image'
@@ -864,6 +876,21 @@ export async function generateContentForRun(
   let articleRequirementsBodyUnresolved = false
   /** Did the §15 arm's accepted repair replace the body the requirements arm judged? (KTD8) */
   let guidelineRepairReplacedBody = false
+  /**
+   * ENG-371 (KTD1) — the writing-rule count, travelling the same way, on its own pair of columns.
+   *
+   * A SECOND pair rather than more values on the ENG-326 status, because the two arms answer
+   * different questions for different populations. That arm counts paragraph words and the opening
+   * summary, and only for a workspace whose lens confirmation covers the newer five-control set —
+   * `article_requirements_status` is NULL on 1,739 of the 1,740 current outputs. This one counts
+   * words per sentence, sentences per paragraph and independent sources, for every workspace that
+   * confirmed them, on whichever confirmation generation it holds.
+   *
+   * `undefined` means no rule was confirmed, so nothing was counted; the keys stay absent and the
+   * columns stay NULL. ⚠ NON-GATING BY CONSTRUCTION (KTD1, R4).
+   */
+  let writingRuleStatus: WritingRuleStatus | undefined
+  let writingRuleCheck: WritingRuleCheck | undefined
 
   const rawMetadata = run.metadata && typeof run.metadata === 'object' && !Array.isArray(run.metadata)
     ? run.metadata as Record<string, unknown>
@@ -2109,6 +2136,74 @@ Transform this storyboard into publish-ready content that matches the creator's 
       }
     }
 
+    // ─── ENG-371 — THE WRITING-RULE COUNT, ON THE BODY THAT ACTUALLY SHIPS (KTD2, KTD3) ───
+    //
+    // HERE, and not at the writer's return, because five things can still rewrite the body after
+    // the writer hands it over: the enforcement loop, the anti-slop filter, the ENG-326 repair, the
+    // §15 replacement folded in immediately above — and, a few lines below, the canonical Sources
+    // footnote, whose outlet lines would inflate a paragraph-sentence count against a rule they are
+    // not prose for. This is the last point at which the string in hand is the string that ships.
+    //
+    // TWO INDEPENDENT GATES, because the two rules are confirmed in two different places. The caps
+    // live on `lens_versions` and are only this client's rule when `provenance === 'confirmed'` —
+    // an unconfirmed workspace resolves to HOUSE numbers, not to nulls, so a presence check would
+    // hold thirteen clients to a limit none of them agreed to (AE2). The §9 source minimum lives on
+    // the approved guideline and is only this client's rule when a human confirmed the FIELD; the
+    // seeded `2` is the seeder's suggestion (KTD5). Either gate alone is enough to write a record;
+    // both closed leaves both columns absent, which reads as "never counted" everywhere.
+    //
+    // ⚠ MEASUREMENT ONLY. The one guarded fix attempt already happened, upstream, in the existing
+    // `enforceConstraints` loop (KTD4) — and only where its own switch is on for this workspace.
+    // Nothing here repairs, replaces or refuses: on 2026-08-17 a length arm that REFUSED destroyed
+    // three of this very client's articles in thirteen minutes. A breach flags and ships (R4).
+    if (isTextFormat) {
+      const capsConfirmed = writerConstraints.provenance === 'confirmed'
+      // Never throws; a guideline outage costs the source half of the count, never the article.
+      const sourceMinimum = await readConfirmedSourceMinimum(run.client_workspace_id ?? '', client)
+      if (capsConfirmed || sourceMinimum !== null) {
+        // The same discriminator the KTD8 block resolves: both values describe the shipping body,
+        // and this one says the §15 repair is what produced it. Without it, a later reader cannot
+        // tell a writer's own breach from one the repair introduced.
+        const describesBody = guidelineRepairReplacedBody ? 'guideline_repaired' : 'shipping'
+        const countedBody = resolveArticleBody(parsed)?.body ?? ''
+        if (!countedBody) {
+          writingRuleCheck = buildUncheckedWritingRuleCheck({
+            failureReason: 'no article body resolved from the writer payload',
+            describesBody: 'unresolved',
+          })
+        } else {
+          try {
+            writingRuleCheck = buildWritingRuleCheck({
+              capsCounted: capsConfirmed,
+              // `writerConstraints.constraints` — the SAME per-artifact resolution the writer
+              // prompt and the enforcement loop consume. Never a second `resolveWriterConstraints`
+              // call: the writer and the counter disagreeing about a client's limit is the
+              // two-formula failure ENG-317 already paid for once.
+              violations: capsConfirmed
+                ? countWritingRuleViolations(countedBody, writerConstraints.constraints)
+                : [],
+              // `provenanceSources` is the SAME array persisted as `insertPayload.sources` below;
+              // `insertPayload` itself does not exist yet at this seam.
+              sourceCount: sourceMinimum === null ? null : countIndependentSources(provenanceSources),
+              sourceMinimum,
+              describesBody,
+            })
+          } catch (error) {
+            // A lexer failure costs the count, never the piece — and it is RECORDED rather than
+            // dropped, so "nobody confirmed a rule", "the code is not deployed" and "the count
+            // threw" stay three distinguishable states on disk (the ENG-269 lesson).
+            const message = error instanceof Error ? error.message : String(error)
+            console.error('[writing-rule] count did not complete', { runId, error: message })
+            writingRuleCheck = buildUncheckedWritingRuleCheck({
+              failureReason: `the count threw: ${message.slice(0, 300)}`,
+              describesBody,
+            })
+          }
+        }
+        writingRuleStatus = writingRuleCheck.status
+      }
+    }
+
     // The anti-slop seam and requirements repair are model-backed mutators. Re-check the complete
     // structured payload after all of them and immediately before the only canonical append, so an
     // injected Sources heading is still rejected at the provenance boundary.
@@ -2224,6 +2319,23 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.article_requirements_check = articleRequirementsCheck ?? null
   }
 
+  // ─── ENG-371 — the writing-rule count, on the SAME insert (KTD1) ───
+  //
+  // ⚠ THE SAME NON-GATING RULE AS THE PAIR ABOVE, AND FOR THE SAME REASON (R4). These two columns
+  // are read by the content feed and by NOTHING else. They must never be added to
+  // `verify-ownership.ts`'s two gate-read select lists, to the publish route's select, or to the
+  // `gateReadFiles` array in `src/lib/automation/__tests__/pipeline-content-class.test.ts`.
+  // `content_class` and `guideline_verdict` carry the OPPOSITE instruction, and a sweep that treats
+  // all four pairs alike would turn "a human should read this piece" into a publish refusal with no
+  // clearance path — `flagged` has no route back to `passed` except a body edit, which nulls it.
+  //
+  // Absent keys, not a sentinel: a workspace that confirmed no cap and no source minimum leaves the
+  // columns NULL, which reads as "never counted" everywhere.
+  if (writingRuleStatus !== undefined) {
+    insertPayload.writing_rule_status = writingRuleStatus
+    insertPayload.writing_rule_check = writingRuleCheck ?? null
+  }
+
   // Insert content output.
   //
   // R14 / KTD4 — the migration is applied BY HAND by a human, so both orders happen: apply-then-merge
@@ -2251,6 +2363,32 @@ Transform this storyboard into publish-ready content that matches the creator's 
     )
     delete insertPayload.article_requirements_status
     delete insertPayload.article_requirements_check
+    const retriedInsert = await client
+      .from('content_outputs')
+      .insert(insertPayload)
+      .select('id')
+      .single()
+    insertedRow = retriedInsert.data
+    contentError = retriedInsert.error
+  }
+
+  // ENG-371 — the same tolerance for the same reason, and DELIBERATELY A SECOND BLOCK rather than
+  // one retry that drops all four keys. The two migrations are applied by hand on two different
+  // days, so "the ENG-326 columns exist and the ENG-371 columns do not" is a real state; a single
+  // retry keyed on either error would silently throw away a flag whose column was present. Each
+  // predicate matches only its OWN column names, so an error naming neither pair still rethrows.
+  if (
+    contentError
+    && insertPayload.writing_rule_status !== undefined
+    && isMissingWritingRuleColumn(contentError)
+  ) {
+    console.warn(
+      '[generateContentForRun] writing_rule_* columns are missing — saving without the writing-rule '
+      + `count (apply supabase/migrations/20260821_content_output_writing_rule_flag.sql): ${contentError.message}`,
+      { runId, status: writingRuleStatus },
+    )
+    delete insertPayload.writing_rule_status
+    delete insertPayload.writing_rule_check
     const retriedInsert = await client
       .from('content_outputs')
       .insert(insertPayload)

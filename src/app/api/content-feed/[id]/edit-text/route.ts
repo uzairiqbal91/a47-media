@@ -4,6 +4,7 @@ import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/worksp
 import { resolveArticleBody, replaceArticleBody } from '@/lib/content/article-body'
 import { citationDropError } from '@/lib/content/citation-guard'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
+import { isMissingWritingRuleColumn } from '@/lib/content/writing-rule-flag'
 import { onContentEdited } from '@/lib/compliance/gate'
 
 export const maxDuration = 30
@@ -127,7 +128,18 @@ export async function POST(
   // the select above, which the pre-migration window makes fail wholesale).
   const bodyChanged = newBody !== resolved.body
   const flagKeys = ['article_requirements_status', 'article_requirements_check'] as const
-  if (bodyChanged) for (const key of flagKeys) contentUpdate[key] = null
+  // ENG-371 — the writing-rule count clears on exactly the same event, for exactly the same reason:
+  // it describes prose that no longer exists, and the write guard makes this route its only exit.
+  //
+  // The column names are spelled out here rather than imported as a constant ON PURPOSE. The
+  // allowlist test re-derives every seam by `git grep`-ing the COLUMN NAME across `src/`, and the
+  // ENG-326 review found this exact route missing from a plan's file list — a seam that names the
+  // column only through an import would be invisible to the check that exists to find it.
+  const writingRuleKeys = ['writing_rule_status', 'writing_rule_check'] as const
+  if (bodyChanged) {
+    for (const key of flagKeys) contentUpdate[key] = null
+    for (const key of writingRuleKeys) contentUpdate[key] = null
+  }
 
   const saveEdit = () => service
     .from('content_outputs')
@@ -145,6 +157,20 @@ export async function POST(
       + `the flag (apply supabase/migrations/20260818_content_output_article_requirements_flag.sql): ${updateError.message}`,
     )
     for (const key of flagKeys) delete contentUpdate[key]
+    const retried = await saveEdit()
+    updatedRows = retried.data
+    updateError = retried.error
+  }
+  if (updateError && isMissingWritingRuleColumn(updateError)) {
+    // The same tolerance, as its OWN block rather than a shared one: the two migrations are applied
+    // by hand on two different days, so "one pair exists and the other does not" is a real state,
+    // and each predicate matches only its own column names. If BOTH are absent the first retry
+    // above has already dropped its keys and failed again naming these — which lands here.
+    console.warn(
+      '[edit-text] writing_rule_* columns are missing — saving the edit without clearing the '
+      + `writing-rule count (apply supabase/migrations/20260821_content_output_writing_rule_flag.sql): ${updateError.message}`,
+    )
+    for (const key of writingRuleKeys) delete contentUpdate[key]
     const retried = await saveEdit()
     updatedRows = retried.data
     updateError = retried.error
