@@ -36,6 +36,60 @@ export const GUIDELINE_VERDICT_VALUES: readonly GuidelineVerdict[] = [
 ]
 
 /**
+ * ENG-370 R6 / KTD4 — the instant a row first became CAPABLE of carrying a verdict.
+ *
+ * ─── WHY A ROW NEEDS THIS TO BE READ AS "NOT CHECKED" ───
+ *
+ * NULL means "never judged" (KTD8), and on a row created before the check existed that is not a
+ * fact about the piece — it is a fact about the calendar. Rendering "Not checked yet" on a bare NULL
+ * would tag roughly 94% of the rows in the live table, most of them legacy pieces and formats the
+ * check never enters. A chip that fires on almost everything says nothing, which is the ENG-368
+ * denominator trap one surface over: `docs/solutions/conventions/
+ * a-coverage-metric-that-straddles-its-own-ship-date-measures-the-denominator.md`.
+ *
+ * ─── WHERE THE VALUE COMES FROM ───
+ *
+ * `docs/analysis/2026-08-20-eng368-verdict-coverage.md` §1 pinned it from three independent
+ * sources — the ship commit (`6f0583d6`, PR #585), the deployed `GUIDELINE_VERDICT_MIGRATION_TS`,
+ * and the first verdict-bearing row — and took the LATEST of the three. Taking the latest can only
+ * ever OVER-count "pre-ship"; it can never invent a post-ship explanation, so the error it can make
+ * is a missing chip rather than a wrong one.
+ *
+ * ⚠ Do NOT import this from `scripts/eng368-verdict-coverage.ts`. That module's constants are
+ * un-exported and it self-executes a live database query on import; the script keeps its own copy.
+ */
+export const GUIDELINE_GATE_SHIP_BOUNDARY_TS = '2026-08-17T07:38:11.886Z'
+
+const GUIDELINE_GATE_SHIP_BOUNDARY_MS = Date.parse(GUIDELINE_GATE_SHIP_BOUNDARY_TS)
+
+/**
+ * Was this piece one the standing-rules check was expected to judge, and did it come back with
+ * nothing? (R6, R7)
+ *
+ * TRUE only when all three hold — an article-text piece, created after the check shipped, carrying
+ * no completed verdict. `judge_failed` counts as no verdict on purpose: the judge ran and could not
+ * decide, so nobody knows whether the piece is clean, which is the same thing a reader needs told.
+ *
+ * Every uncertain input answers FALSE. An unparseable `createdAt` is `NaN >= boundary` → false; an
+ * unknown format is not `text` → false; a `compliant` / `violated` / `not_applicable` verdict is a
+ * real answer and needs no chip. The failure this direction can make is a missing chip on a piece
+ * nobody checked; the other direction would put "not checked" on a piece that passed, which reads
+ * as a defect in the product rather than a gap in the data.
+ */
+export function guidelineCheckNeverRan(input: {
+  /** `format_specs.format` — the check only ever enters an article-text piece. */
+  formatCategory: string | null | undefined
+  createdAt: string | null | undefined
+  guidelineVerdict: string | null | undefined
+}): boolean {
+  if (input.formatCategory !== 'text') return false
+  const createdMs = input.createdAt ? Date.parse(input.createdAt) : NaN
+  if (!Number.isFinite(createdMs) || !Number.isFinite(GUIDELINE_GATE_SHIP_BOUNDARY_MS)) return false
+  if (createdMs < GUIDELINE_GATE_SHIP_BOUNDARY_MS) return false
+  return input.guidelineVerdict == null || input.guidelineVerdict === 'judge_failed'
+}
+
+/**
  * The two verdicts that refuse at publish (R12, KTD8). Everything else — including
  * `judge_failed` (KTD7) and `not_applicable` — publishes.
  *

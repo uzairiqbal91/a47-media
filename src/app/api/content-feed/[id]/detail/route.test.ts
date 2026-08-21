@@ -1,0 +1,236 @@
+/**
+ * ENG-370 U1 — the opened-article payload carries the stored checks the attention panel renders.
+ *
+ * The property under test is DISPLAY HONESTY, not a decision: every field below is a read of an
+ * already-stored record, a check that never ran contributes no field, and nothing here can refuse a
+ * piece. The three failure modes these pin are the ones that would break R7:
+ *
+ *  * a missing column pair 500-ing the whole piece instead of rendering no line for that check;
+ *  * a legacy row being handed a fabricated "cannot be published" line because the grandfather
+ *    branch lost the `created_at` it fails CLOSED without;
+ *  * a §15 violation arriving reworded rather than verbatim.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { CONTENT_CLASS_MIGRATION_TS } from '@/lib/content/publish-sources'
+
+const BEFORE_MIGRATION = new Date(Date.parse(CONTENT_CLASS_MIGRATION_TS) - 86_400_000).toISOString()
+const AFTER_MIGRATION = new Date(Date.parse(CONTENT_CLASS_MIGRATION_TS) + 86_400_000).toISOString()
+
+const RED_LINE = 'Never explain a financial instrument with an everyday analogy.'
+const OFFENDING = 'Think of it like a reference number everyone agrees to look at.'
+
+let row: Record<string, unknown>
+/** Column names whose presence in a select makes the query fail with Postgres 42703. */
+let absentColumns: string[] = []
+/** Every select string the route asked of `content_outputs`, in order. */
+let selects: string[] = []
+
+function baseRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'co-1',
+    run_id: 'run-1',
+    client_workspace_id: 'ws-1',
+    content: { content: { title: 'T', body: 'A body.' } },
+    review_status: 'draft',
+    rejection_reason: null,
+    created_at: AFTER_MIGRATION,
+    carousel_structure: null,
+    carousel_copy: null,
+    generated_image_urls: null,
+    infographic_image: null,
+    audio_file: null,
+    video_url: null,
+    video_status: null,
+    hero_image: null,
+    content_class: 'creative',
+    sources: null,
+    research_derived: false,
+    guideline_verdict: null,
+    guideline_check: null,
+    article_requirements_status: null,
+    article_requirements_check: null,
+    writing_rule_status: null,
+    writing_rule_check: null,
+    runs: { publisher_id: 'u1', format_specs: { spec_name: 'Article', format: 'text' }, news: { title: 'N', summary: '' } },
+    ...over,
+  }
+}
+
+function table(name = 'content_outputs') {
+  const builder: Record<string, unknown> = {}
+  let selected = ''
+  Object.assign(builder, {
+    select: (columns?: string) => {
+      if (typeof columns === 'string') {
+        selected = columns
+        if (name === 'content_outputs') selects.push(columns)
+      }
+      return builder
+    },
+    eq: () => builder,
+    order: () => builder,
+    limit: () => builder,
+    single: async () => {
+      const missing = absentColumns.find((column) => selected.includes(column))
+      return missing
+        ? { data: null, error: { code: '42703', message: `column content_outputs.${missing} does not exist` } }
+        : { data: row, error: null }
+    },
+    maybeSingle: async () => ({ data: row, error: null }),
+    then: (onOk: (v: unknown) => unknown) => Promise.resolve(onOk({ data: [], error: null })),
+  })
+  return builder
+}
+
+vi.mock('@/lib/supabase/server', () => ({
+  createClient: async () => ({ auth: { getUser: async () => ({ data: { user: { id: 'u1' } } }) } }),
+  createServiceClient: async () => ({
+    from: (name: string) => table(name),
+    storage: { from: () => ({ createSignedUrl: async () => ({ data: null }) }) },
+  }),
+}))
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: async () => ({ ok: true, client: { from: (name: string) => table(name) } }),
+  workspaceActorErrorResponse: () => new Response('{}', { status: 403 }),
+}))
+vi.mock('@/lib/social/posting-registry', () => ({ getPostablePlatforms: () => [] }))
+vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async () => false) }))
+
+import { GET } from './route'
+
+const params = Promise.resolve({ id: 'co-1' })
+
+async function payload(): Promise<Record<string, never>> {
+  const res = await GET({} as never, { params })
+  expect(res.status).toBe(200)
+  return (await res.json()) as Record<string, never>
+}
+
+beforeEach(() => {
+  row = baseRow()
+  absentColumns = []
+  selects = []
+  vi.restoreAllMocks()
+})
+
+describe('the §15 record travels verbatim', () => {
+  beforeEach(() => {
+    row = baseRow({
+      guideline_verdict: 'violated',
+      guideline_check: {
+        final: {
+          outcome: 'violated',
+          redLineCount: 3,
+          categoriesChecked: ['red_lines'],
+          violations: [{ redLine: RED_LINE, reason: `The piece writes: "${OFFENDING}"`, category: 'red_lines' }],
+          model: 'm',
+          latencyMs: 1,
+          checkedAt: AFTER_MIGRATION,
+        },
+        preRepair: null,
+        // 60,000 characters of text that never shipped — useful to an analyst, useless to a reader.
+        repair: { attempted: true, accepted: false, outcome: 'fidelity_refused', mismatches: [], refusedCandidate: 'x'.repeat(2000) },
+        unenforcedCountable: [],
+        judgedAt: AFTER_MIGRATION,
+      },
+    })
+  })
+
+  it('carries the verdict and every violation entry unchanged', async () => {
+    const body = await payload()
+    expect(body.guidelineVerdict).toBe('violated')
+    expect(body.guidelineViolations).toEqual([
+      { redLine: RED_LINE, reason: `The piece writes: "${OFFENDING}"`, category: 'red_lines' },
+    ])
+  })
+
+  it('does NOT ship the repair’s refused candidate to the browser', async () => {
+    // It is the text that was REFUSED — it never shipped, so a reader shown it would be reading
+    // prose that is not in the piece in front of them.
+    expect(JSON.stringify(await payload())).not.toContain('xxxxxxxxxx')
+  })
+
+  it('a row with no verdict carries no violations and no invented status', async () => {
+    row = baseRow()
+    const body = await payload()
+    expect(body.guidelineVerdict).toBeNull()
+    expect(body.guidelineViolations).toEqual([])
+  })
+})
+
+describe('a diagnostic column pair that does not exist yet', () => {
+  it('still serves the piece, with the writing-rule fields null', async () => {
+    // ENG-371's migration is hand-applied, so merge-then-apply happens. A 500 here would take the
+    // whole piece off the screen to hide one line that has nothing to say.
+    absentColumns = ['writing_rule_status', 'writing_rule_check']
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const body = await payload()
+
+    expect(body.writingRuleStatus).toBeNull()
+    expect(body.writingRuleCheck).toBeNull()
+    // …and the retry differed from the primary in the SELECT LIST alone.
+    expect(selects).toHaveLength(2)
+    expect(selects[0]).toContain('writing_rule_status')
+    expect(selects[1]).not.toContain('writing_rule_status')
+    expect(selects[1]).toContain('guideline_verdict')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('writing_rule_* columns are missing'))
+  })
+
+  it('still serves the piece when the ENG-326 pair is absent too', async () => {
+    absentColumns = ['writing_rule_status', 'writing_rule_check', 'article_requirements_status', 'article_requirements_check']
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const body = await payload()
+
+    expect(body.requirementsStatus).toBeNull()
+    expect(body.requirementsCheck).toBeNull()
+    expect(selects[2]).not.toContain('article_requirements')
+  })
+
+  it('a 42703 naming some OTHER column is not swallowed as a missing pair', async () => {
+    // Retrying without our keys would hide a real bug behind a second identical failure.
+    absentColumns = ['hero_image']
+    const res = await GET({} as never, { params })
+    expect(res.status).toBe(404)
+    expect(selects).toHaveLength(1)
+  })
+})
+
+describe('the sources line is the gate’s own answer, never a guess', () => {
+  it('reports the reason for a research-derived row with no sources attached', async () => {
+    row = baseRow({ content_class: 'factual', sources: [] })
+    const body = await payload()
+    expect(body.sourcesGateReason).toContain('no sources attached')
+  })
+
+  it('is null for a clean row', async () => {
+    row = baseRow({ content_class: 'factual', sources: [{ url: 'https://example.com/a', title: 'A' }] })
+    expect((await payload()).sourcesGateReason).toBeNull()
+  })
+
+  it('a legacy NULL-class row created before the classification shipped gets NO line', async () => {
+    // The grandfather branch fails CLOSED without `created_at`. On a publish gate that is correct;
+    // on a DISPLAY surface a lost timestamp would print "this piece cannot be published" against a
+    // legacy row that publishes fine — a fabricated violation, which is exactly what R7 forbids.
+    row = baseRow({ content_class: null, research_derived: false, created_at: BEFORE_MIGRATION })
+    expect((await payload()).sourcesGateReason).toBeNull()
+  })
+
+  it('a NULL-class row created AFTER the classification shipped still gets its real line', async () => {
+    row = baseRow({ content_class: null, research_derived: false, created_at: AFTER_MIGRATION })
+    expect((await payload()).sourcesGateReason).toBeTruthy()
+  })
+})
+
+describe('the payload carries what the panel needs to decide who may act', () => {
+  it('reports the workspace regulation flag from the server, not from the request', async () => {
+    const { isRegulatedWorkspace } = await import('@/lib/compliance/regulated')
+    vi.mocked(isRegulatedWorkspace).mockResolvedValue(true)
+    expect((await payload()).regulated).toBe(true)
+  })
+
+  it('carries created_at — the R6 note reads it', async () => {
+    expect((await payload()).createdAt).toBe(AFTER_MIGRATION)
+  })
+})

@@ -511,6 +511,11 @@ describe('the flag is NOT a publish gate (R8, KTD3, AE4)', () => {
       'src/lib/automation/pipeline.ts', // the only writer
       'src/app/api/content-feed/route.ts', // the badge + filter read
       'src/app/api/content-feed/[id]/edit-text/route.ts', // the clear-on-edit
+      // ENG-370 — the opened-article payload, so the attention panel can say IN PLAIN ENGLISH which
+      // rule the piece missed. A DISPLAY read: it renders the stored record and decides nothing.
+      // Declared here on purpose, which is the moment the question "does it gate a publish?" gets
+      // asked — the answer is no, and the gate-read list above is what holds that.
+      'src/app/api/content-feed/[id]/detail/route.ts',
       'src/types/content-output.ts', // the row type
       'src/components/workspace/ContentFeedFilters.tsx', // names the column in a COMMENT only
     ])
@@ -525,10 +530,11 @@ describe('the flag is NOT a publish gate (R8, KTD3, AE4)', () => {
     expect(found.filter((path) => !allowed.has(path))).toEqual([])
   })
 
-  it('the two surfaces that DO read it still do', () => {
+  it('the three surfaces that DO read it still do', () => {
     // The inverse assertion: an allowlist proves nothing if the real readers dropped the column.
     expect(read('src/app/api/content-feed/route.ts')).toContain('article_requirements_status')
     expect(read('src/app/api/content-feed/[id]/edit-text/route.ts')).toContain('article_requirements_status')
+    expect(read('src/app/api/content-feed/[id]/detail/route.ts')).toContain('article_requirements_status')
   })
 })
 

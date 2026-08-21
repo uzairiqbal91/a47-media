@@ -16,6 +16,7 @@ import {
   isMissingArticleRequirementsColumn,
   REQUIREMENTS_FLAGGED_FILTER,
 } from '@/lib/content/article-requirements-flag'
+import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
 
 export const maxDuration = 30
 
@@ -417,6 +418,17 @@ export async function GET(req: NextRequest) {
       // reads as unflagged everywhere.
       requirementsStatus: item.article_requirements_status ?? null,
       requirementsFlagged: isArticleRequirementsFlagged(item.article_requirements_status),
+      // ENG-370 R6 — silence means "passed" ONLY where a check was expected.
+      //
+      // The predicate is computed HERE rather than on the card because two of its three clauses are
+      // server facts the card does not hold: the producing run's format, and the row's creation time
+      // measured against the instant the check shipped. A card testing a bare NULL verdict would tag
+      // ~94% of rows — every legacy piece and every format the check never enters.
+      notCheckedYet: guidelineCheckNeverRan({
+        formatCategory: formatSpec?.format,
+        createdAt: item.created_at,
+        guidelineVerdict: item.guideline_verdict,
+      }),
       reviewedBy: item.reviewed_by,
       reviewedAt: item.reviewed_at,
       rejectionReason: item.rejection_reason,

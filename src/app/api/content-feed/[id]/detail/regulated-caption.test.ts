@@ -58,21 +58,32 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
   workspaceActorErrorResponse: () => new Response('{}', { status: 403 }),
 }))
 vi.mock('@/lib/social/posting-registry', () => ({ getPostablePlatforms: () => [] }))
+vi.mock('@/lib/compliance/regulated', () => ({ isRegulatedWorkspace: vi.fn(async () => false) }))
 
 import { GET } from './route'
 
 const params = Promise.resolve({ id: 'co-1' })
 
-beforeEach(() => {
+beforeEach(async () => {
+  const { isRegulatedWorkspace } = await import('@/lib/compliance/regulated')
+  vi.mocked(isRegulatedWorkspace).mockResolvedValue(false)
   row.content = 'INFOGRAPHIC_FORMAT'
   row.infographic_image = { image_url: 'https://cdn.example/g.png', caption: CAPTION }
   row.runs = null
 })
 
-// NOTE: there is deliberately no `regulated` toggle here any more. ENG-185 removed the route's
-// `isRegulatedWorkspace` call outright, so a mock of it would be inert — three tests that read as
-// "the regulated branch is covered" while executing a path byte-identical to the non-regulated one.
-// The composer no longer discriminates at all; the gate does. That is the property under test.
+// ENG-370 reintroduced an `isRegulatedWorkspace` call to this route — with the fresh justification
+// the note below demanded, and for a DIFFERENT purpose than the one ENG-185 removed.
+//
+// What ENG-185 removed was a branch that WITHHELD CONTENT: a regulated workspace was denied its own
+// graphic caption in the publish composer. What ENG-370 added is a flag that describes WHO MAY ACT:
+// the review route 403s a regulated workspace by design, so the attention panel must know before it
+// renders an approve/reject button rather than letting an operator click into a dead 403.
+//
+// The two are not the same branch and must not be pinned by the same test. Pinning the ABSENCE OF
+// THE STRING was a proxy for the property that actually matters, and the proxy is now wrong while
+// the property is unchanged — so these tests assert the property directly: whatever the route knows
+// about regulation, the caption it hands back is byte-identical either way.
 describe('graphic caption in the publish composer', () => {
   it('pre-fills the caption, with no regulated/non-regulated branch left in the route', async () => {
     const res = await GET({} as never, { params })
@@ -83,12 +94,24 @@ describe('graphic caption in the publish composer', () => {
     expect(body.defaultText).not.toContain('INFOGRAPHIC_FORMAT')
   })
 
-  it('the route asks nothing about workspace regulation', async () => {
-    // Pins the removal itself: if a regulated branch is ever reintroduced here, it must come with a
-    // fresh justification, not silently ride an inert mock left behind by this change.
-    const [{ readFile }, path] = await Promise.all([import('node:fs/promises'), import('node:path')])
-    const src = await readFile(path.join(process.cwd(), 'src/app/api/content-feed/[id]/detail/route.ts'), 'utf8')
-    expect(src).not.toContain('isRegulatedWorkspace')
+  it('withholds nothing from a REGULATED workspace — the caption is byte-identical either way', async () => {
+    // The ENG-185 property, asserted against behaviour rather than against a source string. Run the
+    // same request twice with the regulation answer flipped: every content field must match. If a
+    // future change ever re-branches the BODY on regulation, this fails; a flag that only describes
+    // who may act does not trip it.
+    const { isRegulatedWorkspace } = await import('@/lib/compliance/regulated')
+
+    vi.mocked(isRegulatedWorkspace).mockResolvedValue(false)
+    const open = (await (await GET({} as never, { params })).json()) as Record<string, unknown>
+    vi.mocked(isRegulatedWorkspace).mockResolvedValue(true)
+    const gated = (await (await GET({} as never, { params })).json()) as Record<string, unknown>
+
+    expect(gated.regulated).toBe(true)
+    expect(open.regulated).toBe(false)
+    // Everything else — the caption, the body, every diagnostic field — is identical.
+    delete open.regulated
+    delete gated.regulated
+    expect(gated).toEqual(open)
   })
 
   it('pre-fills the DISCLAIMER-BEARING caption once the gate has injected one', async () => {
