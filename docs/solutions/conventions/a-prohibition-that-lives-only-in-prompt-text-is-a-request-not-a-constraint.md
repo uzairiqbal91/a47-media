@@ -96,7 +96,7 @@ The obvious fix for the schema case — intercept the bad call and repair it —
 
 What that leaves is a three-item menu, and it is why "widen the schema" is not the lazy option here — it is the only thing between "ask nicely" and "never ask".
 
-**The prompt tier has now failed four times in one week, in four different subsystems.** (surfaced via session history; rows 2-4 verified against the tree at `an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md:372`, `src/lib/content/writer-prompt-signals.ts:269-272`, and `src/lib/automation/pipeline.ts:467-469`)
+**The prompt tier has now failed five times, in five different subsystems** — four of them inside one week. (surfaced via session history; rows 2-4 verified against the tree at `an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md:372`, `src/lib/content/writer-prompt-signals.ts:269-272`, and `src/lib/automation/pipeline.ts:467-469`; row 5 at `src/lib/clients/editorial-guideline-seeder.ts:201-290`)
 
 | Instruction | Outcome |
 |---|---|
@@ -104,12 +104,15 @@ What that leaves is a three-item menu, and it is why "widen the schema" is not t
 | §15 repair: "SPLIT IT… change NOT ONE WORD" | model returned the paragraph unchanged — 0 of 1 in production |
 | `target_words` declared numeric and widened | model still wrote "600-word" into a free-text description field, recurring |
 | storyboard stage, handed a labelled blank | model *invented the value* `target_length: "500-700 words"` that no human or document asked for (the field itself is declared — unlike `instructions`) |
+| Config Seeder `OUTPUT_OVERRIDE`: "Emit EXACTLY those field keys under each section" | model dropped the `section_<n>.` prefix under a long prompt — every declared field read as missing, HTTP 422 on 2 of 2 runs for the largest client ([ENG-374](../integration-issues/a-redundant-looking-key-prefix-is-dropped-by-the-model-under-a-long-prompt.md)) |
 
 **None of these establishes a rate, and this doc does not claim one.** Each is n=1 or a handful, which this repo has already written up as below the noise floor for prompt-change evidence ([`a-correlation-over-three-samples-is-the-noise-floor.md`](a-correlation-over-three-samples-is-the-noise-floor.md)). What four independent instances do establish is the qualitative point that matters for design: a prompt rule *can* be ignored, on the first attempt, with no signal. That is enough to decide placement, and placement is the decision this doc is about.
 
 The stakes differ by placement in a way that is easy to invert. A prose rule that gets ignored is survivable *only when a derivation is already doing the real work* — strip ENG-335's server-side window out and the identical disobedience silently returns a 17-month-old story as today's news. A schema rule is safe from silent wrongness but not from silent loss: the field went away, the article shipped, and the only trace is an operator who noticed their brief was not followed.
 
 The same asymmetry has a twin on the output side. `src/lib/agent/tool-output-contracts.ts` records it at the declaration site: a field declared in only one of the two contract layers is deleted before the model ever sees it, "which is exactly how the queued-graphic markers went missing while the prompt kept pointing at them." Prompt text pointing at a field the contract deletes is the mirror image of prompt text forbidding a field the schema never checks. In both directions, prose is the layer with no enforcement and no alarm.
+
+[ENG-374](../integration-issues/a-redundant-looking-key-prefix-is-dropped-by-the-model-under-a-long-prompt.md) adds a second, differently shaped output-side case: not a field the contract silently deletes, but a key the model *relabels* while the reader does an exact-string lookup. Its resolution is the output-side counterpart of the `numericCount` move — a bounded normalisation at the ingestion seam, constrained so it can only rename keys the contract already declares and pinned by a test that a genuinely missing field is still rejected. It also supplies the mechanism the rows above only imply: the disobedience is **prompt-length-sensitive**, so the same instruction holds on a small input and fails on a large one, and a spot-check on a demo workspace reports all clear.
 
 ## When to Apply
 
