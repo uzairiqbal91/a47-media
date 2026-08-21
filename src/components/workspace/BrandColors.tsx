@@ -177,7 +177,11 @@ export function BrandColors({
 
       {contrast != null && contrast < 4.5 && (
         <p role="alert" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          Text/background contrast is {contrast.toFixed(2)}:1. Use at least 4.5:1 for normal text before approving this brand setup.
+          {/* ENG-367 — this used to end "before approving this brand setup". There is no approval
+              step here: these colours are written straight to `brand_kits` and take effect on the
+              next render. The clause invented a gate the section does not have, on the very page
+              whose guideline section is the only thing that DOES wait for approval. */}
+          Text/background contrast is {contrast.toFixed(2)}:1. Use at least 4.5:1 for normal text.
         </p>
       )}
     </div>

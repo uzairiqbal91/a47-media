@@ -62,7 +62,7 @@ type MergeOutcome = 'merged' | 'no_changes' | 'no_guideline' | 'cas_miss'
  * Instead: leave `is_approved` and the approved `rendered_markdown` snapshot alone. The agent keeps
  * reading the last human-approved text (no blind window), the new findings land in `json_payload`
  * flagged for validation and show up in the Brand tab, and bumping `version` past
- * `version_at_approval` lights the "Edited since approval — re-approve to update the agent"
+ * `version_at_approval` lights the "Recent changes are awaiting approval"
  * indicator so a human knows there is research to review. Approval re-renders and publishes it.
  *
  * For an unapproved DRAFT (the normal onboarding path) the render still refreshes — same rule as

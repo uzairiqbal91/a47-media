@@ -497,9 +497,9 @@ export async function saveGuidelineInPlace(
   // approved row that has been edited since (`version > version_at_approval`) rather than
   // short-circuiting on `is_approved` alone. That pairing is load-bearing in both directions — if
   // this write comes back, approval stops gating; if re-approval stops re-rendering, edits can
-  // never reach the agent at all. The version bump here is what lights the UI's "Edited since
-  // approval — re-approve to update the agent" indicator, which is only honest if this write is
-  // skipped. The sibling brand-research merge follows the same rule. One rule, every site: the
+  // never reach the agent at all. The version bump here is what lights the UI's "Recent changes are
+  // awaiting approval" indicator, which is only honest if this write is skipped. The sibling
+  // brand-research merge follows the same rule. One rule, every site: the
   // render mirrors the draft; only approval moves the approved snapshot.
   //
   // Guard the render like the sibling insert/merge sites do: json_payload is the source of truth,
