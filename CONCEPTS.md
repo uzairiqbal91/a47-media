@@ -112,14 +112,19 @@ The recorded outcome of judging a finished piece against its client's Red lines 
 
 Three properties make it easy to misread. **Only some non-judgements write a value.** A workspace that states no red lines is a real answer and is recorded as *not applicable*; a judge that failed is recorded as *judge failed*; a piece edited after an adverse verdict is recorded as *stale*. But a piece the check never entered — a format outside its seam, an article whose body could not be resolved, a workspace the enforcement switch excluded — records nothing at all, and neither does a piece created before the check existed. **An absent verdict is therefore not one state; it is at least four, and nothing on the piece distinguishes them.**
 
-And **an adverse verdict does not necessarily carry its reason.** The verdict is decided from more
-than one input — a judged reading of the client's prose, and countable limits measured directly —
-but only the judged reading is recorded beside it. A piece refused solely on a countable limit is
-stored as adverse with nothing named: the decision survives, the measurement that produced it does
-not. So an adverse verdict answers *whether* the piece was refused and only sometimes *why*, and a
-surface that renders the recorded reasons will show nothing at all for the pieces refused on a
-limit. Reading an empty reason list as "no reason given, therefore no reason" inverts it — the
-reason existed, was acted on, and was discarded before the row was written.
+And **the check produces more than one finding, and only one of them can refuse.** The verdict is the
+judged reading of the client's prose and nothing else; a countable limit — the length band — is
+measured separately, recorded beside the verdict, and is advisory only. Both halves of that
+arrangement are recent, and each reversed an earlier one: a limit breach used to decide the verdict
+on its own, and the measurement behind it used to be discarded, so a piece could be stored as
+adverse with nothing named at all. An adverse verdict now answers *whether* and *why* together.
+
+The consequence for anything that reads a piece: **the verdict no longer mentions the countable
+limit, so a surface keyed on the verdict will not see a limit breach at all.** A breach is found by
+reading the recorded finding, never by inferring it from the verdict — and the same asymmetry
+applies to the reverse case, since the record deliberately outlives a verdict voided by an edit. The
+honest question a display asks is whether the record still describes the text on screen, which is a
+different question from whether the piece was refused.
 
 And **only an adverse verdict refuses** — the adverse verdict itself, and the *stale* state that survives an edit to it. Those two are deliberately paired: collapsing an adverse verdict to nothing when the body changed would make editing one character the cheapest way to publish the sentence that was refused. Everything else publishes, including an absent verdict, *not applicable*, and *judge failed* — a bad hour at the judge must not become an outage in every client's publishing. That disposition makes the absence cheap at publish time and expensive at measurement time: counting the pieces that carry no verdict as "never checked" pools by-design skips, pieces predating the check, and genuine gaps into a single number. Before an absence counts against the check, it has to be established that the piece could have been judged at all.
 
@@ -455,12 +460,15 @@ The record of the external sources an agent consulted to produce a piece, surfac
 The client-workspace publish action that runs the entire publish gate chain and flips a piece's Review status to published without posting to any external account — a deliberate dry run of everything except the outward call. It now sits alongside real external posting on the same client-workspace surface rather than standing in for it: the two are separate actions, and marking a piece published internally still posts nothing outward. An audit that reads the internal publish as proof no real publishing exists is misreading a gate as an absence.
 
 ### Length target vs length band
-Two article-length numbers on a lens version with deliberately different powers. The **target** is what we ask the writer for — seeded from the client's own onboarding samples, it shapes the prompt and nothing else; no check ever reads it, and it is deliberately excluded from the confirmation write path because it claims nothing about who approved it. The **band** is the min/max the finished piece is checked against — confirmation-attributed, and the only thing a length violation can be measured from. A workspace with a target but no band produces articles nothing can judge for length; collapsing the two, or letting a check fall back to the target, would enforce a rule the client never confirmed. A breach of the band is acted on but not recorded: it holds the piece back and then survives only as a
-notice in the conversation that produced the piece, so the stored outcome says the piece was refused and not by how
-much. Anything that reports on length has to take the number from the piece, never from the record of the refusal.
+Two article-length numbers on a lens version with deliberately different powers. The **target** is what we ask the writer for — seeded from the client's own onboarding samples, it shapes the prompt and nothing else; no check ever reads it, and it is deliberately excluded from the confirmation write path because it claims nothing about who approved it. The **band** is the min/max the finished piece is checked against — confirmation-attributed, and the only thing a length violation can be measured from. A workspace with a target but no band produces articles nothing can judge for length; collapsing the two, or letting a check fall back to the target, would enforce a rule the client never confirmed. A breach of the band is **advisory and recorded**: it flags the piece for a human with its count and
+its limit rather than refusing it, and that measurement is stored beside the verdict. Both halves
+changed together — for a period a breach refused the piece while the measurement behind it was kept
+nowhere, so the stored outcome said a piece was refused but not by how much. Anything that reports
+on length now reads the stored finding: not the verdict, which no longer mentions a breach, and not
+a fresh measurement taken at display time, which would describe whatever the text has since become.
 
 ### Suggested band
-A length band derived from the target and offered to an operator who has none saved, rendered as visibly provisional. It is deliberately **tighter than the range the writer's prompt states**, because a prompt range is generous on purpose — nothing counts the result — while this seeds a rule that is counted. It enforces nothing and writes nothing until the operator applies and confirms it, at which point it becomes the real confirmation-attributed band. Confirming one arms a publish gate — a violating piece is saved but held from publishing once the length check runs — which is why the confirm surface states that consequence rather than treating the click as bookkeeping.
+A length band derived from the target and offered to an operator who has none saved, rendered as visibly provisional. It is deliberately **tighter than the range the writer's prompt states**, because a prompt range is generous on purpose — nothing counts the result — while this seeds a rule that is counted. It enforces nothing and writes nothing until the operator applies and confirms it, at which point it becomes the real confirmation-attributed band. Confirming one arms a counted rule — a breaching piece is saved, is not refused, and carries a recorded flag for a human — which is why the confirm surface states that consequence rather than treating the click as bookkeeping. A workspace that has confirmed no band is not measured for length at all, so confirming is what brings the client's pieces into the count.
 
 A client's own stated limits outrank it: where the client wrote a cap in their own guideline, that prefills the fields and no suggestion is offered.
 

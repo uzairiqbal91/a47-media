@@ -361,15 +361,21 @@ The initial and remaining violations are identical — same paragraph index, sam
 - **Carry the flag in the existing §15 verdict field.** Considered seriously, because that field already drives a feed badge and a filter, so reusing it might have meant no migration at all. Rejected — and the *stated reason was corrected mid-review*, which is the load-bearing part: the §15 publish gate is not built yet, so today that field blocks nothing. The honest reason to stay out of it is that once the held block lands, any unfamiliar value in that field refuses at publish. Constraint 1, arriving by a different door.
 - **Route article length through this arm.** A long-standing rejection whose *reason changed*.
 
-  **⚠ Where it went instead, and the exception that creates.** Article length landed in the §15
-  arm (ENG-317, PR #624), which writes the *same* `content_outputs` row — and stores neither a
-  refused candidate nor the measure. `verdictFrom` resolves `violated` on a word-band breach
-  alone (`src/lib/content/guideline-check-pass.ts:94`) while the breach itself reaches only a
-  chat notice (`src/lib/agent/effects/handlers/content.ts:413`) and no insert. So this
-  document's persistence rule — store the evidence or the next argument is unwinnable — holds
-  for the article-requirements arm and is **not** honoured by its length-shaped neighbour: on
-  2026-08-21, 7 of 18 blocked rows carry a refusal that names nothing. Read the exception before
-  quoting the rule:
+  **⚠ Where it went instead, and the exception that has since CLOSED.** Article length landed in
+  the §15 arm (ENG-317, PR #624), which writes the *same* `content_outputs` row — and for four
+  days stored neither a refused candidate nor the measure, while `verdictFrom` resolved
+  `violated` on a word-band breach alone and the breach itself reached only a chat notice
+  (`src/lib/agent/effects/handlers/content.ts:413`) and no insert. On 2026-08-21, 7 of 18 blocked
+  rows carried a refusal that named nothing.
+
+  **Both halves were fixed on 2026-08-22.** PR #644 persists the measure on every branch of the
+  check record, and PR #645 (ENG-327) made a band miss *warn* rather than refuse — so this
+  document's persistence rule now holds on both arms, and the length-shaped neighbour is no
+  longer an exception to it. The read-side hazard the move created — surfaces that rendered the
+  measure inside `if (verdict === 'violated')` and would have gone silently quiet — is
+  documented in
+  [a-finding-that-stops-blocking-stops-being-rendered-when-the-surface-keys-on-the-verdict.md](a-finding-that-stops-blocking-stops-being-rendered-when-the-surface-keys-on-the-verdict.md);
+  the write-side history is in
   [a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md](a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md). `src/lib/content/article-requirements.ts:247-261`:
 
 ```

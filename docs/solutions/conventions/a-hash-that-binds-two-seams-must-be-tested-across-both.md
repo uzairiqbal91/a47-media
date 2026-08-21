@@ -2,7 +2,7 @@
 title: "A hash that binds two seams must be tested across both — hashing one string twice only proves sha256 is a function"
 date: "2026-08-17"
 category: "conventions"
-module: "src/lib/content/gate-body-hash.ts, src/lib/automation/pipeline.ts, src/lib/content/publish-guideline-gate.ts, src/lib/content/gate-override.ts"
+module: "src/lib/content/gate-body-hash.ts, src/lib/automation/pipeline.ts"
 problem_type: "convention"
 component: "service_object"
 root_cause: "logic_error"
@@ -27,7 +27,7 @@ related_components:
   - "src/lib/content/__tests__/gate-body-hash.test.ts — the fixture that crosses both seams"
   - "src/lib/automation/__tests__/pipeline-guideline-seam.test.ts — the static guard pinning the stamp seam to guidelineBodyHash"
   - "src/lib/content/claim-check-override.ts — the sibling binding that must NOT be normalised, because its judge runs at publish time"
-  - "PR #587 (merged fa385650), PR #585 (merged 6f0583d6), PR #586 (open)"
+  - "PR #587 (merged fa385650), PR #585 (merged 6f0583d6), PR #586 (CLOSED unmerged — the verify seam never shipped)"
 ---
 
 # A hash that binds two seams must be tested across both
@@ -50,8 +50,9 @@ and unrepaired in the tree it describes.
 
 **Two pins, because this learning spans merged and abandoned code.** Line references to
 `gate-body-hash.ts`, `pipeline.ts` and their tests are at `fa385650` (PR #587, on `main`).
-References to `publish-guideline-gate.ts` — the *verify* seam — are to **PR #586**, which is open and
-unshipped at the time of writing; that file does not exist on `main`, and its line numbers will move.
+References to `publish-guideline-gate.ts` — the *verify* seam — are to **PR #586**, which was
+**closed without merging**; that file does not exist on `main` and never will unless the block is
+re-opened, so its line numbers are those of an abandoned branch.
 That split is not incidental: the gate that would have refused everything had not landed yet, which
 is the whole reason this was a one-commit fix rather than an outage.
 
@@ -78,8 +79,8 @@ clients trying to publish.
 ### How it was found: a real production article, not a test
 
 The deployment was deliberately split into three landings: **CHECK** (PR #585, `6f0583d6`, merged
-15:12), **HASH FIX** (PR #587, `fa385650`, merged 16:01), **BLOCK** (PR #586, still open and
-unshipped). The check ran in production, refusing nothing, for **49 minutes and one real article**.
+15:12), **HASH FIX** (PR #587, `fa385650`, merged 16:01), **BLOCK** (PR #586, later closed
+unmerged — it never shipped). The check ran in production, refusing nothing, for **49 minutes and one real article**.
 That was the entire detection window, and it was enough.
 
 The measurement, on **content output** `2a8c7663` (a `content_outputs` row id, not a commit — Daman

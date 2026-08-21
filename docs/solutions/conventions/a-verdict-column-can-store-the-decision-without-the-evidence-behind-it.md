@@ -7,8 +7,8 @@ problem_type: "convention"
 component: "service_object"
 symptoms:
   - "a content_outputs row carries guideline_verdict = violated while guideline_check.final.violations is an empty array — the row names no reason for its own block"
-  - "verdictFrom resolves violated on an ENG-317 word-band breach alone, ranked above the judge, and the breach is never written to the row"
-  - "lengthViolations reaches four files and no insert: the repair prompt, the pass, the pipeline local, and the chat notice — its terminus is rendered prose in a conversation an unattended run does not have"
+  - "HISTORICAL (fixed by PR #645): verdictFrom resolved violated on an ENG-317 word-band breach alone, ranked above the judge, and the breach was never written to the row"
+  - "HISTORICAL (fixed by PR #644): lengthViolations reached four files and no insert — the repair prompt, the pass, the pipeline local, and the chat notice — its terminus rendered prose in a conversation an unattended run does not have"
   - "the record's TypeScript type reads as though the word band lands on the row; only the write path shows that just the decision does"
   - "7 of 18 blocked rows name nothing — but 7 of 11 on the single day the band has been live, and 0 before it, so the blank shape is the current majority rather than an edge case"
 root_cause: "logic_error"
@@ -36,6 +36,19 @@ tags:
 ---
 
 # A verdict column can store the decision without the evidence behind it — read the write path, not the record's type, then census the live shapes
+
+> **⚠ STATUS, 2026-08-22: the instance described below is CLOSED. The method still stands; the facts about this row do not.**
+>
+> This doc's method — walk the write path, census the live shapes, partition by ship date — is why the gap was found, and is unchanged. But four of its factual claims were falsified the next day, so read the specifics as history:
+>
+> 1. **"The measure is genuinely not on the row" is no longer true.** PR #644 persists it: `GuidelineCheckRecord.lengthViolations` is written on all three record literals in `runGuidelineCheckPass` (`src/lib/content/guideline-check-pass.ts:168`, `:219`, `:243`), and the detail route exposes it as its own field, rendered at `src/components/workspace/ContentDetailPanel.tsx:1179`.
+> 2. **A word-band breach no longer resolves `violated` at all.** PR #645 (ENG-327) deleted that arm — `verdictFrom` now begins at the judge's outcome (`:106`) and the length parameter is the unused `_lengthViolations` at `:103`. A band miss warns; it does not refuse.
+> 3. **§3's inference is now legacy-only, and §4's honest line is superseded.** "Blocked with nothing named" can only be produced by a row written before 2026-08-22; the panel labels that branch as such. Live rows show the real count and limit.
+> 4. **`stale_after_violation` is now producible.** PR #646 (ENG-392) wired `guidelineVerdictAfterBodyChange` at `src/app/api/content-feed/[id]/edit-text/route.ts:165`, so §2's "nothing in the tree calls it" no longer holds.
+>
+> **The durable fix this doc declined was taken, in PR #644** — see the closing section. The read-side hazard that taking it created is documented in its mirror, [a-finding-that-stops-blocking-stops-being-rendered-when-the-surface-keys-on-the-verdict.md](a-finding-that-stops-blocking-stops-being-rendered-when-the-surface-keys-on-the-verdict.md): once the measure was stored, every surface still keyed on `verdict === 'violated'` was one policy change away from going silently quiet.
+>
+> One thing this doc says that remains true and is worth carrying forward: **the §15 verdict does not block publishing.** `isRefusingGuidelineVerdict` has zero callers outside its own definition and `publish-guideline-gate.ts` is not in the tree (PR #586 closed unmerged).
 
 ## Context
 
@@ -203,9 +216,11 @@ Group by the verdict as well, because the two refusing values do not render alik
 `stale_after_violation` row with an empty list still produces a line (the panel substitutes a
 fallback rule at `ContentDetailPanel.tsx:1081`), so only `violated` can yield the empty panel.
 Splitting the population settles it — all 18 are `violated`, and `stale_after_violation` has no
-rows at all, because nothing in the tree calls `guidelineVerdictAfterBodyChange`
-(`src/lib/content/guideline-verdict.ts:213` is its only occurrence). Had the split come back
-mixed, the headline number would have been wrong without the query being wrong.
+rows at all, because at the time nothing in the tree called `guidelineVerdictAfterBodyChange` — its
+definition was its only occurrence. Had the split come back mixed, the headline number would have
+been wrong without the query being wrong. (**Since 2026-08-22 that is no longer so:** PR #646 wired
+the helper at `src/app/api/content-feed/[id]/edit-text/route.ts:165`, so `stale_after_violation` rows
+are producible and this partition must be re-run rather than reused.)
 
 Then partition it. An all-time ratio understates a shape that a feature shipped last week started
 producing, which is the ENG-368 denominator trap one surface over:
@@ -451,12 +466,19 @@ Two length checks, written weeks apart, on the same table, on the same piece. On
 `max`; the other stores neither. Nothing in either type signature says which is which — only the write
 path does.
 
-**The durable fix, not taken here.** Adding the breach to `GuidelineCheckRecord` and writing it at
-`pipeline.ts:2302` would make the line concrete and remove the inference entirely. It was held back
-because it is a schema-and-backfill change on a gate-read record while the panel was a read-only
-surface, and because the honest line is correct with or without it. Whoever adds the field should
-delete the inference comment in the same commit — a stored measure and a derived-from-absence
-explanation must not coexist, or the next reader will not know which one the panel is showing.
+**The durable fix — proposed here, TAKEN the next day in PR #644.** Adding the breach to
+`GuidelineCheckRecord` makes the line concrete and removes the inference entirely. It was held back
+here because it is a schema-and-backfill change on a gate-read record while the panel was a
+read-only surface, and because the honest line is correct with or without it. PR #644 (ENG-385) did
+it — the measure is written on every branch of the check record, the nine already-written rows were
+backfilled, and the panel now shows the real count and limit.
+
+The instruction this section left behind — *"whoever adds the field should delete the inference
+comment in the same commit, or the next reader will not know which one the panel is showing"* — was
+discharged: the inference branch survives only as an explicitly-labelled legacy path for rows written
+before 2026-08-22. The successor hazard, which this section did not anticipate, is that a stored
+measure rendered inside a check on the *verdict* disappears the moment the verdict's rules change:
+[a-finding-that-stops-blocking-stops-being-rendered-when-the-surface-keys-on-the-verdict.md](a-finding-that-stops-blocking-stops-being-rendered-when-the-surface-keys-on-the-verdict.md).
 
 ## Related
 
