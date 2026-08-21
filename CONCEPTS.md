@@ -179,6 +179,11 @@ The insert-only record of publish-gate refusals — one row per refusal from the
 
 It is observability, never authority: exactly one writer, zero gate readers (the advisory-column rule above, enforced by test), and the write is best-effort — a failed log write must never change the publish response it describes.
 
+## Research pipeline
+
+### Widening ladder
+The research search-and-verify loop that starts at the operator's requested recency window and widens it rung by rung until verified sources appear or the rungs run out. Every rung verifies its candidates under one shared byte-and-time budget, and the ladder stops early when that budget is spent. An early stop is a statement about the run's budget, never about the topic — it must surface as a retryable outage, not as the editorial verdict that no reliable sources exist.
+
 ## Compliance gate
 
 ### Compliance gate
