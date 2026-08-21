@@ -148,8 +148,8 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const hasPricedSelectedModel = selectedModel?.available === true
     && typeof selectedModel.wordsPerCredit === 'number'
     && selectedModel.wordsPerCredit > 0
-  const creditCost = wordCount > 0 && hasPricedSelectedModel
-    ? calculateVoiceCreditCost(selectedModel.id, wordCount)
+  const creditCost = hasPricedSelectedModel
+    ? wordCount > 0 ? calculateVoiceCreditCost(selectedModel.id, wordCount) : 0
     : null
   const trimmedLength = text.trim().length
   const overCap = trimmedLength > maxChars
@@ -528,19 +528,21 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
             <div className="grid grid-cols-1 gap-2">
               {voices.map((voice) => {
                 const voiceModelId = stockVoiceModelId(voice)
+                const cardId = `stock-voice-${voice.slug}`
                 const selected = selection.type === 'stock'
                   && selection.model === voiceModelId
                   && selection.voiceId === voice.id
                 return (
                   <div
                     key={`${voiceModelId}:${voice.id}`}
-                    className={`flex min-h-[116px] items-stretch gap-2 rounded-sm border p-3 transition-colors ${
+                    className={`flex items-stretch gap-2 rounded-sm border p-3 transition-colors ${
                       selected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:border-foreground/40'
                     }`}
                   >
                     <button
                       type="button"
                       aria-label={`Select ${voice.label}`}
+                      aria-describedby={`${cardId}-metadata ${cardId}-description ${cardId}-best-for`}
                       onClick={() => {
                         selectStock(voice)
                         setVoicePickerOpen(false)
@@ -551,11 +553,11 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
                       <span className="block text-sm font-medium text-foreground">
                         {voice.label}{selected && <span className="ml-2 text-xs font-normal text-muted-foreground">Selected</span>}
                       </span>
-                      <span className="mt-1 block text-xs text-muted-foreground">
+                      <span id={`${cardId}-metadata`} className="mt-1 block text-xs text-muted-foreground">
                         {voice.providerLabel} · {voice.gender} · {voice.group === 'malaysian-local' ? 'Malaysian · ' : ''}{voice.languageOrCharacter}
                       </span>
-                      <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{voice.characteristics}</span>
-                      <span className="mt-2 block text-xs font-medium text-foreground">Best for: {voice.bestFor.join(' · ')}</span>
+                      <span id={`${cardId}-description`} className="mt-1 block text-xs leading-relaxed text-muted-foreground">{voice.characteristics}</span>
+                      <span id={`${cardId}-best-for`} className="mt-2 block text-xs font-medium text-foreground">Best for: {voice.bestFor.join(' · ')}</span>
                     </button>
                     {voice.sampleUrl && (
                       <button

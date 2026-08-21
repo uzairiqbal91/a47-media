@@ -144,6 +144,28 @@ describe('VoiceStudio', () => {
     expect(generateButton()).toBeDisabled()
   })
 
+  it('shows a dash for an empty script on priced stock and cloned voices', async () => {
+    const stockView = setup()
+    expect(screen.getByTestId('credit-cost')).toHaveTextContent('—')
+
+    stockView.unmount()
+    setup([], [READY_CLONE])
+    await openVoicePicker('My voices')
+    await userEvent.click(screen.getByRole('button', { name: /select maya/i }))
+
+    expect(screen.getByTestId('credit-cost')).toHaveTextContent('—')
+  })
+
+  it('gives a stock selection its provider metadata as an accessible description', async () => {
+    setup([], [], [...VOICES, DASH_VOICE])
+
+    await openVoicePicker('Stock voices')
+
+    expect(screen.getByRole('button', { name: 'Select Neil' })).toHaveAccessibleDescription(
+      /DashScope Qwen.*male.*English.*Professional news anchor.*Best for: News.*Explainers/i,
+    )
+  })
+
   it('plays only one stock sample at a time', async () => {
     const play = vi.fn(async () => undefined)
     const pause = vi.fn()
