@@ -37,14 +37,20 @@ false-positive rate to inherit.
 
 **⚠ That licensing argument was falsified on 2026-08-21.** A counting rule has no *learned*
 corpus, but it inherits the false-positive rate of the primitive it counts over. `splitSentences`
-(`src/lib/content/slop/sentences.ts:76`) ends a sentence only where the terminator is immediately
-followed by whitespace, so a client whose confirmed house style puts a citation marker after the
-full stop has three compliant sentences measured as one long violation — and the live rewriter
-edits their prose on it. See
-[an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md](an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md)
-(Linear ENG-377, open). The rest of this document — the three inertness mechanisms and the
-enumeration check — stands unchanged. The identical claim survives in code at
-`src/lib/content/slop/config.ts:80-82`, and belongs to that ticket.
+(`src/lib/content/slop/sentences.ts`) used to end a sentence only where the terminator was
+immediately followed by whitespace, so a client whose confirmed house style puts a citation marker
+after the full stop had three compliant sentences measured as one long violation — and the live
+rewriter edited their prose on it. See
+[an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md](an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md).
+
+**That splitter bug is FIXED (Linear ENG-377, shipped 2026-08-22)** — the boundary now consumes a
+superscript marker run, and the change shipped behind a counted production before/after
+([`docs/analysis/2026-08-22-eng377-splitter-before-after.md`](../../analysis/2026-08-22-eng377-splitter-before-after.md)).
+**The falsification is not withdrawn by the fix.** What was falsified is the class of argument —
+"it counts, therefore it has no false-positive rate" — and that stays false with a correct splitter,
+because the next wrong boundary buys the same wrong edits. The rest of this document — the three
+inertness mechanisms and the enumeration check — stands unchanged. The code carrying the same claim
+(`src/lib/content/slop/config.ts`, the `detectOnly` block) was corrected in the same change.
 
 What did not survive was the claim that flipping the switch would *do* anything. Review found that of
 the four rules the exemption would have enabled, **exactly one could act**. The PR would have shipped

@@ -168,8 +168,21 @@ export const CONSTRAINT_ENFORCEMENT_KEY = 'constraint_enforcement'
  * articles, that moved `original-kept` 4 → 1. Pooling v2 and v3 rows into one convergence rate
  * therefore averages two gates, which is exactly the comparison this field exists to prevent —
  * and unlike a results file, a production record carries no loop fingerprint to separate them by.
+ *
+ * 5 since ENG-377, and this bump is a THIRD kind the two paragraphs above do not cover: neither the
+ * record's shape nor the ship rule's expression changed — the INSTRUMENT UNDERNEATH THE SHIP RULE
+ * did. `splitSentences` now ends a sentence through a superscript citation-marker run, so the
+ * violation counts this loop scans, annotates and re-scans against are measured over different
+ * sentences. A v4 and a v5 row deserialize identically and were produced by the same code path;
+ * they were not produced by the same measurement, and pooling them into one violation or
+ * convergence rate averages two instruments. Read a v4 row as "counted with the pre-ENG-377
+ * splitter" — on a marker-bearing body its `violationsBefore` is inflated by merged spans.
+ *
+ * Counted across all 1,756 current production outputs before it merged
+ * (`docs/analysis/2026-08-22-eng377-splitter-before-after.md`): 43 phantom sentence flags removed,
+ * 5 genuine paragraph flags newly surfaced, net enforceable violations −10, all on one workspace.
  */
-export const CONSTRAINT_ENFORCEMENT_VERSION = 4
+export const CONSTRAINT_ENFORCEMENT_VERSION = 5
 
 /**
  * Kill switch — DEFAULT OFF: only the exact string 'true' enables (#542 review F13).
