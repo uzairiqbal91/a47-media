@@ -1145,7 +1145,14 @@ async function executeResearchTopic(
     // alongside the prose. The model must branch on a STABLE token, not English text: a real
     // no_survivors verdict permits an opinion reframe, but a transient backend_unavailable outage
     // forbids it (retry, don't reframe). `error` stays for back-compat.
-    return { success: false, error: result.error, data: { failure_reason: result.reason } }
+    // ENG-344 R4 — `stopped_early` rides alongside the reason for the same argument the reason itself
+    // rides on: a run the budget cut short is a different situation from a completed sweep that found
+    // nothing, and the model should branch on a token rather than on whether it parsed the prose.
+    return {
+      success: false,
+      error: result.error,
+      data: { failure_reason: result.reason, stopped_early: result.stoppedEarly === true },
+    }
   }
 
   // Research ran and at least one source survived verification → this turn expects sources (factual).

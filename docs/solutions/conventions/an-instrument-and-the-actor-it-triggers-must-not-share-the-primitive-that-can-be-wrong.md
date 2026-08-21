@@ -30,14 +30,15 @@ tags:
   - sentence-splitter
   - eng-377
 related_components:
-  - "src/lib/content/slop/sentences.ts:31 — splitSentences; a boundary needs a terminator immediately followed by whitespace, so a superscript marker between the two cancels the split"
+  - "src/lib/content/slop/sentences.ts — splitSentences; the boundary needed a terminator immediately followed by whitespace, so a superscript marker between the two cancelled the split. FIXED in ENG-377 (2026-08-22); the marker run is now consumed as a closing delimiter. The hazard this doc describes is the SHARED PRIMITIVE, which is unchanged."
   - "src/lib/content/slop/lens-constraints-rules.ts:321 — measureLensViolations, the single seam both consumers read; the shared dependency lives here, not in either consumer"
   - "src/lib/content/writing-rule-count.ts:32 — countWritingRuleViolations, the ENG-371 counter that measures, records, and blocks nothing"
   - "src/lib/content/slop/enforce-constraints.ts:825 — scanPartitioned, the scan the LIVE rewriting loop actually calls, on every workspace"
   - "src/lib/content/slop/enforce-constraints.ts:794 — scanEnforceableViolations, the OFFLINE re-scan; reached only from replay and parity scripts, never from production, and bottoming out in the same primitive"
   - "src/lib/content/slop/lens-constraints-rules.ts:422 — the third consumer, reached from the detect-only anti-slop filter; non-mutating, and easy to miss when counting the blast radius"
   - "scripts/eng371-writing-rule-breach-report.ts — the read-only breach report, which inherits the same counts"
-  - "Linear ENG-377 — the filed ticket; the splitter is deliberately NOT yet fixed, so this doc describes a live condition"
+  - "Linear ENG-377 — shipped 2026-08-22 with a counted production before/after; docs/analysis/2026-08-22-eng377-splitter-before-after.md"
+  - "Linear ENG-386 — the bracket-citation ([7], [^7]) variant, deliberately deferred: consuming `[` collides with markdown links"
 ---
 
 # A measurement and the actor it triggers must not share the primitive that can be wrong
@@ -130,8 +131,15 @@ tempting version: from the instant a second consumer existed it corroborated the
 to, because they are the same walk over the same spans. That agreement carried no information on day
 one and would have carried none on day four hundred.
 
-**The splitter is deliberately not fixed.** It is filed as **Linear ENG-377**, open. What follows is
-the standing hazard and how to handle it, not a change log.
+**The splitter bug is now fixed** — **Linear ENG-377**, shipped 2026-08-22, behind the counted
+production before/after this document's guidance #5 asked for
+([`docs/analysis/2026-08-22-eng377-splitter-before-after.md`](../../analysis/2026-08-22-eng377-splitter-before-after.md)).
+
+**Read the rest as a standing hazard anyway, not as a resolved incident.** The learning here was
+never "superscript markers break the splitter". It is that one boundary definition feeds both the
+instrument and the actor it triggers, so the two can never check each other — and that topology is
+exactly as it was on 2026-08-21. The fix removed one wrong boundary; it did not add a witness. What
+follows is how to handle the next one.
 
 ## Guidance
 
@@ -280,8 +288,14 @@ sensitivity, and none is asserted here to be wrong. They are named because they 
 the splitter" costs: a boundary change is felt by every branch, so the before/after measurement
 guidance #5 asks for has to cover all of them, not only the two that motivated the ticket.
 
-**Status:** `splitSentences` is unchanged and the hazard is live. The fix is tracked as **Linear
-ENG-377** and must ship with its own before/after measurement over stored bodies, per guidance #5.
+**Status:** the marker boundary was fixed in **ENG-377** (2026-08-22) and it did ship with the
+before/after measurement guidance #5 asks for — the counted result is
+[`docs/analysis/2026-08-22-eng377-splitter-before-after.md`](../../analysis/2026-08-22-eng377-splitter-before-after.md).
+Across 1,756 current production outputs it removed 43 phantom sentence flags and newly surfaced
+**5** genuine enforcement targets, all on one workspace. **The shared-primitive hazard is unchanged
+and live:** the six consumers still read one boundary definition, and the fix's own validation had a
+witness population of exactly one stored counter row, which is why it also shipped a fixture probe
+table run against both the old and the new logic. Treat the next boundary change the same way.
 
 
 ## Related Learnings
@@ -298,8 +312,8 @@ Each of these was read and its relationship checked, not inferred from its title
 
 ## Docs and comments this falsifies
 
-Carried into **ENG-377** rather than edited here, because each is a claim about code that has not changed yet:
+All three were carried into **ENG-377** and CORRECTED there on 2026-08-22, in the same change as the fix:
 
-1. **`src/lib/content/slop/sentences.ts:8-11`** — the module's own risk assessment: *"a mis-split sentence produces a flag that a guard refuses, not an edit that lands in the wrong place."* True when written (ENG-126); untrue since 2026-08-08, when `enforceConstraints` began landing edits. The primitive outgrew its own risk assessment and nothing re-opened it.
-2. **`a-registered-rule-is-not-a-rule-that-can-act.md`** — carries *"a rule that COUNTS words in a sentence has no corpus and so no false-positive rate to inherit."* That was the licensing argument for treating the four lens rules as safe to enforce. A counting rule inherits the false-positive rate of its splitter.
-3. **`docs/analysis/2026-08-07-enforcement-parity-recheck.md`** — its gate numbers come from a script that imports `measureLensViolations` and `splitSentences` directly, so every violation count in it carries this defect.
+1. **`src/lib/content/slop/sentences.ts`** — the module's own risk assessment: *"a mis-split sentence produces a flag that a guard refuses, not an edit that lands in the wrong place."* True when written (ENG-126); untrue since 2026-08-08, when `enforceConstraints` began landing edits. ✅ Header rewritten: it now says a boundary change here is a production change to a live rewriter, and names the measurement a future one has to run.
+2. **`a-registered-rule-is-not-a-rule-that-can-act.md`** — carried *"a rule that COUNTS words in a sentence has no corpus and so no false-positive rate to inherit."* ✅ Corrected in place, and deliberately NOT withdrawn by the fix: the class of argument stays false with a correct splitter. Same correction applied to the identical claim in `src/lib/content/slop/config.ts`.
+3. **`docs/analysis/2026-08-07-enforcement-parity-recheck.md`** — its gate numbers come from a script that imports `measureLensViolations` and `splitSentences` directly, so every violation count in it was produced by the pre-fix instrument. ✅ Annotated at the top of the file; the numbers are left as written, because they are a record of what that run measured.

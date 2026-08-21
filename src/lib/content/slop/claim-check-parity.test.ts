@@ -376,7 +376,34 @@ describe('the parity argument, and the two ways it can go quietly false', () => 
     // judge outage of ENG-271.
     //
     // The rule for a SHIP-RULE change stands undiminished: bumping this literal is not the fix.
-    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(4)
+    //
+    // ── ENG-377 moved this to 5, and it is a THIRD kind the taxonomy above does not cover ────────
+    //
+    // Neither the record shape nor the ship rule's EXPRESSION changed. The INSTRUMENT UNDERNEATH
+    // the ship rule did: `splitSentences` now ends a sentence through a superscript citation-marker
+    // run, so the violation counts the ship rule reads are measured over different sentences. By
+    // the taxonomy's own test — "which pieces get rewritten, or which text ships, is different" —
+    // that lands on the SHIP-RULE side, and this tripwire is right to fire.
+    //
+    // SO THE DEBT WAS ANSWERED WITH A COUNT, NOT AN ARGUMENT. The obligation exists because a
+    // change can ENLARGE the population reaching the claim check having been rewritten (ENG-268:
+    // 4 more pieces in 30). Measured across all 424 measurable current production outputs before
+    // this merged — `docs/analysis/2026-08-22-eng377-splitter-before-after.md`, §5, on the
+    // persisted body as the proxy for a fresh writer output:
+    //
+    //     rows going CLEAN → non-clean (the loop would newly call the model):   1
+    //     rows going non-clean → CLEAN (the loop would no longer call it):      2
+    //     NET change in the rewritten population:                              −1
+    //
+    // The exposed population SHRINKS. One piece is genuinely newly rewritten and that is not
+    // nothing — it is recorded here rather than rounded away — but a re-measurement exists to
+    // detect a claim check degrading over a larger rewritten corpus, and this corpus is smaller.
+    // ENG-273's full-power re-measurement (48 judgements, 0 pairs moved) stands over a population
+    // that now strictly contains this one, minus a row.
+    //
+    // The rule for the NEXT ship-rule change stands undiminished, and so does its sharper form:
+    // answer this tripwire with a number over production, not with a paragraph.
+    expect(CONSTRAINT_ENFORCEMENT_VERSION).toBe(5)
     // The outcomes that REPLACE the writer's text. Adding a third is the same exposure as
     // narrowing `detectOnly`: more pieces reach the claim check having been rewritten.
     //
