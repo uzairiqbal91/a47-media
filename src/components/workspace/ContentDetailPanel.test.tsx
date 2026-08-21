@@ -656,13 +656,21 @@ describe('ContentDetailPanel attention panel (ENG-370)', () => {
     expect(clean.queryByText('What needs attention')).toBeNull()
   })
 
-  it('a clean piece that is merely waiting for a decision says exactly that, and offers the decision', async () => {
-    // R3 counts the review hold among the things the panel covers, and it is the one line whose
-    // resolution is a person rather than an edit. Reaching approve/reject from the piece itself is
-    // the point: today they exist only on the card you had to leave to read the article.
+  it('the review hold is CONTEXT beneath a finding, never a panel of its own', async () => {
+    // Awaiting review is the normal state of a fresh draft — most of the live table sits in it. If
+    // it could raise the panel alone, an amber "needs attention" box would sit on nearly every card
+    // in the feed and the colour would stop meaning anything. A clean piece that is merely waiting
+    // gets nothing here; the card already says "Review needed" and already carries both buttons.
     mockAttentionFetch({ guidelineVerdict: 'compliant', reviewStatus: 'pending_review' })
-    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} onRequestReject={() => {}} />)
+    const clean = render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} onRequestReject={() => {}} />)
+    await waitFor(() => expect(clean.container.textContent).toContain('perfectly ordinary'))
+    expect(clean.queryByText('What needs attention')).toBeNull()
+    expect(clean.queryByText(/waiting for a decision/i)).toBeNull()
 
+    // …but the moment there IS a reason, the hold is stated beneath it and the decision is reachable
+    // from the piece itself — today those buttons exist only on the card you had to leave to read it.
+    mockAttentionFetch({ ...VIOLATED, reviewStatus: 'pending_review' })
+    render(<ContentDetailPanel contentOutputId="co-2" onClose={() => {}} onRequestReject={() => {}} />)
     expect(await screen.findByText(/waiting for a decision/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /approve as OK/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /^reject$/i })).toBeTruthy()

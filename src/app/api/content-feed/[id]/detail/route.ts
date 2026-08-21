@@ -13,6 +13,7 @@ import {
 import { listCarouselRenderVariants, type CarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
+import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
 import type { GuidelineCheckRecord } from '@/lib/content/guideline-verdict'
@@ -29,61 +30,6 @@ export const maxDuration = 30
  * one could never be cleared. The allowlist test in
  * `__tests__/api/content-feed/requirements-flag.test.ts` names this route as a declared reader.
  */
-
-/**
- * ENG-371's two columns, which may not exist in a given environment yet.
- *
- * The canonical vocabulary (`WRITING_RULE_FLAG_COLUMNS`, `isMissingWritingRuleColumn`,
- * `WritingRuleCheck`) belongs to that plan's `src/lib/content/writing-rule-flag.ts`, which is
- * building concurrently and is not on this branch. This route therefore carries its own structural
- * read + tolerance predicate, deliberately: it must ship and render correctly whether ENG-371 has
- * landed or not. When both are in, this local pair collapses into an import of that module.
- *
- * ⚠ MERGE ORDER. ENG-371 (PR #632) ships a `writing_rule` reader allowlist of the same shape as the
- * `article_requirements` one, and it does NOT list this file — that plan ships the record before
- * anything displays it. Whichever of the two lands second must add this route to the other's
- * allowlist, or that test goes red on a file it has never seen. The entry is a DECLARED READER, not
- * an exemption: this route gates nothing.
- */
-const WRITING_RULE_COLUMNS = ['writing_rule_status', 'writing_rule_check'] as const
-
-/**
- * Is this PostgREST error "that column does not exist yet"? Same shape as
- * `isMissingArticleRequirementsColumn`: `42703` is Postgres's undefined_column, `PGRST204` is
- * PostgREST's schema-cache miss. The message check keeps it narrow — a 42703 naming a DIFFERENT
- * column is a different bug, and retrying without OUR keys would hide it behind a second identical
- * failure.
- */
-function isMissingWritingRuleColumn(
-  error: { code?: string | null; message?: string | null } | null | undefined,
-): boolean {
-  if (!error) return false
-  const code = error.code ?? ''
-  if (code !== '42703' && code !== 'PGRST204') return false
-  const message = error.message ?? ''
-  if (message === '') return true
-  return WRITING_RULE_COLUMNS.some((column) => message.includes(column))
-}
-
-/** One cap breach as ENG-371 records it — rule, the number measured, the client's limit, the text. */
-interface WritingRuleViolationRow {
-  rule?: string
-  measured?: number
-  limit?: number
-  text?: string
-}
-
-/** ENG-371's `writing_rule_check` jsonb, read structurally (see {@link WRITING_RULE_COLUMNS}). */
-interface WritingRuleCheckRow {
-  status?: string
-  capsCounted?: boolean
-  violations?: WritingRuleViolationRow[]
-  sourceCount?: number
-  sourceMinimum?: number
-  describesBody?: string
-  failureReason?: string | null
-  checkedAt?: string
-}
 
 /**
  * The selected row.
@@ -117,9 +63,9 @@ interface DetailRow {
   /** Absent (not null) in the pre-migration window — the fallback select does not name it. */
   article_requirements_status?: string | null
   article_requirements_check?: ArticleRequirementsCheckRecord | null
-  /** Absent until ENG-371's migration lands. Absent renders no length line at all (R3). */
+  /** Absent where ENG-371's migration has not been applied. Absent renders no length line (R3). */
   writing_rule_status?: string | null
-  writing_rule_check?: WritingRuleCheckRow | null
+  writing_rule_check?: WritingRuleCheck | null
   runs: unknown
 }
 

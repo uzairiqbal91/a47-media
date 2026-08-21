@@ -1033,7 +1033,11 @@ const WRITING_RULE_GUIDANCE: Record<string, (v: WritingRuleViolationLine) => { r
  * A check with no record contributes NO line. That is the whole of R7 in one rule: this function
  * cannot manufacture a finding, and it never says "passed" — silence is silence.
  */
-function buildAttentionLines(detail: ContentDetail, canApprove: boolean): AttentionLine[] {
+function buildAttentionLines(
+  detail: ContentDetail,
+  canApprove: boolean,
+  alsoShowingNotChecked: boolean,
+): AttentionLine[] {
   const lines: AttentionLine[] = []
   // Per the standing constraint: approving clears the decision the piece is waiting on, NOT the
   // stored finding. The copy therefore offers approval as a judgement call, never as a fix, and
@@ -1160,7 +1164,17 @@ function buildAttentionLines(detail: ContentDetail, canApprove: boolean): Attent
   }
 
   // ─── 5. The decision the piece is waiting on ───
-  if (detail.reviewStatus === 'pending_review') {
+  //
+  // ⚠ ONLY when something else is already on the panel. Awaiting review is the NORMAL state of a
+  // fresh draft — most of the live table sits in it — so letting it raise the panel on its own would
+  // put an amber "needs attention" box on almost every piece in the feed. That is the failure this
+  // component's own carousel-badge comment names: two operators reading two identical-looking
+  // warnings learn that one of them can be ignored, and then ignore both.
+  //
+  // Nothing is lost by holding it back. The card already says "Review needed" and already carries
+  // Approve and Reject. What this line adds is CONTEXT — "and it is still waiting on you" beneath
+  // the reasons — which only means anything when there are reasons above it.
+  if (detail.reviewStatus === 'pending_review' && (lines.length > 0 || alsoShowingNotChecked)) {
     lines.push({
       key: 'review',
       rule: 'This piece is waiting for a decision.',
@@ -1200,16 +1214,17 @@ function AttentionPanel({
   const awaitingDecision = detail.reviewStatus === 'pending_review' || detail.reviewStatus === 'draft'
   const canApprove = !detail.regulated && awaitingDecision
   const canReject = !detail.regulated && detail.reviewStatus === 'pending_review'
-  const lines = buildAttentionLines(detail, canApprove)
 
   // R6 — "not checked" is not a finding, it is the absence of one, and it is only meaningful where
   // a check was expected. The predicate is shared with the feed card's chip so the two can never
-  // disagree about the same piece.
+  // disagree about the same piece. Computed BEFORE the lines because the review-hold line asks
+  // whether the panel is showing anything else at all.
   const notChecked = guidelineCheckNeverRan({
     formatCategory: detail.formatCategory,
     createdAt: detail.createdAt,
     guidelineVerdict: detail.guidelineVerdict,
   })
+  const lines = buildAttentionLines(detail, canApprove, notChecked)
 
   if (lines.length === 0 && !notChecked) return null
 
