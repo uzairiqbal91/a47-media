@@ -25,6 +25,10 @@ Authoritative source: `src/lib/credits/constants.ts` (`PRICING_TIERS`,
 
 ## Current supported products
 
+DashScope stock voices (`qwen3-tts-flash`) are pending account-linked calibration. They are not
+enabled or customer-priced until the manual Model Studio Singapore billing-console measurement is
+recorded in [dashscope-tts-pricing.md](dashscope-tts-pricing.md).
+
 | Product | Current charge |
 |---|---|
 | AI Images — Seedream 5.0, Seedream 5.0 Pro, GPT Image 2 | 1 credit per generated image; GPT Image 2 is limited to one image per request, while Seedream supports up to four |
