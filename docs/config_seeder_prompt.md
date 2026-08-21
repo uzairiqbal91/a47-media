@@ -191,10 +191,10 @@ The output is short by design — 7 sections, 15 fields, most of them `[NEEDS_IN
 
 **Output validation.** After generation, verify:
 - Every section SECTION_SPEC names is present, in order, and no others
-- Every field key matches SECTION_SPEC exactly. One bounded normalisation runs first (`qualifyShortenedFieldKeys`, ENG-374): a bare `<name>` key is renamed to `<sectionId>.<name>` ONLY when the spec declares that qualified key AND the payload does not already carry it — so a payload carrying both keeps the qualified one and still reports the bare one. It can rename, never invent. Everything it does not rename reaches `validateGuidelinePayload`, which reports unknown keys as non-blocking `extra` — it does NOT remove them, and the generate route persists the seeder's payload verbatim, so on this path a hallucinated key is STORED, not dropped. (The unknown-key drop happens later, in `saveGuidelineInPlace`, and only for a subsequent edit.) Treat a non-empty `extra` as a real finding to inspect, not as a self-healing warning
+- Every field key matches SECTION_SPEC exactly. `validateGuidelinePayload` reports unknown keys as non-blocking `extra` — it does NOT remove them, and the generate route persists the seeder's payload verbatim, so on this path a hallucinated key is STORED, not dropped. (The unknown-key drop happens later, in `saveGuidelineInPlace`, and only for a subsequent edit.) Treat a non-empty `extra` as a real finding to inspect, not as a self-healing warning
 - Status markers used per Hard Rule 2 schema
 
-If any check fails, re-run once — but do not keep retrying. A validation failure that reproduces for ONE workspace while others succeed is an input-size signal, not a flake: the drift is deterministic in prompt length, so a second identical run fails identically (ENG-374 failed 2 of 2 on the workspace with the largest lens + samples + transcript). Compare that workspace's input sizes against a passing one before concluding the client's material is at fault, and surface to the AM rather than silently saving.
+If any check fails, re-run once. If it fails again, surface to the AM rather than silently saving.
 
 **Storage path convention.** `clients/[client_id]/editorial-guideline.draft.md`. Once the AM completes operational interview + tech handoff + final synthesis, the file is renamed to `clients/[client_id]/editorial-guideline.md` and the draft is moved to `clients/[client_id]/archive/editorial-guideline.draft.[ISO-date].md`.
 
