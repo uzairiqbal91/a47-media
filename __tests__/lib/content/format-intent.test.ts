@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest'
 import {
   isContentModality,
   operatorDirectionBlock,
+  CRAFT_PRECEDENCE_SENTENCE,
   presetSpecNameForMediaModality,
   categoryForModality,
   CONTENT_MODALITIES,
@@ -228,6 +229,55 @@ describe('operatorDirectionBlock (ENG-343)', () => {
     expect(withDirection).toContain('Follow the money.')
     expect(operatorDirectionBlock({ modality: 'text', description: 'd' })).toBe('')
     expect(operatorDirectionBlock(undefined)).toBe('')
+  })
+})
+
+describe('craft precedence: per-piece direction beats the lens defaults (ENG-366)', () => {
+  it('states the precedence beside the operator direction, and still renders their words verbatim', () => {
+    const withDirection = operatorDirectionBlock({
+      modality: 'text',
+      description: 'd',
+      instructions: 'Write it for specialists. Keep the jargon.',
+    })
+
+    expect(withDirection).toContain(CRAFT_PRECEDENCE_SENTENCE)
+    // The operator's own words survive the addition untouched — the sentence is appended beside
+    // them, never merged into or paraphrasing them.
+    expect(withDirection).toContain('Write it for specialists. Keep the jargon.')
+    expect(withDirection.indexOf('Write it for specialists. Keep the jargon.'))
+      .toBeLessThan(withDirection.indexOf(CRAFT_PRECEDENCE_SENTENCE))
+  })
+
+  it('names the lens craft dimensions the direction outranks, and scopes the win to this piece', () => {
+    // Asserting the CONTENT of the sentence, not just that some sentence is present: a future edit
+    // that dropped "reading level" would leave the ENG-366 case — a client's standing reading-level
+    // default vs. a per-piece "write it technical" — decided by prompt order again, and every
+    // structural test here would stay green.
+    expect(CRAFT_PRECEDENCE_SENTENCE).toContain('reading level')
+    expect(CRAFT_PRECEDENCE_SENTENCE).toContain('this direction wins')
+    expect(CRAFT_PRECEDENCE_SENTENCE).toContain('for this piece')
+  })
+
+  it('renders no precedence sentence when the operator gave no direction', () => {
+    // There is no conflict to resolve, and a standing "your direction wins" with nothing under it
+    // would read as licence to overrule the lens on nothing at all.
+    expect(operatorDirectionBlock({ modality: 'text', description: 'd' })).toBe('')
+    expect(operatorDirectionBlock(undefined)).toBe('')
+  })
+
+  it('gives the storyboard arm the same clause, inside its own direction guard', () => {
+    // The storyboard arm is the one seam that does not call the block helper — it interpolates a
+    // one-line label inline (see the ENG-343 counting test below for why that shape is pinned). So
+    // the clause has to be checked at the source, and checked as GUARDED: appended to the label
+    // inside `storyboardIntent?.instructions ? … : ''`, never rendered unconditionally.
+    const source = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
+    const guardedLabel =
+      /storyboardIntent\?\.instructions \? `[^`]*\$\{storyboardIntent\.instructions\}[^`]*\$\{CRAFT_PRECEDENCE_SENTENCE\}[^`]*` : ''/
+
+    expect(source).toMatch(guardedLabel)
+    // ...and it reads the one shared constant rather than a hand-rolled second copy that could
+    // drift into saying something weaker.
+    expect(source).not.toMatch(/this direction wins for this piece/)
   })
 })
 
