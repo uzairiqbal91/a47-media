@@ -132,6 +132,15 @@ describe('VoiceStudio', () => {
     })
   })
 
+  it('truncates selected voice metadata within the desktop composer', async () => {
+    setup([], [], [...VOICES, DASH_VOICE])
+
+    await openVoicePicker('Stock voices')
+    await userEvent.click(screen.getByRole('button', { name: /select neil/i }))
+
+    expect(screen.getByText(/DashScope Qwen.*Professional news anchor/i)).toHaveClass('truncate')
+  })
+
   it('shows the selected model limit and an honest pending-price state', async () => {
     setup([], [], [...VOICES, DASH_VOICE])
 

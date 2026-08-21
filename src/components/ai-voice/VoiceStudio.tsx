@@ -654,7 +654,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
             </span>
             <span className="min-w-0">
               <span className="block truncate text-sm font-medium text-foreground">{selectedVoiceLabel}</span>
-              <span className="block text-xs font-normal text-muted-foreground">{selectedVoiceKind}</span>
+              <span className="block truncate text-xs font-normal text-muted-foreground">{selectedVoiceKind}</span>
             </span>
           </span>
           <ChevronDown
