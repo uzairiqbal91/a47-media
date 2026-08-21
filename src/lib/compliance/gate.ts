@@ -10,6 +10,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { isFormatSentinel } from '@/lib/content/article-body';
 import { canonicalize, sha256Hex } from './audit-chain';
 import { type AppendResult, appendAuditAndTransition } from './audit-store';
 import { runAdvisoryCheck, collectScannableText } from './check';
@@ -289,7 +290,24 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
     };
   }
 
-  const scan = data.content && typeof data.content === 'object' ? (data.content as Record<string, unknown>) : {};
+  // ─── ENG-393 — the scan target must never be able to REPLACE the article ───
+  //
+  // This was `… typeof data.content === 'object' ? data.content : {}`, and `persistScanContent`
+  // below writes the result straight over the `content` column. A body stored as a bare markdown
+  // string — a shape `resolveArticleBody` fully supports — fell through to `{}`, so the first
+  // submit of such a piece replaced the whole article with a lone disclaimer key. Silent, total,
+  // and on the one class of workspace where the copy is legally sensitive.
+  //
+  // ENG-185 caught exactly this for the GRAPHIC sentinel and fixed it with the branch above ("the
+  // generic branch below would have handed `persistScanContent` the `content` column and
+  // overwritten the sentinel"). This is the same hole, left open for real prose.
+  //
+  // A string body is WRAPPED rather than refused: `{ content: "…" }` is a first-class shape for
+  // `resolveArticleBody` (path `['content']`), so the prose is preserved byte-for-byte and the
+  // disclaimer becomes its SIBLING, exactly as it is on an object-shaped row. Refusing instead
+  // would dead-end the operator — `replaceArticleBody` returns a bare string for a bare string, so
+  // re-saving through the editor cannot change the shape and there would be no way out.
+  const scan = scanTargetFor(data.content);
   return {
     scanContent: scan,
     hashInput: { content: data.content ?? null, language, media },
@@ -303,6 +321,39 @@ export async function loadPieceArtifact(client: DbClient, contentOutputId: strin
       if (e) throw new GateError('disclaimer_inject_failed', e.message);
     },
   };
+}
+
+/**
+ * The object a disclaimer block may be merged into, for a piece whose text lives in `content`.
+ *
+ * NEVER returns an object that would lose prose: the caller writes what comes back over the whole
+ * column, so anything dropped here is deleted from the client's article (ENG-393).
+ *
+ *   object            → itself; the block joins its existing keys, which is the shape that always worked
+ *   markdown string   → `{ content: <string> }`, the wrapper shape `resolveArticleBody` reads at
+ *                       path `['content']`; the prose is preserved verbatim and gains a sibling
+ *   format marker     → THROWS. A row whose `content` is `CAROUSEL_FORMAT` / `INFOGRAPHIC_FORMAT`
+ *                       carries no article prose at all, so there is nothing to disclaim — and both
+ *                       wrapping it (which breaks the equality tests that classify the row) and
+ *                       writing over it (the ENG-185 disaster) corrupt the row. The ladder above
+ *                       claims these first, so reaching here means classification slipped; refuse
+ *                       loudly rather than guess. `isFormatSentinel` TRIMS, which the ladder's
+ *                       `data.content === 'CAROUSEL_FORMAT'` does not — so a whitespace-padded
+ *                       marker lands here, and this is the arm that catches it.
+ *   null / empty      → `{}`; there is no body to lose.
+ */
+function scanTargetFor(content: unknown): Record<string, unknown> {
+  if (content && typeof content === 'object') return content as Record<string, unknown>;
+  if (typeof content === 'string') {
+    if (isFormatSentinel(content)) {
+      throw new GateError(
+        'content_missing',
+        'this piece stores a format marker in `content`, not article text, so there is nothing to attach a disclaimer to — it was misclassified upstream and must not be submitted as text',
+      );
+    }
+    if (content.trim()) return { content };
+  }
+  return {};
 }
 
 async function workspaceJurisdiction(client: DbClient, workspaceId: string): Promise<string | null> {
