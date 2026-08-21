@@ -69,7 +69,14 @@ There is a second cost, sharper than the wasted work. **A wrong theory that is s
 
 Detect-only is the discipline that follows, not timidity. Nobody yet knows the true rate on a real prose rule ("don't pick sides on corruption scandals"), the judge's own error rate, or what a false flag looks like on one. Turning an uncalibrated instrument into a refusal would decline a client's paid article on evidence that has never been checked — and this repo has had to withdraw a finding for exactly that reason before.
 
-**It now enforces, and the reason is worth keeping.** What changed was the *disposition*, not the
+**It was built to enforce, the block never landed, and the reason is still worth keeping (status
+as of 2026-08-21).** PR #586 — the publish block — was **closed without merging**.
+`isRefusingGuidelineVerdict` (`src/lib/content/guideline-verdict.ts:99`) has no callers anywhere
+outside `docs/`: the check runs, stores a verdict, and refuses nothing. Several code comments
+still say otherwise (`src/lib/content/red-line-check.ts:23`, `src/lib/automation/pipeline.ts:845`,
+`src/types/content-output.ts:63-65`) — they describe the intended contract, not the running
+system. This doc's own rule catches its own drift: a fix that outlives its rationale must carry
+the correction, and so must one that outlives its rollout. The design argument below stands. What changed was the *disposition*, not the
 calibration: a `violated` verdict saves the piece and makes publishing wait for a named human, so the
 still-unmeasured false-flag rate costs an operator clearance rather than an article, and a two-switch
 env flag turns the judge, the repair and the block off together (`src/lib/content/red-line-check.ts:44-57`).

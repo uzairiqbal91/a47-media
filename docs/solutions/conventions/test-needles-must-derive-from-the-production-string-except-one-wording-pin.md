@@ -107,7 +107,7 @@ export function renderConstraintsBlock(c: DerivedConstraints): string {
 
 On `main` the consumer is now a two-arm ternary — `renderConstraintsBlock(resolved:
 ResolvedWriterConstraints)` selecting `resolved.provenance === 'confirmed' ? CONFIRMED_HEADING :
-CONSTRAINTS_HEADING` (`:661`, `:666`). That is the rule holding under growth, not drifting from it:
+CONSTRAINTS_HEADING` (`:648`, `:666`). That is the rule holding under growth, not drifting from it:
 when a second load-bearing heading arrived it got its own export, not a second hand-spelling.
 
 **Rule 2 — know which of your assertions shout and which of them smile.** This is the asymmetry
@@ -330,7 +330,7 @@ diff`, which reports a no-op as applied whenever the tree is already dirty.
 ```bash
 # after renaming a needle, from the repo root — expect zero hits, UNLESS the old spelling has
 # since been revived elsewhere. It has here: `### STRUCTURED CONSTRAINTS` came back in PR #529 as
-# the prefix of CONFIRMED_HEADING (src/lib/lens/writer-constraints.ts:529), so a hit count of zero
+# the prefix of CONFIRMED_HEADING (src/lib/lens/writer-constraints.ts:595), so a hit count of zero
 # is no longer the test for this particular string — read each hit and decide which heading it means.
 grep -rn 'OLD SPELLING' __tests__/ src/
 
@@ -338,7 +338,7 @@ grep -rn 'OLD SPELLING' __tests__/ src/
 grep -rnE "not\.toContain\('|not\.toMatch\(|indexOf\('" __tests__/
 
 # React Testing Library spells the same silent form differently, and the grep above finds NONE of
-# it. The card suite alone holds 20 such sites.
+# it. The card suite alone holds 19 `.toBeNull()` assertions, 11 of them on a `queryBy*` result; only 8 match the regex above.
 grep -rnE "queryBy(Text|Role|LabelText|TestId)\(.*\)\)\.toBeNull\(\)" __tests__/ src/
 ```
 

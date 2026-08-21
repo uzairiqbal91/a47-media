@@ -282,6 +282,16 @@ window that produced no `content_outputs` row at all: **14 of 223**. No row-base
 number — *including the corrected 100%* — can see them. That went into the report as a limit and
 into a follow-up ticket (ENG-373), not into a caveat-free headline.
 
+**And a row that is covered is not a row that is legible.** This rate counts outputs that *carry* a
+verdict, which is all it claims — but coverage is not the instrument that finds a verdict with no
+reason behind it. Hours after this window closed, PR #624 made `verdictFrom` resolve `violated` on
+an ENG-317 word-band breach alone (`src/lib/content/guideline-check-pass.ts:94`) without persisting
+the breach, so 7 of the 11 rows blocked on 2026-08-20 name nothing. None of them is inside this
+window and no number above moves — the point is the follow-on: once the boundary partition has told
+you the check ran, census the row *shapes* the reading surfaces will meet. That is also a fourth
+constraint on ENG-313 alongside the three below — a gate that starts blocking today would refuse a
+majority of pieces whose stored reason is empty.
+
 ### Do not inherit the ticket's vocabulary
 
 ENG-368's candidate causes cited `HOUSE_DEFAULT_CONSTRAINTS` and `CONSTRAINT_ENFORCEMENT_*`. Those
@@ -465,6 +475,12 @@ merged report was stale on arrival. Those citations are now `:1811`/`:1816`, `:1
 at `e92e80d2`. Cite the symbol as well as the line whenever the claim has to survive a merge.)
 
 ## Related
+
+- [A verdict column can store the decision without the evidence behind it](a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md) — the reciprocal.
+  It applies this document's partition rule to a row *shape* instead of a coverage rate, on the same
+  table: 39% all-time against 64% on the only day the feature was live. Read together they cover the
+  two questions a stored-verdict metric cannot answer alone — did the check run, and did its reason
+  survive to the row.
 
 - [A trailing-window alarm fires first on the days the fix it watches over already repaired](a-trailing-window-alarm-first-fires-on-the-days-its-own-fix-repaired.md) — the same root cause on the *alarm* side, and the closest doc in the store. There a correct alarm reports a repaired past because its window predates the fix; here a correct rate reports an empty column because its window predates the feature. Its remedy is to annotate and wait, because the window self-clears on a known date; this one's remedy is to re-derive with a partitioned denominator, because a coverage rate is read as a fact about the system rather than as an event. Its rule "compute the age of the fix before you touch the threshold" is this document's step 2 with one source instead of three — and the hand-applied migration is exactly why one source is not enough.
 - [A correct skip that writes nothing is indistinguishable from a broken call site](a-correct-skip-must-record-that-it-skipped.md) — why the 175 by-design format skips were expensive to rule out at all: they wrote nothing, so "the check declined to enter" and "the check broke" look identical on the row. The still-open half of this diagnosis (ENG-372) is that rule applied to §15.

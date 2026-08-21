@@ -86,7 +86,9 @@ export interface ContentOutputDetails {
    * structure violation and asks a human to look (R8, KD3). No publish surface may read it — there
    * is no clearance path, so a refusal here could never be cleared.
    *
-   * Selected by `/api/content-feed` alone, for the badge and its filter.
+   * Selected by `/api/content-feed` for the badge and its filter, and by
+   * `/api/content-feed/[id]/detail` for the attention panel (ENG-370). Both are DISPLAY reads and
+   * both are named in the allowlist test; neither decides anything.
    */
   article_requirements_status?: ArticleRequirementsStatus | null
   /** The record behind the status: violations, which arm refused, and the refused candidate text. */
