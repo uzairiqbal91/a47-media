@@ -1,6 +1,7 @@
 import type { ContentClass } from '@/lib/content/content-class'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
 import type { ArticleRequirementsStatus } from '@/lib/content/article-requirements-flag'
+import type { WritingRuleCheck, WritingRuleStatus } from '@/lib/content/writing-rule-flag'
 import type { GuidelineCheckRecord, GuidelineVerdict } from '@/lib/content/guideline-verdict'
 import type { CarouselQaSnapshot } from '@/lib/content/carousel-qa-snapshot'
 import type { CarouselStyleContract } from '@/lib/content/carousel-style-contract'
@@ -90,6 +91,23 @@ export interface ContentOutputDetails {
   article_requirements_status?: ArticleRequirementsStatus | null
   /** The record behind the status: violations, which arm refused, and the refused candidate text. */
   article_requirements_check?: ArticleRequirementsCheckRecord | null
+  /**
+   * ENG-371 — what the writing-rule counter measured on the body that shipped. Server-managed.
+   *
+   * ⚠ THE SAME OPPOSITE INSTRUCTION as the two fields above, and for the same reason. `flagged`
+   * says a piece shipped breaching a cap or source minimum its client confirmed, and asks a human
+   * to look (R4). No publish surface may read it: there is no clearance path, so a refusal here
+   * could never be cleared, and the ENG-326 incident is the standing evidence for what a refusing
+   * length arm costs — three destroyed client articles in thirteen minutes.
+   *
+   * A SECOND pair rather than more values on `article_requirements_status`: that arm counts
+   * paragraph words for the few workspaces holding a five-control confirmation, this one counts
+   * words per sentence, sentences per paragraph and independent sources for every workspace that
+   * confirmed them. Selected by `/api/content-feed` alone.
+   */
+  writing_rule_status?: WritingRuleStatus | null
+  /** The record behind it: each breach with its measured value, the confirmed limit and the text. */
+  writing_rule_check?: WritingRuleCheck | null
   /**
    * Editorial review state (`draft` | `approved` | `rejected` | `published`).
    * The workspace/Mission Control publish path gates on it so a staff operator

@@ -2241,6 +2241,125 @@ describe('content_outputs guideline verdict — server-managed (§15 U5)', () =>
     })
   })
 
+  // ENG-371 — the writing-rule pair joins the SAME guard (20260821 extends 20260818). The columns
+  // are advisory: `flagged` asks a human to look at a piece that already shipped. That is precisely
+  // why the owner may not write them — `content_outputs_update_own` grants the run's own publisher a
+  // direct UPDATE over PostgREST, and a client who could stamp their own row `passed` would erase
+  // the only signal asking an operator to read it.
+  describe('writing_rule_* — server-managed (ENG-371 U1)', () => {
+    async function seedCountedOutput(status: string | null = null) {
+      return asAdmin(async (db) => {
+        const owner = await seedUser(db)
+        const { runId } = await seedRun(db, owner)
+        const { rows } = await db.query<{ id: string }>(
+          `INSERT INTO content_outputs
+             (run_id, content, version_number, is_current, status, writing_rule_status)
+           VALUES ($1, '"draft"'::jsonb, 1, true, 'final', $2) RETURNING id`,
+          [runId, status],
+        )
+        return { owner, runId, outputId: rows[0].id }
+      })
+    }
+
+    it('lets the service role write BOTH fields on insert and clear them on update', async () => {
+      // The two real writers: the pipeline insert, and the edit-text route's clear-on-body-change.
+      // Both run service-role. If the UPDATE were blocked, no flag could ever be cleared by a fix.
+      const runId = await asAdmin(async (db) => {
+        const owner = await seedUser(db)
+        return (await seedRun(db, owner)).runId
+      })
+      const res = await asRole('service_role', null, async (db) => {
+        const { rows } = await db.query<{ id: string }>(
+          `INSERT INTO content_outputs
+             (run_id, content, version_number, is_current, status,
+              writing_rule_status, writing_rule_check)
+           VALUES ($1, '"draft"'::jsonb, 1, true, 'final', 'flagged',
+                   '{"status":"flagged","capsCounted":true,"violations":[{"rule":"sentence_length","measured":28,"limit":20,"text":"…"}]}'::jsonb)
+           RETURNING id`,
+          [runId],
+        )
+        return db.query(
+          `UPDATE content_outputs
+              SET writing_rule_status = NULL, writing_rule_check = NULL
+            WHERE id = $1`,
+          [rows[0].id],
+        )
+      })
+      expect(res.rowCount).toBe(1)
+    })
+
+    it.each([
+      ['writing_rule_status', `'passed'`],
+      ['writing_rule_check', `'{"status":"passed"}'::jsonb`],
+    ])('blocks a client INSERT carrying %s (42501)', async (column, literal) => {
+      const { owner, runId } = await seedCountedOutput()
+      await expect(
+        asRole('authenticated', owner, (db) =>
+          db.query(
+            `INSERT INTO content_outputs (run_id, content, version_number, is_current, status, ${column})
+               VALUES ($1, '"forged"'::jsonb, 2, false, 'final', ${literal})`,
+            [runId],
+          )),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    })
+
+    it('blocks a client UPDATE re-labelling a flagged piece as passed (42501)', async () => {
+      const { owner, outputId } = await seedCountedOutput('flagged')
+      await expect(
+        asRole('authenticated', owner, (db) =>
+          db.query(`UPDATE content_outputs SET writing_rule_status = 'passed' WHERE id = $1`, [outputId])),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    })
+
+    it('blocks a client UPDATE clearing the flag to NULL (42501)', async () => {
+      const { owner, outputId } = await seedCountedOutput('flagged')
+      await expect(
+        asRole('authenticated', owner, (db) =>
+          db.query(`UPDATE content_outputs SET writing_rule_status = NULL WHERE id = $1`, [outputId])),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    })
+
+    it('blocks a client UPDATE rewriting the count record (42501)', async () => {
+      const { owner, outputId } = await seedCountedOutput('flagged')
+      await expect(
+        asRole('authenticated', owner, (db) =>
+          db.query(`UPDATE content_outputs SET writing_rule_check = '{}'::jsonb WHERE id = $1`, [outputId])),
+      ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+    })
+
+    it('STILL rejects the ENG-326 and §15 arms after THIS CREATE OR REPLACE', async () => {
+      // The whole point of the prerequisite note in 20260821: a replace that dropped an earlier
+      // arm fails exactly like a guard that never had it. This is the assertion that catches it.
+      const { owner, outputId } = await seedCountedOutput()
+      for (const statement of [
+        `UPDATE content_outputs SET article_requirements_status = 'passed' WHERE id = $1`,
+        `UPDATE content_outputs SET guideline_verdict = 'compliant' WHERE id = $1`,
+        `UPDATE content_outputs SET content_class = 'creative' WHERE id = $1`,
+      ]) {
+        await expect(
+          asRole('authenticated', owner, (db) => db.query(statement, [outputId])),
+        ).rejects.toSatisfy((e) => pgErrorCode(e) === '42501')
+      }
+    })
+
+    it('accepts every documented status value at the DB layer — no CHECK constraint', async () => {
+      const runId = await asAdmin(async (db) => {
+        const owner = await seedUser(db)
+        return (await seedRun(db, owner)).runId
+      })
+      const res = await asRole('service_role', null, async (db) => db.query(
+        `INSERT INTO content_outputs
+           (run_id, content, version_number, is_current, status, writing_rule_status)
+         VALUES ($1, '"a"'::jsonb, 1, true, 'final', 'passed'),
+                ($1, '"b"'::jsonb, 2, false, 'final', 'flagged'),
+                ($1, '"c"'::jsonb, 3, false, 'final', 'unchecked'),
+                ($1, '"d"'::jsonb, 4, false, 'final', 'a_status_from_the_future')`,
+        [runId],
+      ))
+      expect(res.rowCount).toBe(4)
+    })
+  })
+
   it('admits the §15 clearance value on client_workspace_audit_log.field', async () => {
     // The clearance refuses the publish when its audit write fails, so a missing CHECK value turns
     // every clearance into a 500 rather than into a bypass — but it still disables the affordance.

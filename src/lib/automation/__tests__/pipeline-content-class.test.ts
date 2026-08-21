@@ -213,7 +213,8 @@ describe('every content_outputs insert site sets content_class', () => {
 
 describe('every gate-read select includes content_class', () => {
   /**
-   * ⚠ DO NOT ADD `article_requirements_status` / `article_requirements_check` TO THIS LIST'S RULE.
+   * ⚠ DO NOT ADD `article_requirements_status` / `article_requirements_check` — OR ENG-371's
+   * `writing_rule_status` / `writing_rule_check` — TO THIS LIST'S RULE.
    *
    * ENG-326's two columns look like these (server-managed, written by the same pipeline insert,
    * guarded by the same trigger) and carry the OPPOSITE instruction: `repair_failed` means a piece
@@ -221,8 +222,12 @@ describe('every gate-read select includes content_class', () => {
    * surface may read them — there is no clearance path, so a refusal on this flag could never be
    * cleared, and a piece that is fine to publish would be stuck for good.
    *
+   * ENG-371's pair carries the identical instruction: `flagged` means a piece shipped breaching a
+   * cap or source minimum its client confirmed, and asks a human to look (R4, KTD1). Same table,
+   * same insert, same trigger, opposite rule.
+   *
    * `__tests__/api/content-feed/requirements-flag.test.ts` asserts the inverse of this suite for
-   * them: that no gate-read file names them at all.
+   * both pairs: that no gate-read file names them at all.
    */
   const gateReadFiles = [
     'src/lib/social/verify-ownership.ts', // social/post + x + all three linkedin routes
