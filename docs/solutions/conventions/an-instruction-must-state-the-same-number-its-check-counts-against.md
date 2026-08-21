@@ -16,7 +16,7 @@ applies_when:
   - "one resolved object feeds both a prompt and a gate, so any call site that omits it silently reintroduces the disagreement"
 symptoms:
   - "a piece instructed \"about 525-875 words\" for a 700-word target is judged against the confirmed 600-800 band, so obeying the instruction near the edge produces a guideline violation"
-  - "every manufactured violation reads as a writer failure in the record; nothing on disk says the instruction and the judgment disagreed about the spec"
+  - "every manufactured violation reads as a writer failure in the record; nothing on disk says the instruction and the judgment disagreed about the spec — and nothing on disk says the length breach happened at all, because `lengthViolations` is never persisted"
   - "both numbers are individually defensible and separately documented — ±25% for prompts, ±15% for the counted band — so neither formula looks wrong when read alone"
   - "a helper that prefers the confirmed band still emits the target-derived band whenever a caller passes none, and the omission is invisible at the call site"
   - "the storyboard prompt and the writer prompt are two independent call sites; fixing one leaves the other instructing the un-judged band"
@@ -40,7 +40,10 @@ related_components:
 
 # An instruction and the judgment it is measured against must come from one derivation
 
-All line references are at the current tree, after PR #624 (ENG-317, merged 2026-08-20).
+Non-`pipeline.ts` line references are at the current tree, after PR #624 (ENG-317, merged
+2026-08-20). `pipeline.ts` references are stale by roughly +12 to +27 after PRs #632 and #634
+(2026-08-21) — cite the symbol and grep the quoted comment, not the line: this file moved twice in
+two days.
 
 ## Context
 
@@ -97,14 +100,21 @@ Lens and noticing a number that appeared nowhere in it. Article length repeated 
 week, with both sides *derived* rather than one being a default — which is harder to spot, because
 neither number looks arbitrary. (session history)
 
-**This was latent, not live.** No article has been refused over it. The length check is dormant on
+**This was latent when #624 shipped, and stopped being latent the same day.** A production census
+on 2026-08-21 found 7 rows carrying `guideline_verdict = 'violated'` from a word-band breach
+alone, every one created 2026-08-20 — 7 of the 11 blocked that day. No article has been *refused
+at publish* over it, because no publish surface reads the column
+(`src/app/api/content-feed/[id]/publish/route.ts:75` does not select it), but those verdicts sit
+on real client rows and the screen now renders them. The length check is dormant on
 almost every output — `validateArticleLength` returns an empty array for a null band
 (`article-requirements.ts:347`), and on the day #624 shipped, a direct count of production found **6 of 7 unarchived workspaces band-less** —
 only Daman Markets (prod) carried a confirmed band (600-800). Name that workspace precisely: a
 separate `Daman Markets — QA Test Asad` workspace exists and was band-less. (The test comment at
 `src/lib/lens/__tests__/target-article-words.test.ts:135` says "8 of 9"; that is the figure quoted
 in ENG-317's ticket, and it was stale by ship day. Prefer the measured count.).
-Making the check actually run is ENG-371, still open, and the card's own copy says so in the present
+Making the check actually run was ENG-371; PR #632 merged 2026-08-21 shipping a *separate*
+`writing_rule_check` cap counter, whose KTD1 explicitly declines to fold this band into
+`guideline_verdict`/`guideline_check`. The band's own arming is therefore still unticketed, and the card's own copy says so in the present
 tense: *"the length check does not run on almost any output yet (ENG-371), so a band confirmed today
 changes nothing until that lands"* (`src/components/clients/WriterConstraintsCard.tsx:154-155`). The
 publish gate that would hold a `violated` piece back is #586, which is **closed, not open** —
@@ -216,9 +226,15 @@ instruct with and the number you judge with are the same number.**
 ## Why This Matters
 
 **A violation of this kind is indistinguishable from a writer failure, and it is the writer that
-gets blamed.** The stored evidence is a `violated` verdict, a word count, and a cap. Every one of
-those is accurate. Nothing on the row records that the writer was handed a different range, because
-the prompt is not stored beside the verdict. An operator reading the piece sees an article that
+gets blamed.** The stored evidence is a `violated` verdict and nothing else. The word
+count and the cap never reach the row: `runGuidelineCheckPass` returns `lengthViolations` as a
+*sibling* of the stored record rather than a field on it (`src/lib/content/guideline-check-pass.ts:49`,
+commented "for the operator notice"), and the insert writes only the record. So the row reads
+`violated` beside an empty `guideline_check.final.violations` — a refusal with no arithmetic behind
+it, which is worse than an accurate one that misattributes blame. See
+[a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md](a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md).
+Nor does the row record that the writer was handed a different range, because the prompt is not
+stored beside the verdict either — so both sides of the disagreement are missing, not one. An operator reading the piece sees an article that
 obeyed its instruction and a system saying it broke a rule, and the natural conclusions — the writer
 is unreliable, the client's cap is too tight, the model needs a better prompt — are all wrong and
 all actionable. `verdictFrom` makes it worse by design: a length violation returns `violated`

@@ -115,7 +115,7 @@ The new field, ten lines below at `src/types/content-output.ts:79-90`:
 
 That asymmetry is invisible from the schema. A future engineer doing a sweep — "add the new columns to the gate selects like the others" — would convert "please have a human read this" into a publish refusal with **no clearance path that returns a passing verdict**. Unlike `guideline_verdict`, nothing in the system can turn `repair_failed` into `passed`; the flag's only exit is a body edit, which nulls it back to "never checked" (constraint 3 below). So the only way to publish a swept-in refusal would be to alter the article — which is not a clearance, it is a hostage situation. The defence is two-part.
 
-**(a) An allowlist test that greps the tree.** `__tests__/api/content-feed/requirements-flag.test.ts:431-453`:
+**(a) An allowlist test that greps the tree.** `__tests__/api/content-feed/requirements-flag.test.ts:504-536`:
 
 ```ts
 it('nothing outside this declared set names the columns at all', () => {
@@ -134,7 +134,13 @@ it('nothing outside this declared set names the columns at all', () => {
   const found = execFileSync('git', ['grep', '-l', 'article_requirements', '--', 'src'], { ... })
 ```
 
-A denylist ("the four gate files must not name it") would miss a fifth gate file added next quarter. The allowlist inverts the burden: any new reader fails the suite until someone adds it deliberately, and that moment is the review. The same file asserts the inverse immediately after — that the two surfaces which *do* read it still do — because an allowlist proves nothing if the real readers silently dropped the column.
+**The mechanism has since been exercised twice, which is the whole point of it.** Both PRs that
+landed on 2026-08-21 had to add themselves to that list on purpose — ENG-370's detail route (#634)
+and ENG-371's vocabulary module (#632), taking it from seven entries to nine. Each carries an in-file
+note recording that the question the allowlist exists to force was asked and answered "it gates
+nothing". That note, not the entry, is the artefact the guard is for.
+
+A denylist ("the four gate files must not name it") would miss a fifth gate file added next quarter. The allowlist inverts the burden: any new reader fails the suite until someone adds it deliberately, and that moment is the review. The same file asserts the inverse immediately after — that the three surfaces which *do* read it still do (the detail route joined them with ENG-370) — because an allowlist proves nothing if the real readers silently dropped the column.
 
 **(b) A warning at each place a sweeper actually looks.** The sweeper does not read the test suite first. So the warning sits where they will be standing:
 
@@ -347,7 +353,18 @@ The initial and remaining violations are identical — same paragraph index, sam
 - **Make the checker advisory, or delete it.** The other confirmed rules go through the same arm, and the repair loop does succeed for them. Removing it removes the working part too.
 - **Fix only the paragraph rule.** Every rule reaches the same throwing arm. Narrowing the rule leaves the destructive disposition in place for the next rule that misfires — which is precisely the "route around it" move the Context section indicts.
 - **Carry the flag in the existing §15 verdict field.** Considered seriously, because that field already drives a feed badge and a filter, so reusing it might have meant no migration at all. Rejected — and the *stated reason was corrected mid-review*, which is the load-bearing part: the §15 publish gate is not built yet, so today that field blocks nothing. The honest reason to stay out of it is that once the held block lands, any unfamiliar value in that field refuses at publish. Constraint 1, arriving by a different door.
-- **Route article length through this arm.** A long-standing rejection whose *reason changed*. `src/lib/content/article-requirements.ts:247-261`:
+- **Route article length through this arm.** A long-standing rejection whose *reason changed*.
+
+  **⚠ Where it went instead, and the exception that creates.** Article length landed in the §15
+  arm (ENG-317, PR #624), which writes the *same* `content_outputs` row — and stores neither a
+  refused candidate nor the measure. `verdictFrom` resolves `violated` on a word-band breach
+  alone (`src/lib/content/guideline-check-pass.ts:94`) while the breach itself reaches only a
+  chat notice (`src/lib/agent/effects/handlers/content.ts:413`) and no insert. So this
+  document's persistence rule — store the evidence or the next argument is unwinnable — holds
+  for the article-requirements arm and is **not** honoured by its length-shaped neighbour: on
+  2026-08-21, 7 of 18 blocked rows carry a refusal that names nothing. Read the exception before
+  quoting the rule:
+  [a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md](a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md). `src/lib/content/article-requirements.ts:247-261`:
 
 ```
  * When this was written that meant the piece was DISCARDED. ENG-326 ended the discarding, so the

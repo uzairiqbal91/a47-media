@@ -195,6 +195,12 @@ The test at `src/lib/brand/__tests__/guideline-approval-state.test.ts:185` is na
 
 ## Related
 
+- [A verdict column can store the decision without the evidence behind it](a-verdict-column-can-store-the-decision-without-the-evidence-behind-it.md) — the same
+  write-site walk, one question over: there the question is "which path produces this state", here
+  it is "which of this decision's inputs survives to the row". Its shape census is Step 5's
+  `count(*) filter` applied to a row *shape* rather than a population, guarding a display surface
+  rather than a set of reproduction steps.
+
 - [A read site is not a live caller](a-read-site-is-not-a-live-caller.md) — the reader-side half of the same axis. It walks readers → callers to prove a path is live; this doc walks a state → its writers to prove how it arises. Its evidence ladder has no rung for the write-site walk.
 - [A proxy predicate becomes a silent no-op when the schema grows](../logic-errors/a-proxy-predicate-becomes-a-silent-no-op-when-the-schema-grows.md) — nearest prior art, same module and columns. Its rules govern fixture *validity* ("can production produce this row at all?"); this one governs fixture *provenance* ("which writer does, and has it?"). Its reachability check stops one question short.
 - [A gate proven non-vacuous by mutation testing can still be vacuous](a-gate-proven-non-vacuous-by-mutation-testing-can-still-be-vacuous.md) — the store's register of what a mutation-clean test still fails to prove. Producer identity is another axis: there the check fails to discriminate, here it discriminates and the inference beside it is wrong.

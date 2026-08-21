@@ -25,7 +25,7 @@ related_components:
   - "src/lib/clients/lens-writer-constraints.ts:747-883 — readConfirmationFromRow. Now TWO all-or-nothing groups: the five migrated fields (`legacy` vs `complete`, mixed → throws) and, since §15 U9 / ENG-317, the article word band at :814-842 — mixed → NO BAND, deliberately not a throw"
   - "src/lib/clients/lens-writer-constraints.ts:697-700 — the only place `resolved.articleRequirements` is ever populated"
   - "src/lib/clients/lens-writer-constraints.ts:189-197 — `confirmingWouldArmArticleBand`, the SECOND arming predicate (ENG-317, PR #624), beside `confirmingWouldArmRequirements`"
-  - "src/lib/automation/pipeline.ts:1766-1940 — the armed validate → repair → re-validate arm (gate at :1784). Its terminal throws were removed by ENG-326 (PR #596); every path now records a status and saves the piece"
+  - "src/lib/automation/pipeline.ts:1793-1967 — the armed validate → repair → re-validate arm (gate at :1811). Its terminal throws were removed by ENG-326 (PR #596); every path now records a status and saves the piece"
   - "src/lib/content/article-requirements.ts:235-238 — readerFacingProseIsPreserved, the acceptance predicate"
   - "ENG-326 (shipped 2026-08-17, PR #596) — the fix; see an-advisory-flag-must-be-structurally-prevented-from-becoming-a-gate.md"
 ---
@@ -124,7 +124,7 @@ if (parsed.confirmationCoverage === 'complete') {
 Nothing else in the file sets that field.
 
 **4. The pipeline gates an entire enforcement arm on that field being truthy** —
-`src/lib/automation/pipeline.ts:1784`:
+`src/lib/automation/pipeline.ts:1811`:
 
 ```ts
 if (isScalarArticleTextFormat && writerConstraints.articleRequirements) {
@@ -165,7 +165,7 @@ summary bullets remain exact"* (which splits a 46-word paragraph in two) and *"a
 summary to be extracted from distinct body sentences"*. Both passing cases preserve every word.
 
 The trap is that **the repair prompt never asks for a split.** `articleRequirementsRepairPrompt`
-(`pipeline.ts:212-246`) states the cap and says *"Change only what is necessary to satisfy the
+(`pipeline.ts:224-259`) states the cap and says *"Change only what is necessary to satisfy the
 approved article requirements."* A model told to bring a 60-word paragraph under 48 words shortens
 it. Shortening changes words, `residualReaderFacingClaims` differs, and the arm throws. In
 production the model went 0 for 3.
@@ -266,7 +266,7 @@ As it stood on the morning of the incident (**since reconciled** — see below):
 | Check itself throws | no catch — it ends the run | outer catch records `judge_failed` and publishes |
 | Cost of a bad hour | An article | A record |
 
-The §15 block states its own contract at `pipeline.ts:1958-1961` (its middle clause was rewritten by
+The §15 block states its own contract at `pipeline.ts:1985-1988` (its middle clause was rewritten by
 ENG-326, once the other arm stopped throwing):
 
 > NOTHING IN THIS BLOCK MAY END THE RUN (R11). The article-requirements arm above now shares that

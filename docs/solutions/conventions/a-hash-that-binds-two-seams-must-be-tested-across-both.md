@@ -32,7 +32,23 @@ related_components:
 
 # A hash that binds two seams must be tested across both
 
-**Two pins, because this learning spans merged and unmerged code.** Line references to
+**⚠ Status, 2026-08-21: PR #586 was CLOSED without merging, so the verify seam never shipped.**
+`src/lib/content/publish-guideline-gate.ts` and `src/lib/content/gate-override.ts` — cited
+throughout below — do not exist on `main` and never did; they live only on the #586 branch.
+`isRefusingGuidelineVerdict` (`src/lib/content/guideline-verdict.ts:99`) has zero callers, so
+nothing in the running system refuses on `guideline_verdict`. **Only the stamp seam shipped**,
+which is exactly why the fix is still worth reading: the normaliser is live at
+`src/lib/automation/pipeline.ts:2301` and is the difference between a one-commit fix and a
+fleet-wide outage on the day a block does land.
+
+**⚠ And the counter-example below has since inverted.** `claim-check-override.ts` no longer
+imports `gateBodyHash`; it defines a byte-identical duplicate, `claimCheckBodyHash`
+(`src/lib/content/claim-check-override.ts:56-58`), while `src/lib/content/gate-body-hash.ts:18-19`
+still claims the two "are the same function by construction". Two hand-written sha256 digests
+that must agree, with nothing asserting that they do — this document's own failure class, live
+and unrepaired in the tree it describes.
+
+**Two pins, because this learning spans merged and abandoned code.** Line references to
 `gate-body-hash.ts`, `pipeline.ts` and their tests are at `fa385650` (PR #587, on `main`).
 References to `publish-guideline-gate.ts` — the *verify* seam — are to **PR #586**, which is open and
 unshipped at the time of writing; that file does not exist on `main`, and its line numbers will move.
