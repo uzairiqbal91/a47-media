@@ -130,3 +130,56 @@ The ticket's premise — "Brand Kit edits never reach the writer" — is **inver
 The dishonesty is real, but it is where the plan's research put it: in the *wording and scoping* of
 screens that already exist. The reproduction adds one surface the research flagged as a candidate and
 this capture promotes to the likely one — Agent Config → Custom Instructions.
+
+---
+
+## 7. Preview smoke recipe (the plan's gate 4)
+
+Preview: **https://a47-newsroom-platform-andre-git-fix-eng367-bra-cafe91-a47-media.vercel.app**
+
+Previews run against the **staging** Supabase branch (`tizwxetsanhgrwuzldim`), which held only
+*approved-and-unedited* guidelines — two of the four states had nothing to render. Two fixtures were
+seeded to fix that. They are **purely additive**: both landed in workspaces that had no guideline at
+all, so no existing staging row was touched.
+
+| State | Workspace | id |
+|---|---|---|
+| Approved, nothing pending | `xyz-2` (already existed, untouched) | `2526fc16-6d08-487a-80ec-805b88d9845f` |
+| Edits pending re-approval | `Preview Smoke Test` (seeded) | `04cc1ba2-822d-4435-91e5-c1bec04dcf87` |
+| Never approved / draft | `Daman Markets — QA Test Asad` (seeded) | `4a0216e9-38b9-42c9-b9b3-2c2bf82ff4b3` |
+
+Open `<preview>/w/<id>/brand` for each and check:
+
+1. **All three** carry the scoping paragraph above the badges, starting *"Changes to this guideline
+   reach the article writer and the chat assistant only after they are approved…"* and ending
+   *"…they shape how the work looks and sounds rather than what a story says."* It must be present
+   even on `xyz-2`, where nothing is pending — that is the whole point of it being unconditional.
+2. **`xyz-2`**: green *Approved by pengu* badge, **no** amber badge, **no** account-manager line,
+   and the *Re-approve current edits* button.
+3. **`Preview Smoke Test`**: amber badge reading *"Recent changes are awaiting approval — the
+   previously approved wording stays in effect until you re-approve."* (staff wording — second
+   person, because there is a button).
+4. **`Daman Markets — QA Test Asad`**: amber block reading *"This guideline is still a draft, so the
+   writer is not being given it at all. Approve it to hand it over and switch on the per-masthead
+   anti-slop check."*, plus the *Approve & feed the agent* button. ENG-316's separate staff-only
+   never-approved banner still shows at the layout level — that is expected and unchanged.
+5. **`<preview>/w/<any id>/config`**: under the Custom Instructions box, *"The chat assistant follows
+   this straight away. Finished articles do not read it — they are written from the approved
+   Editorial Guideline on the Brand tab instead."*
+6. **Brand tab → Brand Sources → colours**: if the contrast warning fires, it must now end at
+   *"Use at least 4.5:1 for normal text."* — the old *"before approving this brand setup"* invented
+   a gate that section does not have.
+
+**The non-staff half cannot be reached from a staff account.** Every variant is driven directly in
+`src/components/workspace/__tests__/WorkspaceBrandGuideline.test.tsx` with `canApprove={false}`,
+which renders the real component — stronger evidence of the fork than a click-through. To see it
+live anyway, set `is_staff = false` on a staging publisher and sign in as that account.
+
+**Teardown** (run against `SUPABASE_STAGING_DB_URL` once the smoke is done):
+
+```sql
+delete from editorial_guideline_versions
+ where id in ('e3670000-0000-4000-8000-00000000000b','e3670000-0000-4000-8000-00000000000d');
+delete from editorial_guidelines
+ where id in ('e3670000-0000-4000-8000-00000000000a','e3670000-0000-4000-8000-00000000000c');
+```
