@@ -69,7 +69,7 @@ A checked-in preview seeding script generates the canonical sample for each appr
 
 ### DashScope deployment constraint
 
-Voice Studio currently calls the DashScope International/Singapore endpoint. Alibaba’s current regional documentation lists `qwen3-tts-flash` (stable alias for `qwen3-tts-flash-2025-11-27`) for Singapore offline Qwen3-TTS, not `qwen3-tts-instruct-flash`. Therefore all 13 DashScope launch voices use exactly `qwen3-tts-flash`; the catalogue must not mix models by voice or expose delivery-instruction controls in version one.
+Voice Studio currently calls the DashScope International/Singapore endpoint. Alibaba’s current regional documentation lists both `qwen3-tts-flash` (stable alias for `qwen3-tts-flash-2025-11-27`) and `qwen3-tts-instruct-flash` for Singapore offline Qwen3-TTS. The launch deliberately uses exactly `qwen3-tts-flash`: all 13 chosen voices support it, and one model gives the catalogue one pricing rate, input cap, audio format, and preview-generation path. Version one does not expose delivery-instruction controls.
 
 The selected 13 names are all listed against the non-real-time Flash model in Alibaba’s voice list. This removes regional model ambiguity and gives the whole DashScope collection one pricing rate, input cap, audio format, and preview-generation path.
 
@@ -129,7 +129,7 @@ Manual staging acceptance covers every launch voice with the canonical preview t
 Alibaba’s public documentation confirms which Qwen3-TTS models and voices are available, but it does not publish a direct pay-as-you-go per-character or per-word price for this API surface. Its Model Studio resource-plan guide directs customers to the Model Studio console for the complete model list and account pricing. The pricing gate above is therefore intentional: it uses the account’s actual Singapore-region billing result rather than an unrelated Alibaba product rate or an assumed conversion.
 
 - [Speech synthesis models](https://help.aliyun.com/en/model-studio/tts-model/) — confirms Qwen3-TTS Flash and Instruct capabilities, and the language sets.
-- [Non-real-time speech synthesis](https://help.aliyun.com/en/model-studio/non-realtime-tts-user-guide) — lists `qwen3-tts-flash` for Singapore, while the Instruct offline model is listed for Beijing.
+- [Non-real-time speech synthesis](https://help.aliyun.com/en/model-studio/non-realtime-tts-user-guide) — lists the supported Qwen3-TTS Flash and Instruct models for Singapore.
 - [Qwen-TTS voice list](https://help.aliyun.com/en/model-studio/qwen-tts-voice-list) — provider descriptions, genders, supported languages, and model compatibility for each selected voice.
 - [Model Studio resource plans](https://help.aliyun.com/en/model-studio/savings-plan-and-resource-package) — confirms the Singapore Qwen3-TTS Flash offering and that the complete price information is available in the Model Studio console.
 
