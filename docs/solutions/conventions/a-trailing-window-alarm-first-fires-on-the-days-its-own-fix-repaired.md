@@ -139,6 +139,18 @@ Concretely, when you ship a health alarm whose window is longer than the age of 
    **08-22**. Publish the conservative date and let it clear early; a date that slips the other way
    is the one that destroys trust in the annotation.
 
+   **`fix_deploy_date` is an input, not a reading — pin it from more than one source and take the
+   latest.** It is a single instant only when the fix, its deploy and the first row that shows the
+   effect are the same event. Here they are not. ENG-299 ships from a *different* repository
+   (`a47-trigger`), where merging to `main` is the deploy, there is no CI, and nothing about any of
+   it is recorded in this repo — and that repo's own learning, written the next day, is that "a
+   deployment can reach DEPLOYED without becoming the current worker." Three candidates disagree:
+   the fix commit (`2026-08-18T19:56Z`), its merge (a47-trigger PR #6, `2026-08-18T20:05Z`), and the
+   first day the per-day table above shows sources returning at all — **08-16, at 32%, two days
+   before either**. This doc took the latest, which is the direction that fails safe: a later
+   boundary can only push the self-clear date outward, never invent an earlier all-clear. Take it
+   deliberately rather than by luck of which instant came to hand.
+
 5. **Name the date after which it becomes a real signal, and name what should accompany it.** Here:
    from **2026-08-26**, continued firing means something new is unsourced. State the corroboration
    too — by then the daily arm (`editorial_sourced_share_24h`, `route.ts:59`) should be firing as
@@ -331,6 +343,7 @@ tempting and the most expensive.
 ## Related
 
 - [A liveness guard must read evidence that survives the transitions it is trying to detect](a-liveness-guard-must-read-evidence-that-survives-the-transitions-it-detects.md) — the parent rule for this watchdog's design, and cited in the route's own header. It governs *which evidence* a guard reads; this doc governs *when its window starts*. Its closest clause ("a fixed-age window alone cannot distinguish stranded from merely-next-in-line") treats window length as a discrimination problem inside one snapshot, and stops short of a window that straddles a deploy.
+- [A coverage metric whose window straddles the measured feature's own ship date reports the denominator](a-coverage-metric-that-straddles-its-own-ship-date-measures-the-denominator.md) — the same root cause on the *rate* side: there a correct coverage number reports an empty column because its window predates the feature. Its step 2 is this doc's rule 4 done with three sources instead of one assumed instant, and it carries the migration form of the hazard — a hand-applied DDL puts the commit instant, the deployed config and the first capable row 26 minutes apart. The remedies differ because the artifacts differ: an alarm self-clears on a derivable date, so annotate and wait; a published rate is read as a standing fact, so re-derive it with a partitioned denominator.
 - [Narrowing a comparator to quiet a false alarm deleted the detection](../logic-errors/narrowing-a-comparator-to-quiet-a-false-alarm-deleted-the-detection.md) — the precedent for the central prevention rule, and the closest doc in the store. There the alarm genuinely *was* partly false and narrowing it still cost the detection; here the alarm is not mis-specified at all, which is why this is a separate learning rather than an instance of that one. Its checklist item 1 transposes directly: name what still watches the low-volume regression if you widen the 7-day threshold. Nothing does.
 - [Re-routed fallback rows are born stale](../logic-errors/fallback-reroute-born-stale-created-at-premature-recovery.md) — the same root cause from the other side: an age window whose start predates the state change that matters. There the clock had to move to a per-attempt stamp; here the window has to be read against the fix's deploy date.
 - [A relative acceptance rule must pin the frame, not just the threshold](a-relative-acceptance-rule-must-pin-the-frame-not-just-the-threshold.md) — the same slogan with a time interval as the frame. The annotation is the fix; the threshold is not.

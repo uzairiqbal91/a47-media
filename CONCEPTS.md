@@ -97,6 +97,13 @@ Two things distinguish a red line from every other instruction in the system. It
 
 Detect-only is a starting posture, not a permanent one, and what licenses leaving it is the *disposition* of an adverse verdict rather than any improvement in the judgment's accuracy. A verdict that would discard the client's work must wait for a measured error rate; a verdict that merely withholds clearance — the piece is saved intact and publishing waits for a named human — costs an operator a delay rather than an article, and may ship while its own false-flag rate is still unmeasured. The two are routinely conflated, and the distinction is what decides whether an unproven judged check can enforce.
 
+### Compliance verdict
+The recorded outcome of judging a finished piece against its client's Red lines — the only durable evidence that the check ran at all, and the value the publish gate is designed to read. That gate is not shipped: nothing in the running system refuses on this value today, so the refusal semantics below describe the contract, not current behaviour.
+
+Two properties make it easy to misread. **Only some non-judgements write a value.** A workspace that states no red lines is a real answer and is recorded as *not applicable*; a judge that failed is recorded as *judge failed*; a piece edited after an adverse verdict is recorded as *stale*. But a piece the check never entered — a format outside its seam, an article whose body could not be resolved, a workspace the enforcement switch excluded — records nothing at all, and neither does a piece created before the check existed. **An absent verdict is therefore not one state; it is at least four, and nothing on the piece distinguishes them.**
+
+And **only an adverse verdict refuses** — the adverse verdict itself, and the *stale* state that survives an edit to it. Those two are deliberately paired: collapsing an adverse verdict to nothing when the body changed would make editing one character the cheapest way to publish the sentence that was refused. Everything else publishes, including an absent verdict, *not applicable*, and *judge failed* — a bad hour at the judge must not become an outage in every client's publishing. That disposition makes the absence cheap at publish time and expensive at measurement time: counting the pieces that carry no verdict as "never checked" pools by-design skips, pieces predating the check, and genuine gaps into a single number. Before an absence counts against the check, it has to be established that the piece could have been judged at all.
+
 ### Judged body
 The exact prose a compliance verdict was made about: the finished article as the judge read it, with the material the platform itself adds afterwards excluded. It is deliberately **not** the stored article.
 
@@ -246,6 +253,8 @@ Crossing a ceiling is not necessarily a rejection at submit: a provider may ACCE
 The mandatory ordering for paid generation work: mint the work's Dedupe id, durably link it to the parent record, commit the Credit deduction, and only then create the drain-visible pending work — so the Drain can never submit uncharged work (the Free-render window). The pre-charge link is load-bearing, not bookkeeping: it is what keeps a charge traceable if the process dies before the work record exists, letting a background heal find the landed charge by its Dedupe id and refund it exactly. A failure to persist the link aborts before any money moves; compensation errs toward the house keeping an extra charge, never toward a free render or a double refund.
 
 ### Dedupe id
+*Not to be confused with* the caller-chosen key an Ops alert deduplicates on, which groups recurrences of one condition; this one guards a charge.
+
 The identifier minted before a Credit deduction that serves three roles at once: the charge's replay guard (a repeat charge with the same id is a no-op, not an error), the eventual work record's identity, and the durable trace that lets a heal find a charge whose work record was never created. A retry is a new Dedupe id — and therefore a distinct charge — by design; only a same-attempt replay dedupes.
 
 ### Free-render window
@@ -564,6 +573,15 @@ Alerts deduplicate on their kind and a caller-chosen key, so a persistently brok
 Context recorded on an alert survives its recurrences. A caller may therefore store a durable fact on the alert — the identity of a ticket it filed, the last failure of an external call it is retrying — and read it back on the next firing to decide what to do differently. This is what lets a recurring alarm reconcile an external artifact instead of re-creating one: without it, each recurrence forgets what the last one did and files a duplicate every time it fires.
 
 Its typical caller is a **never-throw boundary**: code that must not fail its caller (branding, image generation, a durable step that would otherwise strand a paid run) and therefore catches everything and returns a fallback. Such a catch is correct, but on its own it converts a deliberately loud failure into a silent one; the alert is what keeps the failure observable while the contract is preserved. Alert on the error path only — raising one for an ordinary absence floods the surface with false alarms that deduplication then keeps looking fresh.
+
+### Watchdog arm
+One independent outcome a scheduled health check can report, each with its own condition, its own dedupe key, and therefore its own Ops alert and ticket. A check is written as a set of arms rather than a single pass/fail because the conditions it watches for are not mutually exclusive and do not share a remedy.
+
+Two properties decide how an arm is read. **Arms differ in whether they are chained or independent**, and that is a deliberate choice rather than an implementation detail: arms in an if/else chain are mutually exclusive, so at most one speaks, while an arm evaluated outside the chain can fire on a run where every chained arm is clean. The independent ones are usually the *slow-burn* arms — the kind watching for a regression whose every individual day sits under the volume floor the daily arms require, which is precisely the class no chained arm can ever see. An arm firing alone next to clean short-window numbers is therefore a signature to read, not a contradiction to resolve.
+
+**Some arms report that the check could not measure**, and that is a real outcome rather than a silent pass. An arm reporting insufficient data is what stops "nothing to see" and "nothing was looked at" from producing the same clean result — the same discipline a correct skip owes anywhere else.
+
+Arms are the unit that gets muted, widened, or deleted when a check looks noisy, which is why naming them separately matters: quieting a check almost always means disabling one arm, and the arm most likely to look noisy is the one nothing else can replace.
 
 ## Testing & verification
 
