@@ -8,6 +8,7 @@ import {
   type WebSource,
 } from '@/lib/ai/research-topic'
 import { MAX_BATCH_BYTES, createByteBudget, type VerifiedSource } from '@/lib/ai/verify-sources'
+import type { RejectionReasonCode } from '@/lib/ai/verify-sources'
 import { MAX_CITED_SOURCES } from '@/lib/content/source-budget'
 import type { RelevanceOutcome } from '@/lib/ai/source-quality'
 
@@ -299,19 +300,118 @@ describe('the date bound and the widening ladder (ENG-335 U3 / R5, R6)', () => {
     expect(tavily.mock.calls.at(-1)?.[2].startDate).toBeNull()
   })
 
+  it('ENG-344 R2 — a deadline inside MIN_VERIFY_MS never starts a verify pass', async () => {
+    // THE TICKET'S REGRESSION 1. Any slice at all used to pass the bare `Date.now() < deadlineAt`
+    // check, and the pass that check admits then clamps every per-source fetch to what is left, fails
+    // all eight PRE-JUDGE, and reports our own starvation as an editorial verdict about the topic.
+    //
+    // THREE SECONDS, not the five MILLIseconds the ticket sketched. The deadline has to be one the OLD
+    // gate ADMITS, or the test cannot tell the fix from the status quo: at 5ms the awaits between the
+    // call and the gate eat the whole slice, so the pre-fix code stops too and the test passes green
+    // against unfixed code. 3s clears the old check by a wide margin and sits well inside the floor.
+    const dated = candidate('tavily', '2025-03-04T00:00:00.000Z')
+    const tavily = vi.fn().mockResolvedValue(found([dated]))
+    // Resolves rather than being bare, so the red this test produced against unfixed code was the
+    // ASSERTION ("expected not to be called, called 1 time"), not an incidental crash inside the pass.
+    const verify = vi.fn().mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', window48h(), Date.now() + 3_000, FILL_TARGET,
+      { tavily, grok: vi.fn().mockResolvedValue(null), verify, judgeRelevance },
+    )
+
+    expect(verify).not.toHaveBeenCalled()
+    expect(result.window.stoppedEarly).toBe(true)
+    expect(result.window.stopReason).toBe('deadline')
+  })
+
+  it('a deadline comfortably above the floor verifies exactly as before (control)', async () => {
+    // The other half of the floor's claim. Without this, "never starts a verify pass" is satisfiable
+    // by a gate that never starts one at all, and the regression above would pass against a bug.
+    const only = candidate('tavily')
+    const verify = vi.fn().mockResolvedValue({ verified: [survivor(only)], rejected: [], outage: false })
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', window48h(), Date.now() + 120_000, FILL_TARGET,
+      { tavily: vi.fn().mockResolvedValue(found([only])), grok: vi.fn(), verify, judgeRelevance },
+    )
+
+    expect(verify).toHaveBeenCalledOnce()
+    expect(result.verified).toHaveLength(1)
+    expect(result.window).toMatchObject({ stoppedEarly: false, stopReason: null })
+  })
+
+  it('ENG-344 — the judged / pre-judge split is EXHAUSTIVE over the rejection taxonomy', () => {
+    // A STRUCTURAL GUARD, not a behaviour test. The starvation classifier counts a judgment as
+    // completed when the source verified or was rejected `off_topic`; every other code means the
+    // judge never ran. That reading lives in `verifyProvider` as a filter on one string, so a NEW
+    // reason code for a completed verdict would be silently uncounted — and under-counting judgments
+    // turns a real editorial verdict into a retryable outage.
+    //
+    // `Record<RejectionReasonCode, …>` makes that arrive as a TYPE ERROR at the next code instead:
+    // the build type-checks this file, so an unlisted member fails the deploy gate rather than
+    // quietly changing what a starved run tells the operator.
+    const COMPLETED_JUDGMENT: Record<RejectionReasonCode, boolean> = {
+      invalid_url: false,
+      blocked: false,
+      social_host: false,
+      fetch_failed: false,
+      not_html: false,
+      too_large: false,
+      timeout: false,
+      empty_body: false,
+      // "the judge returned a real verdict that is not supports" — a judgment that COMPLETED.
+      off_topic: true,
+      // The fail-closed sentinel: the judgment did not complete. Counting it would let a judge
+      // outage masquerade as a verdict, which is the substitution KTD3 exists to prevent.
+      judge_failed: false,
+    }
+
+    const judged = Object.entries(COMPLETED_JUDGMENT)
+      .filter(([, isJudged]) => isJudged)
+      .map(([reason]) => reason)
+    expect(judged).toEqual(['off_topic'])
+  })
+
+  it('KTD5 — when BOTH halves are spent at the same check, the byte budget is what gets named', async () => {
+    // Deliberate, and not a tie-break for its own sake: byte exhaustion is roughly deterministic for
+    // a given topic, a deadline stop is latency luck, and the operator's retry is worth more when the
+    // deterministic cause is the one on the record.
+    const result = await findVerifiedResearchSources(
+      'q', 't', { used: MAX_BATCH_BYTES }, 'current_news', window48h(), Date.now() - 1, FILL_TARGET,
+      {
+        judgeRelevance,
+        tavily: vi.fn().mockResolvedValue(found([candidate('tavily')])),
+        grok: vi.fn(),
+        verify: vi.fn(),
+      },
+    )
+
+    expect(result.window).toMatchObject({ stoppedEarly: true, stopReason: 'byte_budget' })
+  })
+
   it('threads the caller deadline into verification as an abort signal', async () => {
     const only = candidate('tavily')
     const verify = vi.fn().mockResolvedValue({ verified: [survivor(only)], rejected: [], outage: false })
 
+    // TWENTY SECONDS, raised from five by ENG-344: the floor now REFUSES a 5s slice outright, so the
+    // old fixture stopped the ladder before the call this test exists to inspect and went red for a
+    // reason that had nothing to do with signal threading.
     await findVerifiedResearchSources(
-      'q', 't', createByteBudget(), 'current_news', window48h(), Date.now() + 5_000, FILL_TARGET,
+      'q', 't', createByteBudget(), 'current_news', window48h(), Date.now() + 20_000, FILL_TARGET,
       { tavily: vi.fn().mockResolvedValue(found([only])), grok: vi.fn(), verify, judgeRelevance },
     )
 
     const args = verify.mock.calls[0][0]
     expect(args.signal).toBeInstanceOf(AbortSignal)
-    // A deadline tighter than the default per-source timeout must shrink it, not be ignored.
-    expect(args.perSourceTimeoutMs).toBeLessThanOrEqual(5_000)
+    // And NO per-source clamp fires — the gate is what keeps a pass off a slice too small to spend.
+    //
+    // The clamp in `verifyProvider` was the old sole defence, and ENG-344 did NOT delete it: with the
+    // floor in front of it, it is now a race-window backstop for the milliseconds that elapse between
+    // the gate's check and the call, which is all it can honestly bound. Threading the deadline INSIDE
+    // `verifySources` — so a pass that started legitimately still stops mid-flight — stays deferred,
+    // and the clamp is the only thing standing in for it until then.
+    expect(args.perSourceTimeoutMs).toBeUndefined()
   })
 
   it('reports the ladder as exhausted when even the unbounded rung finds nothing', async () => {
@@ -346,11 +446,20 @@ describe('the windowed fallback (ENG-335 U3 / R6, R9)', () => {
     expect(grok).toHaveBeenCalledWith('q', expect.objectContaining({ window: null }))
   })
 
-  it('an exhausted byte budget stops the ladder at a BOUNDED rung, and the fallback is told that window', async () => {
+  it('ENG-344 R1 — an exhausted byte budget stops the ladder AND the fallback leg', async () => {
+    // THE TICKET'S REGRESSION 2, and a DELIBERATE REVERSAL of what this test asserted until ENG-344.
+    //
+    // It used to assert that the Grok fallback still fired after a byte stop, and was told the window
+    // the ladder actually reached. That was ENG-335 reasoning about HONESTY (say which window you
+    // searched) applied to a leg that should never have started: the budget that stopped the ladder
+    // had not stopped anything else, so a stopped run went on to spend a 30s search, a verify pass and
+    // a refill — ~46s of provider work past a budget that had already said stop, on a 120s route.
+    // Stop now means stop (R1). The window-honesty assertion moved to the runs that still reach Grok.
     const grok = vi.fn().mockResolvedValue(null)
     const verify = vi.fn()
     // The pinned reads already spent the per-invocation cap, so there is nothing left to fetch with.
     const spentBudget = { used: MAX_BATCH_BYTES }
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
 
     const result = await findVerifiedResearchSources(
       'q', 't', spentBudget, 'current_news',
@@ -365,11 +474,141 @@ describe('the windowed fallback (ENG-335 U3 / R6, R9)', () => {
     )
 
     expect(verify).not.toHaveBeenCalled()
-    expect(result.window).toMatchObject({ effectiveDays: 365, widened: false, stoppedEarly: true })
-    // The fallback is told the window the search ACTUALLY reached, not the one it hoped to reach.
-    expect(grok).toHaveBeenCalledWith('q', expect.objectContaining({
-      window: { startDate: '2025-08-18', endDate: '2026-08-18' },
-    }))
+    expect(grok).not.toHaveBeenCalled()
+    expect(result.window).toMatchObject({
+      effectiveDays: 365,
+      widened: false,
+      stoppedEarly: true,
+      stopReason: 'byte_budget',
+    })
+    // A stop still hands back a well-formed result — the pinned-only path downstream depends on it.
+    expect(result.verified).toEqual([])
+
+    // R7 — ONE stop line, attributed to the gate that actually stopped the run.
+    //
+    // This is also what the early return earns over the fallback entry gate alone. The entry gate
+    // would refuse this run as well (the budget cannot un-spend itself between the two checks), so
+    // without this assertion the early return could be deleted and every other expectation here would
+    // stay green — the run would simply stop one gate later and file the stop under the wrong site.
+    const stops = info.mock.calls.filter((c) => c[0] === '[researchTopic] research budget stop')
+    expect(stops).toHaveLength(1)
+    expect(stops[0][1]).toMatchObject({
+      site: 'ladder_verify_gate',
+      stopReason: 'byte_budget',
+      judgedCount: 0,
+      bytesUsed: MAX_BATCH_BYTES,
+    })
+    expect(stops[0][1]).toHaveProperty('remainingMs')
+    info.mockRestore()
+  })
+
+  it('ENG-344 — an exhausted ladder whose BYTE budget is spent stops instead of falling through', async () => {
+    // The path KTD4 exists for, and the one `stoppedEarly` could not previously describe: the ladder
+    // did NOT stop — it ran out of rungs, honestly, inside its budget — and the budget then ran out on
+    // the last rung it climbed. "Not stopped" used to be read as "may spend freely", so this run went
+    // on to start a 30s search on a budget with nothing left in it.
+    const budget = createByteBudget()
+    const grok = vi.fn().mockResolvedValue([candidate('grok')])
+    // Only the UNBOUNDED rung returns anything, so the ladder reaches its last rung before the verify
+    // pass there spends the cap — which is what makes this exhausted AND stopped at the same time.
+    const tavily = vi.fn(async (_q: string, _t: string, opts: { startDate: string | null }) => (
+      opts.startDate ? emptyWindow() : found([candidate('tavily')])
+    ))
+    const verify = vi.fn(async () => {
+      budget.used = MAX_BATCH_BYTES
+      return { verified: [], rejected: [{
+        url: 'https://tavily.example/story',
+        finalUrl: 'https://tavily.example/story',
+        // PRE-JUDGE, which is the whole point: the byte cap rejected the body before the judge ever
+        // saw it, so this run holds zero completed verdicts about the topic.
+        reason: 'too_large' as const,
+        httpStatus: 200,
+      }], outage: false }
+    })
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', budget, 'current_news', window48h(), DEADLINE, FILL_TARGET,
+      { tavily, grok, verify, judgeRelevance },
+    )
+
+    expect(grok).not.toHaveBeenCalled()
+    expect(result.window).toMatchObject({
+      ladderExhausted: true,
+      stoppedEarly: true,
+      stopReason: 'byte_budget',
+    })
+    // Zero completed judgments — the counter U3 classifies starvation on, not `hadDefinitiveVerdict`,
+    // which this very run flips true because a pass with no judged items reports `outage: false`.
+    expect(result.judgedCount).toBe(0)
+    expect(result.hadDefinitiveVerdict).toBe(true)
+  })
+
+  it('ENG-344 — an exhausted ladder does not start a Grok search the deadline cannot fit', async () => {
+    const grok = vi.fn().mockResolvedValue([candidate('grok')])
+
+    const result = await findVerifiedResearchSources(
+      // Twenty seconds: over the verify floor, under the 30s the search itself is allowed to take.
+      'q', 't', createByteBudget(), 'current_news', window48h(), Date.now() + 20_000, FILL_TARGET,
+      { tavily: vi.fn().mockResolvedValue(emptyWindow()), grok, verify: vi.fn(), judgeRelevance },
+    )
+
+    expect(grok).not.toHaveBeenCalled()
+    expect(result.window).toMatchObject({
+      ladderExhausted: true,
+      stoppedEarly: true,
+      stopReason: 'deadline',
+    })
+  })
+
+  it('ENG-344 — the slice the Grok SEARCH consumed is re-checked before the Grok verify pass', async () => {
+    // The entry gate passed 32s ago; the search is allowed to take 30 of them. Checking once at the
+    // top and then spending the slice is exactly the "budget checked between awaits" shape that does
+    // not bound the call — so the pass after the search is gated on what is left, not on what was.
+    const realNow = Date.now
+    let clock = realNow()
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const verify = vi.fn()
+      const grok = vi.fn(async () => {
+        clock += 20_000
+        return [candidate('grok')]
+      })
+
+      const result = await findVerifiedResearchSources(
+        'q', 't', createByteBudget(), 'current_news', window48h(), clock + 32_000, FILL_TARGET,
+        { tavily: vi.fn().mockResolvedValue(emptyWindow()), grok, verify, judgeRelevance },
+      )
+
+      expect(grok).toHaveBeenCalledOnce()
+      expect(verify).not.toHaveBeenCalled()
+      // Both flags at once — the combination that was unreachable before KTD4 and is now routine.
+      expect(result.window).toMatchObject({
+        ladderExhausted: true,
+        stoppedEarly: true,
+        stopReason: 'deadline',
+      })
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('ENG-344 control — an exhausted ladder INSIDE its budget still gets its fallback', async () => {
+    // The stop gate must not have quietly become a ban. Everything the ENG-335 fallback did for a run
+    // with budget left, it still does.
+    const grokCandidate = candidate('grok')
+    const grok = vi.fn().mockResolvedValue([grokCandidate])
+    const verify = vi.fn().mockResolvedValue({
+      verified: [survivor(grokCandidate)], rejected: [], outage: false,
+    })
+
+    const result = await findVerifiedResearchSources(
+      'q', 't', createByteBudget(), 'current_news', window48h(), DEADLINE, FILL_TARGET,
+      { tavily: vi.fn().mockResolvedValue(emptyWindow()), grok, verify, judgeRelevance },
+    )
+
+    expect(grok).toHaveBeenCalledOnce()
+    expect(result.verified.map((item) => item.candidate.url)).toEqual([grokCandidate.url])
+    expect(result.window).toMatchObject({ stoppedEarly: false, stopReason: null })
   })
 
   it('drops a DATED fallback result outside the window and keeps an UNDATED one (R9 exemption)', async () => {

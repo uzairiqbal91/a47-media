@@ -270,7 +270,20 @@ export type ResearchFailureReason =
 
 export type ResearchTopicResult =
   | { ok: true; article: ResearchedArticle }
-  | { ok: false; reason: ResearchFailureReason; error: string; status: number }
+  | {
+    ok: false
+    reason: ResearchFailureReason
+    error: string
+    status: number
+    /**
+     * ENG-344 R4 — the budget cut this run short before it could look any further.
+     *
+     * Carried so the inline agent leg can relay it as a stable token instead of leaving the model to
+     * infer it from English prose. Not persisted and not on the durable leg's contract (deferred):
+     * this is the message's companion, nothing more.
+     */
+    stoppedEarly?: boolean
+  }
 
 const TAVILY_ENDPOINT = 'https://api.tavily.com/search'
 
@@ -298,6 +311,24 @@ const REFILL_MAX_RESULTS = 20
  *  instead of returning the graceful `backend_unavailable` (503). Brand deep-research (`searchWeb`)
  *  keeps the generous defaults — it is not under this route budget. */
 const GROK_FALLBACK_TIMEOUT_MS = 30_000
+
+/**
+ * ENG-344 KTD1 — the smallest time slice a VERIFY PASS may start on.
+ *
+ * One full-length per-source attempt is `PER_SOURCE_TIMEOUT_MS`. Below that the pass still starts,
+ * clamps every fetch to whatever is left, and — overwhelmingly often, though not always — fails all
+ * eight candidates PRE-JUDGE. Those failures are indistinguishable from a vendor outage downstream,
+ * so the run reports OUR starvation either as a retryable backend fault or, worse, as an editorial
+ * verdict about the operator's topic ("no reliable source exists"). The floor consciously trades the
+ * occasional sub-floor late success for a stop the operator can act on.
+ *
+ * It lives INSIDE `canVerifyMore()` rather than beside any one call site, so all three ladder gates
+ * and the fallback gates share one owner — a floor outside its consumer gets silently orphaned
+ * (`docs/solutions/logic-errors/paid-agent-tool-bounded-only-by-its-own-timeout.md`). The stop log
+ * records the milliseconds actually remaining at gate time, so the size of the band this refuses
+ * stays observable and the number stays tunable on evidence rather than on taste.
+ */
+const MIN_VERIFY_MS = 15_000
 
 /**
  * ENG-276 KTD7 — the label a survivor carries into persistence, the writer prompt and the judge.
@@ -609,9 +640,27 @@ export interface ResearchWindowOutcome {
   newestSourceDate: string | null
   /** The ladder ran all the way to its unbounded rung and still found nothing. */
   ladderExhausted: boolean
-  /** The deadline or the byte budget stopped the ladder before its last rung. */
+  /**
+   * The deadline or the byte budget stopped the run before it could look further.
+   *
+   * ENG-344 — no longer "before its last rung": a stop can now also happen on the FALLBACK leg, after
+   * a ladder that exhausted its rungs inside budget. `stoppedEarly` alongside `ladderExhausted` was
+   * impossible before that change and is a legal combination now.
+   */
   stoppedEarly: boolean
+  /**
+   * ENG-344 KTD5 — WHICH budget said stop, null when nothing did.
+   *
+   * The two are not the same event to retry on: a deadline stop is latency luck and often clears on
+   * the next attempt, while byte exhaustion is roughly deterministic for the same topic. Both still
+   * render as one operator-facing sentence today, consciously; this field is what a future split, and
+   * the stop log's tuning evidence, would read.
+   */
+  stopReason: ResearchStopReason | null
 }
+
+/** ENG-344 KTD5 — which half of the research budget stopped the run. */
+export type ResearchStopReason = 'deadline' | 'byte_budget'
 
 /** ENG-276 R8/R11 — what the quality gate did to this run, for the operator-facing marker. */
 export interface SourceQualityOutcome {
@@ -632,6 +681,17 @@ export interface VerifiedResearchFallbackResult {
   verified: SearchedSource[]
   /** True when at least one backend returned candidates and verification completed definitively. */
   hadDefinitiveVerdict: boolean
+  /**
+   * ENG-344 KTD3 — how many candidates this run actually got a COMPLETED judgment on, across every
+   * verify pass (both providers, every rung, the refill).
+   *
+   * The starvation classifier's real counter, and the reason it is not `hadDefinitiveVerdict`: that
+   * flag is a lying proxy. `verifySources`' outage canary needs at least one JUDGED item, so a pass
+   * whose candidates all failed BEFORE the judge (fetch timeouts on a clamped slice, or `too_large`
+   * against a spent byte budget) returns `outage: false` — which flips `hadDefinitiveVerdict` true
+   * and makes zero judgments look like a definitive editorial verdict. Zero here means zero.
+   */
+  judgedCount: number
   window: ResearchWindowOutcome
   /** ENG-276 — the gate's record for this run. Always present; empty when the gate removed nothing. */
   quality: SourceQualityOutcome
@@ -714,6 +774,8 @@ export async function findVerifiedResearchSources(
   },
 ): Promise<VerifiedResearchFallbackResult> {
   let hadDefinitiveVerdict = false
+  /** ENG-344 KTD3 — completed judgments across every verify pass. See {@link VerifiedResearchFallbackResult.judgedCount}. */
+  let judgedCount = 0
   let newestSourceDate: string | null = null
   const judged = new Set<string>()
   /** ENG-276 KTD8 — every removal this run made, accumulated across providers and rungs. */
@@ -750,6 +812,15 @@ export async function findVerifiedResearchSources(
         : {}),
     })
     if (!result.outage) hadDefinitiveVerdict = true
+    // ENG-344 KTD3 — count the judgments that actually COMPLETED, read off the rejection taxonomy
+    // rather than off a proxy. A survivor was judged 'supports'; an `off_topic` rejection is, by that
+    // taxonomy's own definition, "the judge returned a real verdict that is not supports". Everything
+    // else is a judgment that never happened: `judge_failed` is the fail-closed sentinel (so a judge
+    // outage can never masquerade as a verdict), and every other code is a PRE-JUDGE fetch failure.
+    // `verify-sources.ts` keeps those causes distinct precisely so this split stays readable — do not
+    // collapse a new completed-verdict outcome into an existing pre-judge code without counting it here.
+    judgedCount += result.verified.length
+      + result.rejected.filter((r) => r.reason === 'off_topic').length
 
     console.info('[researchTopic] provider verification', {
       provider,
@@ -869,8 +940,15 @@ export async function findVerifiedResearchSources(
     },
   )
 
-  /** Is there budget left to VERIFY another round? Search itself is never gated on this. */
-  const canVerifyMore = () => budget.used < MAX_BATCH_BYTES && Date.now() < deadlineAt
+  /**
+   * Is there budget left to VERIFY another round? Search itself is never gated on this.
+   *
+   * ENG-344 R2 — the time half asks for at least {@link MIN_VERIFY_MS}, not merely for a deadline in
+   * the future. "Not yet expired" admitted a pass with one millisecond left, which is how a run spent
+   * eight page fetches to arrive at zero judgments and then reported that as a verdict.
+   */
+  const canVerifyMore = () =>
+    budget.used < MAX_BATCH_BYTES && deadlineAt - Date.now() >= MIN_VERIFY_MS
 
   /**
    * ENG-276 R8/KTD9 — ONE broader search round when the gate leaves the cited set short.
@@ -961,9 +1039,68 @@ export async function findVerifiedResearchSources(
   let effectiveDays = window.effectiveDays
   let widened = false
   let stoppedEarly = false
+  let stopReason: ResearchStopReason | null = null
   let ladderExhausted = false
   let providerUnavailable = false
   let verified: SearchedSource[] = []
+
+  /**
+   * ENG-344 KTD5 — the ONE way this function records a budget stop. Every stop site calls it.
+   *
+   * A stop that only sets a boolean is a stop nobody can tune: the floor above is a judgement call
+   * about a band of slices we now refuse, and without the remaining milliseconds at gate time there
+   * is no evidence for moving it. One line, at every site — the two ladder gates and the three
+   * fallback gates — so no stop path is silent.
+   *
+   * `byte_budget` wins when both halves are spent at the same check: byte exhaustion is roughly
+   * deterministic for a given topic while a deadline stop is latency luck, and the deterministic
+   * cause is the more useful thing to have named.
+   */
+  const noteStop = (site: string): void => {
+    const remainingMs = deadlineAt - Date.now()
+    stoppedEarly = true
+    stopReason = budget.used >= MAX_BATCH_BYTES ? 'byte_budget' : 'deadline'
+    console.info('[researchTopic] research budget stop', {
+      site,
+      stopReason,
+      judgedCount,
+      effectiveDays,
+      remainingMs,
+      bytesUsed: budget.used,
+    })
+  }
+
+  /**
+   * ENG-344 R1/R6 — what a stopped run hands back: a well-formed EMPTY result.
+   *
+   * Well-formed rather than a throw or a null because search starvation is only fatal for a run with
+   * nothing else: `researchTopicToArticle` guards its empty-survivors refusal on `!hasPinned`, so a
+   * run holding operator-pasted URLs must be able to fall straight through this into a pinned-only
+   * article. `verified` is always empty at a stop by construction — a rung that produced survivors
+   * left the loop through the success path several branches earlier — so this can never discard one.
+   */
+  const stoppedResult = (): VerifiedResearchFallbackResult => ({
+    verified: [],
+    hadDefinitiveVerdict,
+    judgedCount,
+    window: {
+      requestedDays: window.requestedDays,
+      effectiveDays,
+      widened,
+      newestSourceDate,
+      ladderExhausted,
+      stoppedEarly: true,
+      stopReason,
+    },
+    quality: {
+      dropped,
+      refillRan: false,
+      // A stop is exactly the case this flag exists to distinguish (R8): we did not look and find
+      // nothing, we could not look. Reporting it as a coverage result would be the substitution the
+      // flag was added to prevent.
+      refillSkippedNoBudget: true,
+    },
+  })
 
   for (;;) {
     const outcome = await searchAt(effectiveDays)
@@ -980,7 +1117,7 @@ export async function findVerifiedResearchSources(
       const fresh = candidates.filter((candidate) => !judged.has(judgeKey(candidate.url)))
       if (fresh.length > 0) {
         if (!canVerifyMore()) {
-          stoppedEarly = true
+          noteStop('ladder_verify_gate')
           break
         }
         for (const candidate of fresh) judged.add(judgeKey(candidate.url))
@@ -995,7 +1132,7 @@ export async function findVerifiedResearchSources(
       break
     }
     if (!canVerifyMore()) {
-      stoppedEarly = true
+      noteStop('ladder_widen_gate')
       break
     }
     effectiveDays = next
@@ -1009,6 +1146,7 @@ export async function findVerifiedResearchSources(
     if (probe.sources?.length) noteDates(probe.sources)
   }
 
+
   if (verified.length > 0) {
     // ENG-276 R8/KTD9 — one refill round when the gate left the set thin. Inside the SAME invocation,
     // on the SAME byte budget and the SAME deadline; it never extends either.
@@ -1016,6 +1154,7 @@ export async function findVerifiedResearchSources(
     return {
       verified: [...verified, ...refill.added],
       hadDefinitiveVerdict,
+      judgedCount,
       window: {
         requestedDays: window.requestedDays,
         effectiveDays,
@@ -1023,6 +1162,7 @@ export async function findVerifiedResearchSources(
         newestSourceDate,
         ladderExhausted: false,
         stoppedEarly: false,
+        stopReason: null,
       },
       quality: {
         dropped,
@@ -1030,6 +1170,42 @@ export async function findVerifiedResearchSources(
         refillSkippedNoBudget: refill.skippedNoBudget,
       },
     }
+  }
+
+  // ENG-344 R1/KTD2 — STOP MEANS STOP. Everything below this line is more provider work: a 30s Grok
+  // search, a Grok verify pass, and a refill — ~46s that a run whose budget already said stop used to
+  // spend anyway, blowing the 120s route ceiling it was climbing under. The newest-date probe above
+  // deliberately survives the stop (it is budget-free by design, ≤8s, no page fetches, and the only
+  // supplier of the date the honest refusal quotes); the Grok legs are the part that does not.
+  //
+  // PLACED BETWEEN THE TWO, and both halves of that position carry weight.
+  //
+  // AFTER the success return, so a stop can never discard a survivor by construction rather than by
+  // argument. It cannot happen today — a rung that produces survivors breaks out of the loop before
+  // any later gate runs — but "cannot happen" is a claim about code that will be edited, and the
+  // cheap ordering makes it a property instead.
+  //
+  // BEFORE the fallback entry gate, so the stop is filed where it happened. That gate would refuse
+  // this run too (time only shrinks and bytes only grow, so a gate shut at the ladder is still shut
+  // here), but it would record a SECOND stop and overwrite the site with `fallback_entry_gate` —
+  // and the site is the part of the log that makes the floor tunable.
+  if (stoppedEarly) return stoppedResult()
+
+  // ENG-344 KTD4 — the fallback leg is gated on the SAME budget as the ladder, on EVERY path into it.
+  //
+  // Reaching here without a stop means the ladder exhausted its rungs (or the primary provider never
+  // answered) — which says nothing about whether the budget survived. A ladder can run out of rungs
+  // on its last millisecond, or with the byte cap spent by the fetches that got it here, and the
+  // pre-ENG-344 code read "not stopped" as "may spend freely" and started a fresh provider anyway.
+  if (!canVerifyMore()) {
+    noteStop('fallback_entry_gate')
+    return stoppedResult()
+  }
+  // And the search must FIT. `GROK_FALLBACK_TIMEOUT_MS` is what this call is allowed to take, so
+  // starting it with less than that left is starting work we have already decided not to wait for.
+  if (deadlineAt - Date.now() < GROK_FALLBACK_TIMEOUT_MS) {
+    noteStop('grok_search_window')
+    return stoppedResult()
   }
 
   console.info('[researchTopic] falling back to Grok', {
@@ -1065,6 +1241,14 @@ export async function findVerifiedResearchSources(
     return Number.isNaN(published) || published >= windowFloor.getTime()
   }) ?? null
 
+  // The search itself has now spent up to 30s of the slice that was checked before it started, so the
+  // verify pass is gated again rather than on the entry check's word. Same gate, same floor: a Grok
+  // pass started under the floor fails pre-judge exactly the way a ladder pass does.
+  if (!canVerifyMore()) {
+    noteStop('grok_verify_gate')
+    return stoppedResult()
+  }
+
   const grokPositions = new Map((inWindow ?? []).map((candidate, index) => [candidate.url, index]))
   const grokVerified = await verifyProvider('grok', inWindow, (c) => grokPositions.get(c.url))
   // The fallback's survivors get the same thin-set treatment. The refill searches the PRIMARY
@@ -1075,13 +1259,18 @@ export async function findVerifiedResearchSources(
   return {
     verified: [...grokVerified, ...grokRefill.added],
     hadDefinitiveVerdict,
+    judgedCount,
     window: {
       requestedDays: window.requestedDays,
       effectiveDays,
       widened,
       newestSourceDate,
       ladderExhausted: grokVerified.length === 0 && ladderExhausted,
-      stoppedEarly: grokVerified.length === 0 && stoppedEarly,
+      // ENG-344 — reported as it is, not masked behind `grokVerified.length === 0`. Every stop now
+      // takes the early return above, so this is structurally false here; reading the flag rather
+      // than writing `false` keeps that true by construction if a later stop site forgets to return.
+      stoppedEarly,
+      stopReason,
     },
     quality: {
       dropped,
@@ -1504,8 +1693,23 @@ function describeEmptyWindow(outcome: ResearchWindowOutcome, topic: string): str
   const newest = outcome.newestSourceDate
     ? ` The newest coverage I could find anywhere is dated ${outcome.newestSourceDate}.`
     : ' Nothing dated came back at all, so I cannot say how old the available coverage is.'
+  // ENG-344 R4 — a stopped run must not describe itself as a completed sweep. Everything else in this
+  // string implies one ("I searched N days back and found nothing"), which reads as a statement about
+  // the world when it is a statement about our own budget. A run that judged nothing never reaches
+  // here (it is the 503 outage now); this covers the run that judged some candidates and was then cut
+  // off, where the verdict is real but the coverage claim behind it is not.
+  //
+  // "its search budget", not "time": this same branch is reached by a BYTE stop, which is what a run
+  // that judged its candidates and then exhausted the fetch cap looks like. Naming the clock there
+  // would be a second small lie inside the sentence added to stop the first one. Which half ran out
+  // is on `window.stopReason` for anything that needs to tell them apart.
+  const cutShort = outcome.stoppedEarly
+    ? ' I did not finish that search — it ran out of its search budget before it could look any'
+      + ' further back, so this is what I got through, not everything that exists.'
+    : ''
   return (
     `I searched ${looked}${widened} and could not verify a single reliable source on "${topic}".`
+    + `${cutShort}`
     + `${newest} Tell the operator that plainly — do NOT present older coverage as recent — and offer `
     + 'either a wider window (`widen_search`) or a more specific description of the subject.'
   )
@@ -1719,6 +1923,7 @@ export async function researchTopicToArticle(params: {
     newestSourceDate: null,
     ladderExhausted: false,
     stoppedEarly: false,
+    stopReason: null,
   }
   if (searchSlots > 0) {
     // Sanitised before it reaches a search prompt. `buildCorroborationQuery` derives this from the
@@ -1771,9 +1976,20 @@ export async function researchTopicToArticle(params: {
     searchedSurvivors = rankedSearched
     if (searchedSurvivors.length === 0 && !hasPinned) {
       if (!searchResult.hadDefinitiveVerdict) return outageResult()
+      // ENG-344 R3 — OUR starvation is not an editorial finding about the operator's topic.
+      //
+      // A run the budget stopped before ANY candidate got a completed judgment has learned nothing
+      // about whether reliable sources exist; it has only learned that it ran out of time or bytes.
+      // Saying "I could not verify a single reliable source on this topic" there is a definitive
+      // verdict backed by zero verdicts — and it is terminal for the operator, who is told to
+      // rephrase or widen a window that was never the problem. The existing 503 says the true thing
+      // and is retryable. A stopped run that DID judge candidates keeps its 422: a real rejection
+      // happened, and R4's cut-short sentence is what makes that message honest about the sweep.
+      if (searchResult.window.stoppedEarly && searchResult.judgedCount === 0) return outageResult()
       return {
         ok: false,
         reason: 'no_survivors',
+        stoppedEarly: searchResult.window.stoppedEarly,
         // R5's terminal case: a refusal that names the ladder outcome and the newest thing that
         // exists is actionable ("nothing this week; the newest is from March 2025"); a bare "no
         // sources" is the answer that let a 17-month-old story pass as recent.

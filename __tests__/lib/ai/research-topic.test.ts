@@ -61,6 +61,7 @@ import { readOperatorUrls } from '@/lib/ai/read-operator-url'
 import type { OperatorReadFailureReason } from '@/lib/ai/read-operator-url'
 import { MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
 import type { VerifiedSource, VerifySourcesResult } from '@/lib/ai/verify-sources'
+import { MAX_BATCH_BYTES } from '@/lib/ai/verify-sources'
 import { callOpenRouter } from '@/lib/ai'
 import { freshnessLabel } from '@/components/workspace/ChatMessage'
 import { assessTopicAdherence } from '@/lib/content/topic-adherence'
@@ -2883,6 +2884,243 @@ describe('ENG-335 — the recency window reaches the search and the row', () => 
     expect(result.error).toMatch(/no date limit at all|going back/)
     expect(result.error).toContain('2025-03-16')
     expect(call).toBeGreaterThan(1)
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('ENG-344 — a starved run is an outage, not an editorial verdict', () => {
+  const NOW = new Date('2026-08-18T04:00:00.000Z')
+  const TOPIC = 'the recent malaysia DAP convention'
+
+  beforeEach(() => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+  })
+
+  /**
+   * Tavily answers every rung with ONE fresh candidate, so the ladder always has something to verify
+   * and the only thing that can stop it is the budget — which is the variable under test.
+   */
+  function tavilyAlwaysFinds() {
+    let n = 0
+    return vi.fn(async () => {
+      n += 1
+      return {
+        ok: true,
+        json: async () => ({
+          results: [{
+            title: `DAP convention report ${n}`,
+            url: `https://thestar.com.my/dap-${n}`,
+            content: 'the convention opened',
+            raw_content: 'the convention opened on Saturday with a full agenda',
+            published_date: '2026-08-15T09:00:00.000Z',
+            score: 0.9,
+          }],
+        }),
+      }
+    })
+  }
+
+  /** A verify pass that returns the given rejections and spends the WHOLE byte budget doing it. */
+  function passSpendingBudget(
+    reason: 'timeout' | 'off_topic' | 'judge_failed',
+    outage = false,
+  ) {
+    return async ({ candidates, budget }: {
+      candidates: Array<{ url: string }>
+      budget?: { used: number }
+    }): Promise<VerifySourcesResult> => {
+      if (budget) budget.used = MAX_BATCH_BYTES
+      return {
+        verified: [],
+        rejected: candidates.map((c) => ({
+          url: c.url, finalUrl: c.url, reason, httpStatus: 200,
+        })),
+        outage,
+      }
+    }
+  }
+
+  async function research(sourceUrls: string[] = []) {
+    const cap: { insert?: Record<string, unknown> } = {}
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: TOPIC,
+      sourceUrls,
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+      recency: { requestedDays: 2, effectiveDays: 2, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+    return { result, insert: cap.insert }
+  }
+
+  it('R3 — a pass whose candidates ALL failed pre-judge is a 503 outage, never a 422 verdict', async () => {
+    // THE EMPTY DENOMINATOR, and the reason `hadDefinitiveVerdict` cannot be the classifier. The
+    // outage canary in `verifySources` needs at least one JUDGED item, so a pass where every fetch
+    // died before the judge returns `outage: false` — which flips `hadDefinitiveVerdict` TRUE. The run
+    // then holds zero verdicts and a flag saying it holds a definitive one, and told the operator
+    // "I could not verify a single reliable source on this topic": a terminal editorial claim about
+    // their subject, sourced entirely from our own clock.
+    vi.stubGlobal('fetch', tavilyAlwaysFinds())
+    vi.mocked(verifySources).mockImplementation(passSpendingBudget('timeout'))
+
+    const { result, insert } = await research()
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('backend_unavailable')
+    expect(result.status).toBe(503)
+    expect(result.reason).not.toBe('no_survivors')
+    expect(insert).toBeUndefined()
+    vi.unstubAllGlobals()
+  })
+
+  it('R3 — a judge-OUTAGE pass does not count as a judgment the later starvation can hide behind', async () => {
+    // Rung 1 hits a judge outage (every verdict a fail-closed sentinel). Rung 2 gets candidates whose
+    // fetches all die pre-judge, and spends the byte budget doing it, so the ladder stops. That second
+    // pass is what sets `hadDefinitiveVerdict` — and if the sentinels from rung 1 were counted as
+    // judgments, this run would look like a topic that was examined and found wanting. It was not
+    // examined at all.
+    vi.stubGlobal('fetch', tavilyAlwaysFinds())
+    vi.mocked(verifySources)
+      .mockImplementationOnce(async ({ candidates }): Promise<VerifySourcesResult> => ({
+        verified: [],
+        rejected: candidates.map((c) => ({
+          url: c.url, finalUrl: c.url, reason: 'judge_failed' as const, httpStatus: 200,
+        })),
+        outage: true,
+      }))
+      .mockImplementationOnce(passSpendingBudget('timeout'))
+
+    const { result } = await research()
+
+    expect(vi.mocked(verifySources)).toHaveBeenCalledTimes(2)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('backend_unavailable')
+    vi.unstubAllGlobals()
+  })
+
+  it('R3 — a ladder that ran out of RUNGS with the byte cap spent is a 503 too, and starts no Grok', async () => {
+    // The shape KTD4 added, reached end to end. This run never "stopped early" in the old sense — it
+    // climbed every rung honestly and ran out of ladder — so nothing flagged it, and it went on to
+    // start a 30s Grok search on a byte budget with nothing left in it. It is a starved run either
+    // way, and the operator is owed the same retryable answer.
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { start_date?: string }
+      return {
+        ok: true,
+        // Only the UNBOUNDED rung answers, so the cap is not spent until the last rung is reached.
+        json: async () => ({
+          results: body.start_date ? [] : [{
+            title: 'DAP convention, any date',
+            url: 'https://thestar.com.my/dap-unbounded',
+            content: 'the convention opened',
+            published_date: '2026-08-15T09:00:00.000Z',
+            score: 0.9,
+          }],
+        }),
+      }
+    }))
+    vi.mocked(verifySources).mockImplementation(passSpendingBudget('timeout'))
+
+    const { result } = await research()
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('backend_unavailable')
+    // The Grok fallback is reached through `callOpenRouter`; the entry gate means it never fires.
+    expect(vi.mocked(callOpenRouter)).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('R4 — a stop AFTER real verdicts keeps its 422, and says the search was cut short', async () => {
+    // The other side of the line. Candidates were judged and genuinely rejected here, so "nothing
+    // verified" is a real finding and the 422 stands — but the sentence around it must not imply a
+    // sweep that finished.
+    vi.stubGlobal('fetch', tavilyAlwaysFinds())
+    vi.mocked(verifySources).mockImplementation(passSpendingBudget('off_topic'))
+
+    const { result } = await research()
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('no_survivors')
+    expect(result.status).toBe(422)
+    expect(result.error).toContain('did not finish that search')
+    // Named as the BUDGET, not the clock: this fixture stops on the byte cap, and a sentence added to
+    // stop one lie must not tell a smaller one.
+    expect(result.error).toContain('ran out of its search budget')
+    // And the honest window sentence ENG-335 added is still there, unchanged.
+    expect(result.error).toMatch(/going back|no date limit at all/)
+    // The inline agent leg's stable token for the same fact.
+    expect(result.stoppedEarly).toBe(true)
+    vi.unstubAllGlobals()
+  })
+
+  it('R4 control — a 422 from a run that was NOT cut short keeps the completed-sweep wording', async () => {
+    // The ladder runs every rung to the unbounded one, inside budget, and the fallback finds nothing.
+    // A completed sweep that verified nothing is exactly what the original sentence describes, and
+    // this run must keep it byte for byte.
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { start_date?: string }
+      return {
+        ok: true,
+        json: async () => ({
+          results: body.start_date ? [] : [{
+            title: 'DAP convention 2025',
+            url: 'https://thestar.com.my/dap-2025',
+            content: 'old',
+            published_date: '2025-03-16T00:00:00.000Z',
+            score: 0.9,
+          }],
+        }),
+      }
+    }))
+    vi.mocked(callOpenRouter).mockResolvedValue('[]') // the Grok fallback finds nothing either
+    vi.mocked(verifySources).mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    const { result } = await research()
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('no_survivors')
+    expect(result.error).not.toContain('did not finish')
+    expect(result.error).not.toContain('ran out of its search budget')
+    expect(result.stoppedEarly).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it('R6 — a search stop is NOT fatal to a run holding the operator\'s own pasted source', async () => {
+    // Search starvation degrades to a pinned-only article. This is what the stop\'s well-formed empty
+    // result is for: a throw, or a shape the caller could not read, would turn a budget stop into a
+    // refusal for a run that already held the evidence the operator chose.
+    const PASTED = 'https://thestar.com.my/news/2026/07/24/dap-convention'
+    const excerpt = `the article body we actually read from ${PASTED}`
+    vi.mocked(readOperatorUrls).mockResolvedValue([{
+      ok: true,
+      url: PASTED,
+      source: {
+        candidate: { title: 'DAP convention, as the operator pasted it', url: PASTED, source_name: 'thestar.com.my' },
+        finalUrl: PASTED,
+        excerpt,
+        excerptHash: 'hash-pinned',
+        excerptVersion: 2,
+        score: 10,
+        headSlice: excerpt,
+      },
+      thin: false,
+      excerptChars: excerpt.length,
+      outboundLinks: [],
+    }])
+    vi.stubGlobal('fetch', tavilyAlwaysFinds())
+    vi.mocked(verifySources).mockImplementation(passSpendingBudget('timeout'))
+    vi.mocked(callOpenRouter).mockResolvedValue(currentNewsSynthesis(TOPIC))
+
+    const { result, insert } = await research([PASTED])
+
+    expect(result.ok).toBe(true)
+    const persisted = (insert?.sources as Array<Record<string, unknown>>) ?? []
+    expect(persisted.map((src) => src.url)).toEqual([PASTED])
     vi.unstubAllGlobals()
   })
 })
