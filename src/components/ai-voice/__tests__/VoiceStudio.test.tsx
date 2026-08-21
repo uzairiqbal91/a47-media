@@ -2,7 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VoiceStudio } from '../VoiceStudio'
-import { calculateVoiceCreditCost, countWords, ILMU_TTS_MODEL } from '@/lib/ai/ai-voice-models'
+import {
+  calculateVoiceCreditCost,
+  countWords,
+  DASHSCOPE_FLASH_TTS_MODEL,
+  ILMU_TTS_MODEL,
+  type VoiceWithSample,
+} from '@/lib/ai/ai-voice-models'
 import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
@@ -16,7 +22,7 @@ vi.mock('@/hooks/useIsPhoneViewport', () => ({
 }))
 import { toast } from 'sonner'
 
-const VOICES = [
+const VOICES: VoiceWithSample[] = [
   {
     id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female' as const,
     provider: 'ilmu' as const, providerLabel: 'ILMU',
@@ -33,18 +39,29 @@ const VOICES = [
   },
 ]
 
+const DASH_VOICE: VoiceWithSample = {
+  id: 'Neil', slug: 'dashscope-neil', label: 'Neil', gender: 'male',
+  provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+  characteristics: 'Professional news anchor.', group: 'news-documentary',
+  bestFor: ['News', 'Explainers'], sampleUrl: null,
+}
+
 const READY_CLONE: StudioClonedVoice = {
   id: 'clone-1', name: 'Maya', status: 'ready', sampleDurationSeconds: 24,
   sampleUrl: null, creditsCharged: 5, creditsRefunded: false, errorCode: null,
   errorMessage: null, createdAt: '2026-08-18T00:00:00.000Z',
 }
 
-function studio(clones: StudioClonedVoice[] = [], initialGenerations = []) {
-  return <VoiceStudio stockVoices={VOICES} initialClones={clones} initialGenerations={initialGenerations} />
+function studio(
+  clones: StudioClonedVoice[] = [],
+  initialGenerations = [],
+  stockVoices: VoiceWithSample[] = VOICES,
+) {
+  return <VoiceStudio stockVoices={stockVoices} initialClones={clones} initialGenerations={initialGenerations} />
 }
 
-function setup(initialGenerations = [], clones: StudioClonedVoice[] = []) {
-  return render(studio(clones, initialGenerations))
+function setup(initialGenerations = [], clones: StudioClonedVoice[] = [], stockVoices: VoiceWithSample[] = VOICES) {
+  return render(studio(clones, initialGenerations, stockVoices))
 }
 
 const scriptBox = () => screen.getByPlaceholderText(/paste or write the script/i)
@@ -57,6 +74,13 @@ async function openVoicePicker(tab?: 'My voices' | 'Stock voices') {
 async function closeVoicePicker() {
   await userEvent.click(screen.getByRole('button', { name: /choose voice.*selected/i }))
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Choose a voice' })).not.toBeInTheDocument())
+}
+
+function lastGenerationRequest() {
+  return (fetch as ReturnType<typeof vi.fn>).mock.calls
+    .map((call) => call[1])
+    .filter((options): options is RequestInit => options?.method === 'POST')
+    .at(-1)
 }
 
 describe('VoiceStudio', () => {
@@ -84,6 +108,74 @@ describe('VoiceStudio', () => {
     expect(screen.getByRole('tab', { name: 'My voices' })).toBeVisible()
     expect(screen.getByRole('tab', { name: 'Stock voices' })).toBeVisible()
     expect(screen.getByRole('button', { name: /new voice clone/i })).toBeVisible()
+  })
+
+  it('groups metadata-rich stock voices and submits the selected provider model', async () => {
+    ;(fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: false, status: 500, json: async () => ({ error: 'not generated' }),
+    })
+    setup([], [], [...VOICES, DASH_VOICE])
+
+    await openVoicePicker('Stock voices')
+
+    expect(screen.getByRole('heading', { name: 'News & documentary' })).toBeVisible()
+    expect(screen.getByText(/DashScope Qwen.*male.*English/i)).toBeVisible()
+    expect(screen.getAllByText(/Malaysian.*Bahasa Melayu/i)).not.toHaveLength(0)
+
+    await userEvent.click(screen.getByRole('button', { name: /select neil/i }))
+    expect(screen.getByRole('button', { name: /choose voice.*neil selected/i })).toHaveTextContent(/DashScope Qwen.*Professional news anchor/i)
+    await userEvent.type(scriptBox(), 'A short report.')
+    await userEvent.click(generateButton())
+
+    expect(JSON.parse(lastGenerationRequest()?.body as string).voice).toEqual({
+      type: 'stock', model: DASHSCOPE_FLASH_TTS_MODEL, voiceId: 'Neil',
+    })
+  })
+
+  it('shows the selected model limit and an honest pending-price state', async () => {
+    setup([], [], [...VOICES, DASH_VOICE])
+
+    await openVoicePicker('Stock voices')
+    await userEvent.click(screen.getByRole('button', { name: /select neil/i }))
+    fireEvent.change(scriptBox(), { target: { value: 'x'.repeat(601) } })
+
+    expect(screen.getByText(/601\/600 characters.*over the model limit/i)).toBeVisible()
+    expect(screen.getByTestId('credit-cost')).toHaveTextContent(/pricing unavailable/i)
+    expect(generateButton()).toBeDisabled()
+  })
+
+  it('plays only one stock sample at a time', async () => {
+    const play = vi.fn(async () => undefined)
+    const pause = vi.fn()
+    class AudioDouble {
+      onended: (() => void) | null = null
+      onerror: (() => void) | null = null
+      play = play
+      pause = pause
+    }
+    vi.stubGlobal('Audio', AudioDouble)
+    setup([], [], [
+      { ...VOICES[0], sampleUrl: 'https://signed.example/ilmu.mp3' },
+      { ...DASH_VOICE, sampleUrl: 'https://signed.example/neil.wav' },
+    ])
+
+    await openVoicePicker('Stock voices')
+    await userEvent.click(screen.getByRole('button', { name: /play female 1 sample/i }))
+    await userEvent.click(screen.getByRole('button', { name: /play neil sample/i }))
+
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(pause).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: /pause neil sample/i })).toBeVisible()
+  })
+
+  it('keeps stock cards in one column on phones', async () => {
+    viewportState.isPhone = true
+    setup([], [], [...VOICES, DASH_VOICE])
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
+    await openVoicePicker('Stock voices')
+
+    expect(screen.getByTestId('stock-voice-groups')).toHaveClass('grid-cols-1')
   })
 
   it('shows results first on phones and opens creation in a sheet', async () => {
@@ -273,7 +365,7 @@ describe('VoiceStudio', () => {
     const registering = { ...READY_CLONE, status: 'registering' as const }
     const view = render(studio([registering]))
     await openVoicePicker('Stock voices')
-    await userEvent.click(screen.getByRole('button', { name: 'Male 1' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Select Male 1' }))
     view.rerender(studio([{ ...registering, status: 'ready' }]))
     expect(screen.getByRole('button', { name: /choose voice.*male 1 selected/i })).toBeVisible()
   })
@@ -670,7 +762,7 @@ describe('VoiceStudio — phone pass (ENG-303 U10)', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Create voiceover' }))
     await openVoicePicker('Stock voices')
-    const select = screen.getByRole('button', { name: 'Female 1' })
+    const select = screen.getByRole('button', { name: 'Select Female 1' })
     const preview = screen.getByRole('button', { name: /play female 1 sample/i })
     expect(select).toHaveAttribute('aria-pressed', 'true')
     expect(select).toHaveClass('min-h-[44px]')

@@ -18,6 +18,7 @@ import {
   STUDIO_CLONE_LIMITS,
   billableWords,
   calculateVoiceCreditCost,
+  getVoiceModel,
   maxCharsFor,
   type AiVoiceGeneration,
   type VoiceWithSample,
@@ -25,6 +26,19 @@ import {
 import type { StudioClonedVoice, StudioVoiceSelection } from '@/lib/ai/voice-clones'
 
 const PREVIEW_EVENT = 'a47:voice-preview'
+
+const STOCK_VOICE_GROUPS = [
+  { id: 'malaysian-local', label: 'Malaysian local' },
+  { id: 'news-documentary', label: 'News & documentary' },
+  { id: 'warm-conversational', label: 'Warm & conversational' },
+  { id: 'international-character', label: 'International characters' },
+] as const
+
+function stockVoiceModelId(voice: VoiceWithSample | undefined) {
+  return (voice && Object.values(AI_VOICE_MODELS).find((model) =>
+    model.provider === voice.provider && model.voices.some((item) => item.id === voice.id),
+  )?.id) ?? ILMU_TTS_MODEL
+}
 
 interface VoiceStudioProps {
   stockVoices: VoiceWithSample[]
@@ -64,7 +78,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const { balance: availableCredits, refresh: refreshCredits } = useCreditBalance()
   const isPhone = useIsPhoneViewport()
   const firstStock = useMemo<StudioVoiceSelection>(() => ({
-    type: 'stock', model: ILMU_TTS_MODEL, voiceId: stockVoices[0]?.id ?? 'voice_1',
+    type: 'stock', model: stockVoiceModelId(stockVoices[0]), voiceId: stockVoices[0]?.id ?? 'voice_1',
   }), [stockVoices])
   const [generations, setGenerations] = useState<AiVoiceGeneration[]>(initialGenerations)
   const [clones, setClones] = useState<StudioClonedVoice[]>(initialClones)
@@ -119,16 +133,27 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     })
   }, [])
 
-  const maxChars = selection.type === 'clone' ? STUDIO_CLONE_LIMITS.maxInputChars : maxCharsFor(selection.model)
+  const selectedModel = getVoiceModel(selection.type === 'clone' ? ILMU_TTS_MODEL : selection.model)
+  const maxChars = selection.type === 'clone'
+    ? STUDIO_CLONE_LIMITS.maxInputChars
+    : selectedModel ? maxCharsFor(selectedModel.id) : 0
   const pendingCloneList = useMemo(
     () => [...pendingClones.values()].map(({ id, name }) => ({ id, name })),
     [pendingClones],
   )
-  const wordCount = useMemo(() => billableWords(ILMU_TTS_MODEL, text), [text])
-  const creditCost = wordCount > 0 ? calculateVoiceCreditCost(ILMU_TTS_MODEL, wordCount) : 0
+  const wordCount = useMemo(
+    () => selectedModel ? billableWords(selectedModel.id, text) : 0,
+    [selectedModel, text],
+  )
+  const hasPricedSelectedModel = selectedModel?.available === true
+    && typeof selectedModel.wordsPerCredit === 'number'
+    && selectedModel.wordsPerCredit > 0
+  const creditCost = wordCount > 0 && hasPricedSelectedModel
+    ? calculateVoiceCreditCost(selectedModel.id, wordCount)
+    : null
   const trimmedLength = text.trim().length
   const overCap = trimmedLength > maxChars
-  const canSubmit = !submitting && wordCount > 0 && !overCap
+  const canSubmit = !submitting && selectedModel !== null && wordCount > 0 && !overCap
 
   useEffect(() => {
     setClones(() => {
@@ -277,9 +302,9 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     if (!selected || selected.status !== 'ready') setSelection(firstStock)
   }, [clones, firstStock, selection])
 
-  const selectStock = (voiceId: string) => {
+  const selectStock = (voice: VoiceWithSample) => {
     selectionRevisionRef.current += 1
-    setSelection({ type: 'stock', model: ILMU_TTS_MODEL, voiceId })
+    setSelection({ type: 'stock', model: stockVoiceModelId(voice), voiceId: voice.id })
   }
 
   const selectClone = (cloneId: string) => {
@@ -455,12 +480,17 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     if (selection.type === 'clone' && selection.cloneId === id) setSelection(firstStock)
   }
 
-  const modelConfig = AI_VOICE_MODELS[ILMU_TTS_MODEL]
-
+  const selectedStockVoice = selection.type === 'stock'
+    ? stockVoices.find((voice) => voice.id === selection.voiceId && stockVoiceModelId(voice) === selection.model)
+    : null
   const selectedVoiceLabel = selection.type === 'clone'
     ? clones.find((voice) => voice.id === selection.cloneId)?.name ?? 'Cloned voice'
-    : stockVoices.find((voice) => voice.id === selection.voiceId)?.label ?? 'Stock voice'
-  const selectedVoiceKind = selection.type === 'clone' ? 'Cloned voice' : modelConfig.name
+    : selectedStockVoice?.label ?? 'Stock voice'
+  const selectedVoiceKind = selection.type === 'clone'
+    ? 'Cloned voice'
+    : selectedStockVoice
+      ? `${selectedStockVoice.providerLabel} · ${selectedStockVoice.characteristics}`
+      : selectedModel?.name ?? 'Stock voice'
 
   const openCloneFromPicker = (name = '') => {
     setVoicePickerOpen(false)
@@ -487,42 +517,63 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   )
 
   const stockVoiceOptions = (
-    <div className="grid min-w-0 grid-cols-1 gap-2">
-      {stockVoices.map((voice) => {
-        const selected = selection.type === 'stock' && selection.voiceId === voice.id
+    <div data-testid="stock-voice-groups" className="grid min-w-0 grid-cols-1 gap-4">
+      {STOCK_VOICE_GROUPS.map((group) => {
+        const voices = stockVoices.filter((voice) => voice.group === group.id)
+        if (voices.length === 0) return null
+        const headingId = `stock-voice-group-${group.id}`
         return (
-          <div
-            key={voice.id}
-            className={`flex min-h-[52px] items-center gap-2 rounded-sm border px-3 transition ${
-              selected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:border-foreground/40'
-            }`}
-          >
-            <button
-              type="button"
-              aria-label={voice.label}
-              onClick={() => {
-                selectStock(voice.id)
-                setVoicePickerOpen(false)
-              }}
-              aria-pressed={selected}
-              className="min-h-[44px] min-w-0 flex-1 text-left text-sm font-medium text-foreground"
-            >
-              {voice.label}
-              {selected && <span className="ml-2 text-xs text-muted-foreground">Selected</span>}
-            </button>
-            {voice.sampleUrl && (
-              <button
-                type="button"
-                aria-label={`${playingSample === voice.id ? 'Pause' : 'Play'} ${voice.label} sample`}
-                onClick={() => toggleSample(voice)}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-primary/10 hover:text-foreground"
-              >
-                {playingSample === voice.id
-                  ? <Square className="h-3 w-3" aria-hidden="true" />
-                  : <Play className="h-3 w-3" aria-hidden="true" />}
-              </button>
-            )}
-          </div>
+          <section key={group.id} aria-labelledby={headingId} className="space-y-2">
+            <h4 id={headingId} className="font-display text-base font-medium text-foreground">{group.label}</h4>
+            <div className="grid grid-cols-1 gap-2">
+              {voices.map((voice) => {
+                const voiceModelId = stockVoiceModelId(voice)
+                const selected = selection.type === 'stock'
+                  && selection.model === voiceModelId
+                  && selection.voiceId === voice.id
+                return (
+                  <div
+                    key={`${voiceModelId}:${voice.id}`}
+                    className={`flex min-h-[116px] items-stretch gap-2 rounded-sm border p-3 transition-colors ${
+                      selected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:border-foreground/40'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      aria-label={`Select ${voice.label}`}
+                      onClick={() => {
+                        selectStock(voice)
+                        setVoicePickerOpen(false)
+                      }}
+                      aria-pressed={selected}
+                      className="min-h-[44px] min-w-0 flex-1 text-left"
+                    >
+                      <span className="block text-sm font-medium text-foreground">
+                        {voice.label}{selected && <span className="ml-2 text-xs font-normal text-muted-foreground">Selected</span>}
+                      </span>
+                      <span className="mt-1 block text-xs text-muted-foreground">
+                        {voice.providerLabel} · {voice.gender} · {voice.group === 'malaysian-local' ? 'Malaysian · ' : ''}{voice.languageOrCharacter}
+                      </span>
+                      <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{voice.characteristics}</span>
+                      <span className="mt-2 block text-xs font-medium text-foreground">Best for: {voice.bestFor.join(' · ')}</span>
+                    </button>
+                    {voice.sampleUrl && (
+                      <button
+                        type="button"
+                        aria-label={`${playingSample === voice.id ? 'Pause' : 'Play'} ${voice.label} sample`}
+                        onClick={() => toggleSample(voice)}
+                        className="flex h-11 w-11 shrink-0 items-center justify-center self-center rounded-sm border border-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground"
+                      >
+                        {playingSample === voice.id
+                          ? <Square className="h-3 w-3" aria-hidden="true" />
+                          : <Play className="h-3 w-3" aria-hidden="true" />}
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
         )
       })}
     </div>
@@ -578,7 +629,9 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       <header>
         <h2 className="font-display text-xl font-medium text-foreground">New voiceover</h2>
         <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-          Turn text into voice. 1 credit ≈ 1 minute ({modelConfig.wordsPerCredit} words).
+          {hasPricedSelectedModel
+            ? `Turn text into voice. 1 credit ≈ 1 minute (${selectedModel.wordsPerCredit} words).`
+            : 'Turn text into voice. Pricing is unavailable for this model.'}
         </p>
       </header>
 
@@ -625,7 +678,9 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
             {wordCount.toLocaleString()} words · {trimmedLength.toLocaleString()}/{maxChars.toLocaleString()} characters{overCap && ' — over the model limit'}
           </span>
           <span data-testid="credit-cost" className="font-medium text-foreground">
-            {creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '—'}
+            {creditCost === null
+              ? 'Pricing unavailable'
+              : creditCost > 0 ? `${creditCost} credit${creditCost === 1 ? '' : 's'}` : '—'}
           </span>
         </div>
       </section>
@@ -636,7 +691,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     <Button onClick={handleGenerate} disabled={!canSubmit} aria-busy={submitting} className="h-auto min-h-[44px] w-full whitespace-normal py-2">
       {submitting
         ? <><Loader2 className="mr-2 h-4 w-4 shrink-0 animate-spin" aria-hidden="true" /> Generating… long scripts can take a few minutes</>
-        : `Generate voiceover${creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`}
+        : `Generate voiceover${creditCost && creditCost > 0 ? ` — ${creditCost} credit${creditCost === 1 ? '' : 's'}` : ''}`}
     </Button>
   )
 
