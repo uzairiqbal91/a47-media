@@ -2086,6 +2086,7 @@ Transform this storyboard into publish-ready content that matches the creator's 
           preRepair: null,
           repair: null,
           unenforcedCountable: [],
+          lengthViolations: [],
           judgedAt: failedAt,
         }
       }

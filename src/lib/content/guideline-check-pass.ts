@@ -99,6 +99,23 @@ function verdictFrom(
   return blocking.length > 0 ? 'violated' : 'compliant'
 }
 
+/**
+ * The verdict the STORED record implies — the census predicate for ENG-385's invariant, that a
+ * row's column can always be reproduced from the row's own record.
+ *
+ * `lengthViolations` is read with `?? []` because rows written before 2026-08-22 never stored the
+ * measure; on those, this returns what the record can SUPPORT, which is exactly how the nine
+ * decoupled rows were found. Muted rules default to none: muting is unarmed in production
+ * (`GUIDELINE_RULE_MUTE_THRESHOLD` unset), and a census that guessed a mute set would report
+ * agreement it cannot know.
+ */
+export function verdictImpliedByRecord(
+  record: Pick<GuidelineCheckRecord, 'final'> & { lengthViolations?: ArticleLengthViolation[] },
+  mutedRules: ReadonlySet<string> = new Set(),
+): GuidelineVerdict {
+  return verdictFrom(record.final, record.lengthViolations ?? [], mutedRules)
+}
+
 export async function runGuidelineCheckPass(args: {
   body: string
   rules: StrictGuidelineRules
@@ -132,6 +149,10 @@ export async function runGuidelineCheckPass(args: {
         final: firstVerdict,
         ...base,
         unenforcedCountable: args.rules.countable,
+        // ENG-385 — the verdict's second input, stored on EVERY branch. The three record literals
+        // in this function mirror their branch's `lengthViolations` result field exactly: the
+        // column was decided on that value, and a record missing it cannot reproduce the column.
+        lengthViolations: firstLength,
         judgedAt: now().toISOString(),
       },
       body: args.body,
@@ -182,6 +203,7 @@ export async function runGuidelineCheckPass(args: {
         preRepair: null,
         repair: repairRecord,
         unenforcedCountable: args.rules.countable,
+        lengthViolations: firstLength,
         judgedAt: now().toISOString(),
       },
       body: args.body,
@@ -203,6 +225,9 @@ export async function runGuidelineCheckPass(args: {
       preRepair: firstVerdict,
       repair: repairRecord,
       unenforcedCountable: args.rules.countable,
+      // The FINAL body's count, never the original's — the repaired text is what ships and what
+      // the verdict was decided on.
+      lengthViolations: finalLength,
       judgedAt: now().toISOString(),
     },
     body: attempt.body,

@@ -54,6 +54,7 @@ import { resolveArticleBody } from '@/lib/content/article-body'
 import { countArticleWords } from '@/lib/content/article-requirements'
 import {
   GUIDELINE_GATE_SHIP_BOUNDARY_TS,
+  describeArticleLengthViolation,
   type GuidelineCheckRecord,
 } from '@/lib/content/guideline-verdict'
 
@@ -342,11 +343,23 @@ async function main() {
       )
     }
 
-    if (violations.length === 0) {
+    const storedLength = row.guideline_check?.lengthViolations ?? []
+    if (violations.length === 0 && storedLength.length > 0) {
+      // ENG-385 — the measure is ON the row (written since 2026-08-22, or backfilled onto the nine
+      // decoupled rows). Read, never re-derived: these are the numbers the block was decided on.
+      console.log('\n  WORD-BAND BLOCK, measure read from the stored record (ENG-385). NOT a judge call —')
+      console.log('    excluded from the judge false-positive denominator.')
+      for (const [i, lv] of storedLength.entries()) {
+        const line = describeArticleLengthViolation(lv)
+        console.log(`\n    ${i + 1}. RULE   ${line.redLine}`)
+        console.log(`       COUNT  ${line.reason}`)
+      }
+    } else if (violations.length === 0) {
       console.log(
-        '\n  BLOCKED WITH NOTHING NAMED → the ENG-317 word band.\n' +
-          '    `verdictFrom` resolves `violated` on a length breach alone, and the breach is not written\n' +
-          '    into `final.violations`. NOT a judge call — excluded from the judge false-positive\n' +
+        '\n  BLOCKED WITH NOTHING NAMED → the ENG-317 word band, on a row from before ENG-385\n' +
+          '    persisted the measure (2026-08-22).\n' +
+          '    `verdictFrom` resolves `violated` on a length breach alone, and the breach was not written\n' +
+          '    into the record. NOT a judge call — excluded from the judge false-positive\n' +
           '    denominator. The stored row cannot say which bound it missed, so the numbers below are\n' +
           '    RE-DERIVED, not read:',
       )

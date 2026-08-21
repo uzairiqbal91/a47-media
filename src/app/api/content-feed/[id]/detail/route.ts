@@ -16,7 +16,7 @@ import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requir
 import { isMissingWritingRuleColumn, type WritingRuleCheck } from '@/lib/content/writing-rule-flag'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
 import type { ArticleRequirementsCheckRecord } from '@/lib/content/article-requirements'
-import type { GuidelineCheckRecord } from '@/lib/content/guideline-verdict'
+import { describeArticleLengthViolation, type GuidelineCheckRecord } from '@/lib/content/guideline-verdict'
 import type { ContentClass } from '@/lib/content/content-class'
 
 export const maxDuration = 30
@@ -254,11 +254,22 @@ export async function GET(
   // The §15 record's FINAL arm — the verdict the row actually carries, after any repair. Only the
   // violation entries travel; the repair's `refusedCandidate` (up to 60,000 characters of text that
   // never shipped) stays on the row where it is useful to an analyst and useless to a reader.
-  const guidelineViolations = (row.guideline_check?.final?.violations ?? []).map((violation) => ({
-    redLine: violation.redLine,
-    reason: violation.reason,
-    category: violation.category ?? null,
-  }))
+  //
+  // Word-band breaches (ENG-385) travel in the same list, rendered by the shared formatter: they
+  // are the OTHER way `guideline_verdict` reads `violated`, and before the record stored them this
+  // panel had a block to explain and an empty list to explain it with. `?? []` because rows written
+  // before 2026-08-22 never stored the measure — those still fall to the panel's honest fallback.
+  const guidelineViolations = [
+    ...(row.guideline_check?.final?.violations ?? []).map((violation) => ({
+      redLine: violation.redLine,
+      reason: violation.reason,
+      category: violation.category ?? null,
+    })),
+    ...(row.guideline_check?.lengthViolations ?? []).map((violation) => ({
+      ...describeArticleLengthViolation(violation),
+      category: null,
+    })),
+  ]
 
   // The other two records are trimmed the same way in the response below: the statuses, the counts
   // and the violation codes travel; the ENG-326 record's own 60,000-char refused candidate does not.

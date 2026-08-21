@@ -252,6 +252,38 @@ describe('runGuidelineCheckPass — article length, which no judge rules on', ()
   })
 })
 
+describe('runGuidelineCheckPass — the stored record reproduces its own verdict (ENG-385)', () => {
+  const LONG = Array.from({ length: 900 }, (_, i) => `word${i}`).join(' ')
+  const BAND = { min: 600, max: 800 }
+
+  // Nine production rows read `violated` in the column over a record whose only stored outcome said
+  // `compliant` with zero violations: the column was decided on a length measure the record never
+  // kept. A record that cannot reproduce the verdict beside it turns every downstream count into a
+  // guess — this block is the invariant that the decision's EVERY input is on the row.
+
+  it('a length-blocked piece stores the length violations IN the record, not just the result', async () => {
+    const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
+    const repair = vi.fn(async () => repairResult({ body: null, outcome: 'failed' }))
+    const result = await run({ judge, repair, body: LONG, articleBand: BAND })
+    expect(result.verdict).toBe('violated')
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_over', actual: 900, max: 800 }])
+  })
+
+  it('after an accepted repair, the record carries the FINAL body’s length violations', async () => {
+    const judge = vi.fn(async () => verdict({ outcome: 'compliant' }))
+    const stillLong = Array.from({ length: 850 }, (_, i) => `w${i}`).join(' ')
+    const repair = vi.fn(async () => repairResult({ body: stillLong }))
+    const result = await run({ judge, repair, body: LONG, articleBand: BAND })
+    expect(result.verdict).toBe('violated')
+    expect(result.record.lengthViolations).toEqual([{ code: 'article_words_over', actual: 850, max: 800 }])
+  })
+
+  it('a piece with no length trouble stores an EMPTY list — absence of the field is the old bug', async () => {
+    const result = await run({})
+    expect(result.record.lengthViolations).toEqual([])
+  })
+})
+
 describe('runGuidelineCheckPass — NOTHING discards the piece (R11)', () => {
   it.each([
     ['the repair throws', vi.fn(async () => { throw new Error('provider 503') })],
