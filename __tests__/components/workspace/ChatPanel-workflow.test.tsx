@@ -16,6 +16,7 @@ vi.mock('@/components/workspace/WorkspaceProvider', () => ({
     workspace: { id: 'workspace-1', name: 'Acme' },
     viewerName: 'Ada',
     bumpFeedRefresh: mocks.bumpFeedRefresh,
+    feedRefreshKey: 0,
     setPendingGeneration: mocks.setPendingGeneration,
     setActiveConversationId: mocks.setActiveConversationId,
   }),
@@ -28,7 +29,7 @@ vi.mock('@/app/w/[workspaceId]/actions', () => ({
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
 
-import { ChatPanel } from '@/components/workspace/ChatPanel'
+import { ChatPanel, ACTIVE_TASK_POLL_MS, ACTIVE_TASK_GONE_POLLS } from '@/components/workspace/ChatPanel'
 
 let activeTaskPayload: unknown
 let cancelStatus: 'cancelling' | 'failed'
@@ -790,5 +791,63 @@ describe('ChatPanel durable workflow integration', () => {
       await Promise.resolve()
     })
     expect(screen.getByTitle('Stop')).toBeInTheDocument()
+  })
+
+  it('stops Thinking when the durable task dies under a hung stream', async () => {
+    // Only fake setInterval — faking Date/Promise timers hangs the chat SDK.
+    vi.useFakeTimers({ toFake: ['setInterval'] })
+    try {
+      mocks.sendMessages.mockImplementation(async () => {
+        transportOptions().onConversationId?.('conversation-1')
+        transportOptions().onTaskId?.('task-zombie')
+        return new ReadableStream({
+          start(controller) {
+            controller.enqueue({ type: 'text-start', id: 'hang' })
+            controller.enqueue({ type: 'text-delta', id: 'hang', delta: 'Creating the content' })
+          },
+        })
+      })
+      let polls = 0
+      vi.mocked(fetch).mockImplementation((async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/conversations?limit=20')) return jsonResponse({ conversations: [] })
+        if (url.endsWith('/conversations/conversation-1/messages')) {
+          return jsonResponse({ messages: [] })
+        }
+        if (url.endsWith('/conversations/conversation-1/active-task')) {
+          polls += 1
+          if (polls === 1) {
+            return jsonResponse({
+              task: { id: 'task-zombie', status: 'running', currentStage: 'running', waitSequence: 0, pendingApprovals: [] },
+            })
+          }
+          return jsonResponse({
+            task: null,
+            latest: { id: 'task-zombie', status: 'failed', errorCode: 'workflow_run_not_found' },
+          })
+        }
+        return jsonResponse({ error: `Unhandled ${url}` }, { status: 404 })
+      }) as never)
+
+      render(<ChatPanel />)
+      const input = await screen.findByPlaceholderText(/Message Acme agent/)
+      fireEvent.change(input, { target: { value: 'Write an article' } })
+      fireEvent.click(screen.getByTitle('Send'))
+
+      expect(await screen.findByText('Creating the content')).toBeInTheDocument()
+
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
+        await Promise.resolve()
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS)
+        await Promise.resolve()
+        vi.advanceTimersByTime(ACTIVE_TASK_POLL_MS * ACTIVE_TASK_GONE_POLLS)
+        await Promise.resolve()
+      })
+
+      expect(screen.getAllByText(/This turn stopped before it finished/).length).toBeGreaterThan(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
