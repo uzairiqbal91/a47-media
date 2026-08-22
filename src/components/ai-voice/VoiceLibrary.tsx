@@ -22,6 +22,7 @@ export interface VoiceLibraryProps {
   pendingClones: Array<{ id: string; name: string }>
   availableCredits?: number | null
   activeCloneId: string | null
+  autoSelectCloneId?: string | null
   onSelect(id: string): void
   onCreate(name?: string): void
   onChanged(): Promise<VoiceLibraryRefreshResult>
@@ -161,6 +162,7 @@ export function VoiceLibrary({
   pendingClones,
   availableCredits = null,
   activeCloneId,
+  autoSelectCloneId = null,
   onSelect,
   onCreate,
   onChanged,
@@ -506,11 +508,14 @@ export function VoiceLibrary({
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium text-foreground">{pending.name}</p>
-                <p className="text-xs text-muted-foreground">
+                <p role="status" className="text-xs text-muted-foreground">
                   {pollExhaustedIds.has(pending.id)
                     ? 'Still working. Check again now, or we will continue when this page is visible.'
-                    : 'Starting voice creation…'}
+                    : 'Preparing your voice · Usually ready in under a minute.'}
                 </p>
+                {autoSelectCloneId === pending.id && (
+                  <p className="text-xs text-muted-foreground">It will be selected automatically when ready.</p>
+                )}
                 {pollExhaustedIds.has(pending.id) && (
                   <Button
                     type="button"
@@ -538,13 +543,16 @@ export function VoiceLibrary({
                   <p className="break-words text-sm font-medium text-foreground">{voice.name}</p>
                   {voice.status === 'registering' && (
                     <>
-                      <p role={voice.requiresStatusRefresh ? 'status' : undefined} className="text-xs text-muted-foreground">
+                      <p role={voice.requiresStatusRefresh || autoSelectCloneId === voice.id ? 'status' : undefined} className="text-xs text-muted-foreground">
                         {pollExhaustedIds.has(voice.id)
                           ? 'Still working. Check again now, or we will continue when this page is visible.'
                           : voice.requiresStatusRefresh
                             ? 'Your voice is still being prepared. We’ll make it available once it is ready.'
                             : 'Creating · Usually ready in under a minute.'}
                       </p>
+                      {autoSelectCloneId === voice.id && (
+                        <p className="text-xs text-muted-foreground">It will be selected automatically when ready.</p>
+                      )}
                       {pollExhaustedIds.has(voice.id) && (
                         <Button
                           type="button"

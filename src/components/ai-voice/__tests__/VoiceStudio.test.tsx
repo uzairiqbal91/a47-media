@@ -682,6 +682,7 @@ describe('VoiceStudio', () => {
     await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
 
     await waitFor(() => expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/still being prepared/i))
+    expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/selected automatically when ready/i)
     expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
   })
 
@@ -708,7 +709,38 @@ describe('VoiceStudio', () => {
     expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i })).toBeEnabled()
     fireEvent.change(scriptBox(), { target: { value: 'Write while the clone is processing.' } })
     expect(scriptBox()).toHaveValue('Write while the clone is processing.')
-    expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/starting voice creation/i)
+    expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/preparing your voice/i)
+  })
+
+  it('returns a submitted clone to visible My voices progress instead of the stock picker', async () => {
+    const cloneId = '11111111-1111-4111-8111-111111111111'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(cloneId)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices' && options?.method === 'POST') return new Promise(() => undefined)
+      if (url === '/api/voices') return Promise.resolve({ ok: true, status: 200, json: async () => ({ voices: [] }) })
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup()
+    await openVoicePicker()
+    expect(screen.getByRole('tab', { name: 'Stock voices' })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(screen.getByRole('button', { name: /new voice clone/i }))
+    await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+
+    expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Choose a voice' })).toBeVisible()
+    expect(screen.getByRole('tab', { name: 'My voices' })).toHaveAttribute('aria-selected', 'true')
+    const pendingCard = document.querySelector(`[data-clone-id="${cloneId}"]`)
+    expect(pendingCard).toBeVisible()
+    expect(pendingCard).toHaveTextContent(
+      /preparing your voice.*usually ready in under a minute.*selected automatically when ready/i,
+    )
+    expect(pendingCard?.querySelector('[role="status"]')).toHaveTextContent(/preparing your voice/i)
   })
 
   it('bounds an event storm to one active and one trailing refresh before a new cycle', async () => {

@@ -77,7 +77,7 @@ describe('VoiceLibrary', () => {
   it('renders a distinct local creating card', () => {
     renderLibrary([], { pendingClones: [{ id: 'clone-new', name: 'Maya' }] })
     expect(screen.getByText('Maya')).toBeVisible()
-    expect(screen.getByText(/starting voice creation/i)).toBeVisible()
+    expect(screen.getByText(/preparing your voice.*usually ready in under a minute/i)).toBeVisible()
     expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
   })
 
@@ -328,7 +328,7 @@ describe('VoiceLibrary', () => {
     })
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-    expect(document.querySelector('[data-clone-id="clone-new"]')).toHaveTextContent(/starting voice creation/i)
+    expect(document.querySelector('[data-clone-id="clone-new"]')).toHaveTextContent(/preparing your voice/i)
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
 
     expect(document.querySelector('[data-clone-id="clone-new"]')).toHaveTextContent(/ready to use/i)

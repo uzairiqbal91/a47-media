@@ -90,6 +90,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
   const [playingSample, setPlayingSample] = useState<string | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [voicePickerOpen, setVoicePickerOpen] = useState(false)
+  const [voicePickerTab, setVoicePickerTab] = useState<'mine' | 'stock'>('stock')
   const [creationOpen, setCreationOpen] = useState(false)
   const [sheetInitialName, setSheetInitialName] = useState('')
   const [pendingClones, setPendingClones] = useState<Map<string, PendingClone>>(() => new Map(
@@ -97,6 +98,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       .filter(isAmbiguousCloneLifecycle)
       .map((voice) => [voice.id, { id: voice.id, name: voice.name, seenOnServer: true }]),
   ))
+  const [autoSelectCloneId, setAutoSelectCloneId] = useState<string | null>(null)
   const sampleAudioRef = useRef<HTMLAudioElement | null>(null)
   const sampleUrlRef = useRef<string | null>(null)
   const mountedRef = useRef(true)
@@ -214,9 +216,13 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
     if (!pending) return
     const voice = nextVoices.find((item) => item.id === pending.cloneId)
     if (voice?.status === 'ready') {
-      if (selectionRevisionRef.current === pending.revision) setSelection({ type: 'clone', cloneId: voice.id })
+      if (selectionRevisionRef.current === pending.revision) {
+        setSelection({ type: 'clone', cloneId: voice.id })
+      }
+      setAutoSelectCloneId(null)
       autoSelectRef.current = null
     } else if (voice?.status === 'failed' && !isAmbiguousCloneLifecycle(voice)) {
+      setAutoSelectCloneId(null)
       autoSelectRef.current = null
     }
   }, [])
@@ -305,11 +311,15 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
 
   const selectStock = (voice: VoiceWithSample) => {
     selectionRevisionRef.current += 1
+    autoSelectRef.current = null
+    setAutoSelectCloneId(null)
     setSelection({ type: 'stock', model: stockVoiceModelId(voice), voiceId: voice.id })
   }
 
   const selectClone = (cloneId: string) => {
     selectionRevisionRef.current += 1
+    autoSelectRef.current = null
+    setAutoSelectCloneId(null)
     setSelection({ type: 'clone', cloneId })
   }
 
@@ -410,6 +420,10 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       seenOnServer: false,
     }))
     autoSelectRef.current = { cloneId: attempt.cloneId, revision: selectionRevisionRef.current }
+    setAutoSelectCloneId(attempt.cloneId)
+    setVoicePickerTab('mine')
+    setVoicePickerOpen(true)
+    if (isPhone) setCreationOpen(true)
   }
 
   const handleCreated = (voice: StudioClonedVoice) => {
@@ -442,7 +456,10 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
         return next
       })
     }
-    if (result.outcome === 'definitive-failure') autoSelectRef.current = null
+    if (result.outcome === 'definitive-failure' && autoSelectRef.current?.cloneId === result.cloneId) {
+      autoSelectRef.current = null
+      setAutoSelectCloneId(null)
+    }
     void refreshCredits()
     void refreshVoices()
   }
@@ -505,6 +522,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       pendingClones={pendingCloneList}
       availableCredits={availableCredits}
       activeCloneId={selection.type === 'clone' ? selection.cloneId : null}
+      autoSelectCloneId={autoSelectCloneId}
       onSelect={(cloneId) => {
         selectClone(cloneId)
         setVoicePickerOpen(false)
@@ -604,7 +622,12 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
         <Plus className="mr-2 h-4 w-4" aria-hidden="true" /> New voice clone — {VOICE_CLONE_COST} credits
       </Button>
 
-      <Tabs defaultValue={selection.type === 'clone' ? 'mine' : 'stock'}>
+      <Tabs
+        value={voicePickerTab}
+        onValueChange={(value) => {
+          if (value === 'mine' || value === 'stock') setVoicePickerTab(value)
+        }}
+      >
         <TabsList className="grid w-full grid-cols-2">
           <TabsTrigger value="mine">My voices</TabsTrigger>
           <TabsTrigger value="stock">Stock voices</TabsTrigger>

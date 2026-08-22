@@ -30,7 +30,8 @@ export function NotificationBell() {
         }
       } catch (error) {
         if ((error as Error).name === 'AbortError') return
-        console.error('Failed to fetch notifications:', error)
+        // This is a background refresh. A later poll or visibility change retries it,
+        // so a transient connection loss must not surface as an application error.
       }
     }
 
