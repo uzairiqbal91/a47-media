@@ -11,6 +11,31 @@ export const VOICE_CLONE_PROVIDER_SUCCEEDED_MARKER = 'provider_registration_succ
 export const VOICE_CLONE_DEBIT_CONFIRMED_MARKER = 'voice_clone_debit_confirmed'
 export const VOICE_CLONE_CREDIT_RECONCILIATION_MARKER = 'credit_indeterminate'
 
+export const QWEN_AUDIO_CLONE_LANGUAGES = [
+  { code: 'ar', label: 'Arabic' },
+  { code: 'zh', label: 'Chinese' },
+  { code: 'en', label: 'English' },
+  { code: 'fil', label: 'Filipino' },
+  { code: 'fr', label: 'French' },
+  { code: 'de', label: 'German' },
+  { code: 'id', label: 'Indonesian' },
+  { code: 'it', label: 'Italian' },
+  { code: 'ja', label: 'Japanese' },
+  { code: 'ko', label: 'Korean' },
+  { code: 'ms', label: 'Bahasa Melayu' },
+  { code: 'pt', label: 'Portuguese' },
+  { code: 'ru', label: 'Russian' },
+  { code: 'es', label: 'Spanish' },
+  { code: 'th', label: 'Thai' },
+  { code: 'vi', label: 'Vietnamese' },
+] as const
+
+export type QwenAudioCloneLanguage = (typeof QWEN_AUDIO_CLONE_LANGUAGES)[number]['code']
+
+export function isQwenAudioCloneLanguage(value: unknown): value is QwenAudioCloneLanguage {
+  return QWEN_AUDIO_CLONE_LANGUAGES.some((language) => language.code === value)
+}
+
 export type VoiceCloneProviderAdapter = 'qwen_tts_legacy' | 'qwen_audio'
 export type VoiceCloneProviderStatus = 'deploying' | 'ok' | 'rejected' | 'unknown'
 

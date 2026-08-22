@@ -62,7 +62,7 @@ describe('voice clone storage deletion', () => {
     })).resolves.toBe('https://project.supabase.co/storage/v1/object/sign/voice-clone-samples/user-1/clones/clone-1/original.mp3?token=token')
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://project.supabase.co/storage/v1/object/sign/voice-clone-samples/user-1%2Fclones%2Fclone-1%2Foriginal.mp3',
+      'https://project.supabase.co/storage/v1/object/sign/voice-clone-samples/user-1/clones/clone-1/original.mp3',
       expect.objectContaining({
         method: 'POST',
         body: JSON.stringify({ expiresIn: 600 }),

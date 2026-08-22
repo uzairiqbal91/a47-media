@@ -31,8 +31,9 @@ export async function createVoiceCloneProviderSignedUrl(
   if (!supabaseUrl || !serviceKey) throw new Error('Supabase storage signing is not configured')
 
   const storageUrl = `${supabaseUrl.replace(/\/$/, '')}/storage/v1`
+  const encodedObjectPath = clone.ref_audio_path.split('/').map(encodeURIComponent).join('/')
   const response = await fetch(
-    `${storageUrl}/object/sign/${encodeURIComponent(clone.ref_audio_bucket)}/${encodeURIComponent(clone.ref_audio_path)}`,
+    `${storageUrl}/object/sign/${encodeURIComponent(clone.ref_audio_bucket)}/${encodedObjectPath}`,
     {
       method: 'POST',
       headers: {

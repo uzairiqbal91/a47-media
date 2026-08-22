@@ -20,6 +20,9 @@ import {
   VOICE_CLONE_MAX_BYTES,
   VOICE_CLONE_MAX_SECONDS,
   VOICE_CLONE_MIN_SECONDS,
+  QWEN_AUDIO_CLONE_LANGUAGES,
+  isQwenAudioCloneLanguage,
+  type QwenAudioCloneLanguage,
   type StudioClonedVoice,
 } from '@/lib/ai/voice-clones'
 import { inspectBrowserVoiceSample, normalizeBrowserVoiceSample } from '@/lib/audio/browser-pcm-wav'
@@ -35,7 +38,7 @@ interface RetainedAttempt {
   name: string
   file: File
   transcript: string
-  languageHint: 'en' | 'ms'
+  languageHint: QwenAudioCloneLanguage
   durationSeconds: number | null
 }
 
@@ -190,7 +193,7 @@ export function VoiceCloneSheet({
   const [name, setName] = useState(initialName)
   const [sample, setSample] = useState<Sample | null>(null)
   const [transcript, setTranscript] = useState('')
-  const [languageHint, setLanguageHint] = useState<'en' | 'ms' | ''>('')
+  const [languageHint, setLanguageHint] = useState<QwenAudioCloneLanguage | ''>('')
   const [error, setError] = useState<string | null>(null)
   const [isRecording, setIsRecording] = useState(false)
   const [recordingDuration, setRecordingDuration] = useState(0)
@@ -521,7 +524,7 @@ export function VoiceCloneSheet({
       setError('Use a transcript that is 5,000 characters or fewer.')
       return
     }
-    if (languageHint !== 'en' && languageHint !== 'ms') {
+    if (!isQwenAudioCloneLanguage(languageHint)) {
       setError('Choose the language spoken in this recording.')
       return
     }
@@ -741,15 +744,16 @@ export function VoiceCloneSheet({
                   disabled={retainedAttempt !== null}
                   onChange={(event) => {
                     const value = event.target.value
-                    setLanguageHint(value === 'en' || value === 'ms' ? value : '')
+                    setLanguageHint(isQwenAudioCloneLanguage(value) ? value : '')
                     setError(null)
                   }}
                   aria-describedby="clone-sample-language-help"
                   className="flex min-h-[44px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <option value="" disabled>Choose a language</option>
-                  <option value="en">English</option>
-                  <option value="ms">Bahasa Melayu</option>
+                  {QWEN_AUDIO_CLONE_LANGUAGES.map((language) => (
+                    <option key={language.code} value={language.code}>{language.label}</option>
+                  ))}
                 </select>
               </div>
 

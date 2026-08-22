@@ -458,6 +458,21 @@ describe('POST /api/voices', () => {
     })
   })
 
+  it('accepts Arabic for Qwen-Audio cloning', async () => {
+    process.env.QWEN_AUDIO_VOICE_CLONING_ENABLED = 'true'
+    mockRegisterQwenAudio.mockResolvedValueOnce({
+      voiceId: 'qwen-provider-secret',
+      model: 'qwen-audio-3.0-tts-flash',
+      status: 'ok',
+      requestId: 'qwen-request-secret',
+    })
+
+    const response = await POST(cloneRequest({ languageHint: 'ar' }))
+
+    expect(response.status).toBe(200)
+    expect(mockRegisterQwenAudio).toHaveBeenCalledWith(expect.objectContaining({ languageHint: 'ar' }))
+  })
+
   it('finishes an existing legacy registration with its stored adapter after the flag turns on', async () => {
     process.env.QWEN_AUDIO_VOICE_CLONING_ENABLED = 'true'
     const path = `${USER_ID}/clones/${CLONE_ID}/original.mp3`
@@ -485,10 +500,10 @@ describe('POST /api/voices', () => {
       error_message: 'voice_clone_creation_started',
     }))
 
-    const response = await POST(cloneRequest({ languageHint: 'fr' }))
+    const response = await POST(cloneRequest({ languageHint: 'hi' }))
 
     expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'Language must be English or Bahasa Melayu' })
+    expect(await response.json()).toEqual({ error: 'Choose a supported sample language' })
     expect(mockReserve).not.toHaveBeenCalled()
     expect(mockRpc).not.toHaveBeenCalledWith('claim_voice_clone_provider_attempt', expect.anything())
     expect(mockRegisterQwenAudio).not.toHaveBeenCalled()

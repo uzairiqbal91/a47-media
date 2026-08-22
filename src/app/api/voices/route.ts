@@ -8,6 +8,7 @@ import { registerQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clon
 import {
   deriveCloneProviderName,
   deriveQwenAudioClonePrefix,
+  isQwenAudioCloneLanguage,
   isQwenAudioCloneCreationEnabled,
   mapStudioClonedVoice,
   VOICE_CLONE_COST,
@@ -17,6 +18,7 @@ import {
   VOICE_CLONE_PROVIDER_SUCCEEDED_MARKER,
   VOICE_CLONE_SAMPLE_UPLOAD_MARKER,
   type StudioClonedVoiceServerRow,
+  type QwenAudioCloneLanguage,
   type VoiceCloneProviderAdapter,
   type VoiceCloneProviderStatus,
 } from '@/lib/ai/voice-clones'
@@ -261,8 +263,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Could not create voice' }, { status: 500 })
   }
   if (!row) {
-    if (requestedAdapter === 'qwen_audio' && languageHint !== 'en' && languageHint !== 'ms') {
-      return NextResponse.json({ error: 'Language must be English or Bahasa Melayu' }, { status: 400 })
+    if (requestedAdapter === 'qwen_audio' && !isQwenAudioCloneLanguage(languageHint)) {
+      return NextResponse.json({ error: 'Choose a supported sample language' }, { status: 400 })
     }
     const created = await service.from('cloned_voices').insert({
       id: cloneId,
@@ -293,8 +295,8 @@ export async function POST(request: Request) {
   }
   // Retries must obey the adapter already persisted on the clone, not today's
   // creation flag. Validate before reserving or durably claiming provider work.
-  if (row.provider_adapter === 'qwen_audio' && languageHint !== 'en' && languageHint !== 'ms') {
-    return NextResponse.json({ error: 'Language must be English or Bahasa Melayu' }, { status: 400 })
+  if (row.provider_adapter === 'qwen_audio' && !isQwenAudioCloneLanguage(languageHint)) {
+    return NextResponse.json({ error: 'Choose a supported sample language' }, { status: 400 })
   }
 
   // This is a temporary hold, not the final charge. It is the first external-effect
@@ -419,7 +421,7 @@ export async function POST(request: Request) {
           const enrolled = await registerQwenAudioVoice({
             signedAudioUrl,
             prefix: row.preferred_name,
-            languageHint: languageHint as 'en' | 'ms',
+            languageHint: languageHint as QwenAudioCloneLanguage,
             deadlineMs,
           })
           registration = {

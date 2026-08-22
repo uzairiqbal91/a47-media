@@ -533,6 +533,19 @@ describe('VoiceCloneSheet create contract', () => {
     expect(form.get('languageHint')).toBe('ms')
   })
 
+  it('offers Arabic and sends its Qwen-Audio language hint', async () => {
+    const user = userEvent.setup()
+    renderSheet()
+    await goToReview(user)
+
+    const language = screen.getByLabelText('Language spoken in this recording')
+    await user.selectOptions(language, 'ar')
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
+
+    const form = vi.mocked(fetch).mock.calls[0]?.[1]?.body as FormData
+    expect(form.get('languageHint')).toBe('ar')
+  })
+
   it('submits the measured duration for a browser recording', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })

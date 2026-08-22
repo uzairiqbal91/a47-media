@@ -5,7 +5,7 @@ import {
   type DashScopeVoiceErrorCode,
   type SynthesizeResult,
 } from './dashscope-tts'
-import type { VoiceCloneProviderStatus } from './voice-clones'
+import type { QwenAudioCloneLanguage, VoiceCloneProviderStatus } from './voice-clones'
 
 const DEFAULT_DASHSCOPE_BASE_URL = 'https://dashscope-intl.aliyuncs.com/api/v1'
 const QWEN_AUDIO_TTS_MODEL = 'qwen-audio-3.0-tts-flash' as const
@@ -257,7 +257,7 @@ function prepareApprovedQwenAudioOutputUrl(value: string, approvedHost: string):
 export async function registerQwenAudioVoice(options: {
   signedAudioUrl: string
   prefix: string
-  languageHint: 'en' | 'ms'
+  languageHint: QwenAudioCloneLanguage
   deadlineMs: number
 }): Promise<QwenAudioRegistration> {
   if (!PREFIX_PATTERN.test(options.prefix)) {
