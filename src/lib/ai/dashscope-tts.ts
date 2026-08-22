@@ -256,8 +256,10 @@ export async function synthesizeCloneSpeech(options: {
   model?: string
   /** Optional absolute deadline shared by every fetch and caller-owned chunk. */
   deadlineMs?: number
+  /** Adapter-specific output URL policy. Omitted by legacy callers to preserve their behavior. */
+  isAudioUrlAllowed?: (url: string) => boolean
 }): Promise<SynthesizeResult> {
-  const { text, dashscopeVoiceId, model = CLONE_TTS_MODEL, deadlineMs } = options
+  const { text, dashscopeVoiceId, model = CLONE_TTS_MODEL, deadlineMs, isAudioUrlAllowed } = options
 
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
@@ -272,7 +274,7 @@ export async function synthesizeCloneSpeech(options: {
     },
   }
 
-  return synthesizeTTS(requestBody, apiKey, deadlineMs)
+  return synthesizeTTS(requestBody, apiKey, deadlineMs, isAudioUrlAllowed)
 }
 
 /**
@@ -316,6 +318,7 @@ async function synthesizeTTS(
   requestBody: Record<string, unknown>,
   apiKey: string,
   deadlineMs?: number,
+  isAudioUrlAllowed?: (url: string) => boolean,
 ): Promise<SynthesizeResult> {
   let lastError: Error | null = null
 
@@ -370,6 +373,13 @@ async function synthesizeTTS(
         throw new DashScopeTtsRequestError('DashScope response missing audio URL', rejectionMetadata('synthesis-response', response.status, JSON.stringify(data)))
       }
 
+      if (isAudioUrlAllowed && !isAudioUrlAllowed(audioUrl)) {
+        throw new DashScopeVoiceCloneError(
+          'PROVIDER',
+          'DashScope returned an unapproved voice audio URL.',
+        )
+      }
+
       // Download the WAV binary immediately before URL expires
       const downloadSignal = deadlineSignal()
       let audioResponse: Response
@@ -400,6 +410,7 @@ async function synthesizeTTS(
         requestId: data.request_id || '',
       }
     } catch (error) {
+      if (error instanceof DashScopeVoiceCloneError) throw error
       const errorName = typeof error === 'object' && error !== null && 'name' in error
         ? String(error.name)
         : ''

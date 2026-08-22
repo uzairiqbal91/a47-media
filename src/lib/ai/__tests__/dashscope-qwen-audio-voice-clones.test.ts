@@ -46,6 +46,7 @@ describe('Qwen-Audio voice clone adapter', () => {
   beforeEach(() => {
     vi.stubEnv('DASHSCOPE_API_KEY', 'test-key')
     vi.stubEnv('DASHSCOPE_BASE_URL', BASE_URL)
+    vi.stubEnv('DASHSCOPE_QWEN_AUDIO_OUTPUT_HOST', 'audio.example')
   })
 
   afterEach(() => {
@@ -175,6 +176,15 @@ describe('Qwen-Audio voice clone adapter', () => {
     expect(String(error)).not.toContain(privateUrl)
   })
 
+  it.each([null, [], 'invalid'])('rejects a successful non-object provider response safely', async (body) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(body)))
+
+    await expect(queryQwenAudioVoice({ voiceId: 'voice-1' })).rejects.toMatchObject({
+      code: 'PROVIDER',
+      message: 'DashScope voice status query returned an invalid response.',
+    })
+  })
+
   it('uses the configured Singapore base URL and rejects a non-provider host', async () => {
     vi.stubEnv('DASHSCOPE_BASE_URL', 'https://untrusted.example/api/v1')
     const fetchMock = vi.fn()
@@ -220,6 +230,51 @@ describe('Qwen-Audio voice clone adapter', () => {
     await expect(synthesizeQwenAudioCloneSpeech({ text: 'Hello', voiceId: 'voice-1' }))
       .rejects.toMatchObject({ code: 'PROVIDER', message: 'DashScope returned incompatible voice audio.' })
   })
+
+  it('rejects an unapproved Qwen-Audio output host before fetching the provider URL', async () => {
+    const unapprovedUrl = 'https://unapproved.example/private/result.wav?token=provider-secret'
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      output: { audio: { url: unapprovedUrl } },
+      request_id: 'request-synthesis-unapproved',
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const error = await synthesizeQwenAudioCloneSpeech({
+      text: 'Hello',
+      voiceId: 'voice-1',
+      deadlineMs: Date.now() + 30_000,
+    }).catch((caught: unknown) => caught)
+
+    expect(error).toMatchObject({
+      code: 'PROVIDER',
+      message: 'DashScope returned an unapproved voice audio URL.',
+    })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(String(error)).not.toContain(unapprovedUrl)
+  })
+
+  it('requires an exact configured Qwen-Audio output host before synthesis starts', async () => {
+    vi.stubEnv('DASHSCOPE_QWEN_AUDIO_OUTPUT_HOST', '')
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeQwenAudioCloneSpeech({ text: 'Hello', voiceId: 'voice-1' }))
+      .rejects.toMatchObject({ code: 'CONFIG', providerRequestStarted: false })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['*.aliyuncs.com', '127.0.0.1', 'audio..example'])(
+    'rejects non-exact or non-DNS output host configuration %s',
+    async (configuredHost) => {
+      vi.stubEnv('DASHSCOPE_QWEN_AUDIO_OUTPUT_HOST', configuredHost)
+      const fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+
+      await expect(synthesizeQwenAudioCloneSpeech({ text: 'Hello', voiceId: 'voice-1' }))
+        .rejects.toMatchObject({ code: 'CONFIG', providerRequestStarted: false })
+      expect(fetchMock).not.toHaveBeenCalled()
+    },
+  )
 
   it('dispatches deletion and synthesis through the selected adapter', async () => {
     const audio = pcmWav()

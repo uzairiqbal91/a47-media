@@ -13,6 +13,7 @@ const VOICE_ENROLLMENT_MODEL = 'voice-enrollment'
 const DEFAULT_QUERY_TIMEOUT_MS = 30_000
 const PREFIX_PATTERN = /^[A-Za-z0-9]{10}$/
 const WORKSPACE_SINGAPORE_HOST_PATTERN = /^[A-Za-z0-9-]+\.ap-southeast-1\.maas\.aliyuncs\.com$/
+const EXACT_DNS_HOST_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 
 export interface QwenAudioRegistration {
   voiceId: string
@@ -28,6 +29,10 @@ interface ProviderResponse {
 
 function providerRequestId(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function qwenAudioConfiguration(): { apiKey: string; customizationEndpoint: string } {
@@ -158,13 +163,68 @@ async function postVoiceManagement(
   }
 
   try {
-    return await response.json() as ProviderResponse
+    const data: unknown = await response.json()
+    if (!isRecord(data)) throw new Error('invalid response shape')
+    return data as ProviderResponse
   } catch {
     throw new DashScopeVoiceCloneError(
       'PROVIDER',
       `DashScope voice ${options.operation} returned an invalid response.`,
       response.status,
     )
+  }
+}
+
+function configuredQwenAudioOutputHost(): string {
+  const host = process.env.DASHSCOPE_QWEN_AUDIO_OUTPUT_HOST?.trim().toLowerCase()
+  if (!host) {
+    throw new DashScopeVoiceCloneError(
+      'CONFIG',
+      'DASHSCOPE_QWEN_AUDIO_OUTPUT_HOST is not configured.',
+      undefined,
+      false,
+    )
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(`https://${host}`)
+  } catch {
+    throw new DashScopeVoiceCloneError(
+      'CONFIG',
+      'DASHSCOPE_QWEN_AUDIO_OUTPUT_HOST is invalid.',
+      undefined,
+      false,
+    )
+  }
+  if (
+    !EXACT_DNS_HOST_PATTERN.test(host)
+    || parsed.hostname !== host
+    || parsed.port !== ''
+    || parsed.pathname !== '/'
+    || parsed.search !== ''
+    || parsed.hash !== ''
+  ) {
+    throw new DashScopeVoiceCloneError(
+      'CONFIG',
+      'DASHSCOPE_QWEN_AUDIO_OUTPUT_HOST must be one exact hostname.',
+      undefined,
+      false,
+    )
+  }
+  return host
+}
+
+function isApprovedQwenAudioOutputUrl(value: string, approvedHost: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:'
+      && url.hostname === approvedHost
+      && url.username === ''
+      && url.password === ''
+      && url.port === ''
+  } catch {
+    return false
   }
 }
 
@@ -289,11 +349,13 @@ export async function synthesizeQwenAudioCloneSpeech(options: {
   voiceId: string
   deadlineMs?: number
 }): Promise<SynthesizeResult> {
+  const approvedOutputHost = configuredQwenAudioOutputHost()
   const result = await synthesizeCloneSpeech({
     text: options.text,
     dashscopeVoiceId: options.voiceId,
     model: QWEN_AUDIO_TTS_MODEL,
     deadlineMs: options.deadlineMs,
+    isAudioUrlAllowed: (url) => isApprovedQwenAudioOutputUrl(url, approvedOutputHost),
   })
 
   try {
