@@ -13,6 +13,17 @@ import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 const creditState = vi.hoisted(() => ({ balance: null as number | null }))
 const viewportState = vi.hoisted(() => ({ isPhone: false }))
+const audioSampleMocks = vi.hoisted(() => ({
+  inspect: vi.fn(async () => ({ durationSeconds: 16 })),
+  normalize: vi.fn(async (file: File) => ({
+    file: new File([file], 'recording.wav', { type: 'audio/wav' }),
+    durationSeconds: 16,
+  })),
+}))
+vi.mock('@/lib/audio/browser-pcm-wav', () => ({
+  inspectBrowserVoiceSample: audioSampleMocks.inspect,
+  normalizeBrowserVoiceSample: audioSampleMocks.normalize,
+}))
 vi.mock('@/components/credits/CreditBalanceProvider', () => ({
   useCreditBalance: () => ({ balance: creditState.balance, refresh: vi.fn() }),
 }))
@@ -88,6 +99,11 @@ describe('VoiceStudio', () => {
     creditState.balance = null
     viewportState.isPhone = false
     vi.stubGlobal('fetch', vi.fn())
+    audioSampleMocks.inspect.mockResolvedValue({ durationSeconds: 16 })
+    audioSampleMocks.normalize.mockImplementation(async (file: File) => ({
+      file: new File([file], 'recording.wav', { type: 'audio/wav' }),
+      durationSeconds: 16,
+    }))
   })
 
   it('separates the desktop composer from the voiceover library', () => {

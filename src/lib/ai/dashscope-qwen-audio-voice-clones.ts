@@ -14,6 +14,7 @@ const DEFAULT_QUERY_TIMEOUT_MS = 30_000
 const PREFIX_PATTERN = /^[A-Za-z0-9]{10}$/
 const WORKSPACE_SINGAPORE_HOST_PATTERN = /^[A-Za-z0-9-]+\.ap-southeast-1\.maas\.aliyuncs\.com$/
 const EXACT_DNS_HOST_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const PROVIDER_METADATA_PATTERN = /^[A-Za-z0-9_.-]{1,100}$/
 
 export interface QwenAudioRegistration {
   voiceId: string
@@ -31,11 +32,19 @@ function providerRequestId(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+function safeProviderMetadata(value: unknown): string | undefined {
+  return typeof value === 'string' && PROVIDER_METADATA_PATTERN.test(value) ? value : undefined
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function qwenAudioConfiguration(): { apiKey: string; customizationEndpoint: string } {
+function qwenAudioConfiguration(): {
+  apiKey: string
+  customizationEndpoint: string
+  speechSynthesisEndpoint: string
+} {
   const apiKey = process.env.DASHSCOPE_API_KEY
   if (!apiKey) {
     throw new DashScopeVoiceCloneError(
@@ -81,6 +90,7 @@ function qwenAudioConfiguration(): { apiKey: string; customizationEndpoint: stri
   return {
     apiKey,
     customizationEndpoint: `${baseUrl.origin}${basePath}/services/audio/tts/customization`,
+    speechSynthesisEndpoint: `${baseUrl.origin}${basePath}/services/audio/tts/SpeechSynthesizer`,
   }
 }
 
@@ -153,12 +163,23 @@ async function postVoiceManagement(
   if (!response.ok) {
     const body = await response.text().catch(() => '')
     let providerCode: unknown
-    try { providerCode = JSON.parse(body)?.code } catch { /* no structured code */ }
+    let requestId: unknown
+    try {
+      const parsed = JSON.parse(body)
+      providerCode = parsed?.code
+      requestId = parsed?.request_id
+    } catch { /* no structured metadata */ }
     const code = providerErrorCode(response.status, providerCode)
     throw new DashScopeVoiceCloneError(
       code,
       providerErrorMessage(code, options.operation),
       response.status,
+      true,
+      undefined,
+      {
+        providerCode: safeProviderMetadata(providerCode),
+        requestId: safeProviderMetadata(requestId),
+      },
     )
   }
 
@@ -215,16 +236,21 @@ function configuredQwenAudioOutputHost(): string {
   return host
 }
 
-function isApprovedQwenAudioOutputUrl(value: string, approvedHost: string): boolean {
+function prepareApprovedQwenAudioOutputUrl(value: string, approvedHost: string): string | null {
   try {
     const url = new URL(value)
-    return url.protocol === 'https:'
-      && url.hostname === approvedHost
-      && url.username === ''
-      && url.password === ''
-      && url.port === ''
+    if (
+      (url.protocol !== 'http:' && url.protocol !== 'https:')
+      || url.hostname !== approvedHost
+      || url.username !== ''
+      || url.password !== ''
+      || url.port !== ''
+      || url.hash !== ''
+    ) return null
+    url.protocol = 'https:'
+    return url.toString()
   } catch {
-    return false
+    return null
   }
 }
 
@@ -275,6 +301,9 @@ export async function registerQwenAudioVoice(options: {
       prefix: options.prefix,
       url: options.signedAudioUrl,
       language_hints: [options.languageHint],
+      max_prompt_audio_length: 20,
+      enable_preprocess: true,
+      enable_volume_normalization: 'false',
     },
   }, { operation: 'registration', deadlineMs: options.deadlineMs })
 
@@ -350,12 +379,16 @@ export async function synthesizeQwenAudioCloneSpeech(options: {
   deadlineMs?: number
 }): Promise<SynthesizeResult> {
   const approvedOutputHost = configuredQwenAudioOutputHost()
+  const { speechSynthesisEndpoint } = qwenAudioConfiguration()
   const result = await synthesizeCloneSpeech({
     text: options.text,
     dashscopeVoiceId: options.voiceId,
     model: QWEN_AUDIO_TTS_MODEL,
     deadlineMs: options.deadlineMs,
-    isAudioUrlAllowed: (url) => isApprovedQwenAudioOutputUrl(url, approvedOutputHost),
+    endpoint: speechSynthesisEndpoint,
+    format: 'wav',
+    sampleRate: 24_000,
+    prepareAudioUrl: (url) => prepareApprovedQwenAudioOutputUrl(url, approvedOutputHost),
   })
 
   try {

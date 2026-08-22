@@ -22,12 +22,13 @@ import {
   VOICE_CLONE_MIN_SECONDS,
   type StudioClonedVoice,
 } from '@/lib/ai/voice-clones'
+import { inspectBrowserVoiceSample, normalizeBrowserVoiceSample } from '@/lib/audio/browser-pcm-wav'
 
 type CloneStep = 'name' | 'capture' | 'review'
 
 type Sample =
   | { source: 'recording'; file: File; durationSeconds: number; previewUrl: string }
-  | { source: 'upload'; file: File; durationSeconds: null; previewUrl: string }
+  | { source: 'upload'; file: File; durationSeconds: number; previewUrl: string }
 
 interface RetainedAttempt {
   cloneId: string
@@ -395,7 +396,7 @@ export function VoiceCloneSheet({
     recorder.ondataavailable = (event) => {
       if (epoch === captureEpochRef.current && event.data.size > 0) chunksRef.current.push(event.data)
     }
-    recorder.onstop = () => {
+    recorder.onstop = async () => {
       if (streamRef.current === stream) streamRef.current = null
       stream.getTracks().forEach((track) => track.stop())
       if (recorderRef.current === recorder) recorderRef.current = null
@@ -416,11 +417,14 @@ export function VoiceCloneSheet({
       const blob = new Blob(chunksRef.current, { type: mimeType })
       chunksRef.current = []
       const file = new File([blob], `recording.${recordingExtension(mimeType)}`, { type: mimeType })
-      const previewUrl = URL.createObjectURL(file)
-      previewUrlRef.current = previewUrl
-      setSample({ source: 'recording', file, durationSeconds, previewUrl })
-      setError(null)
-      setStep('review')
+      try {
+        const prepared = await normalizeBrowserVoiceSample(file)
+        if (epoch !== captureEpochRef.current) return
+        acceptSample({ source: 'recording', file: prepared.file, durationSeconds: prepared.durationSeconds })
+      } catch (sampleError) {
+        if (epoch !== captureEpochRef.current) return
+        setError(sampleError instanceof Error ? sampleError.message : 'This recording could not be prepared. Try again or upload a file.')
+      }
     }
     recorder.onerror = () => {
       if (epoch !== captureEpochRef.current) return
@@ -448,7 +452,7 @@ export function VoiceCloneSheet({
     }, 1000)
   }
 
-  const selectUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const selectUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const selected = event.target.files?.[0]
     if (!selected) return
     if (selected.size === 0) {
@@ -467,7 +471,18 @@ export function VoiceCloneSheet({
       event.target.value = ''
       return
     }
-    acceptSample({ source: 'upload', file: normalized, durationSeconds: null })
+    const epoch = ++captureEpochRef.current
+    try {
+      const prepared = extensionOf(normalized.name) === 'webm'
+        ? await normalizeBrowserVoiceSample(normalized)
+        : { file: normalized, ...(await inspectBrowserVoiceSample(normalized)) }
+      if (epoch !== captureEpochRef.current) return
+      acceptSample({ source: 'upload', file: prepared.file, durationSeconds: prepared.durationSeconds })
+    } catch (sampleError) {
+      if (epoch !== captureEpochRef.current) return
+      setError(sampleError instanceof Error ? sampleError.message : 'This audio file could not be prepared. Try another sample.')
+      event.target.value = ''
+    }
   }
 
   const playOrPause = async () => {

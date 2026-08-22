@@ -88,6 +88,9 @@ describe('Qwen-Audio voice clone adapter', () => {
             prefix: 'a47Ab12Cd3',
             url: 'https://storage.example/sample.wav?token=private-token',
             language_hints: ['ms'],
+            max_prompt_audio_length: 20,
+            enable_preprocess: true,
+            enable_volume_normalization: 'false',
           },
         }),
       }),
@@ -155,9 +158,33 @@ describe('Qwen-Audio voice clone adapter', () => {
       deadlineMs: Date.now() + 30_000,
     }).catch((caught: unknown) => caught)
 
-    expect(error).toMatchObject({ code: 'VALIDATION', status: 400 })
+    expect(error).toMatchObject({
+      code: 'VALIDATION',
+      status: 400,
+      providerCode: 'InvalidParameter.AudioUrl',
+      requestId: 'request-error-1',
+    })
     expect(String(error)).not.toContain(privateUrl)
     expect(String(error)).not.toContain(providerMessage)
+  })
+
+  it('drops malformed provider metadata instead of reflecting it into diagnostics', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      code: 'Invalid Parameter: https://private.example/token',
+      message: 'private provider detail',
+      request_id: 'request/id?secret=true',
+    }, 400)))
+
+    const error = await registerQwenAudioVoice({
+      signedAudioUrl: 'https://storage.example/sample.wav?token=private-token',
+      prefix: 'a47Ab12Cd3',
+      languageHint: 'en',
+      deadlineMs: Date.now() + 30_000,
+    }).catch((caught: unknown) => caught)
+
+    expect(error).toMatchObject({ code: 'VALIDATION', providerCode: undefined, requestId: undefined })
+    expect(String(error)).not.toContain('private provider detail')
+    expect(String(error)).not.toContain('private.example')
   })
 
   it('does not retain raw transport failures that could contain a signed URL', async () => {
@@ -197,22 +224,35 @@ describe('Qwen-Audio voice clone adapter', () => {
 
   it('returns only a valid PCM WAV from Qwen-Audio synthesis', async () => {
     const audio = pcmWav()
-    vi.stubGlobal('fetch', vi.fn()
+    const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({
-        output: { audio: { url: 'https://audio.example/result.wav' } },
+        output: { audio: { url: 'http://audio.example/result.wav?token=private' } },
         request_id: 'request-synthesis-1',
       }))
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
         arrayBuffer: async () => audio,
-      } as Response))
+      } as Response)
+    vi.stubGlobal('fetch', fetchMock)
 
     await expect(synthesizeQwenAudioCloneSpeech({
       text: 'Selamat pagi',
       voiceId: 'voice-1',
       deadlineMs: Date.now() + 30_000,
     })).resolves.toEqual({ audioBuffer: audio, requestId: 'request-synthesis-1' })
+
+    expect(fetchMock.mock.calls[0][0]).toBe(`${BASE_URL}/services/audio/tts/SpeechSynthesizer`)
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      model: 'qwen-audio-3.0-tts-flash',
+      input: {
+        text: 'Selamat pagi',
+        voice: 'voice-1',
+        format: 'wav',
+        sample_rate: 24_000,
+      },
+    })
+    expect(fetchMock.mock.calls[1][0]).toBe('https://audio.example/result.wav?token=private')
   })
 
   it('rejects provider audio that is not compatible with the Voice Studio WAV contract', async () => {
@@ -251,6 +291,23 @@ describe('Qwen-Audio voice clone adapter', () => {
     })
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(String(error)).not.toContain(unapprovedUrl)
+  })
+
+  it.each([
+    'https://user:pass@audio.example/result.wav',
+    'https://audio.example:8443/result.wav',
+    'ftp://audio.example/result.wav',
+    'https://audio.example.evil.test/result.wav',
+  ])('rejects unsafe Qwen-Audio output URL %s before download', async (unsafeUrl) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({
+      output: { audio: { url: unsafeUrl } },
+      request_id: 'request-synthesis-unsafe',
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(synthesizeQwenAudioCloneSpeech({ text: 'Hello', voiceId: 'voice-1' }))
+      .rejects.toMatchObject({ code: 'PROVIDER', message: 'DashScope returned an unapproved voice audio URL.' })
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 
   it('requires an exact configured Qwen-Audio output host before synthesis starts', async () => {
@@ -297,7 +354,8 @@ describe('Qwen-Audio voice clone adapter', () => {
     })
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
       model: 'qwen-audio-3.0-tts-flash',
-      input: { text: 'Hello', voice: 'voice-1' },
+      input: { text: 'Hello', voice: 'voice-1', format: 'wav', sample_rate: 24_000 },
     })
+    expect(fetchMock.mock.calls[1][0]).toBe(`${BASE_URL}/services/audio/tts/SpeechSynthesizer`)
   })
 })

@@ -500,7 +500,12 @@ describe('POST /api/voices', () => {
   })
 
   it('provider-rejected audio is cleaned up and never charged', async () => {
-    mockRegister.mockRejectedValue(Object.assign(new Error('provider rejected corrupt audio: request xyz'), { code: 'VALIDATION' }))
+    mockRegister.mockRejectedValue(Object.assign(new Error('provider rejected corrupt audio: request xyz'), {
+      code: 'VALIDATION',
+      status: 400,
+      providerCode: 'InvalidParameter.AudioUrl',
+      requestId: 'request-safe-1',
+    }))
     const response = await POST(cloneRequest())
     expect(response.status).toBe(422)
     expect(mockCommit).not.toHaveBeenCalled()
@@ -513,6 +518,12 @@ describe('POST /api/voices', () => {
     expect(body.voice).toMatchObject({ status: 'failed', creditsCharged: 0, creditsRefunded: false })
     expect(JSON.stringify(body)).not.toContain('request xyz')
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('request xyz')
+    expect(console.error).toHaveBeenCalledWith('[voices] provider registration failed', {
+      code: 'VALIDATION',
+      providerCode: 'InvalidParameter.AudioUrl',
+      requestId: 'request-safe-1',
+      status: 400,
+    })
   })
 
   it.each([

@@ -247,6 +247,9 @@ export async function POST(request: Request) {
   const mimeType = baseMime(audio.type)
   const extension = EXTENSIONS[mimeType]
   if (!extension) return NextResponse.json({ error: 'Unsupported audio format. Allowed: WAV, MP3, M4A, WEBM, AAC' }, { status: 400 })
+  if (requestedAdapter === 'qwen_audio' && !['wav', 'mp3', 'm4a'].includes(extension)) {
+    return NextResponse.json({ error: 'Unsupported audio format for the current cloning model. Allowed: WAV, MP3, M4A' }, { status: 400 })
+  }
   const duration = Number(form.get('sample_duration_seconds'))
   const displayDuration = Number.isFinite(duration) && duration > 0 && duration <= 60 ? duration : null
   const buffer = Buffer.from(await audio.arrayBuffer())
@@ -439,7 +442,18 @@ export async function POST(request: Request) {
           }
         }
       } catch (error) {
-        console.error('[voices] provider registration failed')
+        const providerError = error as {
+          code?: unknown
+          providerCode?: unknown
+          requestId?: unknown
+          status?: unknown
+        }
+        console.error('[voices] provider registration failed', {
+          code: typeof providerError.code === 'string' ? providerError.code : null,
+          providerCode: typeof providerError.providerCode === 'string' ? providerError.providerCode : null,
+          requestId: typeof providerError.requestId === 'string' ? providerError.requestId : null,
+          status: typeof providerError.status === 'number' ? providerError.status : null,
+        })
         const definite = definiteProviderFailure(error)
         if (definite) {
           const cleaned = await cleanupDefinite(service, row)
