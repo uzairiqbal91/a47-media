@@ -38,6 +38,7 @@ import {
 } from '@/lib/ai/studio-voice-synthesis'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
 import type { StudioVoiceSelection } from '@/lib/ai/voice-clones'
+import { voiceCloneConfigFromStoredRow } from '@/lib/ai/tts-provider'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { reportRefundFailure } from '@/lib/ops/report-refund-failure'
 import { reportProviderQuotaExhausted } from '@/lib/ops/report-provider-quota'
@@ -336,22 +337,19 @@ export async function POST(request: NextRequest) {
     } else {
       const { data: clone, error: cloneError } = await serviceClient
         .from('cloned_voices')
-        .select('id, name, dashscope_voice_id, dashscope_model')
+        .select('id, name, dashscope_voice_id, dashscope_model, provider_adapter')
         .eq('id', selection.cloneId)
         .eq('publisher_id', user.id)
         .eq('status', 'ready')
         .not('dashscope_voice_id', 'is', null)
         .maybeSingle()
-      if (cloneError || !clone || !clone.dashscope_voice_id) {
+      const cloneVoice = voiceCloneConfigFromStoredRow(clone)
+      if (cloneError || !clone || !cloneVoice) {
         if (cloneError) console.error('[ai-voice] owned clone lookup failed')
         return NextResponse.json({ error: CLONE_UNAVAILABLE_ERROR }, { status: 404 })
       }
-      resolvedVoice = {
-        type: 'clone',
-        dashscopeVoiceId: clone.dashscope_voice_id,
-        model: clone.dashscope_model,
-      }
-      model = clone.dashscope_model
+      resolvedVoice = cloneVoice
+      model = cloneVoice.model
       voiceId = clone.id
       voiceLabel = clone.name
     }

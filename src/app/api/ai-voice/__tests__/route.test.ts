@@ -184,6 +184,7 @@ const READY_CLONE = {
   name: 'Maya',
   dashscope_voice_id: 'provider-voice-secret',
   dashscope_model: 'qwen3-tts-vc-2026-01-22',
+  provider_adapter: 'qwen_tts_legacy',
 }
 
 function requestFingerprint(body: typeof STOCK | typeof CLONE) {
@@ -458,6 +459,17 @@ describe('POST /api/ai-voice', () => {
     expect(mockRpc).not.toHaveBeenCalled()
   })
 
+  it('rejects a browser-supplied clone adapter before lookup or spend', async () => {
+    const res = await POST(req({
+      text: 'Hi',
+      voice: { type: 'clone', cloneId: 'clone-1', providerAdapter: 'qwen_audio' },
+    }))
+    expect(res.status).toBe(400)
+    expect(cloneFilters).toEqual([])
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['missing', { data: null, error: { code: 'PGRST116' } }],
     ['foreign', { data: null, error: null }],
@@ -479,7 +491,7 @@ describe('POST /api/ai-voice', () => {
 
   it('scopes clone resolution to the caller, ready status, and a non-null provider ID', async () => {
     await POST(req(CLONE))
-    expect(cloneSelectColumns).toBe('id, name, dashscope_voice_id, dashscope_model')
+    expect(cloneSelectColumns).toBe('id, name, dashscope_voice_id, dashscope_model, provider_adapter')
     expect(cloneFilters).toEqual([
       ['id', 'clone-1'],
       ['publisher_id', 'user-1'],
@@ -496,6 +508,24 @@ describe('POST /api/ai-voice', () => {
     expect(mockRpc).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['legacy adapter with a Qwen-Audio model', 'qwen_tts_legacy', 'qwen-audio-3.0-tts-flash'],
+    ['Qwen-Audio adapter with a legacy model', 'qwen_audio', 'qwen3-tts-vc-2026-01-22'],
+  ])('rejects a ready clone with %s before charging', async (_scenario, providerAdapter, model) => {
+    ownedCloneResult = {
+      data: { ...READY_CLONE, provider_adapter: providerAdapter, dashscope_model: model },
+      error: null,
+    }
+
+    const res = await POST(req(CLONE))
+
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'That cloned voice is unavailable.' })
+    expect(inserted).toEqual([])
+    expect(mockRpc).not.toHaveBeenCalled()
+    expect(mockStudioSynthesis).not.toHaveBeenCalled()
+  })
+
   it('resolves an owned clone server-side and snapshots its display name', async () => {
     const res = await POST(req(CLONE))
     expect(res.status).toBe(200)
@@ -505,6 +535,7 @@ describe('POST /api/ai-voice', () => {
         type: 'clone',
         dashscopeVoiceId: READY_CLONE.dashscope_voice_id,
         model: READY_CLONE.dashscope_model,
+        providerAdapter: READY_CLONE.provider_adapter,
       },
       expect.any(Number),
     )

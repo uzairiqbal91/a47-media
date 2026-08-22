@@ -302,10 +302,9 @@ export async function synthesizeSpeechWithConfig(
       // instructions intentionally omitted — not supported by Voice Design model
     })
   } else {
-    return synthesizeCloneSpeech({
+    return getDashScopeVoiceCloneAdapter(config.providerAdapter).synthesize({
       text,
-      dashscopeVoiceId: config.dashscopeVoiceId,
-      model: config.model,
+      voiceId: config.dashscopeVoiceId,
     })
   }
 }
@@ -484,6 +483,7 @@ export class DashScopeProvider implements TTSProvider {
         type: 'clone',
         dashscopeVoiceId: voiceId.slice(CLONE_PREFIX.length),
         model: CLONE_TTS_MODEL,
+        providerAdapter: 'qwen_tts_legacy',
       }
     }
     return { type: 'stock', voiceId: voiceId as QwenTTSVoice }

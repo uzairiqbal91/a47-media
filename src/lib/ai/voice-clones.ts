@@ -14,6 +14,19 @@ export const VOICE_CLONE_CREDIT_RECONCILIATION_MARKER = 'credit_indeterminate'
 export type VoiceCloneProviderAdapter = 'qwen_tts_legacy' | 'qwen_audio'
 export type VoiceCloneProviderStatus = 'deploying' | 'ok' | 'rejected' | 'unknown'
 
+export const VOICE_CLONE_MODEL_BY_ADAPTER = {
+  qwen_tts_legacy: 'qwen3-tts-vc-2026-01-22',
+  qwen_audio: 'qwen-audio-3.0-tts-flash',
+} as const satisfies Record<VoiceCloneProviderAdapter, string>
+
+export function isVoiceCloneProviderBinding(
+  providerAdapter: unknown,
+  model: unknown,
+): providerAdapter is VoiceCloneProviderAdapter {
+  return (providerAdapter === 'qwen_tts_legacy' || providerAdapter === 'qwen_audio')
+    && model === VOICE_CLONE_MODEL_BY_ADAPTER[providerAdapter]
+}
+
 export type StudioVoiceSelection =
   | { type: 'stock'; model: string; voiceId: string }
   | { type: 'clone'; cloneId: string }

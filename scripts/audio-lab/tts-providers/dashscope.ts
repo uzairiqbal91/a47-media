@@ -36,6 +36,7 @@ function parseVoiceConfig(voiceId: string): VoiceConfig {
       type: 'clone',
       dashscopeVoiceId: voiceId.slice(CLONE_PREFIX.length),
       model: CLONE_TTS_MODEL,
+      providerAdapter: 'qwen_tts_legacy',
     }
   }
 

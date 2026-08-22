@@ -5,15 +5,17 @@ import {
   getVoiceModel,
 } from './ai-voice-models'
 import { chunkTextForTTS, concatenateWavBuffers, parsePcmWav, wavDurationSec } from './audio-utils'
-import { DashScopeTtsRequestError, synthesizeCloneSpeech } from './dashscope-tts'
+import { DashScopeTtsRequestError, getDashScopeVoiceCloneAdapter } from './dashscope-tts'
 import { synthesizeSpeech as synthesizeDashscopeSpeech } from './dashscope-tts'
 import type { QwenTTSVoice } from './dashscope-tts'
 import { ilmuSynthesize } from './ilmu-tts'
+import { isVoiceCloneProviderBinding } from './voice-clones'
+import type { VoiceCloneConfig } from './tts-provider'
 
 export type ResolvedStudioVoice =
   | { type: 'stock'; voiceId: string }
   | { type: 'dashscope'; voiceId: QwenTTSVoice; model: typeof DASHSCOPE_FLASH_TTS_MODEL }
-  | { type: 'clone'; dashscopeVoiceId: string; model: string }
+  | VoiceCloneConfig
 
 export interface StudioSynthesisResult {
   audio: ArrayBuffer
@@ -177,15 +179,19 @@ export async function synthesizeStudioVoice(
     throw new StudioVoiceSynthesisError('CHUNK_LIMIT')
   }
 
+  if (!isVoiceCloneProviderBinding(voice.providerAdapter, voice.model)) {
+    throw new StudioVoiceSynthesisError('PROVIDER')
+  }
+  const cloneAdapter = getDashScopeVoiceCloneAdapter(voice.providerAdapter)
+
   const audio = await synthesizeWavChunks(
     chunks,
     deadlineMs,
-    async (chunk) => (await synthesizeCloneSpeech({
-        text: chunk,
-        dashscopeVoiceId: voice.dashscopeVoiceId,
-        model: voice.model,
-        deadlineMs,
-      })).audioBuffer,
+    async (chunk) => (await cloneAdapter.synthesize({
+      text: chunk,
+      voiceId: voice.dashscopeVoiceId,
+      deadlineMs,
+    })).audioBuffer,
   )
 
   return {

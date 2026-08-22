@@ -45,6 +45,7 @@ const cloneRows = [
     error_message: 'provider raw detail',
     created_at: '2026-08-18T00:00:00.000Z',
     dashscope_voice_id: 'provider-secret',
+    provider_adapter: 'qwen_audio',
     preferred_name: 'internal-name',
     ref_text: 'private transcript',
   },
@@ -187,7 +188,7 @@ describe('AI Voice server page clone loading', () => {
       },
     ])
     expect(JSON.stringify(studioProps?.initialClones)).not.toMatch(
-      /dashscope|preferred_name|ref_audio_path|ref_text|provider raw detail|someone-else/,
+      /dashscope|provider_adapter|qwen_audio|preferred_name|ref_audio_path|ref_text|provider raw detail|someone-else/,
     )
   })
 

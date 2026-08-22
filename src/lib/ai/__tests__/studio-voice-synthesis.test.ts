@@ -2,22 +2,35 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const {
   MockDashScopeTtsRequestError,
+  mockCloneAdapter,
   mockCloneSynthesis,
   mockDashscopeSynthesis,
   mockIlmuSynthesis,
+  mockQwenAudioSynthesis,
 } = vi.hoisted(() => ({
   MockDashScopeTtsRequestError: class MockDashScopeTtsRequestError extends Error {
     constructor(message: string, public readonly diagnostic: unknown) {
       super(message)
     }
   },
+  mockCloneAdapter: vi.fn(),
   mockCloneSynthesis: vi.fn(),
   mockDashscopeSynthesis: vi.fn(),
   mockIlmuSynthesis: vi.fn(),
+  mockQwenAudioSynthesis: vi.fn(),
 }))
 
 vi.mock('../dashscope-tts', () => ({
   DashScopeTtsRequestError: MockDashScopeTtsRequestError,
+  getDashScopeVoiceCloneAdapter: (providerAdapter: 'qwen_tts_legacy' | 'qwen_audio') => {
+    mockCloneAdapter(providerAdapter)
+    return {
+      deleteVoice: vi.fn(),
+      synthesize: providerAdapter === 'qwen_tts_legacy'
+        ? mockCloneSynthesis
+        : mockQwenAudioSynthesis,
+    }
+  },
   synthesizeCloneSpeech: mockCloneSynthesis,
   synthesizeSpeech: mockDashscopeSynthesis,
 }))
@@ -40,6 +53,7 @@ const CLONE = {
   type: 'clone' as const,
   dashscopeVoiceId: 'clone-provider-1',
   model: 'qwen3-tts-vc-2026-01-22',
+  providerAdapter: 'qwen_tts_legacy' as const,
 }
 
 const DASHSCOPE = {
@@ -122,8 +136,10 @@ function expectStudioError(error: unknown, code: StudioVoiceSynthesisError['code
 describe('synthesizeStudioVoice', () => {
   beforeEach(() => {
     mockCloneSynthesis.mockReset()
+    mockCloneAdapter.mockReset()
     mockDashscopeSynthesis.mockReset()
     mockIlmuSynthesis.mockReset()
+    mockQwenAudioSynthesis.mockReset()
   })
 
   afterEach(() => vi.restoreAllMocks())
@@ -158,8 +174,7 @@ describe('synthesizeStudioVoice', () => {
 
     expect(mockCloneSynthesis).toHaveBeenCalledWith({
       text: 'Hello',
-      dashscopeVoiceId: 'clone-provider-1',
-      model: 'qwen3-tts-vc-2026-01-22',
+      voiceId: 'clone-provider-1',
       deadlineMs,
     })
     expect(result).toMatchObject({
@@ -169,6 +184,59 @@ describe('synthesizeStudioVoice', () => {
       durationSec: 0.5,
       providerModel: 'qwen3-tts-vc-2026-01-22',
     })
+  })
+
+  it('routes legacy clones only through the stored legacy adapter', async () => {
+    const deadlineMs = Date.now() + 30_000
+    mockCloneSynthesis.mockResolvedValue({ audioBuffer: pcmWav(), requestId: 'legacy-request' })
+
+    await synthesizeStudioVoice('Legacy clone text', {
+      type: 'clone',
+      dashscopeVoiceId: 'legacy-1',
+      model: 'qwen3-tts-vc-2026-01-22',
+      providerAdapter: 'qwen_tts_legacy',
+    }, deadlineMs)
+
+    expect(mockCloneAdapter).toHaveBeenCalledWith('qwen_tts_legacy')
+    expect(mockCloneSynthesis).toHaveBeenCalledWith({
+      text: 'Legacy clone text',
+      voiceId: 'legacy-1',
+      deadlineMs,
+    })
+    expect(mockQwenAudioSynthesis).not.toHaveBeenCalled()
+  })
+
+  it('routes Qwen-Audio clones only through the stored Qwen-Audio adapter', async () => {
+    const deadlineMs = Date.now() + 30_000
+    mockQwenAudioSynthesis.mockResolvedValue({ audioBuffer: pcmWav(), requestId: 'audio-request' })
+
+    await synthesizeStudioVoice('Qwen Audio clone text', {
+      type: 'clone',
+      dashscopeVoiceId: 'audio-1',
+      model: 'qwen-audio-3.0-tts-flash',
+      providerAdapter: 'qwen_audio',
+    }, deadlineMs)
+
+    expect(mockCloneAdapter).toHaveBeenCalledWith('qwen_audio')
+    expect(mockQwenAudioSynthesis).toHaveBeenCalledWith({
+      text: 'Qwen Audio clone text',
+      voiceId: 'audio-1',
+      deadlineMs,
+    })
+    expect(mockCloneSynthesis).not.toHaveBeenCalled()
+  })
+
+  it('rejects an adapter/model mismatch before either clone provider is called', async () => {
+    const error = await synthesizeStudioVoice('Mismatch', {
+      type: 'clone',
+      dashscopeVoiceId: 'audio-1',
+      model: 'qwen3-tts-vc-2026-01-22',
+      providerAdapter: 'qwen_audio',
+    }, Date.now() + 30_000).catch((caught) => caught)
+
+    expectStudioError(error, 'PROVIDER')
+    expect(mockCloneSynthesis).not.toHaveBeenCalled()
+    expect(mockQwenAudioSynthesis).not.toHaveBeenCalled()
   })
 
   it('chunks at sentence boundaries under 500 characters and concatenates valid WAV output', async () => {

@@ -95,7 +95,7 @@ import {
 } from '@/lib/lens/writer-constraints'
 import { resolveWriterConstraints } from '@/lib/clients/lens-writer-constraints'
 import type { QwenTTSVoice } from '@/lib/ai/dashscope-tts'
-import type { VoiceConfig } from '@/lib/ai/tts-provider'
+import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { loadBrandIdentity, resolveWorkspaceTtsVoice } from '@/lib/brand/brand-identity'
 import { buildVisualBrief } from '@/lib/brand/brand-brief'
 import { findPersonalWorkspaceId } from '@/lib/workspace/provision-personal-workspace'
@@ -2312,18 +2312,13 @@ export async function resolveAutomationVoice(
     if (brandKit?.cloned_voice_id) {
       const { data: voice } = await client
         .from('cloned_voices')
-        .select('dashscope_voice_id, dashscope_model, status')
+        .select('dashscope_voice_id, dashscope_model, provider_adapter, status')
         .eq('id', brandKit.cloned_voice_id)
         .eq('status', 'ready')
         .single()
 
-      if (voice?.dashscope_voice_id) {
-        return {
-          type: 'clone',
-          dashscopeVoiceId: voice.dashscope_voice_id,
-          model: voice.dashscope_model,
-        }
-      }
+      const cloneVoice = voiceCloneConfigFromStoredRow(voice)
+      if (cloneVoice) return cloneVoice
     }
   } catch {
     // Non-fatal — fall back to stock voice
