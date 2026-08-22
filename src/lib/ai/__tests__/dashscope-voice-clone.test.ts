@@ -78,6 +78,30 @@ describe('registerVoiceClone deadline', () => {
     expect(vi.mocked(fetch).mock.calls[0][1]).toEqual(expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
+  it('keeps the exact legacy Qwen3 base64 enrollment request shape', async () => {
+    await registerVoiceClone({
+      audioBuffer: Buffer.from('legacy-audio'),
+      mimeType: 'audio/mpeg',
+      preferredName: 'a47_legacy1',
+      refText: 'Legacy transcript',
+      language: 'en',
+      targetModel: 'qwen3-tts-vc-2026-01-22',
+      deadlineMs: Date.now() + 30_000,
+    })
+
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body))).toEqual({
+      model: 'qwen-voice-enrollment',
+      input: {
+        action: 'create',
+        target_model: 'qwen3-tts-vc-2026-01-22',
+        preferred_name: 'a47_legacy1',
+        audio: { data: 'data:audio/mpeg;base64,bGVnYWN5LWF1ZGlv' },
+        language: 'en',
+        text: 'Legacy transcript',
+      },
+    })
+  })
+
   it('uses the exact remaining enrollment duration under fake time', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-19T00:00:00.000Z'))

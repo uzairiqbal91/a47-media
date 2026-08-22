@@ -203,7 +203,7 @@ interface SynthesizeOptions {
   deadlineMs?: number
 }
 
-interface SynthesizeResult {
+export interface SynthesizeResult {
   audioBuffer: ArrayBuffer
   requestId: string
 }
@@ -721,6 +721,38 @@ export async function deleteDashScopeVoice(
 
   const data = await response.json()
   return data.request_id || ''
+}
+
+export interface DashScopeVoiceCloneAdapter {
+  deleteVoice(voiceId: string, options?: { signal?: AbortSignal }): Promise<string>
+  synthesize(options: { text: string; voiceId: string; deadlineMs?: number }): Promise<SynthesizeResult>
+}
+
+/** Selects clone management/synthesis behavior from the adapter persisted on the clone row. */
+export function getDashScopeVoiceCloneAdapter(
+  providerAdapter: import('./voice-clones').VoiceCloneProviderAdapter,
+): DashScopeVoiceCloneAdapter {
+  if (providerAdapter === 'qwen_tts_legacy') {
+    return {
+      deleteVoice: deleteDashScopeVoice,
+      synthesize: ({ text, voiceId, deadlineMs }) => synthesizeCloneSpeech({
+        text,
+        dashscopeVoiceId: voiceId,
+        deadlineMs,
+      }),
+    }
+  }
+
+  return {
+    deleteVoice: async (voiceId, options) => {
+      const { deleteQwenAudioVoice } = await import('./dashscope-qwen-audio-voice-clones')
+      return deleteQwenAudioVoice(voiceId, options)
+    },
+    synthesize: async (options) => {
+      const { synthesizeQwenAudioCloneSpeech } = await import('./dashscope-qwen-audio-voice-clones')
+      return synthesizeQwenAudioCloneSpeech(options)
+    },
+  }
 }
 
 // Provider-agnostic WAV utilities — canonical source is audio-utils.ts.
