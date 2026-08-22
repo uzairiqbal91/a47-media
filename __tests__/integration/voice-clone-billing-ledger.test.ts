@@ -56,6 +56,7 @@ describe('voice clone domain billing ledger', () => {
             'commit_voice_clone_charge',
             'release_voice_clone_reservation',
             'mark_voice_clone_provider_unknown',
+            'claim_stale_qwen_audio_voice_deployments',
             'claim_voice_clone_reconciliation_alerts',
             'claim_voice_clone_reconciliations',
             'complete_voice_clone_reconciliation_alert',
@@ -66,7 +67,7 @@ describe('voice clone domain billing ledger', () => {
         ORDER BY p.proname`,
     ))
 
-    expect(grants.rows).toHaveLength(10)
+    expect(grants.rows).toHaveLength(11)
     for (const row of grants.rows) {
       expect(row).toMatchObject({ anon: false, authenticated: false, service_role: true })
       expect(row.config).toContain('search_path=pg_catalog, public')
@@ -293,6 +294,86 @@ describe('voice clone domain billing ledger', () => {
       billing: { status: 'charged' },
       tx: [{ type: 'deduction', description: 'Voice clone creation' }],
       events: [{ event_type: 'reserved' }, { event_type: 'charged' }],
+    })
+  })
+
+  it('holds a Qwen-Audio reservation through DEPLOYING and charges exactly once after durable OK', async () => {
+    const fixture = await seedRegistration()
+    const held = await reserve(fixture.publisherId, fixture.cloneId)
+    await asAdmin((db) => db.query(
+      `UPDATE cloned_voices
+          SET provider_adapter = 'qwen_audio',
+              provider_status = 'deploying',
+              preferred_name = 'a47prefix1',
+              dashscope_voice_id = 'qwen-provider-voice',
+              dashscope_model = 'qwen-audio-3.0-tts-flash',
+              error_message = 'provider_registration_succeeded',
+              updated_at = now() - interval '30 minutes'
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+
+    const premature = await asRole('service_role', fixture.publisherId, (db) =>
+      db.query(`SELECT * FROM commit_voice_clone_charge($1, $2)`, [fixture.cloneId, fixture.publisherId])
+        .then(() => null, (error) => error),
+    )
+    expect((premature as Error).message).toMatch(/acceptance|recorded/i)
+
+    const claimed = await asRole('service_role', fixture.publisherId, (db) => db.query<{
+      id: string
+      provider_status: string
+    }>(
+      `SELECT id, provider_status
+         FROM claim_stale_qwen_audio_voice_deployments(now() - interval '15 minutes', 25)
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+    expect(claimed.rows).toEqual([{ id: fixture.cloneId, provider_status: 'deploying' }])
+
+    const pending = await asAdmin(async (db) => ({
+      clone: (await db.query(
+        'SELECT status, provider_status, credits_charged FROM cloned_voices WHERE id = $1',
+        [fixture.cloneId],
+      )).rows[0],
+      billing: (await db.query('SELECT status FROM voice_clone_billing WHERE id = $1', [held.rows[0].billing_id])).rows[0],
+      transaction: (await db.query(
+        'SELECT type FROM credit_transactions WHERE dedupe_id = $1',
+        [held.rows[0].billing_id],
+      )).rows[0],
+    }))
+    expect(pending).toEqual({
+      clone: { status: 'registering', provider_status: 'deploying', credits_charged: 0 },
+      billing: { status: 'reserved' },
+      transaction: { type: 'reservation' },
+    })
+
+    await asAdmin((db) => db.query(
+      `UPDATE cloned_voices SET provider_status = 'ok' WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+    const committed = await asAdmin((db) => db.query(
+      `SELECT * FROM commit_voice_clone_charge($1, $2)`,
+      [fixture.cloneId, fixture.publisherId],
+    ))
+    const replay = await asAdmin((db) => db.query(
+      `SELECT * FROM commit_voice_clone_charge($1, $2)`,
+      [fixture.cloneId, fixture.publisherId],
+    ))
+    expect(replay.rows[0]).toEqual(committed.rows[0])
+
+    const settled = await asAdmin(async (db) => ({
+      clone: (await db.query(
+        'SELECT status, provider_status, credits_charged FROM cloned_voices WHERE id = $1',
+        [fixture.cloneId],
+      )).rows[0],
+      chargedEvents: Number((await db.query(
+        `SELECT count(*) FROM voice_clone_billing_events WHERE billing_id = $1 AND event_type = 'charged'`,
+        [held.rows[0].billing_id],
+      )).rows[0].count),
+    }))
+    expect(settled).toEqual({
+      clone: { status: 'ready', provider_status: 'ok', credits_charged: COST },
+      chargedEvents: 1,
     })
   })
 

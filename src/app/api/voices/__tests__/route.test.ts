@@ -10,6 +10,8 @@ const mockCommit = vi.fn()
 const mockRelease = vi.fn()
 const mockMarkUnknown = vi.fn()
 const mockRegister = vi.fn()
+const mockRegisterQwenAudio = vi.fn()
+const mockProviderSign = vi.fn()
 const mockDeleteProvider = vi.fn()
 const mockRefundClone = vi.fn()
 const mockReportFailure = vi.fn()
@@ -46,6 +48,8 @@ function cloneRow(overrides: Record<string, unknown> = {}) {
     publisher_id: USER_ID,
     name: 'Maya',
     preferred_name: 'a47_baLOwTUr4thA',
+    provider_adapter: 'qwen_tts_legacy',
+    provider_status: null,
     dashscope_voice_id: null,
     dashscope_model: 'qwen3-tts-vc-2026-01-22',
     ref_audio_path: null,
@@ -168,10 +172,19 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('@/lib/ai/dashscope-tts', () => ({
   registerVoiceClone: (...args: unknown[]) => (lifecycle.push('provider'), mockRegister(...args)),
   deleteDashScopeVoice: (...args: unknown[]) => mockDeleteProvider(...args),
+  getDashScopeVoiceCloneAdapter: () => ({ deleteVoice: (...args: unknown[]) => mockDeleteProvider(...args) }),
   isDashScopeVoiceNotFound: (error: unknown) => (error as { code?: string })?.code === 'VOICE_NOT_FOUND',
+}))
+vi.mock('@/lib/ai/dashscope-qwen-audio-voice-clones', () => ({
+  registerQwenAudioVoice: (...args: unknown[]) => (
+    lifecycle.push('qwen-provider'), mockRegisterQwenAudio(...args)
+  ),
 }))
 vi.mock('@/lib/ai/voice-clone-storage', () => ({
   PRIVATE_VOICE_CLONE_BUCKET: 'voice-clone-samples',
+  createVoiceCloneProviderSignedUrl: (...args: unknown[]) => (
+    lifecycle.push('provider-sign'), mockProviderSign(...args)
+  ),
   deleteVoiceCloneSample: async (_bucket: string, path: string) => {
     objects.delete(`voice-clone-samples/${path}`)
   },
@@ -194,6 +207,7 @@ function cloneRequest(options: {
   name?: string
   refText?: string
   size?: number
+  languageHint?: string
 } = {}) {
   const form = new FormData()
   const bytes = new Uint8Array(options.size ?? 2_048)
@@ -201,6 +215,7 @@ function cloneRequest(options: {
   form.set('clone_id', options.cloneId ?? CLONE_ID)
   form.set('name', options.name ?? ' Maya ')
   form.set('sample_duration_seconds', '24')
+  if (options.languageHint !== undefined) form.set('languageHint', options.languageHint)
   if (options.refText !== undefined) form.set('ref_text', options.refText)
   return { formData: async () => form } as Request
 }
@@ -313,6 +328,13 @@ beforeEach(() => {
     return { data: null, error: { message: `unexpected rpc ${name}` } }
   })
   mockRegister.mockResolvedValue({ voiceId: 'provider-voice-1', targetModel: 'clone-model', requestId: 'req-1' })
+  mockRegisterQwenAudio.mockResolvedValue({
+    voiceId: 'qwen-provider-secret',
+    model: 'qwen-audio-3.0-tts-flash',
+    status: 'deploying',
+    requestId: 'qwen-request-secret',
+  })
+  mockProviderSign.mockResolvedValue('https://provider-signed.example/private?token=provider-secret-token')
   mockDeleteProvider.mockResolvedValue('delete-request')
   mockRefundClone.mockImplementation(async (_client, cloneId: string) => {
     const row = rows.get(cloneId)
@@ -322,6 +344,7 @@ beforeEach(() => {
   })
   mockReportFailure.mockResolvedValue(undefined)
   vi.spyOn(console, 'error').mockImplementation(() => {})
+  delete process.env.QWEN_AUDIO_VOICE_CLONING_ENABLED
 })
 
 describe('POST /api/voices', () => {
@@ -369,6 +392,7 @@ describe('POST /api/voices', () => {
       id: CLONE_ID,
       publisher_id: USER_ID,
       preferred_name: 'a47_baLOwTUr4thA',
+      provider_adapter: 'qwen_tts_legacy',
       credits_charged: 5,
       status: 'ready',
       ref_audio_bucket: 'voice-clone-samples',
@@ -378,7 +402,77 @@ describe('POST /api/voices', () => {
     expect(lifecycle).toEqual(['reserve', 'upload', 'provider', 'commit'])
     expect(mockReserve).toHaveBeenCalledWith({ p_clone_id: CLONE_ID, p_publisher_id: USER_ID })
     expect(mockCommit).toHaveBeenCalledWith({ p_clone_id: CLONE_ID, p_publisher_id: USER_ID })
+    expect(mockRegisterQwenAudio).not.toHaveBeenCalled()
     expect((await response.json()).voice).toMatchObject({ status: 'ready', creditsCharged: 5, creditsRefunded: false })
+  })
+
+  it('persists Qwen-Audio coordinates and keeps the reservation while deployment is pending', async () => {
+    process.env.QWEN_AUDIO_VOICE_CLONING_ENABLED = 'true'
+
+    const response = await POST(cloneRequest({ languageHint: 'en' }))
+
+    expect(response.status).toBe(200)
+    expect(lifecycle).toEqual(['reserve', 'upload', 'provider-sign', 'qwen-provider'])
+    expect(mockProviderSign).toHaveBeenCalledWith(expect.objectContaining({
+      id: CLONE_ID,
+      ref_audio_bucket: 'voice-clone-samples',
+      ref_audio_path: `${USER_ID}/clones/${CLONE_ID}/original.mp3`,
+    }))
+    expect(mockRegisterQwenAudio).toHaveBeenCalledWith(expect.objectContaining({
+      signedAudioUrl: 'https://provider-signed.example/private?token=provider-secret-token',
+      prefix: 'a47baLOwTU',
+      languageHint: 'en',
+    }))
+    expect(rows.get(CLONE_ID)).toMatchObject({
+      preferred_name: 'a47baLOwTU',
+      provider_adapter: 'qwen_audio',
+      provider_status: 'deploying',
+      dashscope_voice_id: 'qwen-provider-secret',
+      dashscope_model: 'qwen-audio-3.0-tts-flash',
+      status: 'registering',
+      credits_charged: 0,
+      error_message: 'provider_registration_succeeded',
+    })
+    expect(mockCommit).not.toHaveBeenCalled()
+    const bodyText = JSON.stringify(await response.json())
+    expect(bodyText).not.toMatch(/qwen-provider-secret|provider-secret-token|qwen-request-secret/)
+    expect(JSON.stringify(rows.get(CLONE_ID))).not.toContain('provider-secret-token')
+  })
+
+  it('commits a Qwen-Audio reservation only when registration is already OK', async () => {
+    process.env.QWEN_AUDIO_VOICE_CLONING_ENABLED = 'true'
+    mockRegisterQwenAudio.mockResolvedValueOnce({
+      voiceId: 'qwen-provider-secret',
+      model: 'qwen-audio-3.0-tts-flash',
+      status: 'ok',
+      requestId: 'qwen-request-secret',
+    })
+
+    const response = await POST(cloneRequest({ languageHint: 'ms' }))
+
+    expect(response.status).toBe(200)
+    expect(mockRegisterQwenAudio).toHaveBeenCalledWith(expect.objectContaining({ languageHint: 'ms' }))
+    expect(mockCommit).toHaveBeenCalledOnce()
+    expect(rows.get(CLONE_ID)).toMatchObject({
+      provider_adapter: 'qwen_audio', provider_status: 'ok', status: 'ready', credits_charged: 5,
+    })
+  })
+
+  it('finishes an existing legacy registration with its stored adapter after the flag turns on', async () => {
+    process.env.QWEN_AUDIO_VOICE_CLONING_ENABLED = 'true'
+    const path = `${USER_ID}/clones/${CLONE_ID}/original.mp3`
+    rows.set(CLONE_ID, cloneRow({
+      provider_adapter: 'qwen_tts_legacy',
+      ref_audio_path: path,
+      error_message: 'voice_clone_creation_started',
+    }))
+
+    const response = await POST(cloneRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockRegister).toHaveBeenCalledOnce()
+    expect(mockRegisterQwenAudio).not.toHaveBeenCalled()
+    expect(rows.get(CLONE_ID)).toMatchObject({ provider_adapter: 'qwen_tts_legacy', status: 'ready' })
   })
 
   it('provider-rejected audio is cleaned up and never charged', async () => {
@@ -394,6 +488,7 @@ describe('POST /api/voices', () => {
     const body = await response.json()
     expect(body.voice).toMatchObject({ status: 'failed', creditsCharged: 0, creditsRefunded: false })
     expect(JSON.stringify(body)).not.toContain('request xyz')
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain('request xyz')
   })
 
   it.each([
@@ -464,7 +559,7 @@ describe('POST /api/voices', () => {
     const response = await POST(cloneRequest())
     expect(response.status).toBe(402)
     const body = await response.json()
-    expect(body).toMatchObject({ required: 5 })
+    expect(body).toMatchObject({ required: 2 })
     expect(mockRegister).not.toHaveBeenCalled()
     expect(mockDeleteProvider).not.toHaveBeenCalled()
     expect(objects.size).toBe(0)

@@ -92,6 +92,8 @@ const mockRefundClone = vi.fn()
 const mockReleaseClone = vi.fn()
 const mockCommitClone = vi.fn()
 const mockDeleteCloneProvider = vi.fn()
+const mockDeleteQwenAudioProvider = vi.fn()
+const mockQueryQwenAudioProvider = vi.fn()
 const mockStorageFetch = vi.fn()
 const mockReportOps = vi.fn()
 vi.mock('@/lib/credits/refund-voice-credits', () => ({
@@ -102,7 +104,13 @@ vi.mock('@/lib/credits/refund-clone-credits', () => ({
 }))
 vi.mock('@/lib/ai/dashscope-tts', () => ({
   deleteDashScopeVoice: (...args: unknown[]) => mockDeleteCloneProvider(...args),
+  getDashScopeVoiceCloneAdapter: (adapter: string) => ({
+    deleteVoice: adapter === 'qwen_audio' ? mockDeleteQwenAudioProvider : mockDeleteCloneProvider,
+  }),
   isDashScopeVoiceNotFound: (error: unknown) => (error as { code?: string })?.code === 'VOICE_NOT_FOUND',
+}))
+vi.mock('@/lib/ai/dashscope-qwen-audio-voice-clones', () => ({
+  queryQwenAudioVoice: (...args: unknown[]) => mockQueryQwenAudioProvider(...args),
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({
   reportOpsAlert: (...args: unknown[]) => mockReportOps(...args),
@@ -259,6 +267,7 @@ function makeClient() {
             && String(row.updated_at) < leaseBefore
           ))
           .filter((row) => row.billing_status !== 'reconciliation_required')
+          .filter((row) => row.provider_adapter !== 'qwen_audio' || row.provider_status === 'ok')
           .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)) || String(a.id).localeCompare(String(b.id)))
           .slice(0, limit)
         const claimedAt = new Date().toISOString()
@@ -276,6 +285,8 @@ function makeClient() {
               id: row.id,
               publisher_id: row.publisher_id,
               dashscope_voice_id: row.dashscope_voice_id,
+              provider_adapter: row.provider_adapter,
+              provider_status: row.provider_status,
               ref_audio_path: row.ref_audio_path,
               ref_audio_bucket: row.ref_audio_bucket ?? 'voice-clone-samples',
               credits_charged: row.credits_charged,
@@ -285,6 +296,35 @@ function makeClient() {
               recovery_action: recoveryAction,
               claim_token: claimToken,
               claim_marker: claimMarker,
+            }
+          }),
+          error: null,
+        }
+      }
+      if (name === 'claim_stale_qwen_audio_voice_deployments') {
+        const staleBefore = String(args.p_stale_before)
+        const limit = Number(args.p_limit)
+        const candidates = strandedCloneReaps
+          .filter((row) => row.status === 'registering'
+            && row.provider_adapter === 'qwen_audio'
+            && (row.provider_status === 'deploying' || row.provider_status === 'unknown')
+            && row.dashscope_voice_id
+            && row.error_message === 'provider_registration_succeeded'
+            && row.billing_status === 'reserved'
+            && String(row.updated_at) < staleBefore)
+          .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
+          .slice(0, limit)
+        const claimedAt = new Date().toISOString()
+        return {
+          data: candidates.map((row) => {
+            row.updated_at = claimedAt
+            return {
+              id: row.id,
+              publisher_id: row.publisher_id,
+              dashscope_voice_id: row.dashscope_voice_id,
+              provider_status: row.provider_status,
+              ref_audio_path: row.ref_audio_path,
+              ref_audio_bucket: row.ref_audio_bucket,
             }
           }),
           error: null,
@@ -605,16 +645,22 @@ beforeEach(() => {
   mockCommitClone.mockReset()
   mockDeleteCloneProvider.mockReset()
   mockDeleteCloneProvider.mockResolvedValue('request-1')
+  mockDeleteQwenAudioProvider.mockReset()
+  mockDeleteQwenAudioProvider.mockResolvedValue('qwen-request-1')
+  mockQueryQwenAudioProvider.mockReset()
+  mockQueryQwenAudioProvider.mockResolvedValue({ status: 'deploying', requestId: 'query-request-1' })
   mockStorageFetch.mockReset()
   mockStorageFetch.mockResolvedValue({ ok: true, status: 200, text: async () => '[]' })
   vi.stubGlobal('fetch', mockStorageFetch)
   mockReportOps.mockReset()
   mockReportOps.mockResolvedValue(true)
+  vi.spyOn(console, 'error').mockImplementation(() => {})
   process.env.CRON_SECRET = SECRET
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key'
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.useRealTimers()
   vi.unstubAllGlobals()
   delete process.env.CRON_SECRET
@@ -1403,6 +1449,8 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     error_code: null,
     error_message: 'voice_clone_creation_started',
     dashscope_voice_id: null,
+    provider_adapter: 'qwen_tts_legacy',
+    provider_status: null,
     ref_audio_path: 'pub-1/clones/clone-stale/original.mp3',
     ref_audio_bucket: 'voice-clone-samples',
     billing_id: 'billing-clone-stale',
@@ -1453,6 +1501,108 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     expect(mockCommitClone).toHaveBeenCalledOnce()
     expect((await response.json()).reaped).toMatchObject({ cloneRegistrationsRecovered: 1 })
     expect(row).toMatchObject({ status: 'ready', credits_charged: 5, error_message: null })
+  })
+
+  it('queries a stale Qwen-Audio deployment and keeps its reservation while it is DEPLOYING', async () => {
+    const row = cloneRow({
+      provider_adapter: 'qwen_audio',
+      provider_status: 'deploying',
+      dashscope_voice_id: 'qwen-provider-secret',
+      error_message: 'provider_registration_succeeded',
+      credits_charged: 0,
+    })
+    strandedCloneReaps = [row]
+
+    const response = await run()
+
+    expect(response.status).toBe(200)
+    expect(mockQueryQwenAudioProvider).toHaveBeenCalledOnce()
+    expect(mockCommitClone).not.toHaveBeenCalled()
+    expect(mockReleaseClone).not.toHaveBeenCalled()
+    expect(mockDeleteQwenAudioProvider).not.toHaveBeenCalled()
+    expect(row).toMatchObject({ status: 'registering', provider_status: 'deploying', credits_charged: 0 })
+  })
+
+  it('commits a stale Qwen-Audio deployment once only after provider OK', async () => {
+    const row = cloneRow({
+      provider_adapter: 'qwen_audio',
+      provider_status: 'deploying',
+      dashscope_voice_id: 'qwen-provider-secret',
+      error_message: 'provider_registration_succeeded',
+      credits_charged: 0,
+    })
+    strandedCloneReaps = [row]
+    mockQueryQwenAudioProvider.mockResolvedValueOnce({ status: 'ok', requestId: 'provider-request-secret' })
+
+    await run()
+    await run()
+
+    expect(mockQueryQwenAudioProvider).toHaveBeenCalledOnce()
+    expect(mockCommitClone).toHaveBeenCalledOnce()
+    expect(mockReleaseClone).not.toHaveBeenCalled()
+    expect(row).toMatchObject({ status: 'ready', provider_status: 'ok', credits_charged: 5 })
+  })
+
+  it('uses Qwen-Audio cleanup and releases once for a confirmed rejection', async () => {
+    const row = cloneRow({
+      provider_adapter: 'qwen_audio',
+      provider_status: 'deploying',
+      dashscope_voice_id: 'qwen-provider-secret',
+      error_message: 'provider_registration_succeeded',
+      credits_charged: 0,
+    })
+    strandedCloneReaps = [row]
+    mockQueryQwenAudioProvider.mockResolvedValueOnce({ status: 'rejected', requestId: 'provider-request-secret' })
+
+    await run()
+    await run()
+
+    expect(mockDeleteQwenAudioProvider).toHaveBeenCalledOnce()
+    expect(mockDeleteCloneProvider).not.toHaveBeenCalled()
+    expect(mockStorageFetch).toHaveBeenCalledOnce()
+    expect(mockReleaseClone).toHaveBeenCalledOnce()
+    expect(row).toMatchObject({ status: 'failed', provider_status: 'rejected', credits_charged: 0 })
+  })
+
+  it('keeps a stale Qwen-Audio reservation and registration on unknown or unavailable queries', async () => {
+    const unknown = cloneRow({
+      id: 'qwen-unknown',
+      provider_adapter: 'qwen_audio',
+      provider_status: 'deploying',
+      dashscope_voice_id: 'qwen-provider-secret',
+      error_message: 'provider_registration_succeeded',
+      credits_charged: 0,
+    })
+    strandedCloneReaps = [unknown]
+    mockQueryQwenAudioProvider.mockResolvedValueOnce({ status: 'unknown', requestId: 'provider-response-secret' })
+    await run()
+
+    unknown.updated_at = minutesAgo(30)
+    mockQueryQwenAudioProvider.mockRejectedValueOnce(new Error('provider response body secret'))
+    await run()
+
+    expect(mockCommitClone).not.toHaveBeenCalled()
+    expect(mockReleaseClone).not.toHaveBeenCalled()
+    expect(mockDeleteQwenAudioProvider).not.toHaveBeenCalled()
+    expect(mockStorageFetch).not.toHaveBeenCalled()
+    expect(unknown).toMatchObject({ status: 'registering', credits_charged: 0 })
+    expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toMatch(/provider response body secret|qwen-provider-secret/)
+  })
+
+  it('uses the legacy delete adapter for a previously claimed legacy release', async () => {
+    strandedCloneReaps = [cloneRow({
+      status: 'failed',
+      provider_adapter: 'qwen_tts_legacy',
+      dashscope_voice_id: 'legacy-provider-secret',
+      recovery_action: 'release',
+      error_message: 'voice_clone_reaper_claimed:release:expired-token',
+      updated_at: minutesAgo(10),
+    })]
+
+    await run()
+
+    expect(mockDeleteCloneProvider).toHaveBeenCalledOnce()
+    expect(mockDeleteQwenAudioProvider).not.toHaveBeenCalled()
   })
 
   it('treats exact storage absence as idempotent cleanup success', async () => {
@@ -1528,8 +1678,9 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     expect(String(strandedCloneReaps[0].error_message)).toMatch(/^voice_clone_reaper_claimed:/)
     expect(mockReportOps).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       kind: 'voice_clone_cleanup_failure',
-      context: expect.objectContaining({ samplePath: 'other-user/clones/clone-stale/original.mp3' }),
+      context: { providerAdapter: 'qwen_tts_legacy' },
     }))
+    expect(JSON.stringify(mockReportOps.mock.calls)).not.toContain('other-user/clones/clone-stale/original.mp3')
   })
 
   it.each([

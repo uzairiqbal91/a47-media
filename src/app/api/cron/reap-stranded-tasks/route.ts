@@ -32,7 +32,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
-import { deleteDashScopeVoice, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
+import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
+import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
@@ -161,6 +162,8 @@ type StrandedCloneClaim = {
   id: string
   publisher_id: string
   dashscope_voice_id: string | null
+  provider_adapter: 'qwen_tts_legacy' | 'qwen_audio'
+  provider_status: 'deploying' | 'ok' | 'rejected' | 'unknown' | null
   ref_audio_path: string | null
   ref_audio_bucket: string | null
   credits_charged: number
@@ -170,6 +173,15 @@ type StrandedCloneClaim = {
   recovery_action: 'commit' | 'release'
   claim_token: string
   claim_marker: string
+}
+
+type QwenAudioDeploymentClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string
+  provider_status: 'deploying' | 'unknown'
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
 }
 
 /** The `generating` runs sweep, bounded for the same reason. */
@@ -191,6 +203,44 @@ function cleanupController(deadlineMs: number): { controller: AbortController; c
     delayMs,
   )
   return { controller, cancel: () => clearTimeout(timeout) }
+}
+
+async function cleanupCloneResources(
+  row: Pick<StrandedCloneClaim,
+    'publisher_id' | 'dashscope_voice_id' | 'provider_adapter' | 'ref_audio_path' | 'ref_audio_bucket'>,
+  deadlineMs: number,
+  providerMissing = false,
+): Promise<boolean> {
+  let complete = true
+  const { controller, cancel } = cleanupController(deadlineMs)
+  try {
+    if (row.dashscope_voice_id && !providerMissing) {
+      try {
+        await getDashScopeVoiceCloneAdapter(row.provider_adapter)
+          .deleteVoice(row.dashscope_voice_id, { signal: controller.signal })
+      } catch (error) {
+        if (!isDashScopeVoiceNotFound(error)) complete = false
+      }
+    }
+    if (row.ref_audio_path) {
+      if (!row.ref_audio_path.startsWith(`${row.publisher_id}/`)) {
+        complete = false
+      } else {
+        try {
+          await deleteVoiceCloneSample(
+            row.ref_audio_bucket || PRIVATE_VOICE_CLONE_BUCKET,
+            row.ref_audio_path,
+            controller.signal,
+          )
+        } catch {
+          complete = false
+        }
+      }
+    }
+  } finally {
+    cancel()
+  }
+  return complete
 }
 
 export async function GET(request: NextRequest) {
@@ -592,6 +642,97 @@ export async function GET(request: NextRequest) {
   let cloneCreditUnconfirmed = 0
   const cloneCutoff = new Date(Date.now() - STRANDED_VOICE_AFTER_MS).toISOString()
   const cloneClaimLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_CLAIM_LEASE_MS).toISOString()
+
+  const { data: qwenDeployments, error: qwenDeploymentClaimError } = await client.rpc(
+    'claim_stale_qwen_audio_voice_deployments',
+    { p_stale_before: cloneCutoff, p_limit: STRANDED_CLONE_BATCH },
+  )
+  if (qwenDeploymentClaimError) {
+    console.error('[reap-stranded] Qwen-Audio deployment claim failed')
+  }
+  await Promise.all(((qwenDeployments ?? []) as QwenAudioDeploymentClaim[]).map(async (row) => {
+    let providerStatus: 'deploying' | 'ok' | 'rejected' | 'unknown'
+    let providerMissing = false
+    try {
+      providerStatus = (await queryQwenAudioVoice({
+        voiceId: row.dashscope_voice_id,
+        deadlineMs: Math.min(
+          cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+          Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+        ),
+      })).status
+    } catch (error) {
+      if (isDashScopeVoiceNotFound(error)) {
+        providerStatus = 'rejected'
+        providerMissing = true
+      } else {
+        console.error('[reap-stranded] Qwen-Audio deployment query failed')
+        return
+      }
+    }
+
+    const { data: persisted, error: statusError } = await client.from('cloned_voices').update({
+      provider_status: providerStatus,
+      updated_at: new Date().toISOString(),
+    }).eq('id', row.id)
+      .eq('publisher_id', row.publisher_id)
+      .eq('status', 'registering')
+      .eq('provider_adapter', 'qwen_audio')
+      .eq('provider_status', row.provider_status)
+      .eq('dashscope_voice_id', row.dashscope_voice_id)
+      .select('id').maybeSingle()
+    if (statusError) {
+      console.error('[reap-stranded] Qwen-Audio deployment status persistence failed')
+      return
+    }
+    if (!persisted || providerStatus === 'deploying' || providerStatus === 'unknown') return
+
+    if (providerStatus === 'ok') {
+      const committed = await client.rpc('commit_voice_clone_charge', {
+        p_clone_id: row.id,
+        p_publisher_id: row.publisher_id,
+      })
+      if (committed.error) {
+        cloneCreditUnconfirmed++
+        await reportOpsAlert(client, {
+          kind: 'voice_clone_credit_reconciliation',
+          dedupeKey: row.id,
+          message: 'A Qwen-Audio provider acceptance is awaiting atomic commit',
+          context: { phase: 'deployment-query-commit' },
+        })
+      } else cloneRegistrationsRecovered++
+      return
+    }
+
+    const cleanupComplete = await cleanupCloneResources({
+      ...row,
+      provider_adapter: 'qwen_audio',
+    }, Math.min(
+      cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+      Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+    ), providerMissing)
+    if (!cleanupComplete) {
+      cloneCleanupFailed++
+      await reportOpsAlert(client, {
+        kind: 'voice_clone_cleanup_failure',
+        dedupeKey: row.id,
+        message: 'A rejected Qwen-Audio registration has cleanup remaining',
+        context: { providerAdapter: 'qwen_audio' },
+      })
+    }
+    const released = await client.rpc('release_voice_clone_reservation', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_error_code: 'validation',
+      p_error_message: 'provider_rejected_sample',
+      p_cleanup_complete: cleanupComplete,
+    })
+    if (released.error) {
+      cloneRefundFailed++
+      console.error('[reap-stranded] Qwen-Audio reservation release failed')
+    } else cloneRegistrationsFailed++
+  }))
+
   const { data: strandedClones, error: cloneClaimError } = await client.rpc('claim_stale_voice_clone_reaps', {
     p_stale_before: cloneCutoff,
     p_claim_stale_before: cloneClaimLeaseCutoff,
@@ -624,53 +765,19 @@ export async function GET(request: NextRequest) {
       return
     }
 
-    let cleanupError: unknown = null
     const cleanupDeadlineMs = Math.min(
       cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
       Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
     )
-    const { controller, cancel } = cleanupController(cleanupDeadlineMs)
+    const cleanupComplete = await cleanupCloneResources(row, cleanupDeadlineMs)
 
-    try {
-      if (row.dashscope_voice_id) {
-        try {
-          await deleteDashScopeVoice(row.dashscope_voice_id, { signal: controller.signal })
-        } catch (error) {
-          if (!isDashScopeVoiceNotFound(error)) cleanupError = error
-        }
-      }
-
-      if (row.ref_audio_path) {
-        if (!row.ref_audio_path.startsWith(`${row.publisher_id}/`)) {
-          cleanupError ??= new Error('Sample path is outside the publisher prefix')
-        } else {
-          try {
-            await deleteVoiceCloneSample(
-              row.ref_audio_bucket || PRIVATE_VOICE_CLONE_BUCKET,
-              row.ref_audio_path,
-              controller.signal,
-            )
-          } catch (error) {
-            cleanupError ??= error
-          }
-        }
-      }
-    } finally {
-      cancel()
-    }
-
-    if (cleanupError) {
+    if (!cleanupComplete) {
       cloneCleanupFailed++
       await reportOpsAlert(client, {
         kind: 'voice_clone_cleanup_failure',
         dedupeKey: row.id,
-        message: `Voice clone ${row.id} has interrupted-registration cleanup remaining`,
-        context: {
-          publisherId: row.publisher_id,
-          providerVoiceId: row.dashscope_voice_id,
-          samplePath: row.ref_audio_path,
-          error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError),
-        },
+        message: 'A voice clone has interrupted-registration cleanup remaining',
+        context: { providerAdapter: row.provider_adapter },
       })
       return
     }

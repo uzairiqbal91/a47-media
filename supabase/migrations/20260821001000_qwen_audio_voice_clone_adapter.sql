@@ -149,6 +149,56 @@ BEGIN
 END;
 $$;
 
+-- Lease asynchronous Qwen-Audio deployments without moving the clone or its
+-- reservation to a terminal state. Updating `updated_at` is the retry lease:
+-- a killed reaper leaves the registration eligible again after the stale window.
+CREATE OR REPLACE FUNCTION public.claim_stale_qwen_audio_voice_deployments(
+  p_stale_before timestamptz,
+  p_limit integer DEFAULT 25
+) RETURNS TABLE (
+  id uuid,
+  publisher_id uuid,
+  dashscope_voice_id text,
+  provider_status text,
+  ref_audio_path text,
+  ref_audio_bucket text
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  RETURN QUERY
+  WITH candidates AS MATERIALIZED (
+    SELECT cv.id
+      FROM public.cloned_voices AS cv
+      JOIN public.voice_clone_billing AS vcb
+        ON vcb.id = cv.voice_clone_billing_id
+       AND vcb.clone_id = cv.id
+       AND vcb.publisher_id = cv.publisher_id
+     WHERE cv.status = 'registering'
+       AND cv.provider_adapter = 'qwen_audio'
+       AND cv.provider_status IN ('deploying', 'unknown')
+       AND cv.dashscope_voice_id IS NOT NULL
+       AND cv.error_message = 'provider_registration_succeeded'
+       AND cv.updated_at < p_stale_before
+       AND vcb.status = 'reserved'
+     ORDER BY cv.updated_at, cv.id
+     FOR UPDATE OF cv SKIP LOCKED
+     LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 100)
+  ), claimed AS (
+    UPDATE public.cloned_voices AS cv
+       SET updated_at = now()
+      FROM candidates
+     WHERE cv.id = candidates.id
+     RETURNING cv.*
+  )
+  SELECT claimed.id, claimed.publisher_id, claimed.dashscope_voice_id,
+         claimed.provider_status, claimed.ref_audio_path, claimed.ref_audio_bucket
+    FROM claimed;
+END;
+$$;
+
 -- Recovery callers need adapter state. A Qwen-Audio enrollment is chargeable
 -- only after deployment reaches `ok`; `deploying` deliberately remains leased.
 DROP FUNCTION IF EXISTS public.claim_stale_voice_clone_reaps(timestamptz, timestamptz, integer);
@@ -334,6 +384,8 @@ $$;
 
 REVOKE ALL ON FUNCTION public.claim_stale_voice_clone_reaps(timestamptz, timestamptz, integer)
   FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.claim_stale_qwen_audio_voice_deployments(timestamptz, integer)
+  FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.commit_voice_clone_charge(uuid, uuid)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.complete_voice_clone_recovery(uuid, uuid, text, uuid, boolean)
@@ -344,6 +396,8 @@ REVOKE ALL ON FUNCTION public.claim_voice_clone_reconciliations(timestamptz, int
   FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.claim_stale_voice_clone_reaps(timestamptz, timestamptz, integer)
+  TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_stale_qwen_audio_voice_deployments(timestamptz, integer)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.commit_voice_clone_charge(uuid, uuid)
   TO service_role;

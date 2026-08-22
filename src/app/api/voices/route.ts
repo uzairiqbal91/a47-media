@@ -3,9 +3,12 @@ export const maxDuration = 120
 import { NextResponse } from 'next/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { deleteDashScopeVoice, isDashScopeVoiceNotFound, registerVoiceClone } from '@/lib/ai/dashscope-tts'
+import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound, registerVoiceClone } from '@/lib/ai/dashscope-tts'
+import { registerQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
 import {
   deriveCloneProviderName,
+  deriveQwenAudioClonePrefix,
+  isQwenAudioCloneCreationEnabled,
   mapStudioClonedVoice,
   VOICE_CLONE_COST,
   VOICE_CLONE_CREATION_MARKER,
@@ -14,8 +17,14 @@ import {
   VOICE_CLONE_PROVIDER_SUCCEEDED_MARKER,
   VOICE_CLONE_SAMPLE_UPLOAD_MARKER,
   type StudioClonedVoiceServerRow,
+  type VoiceCloneProviderAdapter,
+  type VoiceCloneProviderStatus,
 } from '@/lib/ai/voice-clones'
-import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
+import {
+  createVoiceCloneProviderSignedUrl,
+  deleteVoiceCloneSample,
+  PRIVATE_VOICE_CLONE_BUCKET,
+} from '@/lib/ai/voice-clone-storage'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 
 const PROVIDER_BUDGET_MS = 100_000
@@ -23,6 +32,7 @@ const SAMPLE_UPLOAD_LEASE_MS = 5 * 60 * 1000
 const COST = VOICE_CLONE_COST
 const SELECT = [
   'id', 'publisher_id', 'name', 'preferred_name', 'dashscope_voice_id', 'dashscope_model',
+  'provider_adapter', 'provider_status',
   'ref_audio_path', 'ref_audio_bucket', 'ref_text', 'sample_duration_seconds',
   'voice_clone_billing_id', 'credits_charged', 'credits_refunded', 'status',
   'error_code', 'error_message', 'created_at', 'updated_at',
@@ -35,6 +45,8 @@ const EXTENSIONS: Record<string, string> = {
 type Row = StudioClonedVoiceServerRow & {
   publisher_id: string
   preferred_name: string
+  provider_adapter: VoiceCloneProviderAdapter
+  provider_status: VoiceCloneProviderStatus | null
   dashscope_voice_id: string | null
   dashscope_model: string
   ref_audio_path: string | null
@@ -81,7 +93,7 @@ async function safe(service: SupabaseClient, row: Row) {
   if (row.ref_audio_path?.startsWith(`${row.publisher_id}/`)) {
     const bucket = row.ref_audio_bucket || PRIVATE_VOICE_CLONE_BUCKET
     const signed = await service.storage.from(bucket).createSignedUrl(row.ref_audio_path, 3600)
-    if (signed.error) console.error('[voices] sample signing failed:', signed.error)
+    if (signed.error) console.error('[voices] sample preview signing failed')
     else sampleUrl = signed.data?.signedUrl ?? null
   }
   return mapStudioClonedVoice(row, sampleUrl)
@@ -108,24 +120,24 @@ async function transition(
 }
 
 async function opsLifecycle(service: SupabaseClient, row: Row, phase: string, error?: unknown) {
-  console.error(`[voices] ${phase} lifecycle transition failed for clone ${row.id}:`, error)
+  console.error(`[voices] ${phase} lifecycle transition failed`)
   await reportOpsAlert(service, {
     kind: 'voice_clone_lifecycle_failure', dedupeKey: row.id,
     message: `Voice clone ${row.id} could not persist ${phase}`,
-    context: { publisherId: row.publisher_id, preferredName: row.preferred_name, phase, marker: row.error_message },
+    context: { phase, marker: row.error_message, hasError: error !== undefined },
   })
 }
 
 async function cleanupDefinite(
   service: SupabaseClient,
-  row: Pick<Row, 'id' | 'publisher_id' | 'dashscope_voice_id' | 'ref_audio_path' | 'ref_audio_bucket'>,
+  row: Pick<Row, 'id' | 'publisher_id' | 'provider_adapter' | 'dashscope_voice_id' | 'ref_audio_path' | 'ref_audio_bucket'>,
 ): Promise<boolean> {
   let clean = true
   if (row.dashscope_voice_id) {
-    try { await deleteDashScopeVoice(row.dashscope_voice_id) } catch (error) {
+    try { await getDashScopeVoiceCloneAdapter(row.provider_adapter).deleteVoice(row.dashscope_voice_id) } catch (error) {
       if (!isDashScopeVoiceNotFound(error)) {
         clean = false
-        console.error('[voices] provider cleanup failed:', error)
+        console.error('[voices] provider cleanup failed')
       }
     }
   }
@@ -136,14 +148,14 @@ async function cleanupDefinite(
         await deleteVoiceCloneSample(row.ref_audio_bucket || PRIVATE_VOICE_CLONE_BUCKET, row.ref_audio_path)
       } catch (error) {
         clean = false
-        console.error('[voices] sample cleanup failed:', error)
+        console.error('[voices] sample cleanup failed')
       }
     }
   }
   if (!clean) await reportOpsAlert(service, {
     kind: 'voice_clone_cleanup_failure', dedupeKey: row.id,
     message: `Voice clone ${row.id} has external cleanup remaining`,
-    context: { providerVoiceId: row.dashscope_voice_id, samplePath: row.ref_audio_path },
+    context: { providerAdapter: row.provider_adapter },
   })
   return clean
 }
@@ -195,7 +207,7 @@ export async function GET() {
   const { data, error } = await service.from('cloned_voices').select(SELECT)
     .eq('publisher_id', user.id).order('created_at', { ascending: false })
   if (error) {
-    console.error('[voices] list failed:', error)
+    console.error('[voices] list failed')
     return NextResponse.json({ error: 'Failed to fetch voices' }, { status: 500 })
   }
   return NextResponse.json({ voices: await Promise.all(((data ?? []) as unknown as Row[]).map((row) => safe(service, row))) })
@@ -215,11 +227,19 @@ export async function POST(request: Request) {
   const cloneId = typeof form.get('clone_id') === 'string' ? String(form.get('clone_id')).trim() : ''
   const name = typeof form.get('name') === 'string' ? String(form.get('name')).trim() : ''
   const transcript = typeof form.get('ref_text') === 'string' ? String(form.get('ref_text')).trim() : ''
+  const languageHint = form.get('languageHint')
   if (!(audio instanceof File)) return NextResponse.json({ error: 'Audio file is required' }, { status: 400 })
   if (!name || name.length > 100) return NextResponse.json({ error: 'Voice name must be 1-100 characters' }, { status: 400 })
   if (transcript.length > 5_000) return NextResponse.json({ error: 'Transcript must be 5,000 characters or fewer' }, { status: 400 })
+  const requestedAdapter: VoiceCloneProviderAdapter = isQwenAudioCloneCreationEnabled()
+    ? 'qwen_audio'
+    : 'qwen_tts_legacy'
   let preferredName: string
-  try { preferredName = deriveCloneProviderName(cloneId) } catch {
+  try {
+    preferredName = requestedAdapter === 'qwen_audio'
+      ? deriveQwenAudioClonePrefix(cloneId)
+      : deriveCloneProviderName(cloneId)
+  } catch {
     return NextResponse.json({ error: 'Clone id must be a valid UUID' }, { status: 400 })
   }
   if (audio.size === 0) return NextResponse.json({ error: 'Audio file cannot be empty' }, { status: 400 })
@@ -233,16 +253,21 @@ export async function POST(request: Request) {
   const service = await createServiceClient()
 
   let row: Row | null
-  try { row = await load(service, cloneId, user.id) } catch (error) {
-    console.error('[voices] retry lookup failed:', error)
+  try { row = await load(service, cloneId, user.id) } catch {
+    console.error('[voices] retry lookup failed')
     return NextResponse.json({ error: 'Could not create voice' }, { status: 500 })
   }
   if (!row) {
+    if (requestedAdapter === 'qwen_audio' && languageHint !== 'en' && languageHint !== 'ms') {
+      return NextResponse.json({ error: 'Language must be English or Bahasa Melayu' }, { status: 400 })
+    }
     const created = await service.from('cloned_voices').insert({
       id: cloneId,
       publisher_id: user.id,
       name,
       preferred_name: preferredName,
+      provider_adapter: requestedAdapter,
+      provider_status: null,
       ref_text: transcript || null,
       ref_audio_bucket: PRIVATE_VOICE_CLONE_BUCKET,
       sample_duration_seconds: displayDuration,
@@ -283,7 +308,7 @@ export async function POST(request: Request) {
       }
       return failResponse(service, failed.row, 402, `You need ${COST} credits to create a voice.`, { required: COST })
     }
-    console.error(`[voices] reservation failed for clone ${cloneId}:`, reservation.error)
+    console.error('[voices] reservation failed')
     return NextResponse.json({
       error: limited
         ? 'Two voice creations are already in progress. Please wait for one to finish.'
@@ -325,8 +350,8 @@ export async function POST(request: Request) {
       // Never delete the clone-specific object on that ambiguous outcome.
       await reportOpsAlert(service, {
         kind: 'voice_clone_cleanup_failure', dedupeKey: cloneId,
-        message: `Voice clone ${cloneId} has an ambiguous private sample upload`,
-        context: { publisherId: user.id, samplePath: path, action: 'Verify the exact object before deleting it.' },
+        message: 'A voice clone has an ambiguous private sample upload',
+        context: { action: 'Verify the clone-owned object before deleting it.' },
       })
       const failed = await releaseReservation(service, cleanupRow as Row, 'provider', 'sample_upload_failed')
       return failResponse(service, failed, 502, 'Voice sample upload failed. Please try again.')
@@ -364,17 +389,55 @@ export async function POST(request: Request) {
       row = winner
     } else {
       row = (await load(service, cloneId, user.id)) ?? row
-      let registration: { voiceId: string; targetModel: string; requestId: string }
+      let registration: {
+        voiceId: string
+        targetModel: string
+        status: VoiceCloneProviderStatus | null
+      }
       try {
-        registration = await registerVoiceClone({
-          audioBuffer: buffer,
-          mimeType,
-          preferredName: row.preferred_name,
-          refText: row.ref_text || undefined,
-          deadlineMs,
-        })
+        if (row.provider_adapter === 'qwen_audio') {
+          if (languageHint !== 'en' && languageHint !== 'ms') {
+            return NextResponse.json({ error: 'Language must be English or Bahasa Melayu' }, { status: 400 })
+          }
+          let signedAudioUrl: string
+          try {
+            signedAudioUrl = await createVoiceCloneProviderSignedUrl({
+              id: row.id,
+              ref_audio_bucket: row.ref_audio_bucket,
+              ref_audio_path: path,
+            })
+          } catch {
+            const cleaned = await cleanupDefinite(service, row)
+            const failed = await releaseReservation(service, row, 'provider', 'sample_signing_failed', cleaned)
+            return failResponse(service, failed, 502, 'Voice registration could not start. Please try again later.')
+          }
+          const enrolled = await registerQwenAudioVoice({
+            signedAudioUrl,
+            prefix: row.preferred_name,
+            languageHint: languageHint as 'en' | 'ms',
+            deadlineMs,
+          })
+          registration = {
+            voiceId: enrolled.voiceId,
+            targetModel: enrolled.model,
+            status: enrolled.status,
+          }
+        } else {
+          const enrolled = await registerVoiceClone({
+            audioBuffer: buffer,
+            mimeType,
+            preferredName: row.preferred_name,
+            refText: row.ref_text || undefined,
+            deadlineMs,
+          })
+          registration = {
+            voiceId: enrolled.voiceId,
+            targetModel: enrolled.targetModel,
+            status: null,
+          }
+        }
       } catch (error) {
-        console.error(`[voices] provider registration failed for clone ${cloneId}:`, error)
+        console.error('[voices] provider registration failed')
         const definite = definiteProviderFailure(error)
         if (definite) {
           const cleaned = await cleanupDefinite(service, row)
@@ -398,6 +461,8 @@ export async function POST(request: Request) {
         {
           dashscope_voice_id: registration.voiceId,
           dashscope_model: registration.targetModel,
+          provider_adapter: row.provider_adapter,
+          provider_status: registration.status,
           error_message: VOICE_CLONE_PROVIDER_SUCCEEDED_MARKER,
         })
       if (!persisted.row) {
@@ -409,13 +474,17 @@ export async function POST(request: Request) {
     }
   }
 
+  if (row.provider_adapter === 'qwen_audio' && row.provider_status !== 'ok') {
+    return NextResponse.json({ voice: await safe(service, row) })
+  }
+
   const committed = await service.rpc('commit_voice_clone_charge', {
     p_clone_id: cloneId,
     p_publisher_id: user.id,
   }) as RpcResult<{ outcome: string; balance: number }>
   const current = await load(service, cloneId, user.id).catch(() => null)
   if (current?.status === 'ready') return NextResponse.json({ voice: await safe(service, current) })
-  if (committed.error) console.error(`[voices] atomic clone commit failed for ${cloneId}:`, committed.error)
+  if (committed.error) console.error('[voices] atomic clone commit failed')
   return failResponse(service, current ?? row, 502,
     'Your voice was accepted and is still being finalized. It will appear automatically.')
 }
