@@ -111,8 +111,8 @@ Once upstream accepts your PR, that branch is done. Any further commits create d
 ## Prevention
 
 - **Delete branch after merge**: `git branch -d <branch>` locally + enable "delete branch on merge" in GitHub repo settings
-- **Sync before new work**: Always `git fetch upstream && git checkout -b new-branch upstream/main` before starting
-- **One-branch rule**: One active feature branch at a time. If you need to pivot, stash + create new branch
+- **Sync before new work**: Always `git fetch upstream && git checkout -b new-branch upstream/main` before starting. This avoids divergence, and it is also the structural defence against branching off a `HEAD` you did not verify — naming the base means a concurrent session moving `HEAD` cannot change what you get. See [`git checkout -b` branches from live HEAD](../workflow-issues/git-checkout-b-branches-from-live-head-not-the-session-banner.md).
+- **One-branch rule**: One active feature branch at a time. If you need to pivot, stash + create new branch. ⚠ This assumes you control how many branches are live in the checkout — which stopped being true once concurrent agent sessions began sharing one directory. Read it as "one active branch *of yours*", and never as an assurance that `HEAD` is where you left it.
 - **Sync cadence**: Pull upstream every 3-5 days to prevent large divergence
 - **Use `git stash apply` not `pop`**: Keep the stash until you've verified the code works on the new base
 
