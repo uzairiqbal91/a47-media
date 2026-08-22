@@ -19,7 +19,9 @@ export type {
   AgentToolRegistration,
   ApprovalPolicy,
   ToolAvailability,
+  ToolCatalogStatus,
   ToolExecutionClass,
+  ToolHeadlessPolicy,
   ToolRetryPolicy,
 } from './tool-registry-types'
 
@@ -122,6 +124,8 @@ function register(input: RegistrationInput): AgentToolRegistration<unknown, unkn
     ...input,
     version,
     replayInputSchemas,
+    catalogStatus: input.catalogStatus ?? 'active',
+    headless: input.headless ?? 'allowed',
   })
 }
 
@@ -133,6 +137,43 @@ const REGISTRY_BY_NAME = new Map<string, (typeof AGENT_TOOL_REGISTRY)[number]>(
 
 export function getAgentToolRegistration(name: string) {
   return REGISTRY_BY_NAME.get(name)
+}
+
+export const HEADLESS_FORBIDDEN_TOOLS: readonly AgentToolName[] = Object.freeze(
+  AGENT_TOOL_REGISTRY
+    .filter((tool) => tool.headless === 'forbidden')
+    .map((tool) => tool.name),
+)
+
+export function isToolOfferedToModel(
+  name: AgentToolName,
+  enabled: ReadonlySet<AgentToolName>,
+): boolean {
+  const registration = REGISTRY_BY_NAME.get(name)
+  return Boolean(
+    registration
+    && registration.catalogStatus === 'active'
+    && enabled.has(name),
+  )
+}
+
+/**
+ * Tools the chat model may be given. Hidden/retired stay registered for replay
+ * and internal delegation. Pass `enabled` in production so gated tools stay off.
+ */
+export function offeredAgentTools(options: {
+  enabled?: ReadonlySet<AgentToolName>
+  forbidden?: readonly string[]
+} = {}): AgentToolName[] {
+  const forbidden = new Set(options.forbidden ?? [])
+  return AGENT_TOOL_REGISTRY
+    .filter((tool) => {
+      if (tool.catalogStatus !== 'active') return false
+      if (forbidden.has(tool.name)) return false
+      if (options.enabled && !options.enabled.has(tool.name)) return false
+      return true
+    })
+    .map((tool) => tool.name)
 }
 
 export type OpenRouterToolDefinition = Readonly<{

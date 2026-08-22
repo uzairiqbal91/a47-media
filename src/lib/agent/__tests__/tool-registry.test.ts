@@ -8,6 +8,8 @@ import {
   AGENT_TOOL_REGISTRY,
   EXPECTED_AGENT_TOOLS,
   getAgentToolRegistration,
+  HEADLESS_FORBIDDEN_TOOLS,
+  offeredAgentTools,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
 import {
@@ -216,6 +218,20 @@ describe('production agent tool registry', () => {
     expect(new Set(names).size).toBe(EXPECTED_AGENT_TOOLS.length)
   })
 
+  it('hides retired avatar tools from the model while keeping them registered', () => {
+    for (const name of ['generate_avatar', 'get_avatar_status', 'list_avatars', 'delete_avatar'] as const) {
+      expect(getAgentToolRegistration(name)?.catalogStatus).toBe('hidden')
+    }
+    expect(offeredAgentTools()).not.toContain('generate_avatar')
+    expect(offeredAgentTools()).toContain('research_topic')
+    expect(offeredAgentTools()).toContain('complete_task')
+    expect(HEADLESS_FORBIDDEN_TOOLS).toEqual([
+      'publish_content',
+      'reframe_as_opinion',
+      'remember_desk_habit',
+    ])
+  })
+
   it('declares versioned validation, approval, effect, retry, limits, and redaction metadata', () => {
     for (const tool of AGENT_TOOL_REGISTRY) {
       expect(tool.version).toBeGreaterThanOrEqual(1)
@@ -226,6 +242,9 @@ describe('production agent tool registry', () => {
       expect(['read', 'local_cas', 'external_effect', 'async_effect', 'control']).toContain(tool.executionClass)
       expect(['never', 'publish_exact_action', 'destructive_external', 'accept_partial']).toContain(tool.approval)
       expect(['bounded_read', 'proven_pre_submit_only', 'observe_existing', 'none']).toContain(tool.retry)
+      expect(['active', 'hidden', 'retired']).toContain(tool.catalogStatus)
+      expect(['allowed', 'forbidden']).toContain(tool.headless)
+      expect(tool.label.trim().length).toBeGreaterThan(0)
       expect(tool.maxCredits).toBeGreaterThanOrEqual(0)
       expect(tool.timeoutMs).toBeGreaterThan(0)
       expect(Array.isArray(tool.operationKeys)).toBe(true)

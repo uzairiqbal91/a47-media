@@ -73,6 +73,8 @@ import {
   type SendWorkflowEffectCommand,
   type WaitForSubmittedWorkflowEffect,
 } from './agent-tool-adapters'
+import { offeredAgentTools, type AgentToolName } from '@/lib/agent/tool-registry'
+import { loadEnabledTools } from '@/lib/agent/tool-policy'
 import { preferenceNapWorkflow } from './preference-nap'
 import {
   collectToolInputRejections,
@@ -409,6 +411,19 @@ async function buildSystemPromptFromDatabase(
   return await buildAgentSystemPrompt(workspaceId, actorUserId, service)
 }
 
+async function loadOfferedWorkflowToolsFromStep(input: {
+  workspaceId: string
+  forbiddenTools: readonly string[]
+}): Promise<AgentToolName[]> {
+  'use step'
+  const service = await createServiceClient()
+  const enabled = await loadEnabledTools(input.workspaceId, service)
+  return offeredAgentTools({
+    enabled,
+    forbidden: input.forbiddenTools,
+  })
+}
+
 async function loadHistoryFromDatabase(conversationId: string | null): Promise<AgentHistoryRow[]> {
   'use step'
   if (!conversationId) return []
@@ -488,6 +503,15 @@ async function runWorkflowAgentStream(
     requestApproval?: RequestWorkflowApproval
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
+  const forbiddenTools = Array.isArray(loaded.task.input?.forbiddenTools)
+    ? loaded.task.input.forbiddenTools.filter(
+        (value): value is string => typeof value === 'string',
+      )
+    : []
+  const offeredTools = await loadOfferedWorkflowToolsFromStep({
+    workspaceId: loaded.task.workspaceId,
+    forbiddenTools,
+  })
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(AGENT_MODEL),
@@ -499,11 +523,7 @@ async function runWorkflowAgentStream(
         actorUserId: loaded.task.actorUserId,
         conversationId: loaded.task.conversationId,
       },
-      forbiddenTools: Array.isArray(loaded.task.input?.forbiddenTools)
-        ? loaded.task.input.forbiddenTools.filter(
-            (value): value is any => typeof value === 'string',
-          )
-        : [],
+      enabledTools: new Set(offeredTools),
       executeLocalTool: executeLocalWorkflowToolFromStep,
       sendEffectCommand: sendWorkflowEffectCommandFromStep,
       prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),

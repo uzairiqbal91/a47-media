@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { ToolExecutionResult } from '@/lib/agent/agent-tools'
 import {
   AGENT_TOOL_REGISTRY,
+  offeredAgentTools,
   type AgentToolName,
   type ApprovalPolicy,
   type ToolExecutionClass,
@@ -71,6 +72,12 @@ export type PrepareWorkflowApproval = (input: {
 export interface WorkflowToolAdapterDependencies {
   task: WorkflowToolTaskContext
   forbiddenTools?: readonly AgentToolName[]
+  /**
+   * Workspace-enabled tools. When omitted, every catalog-active tool is offered
+   * (unit tests). Production always passes the workspace policy set so gated
+   * tools stay off the model.
+   */
+  enabledTools?: ReadonlySet<AgentToolName>
   serviceClient?: SupabaseClient
   executeLocalTool?: ExecuteLocalWorkflowTool
   sendEffectCommand?: SendWorkflowEffectCommand
@@ -140,9 +147,13 @@ export function createWorkflowToolAdapters(
   }>
   const executeLocalTool = dependencies.executeLocalTool
   const sendEffectCommand = dependencies.sendEffectCommand
+  const offered = new Set(offeredAgentTools({
+    enabled: dependencies.enabledTools,
+    forbidden: dependencies.forbiddenTools,
+  }))
 
   for (const registration of AGENT_TOOL_REGISTRY) {
-    if (dependencies.forbiddenTools?.includes(registration.name)) continue
+    if (!offered.has(registration.name)) continue
     adapters[registration.name] = {
       description: registration.description,
       inputSchema: registration.inputSchema,

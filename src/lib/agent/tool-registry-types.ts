@@ -33,6 +33,15 @@ export type ApprovalPolicy =
 export type ToolRetryPolicy =
   | 'bounded_read' | 'proven_pre_submit_only' | 'observe_existing' | 'none'
 export type ToolAvailability = 'default' | 'gated' | 'always'
+/**
+ * Product-level catalog switch. Workspace `enabledTools` cannot override this.
+ *
+ * - `active` — chat may be offered the tool when workspace policy allows
+ * - `hidden` — not offered to the model; still executable for replay/internal delegation
+ * - `retired` — not offered; `assertToolEnabled` refuses new calls
+ */
+export type ToolCatalogStatus = 'active' | 'hidden' | 'retired'
+export type ToolHeadlessPolicy = 'allowed' | 'forbidden'
 
 export interface AgentEffectCheckpointContract {
   readonly schema: z.ZodType<unknown>
@@ -42,6 +51,8 @@ export interface AgentEffectCheckpointContract {
 export interface AgentToolRegistration<I, O> {
   readonly name: AgentToolName
   readonly version: number
+  /** Operator-facing progress phrase. Source of `TOOL_LABELS`. */
+  readonly label: string
   readonly description: string
   readonly inputSchema: z.ZodType<I>
   /** Older command decoders retained only for already-issued durable calls. */
@@ -51,6 +62,8 @@ export interface AgentToolRegistration<I, O> {
   readonly executionClass: ToolExecutionClass
   readonly approval: ApprovalPolicy
   readonly availability: ToolAvailability
+  readonly catalogStatus: ToolCatalogStatus
+  readonly headless: ToolHeadlessPolicy
   readonly maxCredits: number
   readonly timeoutMs: number
   readonly retry: ToolRetryPolicy
@@ -63,8 +76,10 @@ export interface AgentToolRegistration<I, O> {
 
 export type RegistrationInput = Omit<AgentToolRegistration<unknown, unknown>,
   'version' | 'replayInputSchemas' | 'outputSchema' | 'safeOutputSchema' | 'operationCheckpoints'
-  | 'privateArgAllowedFields' | 'renderSafeResult'> & {
+  | 'privateArgAllowedFields' | 'renderSafeResult' | 'catalogStatus' | 'headless'> & {
   version?: number
   replayInputSchemas?: Readonly<Partial<Record<number, z.ZodType<unknown>>>>
   privateArgAllowedFields?: readonly string[]
+  catalogStatus?: ToolCatalogStatus
+  headless?: ToolHeadlessPolicy
 }

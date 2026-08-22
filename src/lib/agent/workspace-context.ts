@@ -9,6 +9,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
+import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
@@ -177,8 +178,9 @@ You are a content production assistant for the client "${workspace.name}". You h
 ${reviewPublishCapabilities}
 - Produce an actual VIDEO for this client from chat (generate_video) — it reads the workspace Brand Kit and auto-routes to a talking-head avatar or a multi-scene storyboard; a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
 - View video scene breakdowns, reorder scenes, and trigger re-renders
-- Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)
-- Check production status across the workspace
+${isToolOfferedToModel('generate_avatar', enabledTools)
+    ? '- Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)\n'
+    : ''}- Check production status across the workspace
 - Persist desk working habits the operator asks you to remember (remember_desk_habit)
 - Provide recommendations based on the client's brand voice
 ${complianceRules}
@@ -242,7 +244,7 @@ Every piece you generate for this client — scripts, captions, headlines, body 
   // 1b. Avatar Studio capability — tell the agent which preset avatars + voices it can
   // pick. The `upload` source (real-person photo) is deliberately NOT mentioned because
   // it is consent-gated/human-only; the agent tool only allows preset + generated.
-  if (isAvatarStudioEnabled()) {
+  if (isToolOfferedToModel('generate_avatar', enabledTools) && isAvatarStudioEnabled()) {
     // #343 — the agent's voice menu is WORKSPACE-scoped: system voices + the workspace's configured
     // slug (from the brand kit we already loaded), NOT the triggerer's personal voices. Charset-guard
     // the slug before it reaches the raw `.or()` filter.
