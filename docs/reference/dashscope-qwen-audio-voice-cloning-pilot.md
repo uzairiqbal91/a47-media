@@ -46,4 +46,3 @@ Provider registration cost / synthesis cost / billable unit:
 Approved creation credits, approver, and date:
 GO or NO-GO:
 ```
-

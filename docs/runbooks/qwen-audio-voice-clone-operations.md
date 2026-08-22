@@ -1,6 +1,6 @@
 # Qwen-Audio voice-clone operations
 
-**Status: release gate open.** The live pilot, approved Qwen-Audio creation price, endpoint/output-host confirmation, and staging verification are outstanding. Do not enable new Qwen-Audio creation until the evidence record in [dashscope-qwen-audio-voice-cloning-pilot.md](../reference/dashscope-qwen-audio-voice-cloning-pilot.md) has a dated GO decision.
+**Status: NO-GO — not released.** The live pilot, approved Qwen-Audio creation price, endpoint/output-host confirmation, and staging verification are outstanding. Do not enable new Qwen-Audio creation until the evidence record in [dashscope-qwen-audio-voice-cloning-pilot.md](../reference/dashscope-qwen-audio-voice-cloning-pilot.md) has a dated GO decision.
 
 ## Immediate creation rollback
 
