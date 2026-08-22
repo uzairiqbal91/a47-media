@@ -35,7 +35,7 @@ related_components:
 **⚠ Status, 2026-08-21: PR #586 was CLOSED without merging, so the verify seam never shipped.**
 `src/lib/content/publish-guideline-gate.ts` and `src/lib/content/gate-override.ts` — cited
 throughout below — do not exist on `main` and never did; they live only on the #586 branch.
-`isRefusingGuidelineVerdict` (`src/lib/content/guideline-verdict.ts:99`) has zero callers, so
+`isRefusingGuidelineVerdict` (`src/lib/content/guideline-verdict.ts:124`) has zero callers, so
 nothing in the running system refuses on `guideline_verdict`. **Only the stamp seam shipped**,
 which is exactly why the fix is still worth reading: the normaliser is live at
 `src/lib/automation/pipeline.ts:2301` and is the difference between a one-commit fix and a
@@ -88,7 +88,7 @@ Markets, 2026-08-17): the stamped hash and a hash recomputed over the stored bod
 difference was **510 characters on a 6,197-character body**, all of it ours:
 
 1. the canonical Sources footnote — `\n\n---\nSources:\n1. …` — emitted by `formatSourceFootnote`
-   (`src/lib/content/sources.ts:258-263`) and baked into the payload at
+   (`src/lib/content/sources.ts:349`) and baked into the payload at
    `src/lib/automation/pipeline.ts:1939`, *after* the judge decided;
 2. in-body images, inlined by the body-image pass in a separate
    `UPDATE content_outputs SET content = …` that lands *after* the row is inserted

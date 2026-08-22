@@ -54,7 +54,7 @@ A 738-word piece dropped it; a 298-word one kept it. **Length explains nothing.*
 
 **Correct the artifact of the wrong theory, in place.** The hoist was kept: the structural argument stands on its own, since a client's absolute rule should not be the last bullet of an appendix. But its own header now records that it is mitigation with no demonstrated effect, and that length was disproved. **A fix that outlives its rationale must carry the correction, or the next reader inherits the discarded theory as fact** — from the very file that is the evidence of the error.
 
-**When prompting cannot move it, the lever is verification.** Four in seven, and no wording changed that. That is not a prompting problem; it is a verification problem, which is a different kind of answer than the correlation suggested. The check shipped **detect-only** and has since been promoted to a publish gate (§15 U2 — `src/lib/content/red-line-check.ts:4`, "WHAT CHANGED WHEN THIS STOPPED BEING DETECT-ONLY"); the four outcomes were kept distinct from the start so its own rate stays honest either way:
+**When prompting cannot move it, the lever is verification.** Four in seven, and no wording changed that. That is not a prompting problem; it is a verification problem, which is a different kind of answer than the correlation suggested. The check shipped **detect-only**, and §15 U2 was written to promote it to a publish gate (`src/lib/content/red-line-check.ts:4`, "WHAT CHANGED WHEN THIS STOPPED BEING DETECT-ONLY") — but that block never landed, and detect-only is still the running posture; see the status note below. the four outcomes were kept distinct from the start so its own rate stays honest either way:
 
 ```ts
 export type RedLineOutcome = 'not_applicable' | 'judge_failed' | 'compliant' | 'violated'
@@ -71,7 +71,7 @@ Detect-only is the discipline that follows, not timidity. Nobody yet knows the t
 
 **It was built to enforce, the block never landed, and the reason is still worth keeping (status
 as of 2026-08-21).** PR #586 — the publish block — was **closed without merging**.
-`isRefusingGuidelineVerdict` (`src/lib/content/guideline-verdict.ts:99`) has no callers anywhere
+`isRefusingGuidelineVerdict` (`src/lib/content/guideline-verdict.ts:124`) has no callers anywhere
 outside `docs/`: the check runs, stores a verdict, and refuses nothing. Several code comments
 still say otherwise (`src/lib/content/red-line-check.ts:23`, `src/lib/automation/pipeline.ts:845`,
 `src/types/content-output.ts:63-65`) — they describe the intended contract, not the running
@@ -105,7 +105,7 @@ it was shown to work.
 `runs.metadata->'red_line_check'` record this doc originally pointed at is **retired**: the §15
 verdict moved to the server-managed `content_outputs.guideline_verdict` / `guideline_check` columns
 because `runs.metadata` is client-writable under `runs_update_own` and a gate now reads the verdict
-(`src/lib/automation/pipeline.ts:828`, `:2263`). `pipeline-guideline-seam.test.ts:203` asserts the old
+(`src/lib/automation/pipeline.ts:842-850`, `:2287-2308`). `pipeline-guideline-seam.test.ts:203` asserts the old
 key must not come back, so the query this doc used to carry returns zero rows by design.
 
 Spot-check a sample of `violated` verdicts by hand before acting on the rate — the instrument is new, and its own error rate is part of what is being measured.

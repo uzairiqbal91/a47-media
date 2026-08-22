@@ -239,8 +239,12 @@ group by 1 order by 1 desc;
 -- 2026-08-17 |  5 | 0
 ```
 
-39% all-time, **64% on the only day the word band was live**, and zero before it. The shape is not an
-edge case being deferred; it is the current majority and rising. A third query confirms the mechanism
+39% all-time, **64% on the only day the word band was live**, and zero before it. When this was
+written the shape was not an edge case being deferred; it was the majority and rising. **As of
+2026-08-22 it is zero, and it cannot recur** — PR #644 stored the measure and PR #645 stopped a band
+miss resolving `violated` at all, so the nine rows of this shape were retired to their own judge
+outcome. The census below is preserved as the reading that justified the fix, not as a live count;
+see the banner at the top of this doc. A third query confirms the mechanism
 rather than assuming it — every blank row's own judge verdict says `compliant`, which is only
 reachable through the length arm:
 

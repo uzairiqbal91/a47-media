@@ -323,12 +323,23 @@ The expensive part is not the wrong number. It is what the wrong number authoris
 ENG-368's 7.7% parked ENG-313 — the decision on whether §15 should start blocking publishes. The
 stated reason was that a gate covering 8% of output cannot be trusted to block. Over the judgeable
 population the gate covers **100%**, and the actual blockers on that decision turn out to be
-completely different things: n=16 is too small, **13 of those 16 judged pieces are from test
-workspaces**, and the one production client in the sample — Daman Markets — is **3 for 3 violated**.
-A 43.8% violation rate that averages a test workspace with a production one is not a quality
-estimate of either. The bad denominator did not just misdescribe the system; it substituted a fake
-blocker for three real ones, and the real ones are the kind you fix by *waiting for more data*, not
-by investigating code.
+completely different things: **as measured on 2026-08-20**, n=16 was too small, **13 of those 16
+judged pieces came from test workspaces**, and the one production client in the sample — Daman
+Markets — read **3 for 3 violated**. A 43.8% violation rate that averages a test workspace with a
+production one is not a quality estimate of either. The bad denominator did not just misdescribe the
+system; it substituted a fake blocker for three real ones.
+
+> **⚠ Those substitute blockers were superseded on 2026-08-22 — do not quote them as current.** The
+> coverage finding above is unaffected: the unverdicted rows really were a denominator artifact. The
+> violation *rate* is another matter. Three corrections have since landed — a word-band miss now
+> warns instead of refusing (#645, ENG-327), the length measure the verdict was decided on is now
+> stored (#644, ENG-385), and two rows carried violations the judge had **fabricated** from phrases
+> quoted inside the client's own rule text (#648, ENG-384). Re-pulled after them: **34 judged, 9
+> violated (26.5%); production 11 judged, 2 violated (18.2%)** — Daman 2 of 7, not 3 of 3. One
+> correction to this section's own reasoning follows from that: *waiting for more data* was only one
+> of the three things that moved the number; the other two were a code fix and a policy decision, and
+> neither could have been waited out. See
+> [a-metric-invalidated-after-it-was-published-must-be-re-derived-not-adjusted.md](a-metric-invalidated-after-it-was-published-must-be-re-derived-not-adjusted.md).
 
 The same window carries a second reason to distrust "all live workspaces" as a population: **146 of
 the 209 rows — 70% — come from one test workspace** (`xyz-2 (test)`). A filter that excludes nothing,

@@ -485,11 +485,11 @@ them — which is step 3 of the guidance, implemented in the instrument itself.
   cannot reproduce itself from its own row cannot be audited across a policy change. Also a worked
   example of this doc's own rule — its census is quoted in the present tense over a population the
   same three movements took to zero.
-- **The ENG-384 evidence-grounding fix (PR #648)** — the data-correction leg of the three changes
-  here. The judge must now quote the offending passage out of the article verbatim, and the code
-  greps that quote against the judged body before the violation may stand
-  (`src/lib/content/red-line-check.ts:340-379`, enforced at `:494-512`). A dedicated learning doc
-  for it was written on another branch and is not on `main` yet; link it here once it lands.
+- [A judged violation must cite evidence the body actually contains](a-judged-violation-must-cite-evidence-the-body-actually-contains.md)
+  — the ENG-384 (PR #648) fix, the data-correction leg of the three changes here. The judge must now
+  quote the offending passage out of the article verbatim, and the code greps that quote against the
+  judged body before the violation may stand (`src/lib/content/red-line-check.ts:340-379`, enforced
+  at `:494-512`).
 - [A finding that stops blocking stops being rendered when the surface keys on the verdict](a-finding-that-stops-blocking-stops-being-rendered-when-the-surface-keys-on-the-verdict.md)
   — the same policy change (PR #645) seen from the rendering side. It treats the hazard as a counting
   bug to fix in code; this doc treats the same event as an invalidation of an already-published number
