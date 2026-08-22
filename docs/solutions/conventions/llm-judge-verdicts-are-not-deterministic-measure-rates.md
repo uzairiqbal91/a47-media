@@ -23,6 +23,10 @@ tags:
 
 # LLM-judge verdicts are NOT deterministic at temperature 0 — measure rates on fixed evidence, never conclude from one trial
 
+> **⚠ SCOPE, added 2026-08-22.** What was measured here is `judgeGrounded` — the U2 source-verification and U8 claim-check judge. It is not a measured property of every model call in this repo, and the title says more than the evidence does. That over-reach has already cost something: ENG-384's ticket cited this finding (via ENG-135) to argue that character-identical output from the **§15 red-line judge** was improbable, and therefore that a stored record must have been replayed. That judge is a different function calling `callOpenRouter` directly, and it did not exist until 2026-08-17 — twenty-three days after this doc was written. The replay theory was wrong, and the real mechanism was a fabrication (see the second *Watch out* below).
+>
+> The rule below — never conclude from one trial — is sound and transfers to any judge. The *rate* does not: measure it on the judge you are actually claiming about.
+
 ## Context
 
 `judgeGrounded` (`src/lib/ai/grounded-judge.ts`) calls OpenRouter with `temperature: 0`,
@@ -149,6 +153,21 @@ never wavered, so a rising pass rate was not the gate quietly falling over.
 between runs on consecutive days (a source set went 5 verified → 4 verified with no code change).
 Fix the evidence set inside a run, and do not compare rates across runs whose evidence was fetched at
 different times.
+
+**Watch out — non-determinism is not uniform, and identical output twice is not evidence of a copy**
+(added 2026-08-22, ENG-384). Variation lives in the answers the model *composes*. It collapses when
+the output is a near-copy of a string that is already in the prompt — and the instruction half of a
+judge prompt is usually the half that does *not* change between calls. Measured on the §15 red-line
+judge, both directions in the same incident: a verdict derived from the article (a genuinely absent
+required phrase) came back **differently worded** across two calls, while a verdict lifted from a
+banned phrase quoted inside the rules block reproduced **character-for-character** across a
+pre-repair and a post-repair judgement of two different bodies.
+
+So a suspiciously stable repeated verdict is evidence about *where the output came from*, not about
+whether it is correct — and a verdict that reproduces exactly across two different inputs is more
+suspicious than one that wobbles. Before concluding that identical records mean a copied record,
+compare their telemetry (`checkedAt`, `latencyMs`); a copy clones both. Full case:
+[`a-judged-violation-must-cite-evidence-the-body-actually-contains.md`](a-judged-violation-must-cite-evidence-the-body-actually-contains.md).
 
 ## Related Issues
 

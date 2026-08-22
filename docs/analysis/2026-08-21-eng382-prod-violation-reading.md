@@ -32,7 +32,15 @@ The genuinely wrong thing in the sentence is one no rule names: the writer **inv
 
 **Violation:** the formulaic phrase "the move is being driven by" — **ABSENT.** The phrase occurs zero times in the stored (shipped) body, under any casing; so do "driven", "the move", and "markets head into".
 
-**Judgement: the verdict is false against the shipped article — an instrument defect, not writer or rule.** The record shows the phrase was caught pre-repair (17:52:03), the repair was **accepted** with zero fidelity mismatches (i.e., the phrase was removed cleanly), and the final verdict (17:52:17) carries a violation entry **character-identical** to the pre-repair one. The shipped piece complies; the record says violated. Character-identical judge output across two independent calls is improbable (the judge is not deterministic even at temperature 0 — ENG-135), so the likelier mechanism is that the final record replays the pre-repair verdict rather than re-judging the repaired body. Filed as its own defect ticket (see below).
+**Judgement: the verdict is false against the shipped article — an instrument defect, not writer or rule.** The record shows the phrase was caught pre-repair (17:52:03), the repair was **accepted** with zero fidelity mismatches (i.e., the phrase was removed cleanly), and the final verdict (17:52:17) carries a violation entry **character-identical** to the pre-repair one. The shipped piece complies; the record says violated. Filed as its own defect ticket (see below).
+
+**Mechanism — corrected 2026-08-22 (ENG-384, #648).** This reading originally inferred that the final record *replayed* the pre-repair verdict rather than re-judging the repaired body, reasoning that character-identical output across two independent calls is improbable because the judge is not deterministic even at temperature 0 (ENG-135). **Both halves of that inference were wrong**, and the correction is worth keeping visible because the wrong mechanism pointed at innocent code:
+
+- It was not a replay. The two records carry different `checkedAt` **and** different `latencyMs` (3,854 ms vs 4,673 ms) — two real, independent model calls. A copy clones its telemetry.
+- It was not a wrong-body handoff either: `guideline_verdict_body_hash` recomputes exactly over the stored clean body.
+- The judge **fabricated** the violation out of the banned phrase quoted inside the client's own rule (*"Never retire formulaic phrases like … 'the move is being driven by'"*), so the phrase was in its prompt on every call — in the RULES block, never the article. Anchored on that block, which does not change between the two judgements, the fabrication reproduced character-for-character. Determinism returned *because* the output was a near-copy of invariant prompt text; the ENG-135 measurement was also of a different judge (`judgeGrounded`), written three weeks before this one existed.
+
+The judgement above stands unchanged — instrument defect, not writer or rule — and so does the conclusion not to block on this row. Only the named mechanism changes. See [`../solutions/conventions/a-judged-violation-must-cite-evidence-the-body-actually-contains.md`](../solutions/conventions/a-judged-violation-must-cite-evidence-the-body-actually-contains.md).
 
 ## Answer to the ticket's question
 
@@ -52,8 +60,8 @@ Blocking on `violated` today would have refused one fully compliant piece (3), o
 
 Preconditions before any blocking decision:
 
-1. **Fix the two verdict-record integrity defects** found during this reading (tickets filed alongside this doc):
-   - After an accepted repair, the final verdict replays the pre-repair violation (piece 3's pattern).
+1. **Fix the two verdict-record integrity defects** found during this reading (tickets filed alongside this doc) — ~~both now shipped; see the addendum~~:
+   - ~~After an accepted repair, the final verdict replays the pre-repair violation~~ — **the mechanism was mis-named here and corrected above**: the judge fabricates a violation out of a phrase quoted inside the rule text, and no code checked its cited evidence against the body (piece 3's pattern). Fixed by ENG-384 (#648).
    - Since 2026-08-20 19:54 UTC, 7 of the newer rows (3 of them MENA Fintech prod) have `guideline_verdict = 'violated'` while their own record says `final.outcome = 'compliant'` with an empty violations list. No row before that time disagrees. Until diagnosed, **the verdict column cannot be trusted as a rate numerator at all.**
 2. **Calibrate the CTA rule** — decide (with the client) whether internal cross-links and analytical "watch/track/monitor" guidance count. Two of the four production violations ride on this one rule.
 3. **Get client sign-off on the red lines.** Daman's `red_lines` carry marker `INFERRED`; only `things_we_never_do` is `confirmed by AM`. Blocking would enforce rules the client never confirmed.

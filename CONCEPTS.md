@@ -119,6 +119,12 @@ arrangement are recent, and each reversed an earlier one: a limit breach used to
 on its own, and the measurement behind it used to be discarded, so a piece could be stored as
 adverse with nothing named at all. An adverse verdict now answers *whether* and *why* together.
 
+There is a third kind of finding, and it is the one that does not follow from the verdict at all: an
+**Ungrounded finding**, which the judge reported and the check then set aside because the piece does
+not contain the passage the judge quoted. It is recorded rather than discarded, and it cannot refuse.
+So a verdict that refuses nothing may still carry a record of what was declined, and a reader
+counting only refusals will not find it.
+
 Because that arrangement was reversed rather than merely clarified, **a stored verdict carries the
 meaning the rule had when it was written**, and a rate computed across the reversal pools two
 different definitions of the same word. While a row's column still disagrees with its own record,
@@ -138,6 +144,11 @@ honest question a display asks is whether the record still describes the text on
 different question from whether the piece was refused.
 
 And **only an adverse verdict refuses** — the adverse verdict itself, and the *stale* state that survives an edit to it. Those two are deliberately paired: collapsing an adverse verdict to nothing when the body changed would make editing one character the cheapest way to publish the sentence that was refused. Everything else publishes, including an absent verdict, *not applicable*, and *judge failed* — a bad hour at the judge must not become an outage in every client's publishing. That disposition makes the absence cheap at publish time and expensive at measurement time: counting the pieces that carry no verdict as "never checked" pools by-design skips, pieces predating the check, and genuine gaps into a single number. Before an absence counts against the check, it has to be established that the piece could have been judged at all.
+
+### Ungrounded finding
+A violation the judge reported whose quoted passage cannot be found in the Judged body — a finding about text that is not there. It is kept on the record rather than discarded, but it never decides the verdict, is never handed to the repair, and can never refuse.
+
+The class exists because a judge is given the client's Red lines and the piece in one prompt, and a red line commonly quotes the very phrase it bans. The banned phrase is therefore in the judge's input on every call, where it can be reported back as found in the piece — so a model's citation is a *claim about* the piece rather than evidence from it, and the claim is checkable against the piece by the code that consumes it. Two properties follow. The check is deliberately one-directional: it may only set aside a finding the judge itself quoted and the piece demonstrably lacks, so a finding with no quote — an absent required phrase has none to give — always stands. And setting findings aside is not a failure to judge: a reading in which every finding was ungrounded is a completed reading that found nothing real, which is a different fact from a judge that never ran, and the two must not pool.
 
 ### Judged body
 The exact prose a compliance verdict was made about: the finished article as the judge read it, with the material the platform itself adds afterwards excluded. It is deliberately **not** the stored article.

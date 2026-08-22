@@ -93,6 +93,19 @@ Once a day for the first week. Ten minutes.
 | Refusals with code `guideline_unjudged` on a **production** workspace | a piece nobody judged is being refused, and **nobody can clear it** | escalate immediately; see the hazard below |
 | Two or more clearances marked `judge_was_wrong` in a day | the judge is over-firing on real client work | pull the lever, then recalibrate |
 
+> **⚠ These thresholds now measure a different population, 2026-08-22 (ENG-384, #648).** A violation
+> whose quoted evidence is absent from the judged body no longer reaches a block at all — it is moved
+> to `guideline_check.final.ungroundedViolations`, excluded from the outcome, and never repaired. Two
+> production rows were of exactly that kind. So a block rate measured after #648 is not comparable to
+> one measured before it, and both triggers above were set against the earlier, inflated population.
+>
+> **The gap this runbook should close:** `ungroundedViolations` is the *direct* measure of the judge
+> over-firing — the thing the `judge_was_wrong` trigger is trying to infer from operator clearances,
+> available without waiting for an operator to notice. It currently has **no reader anywhere** (only
+> its declaration and its write, both in `src/lib/content/red-line-check.ts`). When a surface or a
+> report exposes it, add a step here that reads it directly, and re-derive both thresholds against
+> the post-#648 population rather than carrying these numbers forward.
+
 ---
 
 ## The off-switch

@@ -17,6 +17,16 @@ real, but it rests on n=16, and 13 of those 16 come from test workspaces.
 The headline number in ENG-368 is a **measurement artifact**: a lifetime-shaped denominator laid
 over a three-day-old feature.
 
+> **⚠ The 43.8% violation rate is superseded, 2026-08-22.** The coverage finding above — the
+> unverdicted rows are a denominator artifact, nothing is broken — stands unchanged. The violation
+> *rate* does not: its numerator counted rows the instrument produced wrongly. Three corrections have
+> since landed. A word-band breach no longer resolves `violated` at all (#645, ENG-327); nine rows
+> whose verdict was decided on an unstored length measure were backfilled (#644, ENG-385); and two
+> rows carried violations the judge **fabricated** out of phrases quoted inside the client's own rule
+> text, which is now checked in code and which corrected both rows to `compliant` (#648, ENG-384 —
+> `67cd33a0` is one of them, and it is in the 7 above). Post-correction census: **34 verdict-bearing
+> rows; production 11 judged, 2 violated.** Do not quote 43.8% as a rate about the writer.
+
 ---
 
 ## 1 · The boundary, pinned from three independent sources
