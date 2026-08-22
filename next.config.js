@@ -18,6 +18,10 @@ const nextConfig = {
     'mammoth',
     '@volcengine/tos-sdk',
     '@vercel/oidc',
+    // Tesseract launches its Node worker from a package-relative script. Bundling rewrites
+    // __dirname to .next/dev and leaves worker_threads pointing at a file that does not exist.
+    'tesseract.js',
+    'tesseract.js-core',
   ],
   experimental: {
     serverActions: {

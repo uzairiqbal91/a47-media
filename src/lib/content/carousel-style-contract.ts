@@ -8,6 +8,7 @@ export type CarouselStyleContractReason =
   | 'selected_style_count_override_confirmed'
   | 'brand_adapted_acknowledgement_missing'
   | 'partial_style_reference_adapted'
+  | 'single_image_seed_adapted'
   | 'no_selected_style_count'
 
 export interface CarouselStyleContract {
@@ -32,6 +33,7 @@ const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>([
   'selected_style_count_override_confirmed',
   'brand_adapted_acknowledgement_missing',
   'partial_style_reference_adapted',
+  'single_image_seed_adapted',
   'no_selected_style_count',
 ])
 
@@ -108,6 +110,7 @@ export function resolveCarouselStyleContract(input: {
   selectedReferenceAssetIds?: unknown
   selectedReferenceSlideCount?: unknown
   selectedReferenceComplete?: unknown
+  selectedReferenceKind?: unknown
   requestedSlideCount: number
   requestedSlideCountSource?: CarouselStyleContract['requestedSlideCountSource']
   fidelityMode?: CarouselFidelityMode
@@ -133,10 +136,38 @@ export function resolveCarouselStyleContract(input: {
   const referenceComplete = typeof input.selectedReferenceComplete === 'boolean'
     ? input.selectedReferenceComplete
     : null
+  const explicitReferenceKind = input.selectedReferenceKind === 'single_image_seed'
+    || input.selectedReferenceKind === 'complete_carousel'
+    || input.selectedReferenceKind === 'partial_carousel'
+    ? input.selectedReferenceKind
+    : null
+  const referenceKind = explicitReferenceKind
+    ?? (selectedReferenceCount === 1 && referenceSlideCount === 1
+      ? 'single_image_seed'
+      : null)
 
   if (selectedReferenceCount > 0) {
     const resolvedReferenceSlideCount = clampSlideCount(referenceSlideCount)
     const countMismatch = resolvedReferenceSlideCount !== requestedSlideCount
+
+    if (referenceKind === 'single_image_seed' && countMismatch) {
+      return {
+        slideCount: requestedSlideCount,
+        requestedSlideCount,
+        requestedSlideCountSource,
+        source: 'selected_style',
+        selectedReferenceCount,
+        referenceSlideCount,
+        referenceComplete,
+        fidelityMode: 'brand_adapted',
+        countMismatch: true,
+        exactPositionMapping: false,
+        reasonCode: 'single_image_seed_adapted',
+        warning:
+          `One selected image is being used as a design seed for ${requestedSlideCount} slides. `
+          + `One matching slide can follow its layout; the remaining ${requestedSlideCount - 1} slide(s) use derived cover, content, or closing layouts.`,
+      }
+    }
 
     if (referenceComplete === false) {
       return {

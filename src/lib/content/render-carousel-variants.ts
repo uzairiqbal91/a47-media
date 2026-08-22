@@ -11,8 +11,9 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
 import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
-import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
+import type { CarouselAiImageModel, CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
 import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
+import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
 
 export interface RenderCarouselVariantsResult {
   ok: boolean
@@ -107,11 +108,11 @@ export async function renderCarouselVariantsForRun(params: {
   actorUserId?: string | null
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
+  referenceMode?: CarouselAiReferenceMode
 }): Promise<RenderCarouselVariantsResult> {
-  // The LAYERED path (html_css: GPT Image 2 text-free background + satori-drawn brand typography)
-  // is the default — browser-free since plan 2026-08-17-001 U3, so the 2026-08-13 missing-Chrome
-  // failure cannot recur. ai_reference (Seedream Pro whole-slide) stays as the explicit option.
-  const method = params.method ?? 'html_css'
+  // AI whole-slide is the default after staging comparison. The layered html_css renderer remains
+  // available as the editable fallback and rollback path.
+  const method = params.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
     throw new Error('Carousel output workspace mismatch')
@@ -170,6 +171,7 @@ export async function renderCarouselVariantsForRun(params: {
       expectedWorkspaceId: output.workspaceId,
       imageModel: params.imageModel,
       typographyMode: params.typographyMode,
+      referenceMode: params.referenceMode,
     })
     if (method === 'ai_reference' && ai.variant) {
       await autoSelect(ai.variant.id, ai)

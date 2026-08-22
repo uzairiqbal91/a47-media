@@ -69,6 +69,10 @@
       "schedule": "17 4 * * *"
     },
     {
+      "path": "/api/cron/content-exports-cleanup",
+      "schedule": "37 4 * * *"
+    },
+    {
       "path": "/api/cron/compliance-audit-anchor",
       "schedule": "0 * * * *"
     },

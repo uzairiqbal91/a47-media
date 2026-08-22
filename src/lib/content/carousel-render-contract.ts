@@ -62,6 +62,8 @@ export interface CarouselRenderTheme {
   fontProvenance?: Partial<Record<'heading' | 'body' | 'bodyBold' | 'accent', CarouselFontProvenance>>
   brandName: string
   brandMarkUrl?: string
+  /** Durable private-storage identity used by server-side exports after signed display URLs expire. */
+  brandMarkStoragePath?: string
 }
 
 export interface CarouselFontProvenance {

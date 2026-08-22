@@ -1,6 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CarouselRenderInput } from '@/lib/content/carousel-render-contract'
-import { loadSelectedStyleReferenceUrls } from '@/lib/content/carousel-style-profile'
+import {
+  loadSelectedStyleReferenceUrls,
+  type CarouselReferenceSlideClass,
+} from '@/lib/content/carousel-style-profile'
+import type { CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
 
 export type CarouselReferenceRole = 'layout' | 'style' | 'content' | 'logo'
 
@@ -16,6 +20,13 @@ export interface CarouselReferenceManifest {
   version: 1
   slidePosition: number
   entries: CarouselReferenceManifestEntry[]
+}
+
+function slideClassForRole(role: string | undefined): CarouselReferenceSlideClass | undefined {
+  if (role === 'cover') return 'cover'
+  if (role === 'close_cta') return 'closing'
+  if (role) return 'content'
+  return undefined
 }
 
 /** Review gates for brand separation. These deliberately do not claim computer-vision detection:
@@ -52,8 +63,46 @@ export async function buildCarouselReferenceManifests(params: {
   styleReferenceAssetIds: string[]
   /** Stable image URLs materialized from the already-resolved real/AI slide assets. */
   contentReferenceUrls?: Array<string | undefined>
+  mode?: CarouselAiReferenceMode
 }): Promise<CarouselReferenceManifest[]> {
   const styleUrls = await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
+
+  if (params.mode === 'raw') {
+    const targetCount = params.input.slides.length
+    return params.input.slides.map((slide, index) => {
+      const entries: CarouselReferenceManifestEntry[] = []
+      if (styleUrls.length > 0) {
+        // Raw mode deliberately does not depend on Gemini classifications. Equal counts preserve
+        // position; mismatched counts sample the reference sequence from first through last so the
+        // generated opening and closing keep the source carousel's visual progression.
+        const styleIndex = styleUrls.length === 1 || targetCount <= 1
+          ? 0
+          : Math.round(index * (styleUrls.length - 1) / (targetCount - 1))
+        const styleUrl = styleUrls[styleIndex]
+        if (styleUrl) {
+          entries.push({
+            role: 'style',
+            url: styleUrl,
+            sourceAssetId: params.styleReferenceAssetIds[styleIndex],
+            position: styleIndex + 1,
+          })
+        }
+      }
+
+      const contentUrl = safeReferenceUrl(params.contentReferenceUrls?.[index])
+        ?? safeReferenceUrl(slide.resolvedImageUrl)
+      if (contentUrl && !entries.some((entry) => entry.url === contentUrl)) {
+        entries.push({ role: 'content', url: contentUrl, sourceUrl: slide.asset.sourceUrl })
+      }
+
+      const logoUrl = safeReferenceUrl(params.input.theme.brandMarkUrl)
+      if (logoUrl && !entries.some((entry) => entry.url === logoUrl)) {
+        entries.push({ role: 'logo', url: logoUrl })
+      }
+
+      return { version: 1, slidePosition: slide.position, entries }
+    })
+  }
 
   // Role-aware layout anchoring. Raw index mapping breaks the moment counts differ: with a 7-slide
   // reference and a 5-slide output, the closer anchored to a MIDDLE reference and the reference's
@@ -64,7 +113,12 @@ export async function buildCarouselReferenceManifests(params: {
   // per-slide fallback whenever role information is unavailable, which keeps profile-less renders
   // byte-identical to the old behaviour.
   const profile = params.input.styleProfile as {
-    referenceSequence?: Array<{ position?: number; archetypeId?: string }>
+    referenceKind?: string
+    referenceSequence?: Array<{
+      position?: number
+      archetypeId?: string
+      slideClass?: CarouselReferenceSlideClass
+    }>
     slideArchetypes?: Array<{ id?: string; role?: string }>
   } | undefined
   const roleForArchetypeId = (archetypeId: string | undefined): string | undefined =>
@@ -76,20 +130,35 @@ export async function buildCarouselReferenceManifests(params: {
       role: roleForArchetypeId(
         profile?.referenceSequence?.find((entry) => entry.position === referenceIndex + 1)?.archetypeId,
       ),
+      slideClass: profile?.referenceSequence?.find(
+        (entry) => entry.position === referenceIndex + 1,
+      )?.slideClass,
     }))
     .filter((reference) => Boolean(reference.url))
   const roleCursors = new Map<string, number>()
+  let singleSeedLayoutUsed = false
 
   return params.input.slides.map((slide, index) => {
     const entries: CarouselReferenceManifestEntry[] = []
     const slideRole = slide.styleArchetypeRole ?? roleForArchetypeId(slide.styleArchetypeId)
+    const slideClass = slideClassForRole(slideRole)
+      ?? (slide.kind === 'cover' ? 'cover' : slide.kind === 'close' ? 'closing' : 'content')
     const sameRole = slideRole ? references.filter((reference) => reference.role === slideRole) : []
+    const sameClass = references.filter((reference) =>
+      (reference.slideClass ?? slideClassForRole(reference.role)) === slideClass,
+    )
+    const matchingReferences = sameRole.length > 0 ? sameRole : sameClass
     let layoutIndex: number | undefined
-    if (sameRole.length > 0 && slideRole) {
-      const cursor = roleCursors.get(slideRole) ?? 0
-      layoutIndex = sameRole[cursor % sameRole.length].referenceIndex
-      roleCursors.set(slideRole, cursor + 1)
-    } else if (styleUrls[index]) {
+    if (
+      matchingReferences.length > 0
+      && (profile?.referenceKind !== 'single_image_seed' || !singleSeedLayoutUsed)
+    ) {
+      const cursorKey = slideRole ?? slideClass
+      const cursor = roleCursors.get(cursorKey) ?? 0
+      layoutIndex = matchingReferences[cursor % matchingReferences.length].referenceIndex
+      roleCursors.set(cursorKey, cursor + 1)
+      if (profile?.referenceKind === 'single_image_seed') singleSeedLayoutUsed = true
+    } else if (profile?.referenceKind !== 'single_image_seed' && styleUrls[index]) {
       layoutIndex = index
     }
     const layoutUrl = layoutIndex !== undefined ? styleUrls[layoutIndex] : undefined

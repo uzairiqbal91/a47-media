@@ -81,13 +81,12 @@ import {
   extractSlideCountFromDescription,
   INTENT_BOUNDS,
   isCarouselFidelityMode,
-  isCarouselRenderMethod,
+  DEFAULT_CAROUSEL_RENDER_METHOD,
   isContentModality,
   isTextKind,
   presetSpecNameForMediaModality,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { isCarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
 import type {
   SeedreamBoundingBoxSelection,
@@ -673,12 +672,8 @@ async function prepareInputFromArgs(
     ? args.carousel_fidelity_mode
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
-  const carouselRenderMethod = isCarouselRenderMethod(args.carousel_render_method)
-    ? args.carousel_render_method
-    : undefined
-  const carouselImageModel = isCarouselAiImageModel(args.carousel_image_model)
-    ? args.carousel_image_model
-    : undefined
+  // The durable chat path shares the product default with manual and automation renders.
+  const carouselRenderMethod = modality === 'carousel' ? DEFAULT_CAROUSEL_RENDER_METHOD : undefined
 
   if (
     modality === 'carousel'
@@ -739,7 +734,6 @@ async function prepareInputFromArgs(
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
       ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
-      ...(modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }

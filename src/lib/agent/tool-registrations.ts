@@ -58,6 +58,16 @@ const numericCount = (description: string) =>
 const pipelineTextKind = z.enum(['article', 'non_article']).describe(
   'Required for every new text request: article for reader-facing reported/editorial articles; non_article for scripts, captions, poems, social posts, newsletters, threads, and every other written form. Omit for non-text modalities.',
 )
+
+function normalizePipelineSlideCountAlias(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const input = value as Record<string, unknown>
+  if (!Object.hasOwn(input, 'carousel_slide_count')) return value
+  const { carousel_slide_count: legacyCount, ...canonical } = input
+  if (!Object.hasOwn(canonical, 'target_slides')) canonical.target_slides = legacyCount
+  return canonical
+}
+
 const pipelineInputShape = {
   article_id: id('The news_id of the article to use'),
   format_description: z.string().describe(
@@ -116,19 +126,16 @@ const currentPipelineInputShape = {
   // string, models quote numbers) + this branch's ALWAYS-set instruction (QA-022 — the count must
   // arrive as data, not prose). clampIntentInt already coerces the string form downstream.
   target_slides: numericCount(
-    'Slide count for a carousel. ALWAYS set this whenever the operator names a count ("5-slide carousel" → 5) — stating it only in format_description is not sufficient. Omit only when no count was stated. With a selected style, exact_reference uses the reference count even when this differs.',
+    'The ONLY current slide-count field. ALWAYS set target_slides whenever the operator names a count ("5-slide carousel" → 5) — stating it only in format_description is not sufficient. Never emit carousel_slide_count. Omit only when no count was stated. With a selected style, exact_reference uses the reference count even when this differs.',
+  ).optional(),
+  carousel_slide_count: numericCount(
+    'Deprecated compatibility alias. Never emit this field; use target_slides. Accepted only so an old model call can be canonicalized before execution.',
   ).optional(),
   carousel_fidelity_mode: z.enum(['exact_reference', 'brand_adapted']).optional().describe(
     'Selected-style count policy for carousels. exact_reference (default) preserves the selected carousel count and position mapping. brand_adapted honors target_slides by extrapolating the brand design language and is not an exact structural match.',
   ),
   acknowledge_style_count_mismatch: z.boolean().optional().describe(
     'Set true only after the operator explicitly chooses brand_adapted despite being told that a different target_slides count cannot match the selected reference position-for-position.',
-  ),
-  carousel_render_method: z.enum(['html_css', 'ai_reference', 'compare']).optional().describe(
-    'How carousel pixels should be produced. html_css (the LAYERED default) paints a text-free GPT Image 2 background and draws brand typography over it — its Canva export stays editable; ai_reference generates each whole slide with Seedream 5.0 Pro conditioning on the selected references (typography baked into pixels); compare produces both.',
-  ),
-  carousel_image_model: z.enum(['auto', 'gpt-image-2', 'nano-banana-pro', 'seedream', 'seedream-pro']).optional().describe(
-    'Whole-slide AI model for ai_reference or compare. Choose seedream-pro when the operator wants the selected visual references followed closely or expects later point/bounding-box edits. If an explicit non-auto model is provided without carousel_render_method, ai_reference is implied. Explicit selections never silently fall back to another provider.',
   ),
 }
 const legacyPipelineInputSchema = z.object({
@@ -167,26 +174,29 @@ const legacyPipelineInputSchema = z.object({
  * if/then adds no rejection the union did not already make — so no version bump, and
  * `legacyPipelineInputSchema` replays v1 calls untouched.
  */
-const currentPipelineInputSchema = z.object({
-  ...currentPipelineInputShape,
-  modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
-    'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (multi-slide graphic), "image" (one graphic/infographic), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
-  ),
-  text_kind: pipelineTextKind.optional(),
-})
-  .meta({
-    if: { properties: { modality: { const: 'text' } }, required: ['modality'] },
-    then: { required: ['text_kind'] },
+const currentPipelineInputSchema = z.preprocess(
+  normalizePipelineSlideCountAlias,
+  z.object({
+    ...currentPipelineInputShape,
+    modality: z.enum(['text', 'carousel', 'audio', 'image']).describe(
+      'Which generation machinery runs. Exactly one of: "text" (ANY written form — article, script, caption, poem, newsletter, thread), "carousel" (multi-slide graphic), "image" (one graphic/infographic), "audio" (podcast/voice piece). "article" is NOT a modality — it is a text_kind. This tool never produces a video file.',
+    ),
+    text_kind: pipelineTextKind.optional(),
   })
-  .superRefine((value, ctx) => {
-    if (value.modality === 'text' && !value.text_kind) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['text_kind'],
-        message: "text_kind is required when modality is 'text'; allowed values: 'article', 'non_article'.",
-      })
-    }
-  })
+    .meta({
+      if: { properties: { modality: { const: 'text' } }, required: ['modality'] },
+      then: { required: ['text_kind'] },
+    })
+    .superRefine((value, ctx) => {
+      if (value.modality === 'text' && !value.text_kind) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['text_kind'],
+          message: "text_kind is required when modality is 'text'; allowed values: 'article', 'non_article'.",
+        })
+      }
+    }),
+)
 
 export function createAgentToolRegistry(
   register: (input: RegistrationInput) => AgentToolRegistration<unknown, unknown>,
@@ -262,7 +272,7 @@ export function createAgentToolRegistry(
         + '- text_kind — when modality is "text" you MUST also pass text_kind: "article" | "non_article". "article" is a text_kind, NEVER a modality.\n'
         + '- format_description (REQUIRED) — WHAT to produce, in your words, as specifically as the operator expressed it.\n'
         + '- instructions (optional) — HOW to write it: the angle, tone, structure, hook, reading level and length guidance, in the operator\'s own terms. There is NO separate angle parameter; craft direction goes here.\n'
-        + '- target_words / target_slides / target_seconds (optional) — numeric targets.\n'
+        + '- target_words / target_slides / target_seconds (optional) — numeric targets. For carousel counts use target_slides only; never use carousel_slide_count.\n'
         + 'Pass no other fields: any key not listed above is rejected outright. This tool does NOT produce videos — an actual video is made by generate_video; a video SCRIPT is modality "text".',
       inputSchema: currentPipelineInputSchema,
       executionClass: 'external_effect', approval: 'never', availability: 'default',

@@ -20,6 +20,7 @@ vi.mock('@/lib/ai/openrouter', async () => {
   }
 })
 
+import { GEMINI_FLASH_LATEST_MODEL } from '@/lib/ai/openrouter'
 import { extractVisualIdentity } from '../visual-identity'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 
@@ -45,6 +46,13 @@ describe('extractVisualIdentity', () => {
 
     expect(identity.palette).toEqual(['#0f7b6c', '#e8b04b'])
     expect(identity.typography).toMatch(/geometric sans/i)
+  })
+
+  it('uses OpenRouter\'s latest Gemini Flash alias for broad identity', async () => {
+    await extractVisualIdentity({ imageUrls: IMAGES })
+
+    const [, , , options] = visionMock.mock.calls[0]
+    expect(options.model).toBe(GEMINI_FLASH_LATEST_MODEL)
   })
 
   it('does not call the model at all when there are no images', async () => {

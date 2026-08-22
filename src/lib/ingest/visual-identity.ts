@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { callOpenRouterVision, parseAIResponse } from '@/lib/ai/openrouter'
+import {
+  callOpenRouterVision,
+  GEMINI_FLASH_LATEST_MODEL,
+  parseAIResponse,
+} from '@/lib/ai/openrouter'
 import { wrapUserContent } from '@/lib/ai/prompt-safety'
 import { isAllowedImageHost } from '@/lib/ai/ai-image-models'
 import { carouselStyleProfileSchema } from '@/lib/content/carousel-style-profile'
@@ -71,8 +75,24 @@ const visualIdentitySchema = z.object({
   style_reference_slide_count: z.number().int().min(1).max(100).optional(),
   /** Whether every declared source position was available when the style was selected. */
   style_reference_complete: z.boolean().optional(),
+  /** How the operator-selected reference should be interpreted by carousel generation. */
+  style_reference_kind: z.enum([
+    'single_image_seed',
+    'complete_carousel',
+    'partial_carousel',
+  ]).optional(),
   /** Cached layout analysis for the selected carousel. Cleared when the operator changes style. */
   carousel_style_profile: carouselStyleProfileSchema.optional(),
+  /** Website CSS/HTML evidence, parsed by us and kept separate from model-derived image evidence. */
+  website_signal: z.object({
+    url: z.string().url(),
+    title: z.string().nullable().optional(),
+    description: z.string().nullable().optional(),
+    colors: z.array(z.string().regex(/^#[0-9a-f]{6}$/i)).max(8).default([]),
+    fonts: z.array(z.string()).max(6).default([]),
+    tokens: z.record(z.string(), z.string()).default({}),
+    extracted_at: z.string(),
+  }).optional(),
 })
 
 export type VisualIdentity = z.infer<typeof visualIdentitySchema>
@@ -121,7 +141,12 @@ export async function extractVisualIdentity(
       VISUAL_IDENTITY_SYSTEM,
       images,
       parts.join('\n\n') || 'Describe the visual identity of the brand in these images.',
-      { temperature: 0.2, maxTokens: 1200, timeout: 120_000 },
+      {
+        model: GEMINI_FLASH_LATEST_MODEL,
+        temperature: 0.2,
+        maxTokens: 1200,
+        timeout: 120_000,
+      },
     )
   } catch (e) {
     // A vision timeout yields a PARTIAL identity, not a failed ingest. The images are already
@@ -162,7 +187,9 @@ function sanitizeIdentity(identity: VisualIdentity, input: ExtractVisualIdentity
     style_reference_asset_ids: identity.style_reference_asset_ids,
     style_reference_slide_count: identity.style_reference_slide_count,
     style_reference_complete: identity.style_reference_complete,
+    style_reference_kind: identity.style_reference_kind,
     carousel_style_profile: identity.carousel_style_profile,
+    website_signal: identity.website_signal,
   }
 }
 

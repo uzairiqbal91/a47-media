@@ -1,20 +1,102 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { createHash } from 'node:crypto'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { mapCarouselRenderVariant } from '@/lib/content/carousel-render-variants'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
 import { buildEditableCarouselDocument } from '@/lib/content/build-editable-carousel-document'
 import {
-  createSafeCarouselAssetResolver,
+  CarouselAssetResolutionError,
+  CarouselAssetValidationError,
+  createWorkspaceCarouselAssetResolver,
   exportEditableCarouselPptx,
+  isRetryableCarouselAssetError,
+  type EditableCarouselAssetResolver,
   validateEditableCarouselAssets,
 } from '@/lib/content/export-editable-carousel-pptx'
+import { readCarouselEditableReconstruction } from '@/lib/content/carousel-editable-reconstruction'
+import { carouselEditableExportPreparationEnabled } from '@/lib/content/carousel-editable-export-flag'
+import {
+  CanvaExportStorageError,
+  CanvaExportTooLargeError,
+  CANVA_EXPORT_MIME_TYPE,
+  storeCanvaPptxExport,
+} from '@/lib/content/canva-export-storage'
 
 export const maxDuration = 60
 
 function safeFilename(value: string): string {
   const slug = value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)
   return `${slug || 'carousel'}-canva-editable.pptx`
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function assetLogRef(src: string): Record<string, string> {
+  const hash = createHash('sha256').update(src).digest('hex').slice(0, 12)
+  if (src.startsWith('data:image/')) return { kind: 'inline_image', hash }
+  if (src.startsWith('a47-brand-asset:')) return { kind: 'brand_asset', hash }
+  try {
+    const url = new URL(src)
+    return { kind: 'url', host: url.host, hash }
+  } catch {
+    return { kind: 'unknown', hash }
+  }
+}
+
+function logCanvaAssetFailure(
+  phase: 'preflight' | 'export',
+  contentOutputId: string,
+  variantId: string,
+  error: unknown,
+) {
+  const safeCause = (cause: unknown) => cause instanceof CarouselAssetResolutionError
+    ? cause.code
+    : cause instanceof Error
+      ? cause.name
+      : 'unknown'
+  const failure = error instanceof CarouselAssetValidationError
+    ? {
+      sourceIndex: error.sourceIndex,
+      attempts: error.attempts,
+      retryable: error.retryable,
+      asset: assetLogRef(error.src),
+      cause: safeCause(error.cause),
+    }
+    : {
+      retryable: isRetryableCarouselAssetError(error),
+      cause: safeCause(error),
+    }
+  console.warn('[canva-export] editable asset resolution failed', {
+    phase,
+    contentOutputId,
+    variantId,
+    ...failure,
+  })
+}
+
+function retryableAssetFailureFlag(error: unknown): boolean {
+  return isRetryableCarouselAssetError(error)
+}
+
+function withTransientAssetRetries(
+  resolveAsset: EditableCarouselAssetResolver,
+  retries = 2,
+  retryDelayMs = 150,
+): EditableCarouselAssetResolver {
+  return async (src) => {
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        return await resolveAsset(src)
+      } catch (error) {
+        if (attempt >= retries || !isRetryableCarouselAssetError(error)) throw error
+        await sleep(retryDelayMs * (attempt + 1))
+      }
+    }
+    return resolveAsset(src)
+  }
 }
 
 async function prepareExport(
@@ -59,23 +141,52 @@ async function prepareExport(
     return { response: NextResponse.json({ error: 'Carousel export context is unavailable' }, { status: 422 }) }
   }
   const document = buildEditableCarouselDocument({ input: context.input, variant })
-  return { document, context }
+  return { document, context, variant, service }
 }
 
 export async function GET(
   _request: NextRequest,
   routeContext: { params: Promise<{ id: string; variantId: string }> },
 ) {
+  const { id, variantId } = await routeContext.params
   const prepared = await prepareExport(routeContext)
   if (prepared.response) return prepared.response
+  const resolveAsset = createWorkspaceCarouselAssetResolver({
+    serviceClient: prepared.service,
+    workspaceId: prepared.variant.clientWorkspaceId,
+    supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+  })
+  const reconstruction = prepared.variant.method === 'ai_reference'
+    ? readCarouselEditableReconstruction(prepared.variant.renderMetadata)
+    : null
+  if (prepared.variant.method === 'ai_reference'
+    && carouselEditableExportPreparationEnabled(prepared.variant.clientWorkspaceId)
+    && reconstruction?.status !== 'ready'
+    && reconstruction?.status !== 'partial') {
+    return NextResponse.json({
+      classification: 'unavailable',
+      requiresPreparation: true,
+      preparationStatus: reconstruction?.status ?? 'not_started',
+      completedSlides: reconstruction?.completedSlides ?? 0,
+      expectedSlides: reconstruction?.expectedSlides ?? prepared.variant.imageUrls.length,
+      reasonCodes: ['post_render_reconstruction_required'],
+      warnings: reconstruction?.error ? [reconstruction.error] : [],
+    })
+  }
   if (prepared.document.classification !== 'unavailable') {
     try {
-      await validateEditableCarouselAssets(prepared.document, createSafeCarouselAssetResolver())
-    } catch {
+      await validateEditableCarouselAssets(prepared.document, resolveAsset, {
+        concurrency: 4,
+        retries: 2,
+        retryDelayMs: 150,
+      })
+    } catch (error) {
+      logCanvaAssetFailure('preflight', id, variantId, error)
       return NextResponse.json({
         classification: 'unavailable',
         reasonCodes: [...prepared.document.reasonCodes, 'asset_unresolvable'],
         warnings: prepared.document.warnings,
+        retryableAssetFailure: retryableAssetFailureFlag(error),
       })
     }
   }
@@ -104,9 +215,30 @@ export async function POST(
   request: NextRequest,
   routeContext: { params: Promise<{ id: string; variantId: string }> },
 ) {
+  const { id, variantId } = await routeContext.params
   const prepared = await prepareExport(routeContext)
   if (prepared.response) return prepared.response
-  const { document, context } = prepared
+  const { document, context, variant, service } = prepared
+  const resolveAsset = createWorkspaceCarouselAssetResolver({
+    serviceClient: service,
+    workspaceId: variant.clientWorkspaceId,
+    supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+  })
+  const reconstruction = variant.method === 'ai_reference'
+    ? readCarouselEditableReconstruction(variant.renderMetadata)
+    : null
+  if (variant.method === 'ai_reference'
+    && carouselEditableExportPreparationEnabled(variant.clientWorkspaceId)
+    && reconstruction?.status !== 'ready'
+    && reconstruction?.status !== 'partial') {
+    return NextResponse.json({
+      error: 'Prepare the editable PPTX before downloading it.',
+      classification: 'unavailable',
+      requiresPreparation: true,
+      preparationStatus: reconstruction?.status ?? 'not_started',
+      reasonCodes: ['post_render_reconstruction_required'],
+    }, { status: 409 })
+  }
   if (document.classification === 'unavailable') {
     return NextResponse.json({
       error: 'This carousel cannot be reconstructed safely for Canva yet.',
@@ -126,25 +258,93 @@ export async function POST(
   }
 
   try {
+    const generationStartedAt = Date.now()
     const pptx = await exportEditableCarouselPptx({
       document,
-      resolveAsset: createSafeCarouselAssetResolver(),
+      resolveAsset: withTransientAssetRetries(resolveAsset),
     })
+    const generationDurationMs = Date.now() - generationStartedAt
+    const filename = safeFilename(context.articleTitle)
+    const wantsJson = request.headers.get('accept')?.includes('application/json') === true
+    if (wantsJson) {
+      try {
+        const stored = await storeCanvaPptxExport({
+          serviceClient: service,
+          workspaceId: variant.clientWorkspaceId,
+          contentOutputId: id,
+          variantId,
+          filename,
+          pptx,
+        })
+        console.log('[canva-export] stored PPTX export', {
+          contentOutputId: id,
+          variantId,
+          workspaceId: variant.clientWorkspaceId,
+          sizeBytes: stored.sizeBytes,
+          storagePath: stored.storagePath,
+          classification: document.classification,
+          generationDurationMs,
+          uploadDurationMs: stored.uploadDurationMs,
+          signDurationMs: stored.signDurationMs,
+        })
+        return NextResponse.json({
+          downloadUrl: stored.downloadUrl,
+          filename: stored.filename,
+          sizeBytes: stored.sizeBytes,
+          expiresAt: stored.expiresAt,
+          classification: document.classification,
+        })
+      } catch (storageError) {
+        if (storageError instanceof CanvaExportTooLargeError) {
+          return NextResponse.json({
+            error: 'Canva export is larger than the 50 MB storage limit.',
+            classification: document.classification,
+            sizeBytes: storageError.sizeBytes,
+          }, { status: 413 })
+        }
+        if (storageError instanceof CanvaExportStorageError) {
+          console.error('[canva-export] storage delivery failed', {
+            contentOutputId: id,
+            variantId,
+            workspaceId: variant.clientWorkspaceId,
+            category: storageError.category,
+          })
+          return NextResponse.json({
+            error: storageError.category === 'sign_failed'
+              ? 'Canva export was created but the download link could not be prepared.'
+              : 'Canva export was created but could not be stored for download.',
+            classification: document.classification,
+          }, { status: 500 })
+        }
+        console.error('[canva-export] unexpected storage delivery failure', {
+          contentOutputId: id,
+          variantId,
+          workspaceId: variant.clientWorkspaceId,
+          message: storageError instanceof Error ? storageError.message : 'unknown',
+        })
+        return NextResponse.json({
+          error: 'Canva export was created but the download link could not be prepared.',
+          classification: document.classification,
+        }, { status: 500 })
+      }
+    }
     return new NextResponse(new Uint8Array(pptx), {
       status: 200,
       headers: {
-        'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-        'Content-Disposition': `attachment; filename="${safeFilename(context.articleTitle)}"`,
+        'Content-Type': CANVA_EXPORT_MIME_TYPE,
+        'Content-Disposition': `attachment; filename="${filename}"`,
         'Content-Length': String(pptx.length),
         'X-A47-Canva-Editability': document.classification,
         'X-A47-Canva-Warnings': String(document.warnings.length + document.reasonCodes.length),
       },
     })
   } catch (error) {
+    logCanvaAssetFailure('export', id, variantId, error)
     return NextResponse.json({
-      error: error instanceof Error ? error.message : 'Canva export failed',
+      error: 'Canva export assets could not be prepared safely.',
       classification: 'unavailable',
       reasonCodes: [...document.reasonCodes, 'asset_unresolvable'],
+      retryableAssetFailure: retryableAssetFailureFlag(error),
     }, { status: 422 })
   }
 }

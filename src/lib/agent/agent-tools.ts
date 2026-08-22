@@ -34,10 +34,9 @@ import {
   extractSlideCountFromDescription,
   isTextKind,
   isCarouselFidelityMode,
-  resolveCarouselRenderMethod,
+  DEFAULT_CAROUSEL_RENDER_METHOD,
   type FormatIntent,
 } from '@/lib/content/format-intent'
-import { isCarouselAiImageModel } from '@/lib/content/carousel-ai-models'
 import { editSeedreamCarouselVariant } from '@/lib/content/edit-seedream-carousel-variant'
 import type {
   SeedreamBoundingBoxSelection,
@@ -1481,13 +1480,8 @@ async function executeGenerateFullPipeline(
     ? args.carousel_fidelity_mode
     : undefined
   const carouselStyleMismatchAcknowledged = args.acknowledge_style_count_mismatch === true
-  const carouselImageModel = isCarouselAiImageModel(args.carousel_image_model)
-    ? args.carousel_image_model
-    : undefined
-  const carouselRenderMethod = resolveCarouselRenderMethod(
-    args.carousel_render_method,
-    carouselImageModel,
-  )
+  // Keep the legacy executor aligned with the durable workflow executor and the render UI.
+  const carouselRenderMethod = modality === 'carousel' ? DEFAULT_CAROUSEL_RENDER_METHOD : undefined
 
   if (
     modality === 'carousel'
@@ -1603,7 +1597,6 @@ async function executeGenerateFullPipeline(
         ? { carouselStyleMismatchAcknowledged: true }
         : {}),
       ...(modality === 'carousel' && carouselRenderMethod ? { carouselRenderMethod } : {}),
-      ...(modality === 'carousel' && carouselImageModel ? { carouselImageModel } : {}),
       ...(targetSeconds ? { seconds: targetSeconds } : {}),
     }
   }

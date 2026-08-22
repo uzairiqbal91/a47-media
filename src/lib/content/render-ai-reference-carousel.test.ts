@@ -60,8 +60,8 @@ describe('AI carousel content reference materialization', () => {
   })
 })
 
-describe('7-slide ai_reference fan-out (Seedream 5.0 Pro default)', () => {
-  it('renders all 7 slides through the AI path with bounded concurrency and no browser', async () => {
+describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
+  it('renders all 7 slides through the raw AI path with bounded concurrency and no browser', async () => {
     const slides: CarouselRenderSlide[] = Array.from({ length: 7 }, (_, index) => ({
       position: index + 1,
       kind: index === 0 ? 'cover' : 'body',
@@ -98,7 +98,7 @@ describe('7-slide ai_reference fan-out (Seedream 5.0 Pro default)', () => {
       maxInFlight = Math.max(maxInFlight, inFlight)
       await new Promise((resolve) => setTimeout(resolve, 5))
       inFlight -= 1
-      return { bytes: onePixelPng, model: 'seedream-pro', fellBackFrom: [], referenceTrace: [] }
+      return { bytes: onePixelPng, model: 'gpt-image-2', fellBackFrom: [], referenceTrace: [] }
     })
 
     const uploadedPaths: string[] = []
@@ -118,6 +118,7 @@ describe('7-slide ai_reference fan-out (Seedream 5.0 Pro default)', () => {
       runId: 'run-7',
       serviceClient,
       expectedWorkspaceId: 'workspace-7',
+      referenceMode: 'raw',
     })
 
     expect(result.ok).toBe(true)
@@ -131,9 +132,11 @@ describe('7-slide ai_reference fan-out (Seedream 5.0 Pro default)', () => {
 
     // Every slide went through the default model with the 7-slide budget — no browser involved.
     expect(generateImageMock).toHaveBeenCalledTimes(7)
-    const expectedBudget = carouselAiPerSlideBudgetMs(7, 'seedream-pro')
+    const expectedBudget = carouselAiPerSlideBudgetMs(7, 'gpt-image-2')
     for (const call of generateImageMock.mock.calls) {
-      expect(call[0]).toMatchObject({ model: 'seedream-pro', budgetMs: expectedBudget })
+      expect(call[0]).toMatchObject({ model: 'gpt-image-2', budgetMs: expectedBudget })
+      expect(call[0].prompt).toContain('STYLE controls visual language only')
+      expect(call[0].prompt).not.toContain('STRUCTURED GUIDANCE')
     }
     expect(maxInFlight).toBeLessThanOrEqual(CAROUSEL_AI_MAX_CONCURRENCY)
     expect(maxInFlight).toBeGreaterThan(1)
@@ -148,6 +151,16 @@ describe('7-slide ai_reference fan-out (Seedream 5.0 Pro default)', () => {
     )
 
     expect(completeVariantMock).toHaveBeenCalledTimes(1)
-    expect(completeVariantMock.mock.calls[0][0]).toMatchObject({ status: 'needs_review' })
+    expect(createVariantMock).toHaveBeenCalledWith(expect.objectContaining({
+      promptVersion: 'carousel-ai-raw-reference-v1',
+    }))
+    expect(completeVariantMock.mock.calls[0][0]).toMatchObject({
+      status: 'needs_review',
+      renderMetadata: expect.objectContaining({
+        generation_strategy: 'raw_reference_first',
+        guidance_mode: 'raw',
+        requested_model: 'gpt-image-2',
+      }),
+    })
   })
 })

@@ -1020,6 +1020,8 @@ export async function generateContentForRun(
         carouselBrand?.visualIdentity?.style_reference_slide_count,
       selectedReferenceComplete:
         carouselBrand?.visualIdentity?.style_reference_complete,
+      selectedReferenceKind:
+        carouselBrand?.visualIdentity?.style_reference_kind,
       requestedSlideCount,
       requestedSlideCountSource: intent?.slides
         ? 'operator_request'
@@ -1069,7 +1071,7 @@ ${carouselFormatGuidance}## OUTPUT — return ONLY this JSON:
 {
   "slides": [ {
     "headline": "copy that follows this position's exact headline contract",
-    "highlight_phrase": "an exact 1-4 word substring of headline to render in the brand accent",
+    "highlight_phrase": "an exact 1-4 word substring of headline to render in the detected semantic emphasis colour",
     "body": "copy that follows this position's exact body contract"
   } ],
   "caption": "post caption: a hook line, then 3-6 relevant hashtags"
@@ -1082,7 +1084,7 @@ Rules:
 - EXACTLY ${slideCount} slide(s). Slide 1 is the hook. The final slide completes the story; only make it a call to action when the selected reference style actually contains a CTA/outro.
 ${selectedStyleRule}
 - Headlines are short and punchy; bodies are plain, factual, on-brand. No markdown, no emojis in headlines.
-- Every highlight_phrase must occur verbatim inside its headline and identify the phrase carrying the hook.
+- Every highlight_phrase must occur verbatim inside its headline and identify the new story's key entity, outcome, statistic, or action. Never choose filler and never reuse highlighted words from the style reference.
 - Follow every position's required, optional, and forbidden slots and word limits exactly.
 - Every body whose text mode is complete_prose must end as complete prose. Never truncate a claim or end on a dangling word such as "of", "to", "and", "with", or "for".
 - Match the creator lens voice. Ground every claim in the article.
