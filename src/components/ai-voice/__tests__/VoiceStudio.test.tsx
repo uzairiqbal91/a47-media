@@ -616,6 +616,7 @@ describe('VoiceStudio', () => {
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
     await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
 
     expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
@@ -629,6 +630,43 @@ describe('VoiceStudio', () => {
     })
     await waitFor(() => expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/usually ready in under a minute/i))
     expect(document.querySelectorAll(`[data-clone-id="${cloneId}"]`)).toHaveLength(1)
+  })
+
+  it('treats a successful asynchronous clone registration as a pending card, not a retryable failure', async () => {
+    const cloneId = '11111111-1111-4111-8111-111111111111'
+    vi.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(cloneId)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    ;(fetch as ReturnType<typeof vi.fn>).mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/voices' && options?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            voice: { ...READY_CLONE, id: cloneId, status: 'registering', requiresStatusRefresh: true },
+          }),
+        })
+      }
+      if (url === '/api/voices') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ voices: [{ ...READY_CLONE, id: cloneId, status: 'registering', requiresStatusRefresh: true }] }),
+        })
+      }
+      return Promise.resolve({ ok: false, status: 500, json: async () => ({}) })
+    })
+    setup()
+    await openVoicePicker('My voices')
+    await userEvent.click(screen.getByRole('button', { name: /create your first voice/i }))
+    await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
+    await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
+
+    await waitFor(() => expect(document.querySelector(`[data-clone-id="${cloneId}"]`)).toHaveTextContent(/still being prepared/i))
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
   })
 
   it('closes the creation sheet before the provider response and keeps stock/script controls usable', async () => {
@@ -647,6 +685,7 @@ describe('VoiceStudio', () => {
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
     await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
 
     expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument()
@@ -724,6 +763,7 @@ describe('VoiceStudio', () => {
     await userEvent.type(screen.getByLabelText(/voice name/i), 'Maya')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
     await userEvent.upload(screen.getByLabelText('Voice sample upload'), new File(['audio'], 'maya.mp3', { type: 'audio/mpeg' }))
+    await userEvent.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
     await userEvent.click(screen.getByRole('button', { name: /create “maya” — 2 credits/i }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: /clone your voice/i })).not.toBeInTheDocument())
     expect(listCalls).toBe(1)

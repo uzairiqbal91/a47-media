@@ -51,6 +51,8 @@ export interface StudioClonedVoice {
   errorCode: StudioCloneErrorCode
   errorMessage: string | null
   createdAt: string
+  /** A browser-safe capability flag; it never exposes provider identifiers or status. */
+  requiresStatusRefresh?: boolean
 }
 
 export interface StudioClonedVoiceServerRow {
@@ -62,6 +64,7 @@ export interface StudioClonedVoiceServerRow {
   credits_refunded: boolean
   error_code: string | null
   created_at: string
+  provider_adapter?: unknown
 }
 
 const BASE62 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
@@ -148,5 +151,6 @@ export function mapStudioClonedVoice(
     errorCode,
     errorMessage: errorCode ? ERROR_MESSAGES[errorCode] : null,
     createdAt: row.created_at,
+    requiresStatusRefresh: row.status === 'registering' && row.provider_adapter === 'qwen_audio',
   }
 }

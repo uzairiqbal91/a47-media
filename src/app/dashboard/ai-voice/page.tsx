@@ -56,7 +56,7 @@ export default async function AiVoicePage() {
       .from('cloned_voices')
       .select([
         'id', 'publisher_id', 'name', 'status', 'ref_audio_path', 'sample_duration_seconds',
-        'ref_audio_bucket', 'credits_charged', 'credits_refunded', 'error_code', 'created_at',
+        'ref_audio_bucket', 'credits_charged', 'credits_refunded', 'error_code', 'created_at', 'provider_adapter',
       ].join(', '))
       .eq('publisher_id', user.id)
       .order('created_at', { ascending: false }),

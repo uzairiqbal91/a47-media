@@ -60,6 +60,7 @@ function safeVoice(value: unknown): value is StudioClonedVoice {
     && (voice.errorCode === null || ['validation', 'provider', 'timeout', 'insufficient_credits', 'credit_indeterminate'].includes(voice.errorCode ?? ''))
     && (voice.errorMessage === null || typeof voice.errorMessage === 'string')
     && typeof voice.createdAt === 'string'
+    && (voice.requiresStatusRefresh === undefined || typeof voice.requiresStatusRefresh === 'boolean')
 }
 
 function revokeIfObjectUrl(url: string | null) {

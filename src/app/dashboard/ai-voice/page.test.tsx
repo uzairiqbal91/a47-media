@@ -60,6 +60,7 @@ const cloneRows = [
     credits_refunded: false,
     error_code: null,
     created_at: '2026-08-18T00:01:00.000Z',
+    provider_adapter: 'qwen_audio',
   },
   {
     id: 'clone-3',
@@ -173,18 +174,18 @@ describe('AI Voice server page clone loading', () => {
       {
         id: 'clone-1', name: 'Maya', status: 'ready', sampleDurationSeconds: 24,
         sampleUrl: 'https://signed.example/maya', creditsCharged: 5, creditsRefunded: false,
-        errorCode: null, errorMessage: null, createdAt: '2026-08-18T00:00:00.000Z',
+        errorCode: null, errorMessage: null, createdAt: '2026-08-18T00:00:00.000Z', requiresStatusRefresh: false,
       },
       {
         id: 'clone-2', name: 'Creating', status: 'registering', sampleDurationSeconds: null,
         sampleUrl: null, creditsCharged: 0, creditsRefunded: false,
-        errorCode: null, errorMessage: null, createdAt: '2026-08-18T00:01:00.000Z',
+        errorCode: null, errorMessage: null, createdAt: '2026-08-18T00:01:00.000Z', requiresStatusRefresh: true,
       },
       {
         id: 'clone-3', name: 'Failed', status: 'failed', sampleDurationSeconds: 12,
         sampleUrl: null, creditsCharged: 5, creditsRefunded: true,
         errorCode: 'provider', errorMessage: 'The voice provider could not create this clone.',
-        createdAt: '2026-08-18T00:02:00.000Z',
+        createdAt: '2026-08-18T00:02:00.000Z', requiresStatusRefresh: false,
       },
     ])
     expect(JSON.stringify(studioProps?.initialClones)).not.toMatch(

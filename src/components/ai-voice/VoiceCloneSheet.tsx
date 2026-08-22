@@ -34,6 +34,7 @@ interface RetainedAttempt {
   name: string
   file: File
   transcript: string
+  languageHint: 'en' | 'ms'
   durationSeconds: number | null
 }
 
@@ -92,6 +93,7 @@ function isStudioClonedVoice(value: unknown): value is StudioClonedVoice {
       || candidate.errorCode === 'credit_indeterminate')
     && (candidate.errorMessage === null || typeof candidate.errorMessage === 'string')
     && typeof candidate.createdAt === 'string'
+    && (candidate.requiresStatusRefresh === undefined || typeof candidate.requiresStatusRefresh === 'boolean')
 }
 
 function extensionOf(filename: string) {
@@ -187,6 +189,7 @@ export function VoiceCloneSheet({
   const [name, setName] = useState(initialName)
   const [sample, setSample] = useState<Sample | null>(null)
   const [transcript, setTranscript] = useState('')
+  const [languageHint, setLanguageHint] = useState<'en' | 'ms' | ''>('')
   const [error, setError] = useState<string | null>(null)
   const [isRecording, setIsRecording] = useState(false)
   const [recordingDuration, setRecordingDuration] = useState(0)
@@ -266,6 +269,7 @@ export function VoiceCloneSheet({
     setStep('name')
     setName(initialName)
     setTranscript('')
+    setLanguageHint('')
     setError(null)
     setSubmitting(false)
     setRetainedAttempt(null)
@@ -502,6 +506,10 @@ export function VoiceCloneSheet({
       setError('Use a transcript that is 5,000 characters or fewer.')
       return
     }
+    if (languageHint !== 'en' && languageHint !== 'ms') {
+      setError('Choose the language spoken in this recording.')
+      return
+    }
 
     let attempt = retainedAttemptRef.current
     if (!attempt) {
@@ -510,6 +518,7 @@ export function VoiceCloneSheet({
         name,
         file: sample.file,
         transcript: transcript.trim(),
+        languageHint,
         durationSeconds: sample.durationSeconds,
       }
       retainedAttemptRef.current = attempt
@@ -520,6 +529,7 @@ export function VoiceCloneSheet({
     const form = new FormData()
     form.set('clone_id', attempt.cloneId)
     form.set('name', attempt.name)
+    form.set('languageHint', attempt.languageHint)
     form.set('audio', attempt.file)
     if (attempt.transcript) form.set('ref_text', attempt.transcript)
     if (attempt.durationSeconds !== null) {
@@ -552,6 +562,14 @@ export function VoiceCloneSheet({
       if (safeVoice) onCreated(safeVoice)
 
       if (response.ok && safeVoice?.status === 'ready') {
+        outcome = 'created'
+        if (requestEpoch === requestEpochRef.current && openRef.current) {
+          resetCapture()
+        }
+        return
+      }
+
+      if (response.ok && safeVoice?.status === 'registering') {
         outcome = 'created'
         if (requestEpoch === requestEpochRef.current && openRef.current) {
           resetCapture()
@@ -697,6 +715,30 @@ export function VoiceCloneSheet({
               <SampleReview sample={sample} isPlaying={isPlaying} locked={retainedAttempt !== null} onPlay={playOrPause} onRemove={removeSample} />
 
               <div className="space-y-2">
+                <Label htmlFor="clone-sample-language">Language spoken in this recording</Label>
+                <p id="clone-sample-language-help" className="text-sm text-muted-foreground">
+                  Choose the language spoken in your sample. We do not infer this from your recording.
+                </p>
+                <select
+                  id="clone-sample-language"
+                  value={languageHint}
+                  required
+                  disabled={retainedAttempt !== null}
+                  onChange={(event) => {
+                    const value = event.target.value
+                    setLanguageHint(value === 'en' || value === 'ms' ? value : '')
+                    setError(null)
+                  }}
+                  aria-describedby="clone-sample-language-help"
+                  className="flex min-h-[44px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <option value="" disabled>Choose a language</option>
+                  <option value="en">English</option>
+                  <option value="ms">Bahasa Melayu</option>
+                </select>
+              </div>
+
+              <div className="space-y-2">
                 <Label htmlFor="clone-transcript">Transcript (optional)</Label>
                 <p id="clone-transcript-help" className="text-sm text-muted-foreground">
                   Add the words spoken in the sample. This may improve clone quality.
@@ -756,7 +798,7 @@ export function VoiceCloneSheet({
             <Button
               type="button"
               className="min-h-[44px]"
-              disabled={submitting || (availableCredits !== null && availableCredits < VOICE_CLONE_COST)}
+              disabled={submitting || languageHint === '' || (availableCredits !== null && availableCredits < VOICE_CLONE_COST)}
               onClick={submit}
             >
               {submitting

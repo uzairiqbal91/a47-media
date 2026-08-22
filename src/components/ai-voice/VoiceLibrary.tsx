@@ -48,6 +48,7 @@ function isSafeVoice(value: unknown, id: string): value is StudioClonedVoice {
     && (voice.errorCode === null || ['validation', 'provider', 'timeout', 'insufficient_credits', 'credit_indeterminate'].includes(voice.errorCode ?? ''))
     && (voice.errorMessage === null || typeof voice.errorMessage === 'string')
     && typeof voice.createdAt === 'string'
+    && (voice.requiresStatusRefresh === undefined || typeof voice.requiresStatusRefresh === 'boolean')
 }
 
 function failureCopy(voice: StudioClonedVoice) {
@@ -185,7 +186,12 @@ export function VoiceLibrary({
   const deletingIdsRef = useRef(new Set<string>())
   const resolvedPendingIdsRef = useRef(new Set<string>())
   const previousStatusesRef = useRef(new Map(voices.map((voice) => [voice.id, voice.status])))
+  const localVoicesRef = useRef(localVoices)
   const mountedRef = useRef(true)
+
+  useEffect(() => {
+    localVoicesRef.current = localVoices
+  }, [localVoices])
 
   useEffect(() => {
     setLocalVoices((current) => voices.map((voice) => {
@@ -263,6 +269,10 @@ export function VoiceLibrary({
 
   const pollPendingClone = useCallback(async (id: string) => {
     try {
+      const pending = localVoicesRef.current.find((voice) => voice.id === id)
+      if (pending?.requiresStatusRefresh) {
+        await fetch(`/api/voices/${id}/refresh`, { method: 'POST' }).catch(() => undefined)
+      }
       const result = await onChanged()
       if (!result.ok || !mountedRef.current) return
       setLocalVoices((current) => result.voices.map((voice) => {
@@ -528,10 +538,12 @@ export function VoiceLibrary({
                   <p className="break-words text-sm font-medium text-foreground">{voice.name}</p>
                   {voice.status === 'registering' && (
                     <>
-                      <p className="text-xs text-muted-foreground">
+                      <p role={voice.requiresStatusRefresh ? 'status' : undefined} className="text-xs text-muted-foreground">
                         {pollExhaustedIds.has(voice.id)
                           ? 'Still working. Check again now, or we will continue when this page is visible.'
-                          : 'Creating · Usually ready in under a minute.'}
+                          : voice.requiresStatusRefresh
+                            ? 'Your voice is still being prepared. We’ll make it available once it is ready.'
+                            : 'Creating · Usually ready in under a minute.'}
                       </p>
                       {pollExhaustedIds.has(voice.id) && (
                         <Button

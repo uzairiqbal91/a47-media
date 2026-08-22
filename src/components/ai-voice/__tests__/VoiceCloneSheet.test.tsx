@@ -124,6 +124,7 @@ async function uploadSample(user: ReturnType<typeof userEvent.setup>, file = new
 async function goToReview(user: ReturnType<typeof userEvent.setup>) {
   await goToCapture(user)
   await uploadSample(user)
+  await user.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
   expect(await screen.findByText('Step 3 of 3')).toBeVisible()
 }
 
@@ -222,6 +223,7 @@ describe('VoiceCloneSheet guided flow', () => {
     expect(screen.getByText('Use 10–60 seconds with one clear speaker and little background noise.')).toBeVisible()
 
     await uploadSample(user)
+    await user.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
     expect(screen.getByText(/temporarily reserves 2 credits/i)).toBeVisible()
     expect(screen.getByText(/becomes a one-time creation charge only after the provider accepts/i)).toBeVisible()
     expect(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' })).toBeEnabled()
@@ -501,6 +503,7 @@ describe('VoiceCloneSheet create contract', () => {
     const onCreateStarted = vi.fn()
     renderSheet({ onCreateStarted })
     await goToReview(user)
+    await user.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
     await user.type(screen.getByLabelText(/transcript/i), '  Hello newsroom.  ')
 
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
@@ -510,9 +513,24 @@ describe('VoiceCloneSheet create contract', () => {
     const form = init?.body as FormData
     expect(form.get('clone_id')).toBe(CLONE_ID)
     expect(form.get('name')).toBe('Maya')
+    expect(form.get('languageHint')).toBe('en')
     expect(form.get('ref_text')).toBe('Hello newsroom.')
     expect(form.get('audio')).toBeInstanceOf(File)
-    expect([...form.keys()].sort()).toEqual(['audio', 'clone_id', 'name', 'ref_text'])
+    expect([...form.keys()].sort()).toEqual(['audio', 'clone_id', 'languageHint', 'name', 'ref_text'])
+  })
+
+  it('asks for the language spoken in the recording and sends the selected Bahasa Melayu hint', async () => {
+    const user = userEvent.setup()
+    renderSheet()
+    await goToReview(user)
+
+    const language = screen.getByLabelText('Language spoken in this recording')
+    expect(language).toBeVisible()
+    await user.selectOptions(language, 'ms')
+    await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
+
+    const form = vi.mocked(fetch).mock.calls[0]?.[1]?.body as FormData
+    expect(form.get('languageHint')).toBe('ms')
   })
 
   it('submits the measured duration for a browser recording', async () => {
@@ -525,6 +543,7 @@ describe('VoiceCloneSheet create contract', () => {
     await user.click(screen.getByRole('button', { name: 'Record' }))
     await act(async () => vi.advanceTimersByTimeAsync(12_000))
     await user.click(screen.getByRole('button', { name: 'Stop recording' }))
+    await user.selectOptions(screen.getByLabelText('Language spoken in this recording'), 'en')
 
     await user.click(screen.getByRole('button', { name: 'Create “Maya” — 2 credits' }))
 

@@ -86,6 +86,7 @@ describe('voice clone contract', () => {
       errorCode: 'provider',
       errorMessage: 'The voice provider could not create this clone.',
       createdAt: '2026-08-18T00:00:00.000Z',
+      requiresStatusRefresh: false,
     })
     expect(JSON.stringify(mapped)).not.toContain('provider-secret-id')
     expect(JSON.stringify(mapped)).not.toContain('private-sample.wav')

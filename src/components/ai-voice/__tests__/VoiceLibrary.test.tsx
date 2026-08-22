@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { StudioClonedVoice } from '@/lib/ai/voice-clones'
@@ -54,6 +54,10 @@ describe('VoiceLibrary', () => {
     vi.stubGlobal('fetch', vi.fn())
   })
 
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it('shows the two-credit first-voice empty state without hiding the rest of the studio', () => {
     renderLibrary([])
     expect(screen.getByRole('button', { name: /create your first voice — 2 credits/i })).toBeVisible()
@@ -81,6 +85,33 @@ describe('VoiceLibrary', () => {
     renderLibrary([clone({ status: 'registering', sampleUrl: null })])
     expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
     expect(screen.getByText(/usually ready in under a minute/i)).toBeVisible()
+  })
+
+  it('refreshes a pending asynchronous registration without exposing provider details, then selects it only once ready', async () => {
+    vi.useFakeTimers()
+    const deploying = clone({ status: 'registering', sampleUrl: null, requiresStatusRefresh: true })
+    const ready = clone({ status: 'ready', sampleUrl: null, requiresStatusRefresh: false })
+    const onChanged = vi.fn()
+      .mockResolvedValueOnce({ ok: true, voices: [deploying] })
+      .mockResolvedValueOnce({ ok: true, voices: [ready] })
+    ;(fetch as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ voice: deploying }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ voice: ready }) })
+    const { props } = renderLibrary([deploying], { onChanged })
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+
+    expect(fetch).toHaveBeenCalledWith('/api/voices/clone-1/refresh', { method: 'POST' })
+    expect(JSON.stringify(vi.mocked(fetch).mock.calls)).not.toMatch(/provider[-_ ]?id|audio[-_ ]?path|signed[-_ ]?url/i)
+    expect(screen.getByText(/your voice is still being prepared/i)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /select maya/i })).not.toBeInTheDocument()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+
+    expect(onChanged).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('button', { name: /select maya/i })).toBeVisible()
+    expect(props.onSelect).not.toHaveBeenCalled()
+    vi.useRealTimers()
   })
 
   it.each([
