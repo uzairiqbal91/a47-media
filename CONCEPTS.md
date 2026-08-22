@@ -119,6 +119,17 @@ arrangement are recent, and each reversed an earlier one: a limit breach used to
 on its own, and the measurement behind it used to be discarded, so a piece could be stored as
 adverse with nothing named at all. An adverse verdict now answers *whether* and *why* together.
 
+Because that arrangement was reversed rather than merely clarified, **a stored verdict carries the
+meaning the rule had when it was written**, and a rate computed across the reversal pools two
+different definitions of the same word. While a row's column still disagrees with its own record,
+the disagreement is itself the marker: it *contains* the rows the old rule refused and the new one
+does not, alongside others a guard has to screen out. Retire them to agree with their record and no
+trace of the old rule's **refusal** survives on them — the breach itself stays on the record, but
+nothing then separates a retired refusal from a piece that merely ran long. Re-running the query
+cannot recover that distinction; only knowing which decisions moved the boundary, and when, can.
+This is why a rate over this column is re-derived over a freshly pulled population rather than
+adjusted, and why the decisions that moved the boundary are enumerated alongside it.
+
 The consequence for anything that reads a piece: **the verdict no longer mentions the countable
 limit, so a surface keyed on the verdict will not see a limit breach at all.** A breach is found by
 reading the recorded finding, never by inferring it from the verdict — and the same asymmetry
