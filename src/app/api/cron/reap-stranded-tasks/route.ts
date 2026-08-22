@@ -184,6 +184,15 @@ type QwenAudioDeploymentClaim = {
   ref_audio_bucket: string | null
 }
 
+type QwenAudioRejectionClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+  claim_token: string
+}
+
 /** The `generating` runs sweep, bounded for the same reason. */
 const STRANDED_RUNS_BATCH = envInt('STRANDED_RUNS_BATCH', 100)
 
@@ -643,6 +652,54 @@ export async function GET(request: NextRequest) {
   const cloneCutoff = new Date(Date.now() - STRANDED_VOICE_AFTER_MS).toISOString()
   const cloneClaimLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_CLAIM_LEASE_MS).toISOString()
 
+  const settleQwenRejection = async (row: QwenAudioRejectionClaim, providerMissing = false) => {
+    const cleanupComplete = await cleanupCloneResources({
+      ...row,
+      provider_adapter: 'qwen_audio',
+    }, Math.min(
+      cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+      Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+    ), providerMissing)
+    const completed = await client.rpc('complete_qwen_audio_voice_rejection', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_claim_token: row.claim_token,
+      p_cleanup_complete: cleanupComplete,
+    })
+    if (!cleanupComplete || completed.error) {
+      if (!cleanupComplete) cloneCleanupFailed++
+      if (completed.error) {
+        cloneRefundFailed++
+        console.error('[reap-stranded] Qwen-Audio cleanup completion failed')
+      }
+      await reportOpsAlert(client, {
+        kind: 'voice_clone_cleanup_failure',
+        dedupeKey: row.id,
+        message: 'A rejected Qwen-Audio registration has cleanup remaining',
+        context: { providerAdapter: 'qwen_audio' },
+      })
+      return
+    }
+    cloneRegistrationsFailed++
+  }
+
+  // Reclaim a rejection persisted by a refresh/reaper that died before it
+  // could clean up, plus expired cleanup leases from interrupted attempts.
+  const { data: rejectedClaims, error: rejectedClaimError } = await client.rpc(
+    'claim_stale_qwen_audio_voice_rejections',
+    {
+      p_stale_before: cloneCutoff,
+      p_claim_stale_before: cloneClaimLeaseCutoff,
+      p_limit: STRANDED_CLONE_BATCH,
+    },
+  )
+  if (rejectedClaimError) {
+    console.error('[reap-stranded] Qwen-Audio rejected cleanup claim failed')
+  }
+  await Promise.all(((rejectedClaims ?? []) as QwenAudioRejectionClaim[]).map(
+    (row) => settleQwenRejection(row),
+  ))
+
   const { data: qwenDeployments, error: qwenDeploymentClaimError } = await client.rpc(
     'claim_stale_qwen_audio_voice_deployments',
     { p_stale_before: cloneCutoff, p_limit: STRANDED_CLONE_BATCH },
@@ -704,33 +761,17 @@ export async function GET(request: NextRequest) {
       return
     }
 
-    const cleanupComplete = await cleanupCloneResources({
-      ...row,
-      provider_adapter: 'qwen_audio',
-    }, Math.min(
-      cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
-      Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
-    ), providerMissing)
-    if (!cleanupComplete) {
-      cloneCleanupFailed++
-      await reportOpsAlert(client, {
-        kind: 'voice_clone_cleanup_failure',
-        dedupeKey: row.id,
-        message: 'A rejected Qwen-Audio registration has cleanup remaining',
-        context: { providerAdapter: 'qwen_audio' },
-      })
-    }
-    const released = await client.rpc('release_voice_clone_reservation', {
+    const claimed = await client.rpc('claim_qwen_audio_voice_rejection', {
       p_clone_id: row.id,
       p_publisher_id: row.publisher_id,
-      p_error_code: 'validation',
-      p_error_message: 'provider_rejected_sample',
-      p_cleanup_complete: cleanupComplete,
+      p_claim_stale_before: cloneClaimLeaseCutoff,
     })
-    if (released.error) {
-      cloneRefundFailed++
-      console.error('[reap-stranded] Qwen-Audio reservation release failed')
-    } else cloneRegistrationsFailed++
+    if (claimed.error) {
+      console.error('[reap-stranded] Qwen-Audio rejected cleanup claim failed')
+      return
+    }
+    const rejection = (Array.isArray(claimed.data) ? claimed.data[0] : claimed.data) as QwenAudioRejectionClaim | null
+    if (rejection) await settleQwenRejection(rejection, providerMissing)
   }))
 
   const { data: strandedClones, error: cloneClaimError } = await client.rpc('claim_stale_voice_clone_reaps', {

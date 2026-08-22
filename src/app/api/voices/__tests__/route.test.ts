@@ -475,6 +475,30 @@ describe('POST /api/voices', () => {
     expect(rows.get(CLONE_ID)).toMatchObject({ provider_adapter: 'qwen_tts_legacy', status: 'ready' })
   })
 
+  it('rejects an invalid language for a stored Qwen-Audio retry before reserving or claiming the provider attempt', async () => {
+    process.env.QWEN_AUDIO_VOICE_CLONING_ENABLED = 'true'
+    const path = `${USER_ID}/clones/${CLONE_ID}/original.mp3`
+    rows.set(CLONE_ID, cloneRow({
+      provider_adapter: 'qwen_audio',
+      preferred_name: 'a47baLOwTU',
+      ref_audio_path: path,
+      error_message: 'voice_clone_creation_started',
+    }))
+
+    const response = await POST(cloneRequest({ languageHint: 'fr' }))
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Language must be English or Bahasa Melayu' })
+    expect(mockReserve).not.toHaveBeenCalled()
+    expect(mockRpc).not.toHaveBeenCalledWith('claim_voice_clone_provider_attempt', expect.anything())
+    expect(mockRegisterQwenAudio).not.toHaveBeenCalled()
+    expect(rows.get(CLONE_ID)).toMatchObject({
+      status: 'registering',
+      error_message: 'voice_clone_creation_started',
+      voice_clone_billing_id: null,
+    })
+  })
+
   it('provider-rejected audio is cleaned up and never charged', async () => {
     mockRegister.mockRejectedValue(Object.assign(new Error('provider rejected corrupt audio: request xyz'), { code: 'VALIDATION' }))
     const response = await POST(cloneRequest())

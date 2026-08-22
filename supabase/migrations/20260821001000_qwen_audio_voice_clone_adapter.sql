@@ -199,6 +199,220 @@ BEGIN
 END;
 $$;
 
+-- A rejected asynchronous enrollment owns external cleanup work until it is
+-- successfully deleted and its reservation is released. The billing row is
+-- the durable lease: refresh requests and the cron contend on the same token,
+-- so only one process may perform provider/sample deletion at a time.
+CREATE OR REPLACE FUNCTION public.claim_qwen_audio_voice_rejection(
+  p_clone_id uuid,
+  p_publisher_id uuid,
+  p_claim_stale_before timestamptz
+) RETURNS TABLE (
+  id uuid,
+  publisher_id uuid,
+  dashscope_voice_id text,
+  ref_audio_path text,
+  ref_audio_bucket text,
+  claim_token uuid
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_clone public.cloned_voices%ROWTYPE;
+  v_billing public.voice_clone_billing%ROWTYPE;
+  v_token uuid;
+BEGIN
+  SELECT cv.* INTO v_clone
+    FROM public.cloned_voices AS cv
+   WHERE cv.id = p_clone_id
+   FOR UPDATE;
+  IF NOT FOUND OR v_clone.publisher_id <> p_publisher_id THEN RETURN; END IF;
+  IF v_clone.status <> 'registering'
+     OR v_clone.provider_adapter <> 'qwen_audio'
+     OR v_clone.provider_status <> 'rejected'
+     OR v_clone.dashscope_voice_id IS NULL
+     OR NOT (
+       v_clone.error_message = 'provider_registration_succeeded'
+       OR v_clone.error_message LIKE 'qwen_audio_rejection_cleanup_claimed:%'
+     ) THEN
+    RETURN;
+  END IF;
+
+  SELECT vcb.* INTO v_billing
+    FROM public.voice_clone_billing AS vcb
+   WHERE vcb.id = v_clone.voice_clone_billing_id
+     AND vcb.clone_id = p_clone_id
+     AND vcb.publisher_id = p_publisher_id
+   FOR UPDATE;
+  IF NOT FOUND OR v_billing.status <> 'reserved' THEN RETURN; END IF;
+  IF v_billing.recovery_claim_token IS NOT NULL
+     AND (v_billing.recovery_claimed_at IS NULL
+       OR v_billing.recovery_claimed_at >= p_claim_stale_before) THEN
+    RETURN;
+  END IF;
+
+  v_token := gen_random_uuid();
+  UPDATE public.voice_clone_billing AS vcb
+     SET recovery_claim_token = v_token,
+         recovery_claimed_at = now(),
+         updated_at = now()
+   WHERE vcb.id = v_billing.id;
+  UPDATE public.cloned_voices AS cv
+     SET error_message = 'qwen_audio_rejection_cleanup_claimed:' || v_token::text,
+         updated_at = now()
+   WHERE cv.id = p_clone_id
+     AND cv.publisher_id = p_publisher_id;
+
+  id := v_clone.id;
+  publisher_id := v_clone.publisher_id;
+  dashscope_voice_id := v_clone.dashscope_voice_id;
+  ref_audio_path := v_clone.ref_audio_path;
+  ref_audio_bucket := v_clone.ref_audio_bucket;
+  claim_token := v_token;
+  RETURN NEXT;
+END;
+$$;
+
+-- Recover both crash windows: a persisted rejection that was never claimed,
+-- and a cleanup claimant that died or recorded a retryable cleanup failure.
+CREATE OR REPLACE FUNCTION public.claim_stale_qwen_audio_voice_rejections(
+  p_stale_before timestamptz,
+  p_claim_stale_before timestamptz,
+  p_limit integer DEFAULT 25
+) RETURNS TABLE (
+  id uuid,
+  publisher_id uuid,
+  dashscope_voice_id text,
+  ref_audio_path text,
+  ref_audio_bucket text,
+  claim_token uuid
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_candidate record;
+BEGIN
+  FOR v_candidate IN
+    SELECT cv.id, cv.publisher_id
+      FROM public.cloned_voices AS cv
+      JOIN public.voice_clone_billing AS vcb
+        ON vcb.id = cv.voice_clone_billing_id
+       AND vcb.clone_id = cv.id
+       AND vcb.publisher_id = cv.publisher_id
+     WHERE cv.status = 'registering'
+       AND cv.provider_adapter = 'qwen_audio'
+       AND cv.provider_status = 'rejected'
+       AND cv.dashscope_voice_id IS NOT NULL
+       AND (
+         cv.error_message = 'provider_registration_succeeded'
+         OR cv.error_message LIKE 'qwen_audio_rejection_cleanup_claimed:%'
+       )
+       AND vcb.status = 'reserved'
+       AND (
+         (vcb.recovery_claim_token IS NULL AND cv.updated_at < p_stale_before)
+         OR (
+           vcb.recovery_claim_token IS NOT NULL
+           AND vcb.recovery_claimed_at < p_claim_stale_before
+         )
+       )
+     ORDER BY cv.updated_at, cv.id
+     FOR UPDATE OF cv SKIP LOCKED
+     LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 100)
+  LOOP
+    RETURN QUERY
+      SELECT claimed.id, claimed.publisher_id, claimed.dashscope_voice_id,
+             claimed.ref_audio_path, claimed.ref_audio_bucket, claimed.claim_token
+        FROM public.claim_qwen_audio_voice_rejection(
+          v_candidate.id,
+          v_candidate.publisher_id,
+          p_claim_stale_before
+        ) AS claimed;
+  END LOOP;
+END;
+$$;
+
+-- Cleanup failure is deliberately non-terminal: the reservation and claim stay
+-- durable for a later cron lease. Only a token-matching successful cleanup may
+-- enter the existing atomic release function.
+CREATE OR REPLACE FUNCTION public.complete_qwen_audio_voice_rejection(
+  p_clone_id uuid,
+  p_publisher_id uuid,
+  p_claim_token uuid,
+  p_cleanup_complete boolean
+) RETURNS TABLE (outcome text, balance integer)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_clone public.cloned_voices%ROWTYPE;
+  v_billing public.voice_clone_billing%ROWTYPE;
+BEGIN
+  SELECT cv.* INTO v_clone
+    FROM public.cloned_voices AS cv
+   WHERE cv.id = p_clone_id
+   FOR UPDATE;
+  IF NOT FOUND OR v_clone.publisher_id <> p_publisher_id THEN
+    RAISE EXCEPTION 'Voice clone not found or not owned';
+  END IF;
+  SELECT vcb.* INTO v_billing
+    FROM public.voice_clone_billing AS vcb
+   WHERE vcb.id = v_clone.voice_clone_billing_id
+     AND vcb.clone_id = p_clone_id
+     AND vcb.publisher_id = p_publisher_id
+   FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Voice clone billing identity is inconsistent'; END IF;
+  IF v_billing.recovery_claim_token <> p_claim_token THEN
+    RAISE EXCEPTION 'Qwen-Audio rejection cleanup claim token is stale';
+  END IF;
+
+  IF v_billing.status = 'released'
+     AND v_clone.status = 'failed'
+     AND v_clone.error_message = 'provider_rejected_sample' THEN
+    SELECT c.balance INTO balance FROM public.credits AS c WHERE c.publisher_id = p_publisher_id;
+    outcome := 'released'; RETURN NEXT; RETURN;
+  END IF;
+  IF v_billing.status <> 'reserved'
+     OR v_billing.recovery_claimed_at IS NULL
+     OR v_clone.status <> 'registering'
+     OR v_clone.provider_adapter <> 'qwen_audio'
+     OR v_clone.provider_status <> 'rejected'
+     OR v_clone.error_message <> 'qwen_audio_rejection_cleanup_claimed:' || p_claim_token::text THEN
+    RAISE EXCEPTION 'Qwen-Audio rejection cleanup claim is not current';
+  END IF;
+
+  IF p_cleanup_complete IS NOT TRUE THEN
+    UPDATE public.voice_clone_billing AS vcb
+       SET recovery_claimed_at = now(), updated_at = now()
+     WHERE vcb.id = v_billing.id;
+    UPDATE public.cloned_voices AS cv SET updated_at = now()
+     WHERE cv.id = p_clone_id AND cv.publisher_id = p_publisher_id;
+    SELECT c.balance INTO balance FROM public.credits AS c WHERE c.publisher_id = p_publisher_id;
+    outcome := 'cleanup_retry'; RETURN NEXT; RETURN;
+  END IF;
+
+  SELECT released.outcome, released.balance INTO outcome, balance
+    FROM public.release_voice_clone_reservation(
+      p_clone_id,
+      p_publisher_id,
+      'validation',
+      'provider_rejected_sample',
+      true
+    ) AS released;
+  -- Keep the completed token as an idempotency receipt for a lost RPC response.
+  UPDATE public.voice_clone_billing AS vcb
+     SET recovery_claim_token = p_claim_token,
+         recovery_claimed_at = NULL,
+         updated_at = now()
+   WHERE vcb.id = v_billing.id;
+  RETURN NEXT;
+END;
+$$;
+
 -- Recovery callers need adapter state. A Qwen-Audio enrollment is chargeable
 -- only after deployment reaches `ok`; `deploying` deliberately remains leased.
 DROP FUNCTION IF EXISTS public.claim_stale_voice_clone_reaps(timestamptz, timestamptz, integer);
@@ -386,6 +600,12 @@ REVOKE ALL ON FUNCTION public.claim_stale_voice_clone_reaps(timestamptz, timesta
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.claim_stale_qwen_audio_voice_deployments(timestamptz, integer)
   FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.claim_qwen_audio_voice_rejection(uuid, uuid, timestamptz)
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.claim_stale_qwen_audio_voice_rejections(timestamptz, timestamptz, integer)
+  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.complete_qwen_audio_voice_rejection(uuid, uuid, uuid, boolean)
+  FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.commit_voice_clone_charge(uuid, uuid)
   FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.complete_voice_clone_recovery(uuid, uuid, text, uuid, boolean)
@@ -398,6 +618,12 @@ REVOKE ALL ON FUNCTION public.claim_voice_clone_reconciliations(timestamptz, int
 GRANT EXECUTE ON FUNCTION public.claim_stale_voice_clone_reaps(timestamptz, timestamptz, integer)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_stale_qwen_audio_voice_deployments(timestamptz, integer)
+  TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_qwen_audio_voice_rejection(uuid, uuid, timestamptz)
+  TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_stale_qwen_audio_voice_rejections(timestamptz, timestamptz, integer)
+  TO service_role;
+GRANT EXECUTE ON FUNCTION public.complete_qwen_audio_voice_rejection(uuid, uuid, uuid, boolean)
   TO service_role;
 GRANT EXECUTE ON FUNCTION public.commit_voice_clone_charge(uuid, uuid)
   TO service_role;

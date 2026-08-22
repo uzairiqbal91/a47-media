@@ -57,6 +57,9 @@ describe('voice clone domain billing ledger', () => {
             'release_voice_clone_reservation',
             'mark_voice_clone_provider_unknown',
             'claim_stale_qwen_audio_voice_deployments',
+            'claim_qwen_audio_voice_rejection',
+            'claim_stale_qwen_audio_voice_rejections',
+            'complete_qwen_audio_voice_rejection',
             'claim_voice_clone_reconciliation_alerts',
             'claim_voice_clone_reconciliations',
             'complete_voice_clone_reconciliation_alert',
@@ -67,7 +70,7 @@ describe('voice clone domain billing ledger', () => {
         ORDER BY p.proname`,
     ))
 
-    expect(grants.rows).toHaveLength(11)
+    expect(grants.rows).toHaveLength(14)
     for (const row of grants.rows) {
       expect(row).toMatchObject({ anon: false, authenticated: false, service_role: true })
       expect(row.config).toContain('search_path=pg_catalog, public')
@@ -375,6 +378,119 @@ describe('voice clone domain billing ledger', () => {
       clone: { status: 'ready', provider_status: 'ok', credits_charged: COST },
       chargedEvents: 1,
     })
+  })
+
+  it('exclusively leases rejected Qwen-Audio cleanup and preserves failed cleanup for a stale retry', async () => {
+    const fixture = await seedRegistration()
+    const held = await reserve(fixture.publisherId, fixture.cloneId)
+    await asAdmin((db) => db.query(
+      `UPDATE cloned_voices
+          SET provider_adapter = 'qwen_audio', provider_status = 'rejected',
+              preferred_name = 'a47prefix1', dashscope_voice_id = 'qwen-provider-voice',
+              ref_audio_path = $2, ref_audio_bucket = 'voice-clone-samples',
+              error_message = 'provider_registration_succeeded',
+              updated_at = now() - interval '30 minutes'
+        WHERE id = $1`,
+      [fixture.cloneId, `${fixture.publisherId}/clones/${fixture.cloneId}/original.mp3`],
+    ))
+
+    const claims = await Promise.all([0, 1].map(() => asAdmin((db) => db.query<{ claim_token: string }>(
+      `SELECT claim_token FROM claim_qwen_audio_voice_rejection($1, $2, now() - interval '5 minutes')`,
+      [fixture.cloneId, fixture.publisherId],
+    ))))
+    const won = claims.flatMap((result) => result.rows)
+    expect(won).toHaveLength(1)
+
+    const deferred = await asAdmin((db) => db.query(
+      `SELECT * FROM complete_qwen_audio_voice_rejection($1, $2, $3, false)`,
+      [fixture.cloneId, fixture.publisherId, won[0].claim_token],
+    ))
+    expect(deferred.rows[0]).toMatchObject({ outcome: 'cleanup_retry', balance: 15 })
+
+    const activeLease = await asAdmin((db) => db.query(
+      `SELECT * FROM claim_qwen_audio_voice_rejection($1, $2, now() - interval '5 minutes')`,
+      [fixture.cloneId, fixture.publisherId],
+    ))
+    expect(activeLease.rows).toHaveLength(0)
+
+    await asAdmin((db) => db.query(
+      `UPDATE voice_clone_billing SET recovery_claimed_at = now() - interval '10 minutes' WHERE id = $1`,
+      [held.rows[0].billing_id],
+    ))
+    const reclaimed = await asAdmin((db) => db.query<{ claim_token: string }>(
+      `SELECT claim_token
+         FROM claim_stale_qwen_audio_voice_rejections(
+           now() - interval '15 minutes', now() - interval '5 minutes', 25
+         )
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+    expect(reclaimed.rows).toHaveLength(1)
+
+    const completed = await asAdmin((db) => db.query(
+      `SELECT * FROM complete_qwen_audio_voice_rejection($1, $2, $3, true)`,
+      [fixture.cloneId, fixture.publisherId, reclaimed.rows[0].claim_token],
+    ))
+    const replay = await asAdmin((db) => db.query(
+      `SELECT * FROM complete_qwen_audio_voice_rejection($1, $2, $3, true)`,
+      [fixture.cloneId, fixture.publisherId, reclaimed.rows[0].claim_token],
+    ))
+    expect(replay.rows[0]).toEqual(completed.rows[0])
+    const state = await asAdmin(async (db) => ({
+      clone: (await db.query(
+        `SELECT status, provider_status, credits_charged, dashscope_voice_id, ref_audio_path
+           FROM cloned_voices WHERE id = $1`,
+        [fixture.cloneId],
+      )).rows[0],
+      billing: (await db.query(
+        `SELECT status, recovery_claim_token, recovery_claimed_at FROM voice_clone_billing WHERE id = $1`,
+        [held.rows[0].billing_id],
+      )).rows[0],
+      balance: (await db.query('SELECT balance FROM credits WHERE publisher_id = $1', [fixture.publisherId])).rows[0],
+      releasedEvents: Number((await db.query(
+        `SELECT count(*) FROM voice_clone_billing_events WHERE billing_id = $1 AND event_type = 'released'`,
+        [held.rows[0].billing_id],
+      )).rows[0].count),
+    }))
+    expect(state).toEqual({
+      clone: {
+        status: 'failed', provider_status: 'rejected', credits_charged: 0,
+        dashscope_voice_id: null, ref_audio_path: null,
+      },
+      billing: {
+        status: 'released',
+        recovery_claim_token: reclaimed.rows[0].claim_token,
+        recovery_claimed_at: null,
+      },
+      balance: { balance: 20 },
+      releasedEvents: 1,
+    })
+  })
+
+  it('claims a rejected Qwen-Audio crash window that has no cleanup token yet', async () => {
+    const fixture = await seedRegistration()
+    await reserve(fixture.publisherId, fixture.cloneId)
+    await asAdmin((db) => db.query(
+      `UPDATE cloned_voices
+          SET provider_adapter = 'qwen_audio', provider_status = 'rejected',
+              preferred_name = 'a47prefix1', dashscope_voice_id = 'qwen-provider-voice',
+              error_message = 'provider_registration_succeeded',
+              updated_at = now() - interval '30 minutes'
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+
+    const claimed = await asAdmin((db) => db.query<{ id: string; claim_token: string }>(
+      `SELECT id, claim_token
+         FROM claim_stale_qwen_audio_voice_rejections(
+           now() - interval '15 minutes', now() - interval '5 minutes', 25
+         )
+        WHERE id = $1`,
+      [fixture.cloneId],
+    ))
+
+    expect(claimed.rows).toHaveLength(1)
+    expect(claimed.rows[0].claim_token).toBeTruthy()
   })
 
   it('rolls back every commit marker if a crash aborts the transaction', async () => {

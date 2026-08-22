@@ -288,6 +288,11 @@ export async function POST(request: Request) {
   } else if (row.status !== 'registering') {
     return NextResponse.json({ voice: await safe(service, row) })
   }
+  // Retries must obey the adapter already persisted on the clone, not today's
+  // creation flag. Validate before reserving or durably claiming provider work.
+  if (row.provider_adapter === 'qwen_audio' && languageHint !== 'en' && languageHint !== 'ms') {
+    return NextResponse.json({ error: 'Language must be English or Bahasa Melayu' }, { status: 400 })
+  }
 
   // This is a temporary hold, not the final charge. It is the first external-effect
   // boundary and is atomically replayed by the server-owned billing identity.
@@ -396,9 +401,6 @@ export async function POST(request: Request) {
       }
       try {
         if (row.provider_adapter === 'qwen_audio') {
-          if (languageHint !== 'en' && languageHint !== 'ms') {
-            return NextResponse.json({ error: 'Language must be English or Bahasa Melayu' }, { status: 400 })
-          }
           let signedAudioUrl: string
           try {
             signedAudioUrl = await createVoiceCloneProviderSignedUrl({

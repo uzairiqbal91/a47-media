@@ -11,6 +11,9 @@ import {
   type VoiceCloneProviderStatus,
 } from '@/lib/ai/voice-clones'
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+
+const REJECTION_CLAIM_LEASE_MS = 5 * 60 * 1000
 
 const SELECT = [
   'id', 'publisher_id', 'name', 'preferred_name', 'provider_adapter', 'provider_status',
@@ -27,6 +30,15 @@ type Row = StudioClonedVoiceServerRow & {
   ref_audio_path: string | null
   ref_audio_bucket: string | null
   error_message: string | null
+}
+
+type RejectionClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+  claim_token: string
 }
 
 async function load(service: SupabaseClient, id: string, publisherId: string): Promise<Row | null> {
@@ -68,7 +80,7 @@ async function persistProviderStatus(
   return data as unknown as Row | null
 }
 
-async function cleanupRejected(service: SupabaseClient, row: Row, providerMissing: boolean): Promise<boolean> {
+async function cleanupRejected(service: SupabaseClient, row: RejectionClaim, providerMissing: boolean): Promise<boolean> {
   let complete = true
   if (row.dashscope_voice_id && !providerMissing) {
     try {
@@ -115,18 +127,41 @@ async function commitReady(service: SupabaseClient, row: Row) {
   }, { status: 502 })
 }
 
-async function releaseRejected(service: SupabaseClient, row: Row, providerMissing: boolean) {
-  const cleanupComplete = await cleanupRejected(service, row, providerMissing)
-  const released = await service.rpc('release_voice_clone_reservation', {
+async function settleRejected(service: SupabaseClient, row: Row, providerMissing: boolean) {
+  const claimed = await service.rpc('claim_qwen_audio_voice_rejection', {
     p_clone_id: row.id,
     p_publisher_id: row.publisher_id,
-    p_error_code: 'validation',
-    p_error_message: 'provider_rejected_sample',
+    p_claim_stale_before: new Date(Date.now() - REJECTION_CLAIM_LEASE_MS).toISOString(),
+  })
+  if (claimed.error) {
+    console.error('[voice-refresh] rejected cleanup claim failed')
+    return NextResponse.json({
+      error: 'Voice status could not be finalized. Please check again shortly.',
+      voice: await safe(service, row),
+    }, { status: 502 })
+  }
+  const claim = (Array.isArray(claimed.data) ? claimed.data[0] : claimed.data) as RejectionClaim | null
+  if (!claim) {
+    const current = await load(service, row.id, row.publisher_id).catch(() => null)
+    return NextResponse.json({ voice: await safe(service, current ?? row) })
+  }
+
+  const cleanupComplete = await cleanupRejected(service, claim, providerMissing)
+  const completed = await service.rpc('complete_qwen_audio_voice_rejection', {
+    p_clone_id: claim.id,
+    p_publisher_id: claim.publisher_id,
+    p_claim_token: claim.claim_token,
     p_cleanup_complete: cleanupComplete,
   })
   const current = await load(service, row.id, row.publisher_id).catch(() => null)
-  if (released.error) {
-    console.error('[voice-refresh] reservation release failed')
+  if (!cleanupComplete || completed.error) {
+    await reportOpsAlert(service, {
+      kind: 'voice_clone_cleanup_failure',
+      dedupeKey: row.id,
+      message: 'A rejected voice registration has cleanup remaining',
+      context: { providerAdapter: 'qwen_audio' },
+    })
+    if (completed.error) console.error('[voice-refresh] rejected cleanup completion failed')
     return NextResponse.json({
       error: 'Voice status could not be finalized. Please check again shortly.',
       voice: current ? await safe(service, current) : await safe(service, row),
@@ -163,7 +198,7 @@ export async function POST(
     return NextResponse.json({ error: 'Voice registration is not ready for a status check' }, { status: 409 })
   }
   if (row.provider_status === 'ok') return commitReady(service, row)
-  if (row.provider_status === 'rejected') return releaseRejected(service, row, false)
+  if (row.provider_status === 'rejected') return settleRejected(service, row, false)
 
   let queried: { status: VoiceCloneProviderStatus }
   try {
@@ -175,7 +210,7 @@ export async function POST(
       if (current?.status !== 'registering' || current.provider_status !== 'rejected') {
         return NextResponse.json({ voice: await safe(service, current ?? row) })
       }
-      return releaseRejected(service, current, true)
+      return settleRejected(service, current, true)
     }
     console.error('[voice-refresh] provider status query failed')
     return NextResponse.json({
@@ -192,7 +227,7 @@ export async function POST(
   }
   if (queried.status === 'ok' && current.provider_status === 'ok') return commitReady(service, current)
   if (queried.status === 'rejected' && current.provider_status === 'rejected') {
-    return releaseRejected(service, current, false)
+    return settleRejected(service, current, false)
   }
   return NextResponse.json({ voice: await safe(service, current) })
 }

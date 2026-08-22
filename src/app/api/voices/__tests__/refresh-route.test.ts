@@ -9,9 +9,13 @@ const mockDeleteQwenAudio = vi.fn()
 const mockDeleteLegacy = vi.fn()
 const mockCommit = vi.fn()
 const mockRelease = vi.fn()
+const mockClaimRejection = vi.fn()
+const mockCompleteRejection = vi.fn()
 const mockDeleteSample = vi.fn()
+const mockReportOps = vi.fn()
 const queryLog: Array<{ operation: string; filters: Array<[string, unknown]> }> = []
 let row: Record<string, unknown> | null
+let rejectionClaim: { token: string; claimedAt: string } | null
 
 function cloneRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -78,6 +82,44 @@ const serviceClient = {
       })
       return { data: [{ outcome: 'released', balance: 30 }], error: null }
     }
+    if (name === 'claim_qwen_audio_voice_rejection') {
+      mockClaimRejection(args)
+      if (!row || row.status !== 'registering' || row.provider_status !== 'rejected') {
+        return { data: [], error: null }
+      }
+      const cutoff = String(args.p_claim_stale_before)
+      if (rejectionClaim && rejectionClaim.claimedAt >= cutoff) return { data: [], error: null }
+      rejectionClaim = { token: crypto.randomUUID(), claimedAt: new Date().toISOString() }
+      row.error_message = `qwen_audio_rejection_cleanup_claimed:${rejectionClaim.token}`
+      return {
+        data: [{
+          id: row.id,
+          publisher_id: row.publisher_id,
+          dashscope_voice_id: row.dashscope_voice_id,
+          ref_audio_path: row.ref_audio_path,
+          ref_audio_bucket: row.ref_audio_bucket,
+          claim_token: rejectionClaim.token,
+        }],
+        error: null,
+      }
+    }
+    if (name === 'complete_qwen_audio_voice_rejection') {
+      mockCompleteRejection(args)
+      if (!row || !rejectionClaim || args.p_claim_token !== rejectionClaim.token) {
+        return { data: null, error: { message: 'stale cleanup claim' } }
+      }
+      if (!args.p_cleanup_complete) {
+        rejectionClaim.claimedAt = new Date().toISOString()
+        return { data: [{ outcome: 'cleanup_retry', balance: 25 }], error: null }
+      }
+      rejectionClaim = null
+      Object.assign(row, {
+        status: 'failed', credits_charged: 0,
+        error_code: 'validation', error_message: 'provider_rejected_sample',
+        dashscope_voice_id: null, ref_audio_path: null,
+      })
+      return { data: [{ outcome: 'released', balance: 30 }], error: null }
+    }
     return { data: null, error: { message: `unexpected rpc ${name}` } }
   },
   storage: {
@@ -106,6 +148,9 @@ vi.mock('@/lib/ai/voice-clone-storage', () => ({
   PRIVATE_VOICE_CLONE_BUCKET: 'voice-clone-samples',
   deleteVoiceCloneSample: (...args: unknown[]) => mockDeleteSample(...args),
 }))
+vi.mock('@/lib/ops/report-ops-alert', () => ({
+  reportOpsAlert: (...args: unknown[]) => mockReportOps(...args),
+}))
 
 import { POST } from '../[id]/refresh/route'
 
@@ -119,11 +164,13 @@ beforeEach(() => {
   vi.clearAllMocks()
   queryLog.length = 0
   row = cloneRow()
+  rejectionClaim = null
   mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
   mockQueryProvider.mockResolvedValue({ status: 'deploying', requestId: 'provider-request-secret' })
   mockDeleteQwenAudio.mockResolvedValue('delete-request-secret')
   mockDeleteLegacy.mockResolvedValue('legacy-delete-request')
   mockDeleteSample.mockResolvedValue(undefined)
+  mockReportOps.mockResolvedValue(true)
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
 
@@ -188,7 +235,10 @@ describe('POST /api/voices/[id]/refresh', () => {
     expect(mockDeleteQwenAudio).toHaveBeenCalledOnce()
     expect(mockDeleteLegacy).not.toHaveBeenCalled()
     expect(mockDeleteSample).toHaveBeenCalledOnce()
-    expect(mockRelease).toHaveBeenCalledOnce()
+    expect(mockClaimRejection).toHaveBeenCalledOnce()
+    expect(mockCompleteRejection).toHaveBeenCalledOnce()
+    expect(mockCompleteRejection).toHaveBeenCalledWith(expect.objectContaining({ p_cleanup_complete: true }))
+    expect(mockRelease).not.toHaveBeenCalled()
     expect(row).toMatchObject({ status: 'failed', provider_status: 'rejected', credits_charged: 0 })
   })
 
@@ -202,7 +252,50 @@ describe('POST /api/voices/[id]/refresh', () => {
     expect(response.status).toBe(200)
     expect(mockDeleteQwenAudio).not.toHaveBeenCalled()
     expect(mockDeleteSample).toHaveBeenCalledOnce()
-    expect(mockRelease).toHaveBeenCalledOnce()
+    expect(mockCompleteRejection).toHaveBeenCalledWith(expect.objectContaining({ p_cleanup_complete: true }))
+    expect(mockRelease).not.toHaveBeenCalled()
+  })
+
+  it('leases rejected cleanup so concurrent refreshes cannot duplicate provider or sample deletion', async () => {
+    row = cloneRow({ provider_status: 'rejected' })
+    let cleanupStarted!: () => void
+    let finishCleanup!: () => void
+    const started = new Promise<void>((resolve) => { cleanupStarted = resolve })
+    const finish = new Promise<void>((resolve) => { finishCleanup = resolve })
+    mockDeleteQwenAudio.mockImplementationOnce(async () => {
+      cleanupStarted()
+      await finish
+    })
+
+    const winner = refresh()
+    await started
+    const loser = await refresh()
+    finishCleanup()
+    const settled = await winner
+
+    expect(loser.status).toBe(200)
+    expect(settled.status).toBe(200)
+    expect(mockDeleteQwenAudio).toHaveBeenCalledOnce()
+    expect(mockDeleteSample).toHaveBeenCalledOnce()
+    expect(mockCompleteRejection).toHaveBeenCalledOnce()
+    expect(mockCompleteRejection).toHaveBeenCalledWith(expect.objectContaining({ p_cleanup_complete: true }))
+  })
+
+  it('keeps the reservation and a durable retry claim when rejected cleanup fails', async () => {
+    row = cloneRow({ provider_status: 'rejected' })
+    mockDeleteSample.mockRejectedValueOnce(new Error('private sample path secret'))
+
+    const response = await refresh()
+
+    expect(response.status).toBe(502)
+    expect(row).toMatchObject({ status: 'registering', provider_status: 'rejected', credits_charged: 0 })
+    expect(mockRelease).not.toHaveBeenCalled()
+    expect(mockCompleteRejection).toHaveBeenCalledWith(expect.objectContaining({ p_cleanup_complete: false }))
+    expect(mockReportOps).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      kind: 'voice_clone_cleanup_failure',
+      dedupeKey: CLONE_ID,
+    }))
+    expect(JSON.stringify(mockReportOps.mock.calls)).not.toMatch(/private sample path secret|qwen-provider-secret/)
   })
 
   it('keeps unknown and unavailable provider outcomes registering without settlement or cleanup', async () => {

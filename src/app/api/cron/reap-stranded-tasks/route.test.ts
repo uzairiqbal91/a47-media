@@ -91,6 +91,7 @@ const mockRefundVoice = vi.fn()
 const mockRefundClone = vi.fn()
 const mockReleaseClone = vi.fn()
 const mockCommitClone = vi.fn()
+const mockCompleteQwenRejection = vi.fn()
 const mockDeleteCloneProvider = vi.fn()
 const mockDeleteQwenAudioProvider = vi.fn()
 const mockQueryQwenAudioProvider = vi.fn()
@@ -329,6 +330,80 @@ function makeClient() {
           }),
           error: null,
         }
+      }
+      if (name === 'claim_qwen_audio_voice_rejection') {
+        const row = strandedCloneReaps.find((candidate) =>
+          candidate.id === args.p_clone_id && candidate.publisher_id === args.p_publisher_id)
+        if (!row || row.status !== 'registering' || row.provider_adapter !== 'qwen_audio'
+          || row.provider_status !== 'rejected' || row.billing_status !== 'reserved') {
+          return { data: [], error: null }
+        }
+        const leaseBefore = String(args.p_claim_stale_before)
+        if (row.recovery_claim_token && String(row.recovery_claimed_at) >= leaseBefore) {
+          return { data: [], error: null }
+        }
+        const token = crypto.randomUUID()
+        row.recovery_claim_token = token
+        row.recovery_claimed_at = new Date().toISOString()
+        row.error_message = `qwen_audio_rejection_cleanup_claimed:${token}`
+        return {
+          data: [{
+            id: row.id, publisher_id: row.publisher_id,
+            dashscope_voice_id: row.dashscope_voice_id,
+            ref_audio_path: row.ref_audio_path, ref_audio_bucket: row.ref_audio_bucket,
+            claim_token: token,
+          }],
+          error: null,
+        }
+      }
+      if (name === 'claim_stale_qwen_audio_voice_rejections') {
+        const staleBefore = String(args.p_stale_before)
+        const leaseBefore = String(args.p_claim_stale_before)
+        const limit = Number(args.p_limit)
+        const candidates = strandedCloneReaps.filter((row) =>
+          row.status === 'registering'
+          && row.provider_adapter === 'qwen_audio'
+          && row.provider_status === 'rejected'
+          && row.billing_status === 'reserved'
+          && ((!row.recovery_claim_token && String(row.updated_at) < staleBefore)
+            || (row.recovery_claim_token && String(row.recovery_claimed_at) < leaseBefore)))
+          .sort((a, b) => String(a.updated_at).localeCompare(String(b.updated_at)))
+          .slice(0, limit)
+        return {
+          data: candidates.map((row) => {
+            const token = crypto.randomUUID()
+            row.recovery_claim_token = token
+            row.recovery_claimed_at = new Date().toISOString()
+            row.error_message = `qwen_audio_rejection_cleanup_claimed:${token}`
+            return {
+              id: row.id, publisher_id: row.publisher_id,
+              dashscope_voice_id: row.dashscope_voice_id,
+              ref_audio_path: row.ref_audio_path, ref_audio_bucket: row.ref_audio_bucket,
+              claim_token: token,
+            }
+          }),
+          error: null,
+        }
+      }
+      if (name === 'complete_qwen_audio_voice_rejection') {
+        mockCompleteQwenRejection(args)
+        const row = strandedCloneReaps.find((candidate) =>
+          candidate.id === args.p_clone_id
+          && candidate.publisher_id === args.p_publisher_id
+          && candidate.recovery_claim_token === args.p_claim_token)
+        if (!row) return { data: null, error: { message: 'stale cleanup claim' } }
+        if (!args.p_cleanup_complete) {
+          row.recovery_claimed_at = new Date().toISOString()
+          return { data: [{ outcome: 'cleanup_retry', balance: 15 }], error: null }
+        }
+        row.recovery_claim_token = null
+        row.recovery_claimed_at = null
+        Object.assign(row, {
+          status: 'failed', error_code: 'validation', error_message: 'provider_rejected_sample',
+          dashscope_voice_id: null, ref_audio_path: null, credits_charged: 0,
+          billing_status: 'released',
+        })
+        return { data: [{ outcome: 'released', balance: 20 }], error: null }
       }
       if (name === 'claim_stale_voice_clone_provider_alerts') {
         const providerCutoff = String(args.p_provider_stale_before)
@@ -643,6 +718,7 @@ beforeEach(() => {
   mockRefundClone.mockResolvedValue('refunded')
   mockReleaseClone.mockReset()
   mockCommitClone.mockReset()
+  mockCompleteQwenRejection.mockReset()
   mockDeleteCloneProvider.mockReset()
   mockDeleteCloneProvider.mockResolvedValue('request-1')
   mockDeleteQwenAudioProvider.mockReset()
@@ -1458,6 +1534,8 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     credits_charged: 5,
     credits_refunded: false,
     debit_confirmed: true,
+    recovery_claim_token: null,
+    recovery_claimed_at: null,
     updated_at: minutesAgo(30),
     ...over,
   })
@@ -1560,8 +1638,76 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
     expect(mockDeleteQwenAudioProvider).toHaveBeenCalledOnce()
     expect(mockDeleteCloneProvider).not.toHaveBeenCalled()
     expect(mockStorageFetch).toHaveBeenCalledOnce()
-    expect(mockReleaseClone).toHaveBeenCalledOnce()
+    expect(mockReleaseClone).not.toHaveBeenCalled()
+    expect(mockCompleteQwenRejection).toHaveBeenCalledOnce()
+    expect(mockCompleteQwenRejection).toHaveBeenCalledWith(expect.objectContaining({ p_cleanup_complete: true }))
     expect(row).toMatchObject({ status: 'failed', provider_status: 'rejected', credits_charged: 0 })
+  })
+
+  it('reclaims a stale persisted rejection left by a crash before cleanup and release', async () => {
+    const row = cloneRow({
+      provider_adapter: 'qwen_audio',
+      provider_status: 'rejected',
+      dashscope_voice_id: 'qwen-provider-secret',
+      error_message: 'provider_registration_succeeded',
+      credits_charged: 0,
+      updated_at: minutesAgo(30),
+    })
+    strandedCloneReaps = [row]
+
+    const response = await run()
+
+    expect(response.status).toBe(200)
+    expect(mockQueryQwenAudioProvider).not.toHaveBeenCalled()
+    expect(mockDeleteQwenAudioProvider).toHaveBeenCalledOnce()
+    expect(mockStorageFetch).toHaveBeenCalledOnce()
+    expect(mockCompleteQwenRejection).toHaveBeenCalledWith(expect.objectContaining({ p_cleanup_complete: true }))
+    expect(row).toMatchObject({ status: 'failed', billing_status: 'released', credits_charged: 0 })
+  })
+
+  it('keeps failed rejected cleanup reserved under a retryable lease and never charges or releases it', async () => {
+    const row = cloneRow({
+      provider_adapter: 'qwen_audio',
+      provider_status: 'rejected',
+      dashscope_voice_id: 'qwen-provider-secret',
+      error_message: 'provider_registration_succeeded',
+      credits_charged: 0,
+      updated_at: minutesAgo(30),
+    })
+    strandedCloneReaps = [row]
+    mockDeleteQwenAudioProvider.mockRejectedValueOnce(new Error('provider response path secret'))
+
+    const response = await run()
+
+    expect((await response.json()).reaped).toMatchObject({ cloneCleanupFailed: 1, cloneRegistrationsFailed: 0 })
+    expect(row).toMatchObject({ status: 'registering', billing_status: 'reserved', credits_charged: 0 })
+    expect(String(row.error_message)).toMatch(/^qwen_audio_rejection_cleanup_claimed:/)
+    expect(mockCompleteQwenRejection).toHaveBeenCalledWith(expect.objectContaining({ p_cleanup_complete: false }))
+    expect(mockReleaseClone).not.toHaveBeenCalled()
+    expect(mockCommitClone).not.toHaveBeenCalled()
+    expect(mockReportOps).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      kind: 'voice_clone_cleanup_failure',
+    }))
+    expect(JSON.stringify(mockReportOps.mock.calls)).not.toMatch(/provider response path secret|qwen-provider-secret/)
+  })
+
+  it('does not duplicate rejected cleanup while another worker holds the durable claim', async () => {
+    strandedCloneReaps = [cloneRow({
+      provider_adapter: 'qwen_audio',
+      provider_status: 'rejected',
+      dashscope_voice_id: 'qwen-provider-secret',
+      error_message: 'qwen_audio_rejection_cleanup_claimed:active-token',
+      credits_charged: 0,
+      recovery_claim_token: 'active-token',
+      recovery_claimed_at: new Date().toISOString(),
+      updated_at: minutesAgo(30),
+    })]
+
+    await run()
+
+    expect(mockDeleteQwenAudioProvider).not.toHaveBeenCalled()
+    expect(mockStorageFetch).not.toHaveBeenCalled()
+    expect(mockCompleteQwenRejection).not.toHaveBeenCalled()
   })
 
   it('keeps a stale Qwen-Audio reservation and registration on unknown or unavailable queries', async () => {
