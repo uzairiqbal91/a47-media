@@ -1,6 +1,8 @@
 'use client'
 
 import { useState, useRef, useEffect } from 'react'
+import { ChevronDown } from 'lucide-react'
+import { ProviderMark } from '@/components/shared/ProviderMark'
 import { cn } from '@/lib/utils'
 import {
   AI_VIDEO_MODELS,
@@ -18,18 +20,6 @@ interface ModelTabSelectorProps {
 }
 
 const MODEL_GROUPS = getVisibleModelGroups()
-
-/** Provider badge color */
-function providerColor(provider: string) {
-  switch (provider) {
-    case 'byteplus': return 'bg-blue-500/10 text-blue-600'
-    case 'dashscope': return 'bg-editorial-callout text-editorial-teal'
-    case 'google': return 'bg-violet-500/10 text-violet-600' // Gemini's blue-purple brand; distinct from BytePlus blue
-    case 'kling': return 'bg-green-500/10 text-green-600' // Kling's green brand; distinct from DashScope teal
-    default: return 'bg-muted text-muted-foreground'
-  }
-}
-
 
 export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorProps) {
   const [open, setOpen] = useState(false)
@@ -111,19 +101,18 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
         )}
       >
         <div className="flex items-center gap-2 min-w-0">
+          <ProviderMark provider={selected.provider} />
           <span className="text-sm font-medium text-foreground truncate">
             {selectedPresentation.familyLabel} · {selectedPresentation.version} · {selectedPresentation.modeLabel}
           </span>
-          <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', providerColor(selected.provider))}>
+          <span className="shrink-0 text-[10px] font-medium text-muted-foreground">
             {providerLabel(selected.provider)}
           </span>
         </div>
-        <svg
+        <ChevronDown
+          aria-hidden="true"
           className={cn('h-4 w-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-180')}
-          fill="none" viewBox="0 0 24 24" stroke="currentColor"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-        </svg>
+        />
       </button>
 
       {/* Dropdown */}
@@ -139,6 +128,7 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
               would have collided with the row hover tint anyway. */}
           {MODEL_GROUPS.map(group => {
             const isActive = selectedPresentation.family === group.family
+            const groupProvider = AI_VIDEO_MODELS[group.models[0]].provider
             return (
               <button
                 key={group.family}
@@ -156,10 +146,12 @@ export function ModelTabSelector({ selectedModel, onSelect }: ModelTabSelectorPr
                     aria-hidden="true"
                     className={cn('h-2 w-2 shrink-0 rounded-full', isActive ? 'bg-primary' : 'bg-transparent')}
                   />
+                  <ProviderMark provider={groupProvider} />
                   {group.label}
                 </span>
-                <span className="text-[11px] text-muted-foreground">
-                  {group.models.length} {group.models.length === 1 ? 'option' : 'options'}
+                <span className="text-right text-[11px] text-muted-foreground">
+                  <span className="block">{providerLabel(groupProvider)}</span>
+                  <span>{group.models.length} {group.models.length === 1 ? 'option' : 'options'}</span>
                 </span>
               </button>
             )

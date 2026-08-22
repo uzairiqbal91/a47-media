@@ -8,6 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useCreditBalance } from '@/components/credits/CreditBalanceProvider'
 import { CreationSheet } from '@/components/dashboard/CreationSheet'
+import { ProviderMark } from '@/components/shared/ProviderMark'
 import { useIsPhoneViewport } from '@/hooks/useIsPhoneViewport'
 import { VoiceCloneSheet, type VoiceCloneCreateAttempt, type VoiceCloneCreateResult } from './VoiceCloneSheet'
 import { VoiceHistoryList } from './VoiceHistoryList'
@@ -39,6 +40,10 @@ function stockVoiceModelId(voice: VoiceWithSample | undefined) {
   return (voice && Object.values(AI_VOICE_MODELS).find((model) =>
     model.provider === voice.provider && model.voices.some((item) => item.id === voice.id),
   )?.id) ?? ILMU_TTS_MODEL
+}
+
+function stockVoiceProviderMark(voice: VoiceWithSample | undefined) {
+  return voice?.provider === 'dashscope' ? 'qwen' : 'ilmu'
 }
 
 interface VoiceStudioProps {
@@ -540,6 +545,7 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
                       selected ? 'border-primary bg-primary/5' : 'border-border bg-card hover:border-foreground/40'
                     }`}
                   >
+                    <ProviderMark provider={stockVoiceProviderMark(voice)} className="self-start" />
                     <button
                       type="button"
                       aria-label={`Select ${voice.label}`}
@@ -650,9 +656,13 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
           className="h-auto min-h-[56px] w-full justify-between px-3 py-2 text-left"
         >
           <span className="flex min-w-0 items-center gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground">
-              <AudioLines className="h-4 w-4" aria-hidden="true" />
-            </span>
+            {selectedStockVoice ? (
+              <ProviderMark provider={stockVoiceProviderMark(selectedStockVoice)} className="h-9 w-9" />
+            ) : (
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-foreground">
+                <AudioLines className="h-4 w-4" aria-hidden="true" />
+              </span>
+            )}
             <span className="min-w-0">
               <span className="block truncate text-sm font-medium text-foreground">{selectedVoiceLabel}</span>
               <span className="block truncate text-xs font-normal text-muted-foreground">{selectedVoiceKind}</span>

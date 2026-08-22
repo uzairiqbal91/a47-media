@@ -147,6 +147,18 @@ describe('VoiceStudio', () => {
     })
   })
 
+  it('shows provider marks in the selected voice and stock-voice menu', async () => {
+    const view = setup([], [], [...VOICES, DASH_VOICE])
+
+    expect(screen.getByRole('button', { name: /choose voice.*female 1 selected/i }).querySelector('img'))
+      .toHaveAttribute('src', '/provider-marks/ilmu.svg')
+
+    await openVoicePicker('Stock voices')
+    const neilRow = screen.getByRole('button', { name: 'Select Neil' }).closest('div')
+    expect(neilRow?.querySelector('img')).toHaveAttribute('src', '/provider-marks/qwen.svg')
+    expect(view.container.querySelectorAll('img[src="/provider-marks/ilmu.svg"]')).not.toHaveLength(0)
+  })
+
   it('truncates selected voice metadata within the desktop composer', async () => {
     setup([], [], [...VOICES, DASH_VOICE])
 
