@@ -34,14 +34,16 @@ input characters, with free output audio; see [dashscope-tts-pricing.md](dashsco
 |---|---|
 | AI Images — Seedream 5.0, Seedream 5.0 Pro, GPT Image 2 | 1 credit per generated image; GPT Image 2 is limited to one image per request, while Seedream supports up to four |
 | AI Voice — stock or cloned voice | 1 credit per 1,500 billable input characters, rounded up; minimum 1 credit per generation |
-| Voice clone creation | 2 credits per clone; using the clone for voiceover retains the normal character-based AI Voice price |
+| Legacy Qwen3 voice clone creation | 2 credits per clone; using the clone for voiceover retains the normal character-based AI Voice price |
+| Qwen-Audio voice clone creation | Not released: no customer price is approved until the paid Singapore pilot records provider cost and a named approver selects a whole-credit charge |
 | Standard AI Video | 1 credit/output-second at 720p; 2 credits/output-second at 1080p |
 
 Authoritative sources:
 
 - Images: `src/lib/ai/ai-image-models.ts` (`IMAGE_CREDITS_PER_IMAGE`)
 - Voice: `src/lib/ai/ai-voice-models.ts` (per-model character rate, `calculateVoiceCreditCost()`)
-- Voice clones: `src/lib/ai/voice-clones.ts` (`VOICE_CLONE_COST`)
+- Legacy voice clones: `src/lib/ai/voice-clones.ts` (`VOICE_CLONE_COST`)
+- Qwen-Audio release/pricing gate: [dashscope-qwen-audio-voice-cloning-pilot.md](dashscope-qwen-audio-voice-cloning-pilot.md)
 - Standard video: `src/lib/ai/ai-video-models.ts` (`calculateVideoCreditCost()`)
 
 ## Video pricing exceptions
