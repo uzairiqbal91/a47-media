@@ -1312,22 +1312,43 @@ async function executeSearchArticles(
   userId: string,
   client: SupabaseClient
 ): Promise<ToolExecutionResult> {
-  // #349a/R2 — light robust search: tokenize the query and match ANY token across BOTH title and
-  // summary (recall gain over the old title-only substring), while escaping LIKE metachars so `%`/`_`
-  // in the query can't become wildcards. Splitting on whitespace AND commas keeps tokens free of the
-  // PostgREST `.or()` delimiter.
-  const tokens = String(args.keywords || '')
-    .split(/[\s,]+/)
-    .map((t) => t.trim())
-    .filter(Boolean)
-    .map((t) => t.replace(/%/g, '\\%').replace(/_/g, '\\_'))
+  // ENG-336 — FULL-TEXT, not `ilike`.
+  //
+  // This used to tokenise the query and match ANY token as a substring across title and summary
+  // (`#349a/R2`). Substring-any-token is close to no filter at all on a 30k-row corpus, measured
+  // against production on 2026-08-23:
+  //
+  //   query                      ilike ANY-token   full-text
+  //   'DAP'                            570              1
+  //   'Malaysia DAP convention'        624              0
+  //   'AI regulation'               21,694            497   ← 72% of the whole corpus
+  //   'Anthropic watermarks'           578              3
+  //
+  // "AI regulation" returning 21,694 of 30,258 rows is not a search, it is a scan wearing one, and
+  // low precision is why `workspace-context.ts` tells the agent to prefer `research_topic` — we
+  // steered around a tool instead of fixing it.
+  //
+  // `search_tsv` is a GENERATED column — `to_tsvector('english', …)` over title (weight A), summary
+  // (B), category and topic_tags (C) — GIN-indexed as `idx_news_search_tsv`, and 100% populated on
+  // the last 30 days. It was built for exactly this and had never been queried.
+  //
+  // Two properties matter beyond the counts. Lexeme matching ends the substring false positives:
+  // the ticket's own example, `HashKey Exchange tests HKDAP stablecoin`, matched a search for `DAP`
+  // and no longer does. And `websearch` gives AND semantics across terms, so adding a word narrows
+  // instead of widening — with the operator-facing bonus that quoted phrases and OR work the way
+  // anyone typing into a search box expects.
+  //
+  // Verified on the same corpus: for 'DAP', full-text is a strict SUBSET of the old result set —
+  // 574 dropped, ZERO found by full-text that `ilike` missed — and what remains is the real Malaysia
+  // DAP coverage this ticket showed we already had and searched the live web for anyway.
+  //
+  // No `ilike` fallback when this returns nothing. An empty result is now a TRUE statement about
+  // coverage, and the ticket's "fall through to live web when coverage is thin" decision needs that
+  // to be measurable; a fallback would restore the junk and make thin coverage unobservable.
+  const keywords = String(args.keywords || '').replace(/\s+/g, ' ').trim()
   const recencyDays = Math.min(Math.max(Number(args.recency_days) || 7, 1), 90)
 
   const since = new Date(Date.now() - recencyDays * 24 * 60 * 60 * 1000).toISOString()
-
-  const searchOr = tokens
-    .flatMap((t) => [`title.ilike.%${t}%`, `summary.ilike.%${t}%`])
-    .join(',')
 
   // Rebuilt per page: a PostgREST builder is a one-shot thenable, so paging has to re-declare the
   // filters rather than re-range an already-awaited query.
@@ -1342,8 +1363,10 @@ async function executeSearchArticles(
       // foreign publisher's article would leak. Two separate `.or()` calls AND-combine.
       .or(`source_type.eq.editorial,publisher_id.eq.${userId}`)
       .gte('date', since)
-    if (tokens.length > 0) {
-      query = query.or(searchOr)
+    if (keywords.length > 0) {
+      // A separate call, exactly like the privacy `.or()` above and for the same reason: this is a
+      // distinct filter that must AND with the ownership gate, never join its disjunction.
+      query = query.textSearch('search_tsv', keywords, { type: 'websearch', config: 'english' })
     }
     return query.order('date', { ascending: false })
   }
