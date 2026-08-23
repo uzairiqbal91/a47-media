@@ -34,12 +34,20 @@ import type {
 import type { StrictGuidelineCategory } from './writer-prompt-signals'
 
 /** One `content_outputs` row, as the report reads it. */
+/** ENG-372 — the reasons the §15 check records for declining to run. */
+export type GuidelineSkipReason = 'not_article_format' | 'body_unresolved' | 'enforcement_disabled'
+
 export interface GuidelineReportRow {
   id: string
   client_workspace_id: string | null
   created_at: string | null
   guideline_verdict: GuidelineVerdict | null
   guideline_check: GuidelineCheckRecord | null
+  /**
+   * ENG-372. NULL on rows created before 2026-08-23, and on rows where the check RAN (the verdict
+   * carries that). Non-null only when the check declined, saying which of the three reasons applied.
+   */
+  guideline_skip_reason?: GuidelineSkipReason | null
 }
 
 /** One clearance, from `client_workspace_audit_log`. */
@@ -73,8 +81,31 @@ export interface GuidelineWorkspaceReport {
   /** Excluded from the denominator, reported as their own shares over ALL judged pieces. */
   notApplicable: number
   judgeFailed: number
-  /** Pieces where the check did not run at all because the flag was off. */
+  /**
+   * Pieces where the check did not run at all.
+   *
+   * ⚠ The name predates ENG-372 and is now WIDER than it reads: this is every unjudged piece, not
+   * only the flag-was-off ones. It used to be described as "almost always because KTD6's flag was
+   * off" — an inference, and the one ENG-368 spent a three-table join disproving. `skipReasons`
+   * below carries the recorded fact; keep reading this as the TOTAL and that as the breakdown.
+   */
   gateDisabled: number
+  /**
+   * ENG-372 — why the unjudged pieces were unjudged, from the row rather than from a guess.
+   *
+   * `unrecorded` is rows created before the column existed (2026-08-23) — deliberately not
+   * backfilled, because inferring per-row history from data that cannot distinguish the four causes
+   * is the defect itself. It shrinks to zero on its own as the window rolls forward, and while it is
+   * non-zero it is the honest statement that those rows cannot be explained.
+   *
+   * These four sum to `gateDisabled`.
+   */
+  skipReasons: {
+    notArticleFormat: number
+    bodyUnresolved: number
+    enforcementDisabled: number
+    unrecorded: number
+  }
   /** `judgeFailed / total`. The success criterion is under 2%; a block rate cannot show it. */
   judgeFailedShare: number | null
   gateDisabledShare: number | null
@@ -250,6 +281,11 @@ export function buildGuidelineReport(
     let notApplicable = 0
     let judgeFailed = 0
     let gateDisabled = 0
+    // ENG-372 — the breakdown behind `gateDisabled`. These four always sum to it.
+    let skipNotArticleFormat = 0
+    let skipBodyUnresolved = 0
+    let skipEnforcementDisabled = 0
+    let skipUnrecorded = 0
     let repairedToCompliant = 0
     let repairTruncated = 0
     let lengthFlagged = 0
@@ -261,11 +297,21 @@ export function buildGuidelineReport(
     const unenforced = new Set<string>()
 
     for (const row of workspaceRows) {
-      // A NULL verdict on a post-flag row means the check did not run — almost always because
-      // KTD6's flag was off. Counted as its OWN share: a fleet whose gate is disabled looks
-      // identical to a fleet with no violations if this is dropped.
+      // A NULL verdict means the check did not run. Counted as its OWN share: a fleet whose gate is
+      // disabled looks identical to a fleet with no violations if this is dropped.
+      //
+      // ENG-372 — the cause is now READ off the row instead of assumed. The old comment here said
+      // "almost always because KTD6's flag was off", and ENG-368 spent a three-table join
+      // discovering that 135 of them were actually free-form text runs the format check declined.
+      // An unrecorded reason is reported as unrecorded, never folded into the flag-was-off count.
       if (row.guideline_verdict == null) {
         gateDisabled += 1
+        switch (row.guideline_skip_reason ?? null) {
+          case 'not_article_format': skipNotArticleFormat += 1; break
+          case 'body_unresolved': skipBodyUnresolved += 1; break
+          case 'enforcement_disabled': skipEnforcementDisabled += 1; break
+          default: skipUnrecorded += 1
+        }
         continue
       }
       for (const line of row.guideline_check?.unenforcedCountable ?? []) unenforced.add(line)
@@ -341,6 +387,12 @@ export function buildGuidelineReport(
       notApplicable,
       judgeFailed,
       gateDisabled,
+      skipReasons: {
+        notArticleFormat: skipNotArticleFormat,
+        bodyUnresolved: skipBodyUnresolved,
+        enforcementDisabled: skipEnforcementDisabled,
+        unrecorded: skipUnrecorded,
+      },
       judgeFailedShare: total === 0 ? null : judgeFailed / total,
       gateDisabledShare: total === 0 ? null : gateDisabled / total,
       repairedToCompliant,

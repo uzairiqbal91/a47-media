@@ -851,6 +851,23 @@ export async function generateContentForRun(
    * one judgement is two things to drift, and the one a client can edit must not be either of them.
    */
   let guidelineVerdict: GuidelineVerdict | undefined
+  /**
+   * ENG-372 — WHY the §15 check did not run, when it did not.
+   *
+   * A NULL `guideline_verdict` meant four different things and no stored field told them apart:
+   * the row predates the feature, the format is not article text, the body was unresolved, or the
+   * workspace switch was off. The last of those left only a `console.warn`, and serverless log
+   * retention does not span the fortnight anyone asks about — so "why is this piece unjudged?"
+   * cost ENG-368 a three-table join plus a git-history lookup.
+   *
+   * Set at each of the three places the check declines to enter, and written on the SAME insert as
+   * the verdict. `undefined` means the check ran: verdict and reason are complementary, never both
+   * present. A NULL verdict with no reason then becomes a genuine anomaly instead of the normal case.
+   *
+   * ⚠ DIAGNOSTIC ONLY, exactly like the ENG-326 columns below — read by the coverage report and by
+   * nothing else. It must never join a gate-read select list.
+   */
+  let guidelineSkipReason: 'not_article_format' | 'body_unresolved' | 'enforcement_disabled' | undefined
   let guidelineCheckRecord: GuidelineCheckRecord | undefined
   /** The EXACT text the verdict was made about — the hash's input (KTD13). */
   let guidelineJudgedBody: string | undefined
@@ -1994,10 +2011,20 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // outer try/catch is the second belt behind `checkGuidelineCompliance`'s never-throws contract
     // and `repairGuidelineViolations`'s: a judge outage costs a record, never an article.
     // ─────────────────────────────────────────────────────────────────────────────────────────
+    // ENG-372 — each arm of this condition records WHY it declined, so a NULL verdict is never
+    // silent. Ordered to match the condition: a non-article format is the reason even when the body
+    // is also unresolved, because the check would not have entered on format alone.
+    if (!isArticleTextFormat) {
+      guidelineSkipReason = 'not_article_format'
+    } else if (articleRequirementsBodyUnresolved) {
+      guidelineSkipReason = 'body_unresolved'
+    }
+
     if (isArticleTextFormat && !articleRequirementsBodyUnresolved) {
       try {
         const enforcementLive = isGuidelineEnforcementEnabledForWorkspace(run.client_workspace_id ?? null)
         if (!enforcementLive) {
+          guidelineSkipReason = 'enforcement_disabled'
           // KTD6 — the flag gates the JUDGE, the REPAIR and the BLOCK together. Gating only the
           // block would leave a falsely-flagged article still being rewritten by a model with no
           // operator lever. Logged so a fleet-wide disablement is visible rather than inferred
@@ -2308,6 +2335,12 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // mismatch on every article. See the normaliser's docstring.
     insertPayload.guideline_verdict_body_hash = guidelineBodyHash(contentOutputId, guidelineJudgedBody ?? '')
     insertPayload.guideline_check = guidelineCheckRecord ?? null
+  }
+
+  // ENG-372 — the complement of the verdict, on the same insert. Written ONLY when the check did
+  // not run, so the two are never both present and a row can always answer "judged, or why not".
+  if (guidelineVerdict === undefined && guidelineSkipReason !== undefined) {
+    insertPayload.guideline_skip_reason = guidelineSkipReason
   }
 
   // ─── ENG-326 — the requirements outcome, on the SAME insert (KTD1) ───

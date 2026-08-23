@@ -342,3 +342,80 @@ describe('loadMutedGuidelineRules fails toward BLOCKING', () => {
     await expect(loadMutedGuidelineRules(ok, WS)).resolves.toEqual(new Set(['R1']))
   })
 })
+
+/**
+ * ENG-372 — an unjudged piece says WHY it was unjudged.
+ *
+ * `gateDisabled` counted every NULL verdict and its comment called them "almost always because
+ * KTD6's flag was off". That inference was wrong at scale: ENG-368 spent a three-table join
+ * discovering 135 of them were free-form text runs the FORMAT check declined, on requests described
+ * as "Blog post about Reid Hoffman…" — articles by any reading. The reason is now on the row.
+ */
+describe('ENG-372 — the skip reason behind an unjudged piece', () => {
+  function skipped(reason: GuidelineReportRow['guideline_skip_reason']): GuidelineReportRow {
+    return { ...row(null, null), guideline_skip_reason: reason }
+  }
+
+  it('reports each recorded reason separately instead of one flag-was-off bucket', () => {
+    const [ws] = buildGuidelineReport([
+      skipped('not_article_format'),
+      skipped('not_article_format'),
+      skipped('body_unresolved'),
+      skipped('enforcement_disabled'),
+    ])
+
+    expect(ws.skipReasons).toEqual({
+      notArticleFormat: 2,
+      bodyUnresolved: 1,
+      enforcementDisabled: 1,
+      unrecorded: 0,
+    })
+  })
+
+  it('keeps the four reasons summing to gateDisabled, so neither can drift', () => {
+    const [ws] = buildGuidelineReport([
+      skipped('not_article_format'),
+      skipped('enforcement_disabled'),
+      row(null, null), // pre-column row: no reason recorded
+      row('compliant'),
+    ])
+
+    const s = ws.skipReasons
+    expect(s.notArticleFormat + s.bodyUnresolved + s.enforcementDisabled + s.unrecorded)
+      .toBe(ws.gateDisabled)
+    // The judged row is not a skip.
+    expect(ws.gateDisabled).toBe(3)
+  })
+
+  it('reports a pre-column row as UNRECORDED rather than guessing a cause', () => {
+    // Rows created before 2026-08-23 are deliberately not backfilled: inferring per-row history
+    // from data that cannot distinguish the four causes is the defect this column exists to end.
+    // Counting them as `enforcement_disabled` would recreate exactly the wrong inference.
+    const [ws] = buildGuidelineReport([row(null, null), row(null, null)])
+
+    expect(ws.skipReasons.unrecorded).toBe(2)
+    expect(ws.skipReasons.enforcementDisabled).toBe(0)
+  })
+
+  it('never records a reason for a piece that WAS judged — the two are complementary', () => {
+    const [ws] = buildGuidelineReport([row('compliant'), row('violated')])
+
+    expect(ws.gateDisabled).toBe(0)
+    expect(ws.skipReasons).toEqual({
+      notArticleFormat: 0,
+      bodyUnresolved: 0,
+      enforcementDisabled: 0,
+      unrecorded: 0,
+    })
+  })
+
+  it('leaves the block rate untouched — a skip is not a pass and not a block', () => {
+    const withSkips = buildGuidelineReport([
+      row('compliant'), row('violated'), skipped('not_article_format'), skipped('body_unresolved'),
+    ])[0]
+    const withoutSkips = buildGuidelineReport([row('compliant'), row('violated')])[0]
+
+    expect(withSkips.blockRate).toBe(withoutSkips.blockRate)
+    expect(withSkips.measured).toBe(withoutSkips.measured)
+  })
+})
