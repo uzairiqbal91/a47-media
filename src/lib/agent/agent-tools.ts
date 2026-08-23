@@ -1609,6 +1609,9 @@ async function executeGenerateFullPipeline(
     client: serviceClient,
     suppliedArticleId: args.article_id != null ? String(args.article_id) : null,
     recordedArticleId: context?.research?.articleId ?? null,
+    // ENG-389 — lets the rescue reach one scope wider when THIS turn recorded nothing: the last
+    // article this conversation produced, which is what "now make that one simpler" points at.
+    conversationId,
     actorUserId: userId,
     toolName: 'generate_full_pipeline',
     audit: {
@@ -2627,7 +2630,17 @@ export async function resolveArticleSources(
    * ENG-334 — which tool is asking, and where its rescue record belongs. Omitted by non-loop
    * callers, which have no task to hang a record on; the rescue itself still fires.
    */
-  rescueFor?: { toolName: 'generate_video' | 'generate_avatar'; audit?: ArticleIdRescueAudit },
+  rescueFor?: {
+    toolName: 'generate_video' | 'generate_avatar'
+    audit?: ArticleIdRescueAudit
+    /**
+     * ENG-389 — the conversation this call belongs to, so the rescue can fall back to the last
+     * article this conversation produced when THIS turn recorded nothing. Carried on this options
+     * object rather than as a new positional parameter so existing four-argument callers are
+     * untouched; omitted, behaviour is exactly ENG-334's.
+     */
+    conversationId?: string | null
+  },
 ): Promise<{
   sources: Source[]
   researchDerived: boolean
@@ -2649,6 +2662,7 @@ export async function resolveArticleSources(
     client: serviceClient,
     suppliedArticleId: articleId,
     recordedArticleId: turnResearch?.articleId ?? null,
+    conversationId: rescueFor?.conversationId ?? null,
     actorUserId: userId,
     toolName: rescueFor?.toolName ?? 'generate_video',
     audit: rescueFor?.audit,
@@ -2723,6 +2737,7 @@ async function executeGenerateVideo(
     context?.research,
     {
       toolName: 'generate_video',
+      conversationId,
       audit: {
         taskId: context?.agentTaskId,
         workspaceId,
@@ -3043,6 +3058,7 @@ async function executeGenerateAvatar(
     context?.research,
     {
       toolName: 'generate_avatar',
+      conversationId,
       audit: {
         taskId: context?.agentTaskId,
         workspaceId,

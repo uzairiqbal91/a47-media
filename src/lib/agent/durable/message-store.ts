@@ -117,8 +117,17 @@ export type ArticleShapeDetection = z.infer<typeof articleShapeDetectionSchema>
  *  - `omitted_id`  — no `article_id` arrived at all, which after ENG-334 is the INSTRUCTED path, not
  *                    a failure. Recorded through the same channel so the substitution is never
  *                    silent, and kept distinguishable so it cannot inflate the `wrong_id` count.
+ *  - `conversation_carry` — ENG-389. Nothing was recorded THIS turn, and the identity came from the
+ *                    last run of this CONVERSATION instead. This is the "now make that one simpler"
+ *                    path: turn 2 ran no research, so the per-turn rescue had nothing to offer and
+ *                    the operator's correction silently addressed a different article or none.
+ *                    Kept as its own value because it reaches one scope wider than the other two —
+ *                    counting it as `omitted_id` would hide how often the wider scope is load-bearing.
+ *
+ * Widening this list is safe in both directions: every previously recorded value still validates,
+ * and a reader that does not know the new value sees a string it can still display.
  */
-export const ARTICLE_ID_RESCUE_REASONS = ['wrong_id', 'omitted_id'] as const
+export const ARTICLE_ID_RESCUE_REASONS = ['wrong_id', 'omitted_id', 'conversation_carry'] as const
 export type ArticleIdRescueReason = (typeof ARTICLE_ID_RESCUE_REASONS)[number]
 
 /**
