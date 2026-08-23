@@ -25,6 +25,7 @@ import { describe, expect, it } from 'vitest'
 import { AGENT_TOOL_REGISTRY, getAgentToolRegistration } from '@/lib/agent/tool-registry'
 import {
   RECORDED_PIPELINE_ACCEPTED,
+  RECORDED_PIPELINE_NARROWED,
   RECORDED_PIPELINE_REJECTIONS,
 } from './fixtures/eng343-recorded-pipeline-calls'
 
@@ -206,6 +207,30 @@ describe('tool schema wire contract', () => {
       for (const call of RECORDED_PIPELINE_ACCEPTED) {
         const result = validate(call)
         expect(result.ok, `${JSON.stringify(call)}: ${result.errorText}`).toBe(true)
+      }
+    })
+
+    it('rejects the ONE shape R7 was deliberately broken for, and nothing else (ENG-398)', () => {
+      // `c4b01a0f` narrowed the schema on 2026-08-20 — the render method stopped being the model's
+      // choice — and left no record, so this suite went red against
+      // `generate-pipeline-format-intent.test.ts`, which asserted the same removal. Both were right.
+      //
+      // The exception is asserted rather than merely commented: if someone restores those fields,
+      // this fails and they are made to decide, instead of the fixture quietly drifting back. The
+      // narrowing is checked in BOTH directions — still rejected here, still absent from the schema
+      // over in the format-intent suite.
+      const validate = compile(wireSchema('generate_full_pipeline'))
+
+      expect(RECORDED_PIPELINE_NARROWED.length).toBeGreaterThan(0)
+      for (const call of RECORDED_PIPELINE_NARROWED) {
+        expect(validate(call).ok, `${JSON.stringify(call)} should no longer validate`).toBe(false)
+      }
+
+      // The narrowing is exactly those two fields: strip them and the same call validates again, so
+      // nothing else about the carousel shape was lost when they went.
+      for (const call of RECORDED_PIPELINE_NARROWED) {
+        const { carousel_render_method: _m, carousel_image_model: _i, ...rest } = call
+        expect(validate(rest).ok, `${JSON.stringify(rest)}: ${validate(rest).errorText}`).toBe(true)
       }
     })
 
