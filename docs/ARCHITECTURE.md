@@ -17,6 +17,8 @@ This doc is the **hub**: system-level map, data-model overview, integration inve
 | [WORKSPACE-MODEL.md](WORKSPACE-MODEL.md) | Client workspaces, `resolveWorkspaceActor` authorization, RLS, onboarding gate, migration/cutover |
 | [AGENT-ARCHITECTURE.md](AGENT-ARCHITECTURE.md) | Agent loop, tools, memory, SSE streaming, confidence scorer |
 | [AI-VIDEOS.md](AI-VIDEOS.md) | AI video studio: providers (Seedance/Wan/HappyHorse/HeyGen/Gemini Omni Flash), credits, CAS claims, SSRF allowlist |
+| [Credit pricing reference](reference/credit-pricing.md) | Current credit packages, product rates, model-aware exceptions, and billing behavior |
+| [Video model pricing](reference/video-model-pricing.md) | Video provider costs, margins, and detailed video billing policy |
 | [STORY-STUDIO.md](STORY-STUDIO.md) | **Retired legacy reference:** Story Studio removal and incident-safety detail |
 | [UGC-REELS.md](UGC-REELS.md) | **Retired legacy reference:** Reels/Paper Explainer removal and incident-safety detail |
 | [SOCIAL-POSTING.md](SOCIAL-POSTING.md) | Post for Me (all 6 platforms), workspace-scoped via `client_workspace_id`; `content_output_posts` source of truth |
@@ -1156,21 +1158,15 @@ Why this sat undetected is itself documented:
 Studio for Malaysian BM / Manglish text-to-speech. Plan:
 [`docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md`](plans/2026-08-03-001-feat-ai-voice-studio-plan.md).
 
-### Billed per WORD, not per second
+### Billed per input character, not per second or word
 
-`calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` — **1 credit / 150 words**
-(≈1 credit/min), floor 1. The rate is **PER-MODEL config** (`wordsPerCredit`), never a
-platform constant.
+`calculateVoiceCreditCost` in `src/lib/ai/ai-voice-models.ts` charges **1 credit per 1,500
+billable input characters**, rounded up with a floor of 1 credit. The rate is **per-model
+configuration**, never a platform constant.
 
-Count **SERVER-side** via **`billableWords`**:
-
-```
-billableWords = max(whitespace words, chars / MIN_CHARS_PER_BILLABLE_WORD)
-```
-
-Never `countWords` alone — a spaceless or CJK script is **one whitespace word**, and
-charging it 1 credit for a full-length synthesis let one caller drain the shared prepaid
-pool.
+Count billable input characters **server-side**. Character billing matches provider metering and
+prices scripts consistently across whitespace-delimited, spaceless, CJK, and mixed-language text;
+never derive the charge from a whitespace word count.
 
 ### `maxCharsFor` is DERIVED from the time budget, not ILMU's 10k limit
 

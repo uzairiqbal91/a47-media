@@ -79,7 +79,7 @@ export interface Credits {
 export interface CreditTransaction {
   id: string
   publisher_id: string
-  type: 'purchase' | 'deduction' | 'bonus' | 'refund'
+  type: 'purchase' | 'deduction' | 'bonus' | 'refund' | 'reservation' | 'reservation_release'
   amount: number
   description: string | null
   related_run_id: string | null
@@ -408,7 +408,7 @@ export interface ContentOutput {
 // CLONED VOICE TYPE DEFINITIONS
 // ============================================
 
-export type ClonedVoiceStatus = 'registering' | 'ready' | 'failed'
+export type ClonedVoiceStatus = 'registering' | 'ready' | 'failed' | 'deleting'
 
 export interface ClonedVoice {
   id: string
@@ -418,9 +418,14 @@ export interface ClonedVoice {
   dashscope_model: string              // e.g. "qwen3-tts-vc-2026-01-22"
   preferred_name: string               // DashScope preferred_name (max 16 chars, alphanumeric + underscore)
   status: ClonedVoiceStatus
+  ref_audio_bucket: 'voice-samples' | 'voice-clone-samples'
   ref_audio_path: string | null        // Supabase storage path
   ref_text: string | null              // Transcript of reference audio
   sample_duration_seconds: number | null
+  credits_charged: number
+  credits_refunded: boolean
+  voice_clone_billing_id: string | null
+  error_code: 'validation' | 'provider' | 'timeout' | 'insufficient_credits' | 'credit_indeterminate' | null
   error_message: string | null
   created_at: string
   updated_at: string
@@ -1664,6 +1669,75 @@ export type Database = {
         }
         Relationships: []
       }
+      ai_voice_generations: {
+        Row: {
+          audio_url: string | null
+          char_count: number
+          completed_at: string | null
+          created_at: string
+          credits_charged: number
+          credits_refunded: boolean
+          duration_sec: number | null
+          error_code: string | null
+          error_message: string | null
+          id: string
+          input_text: string
+          model: string
+          publisher_id: string
+          request_fingerprint: string | null
+          status: string
+          storage_path: string | null
+          updated_at: string
+          voice_id: string
+          voice_label: string | null
+          word_count: number
+        }
+        Insert: {
+          audio_url?: string | null
+          char_count: number
+          completed_at?: string | null
+          created_at?: string
+          credits_charged?: number
+          credits_refunded?: boolean
+          duration_sec?: number | null
+          error_code?: string | null
+          error_message?: string | null
+          id?: string
+          input_text: string
+          model: string
+          publisher_id: string
+          request_fingerprint?: string | null
+          status?: string
+          storage_path?: string | null
+          updated_at?: string
+          voice_id: string
+          voice_label?: string | null
+          word_count: number
+        }
+        Update: {
+          audio_url?: string | null
+          char_count?: number
+          completed_at?: string | null
+          created_at?: string
+          credits_charged?: number
+          credits_refunded?: boolean
+          duration_sec?: number | null
+          error_code?: string | null
+          error_message?: string | null
+          id?: string
+          input_text?: string
+          model?: string
+          publisher_id?: string
+          request_fingerprint?: string | null
+          status?: string
+          storage_path?: string | null
+          updated_at?: string
+          voice_id?: string
+          voice_label?: string | null
+          word_count?: number
+        }
+        Relationships: []
+      }
       ai_video_generations: {
         Row: {
           account_index: number | null
@@ -2514,50 +2588,78 @@ export type Database = {
       cloned_voices: {
         Row: {
           created_at: string
+          credits_charged: number
+          credits_refunded: boolean
           dashscope_model: string
           dashscope_voice_id: string | null
+          error_code: string | null
           error_message: string | null
           id: string
           name: string
           preferred_name: string
           publisher_id: string
+          provider_adapter: string
+          provider_status: string | null
+          ref_audio_bucket: string
           ref_audio_path: string | null
           ref_text: string | null
           sample_duration_seconds: number | null
           status: string
           updated_at: string
+          voice_clone_billing_id: string | null
         }
         Insert: {
           created_at?: string
+          credits_charged?: number
+          credits_refunded?: boolean
           dashscope_model?: string
           dashscope_voice_id?: string | null
+          error_code?: string | null
           error_message?: string | null
           id?: string
           name: string
           preferred_name: string
           publisher_id: string
+          provider_adapter?: string
+          provider_status?: string | null
+          ref_audio_bucket?: string
           ref_audio_path?: string | null
           ref_text?: string | null
           sample_duration_seconds?: number | null
           status?: string
           updated_at?: string
+          voice_clone_billing_id?: string | null
         }
         Update: {
           created_at?: string
+          credits_charged?: number
+          credits_refunded?: boolean
           dashscope_model?: string
           dashscope_voice_id?: string | null
+          error_code?: string | null
           error_message?: string | null
           id?: string
           name?: string
           preferred_name?: string
           publisher_id?: string
+          provider_adapter?: string
+          provider_status?: string | null
+          ref_audio_bucket?: string
           ref_audio_path?: string | null
           ref_text?: string | null
           sample_duration_seconds?: number | null
           status?: string
           updated_at?: string
+          voice_clone_billing_id?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "cloned_voices_voice_clone_billing_id_fkey"
+            columns: ["voice_clone_billing_id"]
+            referencedRelation: "voice_clone_billing"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       compliance_approvals: {
         Row: {
@@ -5637,6 +5739,137 @@ export type Database = {
           },
         ]
       }
+      voice_clone_billing: {
+        Row: {
+          amount: number
+          charged_at: string | null
+          clone_id: string
+          created_at: string
+          id: string
+          preferred_name: string
+          provider_outcome: string | null
+          publisher_id: string | null
+          reconciliation_attempts: number
+          reconciliation_claim_token: string | null
+          reconciliation_claimed_at: string | null
+          reconciliation_delivery_state: string
+          resolution_attempts: number
+          resolution_claim_token: string | null
+          resolution_claimed_at: string | null
+          recovery_claim_token: string | null
+          recovery_claimed_at: string | null
+          refund_transaction_id: string | null
+          refunded_at: string | null
+          release_transaction_id: string | null
+          released_at: string | null
+          reservation_transaction_id: string | null
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          amount?: number
+          charged_at?: string | null
+          clone_id: string
+          created_at?: string
+          id?: string
+          preferred_name: string
+          provider_outcome?: string | null
+          publisher_id: string | null
+          reconciliation_attempts?: number
+          reconciliation_claim_token?: string | null
+          reconciliation_claimed_at?: string | null
+          reconciliation_delivery_state?: string
+          resolution_attempts?: number
+          resolution_claim_token?: string | null
+          resolution_claimed_at?: string | null
+          recovery_claim_token?: string | null
+          recovery_claimed_at?: string | null
+          refund_transaction_id?: string | null
+          refunded_at?: string | null
+          release_transaction_id?: string | null
+          released_at?: string | null
+          reservation_transaction_id?: string | null
+          status: string
+          updated_at?: string
+        }
+        Update: {
+          amount?: number
+          charged_at?: string | null
+          clone_id?: string
+          created_at?: string
+          id?: string
+          preferred_name?: string
+          provider_outcome?: string | null
+          publisher_id?: string | null
+          reconciliation_attempts?: number
+          reconciliation_claim_token?: string | null
+          reconciliation_claimed_at?: string | null
+          reconciliation_delivery_state?: string
+          resolution_attempts?: number
+          resolution_claim_token?: string | null
+          resolution_claimed_at?: string | null
+          recovery_claim_token?: string | null
+          recovery_claimed_at?: string | null
+          refund_transaction_id?: string | null
+          refunded_at?: string | null
+          release_transaction_id?: string | null
+          released_at?: string | null
+          reservation_transaction_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "voice_clone_billing_refund_transaction_id_fkey"
+            columns: ["refund_transaction_id"]
+            referencedRelation: "credit_transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "voice_clone_billing_release_transaction_id_fkey"
+            columns: ["release_transaction_id"]
+            referencedRelation: "credit_transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "voice_clone_billing_reservation_transaction_id_fkey"
+            columns: ["reservation_transaction_id"]
+            referencedRelation: "credit_transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      voice_clone_billing_events: {
+        Row: {
+          billing_id: string
+          created_at: string
+          details: Json
+          event_type: string
+          id: string
+        }
+        Insert: {
+          billing_id: string
+          created_at?: string
+          details?: Json
+          event_type: string
+          id?: string
+        }
+        Update: {
+          billing_id?: string
+          created_at?: string
+          details?: Json
+          event_type?: string
+          id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "voice_clone_billing_events_billing_id_fkey"
+            columns: ["billing_id"]
+            referencedRelation: "voice_clone_billing"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       voice_samples: {
         Row: {
           description: string
@@ -6041,6 +6274,153 @@ export type Database = {
           p_publisher_id: string
         }
         Returns: number
+      }
+      refund_clone_credits: {
+        Args: {
+          p_amount: number
+          p_clone_id?: string
+          p_description?: string
+          p_publisher_id: string
+        }
+        Returns: number
+      }
+      reserve_voice_clone_credits: {
+        Args: { p_clone_id: string; p_publisher_id: string }
+        Returns: {
+          balance: number
+          billing_id: string
+          outcome: string
+        }[]
+      }
+      commit_voice_clone_charge: {
+        Args: { p_clone_id: string; p_publisher_id: string }
+        Returns: { balance: number; outcome: string }[]
+      }
+      release_voice_clone_reservation: {
+        Args: {
+          p_cleanup_complete?: boolean
+          p_clone_id: string
+          p_error_code?: string
+          p_error_message?: string
+          p_publisher_id: string
+        }
+        Returns: { balance: number; outcome: string }[]
+      }
+      mark_voice_clone_provider_unknown: {
+        Args: {
+          p_clone_id: string
+          p_error_code?: string
+          p_provider_model?: string
+          p_provider_voice_id?: string
+          p_publisher_id: string
+        }
+        Returns: { outcome: string }[]
+      }
+      claim_voice_clone_reconciliation_alerts: {
+        Args: { p_claim_stale_before: string; p_limit?: number }
+        Returns: {
+          billing_id: string
+          claim_token: string
+          clone_id: string
+          dashscope_voice_id: string | null
+          preferred_name: string
+          provider_adapter: string
+          provider_status: string | null
+          publisher_id: string
+        }[]
+      }
+      complete_voice_clone_reconciliation_alert: {
+        Args: {
+          p_billing_id: string
+          p_claim_token: string
+          p_delivered: boolean
+        }
+        Returns: boolean
+      }
+      claim_voice_clone_reconciliations: {
+        Args: { p_claim_stale_before: string; p_limit?: number }
+        Returns: {
+          billing_id: string
+          claim_token: string
+          clone_id: string
+          dashscope_voice_id: string | null
+          preferred_name: string
+          provider_adapter: string
+          provider_status: string | null
+          publisher_id: string
+        }[]
+      }
+      complete_voice_clone_recovery: {
+        Args: {
+          p_action: string
+          p_claim_token: string
+          p_cleanup_complete?: boolean
+          p_clone_id: string
+          p_publisher_id: string
+        }
+        Returns: { balance: number; outcome: string }[]
+      }
+      resolve_voice_clone_reconciliation: {
+        Args: {
+          p_claim_token: string
+          p_cleanup_complete?: boolean
+          p_clone_id: string
+          p_provider_model?: string | null
+          p_provider_voice_id?: string | null
+          p_publisher_id: string
+          p_resolution: string
+        }
+        Returns: { balance: number; outcome: string }[]
+      }
+      claim_voice_clone_provider_attempt: {
+        Args: { p_clone_id: string; p_publisher_id: string }
+        Returns: boolean
+      }
+      claim_voice_clone_sample_upload: {
+        Args: { p_clone_id: string; p_publisher_id: string }
+        Returns: boolean
+      }
+      claim_or_reclaim_voice_clone_sample_upload: {
+        Args: { p_clone_id: string; p_publisher_id: string; p_stale_before: string }
+        Returns: boolean
+      }
+      claim_stale_voice_clone_provider_alerts: {
+        Args: {
+          p_alert_claim_stale_before: string
+          p_limit?: number
+          p_provider_stale_before: string
+        }
+        Returns: {
+          attempt_marker: string
+          attempt_updated_at: string
+          id: string
+          preferred_name: string
+          publisher_id: string
+        }[]
+      }
+      claim_stale_voice_clone_reaps: {
+        Args: {
+          p_claim_stale_before: string
+          p_limit?: number
+          p_stale_before: string
+        }
+        Returns: {
+          billing_id: string
+          claim_token: string
+          claim_marker: string
+          credits_charged: number
+          credits_refunded: boolean
+          dashscope_voice_id: string | null
+          debit_confirmed: boolean
+          id: string
+          preferred_name: string
+          publisher_id: string
+          provider_adapter: string
+          provider_status: string | null
+          recovery_action: string
+          ref_audio_bucket: string
+          ref_audio_path: string | null
+        }[]
       }
       refund_credit: {
         Args: {

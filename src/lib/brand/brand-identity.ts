@@ -38,7 +38,7 @@ import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supa
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
 import type { VisualIdentity } from '@/lib/ingest/visual-identity'
-import type { VoiceConfig } from '@/lib/ai/tts-provider'
+import { voiceCloneConfigFromStoredRow, type VoiceConfig } from '@/lib/ai/tts-provider'
 import { resolveVideoConfig, defaultVideoConfig, type VideoConfig } from './video-config'
 import {
   parseBrandColorOverrides,
@@ -195,14 +195,11 @@ export async function resolveClonedVoiceConfig(
   try {
     const { data: voice } = await client
       .from('cloned_voices')
-      .select('dashscope_voice_id, dashscope_model, status')
+      .select('dashscope_voice_id, dashscope_model, provider_adapter, status')
       .eq('id', clonedVoiceId)
       .eq('status', 'ready')
       .maybeSingle()
-    const v = voice as { dashscope_voice_id?: string; dashscope_model?: string } | null
-    return v?.dashscope_voice_id
-      ? { type: 'clone', dashscopeVoiceId: v.dashscope_voice_id, model: v.dashscope_model }
-      : null
+    return voiceCloneConfigFromStoredRow(voice)
   } catch {
     return null
   }

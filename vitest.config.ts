@@ -18,7 +18,11 @@ export default defineConfig({
     // one-file-at-a-time and time out in a full run, which is the signature of a budget, not a bug.
     testTimeout: 20_000,
     hookTimeout: 20_000,
-    include: ['__tests__/**/*.{test,spec}.{ts,tsx}', 'src/**/*.{test,spec}.{ts,tsx}'],
+    include: [
+      '__tests__/**/*.{test,spec}.{ts,tsx}',
+      'scripts/**/*.{test,spec}.{ts,tsx}',
+      'src/**/*.{test,spec}.{ts,tsx}',
+    ],
     // The real-Postgres suite lives in __tests__/integration and needs a node environment,
     // a database, and a global setup that builds one. It runs under
     // `npm run test:integration` (vitest.integration.config.ts), never here.

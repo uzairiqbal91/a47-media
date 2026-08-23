@@ -790,9 +790,7 @@ export async function executeAgentTool(
       case 'remember_desk_habit':
         return await executeRememberDeskHabit(
           validatedArgs,
-          workspaceId,
-          userId,
-          serviceClient,
+          scoped,
           conversationId,
         )
 
@@ -2479,18 +2477,21 @@ const REMEMBER_OPERATOR_NOTES = {
     'Not saved. You only keep desk working habits (format, language, just-draft), not personal facts or House Lens. Say that plainly. Do not claim you cannot remember between conversations. Do not offer Brand Voice, Editorial Guidelines, or Topics Covered.',
 } as const
 
+/**
+ * Takes `scoped`, not the raw ids, like every other side-effecting executor here. The write goes to
+ * `workspace_chat_preferences` with service authority and stamps `created_by`, so the ids it uses must
+ * be the ones `resolveWorkspaceActor` VERIFIED — not whatever the tool context happened to carry.
+ */
 async function executeRememberDeskHabit(
   args: Record<string, unknown>,
-  workspaceId: string,
-  userId: string,
-  serviceClient: SupabaseClient,
+  scoped: WorkspaceActorSession,
   conversationId?: string | null,
 ): Promise<ToolExecutionResult> {
   const candidate = typeof args.candidate === 'string' ? args.candidate : ''
   const outcome = await recordExplicitPreference({
-    client: serviceClient,
-    workspaceId,
-    actorUserId: userId,
+    client: scoped.client,
+    workspaceId: scoped.workspaceId,
+    actorUserId: scoped.actorUserId,
     conversationId: conversationId ?? null,
     candidate,
   })

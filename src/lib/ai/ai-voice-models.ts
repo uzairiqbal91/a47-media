@@ -6,16 +6,28 @@
  * design (KTD4 in the plan): ElevenLabs costs ~10x ILMU per character, so a
  * platform-wide constant would either gouge ILMU users or lose money later.
  *
- * Billing unit is WORDS, not seconds — TTS duration is an output, so words are
- * the only unit whose price is visible in the textarea before the user spends.
- * Measured on ilmu-tts-v2: ~153 words/min, so 150 words/credit ≈ 1 credit per
- * minute of audio.
+ * Billing unit is input CHARACTERS, matching the provider's own meter. TTS
+ * duration is an output and language-dependent, so it cannot price a request
+ * reliably before the user spends.
  */
 
 export const ILMU_TTS_MODEL = 'ilmu-tts-v2'
+/** Exact Singapore-compatible Qwen model used for every curated DashScope stock voice. */
+export const DASHSCOPE_FLASH_TTS_MODEL = 'qwen3-tts-flash'
 
 /** Private storage bucket for generated voiceovers (signed-URL access only). */
 export const AI_VOICE_BUCKET = 'ai-voice'
+/** Mirrors the bucket's 25 MiB hard limit so oversized provider output never reaches upload. */
+export const AI_VOICE_MAX_OUTPUT_BYTES = 25 * 1_024 * 1_024
+
+/** Shared by the route's pre-debit validation and the synthesis adapter's defense in depth. */
+export const STUDIO_CLONE_LIMITS = {
+  maxInputChars: 6_000,
+  chunkChars: 500,
+  maxChunks: 10,
+  // One MiB below the bucket limit so WAV assembly/upload retains headroom.
+  maxOutputBytes: 24 * 1_024 * 1_024,
+} as const
 
 /**
  * Wall-clock the route may spend INSIDE the provider call, and the reason it is
@@ -54,21 +66,13 @@ export const REFUND_HEADROOM_MS = 45_000
  */
 const SYNTHESIS_SAFETY_MARGIN = 1.45
 
-/**
- * Anti-abuse floor for billing: the fewest characters that may count as one word.
- *
- * Deliberately NOT `charsPerWord`. That constant is a timing measurement (English,
- * ~6) and reusing it as a billing floor silently repriced every language whose
- * words are longer than English's: measured on Bahasa Melayu prose — this model's
- * headline language — a 605-word script billed 1,036 words, a 40% overcharge, on a
- * page whose own header promises "1 credit ≈ 1 minute of speech (150 words)".
- *
- * 12 is chosen to sit above the longest real prose we measured (BM ~10.3 chars per
- * word including the space, English news register ~11) so the floor NEVER binds on
- * genuine writing, while still catching the case it exists for: a script with no
- * whitespace at all, which would otherwise be one word for a full-length synthesis.
- */
-const MIN_CHARS_PER_BILLABLE_WORD = 12
+export type StockVoiceProvider = 'ilmu' | 'dashscope'
+
+export type VoiceGroup =
+  | 'malaysian-local'
+  | 'news-documentary'
+  | 'warm-conversational'
+  | 'international-character'
 
 export interface VoiceModelVoice {
   /** Provider-native voice id — what the TTS API receives (e.g. 'voice_1'). */
@@ -77,14 +81,26 @@ export interface VoiceModelVoice {
   slug: string
   label: string
   gender: 'male' | 'female'
+  provider: StockVoiceProvider
+  providerLabel: string
+  languageOrCharacter: string
+  characteristics: string
+  group: VoiceGroup
+  bestFor: readonly [string, string]
 }
 
 export interface VoiceModelConfig {
   id: string
   name: string
-  provider: 'ilmu'
-  /** Words per 1 credit. Charge = max(1, ceil(words / wordsPerCredit)). */
-  wordsPerCredit: number
+  provider: StockVoiceProvider
+  /** Only available models may reach the Studio picker, API, billing, or synthesis. */
+  available: boolean
+  /** Input characters per 1 credit. Charge = max(1, ceil(chars / charsPerCredit)). */
+  charsPerCredit: number | null
+  /** Provider model sent to synthesis; it is intentionally independent of legacy routing. */
+  providerModel: string
+  outputFormat: 'mp3' | 'wav'
+  supportsInstructions: boolean
   /**
    * Provider's OWN hard input cap in characters. This is the vendor's limit, not
    * ours — the cap the route enforces is `maxCharsFor()`, which is the smaller of
@@ -105,29 +121,149 @@ export const AI_VOICE_MODELS: Record<string, VoiceModelConfig> = {
     id: ILMU_TTS_MODEL,
     name: 'ILMU TTS v2',
     provider: 'ilmu',
-    wordsPerCredit: 150,
+    available: true,
+    charsPerCredit: 1_500,
+    providerModel: ILMU_TTS_MODEL,
+    outputFormat: 'mp3',
+    supportsInstructions: false,
     providerMaxChars: 10_000,
     // Measured on ilmu-tts-v2 2026-08-03: a 7.2s clip generated in ~3s.
     realtimeFactor: 2.4,
     wordsPerMinute: 153,
     charsPerWord: 6,
     voices: [
-      { id: 'voice_1', slug: 'ilmu-female-1', label: 'Female 1', gender: 'female' },
-      { id: 'voice_2', slug: 'ilmu-male-1', label: 'Male 1', gender: 'male' },
-      { id: 'voice_3', slug: 'ilmu-male-2', label: 'Male 2', gender: 'male' },
+      {
+        id: 'voice_1', slug: 'ilmu-female-1', label: 'Malaysian Female', gender: 'female',
+        provider: 'ilmu', providerLabel: 'ILMU',
+        languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+        characteristics: 'A natural Malaysian female voice.',
+        group: 'malaysian-local', bestFor: ['News', 'Explainers'],
+      },
+      {
+        id: 'voice_2', slug: 'ilmu-male-1', label: 'Malaysian Male', gender: 'male',
+        provider: 'ilmu', providerLabel: 'ILMU',
+        languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+        characteristics: 'A natural Malaysian male voice.',
+        group: 'malaysian-local', bestFor: ['News', 'Explainers'],
+      },
+      {
+        id: 'voice_3', slug: 'ilmu-male-2', label: 'Malaysian Male — Light', gender: 'male',
+        provider: 'ilmu', providerLabel: 'ILMU',
+        languageOrCharacter: 'Bahasa Melayu, English, and code-switched Manglish',
+        characteristics: 'A lighter-tone Malaysian male voice.',
+        group: 'malaysian-local', bestFor: ['Explainers', 'Conversational'],
+      },
+    ],
+  },
+  [DASHSCOPE_FLASH_TTS_MODEL]: {
+    id: DASHSCOPE_FLASH_TTS_MODEL,
+    name: 'DashScope Qwen Flash',
+    provider: 'dashscope',
+    // Official Singapore pricing is $0.10 per 10,000 input characters. A47's
+    // approved customer policy matches ILMU: one credit per 1,500 billable characters.
+    available: true,
+    charsPerCredit: 1_500,
+    providerModel: DASHSCOPE_FLASH_TTS_MODEL,
+    outputFormat: 'wav',
+    supportsInstructions: false,
+    providerMaxChars: 600,
+    // These timing values are unused while unavailable and must not be treated as calibration.
+    realtimeFactor: 1,
+    wordsPerMinute: 150,
+    charsPerWord: 6,
+    voices: [
+      {
+        id: 'Neil', slug: 'dashscope-neil', label: 'Neil', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Professional news anchor.', group: 'news-documentary', bestFor: ['News', 'Explainers'],
+      },
+      {
+        id: 'Arthur', slug: 'dashscope-arthur', label: 'Arthur', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Earthy, time-worn storyteller.', group: 'news-documentary', bestFor: ['Storytelling', 'Documentaries'],
+      },
+      {
+        id: 'Eldric Sage', slug: 'dashscope-eldric-sage', label: 'Eldric Sage', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Calm, wise elder.', group: 'news-documentary', bestFor: ['Documentaries', 'Storytelling'],
+      },
+      {
+        id: 'Kai', slug: 'dashscope-kai', label: 'Kai', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Soothing and measured.', group: 'news-documentary', bestFor: ['Explainers', 'Documentaries'],
+      },
+      {
+        id: 'Cherry', slug: 'dashscope-cherry', label: 'Cherry', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Sunny, friendly, and natural.', group: 'warm-conversational', bestFor: ['Conversational', 'Explainers'],
+      },
+      {
+        id: 'Ethan', slug: 'dashscope-ethan', label: 'Ethan', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Warm and energetic.', group: 'warm-conversational', bestFor: ['Conversational', 'Explainers'],
+      },
+      {
+        id: 'Serena', slug: 'dashscope-serena', label: 'Serena', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Gentle young woman.', group: 'warm-conversational', bestFor: ['Conversational', 'Storytelling'],
+      },
+      {
+        id: 'Maia', slug: 'dashscope-maia', label: 'Maia', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English',
+        characteristics: 'Intellect and gentleness.', group: 'warm-conversational', bestFor: ['Explainers', 'Storytelling'],
+      },
+      {
+        id: 'Aiden', slug: 'dashscope-aiden', label: 'Aiden', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'American English character',
+        characteristics: 'An American-English young man.', group: 'international-character', bestFor: ['Storytelling', 'Conversational'],
+      },
+      {
+        id: 'Andre', slug: 'dashscope-andre', label: 'Andre', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'English character',
+        characteristics: 'Magnetic, natural, and steady.', group: 'international-character', bestFor: ['Storytelling', 'Conversational'],
+      },
+      {
+        id: 'Jennifer', slug: 'dashscope-jennifer', label: 'Jennifer', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'American English character',
+        characteristics: 'Premium cinematic American English.', group: 'international-character', bestFor: ['Storytelling', 'Explainers'],
+      },
+      {
+        id: 'Bodega', slug: 'dashscope-bodega', label: 'Bodega', gender: 'male',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'Spanish character',
+        characteristics: 'Passionate Spanish man.', group: 'international-character', bestFor: ['Storytelling', 'Conversational'],
+      },
+      {
+        id: 'Sohee', slug: 'dashscope-sohee', label: 'Sohee', gender: 'female',
+        provider: 'dashscope', providerLabel: 'DashScope Qwen', languageOrCharacter: 'Korean character',
+        characteristics: 'Warm and cheerful Korean character.', group: 'international-character', bestFor: ['Conversational', 'Storytelling'],
+      },
     ],
   },
 }
 
 export type VoiceModelId = keyof typeof AI_VOICE_MODELS
 
+/** Retrieves catalogue data, including models deliberately unavailable for launch. */
+export function getVoiceModel(modelId: string): VoiceModelConfig | null {
+  return AI_VOICE_MODELS[modelId] ?? null
+}
+
+/** Retrieves approved stock-voice metadata without making the voice selectable. */
+export function getStockVoice(modelId: string, voiceId: string): VoiceModelVoice | null {
+  return getVoiceModel(modelId)?.voices.find((voice) => voice.id === voiceId) ?? null
+}
+
 /** Row shape of ai_voice_generations as the studio consumes it (API adds audioUrl). */
 export interface AiVoiceGeneration {
   id: string
   model: string
   voice_id: string
+  /** Display-name snapshot; null only on generations created before snapshots shipped. */
+  voice_label: string | null
   input_text: string
   word_count: number
+  /** Provider-aligned, trimmed Unicode character count used for billing. */
+  char_count: number
   credits_charged: number
   /**
    * Whether the charge was actually returned. Rendered by the library, because a
@@ -136,7 +272,8 @@ export interface AiVoiceGeneration {
    */
   credits_refunded: boolean
   status: 'pending' | 'processing' | 'completed' | 'failed'
-  storage_path: string | null
+  /** Safe format hint supplied by the server; private storage keys never reach the browser. */
+  audio_format: 'mp3' | 'wav' | null
   duration_sec: number | null
   /**
    * `'validation'` means the charge itself is UNKNOWN — the deduct returned an
@@ -161,7 +298,7 @@ export interface AiVoiceGeneration {
  * narrowed, and neither returned `credits_refunded`, which the UI needs.
  */
 export const AI_VOICE_SELECT_COLUMNS =
-  'id, model, voice_id, input_text, word_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
+  'id, model, voice_id, voice_label, input_text, word_count, char_count, credits_charged, credits_refunded, status, storage_path, duration_sec, error_code, error_message, created_at, completed_at'
 
 /** A voice with its public preview URL (joined from voice_samples at page load). */
 export interface VoiceWithSample extends VoiceModelVoice {
@@ -169,13 +306,12 @@ export interface VoiceWithSample extends VoiceModelVoice {
 }
 
 export function isValidVoiceModelId(id: string): boolean {
-  return id in AI_VOICE_MODELS
+  return getVoiceModel(id)?.available === true
 }
 
 export function isValidVoiceForModel(modelId: string, voiceId: string): boolean {
-  const model = AI_VOICE_MODELS[modelId]
-  if (!model) return false
-  return model.voices.some((v) => v.id === voiceId)
+  const model = getVoiceModel(modelId)
+  return model?.available === true && model.voices.some((voice) => voice.id === voiceId)
 }
 
 /**
@@ -187,23 +323,13 @@ export function countWords(text: string): number {
 }
 
 /**
- * The word count BILLING and the time estimate both use — never `countWords` alone.
- *
- * `countWords` splits on whitespace, so a script with no spaces is one word. That
- * is not a curiosity: Chinese, Japanese and Thai are written without them, and any
- * Latin script survives having its spaces stripped. At the character cap such a
- * script counted as ONE word — one credit — while still asking the vendor for a
- * full-length synthesis. Since ILMU bills us per input CHARACTER out of a shared
- * prepaid pool, and the over-budget request is aborted and refunded, the caller got
- * a free, repeatable way to spend the pool everyone else draws on.
- *
- * Taking the larger of the two measures keeps the honest "1 credit / 150 words"
- * story for ordinary prose (where chars/6 ≈ words) and closes the spaceless case.
+ * Provider-aligned input character count. The route trims before sending text to
+ * the provider, so leading and trailing whitespace is never charged. `Array.from`
+ * counts Unicode code points rather than UTF-16 code units, keeping emoji and
+ * non-BMP scripts from being billed as two characters in the browser.
  */
-export function billableWords(modelId: string, text: string): number {
-  const model = AI_VOICE_MODELS[modelId]
-  if (!model) throw new Error(`Unknown voice model: ${modelId}`)
-  return Math.max(countWords(text), Math.ceil(text.trim().length / MIN_CHARS_PER_BILLABLE_WORD))
+export function billableCharacters(text: string): number {
+  return Array.from(text.trim()).length
 }
 
 /**
@@ -211,10 +337,14 @@ export function billableWords(modelId: string, text: string): number {
  * free and the endpoint becomes an open TTS API.
  * Throws on an unknown model rather than defaulting a rate.
  */
-export function calculateVoiceCreditCost(modelId: string, wordCount: number): number {
+export function calculateVoiceCreditCost(modelId: string, characterCount: number): number {
   const model = AI_VOICE_MODELS[modelId]
   if (!model) throw new Error(`Unknown voice model: ${modelId}`)
-  return Math.max(1, Math.ceil(wordCount / model.wordsPerCredit))
+  const rate = model.charsPerCredit
+  if (!model.available || rate === null || !Number.isFinite(rate) || rate <= 0) {
+    throw new Error(`Voice model is unavailable for billing: ${modelId}`)
+  }
+  return Math.max(1, Math.ceil(characterCount / rate))
 }
 
 /**

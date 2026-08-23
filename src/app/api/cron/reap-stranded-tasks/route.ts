@@ -33,6 +33,10 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { ownEnvironmentFilter } from '@/lib/agent/durable/origin-env'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
+import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
+import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
+import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { RUN_STATUS_AWAITING_IMAGE, RUN_STATUS_RENDERING } from '@/lib/content/graphics-queue-status'
 import {
   LAST_CLAIM_AT_PATH,
@@ -144,6 +148,92 @@ const STRANDED_VOICE_AFTER_MS = envInt('STRANDED_VOICE_MINUTES', 15) * 60 * 1000
 /** Bounded like the graphics sweep — each row costs a refund RPC plus a write. */
 const STRANDED_VOICE_BATCH = envInt('STRANDED_VOICE_BATCH', 25)
 
+/** Detect only: Task 3 owns reconciliation, cleanup, and any proven-credit refund. */
+const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES', 15) * 60 * 1000
+const STRANDED_CLONE_PROVIDER_BATCH = envInt('STRANDED_CLONE_PROVIDER_BATCH', 25)
+const STRANDED_CLONE_ALERT_LEASE_MS = 5 * 60 * 1000
+
+/** Cleanup work is leased separately from provider-attempt reconciliation. */
+const STRANDED_CLONE_BATCH = envInt('STRANDED_CLONE_BATCH', 25)
+const STRANDED_CLONE_CLAIM_LEASE_MS = 5 * 60 * 1000
+const CLONE_CLEANUP_ITEM_MAX_MS = 15_000
+const CLONE_CLEANUP_HEADROOM_MS = 10_000
+/**
+ * Below this much remaining budget the clone sweeps do not CLAIM at all.
+ *
+ * They run last, behind sweeps this file already documents as able to spend the whole ceiling. A
+ * starved tick that still claims gets a cleanup deadline already in the past, aborts every provider
+ * call instantly, and raises a `voice_clone_cleanup_failure` alert for all 25 rows — every tick,
+ * forever, for clones that were never actually attempted. Not claiming is strictly better: the rows
+ * stay unclaimed and the next tick, which starts with a fresh budget, picks them up.
+ */
+const CLONE_SWEEP_MIN_BUDGET_MS = 12_000
+/** Concurrent provider + storage calls per sweep. 25-wide was one claim batch's worth in flight. */
+const CLONE_SWEEP_CONCURRENCY = envInt('CLONE_SWEEP_CONCURRENCY', 5)
+
+/**
+ * Run `worker` over `items` with at most `limit` in flight.
+ *
+ * A throwing item is logged and skipped rather than propagated. Every row here has already been
+ * CLAIMED, and the sweeps that follow have their own claimed rows: letting one unexpected throw
+ * escape would abandon every remaining row mid-lease and 500 the whole cron tick. Each worker
+ * already reports its own failures (ops alerts, counters); this is the backstop for the throw
+ * nobody predicted.
+ */
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let cursor = 0
+  const runners = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++]
+      try {
+        await worker(item)
+      } catch (error) {
+        console.error('[reap-stranded] sweep item threw:', error instanceof Error ? error.message : error)
+      }
+    }
+  })
+  await Promise.all(runners)
+}
+
+type StrandedCloneClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string | null
+  provider_adapter: 'qwen_tts_legacy' | 'qwen_audio'
+  provider_status: 'deploying' | 'ok' | 'rejected' | 'unknown' | null
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+  credits_charged: number
+  credits_refunded: boolean
+  debit_confirmed: boolean
+  billing_id: string
+  recovery_action: 'commit' | 'release'
+  claim_token: string
+  claim_marker: string
+}
+
+type QwenAudioDeploymentClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string
+  provider_status: 'deploying' | 'unknown'
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+}
+
+type QwenAudioRejectionClaim = {
+  id: string
+  publisher_id: string
+  dashscope_voice_id: string
+  ref_audio_path: string | null
+  ref_audio_bucket: string | null
+  claim_token: string
+}
+
 /** The `generating` runs sweep, bounded for the same reason. */
 const STRANDED_RUNS_BATCH = envInt('STRANDED_RUNS_BATCH', 100)
 
@@ -151,7 +241,60 @@ const STRANDED_ERROR =
   'Stranded: the function was killed before it could write a terminal status (usually the 300s ' +
   'serverless ceiling). Released automatically so it stops holding a concurrency slot.'
 
+function cleanupController(deadlineMs: number): { controller: AbortController; cancel: () => void } {
+  const controller = new AbortController()
+  const delayMs = deadlineMs - Date.now()
+  if (delayMs <= 0) {
+    controller.abort(new Error('Voice clone cleanup deadline expired'))
+    return { controller, cancel: () => {} }
+  }
+  const timeout = setTimeout(
+    () => controller.abort(new Error('Voice clone cleanup deadline expired')),
+    delayMs,
+  )
+  return { controller, cancel: () => clearTimeout(timeout) }
+}
+
+async function cleanupCloneResources(
+  row: Pick<StrandedCloneClaim,
+    'publisher_id' | 'dashscope_voice_id' | 'provider_adapter' | 'ref_audio_path' | 'ref_audio_bucket'>,
+  deadlineMs: number,
+  providerMissing = false,
+): Promise<boolean> {
+  let complete = true
+  const { controller, cancel } = cleanupController(deadlineMs)
+  try {
+    if (row.dashscope_voice_id && !providerMissing) {
+      try {
+        await getDashScopeVoiceCloneAdapter(row.provider_adapter)
+          .deleteVoice(row.dashscope_voice_id, { signal: controller.signal })
+      } catch (error) {
+        if (!isDashScopeVoiceNotFound(error)) complete = false
+      }
+    }
+    if (row.ref_audio_path) {
+      if (!row.ref_audio_path.startsWith(`${row.publisher_id}/`)) {
+        complete = false
+      } else {
+        try {
+          await deleteVoiceCloneSample(
+            row.ref_audio_bucket || PRIVATE_VOICE_CLONE_BUCKET,
+            row.ref_audio_path,
+            controller.signal,
+          )
+        } catch {
+          complete = false
+        }
+      }
+    }
+  } finally {
+    cancel()
+  }
+  return complete
+}
+
 export async function GET(request: NextRequest) {
+  const cronDeadlineMs = Date.now() + maxDuration * 1_000
   // The `!cronSecret` arm is the load-bearing half, and it is the repo's standing pattern (see
   // `chat-attachments-cleanup`, `feed-build`, `poll-postforme-posts`). Without it an UNSET
   // `CRON_SECRET` interpolates to the literal string `Bearer undefined`, which any caller can send —
@@ -447,6 +590,76 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  /** A process death after the provider call is first converted into the same
+   * authoritative billing reconciliation state as an in-process timeout. Alert
+   * delivery is then leased from the billing row, independently of clone status. */
+  let cloneProviderAttemptsAlerted = 0
+  const cloneProviderCutoff = new Date(Date.now() - STRANDED_CLONE_PROVIDER_AFTER_MS).toISOString()
+  const alertLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_ALERT_LEASE_MS).toISOString()
+  const { data: strandedCloneAttempts, error: cloneAttemptReadError } = await client.rpc(
+    'claim_stale_voice_clone_provider_alerts',
+    {
+      p_provider_stale_before: cloneProviderCutoff,
+      p_alert_claim_stale_before: alertLeaseCutoff,
+      p_limit: STRANDED_CLONE_PROVIDER_BATCH,
+    },
+  )
+
+  if (cloneAttemptReadError) {
+    console.error('[reap-stranded] voice-clone provider-attempt read failed:', cloneAttemptReadError.message)
+  }
+  for (const row of strandedCloneAttempts ?? []) {
+    const { error: markUnknownError } = await client.rpc('mark_voice_clone_provider_unknown', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_error_code: 'timeout',
+      p_provider_voice_id: null,
+      p_provider_model: null,
+    })
+    if (markUnknownError) {
+      console.error(`[reap-stranded] voice-clone unknown-outcome transition failed for ${row.id}:`, markUnknownError.message)
+    }
+  }
+
+  const { data: reconciliationAlerts, error: reconciliationAlertError } = await client.rpc(
+    'claim_voice_clone_reconciliation_alerts',
+    { p_claim_stale_before: alertLeaseCutoff, p_limit: STRANDED_CLONE_PROVIDER_BATCH },
+  )
+  if (reconciliationAlertError) {
+    console.error('[reap-stranded] voice-clone reconciliation alert claim failed:', reconciliationAlertError.message)
+  }
+  for (const row of reconciliationAlerts ?? []) {
+    const alertResult = await reportOpsAlert(client, {
+      kind: 'voice_clone_provider_reconciliation',
+      dedupeKey: row.preferred_name,
+      message: `Provider enrollment ${row.preferred_name} requires reconciliation`,
+      context: {
+        cloneId: row.clone_id,
+        publisherId: row.publisher_id,
+        preferredName: row.preferred_name,
+        lifecycleMarker: 'provider_registration_started',
+        action: 'Search DashScope by preferred_name, then attach or delete the result before retrying.',
+        runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
+      },
+    })
+    // An ALLOWLIST, not `!== 'dropped'`. Only these three outcomes mean an alert row is live; anything
+    // else — the reporter's best-effort swallow, or an outcome a future change adds — releases the
+    // lease so the next tick retries. That is the safe direction: re-alerting is noise, but marking an
+    // undelivered alert delivered strands the clone with nobody told. See report-ops-alert.ts.
+    const alerted = alertResult?.outcome === 'inserted'
+      || alertResult?.outcome === 'bumped'
+      || alertResult?.outcome === 'reopened'
+    const { error: finishAlertError } = await client.rpc('complete_voice_clone_reconciliation_alert', {
+      p_billing_id: row.billing_id,
+      p_claim_token: row.claim_token,
+      p_delivered: alerted,
+    })
+    if (finishAlertError) {
+      console.error(`[reap-stranded] voice-clone alert finalization failed for ${row.clone_id}:`, finishAlertError.message)
+    }
+    if (alerted) cloneProviderAttemptsAlerted++
+  }
+
   /**
    * AI Voice: refund first, THEN mark failed.
    *
@@ -514,6 +727,237 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  /** Reserved registrations are recovered from the domain ledger. A persisted
+   * provider acceptance is committed; a definitely pre-provider strand is cleaned
+   * and released. Unknown provider outcomes are never present in this claim. */
+  let cloneRegistrationsFailed = 0
+  let cloneRegistrationsRecovered = 0
+  /**
+   * MONEY counters, not RPC counters. `cloneRefunded` moves only when a completion RPC reports the
+   * reservation reached `released` — i.e. the credits are back on the balance. `cloneRefundFailed`
+   * moves only when the RPC errored, which is the one case where the money state is unknown and a
+   * human has to look. Reading an RPC error as "refund failed" (or leaving `cloneRefunded` at a
+   * hardcoded zero) makes the endpoint report 0 refunds during an incident where refunds ARE landing.
+   */
+  const REFUND_RELEASED_OUTCOME = 'released'
+  /** True while there is enough of the 60s ceiling left for a clone sweep to do real provider work. */
+  const hasCloneSweepBudget = () =>
+    cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS - Date.now() >= CLONE_SWEEP_MIN_BUDGET_MS
+  let cloneSweepsSkipped = 0
+  const skipCloneSweep = (sweep: string) => {
+    cloneSweepsSkipped++
+    console.warn(`[reap-stranded] skipping ${sweep}: earlier sweeps consumed the tick budget`)
+  }
+  const rpcOutcome = (result: { data: unknown }): string | null => {
+    const row = (Array.isArray(result.data) ? result.data[0] : result.data) as { outcome?: unknown } | null
+    return typeof row?.outcome === 'string' ? row.outcome : null
+  }
+  let cloneRefunded = 0
+  let cloneRefundFailed = 0
+  let cloneCleanupFailed = 0
+  let cloneCreditUnconfirmed = 0
+  const cloneCutoff = new Date(Date.now() - STRANDED_VOICE_AFTER_MS).toISOString()
+  const cloneClaimLeaseCutoff = new Date(Date.now() - STRANDED_CLONE_CLAIM_LEASE_MS).toISOString()
+
+  const settleQwenRejection = async (row: QwenAudioRejectionClaim, providerMissing = false) => {
+    const cleanupComplete = await cleanupCloneResources({
+      ...row,
+      provider_adapter: 'qwen_audio',
+    }, Math.min(
+      cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+      Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+    ), providerMissing)
+    const completed = await client.rpc('complete_qwen_audio_voice_rejection', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_claim_token: row.claim_token,
+      p_cleanup_complete: cleanupComplete,
+    })
+    if (!cleanupComplete || completed.error) {
+      if (!cleanupComplete) cloneCleanupFailed++
+      if (completed.error) {
+        cloneRefundFailed++
+        console.error('[reap-stranded] Qwen-Audio cleanup completion failed:', completed.error.message)
+      }
+      await reportOpsAlert(client, {
+        kind: 'voice_clone_cleanup_failure',
+        dedupeKey: row.id,
+        message: 'A rejected Qwen-Audio registration has cleanup remaining',
+        context: { providerAdapter: 'qwen_audio' },
+      })
+      return
+    }
+    if (rpcOutcome(completed) === REFUND_RELEASED_OUTCOME) cloneRefunded++
+    cloneRegistrationsFailed++
+  }
+
+  // Reclaim a rejection persisted by a refresh/reaper that died before it
+  // could clean up, plus expired cleanup leases from interrupted attempts.
+  if (!hasCloneSweepBudget()) skipCloneSweep('qwen-audio rejection cleanup')
+  else {
+    const { data: rejectedClaims, error: rejectedClaimError } = await client.rpc(
+      'claim_stale_qwen_audio_voice_rejections',
+      {
+        p_stale_before: cloneCutoff,
+        p_claim_stale_before: cloneClaimLeaseCutoff,
+        p_limit: STRANDED_CLONE_BATCH,
+      },
+    )
+    if (rejectedClaimError) {
+      console.error('[reap-stranded] Qwen-Audio rejected cleanup claim failed')
+    }
+    await mapWithConcurrency(
+      (rejectedClaims ?? []) as QwenAudioRejectionClaim[],
+      CLONE_SWEEP_CONCURRENCY,
+      (row) => settleQwenRejection(row),
+    )
+  }
+
+  if (!hasCloneSweepBudget()) skipCloneSweep('qwen-audio deployment reconciliation')
+  else {
+  const { data: qwenDeployments, error: qwenDeploymentClaimError } = await client.rpc(
+    'claim_stale_qwen_audio_voice_deployments',
+    { p_stale_before: cloneCutoff, p_limit: STRANDED_CLONE_BATCH },
+  )
+  if (qwenDeploymentClaimError) {
+    console.error('[reap-stranded] Qwen-Audio deployment claim failed')
+  }
+  await mapWithConcurrency((qwenDeployments ?? []) as QwenAudioDeploymentClaim[], CLONE_SWEEP_CONCURRENCY, (async (row) => {
+    let providerStatus: 'deploying' | 'ok' | 'rejected' | 'unknown'
+    let providerMissing = false
+    try {
+      providerStatus = (await queryQwenAudioVoice({
+        voiceId: row.dashscope_voice_id,
+        deadlineMs: Math.min(
+          cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+          Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+        ),
+      })).status
+    } catch (error) {
+      if (isDashScopeVoiceNotFound(error)) {
+        providerStatus = 'rejected'
+        providerMissing = true
+      } else {
+        console.error('[reap-stranded] Qwen-Audio deployment query failed')
+        return
+      }
+    }
+
+    const { data: persisted, error: statusError } = await client.from('cloned_voices').update({
+      provider_status: providerStatus,
+      updated_at: new Date().toISOString(),
+    }).eq('id', row.id)
+      .eq('publisher_id', row.publisher_id)
+      .eq('status', 'registering')
+      .eq('provider_adapter', 'qwen_audio')
+      .eq('provider_status', row.provider_status)
+      .eq('dashscope_voice_id', row.dashscope_voice_id)
+      .select('id').maybeSingle()
+    if (statusError) {
+      console.error('[reap-stranded] Qwen-Audio deployment status persistence failed')
+      return
+    }
+    if (!persisted || providerStatus === 'deploying' || providerStatus === 'unknown') return
+
+    if (providerStatus === 'ok') {
+      const committed = await client.rpc('commit_voice_clone_charge', {
+        p_clone_id: row.id,
+        p_publisher_id: row.publisher_id,
+      })
+      if (committed.error) {
+        cloneCreditUnconfirmed++
+        await reportOpsAlert(client, {
+          kind: 'voice_clone_credit_reconciliation',
+          dedupeKey: row.id,
+          message: 'A Qwen-Audio provider acceptance is awaiting atomic commit',
+          context: { phase: 'deployment-query-commit' },
+        })
+      } else cloneRegistrationsRecovered++
+      return
+    }
+
+    const claimed = await client.rpc('claim_qwen_audio_voice_rejection', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_claim_stale_before: cloneClaimLeaseCutoff,
+    })
+    if (claimed.error) {
+      console.error('[reap-stranded] Qwen-Audio rejected cleanup claim failed')
+      return
+    }
+    const rejection = (Array.isArray(claimed.data) ? claimed.data[0] : claimed.data) as QwenAudioRejectionClaim | null
+    if (rejection) await settleQwenRejection(rejection, providerMissing)
+  }))
+  }
+
+  if (!hasCloneSweepBudget()) skipCloneSweep('stranded voice-clone recovery')
+  else {
+  const { data: strandedClones, error: cloneClaimError } = await client.rpc('claim_stale_voice_clone_reaps', {
+    p_stale_before: cloneCutoff,
+    p_claim_stale_before: cloneClaimLeaseCutoff,
+    p_limit: STRANDED_CLONE_BATCH,
+  })
+
+  if (cloneClaimError) {
+    console.error('[reap-stranded] voice-clone reap claim failed:', cloneClaimError.message)
+  }
+
+  await mapWithConcurrency((strandedClones ?? []) as StrandedCloneClaim[], CLONE_SWEEP_CONCURRENCY, (async (row) => {
+    if (row.recovery_action === 'commit') {
+      const committed = await client.rpc('complete_voice_clone_recovery', {
+        p_clone_id: row.id,
+        p_publisher_id: row.publisher_id,
+        p_action: 'commit',
+        p_claim_token: row.claim_token,
+        p_cleanup_complete: false,
+      })
+      if (committed.error) {
+        cloneCreditUnconfirmed++
+        await reportOpsAlert(client, {
+          kind: 'voice_clone_credit_reconciliation', dedupeKey: row.id,
+          message: `Voice clone ${row.id} has a provider acceptance awaiting atomic commit`,
+          context: { publisherId: row.publisher_id, billingId: row.billing_id, phase: 'reaper-commit' },
+        })
+      } else {
+        cloneRegistrationsRecovered++
+      }
+      return
+    }
+
+    const cleanupDeadlineMs = Math.min(
+      cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS,
+      Date.now() + CLONE_CLEANUP_ITEM_MAX_MS,
+    )
+    const cleanupComplete = await cleanupCloneResources(row, cleanupDeadlineMs)
+
+    if (!cleanupComplete) {
+      cloneCleanupFailed++
+      await reportOpsAlert(client, {
+        kind: 'voice_clone_cleanup_failure',
+        dedupeKey: row.id,
+        message: 'A voice clone has interrupted-registration cleanup remaining',
+        context: { providerAdapter: row.provider_adapter },
+      })
+      return
+    }
+
+    const released = await client.rpc('complete_voice_clone_recovery', {
+      p_clone_id: row.id,
+      p_publisher_id: row.publisher_id,
+      p_action: 'release',
+      p_claim_token: row.claim_token,
+      p_cleanup_complete: true,
+    })
+    if (released.error) {
+      cloneRefundFailed++
+      console.error(`[reap-stranded] voice-clone reservation release failed for ${row.id}:`, released.error.message)
+    } else {
+      if (rpcOutcome(released) === REFUND_RELEASED_OUTCOME) cloneRefunded++
+      cloneRegistrationsFailed++
+    }
+  }))
+  }
+
   const reapedTasks = tasks?.length ?? 0
   if (
     reapedTasks ||
@@ -527,7 +971,14 @@ export async function GET(request: NextRequest) {
     queuedGraphicsSkipped ||
     queuedGraphicsUnresolved ||
     voiceRefunded ||
-    voiceRefundFailed
+    voiceRefundFailed ||
+    cloneProviderAttemptsAlerted ||
+    cloneRegistrationsFailed ||
+    cloneRegistrationsRecovered ||
+    cloneRefunded ||
+    cloneRefundFailed ||
+    cloneCleanupFailed ||
+    cloneCreditUnconfirmed
   ) {
     console.warn('[reap-stranded] released', {
       tasks: reapedTasks,
@@ -551,6 +1002,13 @@ export async function GET(request: NextRequest) {
       voiceRefunded,
       // Not routine: the user is still out of pocket and a refund alert was raised.
       voiceRefundFailed,
+      cloneProviderAttemptsAlerted,
+      cloneRegistrationsFailed,
+      cloneRegistrationsRecovered,
+      cloneRefunded,
+      cloneRefundFailed,
+      cloneCleanupFailed,
+      cloneCreditUnconfirmed,
       olderThanMinutes: STRANDED_AFTER_MS / 60_000,
       graphicsOlderThanMinutes: GRAPHIC_RENDER_STRANDED_AFTER_MS / 60_000,
       queuedGraphicsOlderThanMinutes: GRAPHIC_QUEUE_STRANDED_AFTER_MS / 60_000,
@@ -578,6 +1036,13 @@ export async function GET(request: NextRequest) {
       queuedGraphicsUnresolved,
       voiceRefunded,
       voiceRefundFailed,
+      cloneProviderAttemptsAlerted,
+      cloneRegistrationsFailed,
+      cloneRegistrationsRecovered,
+      cloneRefunded,
+      cloneRefundFailed,
+      cloneCleanupFailed,
+      cloneCreditUnconfirmed,
     },
   })
 }
