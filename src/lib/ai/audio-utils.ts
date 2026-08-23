@@ -107,8 +107,13 @@ export function parsePcmWav(buffer: ArrayBuffer): PcmWavInfo {
     if (!dataTruncated) throw new Error('Invalid PCM WAV: data chunk is not frame-aligned')
     dataSize -= dataSize % format.blockAlign
   }
-  if (dataSize < format.blockAlign) throw new Error('Invalid PCM WAV: data chunk holds no audio frames')
   if (dataTruncated) {
+    // Only the TRUNCATED case has to hold a frame. A file that declares zero data bytes and has zero
+    // is legal and always parsed here — `generateSilence(ref, 0)` produces exactly that — so this must
+    // not become a blanket non-empty check.
+    if (dataSize < format.blockAlign) {
+      throw new Error('Invalid PCM WAV: truncated data chunk holds no complete audio frame')
+    }
     // Never silent: accepting short audio is the right call on a path the user has already paid for,
     // but a buffer that is short by more than a rounding error is a provider incident, not a quirk.
     console.warn(

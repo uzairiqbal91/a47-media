@@ -171,7 +171,15 @@ const CLONE_SWEEP_MIN_BUDGET_MS = 12_000
 /** Concurrent provider + storage calls per sweep. 25-wide was one claim batch's worth in flight. */
 const CLONE_SWEEP_CONCURRENCY = envInt('CLONE_SWEEP_CONCURRENCY', 5)
 
-/** Run `worker` over `items` with at most `limit` in flight. Rejections propagate like Promise.all. */
+/**
+ * Run `worker` over `items` with at most `limit` in flight.
+ *
+ * A throwing item is logged and skipped rather than propagated. Every row here has already been
+ * CLAIMED, and the sweeps that follow have their own claimed rows: letting one unexpected throw
+ * escape would abandon every remaining row mid-lease and 500 the whole cron tick. Each worker
+ * already reports its own failures (ops alerts, counters); this is the backstop for the throw
+ * nobody predicted.
+ */
 async function mapWithConcurrency<T>(
   items: T[],
   limit: number,
@@ -181,7 +189,11 @@ async function mapWithConcurrency<T>(
   const runners = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
     while (cursor < items.length) {
       const item = items[cursor++]
-      await worker(item)
+      try {
+        await worker(item)
+      } catch (error) {
+        console.error('[reap-stranded] sweep item threw:', error instanceof Error ? error.message : error)
+      }
     }
   })
   await Promise.all(runners)

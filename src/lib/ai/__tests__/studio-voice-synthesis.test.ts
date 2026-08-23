@@ -493,7 +493,7 @@ describe('canonical PCM WAV helpers', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const empty = pcmWav({ dataBytes: 0 })
     new DataView(empty).setUint32(40, 64, true)
-    expect(() => parsePcmWav(empty)).toThrow(/no audio frames/i)
+    expect(() => parsePcmWav(empty)).toThrow(/no complete audio frame/i)
   })
 
   it('canonicalizes one valid WAV while preserving its duration and audio bytes', () => {
