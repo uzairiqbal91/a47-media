@@ -65,7 +65,7 @@ Avatar tools remain registered (`catalogStatus: 'hidden'`) pending safe removal.
 | `remember_desk_habit` | active | headless-forbidden |
 | `complete_task` | active | `always` on |
 
-Workflow adapters are built by `src/workflows/agent-tool-adapters.ts` from the offered set. Executor handlers are aggregated by `src/lib/agent/effects/handlers/default.ts`. Parity is enforced by `__tests__/agent/agent-tool-parity.test.ts`.
+Workflow adapters are built by `src/workflows/agent-tool-adapters.ts` from the offered set. Workspace policy is loaded in the same durable prompt step as the system prompt — not a second checkpoint. Executor handlers are aggregated by `src/lib/agent/effects/handlers/default.ts`. Parity is enforced by `__tests__/agent/agent-tool-parity.test.ts`.
 
 ## Execution Classes
 

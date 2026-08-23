@@ -71,11 +71,11 @@ export type PrepareWorkflowApproval = (input: {
 
 export interface WorkflowToolAdapterDependencies {
   task: WorkflowToolTaskContext
-  forbiddenTools?: readonly AgentToolName[]
+  forbiddenTools?: readonly string[]
   /**
-   * Workspace-enabled tools. When omitted, every catalog-active tool is offered
-   * (unit tests). Production always passes the workspace policy set so gated
-   * tools stay off the model.
+   * Workspace policy set (including hidden names the executor may still run).
+   * Adapters offer catalog-active ∩ enabled − forbidden. Omit in unit tests to
+   * offer every catalog-active tool. Do not pre-filter to offered names.
    */
   enabledTools?: ReadonlySet<AgentToolName>
   serviceClient?: SupabaseClient
