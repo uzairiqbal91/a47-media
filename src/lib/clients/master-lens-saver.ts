@@ -26,11 +26,16 @@ import { targetToCarryForward } from './lens-target-carry-forward'
  * 23505 and surface as a 500.
  *
  * Fix: read for shape/identity (lens_type guard, is_definitive snapshot,
- * prior payload), then run a CAS UPDATE that flips is_current=false ONLY
- * for the exact (lens_id, is_current=true, version_number=expectedVersion)
- * row. If no row matches the UPDATE, the saver re-reads to surface the
- * actual current version and returns `stale` — same status the JS check
- * used to return, but driven by the database under MVCC instead.
+ * prior payload), then hand the version check and all three writes to the
+ * database.
+ *
+ * Atomicity (ENG-388): the three writes — clear `is_current`, demote the prior
+ * Definitive, insert the new version — now run inside
+ * `save_master_lens_version`, one SECURITY DEFINER function. They used to be
+ * three separate PostgREST calls, and the demote COMMITTED before the insert,
+ * so a failure in between left the lens with NO Definitive version and
+ * `prepareRun` refusing to generate for that workspace. That function also owns
+ * the optimistic lock, and returns `stale` with the version to reload.
  */
 
 export type SaveMasterResult =
@@ -51,6 +56,15 @@ export interface SaveMasterParams {
   expectedVersion: number
   masterLensMd: string
   changedByUserId: string
+}
+
+/** One row of `save_master_lens_version`'s RETURNS TABLE (ENG-388). */
+interface SaveMasterRpcRow {
+  status: 'ok' | 'not_found' | 'stale'
+  version_id: string | null
+  version_number: number | null
+  is_definitive: boolean | null
+  current_version: number | null
 }
 
 /** Subset of lens_versions we read for the save flow. */
@@ -141,154 +155,76 @@ export async function saveMasterLens(
     client_metadata: priorPayload.client_metadata ?? null,
   }
 
-  // ─── Step 4: CAS clear of prior is_current row (C-004) ───
-  // The predicate is intentionally narrow: lens_id = X AND is_current = true
-  // AND version_number = expectedVersion. Only one of two concurrent
-  // savers can match this — the loser sees zero rows updated and falls
-  // through to the stale-recovery branch. This pushes the version-match
-  // check into the database (atomic under MVCC) instead of relying on a
-  // JS-side compare that TOCTOUs.
-  const { data: clearedRows, error: clearErr } = await client
-    .from('lens_versions')
-    .update({ is_current: false })
-    .eq('lens_id', params.lensId)
-    .eq('is_current', true)
-    .eq('version_number', params.expectedVersion)
-    .select('id, version_number')
-
-  if (clearErr) {
-    throw new Error(
-      `Failed to mark prior master version stale for lens ${params.lensId}: ${clearErr.message}`
-    )
-  }
-
-  const clearedArr = Array.isArray(clearedRows) ? clearedRows : []
-  if (clearedArr.length === 0) {
-    // CAS miss — version mismatch or a parallel saver beat us. Re-read the
-    // current row to surface the actual current version_number. (The first
-    // read may itself be stale by now; the explicit re-read narrows the
-    // observable race window.)
-    const { data: reread } = await client
-      .from('lens_versions')
-      .select('version_number')
-      .eq('lens_id', params.lensId)
-      .eq('is_current', true)
-      .maybeSingle()
-    const rereadRow = reread as { version_number?: number } | null
-    return {
-      status: 'stale',
-      currentVersion: rereadRow?.version_number ?? current.version_number,
-    }
-  }
-
-  // ─── Step 5: demote BEFORE inserting (U1 / KTD5) ───
+  // ─── Step 4: the three writes, in ONE transaction (ENG-388) ───
   //
-  // This used to run after the insert, as a best-effort "paranoia cleanup" that logged its own
-  // error and carried on. That ordering transiently put two Definitive rows on one lens, which
-  // `lens_versions_one_definitive_per_lens` now rejects — so left as it was, EVERY save of a
-  // Definitive lens would 23505 and surface as a 500. `promote_master_to_definitive` has always
-  // cleared before it set; this matches it.
+  // These used to be three separate PostgREST calls — a CAS clear of `is_current`, a demote of the
+  // prior Definitive, and the insert — with no transaction between them. The demote COMMITTED
+  // before the insert ran, so any failure or process death in between left the lens with no
+  // Definitive version: `resolveApprovedLensVersion` falls to `awaiting_promotion` and `prepareRun`
+  // refuses to generate for that workspace. A compensating restore narrowed the window; only a
+  // transaction removes it. `save_master_lens_version` holds all three, matching what
+  // `promote_master_to_definitive` has always done.
   //
-  // A failed demote now aborts instead of logging. It has to: the insert below would either hit
-  // the unique index or, if the index were ever dropped, restore exactly the two-Definitive state
-  // the index exists to prevent — and the old code's console.error was the only trace either way.
+  // The RPC also owns the optimistic lock now. It serialises savers on the parent `lenses` row, so
+  // the loser of a race still reads the winner's version and reports `stale` with its number —
+  // locking the current-version row instead would make the loser's predicate stop matching and turn
+  // that 409 into a 404.
   //
-  // The cost of the order is a window between the demote and the insert in which the lens has no
-  // Definitive version. That window is only reachable when the insert itself fails, which already
-  // leaves the lens with no CURRENT version (step 4 cleared it), so a failed save was never
-  // half-safe. The saver throws in that case and the operator retries from a visible error.
-  if (current.is_definitive) {
-    const { error: demoteErr } = await client
-      .from('lens_versions')
-      .update({ is_definitive: false })
-      .eq('lens_id', params.lensId)
-      .eq('is_definitive', true)
-
-    if (demoteErr) {
-      throw new Error(
-        `Failed to demote prior Definitive version for lens ${params.lensId}: ${demoteErr.message}`
-      )
-    }
-  }
-
-  // ─── Step 6: insert new version ───
-  // We do the version_number arithmetic directly here (rather than calling
-  // insertLensVersion) because we need to preserve the prior is_definitive
-  // flag on the new row — insertLensVersion always inserts with
-  // is_definitive = false.
-  const nextVersion = current.version_number + 1
-
-  // ENG-317 R9 / KTD6 — the article-length target travels; the band and the confirmation columns do
-  // NOT. That omission is the decision, not an oversight: a band is an attestation somebody made
-  // about specific prose, and this row's prose is new. See `lens-target-carry-forward.ts`.
+  // `writer_target_article_words` is resolved HERE rather than inside the RPC because
+  // `targetToCarryForward` falls back through `resolveApprovedLensVersion`, which is TypeScript and
+  // is the read every other consumer trusts. Note this moves the fallback to BEFORE the demote —
+  // the order it always needed: asking which version is "in force" after demoting it could only
+  // ever answer "none". When the replaced row carries its own target (the common case) the fallback
+  // is not consulted and the value is identical either way.
   const carriedTarget = await targetToCarryForward(client, {
     lensId: params.lensId,
     replacedVersion: current as unknown as Record<string, unknown>,
   })
 
-  const { data: inserted, error: insertErr } = await client
-    .from('lens_versions')
-    .insert({
-      lens_id: params.lensId,
-      version_number: nextVersion,
-      json_payload: jsonPayload,
-      is_current: true,
-      is_definitive: current.is_definitive,
-      created_by: params.changedByUserId,
-      lens_type: 'master',
-      writer_target_article_words: carriedTarget,
-    })
-    .select('id, version_number, is_definitive')
-    .single()
+  const { data: rpcRows, error: rpcErr } = await client.rpc('save_master_lens_version', {
+    p_lens_id: params.lensId,
+    p_expected_version: params.expectedVersion,
+    p_json_payload: jsonPayload,
+    p_changed_by: params.changedByUserId,
+    p_carried_target: carriedTarget,
+  })
 
-  if (insertErr || !inserted) {
-    // COMPENSATING RESTORE. Steps 4-6 are three separate PostgREST calls with no transaction
-    // between them, so by the time we get here the demote at step 5 has already COMMITTED: the
-    // lens holds no Definitive version, and its client's approved voice has silently stopped
-    // existing. Every later reader sees that — `resolveApprovedLensVersion` falls to
-    // `awaiting_promotion` and `prepareRun` refuses to generate for the workspace.
-    //
-    // Put the flag back before surfacing the failure. The service client is exempt from the U1
-    // trigger, and the partial unique index is unoccupied at this exact point (we demoted and the
-    // insert did not land), so the restore is legal and cannot itself 23505.
-    //
-    // This narrows the window; it does not remove it. A process death between the demote and here
-    // still strands the lens, and step 4's `is_current` clear has the same shape and predates this
-    // change. The real fix is one SECURITY DEFINER RPC holding all three writes, matching what
-    // `promote_master_to_definitive` already does — tracked as follow-up, not attempted here.
-    if (current.is_definitive) {
-      const { error: restoreErr } = await client
-        .from('lens_versions')
-        .update({ is_definitive: true })
-        .eq('id', current.id)
-
-      if (restoreErr) {
-        // Do NOT mask the original failure with this one, and do not swallow it either: the lens
-        // is now genuinely without a Definitive version and needs an operator.
-        console.error(
-          `[master-lens-saver] CRITICAL: insert failed AND the compensating restore failed for lens ${params.lensId}; ` +
-            `version ${current.id} is no longer Definitive: ${restoreErr.message}`
-        )
-      }
-    }
-
+  if (rpcErr) {
     throw new Error(
-      `Failed to insert new master version for lens ${params.lensId}: ${
-        insertErr?.message ?? 'unknown error'
-      }`
+      `Failed to save new master version for lens ${params.lensId}: ${rpcErr.message}`
     )
   }
 
-  // The old step 6 lived here: a post-insert sibling demote whose error was logged and
-  // swallowed. It is now step 5 above, before the insert, and it aborts. Do not restore a
-  // second demote here — one-Definitive-per-lens is a database fact now, not a convention this
-  // function upholds by sweeping up after itself.
+  const saved = (Array.isArray(rpcRows) ? rpcRows[0] : rpcRows) as SaveMasterRpcRow | undefined
+
+  if (!saved) {
+    throw new Error(
+      `Failed to save new master version for lens ${params.lensId}: RPC returned no row`
+    )
+  }
+
+  if (saved.status === 'not_found') {
+    return { status: 'not_found' }
+  }
+
+  if (saved.status === 'stale') {
+    return {
+      status: 'stale',
+      currentVersion: saved.current_version ?? current.version_number,
+    }
+  }
+
+  if (saved.status !== 'ok' || !saved.version_id) {
+    throw new Error(
+      `Failed to save new master version for lens ${params.lensId}: unexpected status ${saved.status}`
+    )
+  }
 
   return {
     status: 'ok',
-    versionId: inserted.id as string,
-    versionNumber: inserted.version_number as number,
+    versionId: saved.version_id,
+    versionNumber: saved.version_number as number,
     masterLensMd: params.masterLensMd,
-    isDefinitive: inserted.is_definitive as boolean,
+    isDefinitive: saved.is_definitive as boolean,
   }
 }
