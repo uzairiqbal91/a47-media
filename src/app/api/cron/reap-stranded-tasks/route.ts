@@ -158,6 +158,34 @@ const STRANDED_CLONE_BATCH = envInt('STRANDED_CLONE_BATCH', 25)
 const STRANDED_CLONE_CLAIM_LEASE_MS = 5 * 60 * 1000
 const CLONE_CLEANUP_ITEM_MAX_MS = 15_000
 const CLONE_CLEANUP_HEADROOM_MS = 10_000
+/**
+ * Below this much remaining budget the clone sweeps do not CLAIM at all.
+ *
+ * They run last, behind sweeps this file already documents as able to spend the whole ceiling. A
+ * starved tick that still claims gets a cleanup deadline already in the past, aborts every provider
+ * call instantly, and raises a `voice_clone_cleanup_failure` alert for all 25 rows — every tick,
+ * forever, for clones that were never actually attempted. Not claiming is strictly better: the rows
+ * stay unclaimed and the next tick, which starts with a fresh budget, picks them up.
+ */
+const CLONE_SWEEP_MIN_BUDGET_MS = 12_000
+/** Concurrent provider + storage calls per sweep. 25-wide was one claim batch's worth in flight. */
+const CLONE_SWEEP_CONCURRENCY = envInt('CLONE_SWEEP_CONCURRENCY', 5)
+
+/** Run `worker` over `items` with at most `limit` in flight. Rejections propagate like Promise.all. */
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let cursor = 0
+  const runners = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (cursor < items.length) {
+      const item = items[cursor++]
+      await worker(item)
+    }
+  })
+  await Promise.all(runners)
+}
 
 type StrandedCloneClaim = {
   id: string
@@ -602,11 +630,13 @@ export async function GET(request: NextRequest) {
         runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
       },
     })
-    // `dropped` is the reporter's best-effort swallow (missing table, read/insert failure) — the ONLY
-    // outcome that means no alert is live. Releasing the lease on it is what makes the next tick retry;
-    // treating a bump/reopen as undelivered would re-alert forever, and treating a drop as delivered
-    // would silently strand the clone with nobody told. See OpsAlertOutcome in report-ops-alert.ts.
-    const alerted = alertResult.outcome !== 'dropped'
+    // An ALLOWLIST, not `!== 'dropped'`. Only these three outcomes mean an alert row is live; anything
+    // else — the reporter's best-effort swallow, or an outcome a future change adds — releases the
+    // lease so the next tick retries. That is the safe direction: re-alerting is noise, but marking an
+    // undelivered alert delivered strands the clone with nobody told. See report-ops-alert.ts.
+    const alerted = alertResult?.outcome === 'inserted'
+      || alertResult?.outcome === 'bumped'
+      || alertResult?.outcome === 'reopened'
     const { error: finishAlertError } = await client.rpc('complete_voice_clone_reconciliation_alert', {
       p_billing_id: row.billing_id,
       p_claim_token: row.claim_token,
@@ -690,6 +720,26 @@ export async function GET(request: NextRequest) {
    * and released. Unknown provider outcomes are never present in this claim. */
   let cloneRegistrationsFailed = 0
   let cloneRegistrationsRecovered = 0
+  /**
+   * MONEY counters, not RPC counters. `cloneRefunded` moves only when a completion RPC reports the
+   * reservation reached `released` — i.e. the credits are back on the balance. `cloneRefundFailed`
+   * moves only when the RPC errored, which is the one case where the money state is unknown and a
+   * human has to look. Reading an RPC error as "refund failed" (or leaving `cloneRefunded` at a
+   * hardcoded zero) makes the endpoint report 0 refunds during an incident where refunds ARE landing.
+   */
+  const REFUND_RELEASED_OUTCOME = 'released'
+  /** True while there is enough of the 60s ceiling left for a clone sweep to do real provider work. */
+  const hasCloneSweepBudget = () =>
+    cronDeadlineMs - CLONE_CLEANUP_HEADROOM_MS - Date.now() >= CLONE_SWEEP_MIN_BUDGET_MS
+  let cloneSweepsSkipped = 0
+  const skipCloneSweep = (sweep: string) => {
+    cloneSweepsSkipped++
+    console.warn(`[reap-stranded] skipping ${sweep}: earlier sweeps consumed the tick budget`)
+  }
+  const rpcOutcome = (result: { data: unknown }): string | null => {
+    const row = (Array.isArray(result.data) ? result.data[0] : result.data) as { outcome?: unknown } | null
+    return typeof row?.outcome === 'string' ? row.outcome : null
+  }
   let cloneRefunded = 0
   let cloneRefundFailed = 0
   let cloneCleanupFailed = 0
@@ -715,7 +765,7 @@ export async function GET(request: NextRequest) {
       if (!cleanupComplete) cloneCleanupFailed++
       if (completed.error) {
         cloneRefundFailed++
-        console.error('[reap-stranded] Qwen-Audio cleanup completion failed')
+        console.error('[reap-stranded] Qwen-Audio cleanup completion failed:', completed.error.message)
       }
       await reportOpsAlert(client, {
         kind: 'voice_clone_cleanup_failure',
@@ -725,26 +775,34 @@ export async function GET(request: NextRequest) {
       })
       return
     }
+    if (rpcOutcome(completed) === REFUND_RELEASED_OUTCOME) cloneRefunded++
     cloneRegistrationsFailed++
   }
 
   // Reclaim a rejection persisted by a refresh/reaper that died before it
   // could clean up, plus expired cleanup leases from interrupted attempts.
-  const { data: rejectedClaims, error: rejectedClaimError } = await client.rpc(
-    'claim_stale_qwen_audio_voice_rejections',
-    {
-      p_stale_before: cloneCutoff,
-      p_claim_stale_before: cloneClaimLeaseCutoff,
-      p_limit: STRANDED_CLONE_BATCH,
-    },
-  )
-  if (rejectedClaimError) {
-    console.error('[reap-stranded] Qwen-Audio rejected cleanup claim failed')
+  if (!hasCloneSweepBudget()) skipCloneSweep('qwen-audio rejection cleanup')
+  else {
+    const { data: rejectedClaims, error: rejectedClaimError } = await client.rpc(
+      'claim_stale_qwen_audio_voice_rejections',
+      {
+        p_stale_before: cloneCutoff,
+        p_claim_stale_before: cloneClaimLeaseCutoff,
+        p_limit: STRANDED_CLONE_BATCH,
+      },
+    )
+    if (rejectedClaimError) {
+      console.error('[reap-stranded] Qwen-Audio rejected cleanup claim failed')
+    }
+    await mapWithConcurrency(
+      (rejectedClaims ?? []) as QwenAudioRejectionClaim[],
+      CLONE_SWEEP_CONCURRENCY,
+      (row) => settleQwenRejection(row),
+    )
   }
-  await Promise.all(((rejectedClaims ?? []) as QwenAudioRejectionClaim[]).map(
-    (row) => settleQwenRejection(row),
-  ))
 
+  if (!hasCloneSweepBudget()) skipCloneSweep('qwen-audio deployment reconciliation')
+  else {
   const { data: qwenDeployments, error: qwenDeploymentClaimError } = await client.rpc(
     'claim_stale_qwen_audio_voice_deployments',
     { p_stale_before: cloneCutoff, p_limit: STRANDED_CLONE_BATCH },
@@ -752,7 +810,7 @@ export async function GET(request: NextRequest) {
   if (qwenDeploymentClaimError) {
     console.error('[reap-stranded] Qwen-Audio deployment claim failed')
   }
-  await Promise.all(((qwenDeployments ?? []) as QwenAudioDeploymentClaim[]).map(async (row) => {
+  await mapWithConcurrency((qwenDeployments ?? []) as QwenAudioDeploymentClaim[], CLONE_SWEEP_CONCURRENCY, (async (row) => {
     let providerStatus: 'deploying' | 'ok' | 'rejected' | 'unknown'
     let providerMissing = false
     try {
@@ -818,7 +876,10 @@ export async function GET(request: NextRequest) {
     const rejection = (Array.isArray(claimed.data) ? claimed.data[0] : claimed.data) as QwenAudioRejectionClaim | null
     if (rejection) await settleQwenRejection(rejection, providerMissing)
   }))
+  }
 
+  if (!hasCloneSweepBudget()) skipCloneSweep('stranded voice-clone recovery')
+  else {
   const { data: strandedClones, error: cloneClaimError } = await client.rpc('claim_stale_voice_clone_reaps', {
     p_stale_before: cloneCutoff,
     p_claim_stale_before: cloneClaimLeaseCutoff,
@@ -829,7 +890,7 @@ export async function GET(request: NextRequest) {
     console.error('[reap-stranded] voice-clone reap claim failed:', cloneClaimError.message)
   }
 
-  await Promise.all(((strandedClones ?? []) as StrandedCloneClaim[]).map(async (row) => {
+  await mapWithConcurrency((strandedClones ?? []) as StrandedCloneClaim[], CLONE_SWEEP_CONCURRENCY, (async (row) => {
     if (row.recovery_action === 'commit') {
       const committed = await client.rpc('complete_voice_clone_recovery', {
         p_clone_id: row.id,
@@ -878,8 +939,12 @@ export async function GET(request: NextRequest) {
     if (released.error) {
       cloneRefundFailed++
       console.error(`[reap-stranded] voice-clone reservation release failed for ${row.id}:`, released.error.message)
-    } else cloneRegistrationsFailed++
+    } else {
+      if (rpcOutcome(released) === REFUND_RELEASED_OUTCOME) cloneRefunded++
+      cloneRegistrationsFailed++
+    }
   }))
+  }
 
   const reapedTasks = tasks?.length ?? 0
   if (

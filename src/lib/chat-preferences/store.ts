@@ -50,6 +50,34 @@ export async function loadChatPreferences(
   )
 }
 
+/** One preference occupies at most one line of the prompt. */
+const RULE_MAX_CHARS = 200
+
+/**
+ * `rule_text` is the only operator-authored string this repo interpolates into the agent's SYSTEM
+ * prompt, and it gets there without a human ever approving it: an operator types a sentence, Haiku
+ * reshapes it, and the result is injected on every later turn in that workspace. The in-prompt
+ * sentence asking the agent to respect safety rules is a request, not a constraint — so the shape of
+ * what can be injected is constrained HERE, structurally, at the single formatter every read passes
+ * through:
+ *   - angle brackets removed, so a rule cannot close `</workspace_chat_preferences>` and continue
+ *     outside the block, or open a tag of its own
+ *   - newlines and control characters collapsed, so one rule stays one bullet and cannot forge a
+ *     section header or a second list
+ *   - hard length cap, so no single rule can crowd out the instructions above it
+ * This does not make an adversarial preference harmless — no formatter can — but it stops the rule
+ * from escaping its container, which is the difference between "a line the agent weighs" and "a line
+ * the agent reads as the system talking".
+ */
+function sanitizeRuleText(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, RULE_MAX_CHARS)
+}
+
 export function formatChatPreferencesForPrompt(
   prefs: Array<{ rule_text: string; signature: string }>,
   maxChars = PROMPT_MAX_CHARS,
@@ -59,7 +87,9 @@ export function formatChatPreferencesForPrompt(
   const lines: string[] = []
   let used = 0
   for (const pref of prefs) {
-    const line = `- ${pref.rule_text}`
+    const safeText = sanitizeRuleText(pref.rule_text)
+    if (!safeText) continue
+    const line = `- ${safeText}`
     if (used + line.length + 1 > maxChars) break
     lines.push(line)
     used += line.length + 1

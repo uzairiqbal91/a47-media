@@ -7,9 +7,20 @@ ALTER TABLE public.cloned_voices
   ADD COLUMN IF NOT EXISTS provider_adapter text NOT NULL DEFAULT 'qwen_tts_legacy',
   ADD COLUMN IF NOT EXISTS provider_status text;
 
+-- Every other statement in this transaction is IF NOT EXISTS / CREATE OR REPLACE, but Postgres has
+-- no ADD CONSTRAINT IF NOT EXISTS for a CHECK. Without the DROPs, re-running this file after a
+-- partial apply aborts on "constraint already exists" and rolls back the whole BEGIN block —
+-- including every function definition and all nine REVOKE/GRANT statements below. DDL here is
+-- hand-run against production, so a non-idempotent migration is a recovery hazard.
+ALTER TABLE public.cloned_voices
+  DROP CONSTRAINT IF EXISTS cloned_voices_provider_adapter_check;
+
 ALTER TABLE public.cloned_voices
   ADD CONSTRAINT cloned_voices_provider_adapter_check
   CHECK (provider_adapter IN ('qwen_tts_legacy', 'qwen_audio'));
+
+ALTER TABLE public.cloned_voices
+  DROP CONSTRAINT IF EXISTS cloned_voices_provider_status_check;
 
 ALTER TABLE public.cloned_voices
   ADD CONSTRAINT cloned_voices_provider_status_check

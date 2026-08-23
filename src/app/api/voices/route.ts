@@ -347,7 +347,11 @@ export async function POST(request: Request) {
         ? failResponse(service, winner, 409, 'Voice sample upload is already in progress.')
         : NextResponse.json({ error: 'Voice sample upload could not start.' }, { status: 502 })
     }
-    row = (await load(service, cloneId, user.id)) ?? row
+    // Re-read to pick up what the claim wrote — an OPTIMISATION, so it must not throw. `load` rethrows
+    // any PostgREST error, and the claim above is already held: an unhandled 500 here leaves the row
+    // marked in-progress, every retry 409s for the full stranded-clone window, the reserved credits
+    // stay reserved, and the reaper eventually alerts on a voice that was never enrolled.
+    row = (await load(service, cloneId, user.id).catch(() => null)) ?? row
     path = `${user.id}/clones/${cloneId}/original.${extension}`
     const uploaded = await service.storage.from(PRIVATE_VOICE_CLONE_BUCKET)
       .upload(path, buffer, { contentType: mimeType, upsert: false })
@@ -398,7 +402,11 @@ export async function POST(request: Request) {
       }
       row = winner
     } else {
-      row = (await load(service, cloneId, user.id)) ?? row
+      // Re-read to pick up what the claim wrote — an OPTIMISATION, so it must not throw. `load` rethrows
+    // any PostgREST error, and the claim above is already held: an unhandled 500 here leaves the row
+    // marked in-progress, every retry 409s for the full stranded-clone window, the reserved credits
+    // stay reserved, and the reaper eventually alerts on a voice that was never enrolled.
+    row = (await load(service, cloneId, user.id).catch(() => null)) ?? row
       let registration: {
         voiceId: string
         targetModel: string

@@ -730,7 +730,9 @@ beforeEach(() => {
   mockStorageFetch.mockResolvedValue({ ok: true, status: 200, text: async () => '[]' })
   vi.stubGlobal('fetch', mockStorageFetch)
   mockReportOps.mockReset()
-  mockReportOps.mockResolvedValue(true)
+  // `reportOpsAlert` returns an OpsAlertResult, not a boolean. Returning `true` here would make the
+  // route's allowlist read `undefined` as "not delivered" and quietly invert every alert assertion.
+  mockReportOps.mockResolvedValue({ outcome: 'inserted', alertId: 'alert-1', context: {} })
   vi.spyOn(console, 'error').mockImplementation(() => {})
   process.env.CRON_SECRET = SECRET
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co'
@@ -1479,7 +1481,9 @@ describe('consumer voice-clone provider-attempt detection', () => {
       dashscope_voice_id: null,
       updated_at: minutesAgo(30),
     }]
-    mockReportOps.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    mockReportOps
+      .mockResolvedValueOnce({ outcome: 'dropped', alertId: null, context: {} })
+      .mockResolvedValueOnce({ outcome: 'inserted', alertId: 'alert-1', context: {} })
 
     const first = await GET(req(`Bearer ${SECRET}`))
     expect((await first.json()).reaped.cloneProviderAttemptsAlerted).toBe(0)
@@ -1889,8 +1893,10 @@ describe('consumer voice-clone interrupted-registration sweep', () => {
 
     const response = await run()
 
+    // Releasing the reservation IS the refund — the RPC reports `released`, so the money counter has
+    // to move. It read 0 here only because `cloneRefunded` was never incremented anywhere.
     expect((await response.json()).reaped).toMatchObject({
-      cloneRefunded: 0,
+      cloneRefunded: 1,
       cloneRefundFailed: 0,
       cloneRegistrationsFailed: 1,
     })
