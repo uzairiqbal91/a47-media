@@ -31,7 +31,7 @@ function mergeWithDefaults(raw: Partial<AgentConfig> | null | undefined): AgentC
 }
 
 export default function WorkspaceConfigPage() {
-  const { workspace } = useWorkspace()
+  const { workspace, isStaffViewer } = useWorkspace()
   const [config, setConfig] = useState<AgentConfig>(() =>
     mergeWithDefaults(workspace.agent_config)
   )
@@ -198,7 +198,15 @@ export default function WorkspaceConfigPage() {
         </p>
       </section>
 
-      <ChatPreferencesPanel workspaceId={workspace.id} />
+      {/* ENG-387 — staff-only. Every route this panel calls (`/api/clients/[workspaceId]/chat-
+          preferences` and its `[id]` / `nap` siblings) answers `staffSessionErrorResponse` to a
+          non-staff session, while this page renders for the workspace OWNER via the layout's
+          owner-bound RLS fast path. An owner therefore saw a panel describing their own desk whose
+          every read and every edit 403s.
+          Decision 2026-08-23: hide it rather than widen the API. Letting an owner read and delete
+          the preferences the passive distiller writes about them is the honest end state, but that
+          is a real authorization change and stays its own decision. */}
+      {isStaffViewer && <ChatPreferencesPanel workspaceId={workspace.id} />}
 
       <div className="flex justify-end">
         <Button onClick={handleSave} disabled={saving} className="min-w-[120px]">

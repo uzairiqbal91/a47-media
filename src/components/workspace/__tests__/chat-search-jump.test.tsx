@@ -127,7 +127,7 @@ afterEach(() => {
 
 function renderChat() {
   return render(
-    <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null}>
+    <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null} isStaffViewer={false}>
       <ChatPanel />
     </WorkspaceProvider>,
   )

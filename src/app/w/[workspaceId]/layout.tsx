@@ -149,7 +149,12 @@ export default async function WorkspaceLayout({
               <GuidelineNeverApprovedBanner className="mx-4 mt-3" />
             )}
 
-            <WorkspaceProvider workspace={workspace} stats={stats} viewerName={viewerName}>
+            <WorkspaceProvider
+              workspace={workspace}
+              stats={stats}
+              viewerName={viewerName}
+              isStaffViewer={isStaffViewer}
+            >
               <div className="flex-1 flex overflow-hidden">
                 {/* ChatPanel persists across tab navigation (hidden via CSS when not on chat tab) */}
                 <ChatPanelWrapper workspaceId={workspaceId} />

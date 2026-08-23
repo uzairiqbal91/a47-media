@@ -98,7 +98,7 @@ afterEach(() => vi.unstubAllGlobals())
 function renderFeed(conversationId?: string | null) {
   const workspace = { id: WS } as never
   return render(
-    <WorkspaceProvider workspace={workspace} stats={null}>
+    <WorkspaceProvider workspace={workspace} stats={null} isStaffViewer={false}>
       {conversationId === undefined ? (
         <ContentFeed statusFilter="all" formatFilter="all" />
       ) : (
