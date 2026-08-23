@@ -170,7 +170,7 @@ function CaptureContext() {
  *  which is a different mode from passing `null` (a chat with no conversation yet). */
 function Harness({ conversationId, scoped = true }: { conversationId?: string | null; scoped?: boolean }) {
   return (
-    <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null}>
+    <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null} isStaffViewer={false}>
       <CaptureContext />
       <ContentFeed
         statusFilter="all"
@@ -397,7 +397,7 @@ describe('ContentFeed — a generation adopted from an in-flight run is attribut
 describe('ChatPanel — workspace entry lands in a fresh, empty chat (ENG-118)', () => {
   function renderChat() {
     return render(
-      <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null}>
+      <WorkspaceProvider workspace={{ id: WS, name: 'Acme' } as never} stats={null} isStaffViewer={false}>
         <CaptureContext />
         <ChatPanel />
       </WorkspaceProvider>,
