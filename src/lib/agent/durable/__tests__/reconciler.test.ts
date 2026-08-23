@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   reconcileAgentTasks,
+  DISPATCH_STUCK_AFTER_MS,
   type ReconcilerDeps,
   type ReconciliationTask,
 } from '@/lib/agent/durable/reconciler'
@@ -30,6 +31,7 @@ function makeDeps(tasks: ReconciliationTask[]): ReconcilerDeps & {
   cancelDuplicateRun: ReturnType<typeof vi.fn>
   getWorkflowRunStatus: ReturnType<typeof vi.fn>
   mirrorWorkflowTerminal: ReturnType<typeof vi.fn>
+  recordDeadTurnNotice: ReturnType<typeof vi.fn>
   resumeWait: ReturnType<typeof vi.fn>
   reclaimPreSubmitLease: ReturnType<typeof vi.fn>
   observeSubmittedEffects: ReturnType<typeof vi.fn>
@@ -47,6 +49,7 @@ function makeDeps(tasks: ReconciliationTask[]): ReconcilerDeps & {
     cancelDuplicateRun: vi.fn(async () => undefined),
     getWorkflowRunStatus: vi.fn(async () => ({ status: 'running' as const })),
     mirrorWorkflowTerminal: vi.fn(async () => undefined),
+    recordDeadTurnNotice: vi.fn(async () => undefined),
     resumeWait: vi.fn(async () => undefined),
     reclaimPreSubmitLease: vi.fn(async () => undefined),
     observeSubmittedEffects: vi.fn(async () => ({ observed: 1, indeterminate: [] })),
@@ -89,7 +92,85 @@ describe('reconcileAgentTasks', () => {
     const results = await reconcileAgentTasks({ deps, batchSize: 10 })
 
     expect(deps.mirrorWorkflowTerminal).toHaveBeenCalledWith('task-1', { status: 'completed', output: { ok: true } })
+    expect(deps.recordDeadTurnNotice).not.toHaveBeenCalled()
     expect(results[0]).toMatchObject({ action: 'mirror_workflow_terminal', outcome: 'repaired' })
+  })
+
+  it('writes a chat notice when it mirrors a failed workflow run', async () => {
+    const deps = makeDeps([{ ...baseTask, status: 'running', externalRunId: 'run-1' }])
+    deps.getWorkflowRunStatus.mockResolvedValueOnce({
+      status: 'failed',
+      errorCode: 'workflow_run_not_found',
+      errorMessage: 'gone',
+    })
+
+    const results = await reconcileAgentTasks({ deps, batchSize: 10 })
+
+    expect(deps.mirrorWorkflowTerminal).toHaveBeenCalledWith('task-1', expect.objectContaining({
+      status: 'failed',
+      errorCode: 'workflow_run_not_found',
+    }))
+    expect(deps.recordDeadTurnNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'task-1' }),
+      'workflow_run_not_found',
+    )
+    expect(results[0]).toMatchObject({ action: 'mirror_workflow_terminal', outcome: 'repaired' })
+  })
+
+  it('fails a dispatching task that has not progressed past the Workflow bind', async () => {
+    expect(DISPATCH_STUCK_AFTER_MS).toBe(2 * 60 * 1000)
+    const deps = makeDeps([{
+      ...baseTask,
+      status: 'dispatching',
+      currentStage: 'workflow_bound',
+      externalRunId: 'run-1',
+      updatedAt: '2026-07-23T00:00:00.000Z',
+    }])
+
+    const results = await reconcileAgentTasks({ deps, batchSize: 10 })
+
+    expect(deps.mirrorWorkflowTerminal).toHaveBeenCalledWith('task-1', {
+      status: 'failed',
+      errorCode: 'agent_dispatch_stuck',
+      errorMessage: 'Dispatch never reached running after the Workflow bind.',
+    })
+    expect(deps.recordDeadTurnNotice).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'task-1' }),
+      'agent_dispatch_stuck',
+    )
+    expect(deps.escalate).not.toHaveBeenCalled()
+    expect(results[0]).toMatchObject({ action: 'mirror_workflow_terminal', outcome: 'repaired' })
+  })
+
+  it('does not age out a dispatching task that bound recently', async () => {
+    const deps = makeDeps([{
+      ...baseTask,
+      status: 'dispatching',
+      currentStage: 'workflow_bound',
+      externalRunId: 'run-1',
+      updatedAt: '2026-07-23T00:09:30.000Z',
+    }])
+
+    const results = await reconcileAgentTasks({ deps, batchSize: 10 })
+
+    expect(deps.mirrorWorkflowTerminal).not.toHaveBeenCalled()
+    expect(deps.recordDeadTurnNotice).not.toHaveBeenCalled()
+    expect(results[0]).toMatchObject({ action: 'observe_submitted', outcome: 'unchanged' })
+  })
+
+  it('does not age out a running task on time alone', async () => {
+    const deps = makeDeps([{
+      ...baseTask,
+      status: 'running',
+      currentStage: 'agent_loop',
+      externalRunId: 'run-1',
+      updatedAt: '2026-07-23T00:00:00.000Z',
+    }])
+
+    const results = await reconcileAgentTasks({ deps, batchSize: 10 })
+
+    expect(deps.mirrorWorkflowTerminal).not.toHaveBeenCalled()
+    expect(results[0]).toMatchObject({ action: 'observe_submitted', outcome: 'unchanged' })
   })
 
   it('retries private hook wakeups for approval and input waits', async () => {

@@ -1,5 +1,5 @@
 ---
-title: PR #197 closed — rebase silently dropped CLAUDE.md rules + untracked files never committed
+title: "PR #197 closed — rebase silently dropped CLAUDE.md rules + untracked files never committed"
 type: build_error
 status: solved
 date: 2026-04-19
@@ -22,6 +22,8 @@ PR #197 (`feat/a47-internal-templates`) was closed by Andre because:
 Another Claude Code session created the internal template files locally. Our session staged only the files WE changed (`git add <specific files>`). The untracked files existed locally but were never in any commit. `VideoTemplateCatalog.tsx` imported `InternalTemplatesSection` — so the build would fail on a clean checkout.
 
 **Prevention:** After staging, always run `git status --short | grep "^??"` and cross-check against imports in committed code.
+
+⚠ **That check catches one of the two ways another session's work reaches you, not both.** It sees their *untracked files*. It cannot see their *committed* work arriving through your branch's base — if a peer session moved `HEAD` before you ran `git checkout -b`, their commit is already an ancestor of yours and `git status` is clean. The complementary check is a diffstat comparison after the merge (files landed vs. files you authored), and the prevention is naming the base: `git checkout -b <name> origin/main`. See [`git checkout -b` branches from live HEAD](../workflow-issues/git-checkout-b-branches-from-live-head-not-the-session-banner.md).
 
 ### 2. Rebase silently replaced CLAUDE.md
 Our branch had a CLAUDE.md with only our additions. Upstream's main had additional rules from merged PRs (Seedance 2.0, LinkedIn, etc.). During rebase, git saw no conflict (different sections of the file), but our version was missing the new upstream content. The rebase "succeeded" but the merged file lost upstream rules.

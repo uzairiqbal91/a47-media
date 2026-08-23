@@ -15,7 +15,6 @@ export interface FeedItem {
   format: string
   formatName: string
   reviewStatus: string
-  confidenceScore: number | null
   reviewedBy: string | null
   reviewedAt: string | null
   rejectionReason: string | null
@@ -57,6 +56,37 @@ export interface FeedItem {
    * is exactly the state that needs finding.
    */
   awaitingGuidelineClearance?: boolean
+  /**
+   * ENG-326 R7 — the confirmed writing rules could not be met, and the piece was saved anyway.
+   *
+   * The DIFFERENCE from `awaitingGuidelineClearance` above is the whole point: that one BLOCKS at
+   * publish and needs A47 staff to clear it; this one blocks nothing (R8, KD3). It says "a human
+   * should read this before it goes out" — which is why the two badges look different and why this
+   * one never became a gate. A flagged piece publishes exactly like any other.
+   *
+   * False (never a badge) for `passed`, `repaired`, and for every piece whose client is unarmed.
+   */
+  requirementsFlagged?: boolean
+  /**
+   * `repair_failed` (the automatic fix was refused) or `unchecked` (the body could not be read) —
+   * the two cases `requirementsFlagged` covers, kept separate because they need different hover
+   * text. An operator told "the rules were broken" would go looking for a violation that, in the
+   * `unchecked` case, nobody ever found.
+   */
+  requirementsStatus?: string | null
+  /**
+   * ENG-370 R6 — the standing-rules check was EXPECTED to judge this piece and never came back.
+   *
+   * Not a third badge. `awaitingGuidelineClearance` and `requirementsFlagged` above both say
+   * something was FOUND; this one says nothing is known either way, which is why it renders as a
+   * dashed outline rather than as another filled pill. An empty verdict column and a clean pass are
+   * indistinguishable on a card that shows nothing for both, and the difference matters to whoever
+   * decides to publish.
+   *
+   * Server-computed (`guidelineCheckNeverRan`): article-text format, created after the check
+   * shipped, no completed verdict. False for a legacy piece, a carousel, and a clean pass alike.
+   */
+  notCheckedYet?: boolean
 }
 
 /** Marker for the agent multi-scene storyboard (mirrors AGENT_VIDEO_STORYBOARD_KIND, kept as a literal
@@ -204,16 +234,53 @@ function CreatorLabel({ creator }: { creator: NonNullable<FeedItem['creator']> }
   )
 }
 
+/**
+ * ENG-326 R7 — hover text for the advisory flag, in an operator's words.
+ *
+ * No rule codes and no mechanics: the person reading this is a non-technical operator deciding
+ * whether to open the piece. The two statuses say genuinely different things, so they get different
+ * sentences — "the rules were broken" would send someone hunting for a violation that, on the
+ * `unchecked` path, nobody ever found.
+ */
+function requirementsFlagTitle(status: string | null | undefined): string {
+  return status === 'unchecked'
+    ? "This piece's writing rules could not be checked — the article body could not be read. Have a look before publishing."
+    : "This piece missed one of its confirmed writing rules and the automatic fix couldn't repair it without changing facts. Have a look before publishing."
+}
+
 /** Timestamp + creator mark — shared by the list and grid footers (mirrors ItemActions). */
 function ItemFooterMeta({ item, className }: { item: FeedItem; className?: string }) {
   return (
-    <div className={cn('text-[11px] flex items-center gap-1.5', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground', className)}>
+    <div className={cn('text-[11px] flex items-center gap-1.5 flex-wrap', item.reviewStatus === 'rejected' ? 'text-destructive' : 'text-muted-foreground', className)}>
       {item.awaitingGuidelineClearance && (
         <span
           className="flex-shrink-0 rounded px-1.5 py-0.5 font-semibold bg-[#F6E7E1] text-[#B8451E]"
           title="This piece breaks one of the publication's own standing editorial rules. A member of the A47 team has to clear it before it can be published."
         >
           Awaiting clearance
+        </span>
+      )}
+      {item.notCheckedYet && (
+        // DASHED and HOLLOW, deliberately: the two pills above are statements about the piece, and
+        // this is a statement about the absence of one. A solid chip would read as a third status
+        // to triage; an outline reads as "unknown", which is what it means.
+        <span
+          className="flex-shrink-0 rounded border border-dashed border-current/40 px-1.5 py-0.5 text-muted-foreground"
+          title="Nobody has checked this piece against the publication's standing writing rules — it has neither passed nor failed them."
+        >
+          Not checked yet
+        </span>
+      )}
+      {item.requirementsFlagged && (
+        // Visually DISTINCT from "Awaiting clearance" above — amber and unbolded, because this one
+        // is advisory. Two operators reading two identical-looking badges would learn that one of
+        // them can be ignored, and then ignore both. `flex-wrap` on the row above is what keeps the
+        // two of them from overflowing the card when they co-occur.
+        <span
+          className="flex-shrink-0 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-amber-900"
+          title={requirementsFlagTitle(item.requirementsStatus)}
+        >
+          Missed writing rules
         </span>
       )}
       <span className="flex-shrink-0">

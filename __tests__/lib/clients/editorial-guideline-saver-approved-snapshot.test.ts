@@ -7,8 +7,8 @@
  * added a render-on-every-save so a fresh DRAFT never ships the NULL that kept the agent from ever
  * reading a guideline; but written unconditionally it also republished half-typed text to a live
  * client's agent on a 1Hz autosave, while `is_approved` still read true. Approval stopped being the
- * gate on what the agent reads, and the UI's "Edited since approval — re-approve to update the
- * agent" indicator became a lie.
+ * gate on what the agent reads, and the UI's "Recent changes are awaiting
+ * approval" indicator became a lie.
  *
  * The invariant, both halves asserted below: the render mirrors the DRAFT, never the APPROVED
  * snapshot. Only `approveCurrentVersion` may move an approved row's markdown.
@@ -89,7 +89,7 @@ describe('saveGuidelineInPlace — the approved snapshot is not editable in plac
     // The edit itself still lands...
     expect(updateArg.json_payload).toBeDefined()
     // ...and version bumps past version_at_approval, which is what lights the UI's
-    // "Edited since approval — re-approve to update the agent" indicator.
+    // "Recent changes are awaiting approval" indicator.
     expect(updateArg.version).toBe(2)
     // ...but the agent-visible snapshot is untouched. This is the whole finding.
     expect('rendered_markdown' in updateArg).toBe(false)

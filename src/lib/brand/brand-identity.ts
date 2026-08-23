@@ -33,6 +33,7 @@ import {
   type ApprovedLensVersion,
 } from '@/lib/lens/approved-lens'
 import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
+import { reportGuidelineNeverApproved } from '@/lib/ops/report-guideline-never-approved'
 import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
 import { loadClientImageBranding } from '@/lib/content/client-image-branding'
 import type { OwnStorageReference } from '@/lib/workspace/workspace-references'
@@ -70,6 +71,39 @@ export type EditorialGuidelineLoadResult =
   | { outcome: 'approved'; guideline: EditorialGuidelineSnapshot }
   | { outcome: 'none'; guideline: null }
   | { outcome: 'error'; guideline: null }
+
+/**
+ * ENG-316 (R1) — the three states the loader's `none` answer used to collapse, plus the two it
+ * cannot answer. Only `never_approved` is alertable.
+ *
+ *  - `approved`            — a current approved version resolved to real markdown.
+ *  - `never_seeded`        — nothing was ever drafted here: no guideline parent at all, or a parent
+ *                            whose current draft carries no written content. An ORDINARY state.
+ *  - `never_approved`      — ALERTABLE. A current, unarchived draft with real content and no
+ *                            current approved version. Covers re-drafted-after-approval too: an old
+ *                            approved version may exist, but what the client wrote last is not live.
+ *  - `approved_empty_view` — an approved current version whose generation view renders blank. A
+ *                            DELIBERATE assertion of no rules (U16 · ENG-258), never a fault.
+ *  - `unknown`             — we could not find out: the guideline read failed, or the extra
+ *                            classification query failed. Consumers must go ABSENT here rather than
+ *                            assert health — an observability query that fell over is not evidence
+ *                            that a client's guideline is fine.
+ */
+export type EditorialGuidelineApprovalState =
+  | 'approved'
+  | 'never_seeded'
+  | 'never_approved'
+  | 'approved_empty_view'
+  | 'unknown'
+
+/** A superset of {@link EditorialGuidelineLoadResult}: the three-way state PLUS the approved
+ *  guideline when there is one, so a UI surface makes ONE read for both its banner and whatever it
+ *  already did with the approved markdown. */
+export interface EditorialGuidelineApprovalClassification {
+  state: EditorialGuidelineApprovalState
+  /** Non-null only when `state === 'approved'`. */
+  guideline: EditorialGuidelineSnapshot | null
+}
 
 export interface BrandIdentity {
   workspaceId: string
@@ -275,6 +309,98 @@ async function loadCurrentLensVersion(
     : { outcome: 'none', version: null }
 }
 
+/** Internal read result: the historical outcome plus ENG-316's three-way state. The state is
+ *  stripped by {@link loadApprovedEditorialGuideline} so its contract is unchanged, and kept whole
+ *  by {@link classifyEditorialGuidelineApproval}. */
+interface EditorialGuidelineApprovalRead {
+  outcome: EditorialGuidelineLoadResult['outcome']
+  guideline: EditorialGuidelineSnapshot | null
+  state: EditorialGuidelineApprovalState
+}
+
+/**
+ * Did a person actually write anything into this field value?
+ *
+ * The predicate is deliberately explicit rather than a truthiness check, because the thing it has
+ * to reject is NOT null: `json_payload` is `NOT NULL` and a seeded-but-unanswered guideline is a
+ * full structural skeleton of sections and fields whose values are all empty. Truthiness on the
+ * payload object would call that skeleton "content" and alert on a client who has drafted nothing.
+ *
+ * `0` and `false` count — they are answers someone gave to a countable limit or a yes/no rule.
+ */
+function hasWrittenValue(value: unknown): boolean {
+  if (value === null || value === undefined) return false
+  if (typeof value === 'string') return value.trim().length > 0
+  if (Array.isArray(value)) return value.some(hasWrittenValue)
+  if (typeof value === 'object') return Object.values(value as Record<string, unknown>).some(hasWrittenValue)
+  return true
+}
+
+/** Real drafted content = at least one section field in `json_payload` carries a written value.
+ *  See {@link hasWrittenValue} for why the empty skeleton must not count. */
+function payloadHasDraftedContent(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') return false
+  const sections = (payload as { sections?: unknown }).sections
+  if (!sections || typeof sections !== 'object') return false
+  return Object.values(sections as Record<string, unknown>).some((section) => {
+    const fields = (section as { fields?: unknown } | null)?.fields
+    if (!fields || typeof fields !== 'object') return false
+    return Object.values(fields as Record<string, unknown>).some((field) =>
+      hasWrittenValue((field as { value?: unknown } | null)?.value),
+    )
+  })
+}
+
+/**
+ * KTD3 — the one extra query, run only from the never-approved exit, on a guideline parent that
+ * has NO current approved version.
+ *
+ * It answers exactly one question: is there a current, unarchived draft with real content? Yes is
+ * the alertable state (including re-drafted-after-approval — an older approved version may exist,
+ * but what the client wrote last is not what the agent reads). No means nothing was ever really
+ * drafted here, which is the ordinary never-seeded state.
+ *
+ * DETECTION CAN NEVER HURT. A failure here reports through the EXISTING read-failure kind with a
+ * distinct `step` marker (so an operator can tell this query apart from the two real ones) and
+ * answers `unknown` — it never raises the new kind, and its caller never turns it into `error`.
+ */
+async function classifyUnapprovedGuideline(
+  workspaceId: string,
+  client: SupabaseClient,
+  guidelineId: string,
+): Promise<{ state: 'never_approved' | 'never_seeded' | 'unknown'; versionId: string | null }> {
+  const draft = await client
+    .from('editorial_guideline_versions')
+    .select('id, json_payload')
+    .eq('editorial_guideline_id', guidelineId)
+    .eq('is_current', true)
+    .is('archived_at', null)
+    .maybeSingle()
+  if (draft.error) {
+    console.error('[brand-identity] guideline approval classification failed', {
+      workspaceId,
+      error: draft.error,
+    })
+    await reportBrandVoiceFailure(client, {
+      dedupeKey: `${workspaceId}:editorial-guideline`,
+      message: 'Editorial guideline approval-state classification failed; approval visibility is blind for this workspace',
+      context: {
+        workspaceId,
+        surface: 'loadApprovedEditorialGuideline',
+        step: 'approval-classification',
+        guidelineId,
+        error: draft.error.message,
+      },
+    }).catch(() => {})
+    return { state: 'unknown', versionId: null }
+  }
+  const row = draft.data as { id?: string; json_payload?: unknown } | null
+  if (!row || !payloadHasDraftedContent(row.json_payload)) {
+    return { state: 'never_seeded', versionId: null }
+  }
+  return { state: 'never_approved', versionId: row.id ?? null }
+}
+
 /**
  * The CURRENT + APPROVED editorial guideline markdown, replicating the exact query
  * `buildAgentSystemPrompt` used inline (NOT `getCurrentApprovedVersion`, which relaxes the version's
@@ -295,7 +421,8 @@ async function loadCurrentLensVersion(
 async function readApprovedEditorialGuideline(
   workspaceId: string,
   client: SupabaseClient,
-): Promise<EditorialGuidelineLoadResult> {
+  opts: { alertNeverApproved: boolean },
+): Promise<EditorialGuidelineApprovalRead> {
   const eg = await client
     .from('editorial_guidelines')
     .select('id')
@@ -315,10 +442,12 @@ async function readApprovedEditorialGuideline(
       message: 'Editorial guideline lookup failed; the agent brand document has NO guideline',
       context: { workspaceId, surface: 'loadApprovedEditorialGuideline', step: 'guideline', error: eg.error.message },
     }).catch(() => {})
-    return { outcome: 'error', guideline: null }
+    return { outcome: 'error', guideline: null, state: 'unknown' }
   }
   const id = (eg.data as { id?: string } | null)?.id
-  if (!id) return { outcome: 'none', guideline: null }
+  // No guideline PARENT — nothing was ever drafted for this client. An ordinary state (R4): no
+  // banner, no alert, and no extra query (KTD3: never-seeded workspaces pay nothing new either).
+  if (!id) return { outcome: 'none', guideline: null, state: 'never_seeded' }
 
   // ONE unbroken select literal — supabase-js parses select strings at the TYPE level.
   // NOTE: `rendered_generation_markdown` ships in
@@ -341,30 +470,55 @@ async function readApprovedEditorialGuideline(
       message: 'Editorial guideline version read failed; the agent brand document has NO guideline',
       context: { workspaceId, surface: 'loadApprovedEditorialGuideline', step: 'version', error: v.error.message },
     }).catch(() => {})
-    return { outcome: 'error', guideline: null }
+    return { outcome: 'error', guideline: null, state: 'unknown' }
   }
   const row = v.data as
     | { id?: string; rendered_markdown?: string | null; rendered_generation_markdown?: string | null }
     | null
-  if (!row) return { outcome: 'none', guideline: null }
+  if (!row) {
+    // ENG-316 (R1 - KTD3) - the never-approved exit. THIS is where `south asian desk` sat silently
+    // for eight days with 21,053 characters of its own policy one click from live. Classify what is
+    // actually here, and alert only on the alertable answer.
+    //
+    // The extra query runs ONLY here, after the two existing lookups have already answered "no
+    // approved guideline": a healthy workspace pays nothing new on any of its several reads per
+    // run. And it can never hurt - its own failure leaves `outcome` at `none` (never `error`, which
+    // would escalate an observability query into a run-blocking outcome), raises no new-kind alert,
+    // and reports `unknown` so every banner goes ABSENT instead of asserting health.
+    const classified = await classifyUnapprovedGuideline(workspaceId, client, id)
+    if (classified.state === 'never_approved' && opts.alertNeverApproved) {
+      await reportGuidelineNeverApproved(client, {
+        workspaceId,
+        context: {
+          surface: 'loadApprovedEditorialGuideline',
+          guidelineId: id,
+          draftVersionId: classified.versionId,
+        },
+      }).catch(() => {})
+    }
+    return { outcome: 'none', guideline: null, state: classified.state }
+  }
   const generation = row.rendered_generation_markdown
   // A post-U16 approval whose view is blank asserts no rules; it must never fall back to the full
   // render. NULL remains the compatibility path for approvals created before the generation view.
   const markdown = generation != null ? generation.trim() : row.rendered_markdown?.trim()
-  if (!markdown) return { outcome: 'none', guideline: null }
+  // An approved current version whose view renders blank ASSERTS no rules (U16). Deliberate, so it
+  // stays silent everywhere (R4) - no banner, no alert.
+  if (!markdown) return { outcome: 'none', guideline: null, state: 'approved_empty_view' }
   if (!row.id) {
     console.error('[brand-identity] approved editorial guideline version is missing its id', { workspaceId })
-    return { outcome: 'error', guideline: null }
+    return { outcome: 'error', guideline: null, state: 'unknown' }
   }
-  return { outcome: 'approved', guideline: { versionId: row.id, markdown } }
+  return { outcome: 'approved', guideline: { versionId: row.id, markdown }, state: 'approved' }
 }
 
-export async function loadApprovedEditorialGuideline(
+async function runEditorialGuidelineApprovalRead(
   workspaceId: string,
   client: SupabaseClient,
-): Promise<EditorialGuidelineLoadResult> {
+  opts: { alertNeverApproved: boolean },
+): Promise<EditorialGuidelineApprovalRead> {
   try {
-    return await readApprovedEditorialGuideline(workspaceId, client)
+    return await readApprovedEditorialGuideline(workspaceId, client, opts)
   } catch (error) {
     console.error('[brand-identity] editorial guideline read threw', { workspaceId, error })
     await reportBrandVoiceFailure(client, {
@@ -377,8 +531,54 @@ export async function loadApprovedEditorialGuideline(
         error: error instanceof Error ? error.message : String(error),
       },
     }).catch(() => {})
-    return { outcome: 'error', guideline: null }
+    return { outcome: 'error', guideline: null, state: 'unknown' }
   }
+}
+
+/**
+ * The generation-path reader. ALERTS BY DEFAULT (ENG-316 · KTD1).
+ *
+ * Every generation path reaches the guideline through here — the pipeline's `prepareRun`, the agent
+ * prompt and every per-format render via {@link loadBrandIdentity} — so the never-approved alert
+ * lives at this single seam and none of those files change. Callers that are NOT generation
+ * (the Brand tab, the operator pages) must pass `alertNeverApproved: false`, or reach the state
+ * through {@link classifyEditorialGuidelineApproval}: a page view must never claim a run happened.
+ *
+ * The returned shape is unchanged from before ENG-316 — the state is stripped here on purpose so
+ * no existing caller has to care about it.
+ */
+export async function loadApprovedEditorialGuideline(
+  workspaceId: string,
+  client: SupabaseClient,
+  opts?: { alertNeverApproved?: boolean },
+): Promise<EditorialGuidelineLoadResult> {
+  const read = await runEditorialGuidelineApprovalRead(workspaceId, client, {
+    alertNeverApproved: opts?.alertNeverApproved ?? true,
+  })
+  return read.outcome === 'approved' && read.guideline
+    ? { outcome: 'approved', guideline: read.guideline }
+    : { outcome: read.outcome === 'error' ? 'error' : 'none', guideline: null }
+}
+
+/**
+ * The SILENT read for UI surfaces (ENG-316 · KTD1). Same work, same queries, one difference: it
+ * never raises the never-approved alert, because rendering a page is not a generation run.
+ *
+ * It returns a superset of {@link loadApprovedEditorialGuideline}'s answer — the three-way state
+ * plus the approved guideline when there is one — so a surface that already needed the approved
+ * markdown makes ONE read for both that and its banner.
+ *
+ * Read FAILURES still report through the existing `brand_voice_failure` kind, exactly as they did
+ * from these same call sites before ENG-316: only the new kind is suppressed here.
+ */
+export async function classifyEditorialGuidelineApproval(
+  workspaceId: string,
+  client: SupabaseClient,
+): Promise<EditorialGuidelineApprovalClassification> {
+  const read = await runEditorialGuidelineApprovalRead(workspaceId, client, {
+    alertNeverApproved: false,
+  })
+  return { state: read.state, guideline: read.guideline }
 }
 
 export async function loadBrandIdentity(
@@ -393,6 +593,11 @@ export async function loadBrandIdentity(
     withImageBranding?: boolean
     adHocReferences?: OwnStorageReference[]
     canonicalMasterLens?: boolean
+    /** ENG-316 · KTD1 — turn OFF the never-approved ops alert for a NON-generation read. Set by the
+     *  Brand tab route, the one non-generation caller that reaches the guideline loader through
+     *  here: viewing a client's brand document must not raise "generation ran without the
+     *  guideline". Every generation caller leaves it alone, so alerting stays the default. */
+    suppressGuidelineApprovalAlert?: boolean
   },
 ): Promise<BrandIdentity> {
   if (!workspaceId) return emptyIdentity('')
@@ -413,7 +618,9 @@ export async function loadBrandIdentity(
         .eq('id', workspaceId)
         .is('archived_at', null)
         .maybeSingle(),
-      loadApprovedEditorialGuideline(workspaceId, serviceClient),
+      loadApprovedEditorialGuideline(workspaceId, serviceClient, {
+        alertNeverApproved: !opts?.suppressGuidelineApprovalAlert,
+      }),
       withImageBranding
         ? loadClientImageBranding(workspaceId, serviceClient, {
             adHocReferences: opts?.adHocReferences,

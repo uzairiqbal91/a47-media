@@ -79,24 +79,54 @@ export interface GuidelineCheckPassDeps {
 }
 
 /**
- * A length violation refuses at publish exactly as a prose violation does.
+ * ─── A LENGTH BREACH WARNS. IT DOES NOT REFUSE. (decided 2026-08-22) ───
  *
- * It is a rule the client stated in their own guideline; honouring one kind while publishing the
- * other is the inconsistency this work exists to end. So a `not_applicable` prose verdict on an
- * over-length body resolves `violated` — the client HAS a strict rule, it is just a countable one
- * that never reaches the judge (R1, R2).
+ * The verdict is the JUDGE's outcome and nothing else. A word-band breach is counted, stored on the
+ * record (`lengthViolations`), shown on the attention panel and reported as its own measure — what
+ * it does NOT do is stop the piece publishing.
+ *
+ * WHY THE OPPOSITE SHIPPED FIRST, AND WHY IT WAS WRONG. The original reasoning was that a countable
+ * rule the client stated is still a rule, so honouring the prose ones while publishing an
+ * over-length piece is an inconsistency. True — but the correction for the two is not the same. A
+ * prose red line ("never call anything a game-changer") is a line the publication will not cross,
+ * and a piece that crosses it is wrong. A word band is a TARGET: 420 words against a 400 cap is a
+ * piece that wants trimming, not a piece that must not go out. Refusing on it made MENA Fintech
+ * read 75% blocked on three pieces the judge had passed `compliant` — a number that said "this
+ * client's writer defies their rules" when it meant "three articles ran a little long".
+ *
+ * ⚠ The refusal is ALL that was dropped. The repair still runs (the client asked for a length;
+ * trying to hit it is the service), the count is still stored, and every surface still shows it.
+ * A band that is silently unenforced AND silently unreported would be the R2 failure one seam over.
  */
 function verdictFrom(
   judged: RedLineCheckRecord,
-  lengthViolations: readonly ArticleLengthViolation[],
+  _lengthViolations: readonly ArticleLengthViolation[],
   mutedRules: ReadonlySet<string>,
 ): GuidelineVerdict {
-  if (lengthViolations.length > 0) return 'violated'
   if (judged.outcome !== 'violated') return judged.outcome
   // R21 — a violation of a MUTED rule does not block. It is still in `final.violations`, so the
   // record and the counts surface both keep it; what it loses is the refusal.
   const blocking = judged.violations.filter((v) => !mutedRules.has(v.redLine))
   return blocking.length > 0 ? 'violated' : 'compliant'
+}
+
+/**
+ * The verdict the STORED record implies — the census predicate for ENG-385's invariant, that a
+ * row's column can always be reproduced from the row's own record.
+ *
+ * Since the 2026-08-22 warn decision this is simply the judge's outcome, so the predicate ALSO
+ * finds the rows written under the old policy: a `violated` column over a `compliant` record is now
+ * a piece blocked on a length breach that no longer blocks. That is the transition set, and it is
+ * the reason this stayed a named function rather than an inline comparison.
+ *
+ * Muted rules default to none: muting is unarmed in production (`GUIDELINE_RULE_MUTE_THRESHOLD`
+ * unset), and a census that guessed a mute set would report agreement it cannot know.
+ */
+export function verdictImpliedByRecord(
+  record: Pick<GuidelineCheckRecord, 'final'> & { lengthViolations?: ArticleLengthViolation[] },
+  mutedRules: ReadonlySet<string> = new Set(),
+): GuidelineVerdict {
+  return verdictFrom(record.final, record.lengthViolations ?? [], mutedRules)
 }
 
 export async function runGuidelineCheckPass(args: {
@@ -132,6 +162,10 @@ export async function runGuidelineCheckPass(args: {
         final: firstVerdict,
         ...base,
         unenforcedCountable: args.rules.countable,
+        // ENG-385 — the verdict's second input, stored on EVERY branch. The three record literals
+        // in this function mirror their branch's `lengthViolations` result field exactly: the
+        // column was decided on that value, and a record missing it cannot reproduce the column.
+        lengthViolations: firstLength,
         judgedAt: now().toISOString(),
       },
       body: args.body,
@@ -182,6 +216,7 @@ export async function runGuidelineCheckPass(args: {
         preRepair: null,
         repair: repairRecord,
         unenforcedCountable: args.rules.countable,
+        lengthViolations: firstLength,
         judgedAt: now().toISOString(),
       },
       body: args.body,
@@ -203,6 +238,9 @@ export async function runGuidelineCheckPass(args: {
       preRepair: firstVerdict,
       repair: repairRecord,
       unenforcedCountable: args.rules.countable,
+      // The FINAL body's count, never the original's — the repaired text is what ships and what
+      // the verdict was decided on.
+      lengthViolations: finalLength,
       judgedAt: now().toISOString(),
     },
     body: attempt.body,

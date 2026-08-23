@@ -6,8 +6,126 @@
  * literal entry would have shipped a silent failure. These tests pin the pool coverage AND the
  * boundary — suffix matching must not decay into substring matching.
  */
-import { describe, it, expect } from 'vitest'
-import { classifySeedance25InputTier, isAllowedVideoUrl } from '@/lib/ai/ai-video-providers'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import {
+  classifySeedance25InputTier,
+  isAllowedVideoUrl,
+  submitSeedance2Job,
+  type Seedance2Options,
+  type Seedance2Reference,
+} from '@/lib/ai/ai-video-providers'
+import { AI_VIDEO_MODELS, resolveStrictFrameRatio } from '@/lib/ai/ai-video-models'
+
+const seedanceReference = (role: Seedance2Reference['role']): Seedance2Reference => ({
+  type: role === 'reference_video' ? 'video' : role === 'reference_audio' ? 'audio' : 'image',
+  url: `https://example.test/${role}`,
+  role,
+})
+
+const seedanceOptions = (
+  references: Seedance2Reference[],
+  ratio: string
+): Seedance2Options => ({
+  ratio,
+  duration: 5,
+  resolution: '720p',
+  generate_audio: true,
+  watermark: false,
+  references,
+})
+
+// mockImplementation, NOT mockResolvedValue: submitSeedance2Job retries on 429/5xx, and a single
+// shared Response instance has a body that can only be read once — the second call would fail
+// with "Body is unusable" and read as a provider bug rather than a mock defect.
+function mockSuccessfulSeedanceSubmission() {
+  const fetchMock = vi.fn().mockImplementation(() => new Response(
+    JSON.stringify({ id: 'task-123' }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } }
+  ))
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+
+function submittedRatio(fetchMock: ReturnType<typeof vi.fn>): string {
+  const init = fetchMock.mock.calls[0]?.[1] as RequestInit
+  return JSON.parse(String(init.body)).ratio
+}
+
+// The provider model ids are read from the registry, never retyped. A hardcoded
+// 'dreamina-seedance-2-5-<date>' here would keep passing after BytePlus reissues the model and
+// the registry is updated — exactly the drift that would silently un-fix ENG-356.
+const SEEDANCE_2_5_MODEL_ID = AI_VIDEO_MODELS['seedance-2-5'].modelId
+const SEEDANCE_2_0_MODEL_ID = AI_VIDEO_MODELS['seedance-2-0'].modelId
+
+async function submitAndGetRatio(
+  references: Seedance2Reference[],
+  requestedRatio: string,
+  modelId: string = SEEDANCE_2_5_MODEL_ID
+): Promise<string> {
+  const fetchMock = mockSuccessfulSeedanceSubmission()
+
+  await submitSeedance2Job(
+    modelId,
+    'Animate these references',
+    seedanceOptions(references, requestedRatio),
+    'test-api-key'
+  )
+
+  return submittedRatio(fetchMock)
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('Seedance strict-frame aspect ratio', () => {
+  it.each(['first_frame', 'last_frame'] as const)(
+    'submits adaptive ratio when a strict %s constraint is present',
+    async role => {
+      expect(await submitAndGetRatio([seedanceReference(role)], '9:16')).toBe('adaptive')
+    }
+  )
+
+  it('submits adaptive ratio for first-and-last-frame generation', async () => {
+    expect(await submitAndGetRatio([
+      seedanceReference('first_frame'),
+      seedanceReference('last_frame'),
+    ], '9:16')).toBe('adaptive')
+  })
+
+  it('is idempotent — an already-adaptive request is unchanged', async () => {
+    // The API route applies the same resolver before persisting, so the provider client sees a
+    // pre-normalized value on every UI submit. Applying it twice must be a no-op.
+    expect(await submitAndGetRatio([seedanceReference('first_frame')], 'adaptive')).toBe('adaptive')
+  })
+
+  it('preserves an explicit ratio for multimodal reference generation', async () => {
+    expect(await submitAndGetRatio([
+      seedanceReference('reference_image'),
+      seedanceReference('reference_video'),
+    ], '9:16')).toBe('9:16')
+  })
+
+  it('preserves an explicit ratio for text-to-video with no references', async () => {
+    expect(await submitAndGetRatio([], '16:9')).toBe('16:9')
+  })
+
+  it('does not apply the Seedance 2.5 constraint to Seedance 2.0', async () => {
+    expect(await submitAndGetRatio(
+      [seedanceReference('first_frame')],
+      '9:16',
+      SEEDANCE_2_0_MODEL_ID
+    )).toBe('9:16')
+  })
+
+  it('reads the constrained model id from the registry, not a literal', () => {
+    // Guards the drift this indirection exists to prevent: if the registry entry is reissued
+    // and the resolver stops recognising it, this fails instead of silently passing.
+    expect(resolveStrictFrameRatio(SEEDANCE_2_5_MODEL_ID, '9:16', [seedanceReference('first_frame')])).toBe('adaptive')
+    expect(resolveStrictFrameRatio('seedance-2-5', '9:16', [seedanceReference('first_frame')])).toBe('adaptive')
+    expect(resolveStrictFrameRatio('dreamina-seedance-2-5-000000', '9:16', [seedanceReference('first_frame')])).toBe('9:16')
+  })
+})
 
 describe('Seedance 2.5 input tier classification', () => {
   it('uses the with-video tier only for an accepted reference video', () => {

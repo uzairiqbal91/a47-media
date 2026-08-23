@@ -48,7 +48,7 @@ instead — invisibly, because the piece it produced looked fine.
 
 The gate's stated guarantee is narrow and load-bearing. `runAgentLoop` owns one
 `TurnUrlState` per turn and passes it by reference into every tool executor
-(`src/lib/agent/agent-tools.ts:138-153`); the loop writes the URLs detected in the
+(`src/lib/agent/agent-tools.ts:171-181`); the loop writes the URLs detected in the
 operator's own message, executors mark them from their own **server-side** results, and —
 in the file's own words — "nothing the model puts in a tool argument can mark a URL
 resolved."
@@ -191,7 +191,7 @@ cues means "I can't tell," so the gate blocked a perfectly clear instruction and
 operator a question they had already answered (session history). A later review of the same
 logic in PR #460 derived the other half — the slug case — from first principles.
 
-Fixed with `operatorProse()` (`src/lib/agent/agent-tools.ts:252-254`), which strips every
+Fixed with `operatorProse()` (`src/lib/agent/agent-tools.ts:286-288`), which strips every
 URL before matching, and a Unicode-aware whole-word `hasCue` (`:263-268`), consumed at
 `:288-299`:
 
@@ -211,13 +211,13 @@ every test stayed green. The measured defect and the whole-word rule are pinned 
 
 ENG-176 B taught `read_image_url` to resolve a social post page to its underlying image via
 Apify, which makes `fetchUrl` diverge from the pasted `url`
-(`src/lib/agent/agent-tools.ts:2656-2663`). The magic-byte gate in `rehostExternalImage`
+(`src/lib/agent/agent-tools.ts:2947-2955`). The magic-byte gate in `rehostExternalImage`
 still proved raster bytes — but for the *resolved image*, while the code marked the *pasted
 page* `reference_routed`. A post the operator meant as a source would leave the gate with
 nothing read and nothing cited.
 
 ```ts
-// src/lib/agent/agent-tools.ts:2768
+// src/lib/agent/agent-tools.ts:3059
 if (!resolvedFrom) markTurnUrl(context?.urls, url, 'reference_routed')
 ```
 
@@ -230,7 +230,7 @@ gate keeps blocking until the source reader or the operator settles it.
 was treated as image bytes, took the `reference_routed` short-circuit, and left the gate
 with no read at all. Query strings carry filenames constantly — share cards, tracking, CDN
 hints — so this is an ordinary URL, not a contrived one. Fixed by matching the parsed
-`pathname` (`src/lib/agent/agent-tools.ts:160-177`, used at `:291`):
+`pathname` (`src/lib/agent/agent-tools.ts:205-210`, used at `:325`):
 
 ```ts
 function hasNonTextPath(url: string): boolean {
@@ -290,7 +290,7 @@ reads the per-turn research outcome, and `executeResearchTopic` recorded `'factu
 unconditionally. So "paste a post, then make a video about it" wrote `content_class:
 'factual'` and cleared the publish gate — on the one surface where nobody re-reads the
 sources. Six reviewers converged on it. Fixed by recording the outcome from the same signal
-(`src/lib/agent/agent-tools.ts:957-961`):
+(`src/lib/agent/agent-tools.ts:1021-1024`):
 
 ```ts
 if (context?.research) {
@@ -330,6 +330,11 @@ other than the property it named.
 
 ## Related
 
+- [A fixture that constructs a state never names the path that produces it](a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md)
+  — the **provenance variant**, and the one that is not about a gate at all. The three-line test
+  above is about a check; this is about a *claim made beside* a passing check: the state's own name
+  was used as evidence for which production path produces it. Same family (evidence about something
+  other than the thing in question), no gate involved.
 - [A publish gate must judge the byte-identical string that ships](a-publish-gate-must-judge-the-string-that-actually-ships.md)
   — the **temporal twin**, and the closer of the two siblings. This doc: evidence about the wrong
   *thing*. That one: correct evidence about the right thing, at the wrong *time* — the value is

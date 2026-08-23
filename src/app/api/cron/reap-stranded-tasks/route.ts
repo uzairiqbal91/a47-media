@@ -31,6 +31,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
+import { ownEnvironmentFilter } from '@/lib/agent/durable/origin-env'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
@@ -269,12 +270,51 @@ export async function GET(request: NextRequest) {
   const cutoff = new Date(Date.now() - STRANDED_AFTER_MS).toISOString()
 
   // Tasks first: these are what block new chat, so they are the ones an operator feels.
-  const { data: tasks, error: taskError } = await client
+  //
+  // Scoped to this environment's own tasks. This cron runs on production only, and "stranded" is
+  // judged purely by age — so without the scope it would fail a preview task that is alive and
+  // working, for the same reason the reconciler did before `origin-env.ts`. Rows predating the stamp
+  // carry NULL and stay in scope, so production behaviour is unchanged.
+  //
+  // The `runs` sweeps below are deliberately NOT scoped: a run row is not bound to a per-environment
+  // workflow store, and once Preview points at its own database no run row can cross environments.
+  // READ the ids, THEN update by id. The obvious one-statement form does not work:
+  //
+  //   .update(...).in('status', …).lt('created_at', …).or('origin_env.is.null,…').select(…)
+  //
+  // PostgREST accepts a logical `or=` on a SELECT, and on a mutation WITHOUT `select=`, but the
+  // combination of a mutation AND `select=` renders the or-tree with the table qualified —
+  // `agent_tasks.origin_env` — while the UPDATE target is aliased, so Postgres answers
+  // 42703 "column agent_tasks.origin_env does not exist". Measured on production 2026-08-20: this
+  // cron logged that error on every run for the first minutes after deploy, while the identical
+  // filter on the reconciler's SELECT was fine. A test double cannot catch it — emulating a
+  // recorded filter list is not emulating PostgREST's SQL generation.
+  //
+  // The read keeps the environment scope; the write re-checks `status` so a task that finished in
+  // between is not marked failed by a stale id list. That status re-check is what makes the extra
+  // round trip safe, and it is the same shape the `runs` sweeps below already use.
+  const ownEnvironment = ownEnvironmentFilter()
+  const strandedQuery = client
     .from('agent_tasks')
-    .update({ status: 'failed', error: STRANDED_ERROR })
+    .select('id, workspace_id')
     .in('status', IN_FLIGHT_TASK_STATUSES)
     .lt('created_at', cutoff)
-    .select('id, workspace_id')
+  const { data: candidates, error: candidateError } = await (
+    ownEnvironment ? strandedQuery.or(ownEnvironment) : strandedQuery
+  )
+
+  let tasks: { id: string; workspace_id: string }[] | null = []
+  let taskError = candidateError
+  if (!taskError && candidates && candidates.length > 0) {
+    const written = await client
+      .from('agent_tasks')
+      .update({ status: 'failed', error: STRANDED_ERROR })
+      .in('id', candidates.map((row) => (row as { id: string }).id))
+      .in('status', IN_FLIGHT_TASK_STATUSES)
+      .select('id, workspace_id')
+    tasks = written.data as { id: string; workspace_id: string }[] | null
+    taskError = written.error
+  }
 
   if (taskError) {
     console.error('[reap-stranded] task sweep failed:', taskError.message)
@@ -549,7 +589,7 @@ export async function GET(request: NextRequest) {
     console.error('[reap-stranded] voice-clone reconciliation alert claim failed:', reconciliationAlertError.message)
   }
   for (const row of reconciliationAlerts ?? []) {
-    const alerted = await reportOpsAlert(client, {
+    const alertResult = await reportOpsAlert(client, {
       kind: 'voice_clone_provider_reconciliation',
       dedupeKey: row.preferred_name,
       message: `Provider enrollment ${row.preferred_name} requires reconciliation`,
@@ -562,6 +602,11 @@ export async function GET(request: NextRequest) {
         runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
       },
     })
+    // `dropped` is the reporter's best-effort swallow (missing table, read/insert failure) — the ONLY
+    // outcome that means no alert is live. Releasing the lease on it is what makes the next tick retry;
+    // treating a bump/reopen as undelivered would re-alert forever, and treating a drop as delivered
+    // would silently strand the clone with nobody told. See OpsAlertOutcome in report-ops-alert.ts.
+    const alerted = alertResult.outcome !== 'dropped'
     const { error: finishAlertError } = await client.rpc('complete_voice_clone_reconciliation_alert', {
       p_billing_id: row.billing_id,
       p_claim_token: row.claim_token,

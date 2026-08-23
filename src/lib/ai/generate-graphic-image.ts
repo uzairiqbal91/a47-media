@@ -57,8 +57,13 @@ export interface GraphicImageResult {
 
 export interface GenerateGraphicImageOptions {
   prompt: string
-  /** `auto` uses the fallback ladder. An explicit model is exclusive and never silently changes provider. */
+  /** `auto` uses the shared ladder. An explicit model is exclusive unless fallbackModels is supplied. */
   model?: CarouselAiImageModel
+  /**
+   * Ordered availability fallbacks for an explicit primary. Omitted keeps explicit selection exclusive.
+   * Moderation refusals still stop immediately; only ordinary provider failures advance this list.
+   */
+  fallbackModels?: GraphicModel[]
   /**
    * Aspect ratio for the OpenRouter rungs ('1:1', '9:16', '16:9', '4:3'…). Seedream takes an exact
    * pixel string instead, which is why {@link seedreamSize} is separate rather than derived — the two
@@ -207,7 +212,10 @@ export async function generateGraphicImage(
   const aspectRatio = opts.aspectRatio ?? '1:1'
   const seedreamSize = opts.seedreamSize ?? '2K'
   const requestedModel = opts.model ?? 'auto'
-  const referenceLimit = requestedModel === 'seedream-pro'
+  const configuredModels: GraphicModel[] = requestedModel === 'auto'
+    ? ['gpt-image-2', 'nano-banana-pro', 'seedream']
+    : Array.from(new Set<GraphicModel>([requestedModel, ...(opts.fallbackModels ?? [])]))
+  const referenceLimit = configuredModels.includes('seedream-pro')
     ? SEEDREAM_PRO_MAX_REFERENCE_IMAGES
     : MAX_REFERENCES
   const refUrls = (opts.referenceImageUrls ?? []).slice(0, referenceLimit)
@@ -225,6 +233,10 @@ export async function generateGraphicImage(
       maxRungMs,
       remainingMs() - MIN_RUNG_MS * fallbacksAfterThisRung,
     ),
+  )
+  const fallbacksAfter = (model: GraphicModel) => Math.max(
+    0,
+    configuredModels.length - configuredModels.indexOf(model) - 1,
   )
 
   // Fetched ONCE and shared by both OpenRouter rungs — a fallback must not re-pay for the same bytes,
@@ -255,7 +267,7 @@ export async function generateGraphicImage(
           // Reserve a viable minimum for BOTH later rungs. The previous 70%-of-remaining formula
           // allowed two OpenRouter timeouts to starve Seedream completely.
           timeoutMs: openRouterRungBudget(
-            requestedModel === 'auto' ? 2 : 0,
+            fallbacksAfter('gpt-image-2'),
             requestedModel === 'gpt-image-2'
               ? MAX_SELECTED_GPT_RUNG_MS
               : MAX_OPENROUTER_RUNG_MS,
@@ -274,7 +286,7 @@ export async function generateGraphicImage(
           referenceImageBase64s: await references(),
           // Seedream still receives at least one viable rung budget after this attempt.
           timeoutMs: openRouterRungBudget(
-            requestedModel === 'auto' ? 1 : 0,
+            fallbacksAfter('nano-banana-pro'),
             requestedModel === 'nano-banana-pro'
               ? MAX_SELECTED_NANO_RUNG_MS
               : MAX_OPENROUTER_RUNG_MS,
@@ -342,9 +354,8 @@ export async function generateGraphicImage(
       },
     },
   ]
-  const ladder = requestedModel === 'auto'
-    ? allRungs.filter((rung) => rung.model !== 'seedream-pro')
-    : allRungs.filter((rung) => rung.model === requestedModel)
+  const rungByModel = new Map(allRungs.map((rung) => [rung.model, rung]))
+  const ladder = configuredModels.map((model) => rungByModel.get(model)!)
 
   const fellBackFrom: Array<{ model: GraphicModel; error: string }> = []
 
@@ -383,17 +394,17 @@ export async function generateGraphicImage(
     }
   }
 
-  if (requestedModel !== 'auto') {
+  if (requestedModel !== 'auto' && configuredModels.length === 1) {
     const failure = fellBackFrom[0]
     throw new Error(
       `Selected image model ${requestedModel} failed${failure ? `: ${failure.error}` : ''}`,
     )
   }
 
-  // Every automatic rung failed for availability reasons. ONE error naming all three, so the
-  // operator is not shown a stack of three unrelated provider messages.
+  // Every configured rung failed for availability reasons. ONE error names every attempt so the
+  // operator is not shown a stack of unrelated provider messages.
   throw new Error(
-    `Image generation failed on every provider: ${fellBackFrom
+    `Image generation failed on every configured provider: ${fellBackFrom
       .map((f) => `${f.model} (${f.error})`)
       .join('; ')}`,
   )

@@ -607,7 +607,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   │                              #   dashboard, library, articles, history, automations, notifications,
 │   │                              #   settings, help, handbook, content-display, auth, shared, ui
 ├── lib/
-│   ├── agent/                     # agent loop, tools, tool-policy, workspace-context, confidence-scorer,
+│   ├── agent/                     # agent loop, tools, tool-policy, workspace-context,
 │   │                              #   media-bridge, video/ (agent-native video)
 │   ├── ai/                        # providers + prompts (see Prompt Organization)
 │   ├── api/                       # advisory-lock + shared API helpers
@@ -1086,7 +1086,6 @@ Unsupported; paths remain documented only for incident containment, data preserv
 - `/src/app/api/webhook/{byteplus-video,apify,n8n-images,n8n-callback,stripe}` — provider callbacks
 - `/src/app/api/v1/clients/[workspaceId]/master-lens.md/route.ts` — public master-lens export (`MASTER_LENS_EXPORT_TOKEN`)
 - `/src/app/api/automations/[id]/run/route.ts` — manual "Run Now"
-- `/src/app/api/help/chat/route.ts` — FAQ chatbot (Claude via OpenRouter)
 - `/src/app/api/saved-articles/route.ts` — GET saved list, POST save article
 
 ### Automations

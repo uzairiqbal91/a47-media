@@ -12,6 +12,7 @@ applies_when:
   - "reviewing a PR that adds or copies a deadline+check pattern from an existing sibling (e.g. CASCADE_TOTAL_BUDGET_MS) without verifying every hop the sibling calls into is itself short-bounded"
   - "a serverless route has its own maxDuration and a loop inside it can retry across multiple sub-calls (e.g. REST publish falling back to XML-RPC), risking a fresh per-call budget on each attempt instead of one shared deadline"
   - "writing a test for a budget/deadline guard using a mocked clock around an instantly-resolving stub — verify it can actually observe an overrun, not just a skip-late-starts branch"
+  - "a retry ladder or fan-out whose loop is deadline-gated but whose fallback leg re-enters the same expensive work after the loop breaks, and whose start gate has no minimum-remaining-time floor"
 tags:
   - "deadline-budget"
   - "abortsignal-timeout"
@@ -58,7 +59,7 @@ if (plan.kind === 'ai' && outOfTime()) return null
 const bytes = (await renderHeroImageBytes(plan.prompt)).bytes
 ```
 
-Right — `body-images.ts:365-378`:
+Right — `body-images.ts:371-384`:
 
 ```ts
 const remainingMs = deadline - Date.now()
@@ -84,7 +85,7 @@ Three properties make this real, and all three are load-bearing:
    `MIN_REHOST_IMAGE_MS = 10_000` (`wordpress-client.ts:585-586`). The reason is in the source
    comment: *"A generator handed a near-zero budget fails the way a provider outage does, so the log
    would blame the vendor for our own budget decision."* A budget with no floor converts our own
-   throttling into what reads as a third-party incident. (`generate-graphic-image.ts:87` carries the
+   throttling into what reads as a third-party incident. (`generate-graphic-image.ts:103` carries the
    same idea one layer down, as `MIN_RUNG_MS = 20_000`.)
 
 3. **One allowance per logical operation, not per call.** `rehostInBodyImages` takes an epoch-ms
@@ -110,13 +111,13 @@ The arithmetic, derived from the constants as they stand on `main`:
 
 **Occurrence 1 — `body-images.ts`.** Budget `BODY_IMAGES_TOTAL_BUDGET_MS = 90_000`
 (`body-images.ts:60`). `renderHeroImageBytes` with no `budgetMs` reaches `generateGraphicImage`, which
-does `const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS` (`generate-graphic-image.ts:170`) with
-`DEFAULT_BUDGET_MS = 150_000` (`generate-graphic-image.ts:84`). A render that passes the check at
+does `const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS` (`generate-graphic-image.ts:216`) with
+`DEFAULT_BUDGET_MS = 150_000` (`generate-graphic-image.ts:100`). A render that passes the check at
 89,999 ms therefore runs to **90s + 150s ≈ 240s** — nearly three times the budget, in a pass that
 exists to be best-effort *after* the run is already `completed`. Renders run three at a time
 (`RENDER_CONCURRENCY = 3`, `body-images.ts:53`), so several can clear the same last check.
 
-The ladder's own `budgetMs` option-field docstring (`generate-graphic-image.ts:63-71`) records why 150s
+The ladder's own `budgetMs` option-field docstring (`generate-graphic-image.ts:82-88`) records why 150s
 is not conservative enough to ignore: measured 2026-07-26, GPT Image 2's default is 270s with two
 retries, and both graphics tests "returned an image and were then killed mid-upload, stranding their
 runs in `generating`."
@@ -126,7 +127,7 @@ image is a download plus an upload, each independently `AbortSignal.timeout(WORD
 with `WORDPRESS_MEDIA_TIMEOUT_MS = 120_000` (`:16`) — 240s per image. The loop is sequential, so the
 worst case is an image that starts at 119,999 ms and burns its full 240s: **120s + 240s ≈ 360s**.
 
-360s is past the route's ceiling. `src/app/api/social/wordpress/publish/route.ts:15-18`:
+360s is past the route's ceiling. `src/app/api/social/wordpress/publish/route.ts:19-22`:
 
 ```ts
 // Headroom over the client's internal timeouts (image 30s + media 120s + post 60s +
@@ -158,8 +159,11 @@ That is the mechanism worth stating plainly: a start-time gate stops work beginn
 deadline but does nothing once it is running, because the in-flight call is not tied to the run's
 AbortSignal. PR #479 is the first time the propagation itself was fixed. The two are complementary, not
 alternatives: a start-time floor decides *whether* to begin, a threaded budget decides *how long* it may
-run — and the agent runtime currently has neither, since the 2026-07-23 WorkflowAgent cutover deleted
-the registry without a successor gate. See
+run. The agent runtime had **neither** when this was written, since the 2026-07-23 WorkflowAgent
+cutover deleted the registry without a successor gate. As of ENG-335 (#604, 2026-08-18) the threaded
+half exists for `research_topic` — `researchDeadlineMs()` derives an absolute deadline from the tool's
+own registered timeout and passes it into the research pipeline — while `watch_video` still has neither.
+See
 [`docs/solutions/logic-errors/paid-agent-tool-bounded-only-by-its-own-timeout.md`](../logic-errors/paid-agent-tool-bounded-only-by-its-own-timeout.md).
 
 ## When to Apply
@@ -225,6 +229,31 @@ the value *shrinks with the budget*. The mocked fetch ignores the signal, so wit
 download half is unobservable and the "threads the budget in" claim covers only the upload. Proven
 non-vacuous by mutating `fetchImageForRehost(url, slice)` back to `fetchImageForRehost(url)` and
 confirming the test goes red.
+
+## A third occurrence, and the first that got property 1 right (ENG-335, 2026-08-18)
+
+The widening ladder in `src/lib/ai/research-topic.ts` re-runs a search several times inside one tool
+call and gates further verification on `budget.used < MAX_BATCH_BYTES && Date.now() < deadlineAt`.
+Unlike the two cases above it **does** propagate: the callee receives the shared budget object and an
+`AbortSignal.timeout` derived from the remaining time, and the byte cap is re-enforced per chunk inside
+`verifySources`, so concurrency cannot break it. That is property 1, met.
+
+Properties 2 and 3 were still missed, which is what makes this the sharper teaching case — the three do
+not travel together:
+
+- **No floor.** The gate is a bare `Date.now() < deadlineAt`, so a check passing with 1 ms left admits a
+  full verify pass that is then handed a 1-second slice. Worse than wasted work: every candidate fails
+  *pre-judge*, so no verdict is recorded, `outage` stays false, and the caller reports a definitive
+  `no_survivors` (422) instead of a retryable outage (503). Our own starvation is returned to the
+  operator as an editorial verdict about their topic.
+- **The fallback leg is not gated at all.** After the deadline breaks the ladder, an unbounded probe
+  search, a 30-second fallback provider call and a further verify pass all still run — roughly a minute
+  of work past the point the budget said stop.
+
+The lesson the earlier cases did not surface: **propagating the budget is necessary and not sufficient.**
+A start gate with no floor converts a deadline into a wrong answer rather than a slow one, and a
+fan-out path that re-enters the expensive work after the loop breaks is unbounded no matter how
+carefully the loop itself was gated.
 
 ## Related
 

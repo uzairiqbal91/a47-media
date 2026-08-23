@@ -87,10 +87,25 @@ const SOURCES_FOOTNOTE_BLOCK = new RegExp(
   'g',
 )
 
+/**
+ * Remove exactly the two things the PIPELINE adds after the writer's prose is judged — the canonical
+ * Sources footnote and the images inlined after the insert — and nothing else.
+ *
+ * Split out of {@link normalizeJudgedBody} so the ENG-371 breach report can excise the same two
+ * additions from a STORED body while keeping its paragraph breaks, which the whitespace collapse
+ * below destroys. The report counts sentences per paragraph; measuring a different string than the
+ * live counter measures would make its breach rate a number about nothing.
+ *
+ * The replacements are byte-for-byte what `normalizeJudgedBody` did inline before the split, so the
+ * §15 hash is unchanged — `gate-body-hash.test.ts` reproduces the production article and would show
+ * any drift immediately.
+ */
+export function stripPipelineAdditions(body: string): string {
+  return body.replace(SOURCES_FOOTNOTE_BLOCK, ' ').replace(MARKDOWN_IMAGE, '')
+}
+
 export function normalizeJudgedBody(body: string): string {
-  return body
-    .replace(SOURCES_FOOTNOTE_BLOCK, ' ')
-    .replace(MARKDOWN_IMAGE, '')
+  return stripPipelineAdditions(body)
     .replace(/\s+/g, ' ')
     .trim()
 }

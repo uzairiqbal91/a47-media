@@ -8,10 +8,36 @@ import {
   measureBackgroundTreatment,
   measureReferenceMediaBox,
   parseVisionSlideAnalysis,
+  reconcileOcrText,
   type CarouselOcrWorker,
 } from './carousel-reference-analysis'
 
 describe('reference slide pixel analysis', () => {
+  it('keeps observed base and emphasis colour runs from the vision scan', () => {
+    const parsed = parseVisionSlideAnalysis({
+      slideType: 'cover',
+      slideClass: 'cover',
+      components: [{
+        componentId: 'headline', role: 'headline',
+        box: { x: 0.1, y: 0.2, width: 0.8, height: 0.15 }, confidence: 0.92,
+        text: 'Spotting Reversals Across Multiple Timeframes',
+        typography: { family: 'sans', sizePx: 54, weight: 400, lineHeight: 1.1, letterSpacingEm: 0, color: '#ffffff' },
+        colorSemantics: {
+          baseColor: '#ffffff', emphasisColor: '#e6bd32', emphasisMode: 'phrase', confidence: 0.9,
+          observedRuns: [
+            { text: 'Spotting Reversals', color: '#ffffff', role: 'base' },
+            { text: 'Across Multiple Timeframes', color: '#e6bd32', role: 'emphasis' },
+          ],
+        },
+      }],
+      warnings: [],
+    })
+
+    expect(parsed.components[0].colorSemantics).toMatchObject({
+      baseColor: '#ffffff', emphasisColor: '#e6bd32', emphasisMode: 'phrase',
+    })
+  })
+
   it('does not invent a fade over full-frame media without gradient evidence', async () => {
     const fixture = await sharp({
       create: { width: 180, height: 225, channels: 3, background: '#8294aa' },
@@ -119,6 +145,7 @@ describe('reference slide pixel analysis', () => {
     expect(components).toHaveLength(1)
     expect(components[0]).toMatchObject({
       role: 'headline',
+      text: 'Example heading',
       evidence: { source: 'ocr_geometry', confidence: 0.88 },
       lineCount: 1,
       wordCount: 2,
@@ -187,6 +214,44 @@ describe('reference slide pixel analysis', () => {
     expect(components[0].box.height).toBeCloseTo(68 / 1200)
   })
 
+  it('recovers a strong OCR headline that Gemini omitted without replacing Gemini semantics', () => {
+    const vision = [{
+      role: 'body' as const,
+      text: "Here's the exact setup.",
+      box: { x: 0.08, y: 0.81, width: 0.84, height: 0.06 },
+      evidence: { source: 'vision_classification' as const, confidence: 0.96 },
+    }]
+    const ocr = [
+      {
+        role: 'headline' as const,
+        text: "CHINA'S $12 GLM-5.3 IS MOCKING FABLE 5",
+        box: { x: 0.09, y: 0.67, width: 0.83, height: 0.12 },
+        evidence: { source: 'ocr_geometry' as const, confidence: 0.91 },
+        lineCount: 2,
+        wordCount: 7,
+        textPresent: true,
+      },
+      {
+        role: 'body' as const,
+        text: '@SEBASTIANHARDY SAVE FOR LATER',
+        box: { x: 0.07, y: 0.93, width: 0.86, height: 0.024 },
+        evidence: { source: 'ocr_geometry' as const, confidence: 0.88 },
+        lineCount: 1,
+        wordCount: 4,
+        textPresent: true,
+      },
+    ]
+
+    const reconciled = reconcileOcrText(vision, ocr)
+    expect(reconciled).toHaveLength(2)
+    expect(reconciled.find((component) => component.role === 'headline')).toMatchObject({
+      text: "CHINA'S $12 GLM-5.3 IS MOCKING FABLE 5",
+      evidence: { source: 'ocr_geometry' },
+    })
+    expect(reconciled.find((component) => component.role === 'body')?.text)
+      .toBe("Here's the exact setup.")
+  })
+
   it('reclassifies a centred tall inset image with copy above it', () => {
     expect(inferSlideTypeFromGeometry('image_text_split', [
       {
@@ -234,6 +299,93 @@ describe('reference slide pixel analysis', () => {
     })
     expect(parsed.components).toHaveLength(1)
     expect(parsed.components[0].role).toBe('figure')
+    expect(parsed.warnings).toContain('invalid_components_dropped:1')
+  })
+
+  it('preserves exact visible words and the semantic slide class from Gemini', () => {
+    const parsed = parseVisionSlideAnalysis({
+      slideType: 'portrait_inset',
+      slideClass: 'content',
+      components: [{
+        role: 'headline',
+        box: { x: 0.1, y: 0.72, width: 0.8, height: 0.12 },
+        confidence: 0.91,
+        textPresent: true,
+        text: 'Your Timeframe Is Killing Your Trades',
+        wordCount: 6,
+      }],
+      warnings: [],
+    })
+
+    expect(parsed.slideClass).toBe('content')
+    expect(parsed.components[0]).toMatchObject({
+      text: 'Your Timeframe Is Killing Your Trades',
+      wordCount: 6,
+    })
+  })
+
+  it('preserves content entities and relationships independently from visual roles', () => {
+    const parsed = parseVisionSlideAnalysis({
+      slideType: 'cover',
+      slideClass: 'cover',
+      components: [
+        {
+          componentId: 'speaker_name',
+          role: 'headline',
+          box: { x: 0.07, y: 0.45, width: 0.25, height: 0.04 },
+          confidence: 0.94,
+          text: 'Habib Akiki',
+          contentSemantic: {
+            kind: 'person_name',
+            intent: 'identify',
+            entityType: 'person',
+            canonicalValue: 'Habib Akiki',
+            relations: [{ type: 'has_title', targetComponentId: 'speaker_title' }],
+          },
+        },
+        {
+          componentId: 'speaker_title',
+          role: 'body',
+          box: { x: 0.07, y: 0.5, width: 0.5, height: 0.03 },
+          confidence: 0.9,
+          text: 'Director of Research and Market Education',
+          contentSemantic: {
+            kind: 'job_title',
+            intent: 'qualify',
+            relations: [{ type: 'title_of', targetComponentId: 'speaker_name' }],
+          },
+        },
+      ],
+      warnings: [],
+    })
+
+    expect(parsed.components[0]).toMatchObject({
+      role: 'headline',
+      contentSemantic: {
+        kind: 'person_name',
+        entityType: 'person',
+        relations: [{ type: 'has_title', targetComponentId: 'speaker_title' }],
+      },
+    })
+    expect(parsed.components[1].contentSemantic?.kind).toBe('job_title')
+  })
+
+  it('keeps the visual component when optional content semantics are malformed', () => {
+    const parsed = parseVisionSlideAnalysis({
+      slideType: 'cover',
+      components: [{
+        role: 'headline',
+        box: { x: 0.1, y: 0.1, width: 0.8, height: 0.1 },
+        confidence: 0.9,
+        text: 'Visible headline',
+        contentSemantic: { kind: 'unsupported_kind' },
+      }],
+      warnings: [],
+    })
+
+    expect(parsed.components).toHaveLength(1)
+    expect(parsed.components[0]).toMatchObject({ role: 'headline', text: 'Visible headline' })
+    expect(parsed.components[0].contentSemantic).toBeUndefined()
   })
 
   it('keeps semantic date and photo-overlay evidence from vision', () => {

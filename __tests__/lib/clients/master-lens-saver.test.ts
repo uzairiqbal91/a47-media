@@ -127,6 +127,14 @@ function buildClient(options: {
   insertError?: { message: string } | null
   /** Error returned by the sibling-demote UPDATE (U1 / KTD5). */
   demoteError?: { message: string } | null
+  /**
+   * The IN-FORCE (definitive) version row, as `resolveApprovedLensVersion` would return it.
+   *
+   * ENG-317 KTD6's fallback: when the version being replaced holds no target, the value on the
+   * version generation actually reads is used instead, so a null draft cannot launder away a live
+   * target through promotion.
+   */
+  definitiveRow?: Record<string, unknown> | null
 }) {
   // ── READ current ──
   const readMaybeSingle = vi
@@ -138,16 +146,31 @@ function buildClient(options: {
   const readEq2 = vi.fn().mockReturnValue({ maybeSingle: readMaybeSingle })
   const readEq1 = vi.fn().mockReturnValue({ eq: readEq2 })
 
-  // ── Re-read after CAS miss (.select('version_number').eq().eq().maybeSingle()) ──
-  const rereadMaybe = vi.fn().mockResolvedValue({
-    data:
-      options.rereadVersion !== undefined && options.rereadVersion !== null
-        ? { version_number: options.rereadVersion }
-        : null,
-    error: null,
-  })
-  const rereadEq2 = vi.fn().mockReturnValue({ maybeSingle: rereadMaybe })
-  const rereadEq1 = vi.fn().mockReturnValue({ eq: rereadEq2 })
+  // ── Every select AFTER the first: the re-read on a CAS miss, and the ENG-317 carry-forward's
+  //    in-force lookup (`resolveApprovedLensVersion`, filtered on `is_definitive`). They are told
+  //    apart by their FILTERS rather than by a call counter, because a counter would silently
+  //    reorder the two the moment either path gained a query. ──
+  const makeFilteredSelect = () => {
+    const filters: Record<string, unknown> = {}
+    const chain: Record<string, unknown> = {}
+    chain.eq = vi.fn((column: string, value: unknown) => {
+      filters[column] = value
+      return chain
+    })
+    chain.maybeSingle = vi.fn(async () => {
+      if (filters.is_definitive === true) {
+        return { data: options.definitiveRow ?? null, error: null }
+      }
+      return {
+        data:
+          options.rereadVersion !== undefined && options.rereadVersion !== null
+            ? { version_number: options.rereadVersion }
+            : null,
+        error: null,
+      }
+    })
+    return chain
+  }
 
   let selectCallCount = 0
   const select = vi.fn().mockImplementation(() => {
@@ -156,8 +179,8 @@ function buildClient(options: {
       // First .select() comes from the READ current chain.
       return { eq: readEq1 }
     }
-    // Subsequent .select() calls come from the re-read after CAS miss.
-    return { eq: rereadEq1 }
+    // Subsequent .select() calls: the CAS-miss re-read, or the in-force lookup.
+    return makeFilteredSelect()
   })
 
   // ── CAS clear UPDATE: .update().eq().eq().eq().select('id, version_number') ──
@@ -584,5 +607,124 @@ describe('saveMasterLens', () => {
         }),
       })
     )
+  })
+})
+
+/**
+ * ENG-317 R9 / KTD6 — the article-length target survives a markdown SAVE.
+ *
+ * The twin of the generator's carry-forward, and written separately on purpose: there are two
+ * producers of a master version, and a carry-forward wired into one of them ships half-working
+ * while looking done. An operator who edits the markdown and one who regenerates must both keep
+ * the length their client's own samples measured.
+ */
+describe('the target travels to the new version; attestations do not (R9, AE7)', () => {
+  function priorRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: PRIOR_VERSION_ID,
+      version_number: 3,
+      is_definitive: true,
+      json_payload: {},
+      lens_type: 'master',
+      ...overrides,
+    }
+  }
+
+  function save(client: never) {
+    return saveMasterLens(client, {
+      workspaceId: WORKSPACE_ID,
+      lensId: LENS_ID,
+      expectedVersion: 3,
+      masterLensMd: VALID_MASTER_MD,
+      changedByUserId: USER_ID,
+    })
+  }
+
+  const insertedRow = (spies: { insert: ReturnType<typeof vi.fn> }) =>
+    spies.insert.mock.calls[0][0] as Record<string, unknown>
+
+  it('copies the replaced version’s target onto the new row (AE7)', async () => {
+    const { client, spies } = buildClient({
+      currentRow: priorRow({
+        writer_target_article_words: 700,
+        // On the row and deliberately not copied — a band is an attestation about prose the new
+        // version does not contain.
+        writer_article_min_words: 600,
+        writer_article_max_words: 800,
+      }),
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: true },
+    })
+
+    const result = await save(client)
+
+    expect(result.status).toBe('ok')
+    expect(insertedRow(spies).writer_target_article_words).toBe(700)
+  })
+
+  it('carries no band and no confirmation attribution (AE7, second half)', async () => {
+    const { client, spies } = buildClient({
+      currentRow: priorRow({
+        writer_target_article_words: 700,
+        writer_article_min_words: 600,
+        writer_article_max_words: 800,
+        writer_constraints_confirmed_at: '2026-08-07T00:00:00Z',
+        writer_constraints_confirmed_by: USER_ID,
+        writer_constraints_confirmed_by_name: 'Andre',
+      }),
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: true },
+    })
+
+    await save(client)
+
+    const row = insertedRow(spies)
+    for (const forbidden of [
+      'writer_article_min_words',
+      'writer_article_max_words',
+      'writer_constraints_confirmed_at',
+      'writer_constraints_confirmed_by',
+      'writer_constraints_confirmed_by_name',
+    ]) {
+      // Mutation that kills this: `...current` in the insert payload. It would make every one of
+      // these travel, putting a person's name on prose they never read.
+      expect(Object.keys(row), forbidden).not.toContain(forbidden)
+    }
+  })
+
+  it('falls back to the IN-FORCE version when the replaced one holds no target', async () => {
+    const { client, spies } = buildClient({
+      currentRow: priorRow({ is_definitive: false, writer_target_article_words: null }),
+      definitiveRow: { id: 'v-definitive', writer_target_article_words: 700 },
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: false },
+    })
+
+    await save(client)
+
+    expect(insertedRow(spies).writer_target_article_words).toBe(700)
+  })
+
+  it('invents nothing when neither version states a length', async () => {
+    const { client, spies } = buildClient({
+      currentRow: priorRow({ is_definitive: false, writer_target_article_words: null }),
+      definitiveRow: null,
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: false },
+    })
+
+    await save(client)
+
+    expect(insertedRow(spies).writer_target_article_words).toBeNull()
+  })
+
+  it('drops an out-of-band stored value rather than carrying it forward', async () => {
+    // A hand-run UPDATE bypasses both the API bound and the CHECK on an older database. Copying an
+    // implausible value forward would carry the defect into every future version.
+    const { client, spies } = buildClient({
+      currentRow: priorRow({ is_definitive: false, writer_target_article_words: 40_000 }),
+      definitiveRow: null,
+      insertedRow: { id: NEW_VERSION_ID, version_number: 4, is_definitive: false },
+    })
+
+    await save(client)
+
+    expect(insertedRow(spies).writer_target_article_words).toBeNull()
   })
 })

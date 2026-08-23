@@ -10,6 +10,13 @@ An optional hardened topology deploys the same repository a second time as a pri
 
 WorkflowAgent is the only chat runtime. Do not reintroduce the request-bound loop, developer spike routes, or a runtime feature flag during rollback; rollback must use deployment SHA control and explicit task reconciliation.
 
+**Testing a change before it merges:** [`preview-smoke-test.md`](preview-smoke-test.md). A preview
+deployment can now exercise the whole workflow, but only once Preview is pointed at the `staging`
+Supabase branch — until then it reads and writes production. `agent_tasks.origin_env` records which
+Vercel environment owns each task, and the reconcile and reap crons skip tasks they do not own,
+because the Workflow backend isolates run data per environment and a foreign run is indistinguishable
+from a deleted one.
+
 ## Environment Matrix
 
 | Variable | Embedded Main App | Isolated Control Plane | Isolated Executor | Notes |
@@ -166,6 +173,16 @@ The authenticated cron `/api/cron/agent-reconcile` runs every minute. It only pe
 - Mission Control escalation.
 
 It must never resubmit an external provider request. Submitted effects are observed through canonical provider IDs and stored checkpoints.
+
+### Stuck dispatch (`dispatching` / `workflow_bound`)
+
+After Workflow bind, the task is `dispatching` at stage `workflow_bound`. If it has not reached `running` within **2 minutes**, the reconciler marks it `failed` with `agent_dispatch_stuck` and writes a chat note ("The agent never started…"). `needs_reconciliation` is deliberately not used here: the chat spinner keeps spinning on that status.
+
+**Local DX:** restarting `next dev` after bind orphans the run — the local process will never execute it. Wait for the 2-minute age-out, hit Stop, or `POST /api/cron/agent-reconcile` with the cron bearer. Until then the UI shows Thinking.
+
+A run the Workflow store has already pruned (`WorkflowRunNotFoundError`) is settled `failed` with `workflow_run_not_found` on the same path, and the same chat note family, so a dead turn cannot leave Thinking up forever.
+
+The chat panel also polls `/active-task` while a turn looks busy. Two empty reads after it has seen a task id take the spinner down, using `latest.status` to distinguish a finished save from a death.
 
 ## Incident Procedures
 

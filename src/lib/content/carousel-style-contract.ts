@@ -8,6 +8,7 @@ export type CarouselStyleContractReason =
   | 'selected_style_count_override_confirmed'
   | 'brand_adapted_acknowledgement_missing'
   | 'partial_style_reference_adapted'
+  | 'single_image_seed_adapted'
   | 'no_selected_style_count'
 
 export interface CarouselStyleContract {
@@ -32,6 +33,7 @@ const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>([
   'selected_style_count_override_confirmed',
   'brand_adapted_acknowledgement_missing',
   'partial_style_reference_adapted',
+  'single_image_seed_adapted',
   'no_selected_style_count',
 ])
 
@@ -82,6 +84,23 @@ export function readCarouselStyleContract(value: unknown): CarouselStyleContract
   }
 }
 
+/**
+ * Operator-facing title for the slide-count notice. QA-022 (2026-08-13): with ZERO selected
+ * references the old UI still titled the badge "Exact reference slide count" — the fidelity-mode
+ * name — over a preset default of 7 that had silently replaced the operator's request. The title
+ * must never claim a reference that does not exist.
+ */
+export function carouselStyleContractTitle(contract: CarouselStyleContract): string {
+  if (contract.source !== 'selected_style') {
+    return contract.requestedSlideCountSource === 'operator_request'
+      ? 'Requested slide count'
+      : 'Default slide count'
+  }
+  if (contract.referenceComplete === false) return 'Partial reference style'
+  if (contract.fidelityMode === 'brand_adapted') return 'Brand-adapted slide count'
+  return 'Exact reference slide count'
+}
+
 export function readCarouselStyleContractFromCopy(copy: unknown): CarouselStyleContract | null {
   if (!copy || typeof copy !== 'object' || Array.isArray(copy)) return null
   return readCarouselStyleContract((copy as Record<string, unknown>).style_contract)
@@ -91,6 +110,7 @@ export function resolveCarouselStyleContract(input: {
   selectedReferenceAssetIds?: unknown
   selectedReferenceSlideCount?: unknown
   selectedReferenceComplete?: unknown
+  selectedReferenceKind?: unknown
   requestedSlideCount: number
   requestedSlideCountSource?: CarouselStyleContract['requestedSlideCountSource']
   fidelityMode?: CarouselFidelityMode
@@ -116,10 +136,38 @@ export function resolveCarouselStyleContract(input: {
   const referenceComplete = typeof input.selectedReferenceComplete === 'boolean'
     ? input.selectedReferenceComplete
     : null
+  const explicitReferenceKind = input.selectedReferenceKind === 'single_image_seed'
+    || input.selectedReferenceKind === 'complete_carousel'
+    || input.selectedReferenceKind === 'partial_carousel'
+    ? input.selectedReferenceKind
+    : null
+  const referenceKind = explicitReferenceKind
+    ?? (selectedReferenceCount === 1 && referenceSlideCount === 1
+      ? 'single_image_seed'
+      : null)
 
   if (selectedReferenceCount > 0) {
     const resolvedReferenceSlideCount = clampSlideCount(referenceSlideCount)
     const countMismatch = resolvedReferenceSlideCount !== requestedSlideCount
+
+    if (referenceKind === 'single_image_seed' && countMismatch) {
+      return {
+        slideCount: requestedSlideCount,
+        requestedSlideCount,
+        requestedSlideCountSource,
+        source: 'selected_style',
+        selectedReferenceCount,
+        referenceSlideCount,
+        referenceComplete,
+        fidelityMode: 'brand_adapted',
+        countMismatch: true,
+        exactPositionMapping: false,
+        reasonCode: 'single_image_seed_adapted',
+        warning:
+          `One selected image is being used as a design seed for ${requestedSlideCount} slides. `
+          + `One matching slide can follow its layout; the remaining ${requestedSlideCount - 1} slide(s) use derived cover, content, or closing layouts.`,
+      }
+    }
 
     if (referenceComplete === false) {
       return {

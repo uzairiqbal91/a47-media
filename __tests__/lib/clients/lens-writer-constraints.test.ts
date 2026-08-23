@@ -17,6 +17,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   COLUMNS_NOT_WRITTEN_BY_CONFIRMATION,
+  confirmingWouldArmArticleBand,
+  confirmingWouldArmRequirements,
   WRITER_CONSTRAINT_COLUMNS,
   WRITER_CONSTRAINT_SELECT,
   buildConfirmationPatch,
@@ -266,6 +268,65 @@ describe('the write is scoped, and its attribution is server-derived', () => {
     expect(payload.writer_constraints_confirmed_by).toBe(STAFF)
   })
 
+  /**
+   * ENG-317 U4 — the target rides the SAME update as the confirmation, OUTSIDE the attributed patch.
+   *
+   * Two things are being pinned at once and they pull in opposite directions. One write, so a card
+   * save cannot half-apply. But not one PATCH: `buildConfirmationPatch` is a person vouching for
+   * the four voice rules, and putting a sample-derived number under those attribution columns would
+   * make an unconfirmed lens read as confirmed.
+   */
+  describe('the article-length target rides beside the confirmation, never inside it', () => {
+    async function writeWith(targetArticleWords?: number | null) {
+      const { client, calls } = makeClient([LENS_OK, { data: confirmedRow(), error: null }])
+      await recordConfirmedConstraints(client, {
+        workspaceId: WS,
+        lensId: LENS,
+        versionId: VERSION,
+        values: VALUES,
+        confirmedByUserId: STAFF,
+        confirmedByName: 'Andre',
+        ...(targetArticleWords === undefined ? {} : { targetArticleWords }),
+      })
+      return calls[1].payload as Record<string, unknown>
+    }
+
+    it('does not name the column at all when no target was supplied', async () => {
+      // The shape that leaves a seeded value standing. `writer_target_article_words: undefined`
+      // would ALSO satisfy a `toBeUndefined()` check while PostgREST wrote a null, so the assertion
+      // is on the KEY's presence, not on its value.
+      const payload = await writeWith()
+
+      expect(Object.keys(payload)).not.toContain('writer_target_article_words')
+    })
+
+    it('writes the column in the same UPDATE when one was supplied', async () => {
+      const payload = await writeWith(250)
+
+      expect(payload.writer_target_article_words).toBe(250)
+      // …and it is genuinely ONE statement: the confirmation columns are in the same payload.
+      expect(payload.writer_constraints_confirmed_by).toBe(STAFF)
+    })
+
+    it('writes an explicit null, which clears the stored length', async () => {
+      const payload = await writeWith(null)
+
+      expect(Object.keys(payload)).toContain('writer_target_article_words')
+      expect(payload.writer_target_article_words).toBeNull()
+    })
+
+    it('is NOT produced by the attributed patch — the guard test stays untouched', () => {
+      // `buildConfirmationPatch` is what the column-guard test inspects. If the target ever appeared
+      // there it would be written under the confirmation's attribution, and the exemption list
+      // would have to be edited to keep that guard green — a deliberate act, not an omission.
+      expect(Object.keys(buildConfirmationPatch(VALUES, {
+        confirmedByUserId: STAFF,
+        confirmedByName: 'Andre',
+      }))).not.toContain('writer_target_article_words')
+      expect(COLUMNS_NOT_WRITTEN_BY_CONFIRMATION).toContain('writer_target_article_words')
+    })
+  })
+
   it('refuses a lens that belongs to another workspace, and writes nothing', async () => {
     const { client, calls } = makeClient([
       { data: { id: LENS, client_workspace_id: 'someone-else', lens_type: 'master' }, error: null },
@@ -361,6 +422,31 @@ describe('the read is version-pinned and three-way (KTD5, KTD7)', () => {
   it('returns unconfirmed — not read_failed — for a version nobody confirmed', async () => {
     const { client } = makeClient([{ data: unconfirmedRow(), error: null }])
     expect((await loadConfirmedConstraints(client, VERSION)).status).toBe('unconfirmed')
+  })
+
+  it('surfaces the stored target on EVERY arm — the card needs it whether or not anyone confirmed', async () => {
+    // ENG-317 U2. The select has always fetched this column; the decode dropped it, which is why
+    // the card had nothing to show. On the unconfirmed arm too, because the target is seeded from
+    // the client's own samples and has nothing to do with the voice-rule confirmation — that arm is
+    // 8 of the 9 live workspaces this feature exists for.
+    const confirmed = makeClient([
+      { data: { ...confirmedRow(), writer_target_article_words: 198 }, error: null },
+    ])
+    expect((await loadConfirmedConstraints(confirmed.client, VERSION)).targetArticleWords).toBe(198)
+
+    const unconfirmed = makeClient([
+      { data: { ...unconfirmedRow(), writer_target_article_words: 442 }, error: null },
+    ])
+    expect((await loadConfirmedConstraints(unconfirmed.client, VERSION)).targetArticleWords).toBe(442)
+  })
+
+  it('re-checks the plausibility band on read, so a hand-run UPDATE cannot reach the card', async () => {
+    // Same discipline as `resolveWriterConstraints`: out of band degrades to "no stated length",
+    // which every reader already handles, rather than putting 40,000 in an operator's box.
+    const { client } = makeClient([
+      { data: { ...confirmedRow(), writer_target_article_words: 40_000 }, error: null },
+    ])
+    expect((await loadConfirmedConstraints(client, VERSION)).targetArticleWords).toBeNull()
   })
 
   it('returns unconfirmed for a version id that matches no row', async () => {
@@ -791,5 +877,110 @@ describe('extraction pre-fills the operator and reaches nothing else (R5)', () =
     expect(resolveWriterConstraints(unconfirmedRow()).constraints.maxSentenceWords).toBe(
       HOUSE_DEFAULTS.maxSentenceWords,
     )
+  })
+})
+
+/**
+ * ENG-326 R11 / KTD6 — "would confirming ARM the structure checker?"
+ *
+ * The card asks for a separate tick when this is true. Getting the predicate wrong in either
+ * direction is a real cost: too eager and every save nags (and a nag people click through is worse
+ * than none), too shy and the one class of client where confirming changes behaviour gets no warning
+ * at all — which is exactly what happened to Daman Markets, whose confirmation was on record and
+ * whose checker was dormant.
+ */
+describe('confirmingWouldArmRequirements', () => {
+  it('is FALSE for a complete confirmation — the checker already runs, nothing new is switched on', () => {
+    expect(confirmingWouldArmRequirements({ versionId: 'v1', confirmationCoverage: 'complete' })).toBe(false)
+  })
+
+  it('is TRUE for a LEGACY confirmation — non-null, and not armed', () => {
+    // `state.confirmed === null` would answer FALSE here and show no consent prompt. This is the
+    // case the whole predicate exists for.
+    expect(confirmingWouldArmRequirements({ versionId: 'v1', confirmationCoverage: 'legacy' })).toBe(true)
+  })
+
+  it('is TRUE when the promoted version carries no confirmation', () => {
+    expect(confirmingWouldArmRequirements({ versionId: 'v1', confirmationCoverage: null })).toBe(true)
+  })
+
+  it('is TRUE when the promoted-version read failed — fail toward asking for consent', () => {
+    // Arming a checker on the strength of a read that did not work is the one outcome worth
+    // preventing; an unnecessary tick costs a click.
+    expect(confirmingWouldArmRequirements(null)).toBe(true)
+    expect(confirmingWouldArmRequirements(undefined)).toBe(true)
+  })
+})
+
+/**
+ * ENG-317 KTD4 — the band's own arming predicate.
+ *
+ * A SECOND predicate, never a widening of the one above. They gate different behaviours: that one
+ * is the paragraph/summary structure checker, this one is the word band a length check counts
+ * against. Folding them would put one tick in front of two consequences, which is how a consent
+ * prompt becomes a formality — the ENG-326 lesson turned on itself.
+ */
+describe('confirmingWouldArmArticleBand', () => {
+  const BAND = { min: 600, max: 800 }
+  const NO_BAND = { min: null, max: null }
+
+  it('is FALSE when the form writes no band — nothing is being armed, so nothing is disclosed', () => {
+    expect(confirmingWouldArmArticleBand(null, NO_BAND)).toBe(false)
+    expect(confirmingWouldArmArticleBand({ versionId: 'v1', confirmationCoverage: null }, NO_BAND)).toBe(false)
+  })
+
+  it('is TRUE when the PROMOTED version holds no band and this form writes one', () => {
+    expect(
+      confirmingWouldArmArticleBand(
+        { versionId: 'v1', confirmationCoverage: 'complete', articleBand: null },
+        BAND,
+      ),
+    ).toBe(true)
+    // A confirmation with both bounds null is the same answer as no band: nothing is being checked.
+    expect(
+      confirmingWouldArmArticleBand(
+        { versionId: 'v1', confirmationCoverage: 'complete', articleBand: NO_BAND },
+        BAND,
+      ),
+    ).toBe(true)
+  })
+
+  it('is FALSE when the promoted version already carries a band', () => {
+    // Re-confirming an already-banded client does not re-ask: the behaviour is already on.
+    expect(
+      confirmingWouldArmArticleBand(
+        { versionId: 'v1', confirmationCoverage: 'legacy', articleBand: BAND },
+        BAND,
+      ),
+    ).toBe(false)
+    // A half-band counts as armed — one bound already refuses articles.
+    expect(
+      confirmingWouldArmArticleBand(
+        { versionId: 'v1', confirmationCoverage: 'legacy', articleBand: { min: null, max: 800 } },
+        BAND,
+      ),
+    ).toBe(false)
+  })
+
+  it('is independent of confirmation COVERAGE — the band is its own group', () => {
+    // A legacy confirmation is not armed for structure and may still carry a band; a complete one
+    // may carry none. Reading coverage to answer this question gets both cases wrong.
+    expect(
+      confirmingWouldArmArticleBand(
+        { versionId: 'v1', confirmationCoverage: 'legacy', articleBand: BAND },
+        BAND,
+      ),
+    ).toBe(false)
+    expect(
+      confirmingWouldArmArticleBand(
+        { versionId: 'v1', confirmationCoverage: 'complete', articleBand: null },
+        BAND,
+      ),
+    ).toBe(true)
+  })
+
+  it('is TRUE when the promoted-version read failed, on the same fail-toward-consent discipline', () => {
+    expect(confirmingWouldArmArticleBand(null, BAND)).toBe(true)
+    expect(confirmingWouldArmArticleBand(undefined, BAND)).toBe(true)
   })
 })

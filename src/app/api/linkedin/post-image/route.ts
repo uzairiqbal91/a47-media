@@ -7,6 +7,7 @@ import { isRegulatedWorkspace } from "@/lib/compliance/regulated"
 import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/publish-guard"
 import { beginPublishing } from "@/lib/compliance/publish-state"
 import { applyCaptionSources } from "@/lib/content/publish-sources"
+import { recordPublishRefusal } from "@/lib/content/publish-refusals"
 import { downloadImageBuffer } from "@/lib/social/image-utils"
 import {
   getErrorMessage,
@@ -206,6 +207,15 @@ export async function POST(req: NextRequest) {
     // hasSourcesBlock short-circuit — applyCaptionSources checks sources.length first.
     const sourced = applyCaptionSources(owned, typeof text === "string" ? text : "", "linkedin")
     if (sourced.blocked) {
+      // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
+      await recordPublishRefusal(serviceClient, {
+        surface: 'linkedin_post_image',
+        gate: 'sources',
+        reason: sourced.reason,
+        contentOutputId: owned.id,
+        workspaceId: owned.client_workspace_id,
+        contentClass: owned.content_class,
+      })
       return NextResponse.json(
         { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
         { status: 422 }

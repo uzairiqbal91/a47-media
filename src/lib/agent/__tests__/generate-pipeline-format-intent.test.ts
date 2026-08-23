@@ -7,6 +7,7 @@
  * while carrying the real request as a `formatIntent` (description + words). These tests prove a
  * "long-form post" reaches that free-form text path with its length honored, rather than being flattened.
  */
+import Ajv from 'ajv'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const prepareRunMock = vi.fn(async (..._a: unknown[]) => ({ skipped: true, reason: 'test-shortcircuit' }))
@@ -40,13 +41,18 @@ function makeClient() {
   b.is = () => b
   b.order = () => b
   b.limit = () => b
+  // ENG-334: the executor now probes `news` for the supplied article id (editorial / own
+  // publisher) before preparing a run, so this stub has to answer that lookup.
+  b.or = () => b
   b.single = async () => (table === 'client_workspaces' ? { data: { lens_id: 'stale-pointer', agent_config: {} }, error: null } : { data: null, error: null })
   b.maybeSingle = async () => (
     table === 'format_specs'
       ? { data: { id: 'custom-text-id' }, error: null }
       : table === 'lenses'
         ? { data: { id: 'canonical-master' }, error: null }
-        : { data: null, error: null }
+        : table === 'news'
+          ? { data: { news_id: 'news-1' }, error: null }
+          : { data: null, error: null }
   )
   return b as never
 }
@@ -58,31 +64,46 @@ beforeEach(() => {
 
 describe('#369 tool schema', () => {
   it('generate_full_pipeline exposes a FREE-FORM format_description (no enum) + a modality machinery enum', () => {
+    // ENG-343 — this used to read `parameters.oneOf` and pick a branch. The discriminated union is
+    // gone: it serialized with no top-level `type` or `required` for the model to read, and its
+    // rejections named nothing. Every claim below is the same claim, made against the one flat
+    // object; the text→text_kind rule it used to get from the branch shape now rides an if/then
+    // (asserted at the wire in `tool-schema-wire-contract.test.ts`).
     const def = AGENT_TOOL_DEFINITIONS.find((d) => d.function.name === 'generate_full_pipeline')
     expect(def).toBeTruthy()
-    const variants = def!.function.parameters.oneOf as Array<{
-      properties: Record<string, { type: string; enum?: string[]; const?: string }>
+    const parameters = def!.function.parameters as {
+      oneOf?: unknown
+      properties: Record<string, { type?: string; enum?: string[] }>
       required: string[]
-    }>
-    const text = variants.find((variant) => variant.properties.modality.const === 'text')!
-    const media = variants.find((variant) => variant.properties.modality.enum?.includes('image'))!
+      if?: unknown
+      then?: unknown
+    }
+    expect(parameters.oneOf).toBeUndefined()
+    const properties = parameters.properties
     // The format is free-form text, NOT a fixed 5-enum.
-    expect(text.properties.format_description.type).toBe('string')
-    expect(text.properties.format_description.enum).toBeUndefined()
+    expect(properties.format_description.type).toBe('string')
+    expect(properties.format_description.enum).toBeUndefined()
     // modality selects the machinery, not the exact format. 'video' is intentionally absent — the
     // full pipeline has no video render leg; real videos go through generate_video (U4).
-    expect(text.properties.modality.const).toBe('text')
-    expect(media.properties.modality.enum).toEqual(['carousel', 'audio', 'image'])
-    expect(media.properties.modality.enum).not.toContain('video')
-    expect(text.properties.text_kind.enum).toEqual(['article', 'non_article'])
-    expect(text.required).toContain('format_description')
-    expect(text.required).toContain('text_kind')
-    expect(media.required).not.toContain('text_kind')
-    // ENG-197's carousel controls sit on the shared v2 shape, so they appear on BOTH variants.
-    // Asserted on `media` because that is the branch a carousel request actually validates against.
-    expect(media.properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
-    expect(media.properties.carousel_render_method.enum).toEqual(['html_css', 'ai_reference', 'compare'])
-    expect(media.required).not.toContain('carousel_fidelity_mode')
+    expect(properties.modality.enum).toEqual(['text', 'carousel', 'audio', 'image'])
+    expect(properties.modality.enum).not.toContain('video')
+    expect(properties.text_kind.enum).toEqual(['article', 'non_article'])
+    expect(parameters.required).toContain('format_description')
+    // text_kind is required CONDITIONALLY now, so it is absent from the unconditional list and
+    // present in the `then` — a carousel call must not be told to supply it.
+    expect(parameters.required).not.toContain('text_kind')
+    expect(parameters.if).toEqual({ properties: { modality: { const: 'text' } }, required: ['modality'] })
+    expect(parameters.then).toEqual({ required: ['text_kind'] })
+    // ENG-197's carousel controls sit on the shared v2 shape.
+    expect(properties.carousel_fidelity_mode.enum).toEqual(['exact_reference', 'brand_adapted'])
+    expect(properties.target_slides).toBeDefined()
+    expect(properties.carousel_slide_count).toBeDefined()
+    expect(properties.carousel_render_method).toBeUndefined()
+    expect(properties.carousel_image_model).toBeUndefined()
+    expect(parameters.required).not.toContain('carousel_fidelity_mode')
+    // ENG-343 — the craft-direction box the model kept inventing.
+    expect(properties.instructions.type).toBe('string')
+    expect(parameters.required).not.toContain('instructions')
   })
 
   it('requires text_kind only for newly issued text commands', () => {
@@ -95,6 +116,35 @@ describe('#369 tool schema', () => {
     expect(schema.safeParse({ ...base, modality: 'text' }).success).toBe(false)
     expect(schema.safeParse({ ...base, modality: 'text', text_kind: 'article' }).success).toBe(true)
     expect(schema.safeParse({ ...base, modality: 'image' }).success).toBe(true)
+  })
+
+  it('canonicalizes the deprecated carousel count alias to target_slides', () => {
+    const schema = getAgentToolRegistration('generate_full_pipeline')!.inputSchema
+    const result = schema.safeParse({
+      article_id: 'news-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      carousel_slide_count: '3',
+    })
+
+    expect(result.success).toBe(true)
+    if (!result.success) return
+    expect(result.data).toMatchObject({ target_slides: '3' })
+    expect(result.data).not.toHaveProperty('carousel_slide_count')
+  })
+
+  it('accepts the resurfaced legacy count at WorkflowAgent\'s serialized AJV boundary', () => {
+    const definition = AGENT_TOOL_DEFINITIONS.find(
+      (candidate) => candidate.function.name === 'generate_full_pipeline',
+    )!
+    const validate = new Ajv().compile(definition.function.parameters)
+
+    expect(validate({
+      article_id: '600087e5-1cda-4ff7-b3d7-9c5b693bfe36',
+      modality: 'carousel',
+      format_description: '3-slide carousel covering the key details of the Malaysia lottery dispute attack',
+      carousel_slide_count: '3',
+    })).toBe(true)
   })
 })
 
@@ -212,6 +262,26 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 7 })
   })
 
+  it('QA-022 regression: a count stated only in the description still becomes the slide intent', async () => {
+    // Replays the 2026-08-13 QA failure: the agent wrote "5-slide" into format_description but
+    // omitted target_slides, and the preset default of 7 silently replaced the operator's count.
+    const res = await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description:
+          '5-slide Instagram carousel explaining why gold prices rise when the US dollar falls',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+    expect(res.error).toMatch(/^Content generation could not be prepared\. Reference: /)
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({ modality: 'carousel', slides: 5 })
+  })
+
   it('requires explicit acknowledgement before accepting a brand-adapted count', async () => {
     const res = await executeAgentTool(
       'generate_full_pipeline',
@@ -257,34 +327,14 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     })
   })
 
-  it('persists the requested carousel render method without changing the default path', async () => {
+  it('pins chat carousels to the AI whole-slide default despite stale caller fields', async () => {
     await executeAgentTool(
       'generate_full_pipeline',
       {
         article_id: 'news-1',
         modality: 'carousel',
-        format_description: 'Compare deterministic and AI-reference output',
+        format_description: 'Use my selected style for this carousel',
         carousel_render_method: 'compare',
-      },
-      WS,
-      USER,
-      makeClient(),
-    )
-
-    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
-    expect(arg.formatIntent).toMatchObject({
-      modality: 'carousel',
-      carouselRenderMethod: 'compare',
-    })
-  })
-
-  it('routes an explicit Seedream Pro selection through AI-reference rendering', async () => {
-    await executeAgentTool(
-      'generate_full_pipeline',
-      {
-        article_id: 'news-1',
-        modality: 'carousel',
-        format_description: 'Use the selected references to generate the complete slide artwork',
         carousel_image_model: 'seedream-pro',
       },
       WS,
@@ -296,18 +346,17 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     expect(arg.formatIntent).toMatchObject({
       modality: 'carousel',
       carouselRenderMethod: 'ai_reference',
-      carouselImageModel: 'seedream-pro',
     })
+    expect(arg.formatIntent).not.toHaveProperty('carouselImageModel')
   })
 
-  it('keeps the legacy render default when the carousel model is auto', async () => {
+  it('uses AI whole-slide rendering for a selected style', async () => {
     await executeAgentTool(
       'generate_full_pipeline',
       {
         article_id: 'news-1',
         modality: 'carousel',
-        format_description: 'Create a carousel',
-        carousel_image_model: 'auto',
+        format_description: 'Create a carousel using the selected reference as its visual style',
       },
       WS,
       USER,
@@ -317,8 +366,28 @@ describe('#369 resolution — long-form text is honored, not flattened', () => {
     const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
     expect(arg.formatIntent).toMatchObject({
       modality: 'carousel',
-      carouselImageModel: 'auto',
+      carouselRenderMethod: 'ai_reference',
     })
-    expect(arg.formatIntent).not.toHaveProperty('carouselRenderMethod')
+  })
+
+  it('records the AI whole-slide renderer explicitly for an ordinary carousel request', async () => {
+    await executeAgentTool(
+      'generate_full_pipeline',
+      {
+        article_id: 'news-1',
+        modality: 'carousel',
+        format_description: 'Create a carousel',
+      },
+      WS,
+      USER,
+      makeClient(),
+    )
+
+    const arg = prepareRunMock.mock.calls[0][0] as { formatIntent: Record<string, unknown> }
+    expect(arg.formatIntent).toMatchObject({
+      modality: 'carousel',
+      carouselRenderMethod: 'ai_reference',
+    })
+    expect(arg.formatIntent).not.toHaveProperty('carouselImageModel')
   })
 })

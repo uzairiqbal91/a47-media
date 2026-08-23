@@ -37,7 +37,7 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 ### Database ([Architecture](docs/ARCHITECTURE.md))
 - **brand_kits: never query the table directly.** Go through `resolvePersonalBrandKit` (read) / `getOrCreatePersonalBrandKitId` (write) in `src/lib/brand/personal-brand-kit.ts` — service client, workspace-first with a legacy `publisher_id` fallback. #344 nulls `publisher_id`, which breaks a direct `.eq('publisher_id', …)` **by filter alone**, independent of RLS.
-- **Articles privacy filter**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')`.
+- **Articles privacy filter**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` — **app-code only; RLS does not enforce it** (`news` SELECT policy is `USING (true)`), so a missed call site has no backstop: `prepareRun`'s was missed until #597. Which reads skip it deliberately: `docs/NEWS-TABLE.md` §6.
 - **Cursor pagination**: validate ISO timestamp + UUID before interpolating (injection).
 - **`credits` is in `supabase_realtime`** — every column ships to the browser; no sensitive columns.
 - **Brand visual identity comes from `brand_kits.visual_identity`** — never guess colours/fonts. ENG-194's `loadResolvedVisualSystem()` is UNWIRED and now throws (it reads a §16 that ENG-241 deleted); do not wire it as-is — see `docs/ARCHITECTURE.md`.

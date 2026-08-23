@@ -90,6 +90,59 @@ describe('resolveCarouselTheme', () => {
     })
   })
 
+  it('uses website colours only as fallback evidence behind image-derived style colours', () => {
+    const selected = resolveCarouselTheme(identity({
+      palette: ['#0a2768', '#ffffff', '#e6bd32'],
+      visualIdentity: {
+        palette: ['#0a2768', '#ffffff', '#e6bd32'],
+        typography: '',
+        composition: '',
+        mood: '',
+        subjects: [],
+        photography_style: '',
+        website_signal: {
+          url: 'https://example.com',
+          title: 'Example',
+          description: '',
+          colors: ['#ff0000', '#00ff00', '#0000ff'],
+          fonts: [],
+          tokens: {},
+          extracted_at: '2026-08-19T00:00:00.000Z',
+        },
+        style_reference_asset_ids: ['00000000-0000-4000-8000-000000000001'],
+      },
+    }))
+
+    expect(selected.background).toBe('#0a2768')
+    expect(selected.accent).toBe('#e6bd32')
+    expect(selected.colorProvenance?.accent).toBe('selected_style')
+
+    const websiteOnly = resolveCarouselTheme(identity({
+      palette: [],
+      visualIdentity: {
+        palette: [],
+        typography: '',
+        composition: '',
+        mood: '',
+        subjects: [],
+        photography_style: '',
+        website_signal: {
+          url: 'https://example.com',
+          title: 'Example',
+          description: '',
+          colors: ['#102a5e', '#ffffff', '#e6bd32'],
+          fonts: [],
+          tokens: {},
+          extracted_at: '2026-08-19T00:00:00.000Z',
+        },
+      },
+    }))
+
+    expect(websiteOnly.background).toBe('#102a5e')
+    expect(websiteOnly.accent).toBe('#e6bd32')
+    expect(websiteOnly.colorProvenance?.accent).toBe('website')
+  })
+
   it('reapplies manual roles after an archetype/style palette changes the base theme', () => {
     const theme = applyManualColorOverrides({
       background: '#000000',

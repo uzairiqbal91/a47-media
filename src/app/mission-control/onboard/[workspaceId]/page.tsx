@@ -15,7 +15,7 @@ import {
   type AppliedWriterConstraints,
 } from '@/lib/clients/lens-writer-constraints'
 import { countableLimitsFromGuideline } from '@/lib/clients/guideline-countable-limits'
-import { loadApprovedEditorialGuideline } from '@/lib/brand/brand-identity'
+import { classifyEditorialGuidelineApproval } from '@/lib/brand/brand-identity'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
   findWorkspaceMasterLensId,
@@ -24,12 +24,16 @@ import {
 } from '@/lib/lens/approved-lens'
 import {
   deriveConstraintsFromLens,
+  seedTargetFromSampleAverage,
   NO_LENS_SENTINEL,
   type DerivedConstraints,
 } from '@/lib/lens/writer-constraints'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import type { ClientConfirmationState } from '@/components/clients/ClientConfirmationCard'
-import type { WriterConstraintsState } from '@/components/clients/WriterConstraintsCard'
+import type {
+  ArticleTargetState,
+  WriterConstraintsState,
+} from '@/components/clients/WriterConstraintsCard'
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
@@ -81,14 +85,32 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   }
   const workspace = workspaceData as WorkspaceRow
 
-  const [sampleLens, qaLens, masterLens, interview, editorialGuidelineState, compliance] =
-    await Promise.all([
+  const [
+    sampleLens,
+    qaLens,
+    masterLens,
+    interview,
+    editorialGuidelineState,
+    compliance,
+    guidelineApproval,
+  ] = await Promise.all([
       getCurrentLensVersion(service, { workspaceId, lensType: 'sample' }),
       getCurrentLensVersion(service, { workspaceId, lensType: 'qa' }),
       getCurrentLensVersion(service, { workspaceId, lensType: 'master' }),
       getCurrentInterview(service, workspaceId),
       loadCurrentEditorialGuideline(workspaceId, service),
       loadComplianceConfig(service, workspaceId),
+      // ENG-316 (R2 · U2) — read UNCONDITIONALLY, here, and exactly once.
+      //
+      // The guideline read this replaces sat two conditionals deep: inside `if (masterLens)` and
+      // inside the writer-constraints success branch. A banner computed down there would vanish for
+      // a workspace with no master-lens version yet, and for one whose constraints read failed —
+      // which are precisely the half-built workspaces this banner exists to expose (AE6).
+      //
+      // The classifier is the SILENT read (KTD1): opening an operator page is not a generation run,
+      // so it must never raise the "generating without the guideline" alert. Its result is a
+      // superset of the old read, so the constraints card below consumes this same answer.
+      classifyEditorialGuidelineApproval(workspaceId, service),
     ])
 
   // Master Lens Definitive lookup — Step 5 gate (R1) + stale-badge timestamp.
@@ -252,6 +274,31 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   // write is an unconditional UPDATE, so a failed read rendered as "not confirmed" would offer to
   // replace values a person already chose with numbers a regex guessed. `loadConfirmedConstraints`
   // never throws, so the page cannot be lost to it either.
+  /**
+   * ENG-317 R3 / KTD3 — the SEED, recomputed here from the sample lens already in hand.
+   *
+   * Server-side because the numbers live on the SAMPLE lens's payload, a row the writer-constraints
+   * card has no business fetching, and because the equality that drives the provenance label must
+   * be computed against the same arithmetic the 2026-08-16 backfill used — one helper, shared with
+   * the migration's band, rather than a second definition in a component.
+   *
+   * Null-safe on every step: a workspace with no sample lens, a payload with no measured average,
+   * or an average outside the plausibility band all resolve to "no seed", which renders as no
+   * provenance line and no target prefill rather than an invented number (AE5).
+   */
+  const sampleTargetSeed: ArticleTargetState['seed'] = (() => {
+    const payload = sampleLens?.jsonPayload
+    if (!payload) return null
+    const avgWords = seedTargetFromSampleAverage(
+      typeof payload.avg_words_per_sample === 'number' ? payload.avg_words_per_sample : null,
+    )
+    const sampleCount = typeof payload.sample_count === 'number' ? payload.sample_count : null
+    // BOTH numbers or neither: the label names a sample count, and "derived from null onboarding
+    // samples" is worse than saying nothing.
+    if (avgWords === null || sampleCount === null || sampleCount <= 0) return null
+    return { sampleCount, avgWords }
+  })()
+
   let writerConstraints: WriterConstraintsState = { ok: false }
   if (masterLens) {
     // `assembleLensText` THROWS `LensBudgetExceededError` for an over-budget lens document
@@ -309,11 +356,11 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       // 25 for weeks. The numbers PRE-FILL the card (outranking the lens regex, because this is the
       // client writing their own rule), and any remaining disagreement is shown beside the boxes.
       //
-      // Best-effort and never fatal: `loadApprovedEditorialGuideline` does not throw, and a
-      // workspace with no approved guideline gets null, which leaves this card exactly as it was.
-      const guideline = await loadApprovedEditorialGuideline(workspaceId, service)
-      const statedLimits = guideline.guideline
-        ? countableLimitsFromGuideline(guideline.guideline.markdown)
+      // Best-effort and never fatal: the classifier does not throw, and a workspace with no
+      // approved guideline gets null, which leaves this card exactly as it was. The read already
+      // happened above (ENG-316 U2) — one read, one belief, for both the card and the banner.
+      const statedLimits = guidelineApproval.guideline
+        ? countableLimitsFromGuideline(guidelineApproval.guideline.markdown)
         : null
 
       writerConstraints = {
@@ -322,6 +369,19 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         suggestion: prefillFromExtraction(suggestionSource, statedLimits),
         suggestedFields: suggestionSource?.derivedFields ?? [],
         statedLimits,
+        // ENG-317 R1/R3 — the stored target, its seed, and whether the two still agree.
+        //
+        // Threaded only on this arm, which is the arm where the read WORKED. The card keys its
+        // whole target surface on the presence of this prop: absent means it posts no
+        // `target_article_words` at all, so a failed read can never wipe a seeded value.
+        articleTarget: {
+          stored: read.targetArticleWords,
+          seed: sampleTargetSeed,
+          derivedFromSeed:
+            read.targetArticleWords !== null
+            && sampleTargetSeed !== null
+            && read.targetArticleWords === sampleTargetSeed.avgWords,
+        },
       }
     }
   } else {
@@ -398,6 +458,9 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       applied = {
         versionId: approved.version?.id ?? null,
         confirmationCoverage: resolved.confirmationCoverage,
+        // ENG-317 KTD4 — the band on the version generation actually judges against, so the
+        // band-arming warning describes what would really happen rather than what the draft says.
+        articleBand: resolved.articleLength ?? null,
       }
     }
   }
@@ -407,6 +470,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   return (
     <OnboardingFlow
       showLockedNotice={locked === 'master_lens'}
+      guidelineNeverApproved={guidelineApproval.state === 'never_approved'}
       workspaceName={workspace.name}
       basics={{
         workspaceId,

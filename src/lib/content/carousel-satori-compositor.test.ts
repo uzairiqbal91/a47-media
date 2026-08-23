@@ -1,0 +1,261 @@
+// @vitest-environment node
+// jsdom is a separate realm: the typed array @vercel/og hands to sharp fails sharp's input check
+// (see hero-render.smoke.test.ts, which documents the same artifact). Production is plain Node.
+import { describe, expect, it } from 'vitest'
+import sharp from 'sharp'
+import {
+  composeSatoriCarouselSlide,
+  layoutSatoriSlideText,
+  resolveArchetypeRenderTheme,
+} from './carousel-satori-compositor'
+import { registerUploadedHeadingFont } from './carousel-satori-fonts'
+import { hasOverlayFont } from './overlay-text-layer'
+import type { CarouselRenderTheme } from './carousel-render-contract'
+import type { CarouselReferenceLayout, CarouselSlideArchetype, CarouselTextSlotContract } from './carousel-style-profile'
+
+const W = 540
+const H = 675
+
+const archetype = {
+  id: 'cover', role: 'cover', mediaMode: 'full_bleed', imageHeightPercent: 0, imageInsetPx: 0,
+  imageRadiusPx: 0, textAlign: 'left', contentTopGapPx: 16, backgroundTreatment: 'solid',
+  headingFamily: 'sans', headingWeight: 700, headingUppercase: false, headingSizePx: 40,
+  headingLineHeight: 1.1, bodyWeight: 500, gradientAnchorXPercent: 50, gradientAnchorYPercent: 100,
+  gradientRadiusPercent: 80, gradientOpacity: 0.5,
+  slots: {} as never, colors: { background: '#101418', foreground: '#ffffff', accent: '#4fd1b5' },
+} as unknown as CarouselSlideArchetype
+
+function slot(overrides: Partial<CarouselTextSlotContract> = {}): CarouselTextSlotContract {
+  return {
+    presence: 'required',
+    box: { x: 0.08, y: 0.62, width: 0.84, height: 0.2 },
+    align: 'left', verticalAlign: 'top',
+    targetLines: 2, minLines: 1, maxLines: 3, minWords: 1, maxWords: 40,
+    overflow: 'rewrite',
+    ...overrides,
+  } as CarouselTextSlotContract
+}
+
+const theme = { background: '#101418', foreground: '#ffffff', accent: '#4fd1b5' }
+
+describe('composeSatoriCarouselSlide', () => {
+  it('renders headline with a colored highlight run, body, and returns both composite and clean bg', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Why Gold Rises When the Dollar Falls', body: 'A five-decade inverse relationship.', highlightPhrase: 'Dollar Falls' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 } }),
+      theme, width: W, height: H,
+    })
+    const meta = await sharp(result.composite).metadata()
+    expect([meta.width, meta.height]).toEqual([W, H])
+    expect(result.metrics.headline!.lines).toBeGreaterThan(0)
+    expect(result.metrics.body!.lines).toBeGreaterThan(0)
+    expect(result.metrics.highlightRun).toBe('rendered')
+    // The clean background must NOT contain the text — composite and bg differ.
+    expect(Buffer.compare(result.composite, result.background)).not.toBe(0)
+  })
+
+  it('renders semantic emphasis runs accurately for centered headlines', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Gold and the Dollar', highlightPhrase: 'Dollar' },
+      archetype, headlineSlot: slot({
+        align: 'center',
+        colorSemantics: {
+          baseColor: '#ffffff', emphasisColor: '#e6bd32', emphasisMode: 'phrase',
+          confidence: 0.92, observedRuns: [],
+        },
+      }), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.highlightRun).toBe('rendered')
+    expect(result.metrics.colorsUsed).toMatchObject({
+      headlineBase: '#ffffff', headlineEmphasis: '#e6bd32',
+    })
+  })
+
+  it('shrinks then truncates copy that cannot fit the slot, and records it', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'An extremely long headline that keeps going well past any reasonable slot capacity for a single line' },
+      archetype, headlineSlot: slot({ maxLines: 1, targetLines: 1 }), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.headline!.truncated).toBe(true)
+    expect(result.metrics.headline!.fitScale).toBeLessThan(1)
+  })
+
+  it('composites a logo at measured aspect inside the detected reference slot', async () => {
+    const wideLogo = await sharp({ create: { width: 400, height: 80, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    const withLogo = await composeSatoriCarouselSlide({
+      slide: { headline: 'Headline' }, archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H, logo: wideLogo,
+      referenceLayout: {
+        logoSlot: { box: { x: 0.7, y: 0.08, width: 0.2, height: 0.08 }, confidence: 0.94 },
+        source: 'reconciled_component_analysis', confidence: 0.94, warnings: [],
+      },
+    })
+    // The detected slot is used, while the original 5:1 aspect remains intact inside it.
+    const raw = await sharp(withLogo.composite).raw().toBuffer({ resolveWithObject: true })
+    const px = (x: number, y: number) => {
+      const i = (y * raw.info.width + x) * raw.info.channels
+      return [raw.data[i], raw.data[i + 1], raw.data[i + 2]]
+    }
+    expect(px(400, 75)[0]).toBeGreaterThan(200)
+    expect(px(400, 75)[1]).toBeLessThan(80)
+    expect(px(400, 100)[0]).toBeLessThan(120)
+  })
+
+  it('places a text-free generated visual inside the detected media box', async () => {
+    const visual = await sharp({ create: { width: 300, height: 300, channels: 4, background: '#ff0000' } }).png().toBuffer()
+    const referenceLayout: CarouselReferenceLayout = {
+      mediaBox: { x: 0.1, y: 0.2, width: 0.5, height: 0.4 },
+      source: 'reconciled_component_analysis', confidence: 0.94, warnings: [],
+    }
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: '' },
+      archetype: { ...archetype, gradientOpacity: 0 } as CarouselSlideArchetype,
+      headlineSlot: slot({ presence: 'forbidden' }), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H, background: visual, referenceLayout,
+    })
+    const raw = await sharp(result.background).raw().toBuffer({ resolveWithObject: true })
+    const px = (x: number, y: number) => {
+      const i = (y * raw.info.width + x) * raw.info.channels
+      return [raw.data[i], raw.data[i + 1], raw.data[i + 2]]
+    }
+    expect(px(100, 180)[0]).toBeGreaterThan(220)
+    expect(px(20, 20)).toEqual([16, 20, 24])
+  })
+
+  it('empty copy renders background-only without throwing', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: '' }, archetype, headlineSlot: slot(), bodySlot: slot(),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.headline).toBeNull()
+    expect(result.metrics.body).toBeNull()
+    expect((await sharp(result.composite).metadata()).width).toBe(W)
+  })
+
+  it('corrects dark reference text on a dark rendered background', async () => {
+    const darkTypography = {
+      family: 'sans' as const,
+      sizePx: 40,
+      weight: 700,
+      lineHeight: 1.1,
+      letterSpacingEm: 0,
+      color: '#111111',
+    }
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Readable headline', body: 'Readable supporting copy.' },
+      archetype: { ...archetype, gradientOpacity: 0 } as CarouselSlideArchetype,
+      headlineSlot: slot({ typography: darkTypography }),
+      bodySlot: slot({
+        box: { x: 0.08, y: 0.84, width: 0.84, height: 0.12 },
+        typography: darkTypography,
+      }),
+      theme: { ...theme, background: '#050505' },
+      width: W,
+      height: H,
+    })
+
+    expect(result.metrics.colorsUsed).toMatchObject({
+      headlineRequested: '#111111',
+      headlineBase: '#ffffff',
+      headlineAdjusted: true,
+      bodyRequested: '#111111',
+      bodyBase: '#ffffff',
+      bodyAdjusted: true,
+    })
+    expect(result.metrics.colorsUsed.headlineContrast).toBeGreaterThanOrEqual(3)
+    expect(result.metrics.colorsUsed.bodyContrast).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('uses one archetype palette while preserving manually approved roles', () => {
+    const renderTheme = {
+      ...theme,
+      surface: '#202428', muted: '#777777', headingFont: 'Arial', bodyFont: 'Arial',
+      brandName: 'A47',
+    } as CarouselRenderTheme
+    expect(resolveArchetypeRenderTheme(renderTheme, archetype)).toMatchObject(archetype.colors!)
+    expect(resolveArchetypeRenderTheme({
+      ...renderTheme,
+      background: '#222222',
+      colorProvenance: { background: 'manual' },
+    }, archetype).background).toBe('#222222')
+  })
+})
+
+describe('U2 — brand fonts', () => {
+  it('condensed archetype typesets Bebas, sans body typesets Montserrat — recorded in fontsUsed', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Gold Explainer', body: 'Body copy.' },
+      archetype: { ...archetype, headingFamily: 'condensed_sans' } as never,
+      headlineSlot: slot(), bodySlot: slot({ box: { x: 0.08, y: 0.86, width: 0.84, height: 0.1 } }),
+      theme, width: W, height: H,
+    })
+    expect(result.metrics.fontsUsed.headline).toBe('Bebas Neue')
+    expect(result.metrics.fontsUsed.body).toBe('Montserrat')
+    expect(result.metrics.uploadedFont).toBe('absent')
+  })
+
+  it('an unusable uploaded font is REPORTED and falls back to the category face', async () => {
+    const result = await composeSatoriCarouselSlide({
+      slide: { headline: 'Gold Explainer' },
+      archetype, headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme: {
+        ...theme,
+        headingFontDataUrl: 'data:font/woff2;base64,AAAA',
+        headingFontResolvedName: 'ClientFace',
+        fontProvenance: { heading: { source: 'workspace_upload' } as never },
+      },
+      width: W, height: H,
+    })
+    expect(result.metrics.uploadedFont).toBe('unusable')
+    expect(result.metrics.fontsUsed.headline).toBe('Montserrat')
+  })
+
+  it('does not register bundled Newsreader-Variable into the shared overlay cache', async () => {
+    const dataUrl = `data:font/ttf;base64,${Buffer.alloc(32).toString('base64')}`
+    const result = registerUploadedHeadingFont(dataUrl, 'Newsreader', {
+      variable: true,
+      source: 'bundled',
+    })
+    expect(result).toEqual({ status: 'absent' })
+    expect(hasOverlayFont('Newsreader')).toBe(false)
+    const laidOut = await layoutSatoriSlideText({
+      slide: { headline: 'Serif Headline' },
+      archetype: { ...archetype, headingFamily: 'serif' } as never,
+      headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme: {
+        ...theme,
+        headingFontDataUrl: dataUrl,
+        headingFontResolvedName: 'Newsreader',
+        headingFontVariable: true,
+        fontProvenance: { heading: { source: 'bundled' } as never },
+      },
+      width: W, height: H,
+    })
+    expect(laidOut.metrics.uploadedFont).toBe('absent')
+    expect(laidOut.metrics.fontsUsed.headline).toBe('Montserrat')
+  })
+
+  it('a variable workspace upload is unusable and does not join the cache', () => {
+    const dataUrl = `data:font/ttf;base64,${Buffer.alloc(32).toString('base64')}`
+    const result = registerUploadedHeadingFont(dataUrl, 'ClientVariable', {
+      variable: true,
+      source: 'workspace_upload',
+    })
+    expect(result).toEqual({ status: 'unusable' })
+    expect(hasOverlayFont('ClientVariable')).toBe(false)
+  })
+
+  it('concurrent renders with different families do not corrupt the glyph cache (mutex)', async () => {
+    const render = (family: string) => composeSatoriCarouselSlide({
+      slide: { headline: 'Concurrent Render Test' },
+      archetype: { ...archetype, headingFamily: family } as never,
+      headlineSlot: slot(), bodySlot: slot({ presence: 'forbidden' }),
+      theme, width: W, height: H,
+    })
+    const results = await Promise.all([render('condensed_sans'), render('serif'), render('heavy_sans'), render('sans')])
+    expect(results).toHaveLength(4)
+    for (const r of results) expect(r.metrics.headline!.lines).toBeGreaterThan(0)
+  })
+})

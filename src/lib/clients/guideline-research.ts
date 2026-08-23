@@ -158,7 +158,7 @@ export function applyResearchSections(
  * `isConfirmed` is TRUE for every workspace whose operator has already reviewed §17 once — the
  * normal steady state). The merge then returns content identical to its input, the CAS still
  * succeeds, `version` still increments past `version_at_approval`, and the guideline lights the
- * "Edited since approval — re-approve to update the agent" banner over a zero-byte diff. A human
+ * "Recent changes are awaiting approval" banner over a zero-byte diff. A human
  * then re-approves nothing, which is exactly the false "completed" this route's own comment says
  * it exists to prevent.
  *

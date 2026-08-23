@@ -10,7 +10,10 @@ import type {
   CarouselStyleProfile,
   CarouselTextSlotContract,
 } from '@/lib/content/carousel-style-profile'
-import { resolveCarouselSlideTextSlots } from '@/lib/content/carousel-style-profile'
+import {
+  resolveCarouselReferenceEntry,
+  resolveCarouselSlideTextSlots,
+} from '@/lib/content/carousel-style-profile'
 
 const escapeHtml = (value: string): string =>
   value
@@ -31,6 +34,7 @@ function typographyStyle(
 ): string {
   const typography = slot.typography
   if (!typography) return ''
+  const textColor = slot.colorSemantics?.baseColor ?? typography.color
   const selectedHeading = 'A47SelectedHeading'
   const family = typography.family === 'condensed_sans'
     ? `${theme.headingFontCategory === 'condensed_sans' ? `${selectedHeading},` : ''}Arial Narrow,Arial Black,${cssString(theme.headingFont)}`
@@ -47,7 +51,7 @@ function typographyStyle(
     `font-weight:${typography.weight}`,
     `line-height:${typography.lineHeight}`,
     `letter-spacing:${typography.letterSpacingEm}em`,
-    ...(typography.color ? [`color:${typography.color}`] : []),
+    ...(textColor ? [`color:${textColor}`] : []),
   ].join(';')
 }
 
@@ -138,8 +142,14 @@ function signatureDivider(theme: CarouselRenderTheme, profile: CarouselStyleProf
   return `<div class="signature-divider" aria-label="${escapeHtml(theme.brandName)}"><i></i>${mark}<i></i></div>`
 }
 
-function highlightedHeadline(slide: CarouselRenderSlide, profile: CarouselStyleProfile): string {
+function highlightedHeadline(
+  slide: CarouselRenderSlide,
+  profile: CarouselStyleProfile,
+  slot?: CarouselTextSlotContract,
+): string {
   if (profile.heading.highlightMode === 'none') return escapeHtml(slide.headline)
+  const emphasisColor = slot?.colorSemantics?.emphasisColor
+  const emphasisStyle = emphasisColor ? ` style="color:${emphasisColor}"` : ''
   if (slide.highlightPhrase) {
     const index = slide.headline.toLocaleLowerCase().lastIndexOf(slide.highlightPhrase.toLocaleLowerCase())
     if (index >= 0) {
@@ -147,16 +157,17 @@ function highlightedHeadline(slide: CarouselRenderSlide, profile: CarouselStyleP
       const highlighted = slide.headline.slice(index, index + slide.highlightPhrase.length)
       const after = slide.headline.slice(index + slide.highlightPhrase.length)
       const lineClass = before.trim() && !after.trim() ? ' headline-highlight-line' : ''
-      return `${escapeHtml(before)}<span class="headline-highlight${lineClass}">${escapeHtml(highlighted)}</span>${escapeHtml(after)}`
+      return `${escapeHtml(before)}<span class="headline-highlight${lineClass}"${emphasisStyle}>${escapeHtml(highlighted)}</span>${escapeHtml(after)}`
     }
   }
+  if (slot?.colorSemantics?.emphasisColor) return escapeHtml(slide.headline)
   const words = slide.headline.split(/\s+/).filter(Boolean)
   if (words.length < 3) {
     return escapeHtml(slide.headline)
   }
   const highlightCount = Math.min(4, Math.max(2, Math.ceil(words.length * 0.38)))
   const splitAt = words.length - highlightCount
-  return `${escapeHtml(words.slice(0, splitAt).join(' '))} <span class="headline-highlight">${escapeHtml(words.slice(splitAt).join(' '))}</span>`
+  return `${escapeHtml(words.slice(0, splitAt).join(' '))} <span class="headline-highlight"${emphasisStyle}>${escapeHtml(words.slice(splitAt).join(' '))}</span>`
 }
 
 function cover(
@@ -169,7 +180,7 @@ function cover(
   const decorations = referenceDecorations(slide, theme, referenceLayout)
   if (referenceLayout) {
     const headline = archetype.slots.headline.presence !== 'forbidden' && slide.headline
-      ? `<div class="slot slot-headline" data-slot="headline" ${slotAttributes(archetype.slots.headline)}><h1 style="${typographyStyle(archetype.slots.headline, theme, 'headline')}">${highlightedHeadline(slide, profile)}</h1></div>`
+      ? `<div class="slot slot-headline" data-slot="headline" ${slotAttributes(archetype.slots.headline)}><h1 style="${typographyStyle(archetype.slots.headline, theme, 'headline')}">${highlightedHeadline(slide, profile, archetype.slots.headline)}</h1></div>`
       : ''
     const body = archetype.slots.body.presence !== 'forbidden' && slide.body
       ? `<div class="slot slot-body" data-slot="body" ${slotAttributes(archetype.slots.body)}><p class="cover-body" style="${typographyStyle(archetype.slots.body, theme, 'body')}">${escapeHtml(slide.body)}</p></div>`
@@ -188,7 +199,7 @@ function cover(
     <div class="cover-shade"></div>
     <main class="cover-main fit" data-text-align="${profile.cover.textAlign}" data-copy-anchor="${profile.cover.copyBlockAnchor}">
       ${profile.cover.showEyebrow && slide.eyebrow ? `<p class="eyebrow">${escapeHtml(slide.eyebrow)}</p>` : ''}
-      <h1>${highlightedHeadline(slide, profile)}</h1>
+      <h1>${highlightedHeadline(slide, profile, archetype.slots.headline)}</h1>
       ${slide.body ? `<p class="cover-body">${escapeHtml(slide.body)}</p>` : ''}
     </main>
     ${signatureDivider(theme, profile)}
@@ -231,7 +242,7 @@ function imageExplainer(
   referenceLayout?: CarouselReferenceLayout,
 ): string {
   const headline = archetype.slots.headline.presence !== 'forbidden' && slide.headline
-    ? `<div class="slot slot-headline" data-slot="headline" ${slotAttributes(archetype.slots.headline)}><h1 style="${typographyStyle(archetype.slots.headline, theme, 'headline')}">${highlightedHeadline(slide, profile)}</h1></div>`
+    ? `<div class="slot slot-headline" data-slot="headline" ${slotAttributes(archetype.slots.headline)}><h1 style="${typographyStyle(archetype.slots.headline, theme, 'headline')}">${highlightedHeadline(slide, profile, archetype.slots.headline)}</h1></div>`
     : ''
   const body = archetype.slots.body.presence !== 'forbidden' && slide.body
     ? `<div class="slot slot-body" data-slot="body" ${slotAttributes(archetype.slots.body)}><p class="middle-body" style="${typographyStyle(archetype.slots.body, theme, 'body')}">${escapeHtml(slide.body)}</p></div>`
@@ -253,11 +264,7 @@ export function buildCarouselSlideHtml(input: CarouselRenderInput, slide: Carous
   const baseStyleProfile = input.styleProfile
   const resolvedSlots = resolveCarouselSlideTextSlots(baseStyleProfile, slide)
   const baseArchetype = resolvedSlots.archetype
-  const referenceLayout = baseStyleProfile.referenceSequence.find(
-    (entry) =>
-      entry.position === slide.position &&
-      entry.archetypeId === baseArchetype.id,
-  )?.layout
+  const referenceLayout = resolveCarouselReferenceEntry(baseStyleProfile, slide)?.layout
   const archetype: CarouselSlideArchetype = referenceLayout
     ? {
         ...baseArchetype,

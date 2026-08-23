@@ -29,8 +29,26 @@ can confirm without client involvement — the steps below are the same either w
    ships** its enforcement loop. Until a version is confirmed those two rules have nothing to
    enforce, whatever the enforcement code does.
 
-Confirming **never gates anything** (R3): promotion, unlock and generation do not wait on it. An
+Confirming does not gate **promotion, unlock or generation** (R3): none of them wait on it, and an
 unconfirmed client generates on house defaults — a real answer, just not the client's.
+
+> **Corrected 2026-08-21.** This section used to say confirming "**never gates anything**". That is
+> no longer true, and had already stopped being true twice over:
+>
+> - **The structure checker.** A `complete` confirmation populates `articleRequirements`, which arms
+>   a per-article validate → repair → re-validate arm. On 2026-08-17 that arm's terminal throws
+>   destroyed three of one client's finished articles. ENG-326 (PR #596) removed the throws — every
+>   path now records a status and saves the piece — but the arm is still switched on by confirming.
+> - **The article word band** (§15 U9, extended by ENG-317 / PR #624). Confirming a min/max band
+>   arms a length check whose violation deterministically mints a `violated` verdict
+>   (`src/lib/content/guideline-check-pass.ts` returns `violated` on any length violation, before
+>   the prose judge is consulted, and the muted-rule mechanism cannot suppress it).
+>
+> Be precise about the tense: the **block** on that verdict is not shipped — PR #586 is closed for
+> replan — and the check itself runs on almost no output yet (ENG-371). So today a confirmed band
+> **marks** the piece; it **holds** it once the block ships. The card states exactly this to the
+> operator at the moment of confirming, and asks for a second, separate acknowledgment before
+> arming a client's first band.
 
 ## The one rule: the pre-fill is a suggestion, not an answer
 
@@ -119,6 +137,24 @@ where w.archived_at is null
   and w.onboarding_status = 'onboarded'
 order by constraints_state, w.name;
 ```
+
+> **Scope note, added 2026-08-21.** This query still answers its own question correctly — "is this
+> workspace's promoted version confirmed, yes or no" — and its five-column predicate is right: a
+> partial row resolves to house defaults for the writer, so it must here too.
+>
+> What has gone stale is the **question**, in two ways:
+>
+> - It cannot distinguish `legacy` coverage from `complete`. That is the distinction the 2026-08-17
+>   incident turned on: a legacy confirmation is non-null and **not** armed, because the five
+>   migrated fields are NULL. Reading this query's `confirmed` as "armed" is exactly the mistake
+>   that made the blast radius invisible. Add the migrated columns to tell them apart.
+> - It cannot say which workspaces have a **word band** armed. Add `writer_article_min_words` /
+>   `writer_article_max_words` when that is the question.
+>
+> Do **not** fold either group into the `confirmed` predicate above. The band is read as its own
+> group on purpose, and `writer_target_article_words` is deliberately not a confirmation column at
+> all (`COLUMNS_NOT_WRITTEN_BY_CONFIRMATION`) — writing it under the confirmation's attribution
+> would make an unconfirmed lens read as confirmed.
 
 `house_defaults` rows are the work queue for this runbook. `no_promoted_lens` rows need a master
 lens generated and promoted first — that is lens onboarding, not this runbook — and confirming is

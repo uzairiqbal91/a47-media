@@ -81,6 +81,21 @@ export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
    * paragraph — has no corpus and so no false-positive rate to inherit. That argument stood, and
    * these four became the enforcement candidate.
    *
+   * ⚠ THAT ARGUMENT WAS FALSIFIED ON 2026-08-21 (ENG-377). A counting rule has no LEARNED corpus,
+   * but it inherits the false-positive rate of the primitive it counts over. `splitSentences` used
+   * to end a sentence only where the terminator was followed by whitespace, so a house style that
+   * puts a citation marker after the full stop had several compliant sentences measured as one long
+   * violation — and the live rewriter edited real client prose on that measurement.
+   *
+   * THAT PARTICULAR DEFECT IS FIXED (ENG-377, 2026-08-22): the splitter now consumes a superscript
+   * marker run as part of its closing-delimiter run, measured across production first
+   * (`docs/analysis/2026-08-22-eng377-splitter-before-after.md`). THE GENERAL POINT STANDS AND IS
+   * WHY THIS NOTE REMAINS — what was falsified is the CLASS of argument, not one splitter bug. A
+   * counting rule is exactly as trustworthy as the unit it counts, and the next wrong boundary buys
+   * the same wrong edits. The withdrawal below still stands on its own reasoning; this records that
+   * the argument FOR the exemption does not hold either. See
+   * `docs/solutions/conventions/an-instrument-and-the-actor-it-triggers-must-not-share-the-primitive-that-can-be-wrong.md`.
+   *
    * The exemption was withdrawn because THIS list controls routing into the span-rewriter, and
    * that path could not deliver: `lens-paragraph-too-long` is not containable in one sentence
    * span, the forbid rules are inert at house defaults, and the rewriter had no limit in its

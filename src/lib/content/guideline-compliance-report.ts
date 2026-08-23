@@ -82,6 +82,30 @@ export interface GuidelineWorkspaceReport {
   repairedToCompliant: number
   /** Repairs excluded from the block rate because the repair CALL failed, not the piece. */
   repairTruncated: number
+  /**
+   * ─── The word band (ENG-327), counted apart from the block rate on purpose ───
+   *
+   * A band miss WARNS since 2026-08-22; it does not refuse. So it is deliberately absent from
+   * `violated`, from `blockRate` and from `rules` — folding an advisory measure into the refusal
+   * rate is exactly what made MENA Fintech read 75% blocked on three pieces the judge passed
+   * `compliant`, and it is the number ENG-313's enforcement decision turns on.
+   *
+   * Counted over every judged row, not only blocked ones — a piece can be over the cap with a
+   * clean verdict, which is now the ordinary case.
+   */
+  lengthFlagged: number
+  /** Over and under are split: they call for OPPOSITE corrections and cancel out if pooled. */
+  lengthOver: number
+  lengthUnder: number
+  /**
+   * The largest single overshoot and undershoot, in words. `null` when nothing missed that way.
+   *
+   * A count alone cannot tell "three pieces ran 5 words long" from "three ran 350 words long", and
+   * those are a rounding error and a broken brief respectively — which is the question ENG-317 asks
+   * of this data ("is 600–800 too tight for this client?").
+   */
+  worstOverBy: number | null
+  worstUnderBy: number | null
   rules: GuidelineRuleCount[]
   /** What operators said about the blocks they cleared. Empty when nobody cleared anything. */
   dispositions: Record<OverrideDisposition, number>
@@ -228,6 +252,11 @@ export function buildGuidelineReport(
     let gateDisabled = 0
     let repairedToCompliant = 0
     let repairTruncated = 0
+    let lengthFlagged = 0
+    let lengthOver = 0
+    let lengthUnder = 0
+    let worstOverBy = 0
+    let worstUnderBy = 0
     const ruleBlocks = new Map<string, { category: StrictGuidelineCategory | null; blocked: number }>()
     const unenforced = new Set<string>()
 
@@ -240,6 +269,28 @@ export function buildGuidelineReport(
         continue
       }
       for (const line of row.guideline_check?.unenforcedCountable ?? []) unenforced.add(line)
+
+      // ─── The word band, counted on EVERY judged row (ENG-327) ───
+      //
+      // Outside the verdict switch below on purpose, and this is the load-bearing detail. Since
+      // 2026-08-22 a band miss does not block, so counting it only under `case 'violated'` would
+      // count almost none of them — and a piece can equally be over the cap with a clean judge
+      // verdict, or inside the band and blocked on prose. Those are independent facts and the
+      // report has to keep them independent.
+      //
+      // Over and under are separated because they call for OPPOSITE corrections: a workspace
+      // running long wants a tighter target, one running short wants a longer brief. Pooled, they
+      // cancel out and read as a band that fits.
+      for (const lv of row.guideline_check?.lengthViolations ?? []) {
+        lengthFlagged += 1
+        if (lv.code === 'article_words_over') {
+          lengthOver += 1
+          worstOverBy = Math.max(worstOverBy, lv.actual - lv.max)
+        } else {
+          lengthUnder += 1
+          worstUnderBy = Math.max(worstUnderBy, lv.min - lv.actual)
+        }
+      }
 
       const repair = row.guideline_check?.repair
       if (repair?.outcome === 'truncated') repairTruncated += 1
@@ -294,6 +345,13 @@ export function buildGuidelineReport(
       gateDisabledShare: total === 0 ? null : gateDisabled / total,
       repairedToCompliant,
       repairTruncated,
+      lengthFlagged,
+      lengthOver,
+      lengthUnder,
+      // NULL, never 0 — "no piece missed the cap" and "the worst miss was 0 words" are different
+      // facts, and 0 would read as the second.
+      worstOverBy: lengthOver === 0 ? null : worstOverBy,
+      worstUnderBy: lengthUnder === 0 ? null : worstUnderBy,
       rules: Array.from(ruleBlocks.entries())
         .map(([rule, { category, blocked }]) => {
           const blockRate = measured === 0 ? 0 : blocked / measured

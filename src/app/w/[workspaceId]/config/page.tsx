@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import type { AgentConfig } from '@/lib/workspace/workspace-types'
 import { GrowingTextarea } from '@/components/ui/growing-textarea'
 import { ChatPreferencesPanel } from '@/components/workspace/ChatPreferencesPanel'
+import { CUSTOM_INSTRUCTIONS_SCOPE_NOTE } from '@/lib/clients/brand-setup-copy'
 
 const FORMAT_OPTIONS = [
   { value: 'carousel', label: 'Carousel' },
@@ -186,6 +187,15 @@ export default function WorkspaceConfigPage() {
             {config.customInstructions?.length ?? 0}/2000
           </span>
         </div>
+        {/* ENG-367 · R8 — this is the only field on either tab literally named "instructions", and
+            it reaches the chat turn alone (`buildAgentSystemPrompt`); the article pipeline never
+            reads it. The Daman capture found three rules about article prose sitting in here.
+            The pointer names the workspace's own Brand tab rather than Mission Control, which
+            hard-redirects a non-staff viewer — so one sentence is true for every reader and no
+            actor fork is needed. */}
+        <p className="font-sans text-xs text-muted-foreground mt-2">
+          {CUSTOM_INSTRUCTIONS_SCOPE_NOTE}
+        </p>
       </section>
 
       <ChatPreferencesPanel workspaceId={workspace.id} />

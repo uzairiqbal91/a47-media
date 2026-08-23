@@ -1,12 +1,17 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import puppeteer from 'puppeteer'
+import {
+  composeSatoriCarouselSlide,
+  layoutSatoriSlideText,
+  resolveArchetypeRenderTheme,
+} from '@/lib/content/carousel-satori-compositor'
+import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
 import sharp from 'sharp'
-import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
+import { generateGraphicImage, type GraphicModel } from '@/lib/ai/generate-graphic-image'
+import { CAROUSEL_AI_MAX_CONCURRENCY } from '@/lib/content/carousel-ai-models'
 import { isSeedreamConfigured } from '@/lib/ai/seedream'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { loadWorkspaceFont, type WorkspaceResolvedFont } from '@/lib/brand/workspace-font'
 import { onContentEdited } from '@/lib/compliance/gate'
-import { buildCarouselSlideHtml } from '@/lib/content/carousel-html'
 import {
   headingFontRequestForCategory,
   loadApprovedCarouselFont,
@@ -44,6 +49,7 @@ import {
 } from '@/lib/content/carousel-render-contract'
 import { applyManualColorOverrides, resolveCarouselTheme } from '@/lib/content/carousel-theme'
 import {
+  resolveCarouselReferenceEntry,
   resolveCarouselSlideTextSlots,
   resolveCarouselStyleProfile,
   type CarouselArchetypeRole,
@@ -125,6 +131,9 @@ export interface RenderHtmlCarouselResult {
   }>
   qa?: CarouselQaSummary
   qaSnapshot?: CarouselQaSnapshot
+  /** Per-slide metrics incl. backgroundUrl/fontsUsed — the variant record must carry these for
+   *  the Canva export (U4 reads variant.renderMetadata.layout_metrics). */
+  layoutMetrics?: CarouselLayoutMetric[]
   error?: string
 }
 
@@ -153,6 +162,15 @@ interface CarouselLayoutMetric {
   copyFitStatus: 'pass' | 'rewrite_failed' | 'blocked'
   copyFitReasons: CarouselCopyFitReason[]
   copyRewriteAttempts: number
+  /** Clean text-free background persisted per slide — the Canva export's media layer (plan U4). */
+  backgroundUrl?: string
+  fontsUsed?: { headline: string | null; body: string | null }
+  uploadedFont?: 'used' | 'unusable' | 'absent'
+  colorsUsed?: {
+    headlineBase: string | null
+    headlineEmphasis: string | null
+    bodyBase: string | null
+  }
 }
 
 function workspaceProvenance(font: WorkspaceResolvedFont): CarouselFontProvenance {
@@ -253,10 +271,10 @@ function sourceNames(sources: unknown): string {
     .join(' · ')
 }
 
-async function loadBrandMarkUrl(
+async function loadBrandMark(
   workspaceId: string | null,
   serviceClient: SupabaseClient,
-): Promise<string | undefined> {
+): Promise<{ signedUrl: string; storagePath: string } | undefined> {
   if (!workspaceId) return undefined
   try {
     const { data } = await serviceClient
@@ -273,7 +291,7 @@ async function loadBrandMarkUrl(
     const { data: signed } = await serviceClient.storage
       .from(BRAND_KIT_BUCKET)
       .createSignedUrl(storagePath, 3600)
-    return signed?.signedUrl || undefined
+    return signed?.signedUrl ? { signedUrl: signed.signedUrl, storagePath } : undefined
   } catch {
     return undefined
   }
@@ -307,6 +325,8 @@ async function resolveAiAsset(params: {
   brandContext: string
   referenceImageUrls: string[]
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
+  model?: GraphicModel
+  fallbackModels?: GraphicModel[]
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   const prompt = buildAiImagePrompt(params)
   if (process.env.OPENROUTER_API_KEY || isSeedreamConfigured()) {
@@ -317,6 +337,8 @@ async function resolveAiAsset(params: {
         seedreamSize: '2K',
         referenceImageUrls: params.referenceImageUrls.length ? params.referenceImageUrls : undefined,
         budgetMs: 150_000,
+        ...(params.model ? { model: params.model } : {}),
+        ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
       })
       const png = await sharp(generated.bytes)
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
@@ -400,7 +422,20 @@ export async function loadHtmlCarouselContext(
   runId: string,
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
-  options: { assetResolution?: 'full' | 'stored_only' } = {},
+  options: {
+    assetResolution?: 'full' | 'stored_only'
+    /**
+     * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes 'seedream':
+     * these images are only CONTENT REFERENCES fed into Seedream Pro's whole-slide manifest, and
+     * the auto ladder's GPT-Image-2 first rung burned ~45s per slide timing out (measured live
+     * 2026-08-14, 5/5 attempts, ~⅓ of total render time) for text-free imagery where GPT's
+     * lettering strength buys nothing. Omitted → the shared auto ladder, unchanged for the
+     * legacy HTML path, whose composites use these images directly.
+     */
+    contentAssetModel?: GraphicModel
+    /** Ordered provider fallbacks that keep producing only the text-free content layer. */
+    contentAssetFallbackModels?: GraphicModel[]
+  } = {},
 ): Promise<HtmlCarouselContext | null> {
   const [{ data: contentOutput }, { data: run }] = await Promise.all([
     serviceClient
@@ -472,6 +507,7 @@ export async function loadHtmlCarouselContext(
   } catch (error) {
     console.warn('[html-carousel] font resolution unavailable:', error)
   }
+  const brandMark = await loadBrandMark(workspaceId, serviceClient)
   const theme: CarouselRenderTheme = applyManualColorOverrides({
     ...baseTheme,
     ...(styleProfile.colors ?? {}),
@@ -497,16 +533,18 @@ export async function loadHtmlCarouselContext(
     accentFontWeight: fontFaces.accent?.weight,
     accentFontVariable: fontFaces.accent?.variable,
     fontProvenance: resolvedFonts,
-    brandMarkUrl: await loadBrandMarkUrl(workspaceId, serviceClient),
+    brandMarkUrl: brandMark?.signedUrl,
+    brandMarkStoragePath: brandMark?.storagePath,
   }, brand.colorOverrides)
   const verifiedSources = normalizeSources(news.sources)
   const sourceLine = sourceNames(news.sources)
   const slideDrafts: CarouselRenderSlide[] = storedSlides.map((slide, index) => {
     const content = slide.content ?? {}
     const kind = carouselSlideKindForPosition(index + 1, storedSlides.length)
-    const referenceLayout = styleProfile.referenceSequence.find(
-      (entry) => entry.position === index + 1,
-    )?.layout
+    const referenceLayout = resolveCarouselReferenceEntry(styleProfile, {
+      position: index + 1,
+      kind,
+    })?.layout
     const dateBadge = referenceLayout?.dateBadge
     const sourceDate = text(news.date) || verifiedSources.find((source) => source.published_date)?.published_date
     return {
@@ -663,9 +701,11 @@ export async function loadHtmlCarouselContext(
   }))
 
   const unresolvedSlides = slideDrafts.filter((slide) => !realAssetsByPosition.has(slide.position))
-  // Image generation is provider-heavy. Serial fallback avoids several missing slides competing
-  // for the same OpenRouter capacity and timing out together.
-  const aiAssets = await mapWithConcurrency(unresolvedSlides, 1, async (slide) => {
+  // Explicit models (gpt-image-2 on the layered path, seedream on ai_reference) use the shared
+  // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
+  // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
+  const assetConcurrency = options.contentAssetModel ? CAROUSEL_AI_MAX_CONCURRENCY : 1
+  const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide) => {
     const fallbackReason: CarouselRenderSlide['asset']['reasonCode'] =
       realImageCandidates.length < slide.position
         ? 'research_source_limit_exhausted'
@@ -683,6 +723,8 @@ export async function loadHtmlCarouselContext(
       brandContext: brand.paletteDirective,
       referenceImageUrls: brand.referenceImageUrls,
       fallbackReason,
+      model: options.contentAssetModel,
+      fallbackModels: options.contentAssetFallbackModels,
     })
   })
   const aiAssetsByPosition = new Map(unresolvedSlides.map((slide, index) => [
@@ -816,7 +858,9 @@ async function saveSlideUrls(
         status: candidate.status,
       })),
     },
-    asset_decisions: context.input.slides.map((slide) => ({
+    asset_decisions: context.input.slides.map((slide) => {
+      const referenceEntry = resolveCarouselReferenceEntry(context.input.styleProfile, slide)
+      return {
       position: slide.position,
       asset_type: slide.asset.assetType,
       reason_code: slide.asset.reasonCode,
@@ -833,12 +877,9 @@ async function saveSlideUrls(
       style_archetype_id: slide.styleArchetypeId,
       style_archetype_role: slide.styleArchetypeRole,
       style_archetype_reason: slide.styleArchetypeReason,
-      reference_position: context.input.styleProfile.referenceCount === context.input.slides.length
-        ? slide.position
-        : undefined,
-      reference_archetype: context.input.styleProfile.referenceSequence.find(
-        (entry) => entry.position === slide.position,
-      )?.archetypeId,
+      reference_position: referenceEntry?.position,
+      reference_archetype: referenceEntry?.archetypeId,
+      reference_slide_class: referenceEntry?.slideClass,
       media_mode: context.input.styleProfile.slideArchetypes.find(
         (entry) => entry.id === slide.styleArchetypeId,
       )?.mediaMode,
@@ -852,7 +893,8 @@ async function saveSlideUrls(
       palette_source: context.input.styleProfile.slideArchetypes.find(
         (entry) => entry.id === slide.styleArchetypeId,
       )?.colors ? 'archetype' : 'global',
-    })),
+      }
+    }),
   }
   const qaSnapshot = buildCarouselQaSnapshot({
     runId: context.input.runId,
@@ -877,27 +919,41 @@ export async function renderHtmlCarouselForRun(
   serviceClient: SupabaseClient,
   expectedWorkspaceId?: string | null,
 ): Promise<RenderHtmlCarouselResult> {
-  const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId)
+  // Layered-path backgrounds are TEXT-FREE fields that later carry satori-drawn typography, so
+  // GPT Image 2 gets its measured foreground budget; Seedream is an availability fallback for the
+  // same TEXT-FREE layer. Satori still owns typography, so provider fallback cannot bake in copy.
+  const context = await loadHtmlCarouselContext(runId, serviceClient, expectedWorkspaceId, {
+    contentAssetModel: 'gpt-image-2',
+    contentAssetFallbackModels: ['seedream'],
+  })
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
   }
 
   const urls = new Array<string>(context.input.slides.length).fill('')
   const layoutMetrics: CarouselLayoutMetric[] = []
-  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null
   let qaSnapshot: CarouselQaSnapshot | undefined
   try {
-    browser = await puppeteer.launch({ headless: true })
-    const page = await browser.newPage()
-    await page.setViewport({
-      width: context.input.width,
-      height: context.input.height,
-      deviceScaleFactor: 1,
-    })
+    // Satori compositor (plan U3): layers rendered in-process — no browser, identical locally and
+    // on Vercel. The measurement loop below keeps the SAME copy-fit contract the browser produced.
+    const theme = context.input.theme
+    let logo: Buffer | undefined
+    if (theme.brandMarkUrl) {
+      const downloadedLogo = await downloadImageAsBase64(theme.brandMarkUrl).catch(() => null)
+      if (downloadedLogo) logo = Buffer.from(downloadedLogo.base64, 'base64')
+    }
+    const backgroundBufferFor = async (candidate: { resolvedImageUrl?: string }): Promise<Buffer | undefined> => {
+      const url = candidate.resolvedImageUrl
+      if (!url) return undefined
+      if (url.startsWith('data:')) return Buffer.from(url.slice(url.indexOf(',') + 1), 'base64')
+      const downloaded = await downloadImageAsBase64(url).catch(() => null)
+      return downloaded ? Buffer.from(downloaded.base64, 'base64') : undefined
+    }
 
     for (let index = 0; index < context.input.slides.length; index++) {
       const slide = context.input.slides[index]
       const copySlots = resolveCarouselSlideTextSlots(context.input.styleProfile, slide)
+      const slideTheme = resolveArchetypeRenderTheme(theme, copySlots.archetype)
       const normalized = normalizeCarouselCopyForSlots(slide, context.input.styleProfile)
       if (normalized.changed) {
         Object.assign(slide, {
@@ -923,46 +979,46 @@ export async function renderHtmlCarouselForRun(
         'position' | 'copyFitStatus' | 'copyFitReasons' | 'copyRewriteAttempts'
       >
 
+      const slideBackground = await backgroundBufferFor(slide)
+      const referenceLayout = resolveCarouselReferenceEntry(context.input.styleProfile, slide)?.layout
+      const composeParams = () => ({
+        slide: {
+          headline: slide.headline,
+          body: slide.body,
+          highlightPhrase: slide.highlightPhrase,
+          eyebrow: slide.eyebrow,
+        },
+        archetype: copySlots.archetype,
+        headlineSlot: copySlots.headline,
+        bodySlot: copySlots.body,
+        theme: slideTheme,
+        width: context.input.width,
+        height: context.input.height,
+        background: slideBackground,
+        logo,
+        referenceLayout,
+      })
       while (true) {
-        const html = buildCarouselSlideHtml(context.input, slide)
-        await page.setContent(html, { waitUntil: 'load' })
-        await page.waitForFunction(() => document.documentElement.dataset.renderReady === 'true')
-        metric = await page.evaluate(() => {
-          const lineCount = (selector: string): number => {
-            const element = document.querySelector(selector)
-            if (!element) return 0
-            const range = document.createRange()
-            range.selectNodeContents(element)
-            const tops: number[] = []
-            for (const rect of Array.from(range.getClientRects())) {
-              if (rect.width <= 0 || rect.height <= 0) continue
-              const top = Math.round(rect.top)
-              if (!tops.some((value) => Math.abs(value - top) <= 2)) tops.push(top)
-            }
-            return tops.length
-          }
-          let slotMetrics: CarouselLayoutMetric['slotMetrics']
-          try {
-            slotMetrics = JSON.parse(document.documentElement.dataset.slotMetrics || '{}')
-          } catch {
-            slotMetrics = undefined
-          }
-          return {
-            headingFontLoaded: document.documentElement.dataset.headingFontLoaded === 'true',
-            bodyFontLoaded: document.documentElement.dataset.bodyFontLoaded === 'true',
-            bodyBoldFontLoaded: document.documentElement.dataset.bodyBoldFontLoaded === 'true',
-            accentFontLoaded: document.documentElement.dataset.accentFontLoaded === 'true',
-            headlineSize: Number(document.documentElement.dataset.headlineSize || '0'),
-            supportingSize: Number(document.documentElement.dataset.supportingSize || '0'),
-            fitScale: Number(document.documentElement.dataset.fit || '1'),
-            headlineAnchorOffset: Number(document.documentElement.dataset.headlineAnchorOffset || '0'),
-            headlineLines: lineCount('main h1'),
-            bodyLines: lineCount('.middle-body, .cover-body, .body-card p'),
-            headlineOverflow: slotMetrics?.headline?.overflow ?? false,
-            bodyOverflow: slotMetrics?.body?.overflow ?? false,
-            slotMetrics,
-          }
-        })
+        const laidOut = await layoutSatoriSlideText(composeParams())
+        const rendered = laidOut.metrics
+        metric = {
+          headingFontLoaded: rendered.uploadedFont !== 'unusable',
+          bodyFontLoaded: true,
+          bodyBoldFontLoaded: true,
+          accentFontLoaded: true,
+          headlineSize: rendered.headline?.fontSizePx ?? 0,
+          supportingSize: rendered.body?.fontSizePx ?? 0,
+          fitScale: Math.min(rendered.headline?.fitScale ?? 1, rendered.body?.fitScale ?? 1),
+          headlineAnchorOffset: 0,
+          headlineLines: rendered.headline?.lines ?? 0,
+          bodyLines: rendered.body?.lines ?? 0,
+          headlineOverflow: rendered.headline?.truncated ?? false,
+          bodyOverflow: rendered.body?.truncated ?? false,
+          slotMetrics: undefined,
+          fontsUsed: rendered.fontsUsed,
+          uploadedFont: rendered.uploadedFont,
+          colorsUsed: rendered.colorsUsed,
+        }
 
         const siblingSlides = context.input.slides.filter((candidate) => candidate.position !== slide.position)
         const verdict = evaluateCarouselCopyFit(
@@ -1046,8 +1102,26 @@ export async function renderHtmlCarouselForRun(
         await saveSlideUrls(context, urls, serviceClient, layoutMetrics.filter(Boolean), 'rendering')
         continue
       }
-      const png = await page.screenshot({ type: 'png', fullPage: false })
-      const path = `Graphic/${runId}/html-slide-${index + 1}-${Date.now()}.png`
+      const compose = await composeSatoriCarouselSlide(composeParams())
+      layoutMetrics[index] = {
+        ...layoutMetrics[index],
+        fontsUsed: compose.metrics.fontsUsed,
+        uploadedFont: compose.metrics.uploadedFont,
+        colorsUsed: compose.metrics.colorsUsed,
+      }
+      const stamp = Date.now()
+      // U4 contract: persist the CLEAN background beside the composite so the Canva export ships a
+      // text-free media layer instead of the flattened fallback. Best-effort — a bg upload failure
+      // degrades the export, never the render.
+      const bgPath = `Graphic/${runId}/html-slide-${index + 1}-bg-${stamp}.png`
+      const { error: bgError } = await serviceClient.storage.from('A47').upload(bgPath, compose.background, {
+        contentType: 'image/png',
+        upsert: true,
+      })
+      if (bgError) console.warn(`[html-carousel] slide ${index + 1} clean-bg upload failed:`, bgError.message)
+      else layoutMetrics[index].backgroundUrl = serviceClient.storage.from('A47').getPublicUrl(bgPath).data.publicUrl
+      const png = compose.composite
+      const path = `Graphic/${runId}/html-slide-${index + 1}-${stamp}.png`
       const { error } = await serviceClient.storage.from('A47').upload(path, png, {
         contentType: 'image/png',
         upsert: true,
@@ -1070,8 +1144,6 @@ export async function renderHtmlCarouselForRun(
       console.error('[html-carousel] failed to persist render failure snapshot:', snapshotError)
     }
     throw error
-  } finally {
-    if (browser) await browser.close()
   }
 
   try {
@@ -1085,6 +1157,7 @@ export async function renderHtmlCarouselForRun(
     ok,
     rendered: urls.filter(Boolean).length,
     total: urls.length,
+    layoutMetrics: layoutMetrics.filter(Boolean),
     // POSITION-ALIGNED, gaps included. A slide whose copy is `blocked` never sets `urls[index]`, so
     // compacting here silently renumbered everything after it: `regenerate-slide` returns
     // `imageUrls[slideIndex]` and the panel maps `imageUrls[index]` onto its items, so a 5-slide

@@ -1,12 +1,60 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildCarouselAiGuidanceContract,
+  buildCarouselAiRawReferencePrompt,
   buildCarouselAiReferencePrompt,
+  CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from '@/lib/content/carousel-style-profile'
 
 describe('AI-reference carousel prompt', () => {
+  it('builds a raw prompt that separates style facts from article content without scan geometry', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: {
+        runId: 'run-raw',
+        contentOutputId: 'output-raw',
+        width: 1080,
+        height: 1350,
+        slides: [{ position: 1 }, { position: 2 }, { position: 3 }],
+        theme: {
+          brandName: 'Daman Markets',
+          background: '#0a2768',
+          foreground: '#ffffff',
+          accent: '#e6bd32',
+          headingFont: 'sans',
+          bodyFont: 'sans',
+        },
+      } as never,
+      slide: {
+        position: 1,
+        kind: 'cover',
+        headline: 'A new verified headline',
+        body: 'The current article summary.',
+        asset: { assetType: 'real_photo', reasonCode: 'matched' },
+      } as never,
+      manifest: {
+        version: 1,
+        slidePosition: 1,
+        entries: [
+          { role: 'style', url: 'https://storage.example/style.png' },
+          { role: 'content', url: 'https://news.example/photo.jpg' },
+          { role: 'logo', url: 'https://storage.example/logo.png' },
+        ],
+      },
+    })
+
+    expect(prompt).toContain('Reference 1: STYLE')
+    expect(prompt).toContain('Reference 2: CONTENT')
+    expect(prompt).toContain('Reference 3: LOGO')
+    expect(prompt).toContain('CONTENT always wins over people or scenes visible in STYLE')
+    expect(prompt).toContain('Treat every word and person visible in STYLE as disposable template material')
+    expect(prompt).toContain('Headline: A new verified headline')
+    expect(prompt).not.toContain('STRUCTURED GUIDANCE')
+    expect(prompt).not.toContain('normalized from 0 to 1')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v1')
+  })
+
   it('uses the shared fitted copy and forbids absent fields from being invented', () => {
     const prompt = buildCarouselAiReferencePrompt({
       input: {
@@ -62,7 +110,7 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('CONTENT IMAGE FIDELITY — HARD CONSTRAINT')
     expect(prompt).toContain('Do not mirror the person, change which hand is raised')
     expect(prompt).toContain('CONTENT always wins')
-    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v5')
+    expect(CAROUSEL_AI_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-reference-v7')
   })
 
   it('makes user locks hard while keeping high-confidence reference geometry strong', () => {
@@ -121,6 +169,18 @@ describe('AI-reference carousel prompt', () => {
               box: { x: 0.84, y: 0.035, width: 0.11, height: 0.1 },
               confidence: 0.93,
             },
+            semanticElements: [{
+              componentId: 'speaker_name',
+              role: 'headline',
+              box: { x: 0.08, y: 0.72, width: 0.84, height: 0.17 },
+              kind: 'person_name',
+              intent: 'identify',
+              entityType: 'person',
+              observedText: 'Reference Person',
+              canonicalValue: 'Reference Person',
+              relations: [],
+              confidence: 0.91,
+            }],
           },
         }],
       },
@@ -149,6 +209,12 @@ describe('AI-reference carousel prompt', () => {
       source: 'reference_layout.logo_slot',
       enforcement: 'strong',
     })
+    expect(guidance.layout.semanticElements?.value).toEqual([expect.objectContaining({
+      componentId: 'speaker_name',
+      kind: 'person_name',
+      entityType: 'person',
+    })])
+    expect(JSON.stringify(guidance)).not.toContain('Reference Person')
     expect(guidance.fonts.heading.enforcement).toBe('hard')
     expect(guidance.fonts.heading.value).toMatchObject({
       family: 'Client Display', weight: 800, exact: true,

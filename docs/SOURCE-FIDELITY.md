@@ -1,8 +1,8 @@
 # Source Fidelity & Publish Gates
 
-*Extracted from CLAUDE.md, August 2026. Covers ENG-90, ENG-170, ENG-171, ENG-176.*
+*Extracted from CLAUDE.md, August 2026. Covers ENG-90, ENG-170, ENG-171, ENG-176, ENG-276.*
 
-This is the stack that stops the writer publishing something it cannot support. Four
+This is the stack that stops the writer publishing something it cannot support. Five
 epics, each fixing a different way the chain from *evidence* → *draft* → *publish gate*
 came apart. The recurring failure shape: **a gate cleared by evidence about a different
 thing than the one being judged.**
@@ -229,3 +229,98 @@ retrieval.
 
 `src/lib/net/extract-text.ts` is untouched (the retired legacy reels path still imports it pending removal). A **module-graph
 test** in `read-operator-url.test.ts` walks the reader's real import graph to keep it out.
+
+---
+
+## ENG-276 — The source quality gate
+
+The one gate here that **removes** evidence rather than blocking a publish. It sits between
+verification and the cited-set cut, and it is the answer to a question nothing in the stack
+above ever asked.
+
+### The gap it closes
+
+Every searched source already passes `verifySources`' judge. That question is *substantiation* —
+"Does the SOURCE TEXT substantiate this topic?" — and it is honest and calibrated (ENG-171). It is
+also **not aboutness**. A ten-story local-news roundup with one on-topic paragraph substantiates
+truthfully, and `selectRelevantExcerpt` then keeps the 4,000-character window with maximum topic
+overlap, so the persisted evidence looks clean while the page is 95% about something else.
+
+Two audited cases (ENG-274, 2026-08-09): a Panama City, Florida headline roundup attached to a
+US–Iran story on two separate articles, and a forex broker's paid press release cited twice as an
+authoritative "study". Measured off-topic share of the evidence budget: **~25% on a median body**,
+with 2 of 18 bodies majority off-topic.
+
+> **Sold as evidence quality, never as refusal-rate reduction.** The same measurement tested the
+> theory that off-topic evidence drives claim-check refusals and **disproved** it — the sign ran
+> backwards. The junk is real; the refusal link is not.
+
+### The two signals
+
+| Signal | How | Why that way |
+|---|---|---|
+| **Relevance** | A second `judgeGrounded` call on Sonnet, asking whether the page is ABOUT the topic or merely mentions it | The verify call stays **byte-identical** — that pair is the calibrated substrate of this whole stack, and rewording it owes a full ENG-171-style recalibration |
+| **Paid placement** | A deterministic scan of a bounded **head slice** of the cleaned page text against a small closed phrase list | It is a string match, not a judgement. And it reads the HEAD, not the excerpt: the topic-densest window on the audited page starts *below* the "This is a paid press release" notice |
+
+The relevance judge is asked against **the topic as the server holds it**, never against the drafted
+article — judging a source against a drafted lede biases the verdict toward whatever angle the writer
+invented, so a hallucinated angle would validate its own sources.
+
+### Block reasons
+
+Three, a closed enum, persisted as `news.research_recency.dropped` — `[{url, provider, reason}]`.
+Page text never enters that record.
+
+- `off_topic` — the relevance judge said the page is about other subjects.
+- `paid_placement` — the page's own head text declares the placement paid.
+- `undated` — R9's pre-existing drop, which until now removed a source **with no trace at all**.
+
+Writing to `research_recency` is sanctioned; the advisory-flag convention constrains **reads** of
+that column ("no gate may ever read it"), not writes.
+
+### R12 semantics — this gate fails OPEN, and that inverts the house default
+
+Everywhere else in this stack a failed judgement drops the source. Here it **keeps** it.
+
+The reason is the direction of the adverse action. Verify's adverse action is admitting a page nobody
+could read; this gate's is **deleting evidence that already cleared the fail-closed substantiation
+gate**. An OpenRouter outage that silently halved every corpus would look exactly like a quiet news
+day, and no operator would ever be told.
+
+So a failed relevance call: keeps the source, exempts it from blocking, contributes **no relevance
+term** to its rank (the other three weights renormalize, landing back on exactly the ENG-335 values),
+and records `judge_failed` in the audit. The deterministic paid scan has no failure mode and always
+applies.
+
+### What does NOT change
+
+- **Pinned URLs are exempt** — they are read on a separate path and never enter this one, so the
+  ENG-176 rule holds by construction rather than by a check.
+- **The single cut is untouched.** The gate runs *before* `rankSearchedSurvivors`; nothing after
+  `selectCitedSurvivors` reorders, re-filters or re-caps.
+- **The Tavily score floor stays.** It is a pre-verify provider-score filter; this is post-verify.
+  They compose.
+- **No outlet quality list**, of any kind. ENG-335's structural-signals-only decision stands.
+- **The retired article-level topic gate stays retired.** This one is per-source, and blocks only
+  clear junk — borderline material is kept and downranked, because the retired gate was removed for
+  flagging good sources.
+
+### The marker and the label
+
+- **`source_quality`** — the operator-facing block, mirroring `recency-window-fields.ts` exactly:
+  `{dropped_count, reasons, refill_ran, refill_skipped_no_budget, final_searched_count, note}`.
+  Declared in all four strip layers, emitted by both producers. **Any** run with a drop reports it,
+  even when the cited set still fills — otherwise "did the gate run on this piece?" has no answer.
+- **`source_class`** — a structured `'press_release'` label on the source row, derived from the URL.
+  It travels to the writer (a fifth named block line), the claim-check judge (appended to the outlet
+  line), the persisted row, and the citation chip. Not a `source_name` suffix: that string renders
+  verbatim to readers and is read as outlet identity by the judge.
+
+### Thin-evidence recovery
+
+One refill round inside the same research call, on the same byte budget and deadline. It fires only
+when the gate **actually dropped something** and the post-gate set is below the run's searched-slot
+target — a quiet news day is not a defect this gate should spend the deadline on. Windowed runs use
+the ladder's own next rung; unwindowed runs re-ask the same query for **more results**, which is the
+one axis that yields new candidates without relaxing the score floor or the window. A skipped refill
+is still disclosed.

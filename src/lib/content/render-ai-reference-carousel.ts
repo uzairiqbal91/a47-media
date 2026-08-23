@@ -3,7 +3,9 @@ import sharp from 'sharp'
 import { generateGraphicImage } from '@/lib/ai/generate-graphic-image'
 import {
   buildCarouselAiGuidanceContract,
+  buildCarouselAiRawReferencePrompt,
   buildCarouselAiReferencePrompt,
+  CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION,
   CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
 } from '@/lib/content/carousel-ai-reference-prompt'
 import {
@@ -22,7 +24,10 @@ import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
 import {
   CAROUSEL_AI_MAX_CONCURRENCY,
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
+  DEFAULT_CAROUSEL_AI_REFERENCE_MODE,
+  DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL,
   carouselAiPerSlideBudgetMs,
+  type CarouselAiReferenceMode,
   type CarouselAiImageModel,
 } from '@/lib/content/carousel-ai-models'
 import {
@@ -88,11 +93,16 @@ export async function renderAiReferenceCarouselForRun(params: {
   expectedWorkspaceId?: string | null
   imageModel?: CarouselAiImageModel
   typographyMode?: CarouselTypographyMode
+  referenceMode?: CarouselAiReferenceMode
 }): Promise<RenderAiReferenceCarouselResult> {
   const context = await loadHtmlCarouselContext(
     params.runId,
     params.serviceClient,
     params.expectedWorkspaceId,
+    // Content-asset fallbacks here are only REFERENCES into the whole-slide manifest — generate
+    // them with single-rung Seedream Lite instead of the auto ladder, whose GPT-Image-2 first rung
+    // timed out on 5/5 attempts (~45s each, serial) in the 2026-08-14 live probe.
+    { contentAssetModel: 'seedream' },
   )
   if (!context) {
     return { ok: false, skipped: true, rendered: 0, total: 0, imageUrls: [], error: 'Not a carousel' }
@@ -110,19 +120,27 @@ export async function renderAiReferenceCarouselForRun(params: {
     return { ok: false, rendered: 0, total: context.input.slides.length, imageUrls: [], error: 'Workspace is required' }
   }
 
+  const referenceMode = params.referenceMode ?? DEFAULT_CAROUSEL_AI_REFERENCE_MODE
+  const promptVersion = referenceMode === 'raw'
+    ? CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION
+    : CAROUSEL_AI_REFERENCE_PROMPT_VERSION
   const variant = await createCarouselRenderVariant({
     client: params.serviceClient,
     contentOutputId: context.input.contentOutputId,
     runId: params.runId,
     clientWorkspaceId: workspaceId,
     method: 'ai_reference',
-    promptVersion: CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+    promptVersion,
   })
   const urls = new Array<string>(context.input.slides.length).fill('')
   const slideMetadata = new Array<Record<string, unknown>>(context.input.slides.length)
   const models = new Set<string>()
   let manifests: CarouselReferenceManifest[] = []
-  const requestedModel = params.imageModel ?? DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+  const requestedModel = params.imageModel ?? (
+    referenceMode === 'raw'
+      ? DEFAULT_RAW_CAROUSEL_AI_IMAGE_MODEL
+      : DEFAULT_CAROUSEL_AI_IMAGE_MODEL
+  )
   const typographyMode = params.typographyMode ?? DEFAULT_CAROUSEL_TYPOGRAPHY_MODE
   const perSlideBudgetMs = carouselAiPerSlideBudgetMs(
     context.input.slides.length,
@@ -140,6 +158,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       input: context.input,
       styleReferenceAssetIds: context.styleReferenceAssetIds,
       contentReferenceUrls,
+      mode: referenceMode,
     })
     let nextIndex = 0
     const renderNext = async (): Promise<void> => {
@@ -147,26 +166,36 @@ export async function renderAiReferenceCarouselForRun(params: {
         const index = nextIndex++
         const slide = context.input.slides[index]
         const manifest = manifests[index]
-        const typographyResolution = resolveCarouselHeadingTypography({
-          input: context.input,
-          slide,
-          mode: typographyMode,
-        })
-        const guidance = buildCarouselAiGuidanceContract({
-          input: context.input,
-          slide,
-          typographyResolution,
-        })
-        try {
-          // Reuse the production graphic tool. The carousel default is explicit Seedream Pro;
-          // operators may still select the shared automatic provider ladder in the UI.
-          const result = await generateGraphicImage({
-            prompt: buildCarouselAiReferencePrompt({
+        const typographyResolution = referenceMode === 'structured'
+          ? resolveCarouselHeadingTypography({
               input: context.input,
               slide,
-              manifest,
-              guidance,
-            }),
+              mode: typographyMode,
+            })
+          : undefined
+        const guidance = typographyResolution
+          ? buildCarouselAiGuidanceContract({
+              input: context.input,
+              slide,
+              typographyResolution,
+            })
+          : undefined
+        try {
+          // Reuse the production graphic tool. Raw whole-slide defaults to GPT Image 2; operators
+          // can still choose another explicit provider or the shared fallback ladder in the UI.
+          const result = await generateGraphicImage({
+            prompt: referenceMode === 'raw'
+              ? buildCarouselAiRawReferencePrompt({
+                  input: context.input,
+                  slide,
+                  manifest,
+                })
+              : buildCarouselAiReferencePrompt({
+                  input: context.input,
+                  slide,
+                  manifest,
+                  guidance,
+                }),
             model: requestedModel,
             aspectRatio: '4:5',
             seedreamSize: `${WIDTH}x${HEIGHT}`,
@@ -205,8 +234,9 @@ export async function renderAiReferenceCarouselForRun(params: {
             fell_back_from: result.fellBackFrom,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
             reference_trace: result.referenceTrace,
-            guidance_contract: guidance,
-            typography_resolution: typographyResolution,
+            ...(guidance ? { guidance_contract: guidance } : {}),
+            ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+            reference_mode: referenceMode,
           }
         } catch (error) {
           slideMetadata[index] = {
@@ -216,8 +246,9 @@ export async function renderAiReferenceCarouselForRun(params: {
             error: error instanceof Error ? error.message : String(error),
             requested_model: requestedModel,
             reference_manifest: sanitizeCarouselReferenceManifest(manifest),
-            guidance_contract: guidance,
-            typography_resolution: typographyResolution,
+            ...(guidance ? { guidance_contract: guidance } : {}),
+            ...(typographyResolution ? { typography_resolution: typographyResolution } : {}),
+            reference_mode: referenceMode,
           }
         }
       }
@@ -246,7 +277,9 @@ export async function renderAiReferenceCarouselForRun(params: {
       renderMetadata: {
         renderer: 'ai_reference',
         version: 1,
-        prompt_version: CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
+        prompt_version: promptVersion,
+        generation_strategy: referenceMode === 'raw' ? 'raw_reference_first' : 'structured_reference',
+        guidance_mode: referenceMode,
         expected_count: context.input.slides.length,
         error: message,
       },
@@ -289,13 +322,17 @@ export async function renderAiReferenceCarouselForRun(params: {
     renderMetadata: {
       renderer: 'ai_reference',
       version: 1,
-      prompt_version: CAROUSEL_AI_REFERENCE_PROMPT_VERSION,
-      typography_mode: typographyMode,
+      prompt_version: promptVersion,
+      generation_strategy: referenceMode === 'raw' ? 'raw_reference_first' : 'structured_reference',
+      guidance_mode: referenceMode,
+      ...(referenceMode === 'structured' ? { typography_mode: typographyMode } : {}),
       width: WIDTH,
       height: HEIGHT,
       expected_count: context.input.slides.length,
       style_reference_asset_ids: context.styleReferenceAssetIds,
-      reference_policy: 'layout_style_content_workspace_logo_max_4_brand_isolated',
+      reference_policy: referenceMode === 'raw'
+        ? 'raw_style_content_workspace_logo_brand_isolated'
+        : 'layout_style_content_workspace_logo_max_4_brand_isolated',
       brand_isolation_policy: 'template_logo_slot_only_workspace_logo_artwork_v1',
       content_reference_policy: 'reuse_resolved_real_or_ai_asset',
       generation_tool: 'generateGraphicImage',

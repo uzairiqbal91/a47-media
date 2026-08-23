@@ -3,6 +3,7 @@ import { getRun, start } from 'workflow/api'
 import { agentTurnWorkflow } from '@/workflows/agent-turn'
 import { createServiceClient } from '@/lib/supabase/server'
 
+import { currentOriginEnv } from './origin-env'
 import { bindWorkflowRun } from './task-store'
 
 export type DispatchAgentTaskResult = Readonly<{
@@ -50,6 +51,37 @@ async function markStartFailureRepairable(taskId: string, error: unknown): Promi
     .in('status', ['queued', 'dispatching', 'needs_reconciliation'])
 }
 
+/**
+ * Record which environment is about to own this task's workflow run.
+ *
+ * Stamped BEFORE `start()`, not after binding. The reconcile cron runs every minute and picks up
+ * `queued` and `dispatching` rows, so any gap between the run existing and the row saying who owns
+ * it is a window in which production can settle a preview task — exactly the defect being closed.
+ * Stamping first makes that window empty.
+ *
+ * `.is('origin_env', null)` so a second dispatcher can never re-attribute a task another environment
+ * already claimed; the first writer wins, which is the same first-writer-wins rule
+ * `bind_agent_workflow_run` applies to the run id itself.
+ *
+ * Best-effort by design. A failure here means the row goes unstamped and is therefore treated as
+ * own-environment — i.e. precisely the behaviour that shipped before this column existed. Throwing
+ * instead would trade a rare, self-healing misattribution for a hard chat failure on a turn that
+ * would otherwise have worked.
+ */
+async function stampOriginEnv(taskId: string): Promise<void> {
+  const originEnv = currentOriginEnv()
+  if (!originEnv) return
+  const service = await createServiceClient()
+  const { error } = await service
+    .from('agent_tasks')
+    .update({ origin_env: originEnv })
+    .eq('id', taskId)
+    .is('origin_env', null)
+  if (error) {
+    console.error('[dispatch] origin_env stamp failed:', taskId, error.message)
+  }
+}
+
 async function cancelCandidateRun(runId: string): Promise<void> {
   const run = getRun(runId) as { cancel?: () => Promise<void> | void }
   await run.cancel?.()
@@ -62,6 +94,8 @@ export async function dispatchAgentTask(taskId: string): Promise<DispatchAgentTa
   if (existingRunId) {
     return { taskId, runId: existingRunId, started: false, won: null }
   }
+
+  await stampOriginEnv(taskId).catch(() => undefined)
 
   let candidateRunId: string
   try {

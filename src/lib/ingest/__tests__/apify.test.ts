@@ -90,6 +90,20 @@ describe('startIngest', () => {
     )
   })
 
+  it('omits webhooks for localhost so the polling reconciler can complete local runs', async () => {
+    await startIngest({
+      sourceType: 'instagram',
+      sourceRef: 'x',
+      webhookUrl: 'http://localhost:3000/api/webhook/apify',
+      webhookSecret: 'local-secret',
+    })
+
+    const [, options] = startMock.mock.calls[0]
+    expect(options).not.toHaveProperty('webhooks')
+    expect(options.maxTotalChargeUsd).toBe(MAX_CHARGE_USD)
+    expect(options.timeout).toBe(RUN_TIMEOUT_SECS)
+  })
+
   it('normalises an Instagram handle however the operator pasted it', async () => {
     for (const input of [
       '@purehealthae',

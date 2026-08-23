@@ -252,9 +252,12 @@ export async function listExceptions(userId: string): Promise<ExceptionQueue> {
       title: 'Content awaiting review',
       // ENG-267 — this used to read "Scored N — below the auto-approve threshold." Two things were
       // wrong with it once the bypass was measured: there is no threshold any more, and there never
-      // was a meaningful score. `scoreContent` returns 92 or 45 on a field-presence check, so the
+      // was a meaningful score. `scoreContent` returned 92 or 45 on a field-presence check, so the
       // number told an operator nothing about the piece while looking like it did. Every piece
       // waits for a person now, and the queue says exactly that.
+      //
+      // ENG-365 deleted the scorer outright. The `confidence_score` column and the select above
+      // stay — this query counts rows, and the value it reads is never rendered anywhere.
       detail: 'Produced and waiting on a human.',
       href: `/w/${c.client_workspace_id}`,
       createdAt: c.created_at,

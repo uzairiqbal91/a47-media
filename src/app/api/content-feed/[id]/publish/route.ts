@@ -3,6 +3,7 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, requireOnboarded } from '@/lib/workspace/resolve-workspace-actor'
 import { assertPublishAllowed, publishBlockedToHttp } from '@/lib/compliance/publish-guard'
 import { sourcesGateReason } from '@/lib/content/publish-sources'
+import { recordPublishRefusal } from '@/lib/content/publish-refusals'
 import { checkClaims } from '@/lib/content/claim-check'
 import { claimCheckBodyHash, resolveClaimCheckOverride } from '@/lib/content/claim-check-override'
 import { resolveArticleBody } from '@/lib/content/article-body'
@@ -142,6 +143,15 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
   // pre-migration row passes through untouched.
   const sourceGate = sourcesGateReason(co)
   if (sourceGate) {
+    // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
+    await recordPublishRefusal(service, {
+      surface: 'content_feed',
+      gate: 'sources',
+      reason: sourceGate,
+      contentOutputId: co.id,
+      workspaceId: co.client_workspace_id,
+      contentClass: co.content_class,
+    })
     return NextResponse.json(
       { error: `Cannot publish: ${sourceGate}.`, code: 'sources_required' },
       { status: 422 },
@@ -185,6 +195,16 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         score: claim.diagnostics?.score,
       })
       if (!override.allowed) {
+        // ENG-298 R8 — the claim check is a publish gate too, and R8 covers both. Written only on
+        // the arm that actually refuses: an ALLOWED override is a publish, not a refusal.
+        await recordPublishRefusal(service, {
+          surface: 'content_feed',
+          gate: 'claim_check',
+          reason: override.error ?? claim.reason ?? null,
+          contentOutputId: co.id,
+          workspaceId: co.client_workspace_id,
+          contentClass: co.content_class,
+        })
         return NextResponse.json(
           {
             error: override.error ?? claim.reason ?? 'the piece failed the publish-time claim check',

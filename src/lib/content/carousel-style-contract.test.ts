@@ -1,10 +1,42 @@
 import { describe, expect, it } from 'vitest'
 import {
+  carouselStyleContractTitle,
   readCarouselStyleContractFromCopy,
   resolveCarouselStyleContract,
+  type CarouselStyleContract,
 } from './carousel-style-contract'
 
 describe('resolveCarouselStyleContract', () => {
+  it('keeps an explicit five-slide request when one image was selected as a style seed', () => {
+    expect(resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['single-image'],
+      selectedReferenceSlideCount: 1,
+      selectedReferenceComplete: true,
+      selectedReferenceKind: 'single_image_seed',
+      requestedSlideCount: 5,
+    })).toMatchObject({
+      slideCount: 5,
+      fidelityMode: 'brand_adapted',
+      countMismatch: true,
+      exactPositionMapping: false,
+      reasonCode: 'single_image_seed_adapted',
+      warning: expect.stringContaining('remaining 4 slide(s)'),
+    })
+  })
+
+  it('treats a legacy one-image selection as a style seed before reference-kind metadata existed', () => {
+    expect(resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['single-image'],
+      selectedReferenceSlideCount: 1,
+      selectedReferenceComplete: true,
+      requestedSlideCount: 5,
+    })).toMatchObject({
+      slideCount: 5,
+      fidelityMode: 'brand_adapted',
+      reasonCode: 'single_image_seed_adapted',
+    })
+  })
+
   it('enforces the selected two-slide carousel over a five-slide request', () => {
     expect(resolveCarouselStyleContract({
       selectedReferenceAssetIds: ['cover', 'second'],
@@ -145,5 +177,53 @@ describe('resolveCarouselStyleContract', () => {
         selectedReferenceCount: 2,
       },
     })).toBeNull()
+  })
+})
+
+describe('carouselStyleContractTitle', () => {
+  it('QA-022 regression: a zero-reference preset default is titled "Default slide count", never "Exact reference"', () => {
+    // Verbatim contract persisted by the failed 2026-08-13 QA run (content_output d40fbd10).
+    const qaDayContract: CarouselStyleContract = {
+      source: 'request_or_preset',
+      warning: null,
+      reasonCode: 'no_selected_style_count',
+      slideCount: 7,
+      fidelityMode: 'exact_reference',
+      countMismatch: false,
+      referenceComplete: null,
+      referenceSlideCount: 0,
+      requestedSlideCount: 7,
+      exactPositionMapping: false,
+      selectedReferenceCount: 0,
+      requestedSlideCountSource: 'format_preset',
+    }
+    const title = carouselStyleContractTitle(qaDayContract)
+    expect(title).toBe('Default slide count')
+    expect(title).not.toContain('reference')
+  })
+
+  it('an operator-requested count without a reference is titled "Requested slide count"', () => {
+    const contract = resolveCarouselStyleContract({
+      selectedReferenceAssetIds: [],
+      requestedSlideCount: 5,
+      requestedSlideCountSource: 'operator_request',
+    })
+    expect(carouselStyleContractTitle(contract)).toBe('Requested slide count')
+  })
+
+  it('keeps the reference titles when a style reference actually exists', () => {
+    const exact = resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['a', 'b'],
+      requestedSlideCount: 2,
+    })
+    expect(carouselStyleContractTitle(exact)).toBe('Exact reference slide count')
+
+    const partial = resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['a'],
+      selectedReferenceSlideCount: 7,
+      selectedReferenceComplete: false,
+      requestedSlideCount: 7,
+    })
+    expect(carouselStyleContractTitle(partial)).toBe('Partial reference style')
   })
 })

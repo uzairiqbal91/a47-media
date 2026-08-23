@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   articleLengthPhrase,
   articleWordBand,
+  suggestedArticleWordBand,
   HOUSE_RESOLVED_CONSTRAINTS,
   PLAUSIBLE_ARTICLE_WORDS,
 } from '@/lib/lens/writer-constraints'
@@ -63,6 +64,107 @@ describe('articleWordBand / articleLengthPhrase', () => {
     expect(articleLengthPhrase(0)).toBeNull()
     expect(articleLengthPhrase(-5)).toBeNull()
     expect(articleLengthPhrase(Number.NaN)).toBeNull()
+    // A band object present but empty is the same answer as no band at all — check nothing.
+    expect(articleLengthPhrase(null, { min: null, max: null })).toBeNull()
+  })
+})
+
+describe('suggestedArticleWordBand — the band an operator is offered to confirm', () => {
+  it('is target ±15% rounded to the nearest 25 (AE2)', () => {
+    // 700 ±15% is 595-805; an operator confirms 600 to 800. The one real client band on record —
+    // Daman's 600-800 around a 700 target — is exactly this, which is why ±15% and not wider.
+    expect(suggestedArticleWordBand(700)).toEqual({ min: 600, max: 800 })
+  })
+
+  it('rounds a bound landing exactly between two multiples of 25 upward, not arbitrarily', () => {
+    // 250 is the smallest target whose lower bound lands on a perfect .5 of a 25-step: 212.5 and
+    // 287.5. Ties must resolve one stated way or two readers of the same target disagree.
+    expect(suggestedArticleWordBand(250)).toEqual({ min: 225, max: 300 })
+  })
+
+  it('clamps to the band fields’ own validity bounds, so a suggestion is never refused on save', () => {
+    // 80 ±15% would suggest 75, which the route, the card and the DB CHECK all reject. Offering a
+    // value the save refuses is worse than offering none: the operator clicks Apply and then reads
+    // an error naming a number they never typed.
+    const tiny = suggestedArticleWordBand(PLAUSIBLE_ARTICLE_WORDS.min)
+    expect(tiny!.min).toBe(PLAUSIBLE_ARTICLE_WORDS.min)
+    expect(tiny!.min).toBeGreaterThanOrEqual(PLAUSIBLE_ARTICLE_WORDS.min)
+    const huge = suggestedArticleWordBand(PLAUSIBLE_ARTICLE_WORDS.max)
+    expect(huge!.max).toBe(PLAUSIBLE_ARTICLE_WORDS.max)
+  })
+
+  it('suggests NOTHING without a target (AE5)', () => {
+    // A workspace whose seed was skipped has no number to derive from. A suggestion built on a
+    // guess is the invented-figure behaviour this whole column exists to remove.
+    expect(suggestedArticleWordBand(null)).toBeNull()
+    expect(suggestedArticleWordBand(undefined)).toBeNull()
+    expect(suggestedArticleWordBand(0)).toBeNull()
+    expect(suggestedArticleWordBand(-5)).toBeNull()
+    expect(suggestedArticleWordBand(Number.NaN)).toBeNull()
+  })
+
+  it('is TIGHTER than the prompt band — the two derivations do different jobs', () => {
+    // Mutation that kills this: making the suggestion call `articleWordBand`. The prompt band is
+    // generous on purpose (nothing counts the result); this one seeds a band that COUNTS.
+    const prompt = articleWordBand(700)
+    const suggested = suggestedArticleWordBand(700)!
+    expect(suggested.min).toBeGreaterThan(prompt.min)
+    expect(suggested.max).toBeLessThan(prompt.max)
+  })
+})
+
+describe('articleLengthPhrase — the confirmed band outranks the target (R8 / KTD5)', () => {
+  it('states the confirmed band, not the target-derived range (AE6)', () => {
+    // The defect this closes: the writer instructed "about 525-875 words" while the check counts
+    // against 600-800. Every piece obeying its own instruction near the edge is a violation nobody
+    // asked for.
+    expect(articleLengthPhrase(700, { min: 600, max: 800 })).toBe('600-800 words')
+    expect(articleLengthPhrase(700)).toBe('about 525-875 words')
+  })
+
+  it('names whichever single bound exists rather than falling back to the target', () => {
+    // A half-confirmed band is still a rule somebody agreed to. Routing back to the ±25% phrase
+    // here would instruct a range that contradicts the one bound being counted.
+    expect(articleLengthPhrase(700, { min: 600, max: null })).toBe('at least 600 words')
+    expect(articleLengthPhrase(700, { min: null, max: 800 })).toBe('no more than 800 words')
+    expect(articleLengthPhrase(null, { min: 600, max: null })).toBe('at least 600 words')
+    expect(articleLengthPhrase(null, { min: null, max: 800 })).toBe('no more than 800 words')
+  })
+
+  it('keeps the band-less output byte-identical to what shipped before', () => {
+    // The ±25% phrasing is pinned against real client data above. A band-less workspace — which is
+    // 8 of 9 live clients on the day this ships — must read exactly as it did yesterday.
+    expect(articleLengthPhrase(198, null)).toBe('about 148-248 words')
+    expect(articleLengthPhrase(198, { min: null, max: null })).toBe('about 148-248 words')
+    expect(articleLengthPhrase(198, undefined)).toBe('about 148-248 words')
+  })
+})
+
+describe('both prompt call sites pass the band (R8)', () => {
+  // The `pipeline-writer-reads-evidence.test.ts` convention, for its stated reason: a behavioural
+  // test of these two functions needs the whole angles → storyboard → AI flow mocked, and the
+  // invariant is about what the prompt is BUILT FROM. The shared helper preferring the band is not
+  // proof that either caller hands it one — that is the failure mode being pinned.
+  const source = readFileSync(join(process.cwd(), 'src/lib/automation/pipeline.ts'), 'utf8')
+  const bodyOf = (name: string) => {
+    const start = source.indexOf(`export async function ${name}`)
+    expect(start, `${name} must exist in pipeline.ts`).toBeGreaterThan(-1)
+    const next = source.indexOf('\nexport ', start + 1)
+    return source.slice(start, next === -1 ? source.length : next)
+  }
+
+  it('the storyboard prompt hands the resolved band to the phrase', () => {
+    const body = bodyOf('generateStoryboardForRun')
+    expect(body).toMatch(/articleLengthPhrase\(\s*storyboardConstraints\.targetArticleWords,\s*storyboardConstraints\.articleLength/)
+  })
+
+  it('the writer prompt hands the resolved band to the phrase', () => {
+    const body = bodyOf('generateContentForRun')
+    expect(body).toMatch(/articleLengthPhrase\(writerConstraints\.targetArticleWords, confirmedBand\)/)
+    expect(body).toMatch(/const confirmedBand = writerConstraints\.articleLength \?\? null/)
+    // …and it is the SAME object the guideline check judges against, not a second read that could
+    // resolve differently.
+    expect(body).toMatch(/articleBand: writerConstraints\.articleLength \?\? null/)
   })
 })
 

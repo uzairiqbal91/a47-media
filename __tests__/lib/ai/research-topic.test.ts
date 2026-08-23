@@ -30,22 +30,38 @@ vi.mock('@/lib/ai/verify-sources', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/ai/verify-sources')>()
   return { ...actual, verifySources: vi.fn() }
 })
+/**
+ * ENG-276 — mock ONLY the relevance judge, keeping the real paid scan and the real class derivation.
+ *
+ * Without this the gate reaches a live `judgeGrounded` from every article-level test here. It would
+ * not go red — the judge fails closed, and this gate translates a failed judgement into keep-and-mark
+ * — so the whole suite would go on passing while the gate was effectively OFF in it, and any test
+ * without a stubbed `fetch` would reach the network. A gate that is silently disabled in the file
+ * that exercises the pipeline end to end is the shape this repo has shipped more than once.
+ */
+vi.mock('@/lib/ai/source-quality', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ai/source-quality')>()
+  return { ...actual, judgeSourceRelevance: vi.fn() }
+})
 
 import {
   researchTopicToArticle,
   tavilySearch,
   searchWeb,
   buildSynthesisInput,
+  buildSourceBlock,
   selectCitedSurvivors,
   MAX_CITED_SOURCES,
   RESEARCH_SCORE_FLOOR,
 } from '@/lib/ai/research-topic'
 import type { WebSource } from '@/lib/ai/research-topic'
 import { verifySources } from '@/lib/ai/verify-sources'
+import { judgeSourceRelevance } from '@/lib/ai/source-quality'
 import { readOperatorUrls } from '@/lib/ai/read-operator-url'
 import type { OperatorReadFailureReason } from '@/lib/ai/read-operator-url'
 import { MAX_PINNED_SOURCES } from '@/lib/content/source-budget'
 import type { VerifiedSource, VerifySourcesResult } from '@/lib/ai/verify-sources'
+import { MAX_BATCH_BYTES } from '@/lib/ai/verify-sources'
 import { callOpenRouter } from '@/lib/ai'
 import { freshnessLabel } from '@/components/workspace/ChatMessage'
 import { assessTopicAdherence } from '@/lib/content/topic-adherence'
@@ -83,8 +99,16 @@ function survivor(candidate: WebSource, over: Partial<VerifiedSource> = {}): Ver
     // ENG-135 U3: the evidence-contract marker every post-fix survivor carries.
     excerptVersion: 2,
     score: 8,
+    // ENG-276 KTD3 — the paid-placement scan's input. Defaults to the excerpt so a fixture that says
+    // nothing about paid placement reads as a clean page; a test that needs a hit overrides it.
+    headSlice: `verified excerpt for ${candidate.title}`,
     ...over,
   }
+}
+
+/** ENG-276 — the gate's default: everything is on topic. Overridden per-test where it matters. */
+function gatePassesAll(): void {
+  vi.mocked(judgeSourceRelevance).mockResolvedValue({ verdict: 'on_topic', score: 9 })
 }
 
 /** Default verifier behaviour: every retrieved candidate survives, unchanged. Overridden per-test. */
@@ -149,7 +173,15 @@ beforeEach(() => {
   vi.clearAllMocks()
   delete process.env.TAVILY_API_KEY // default: no Tavily key → the Grok fallback path
   verifierPassesAll() // default: all retrieved candidates verify (overridden in the U3 suite)
+  gatePassesAll() // ENG-276 default: the quality gate keeps everything (overridden where it matters)
 })
+
+/**
+ * ENG-335 — every `researchTopicToArticle` call now carries its caller's own absolute deadline. Two
+ * minutes out is generous enough that no unit test ever trips the ladder's budget stop by accident;
+ * the tests that DO exercise a stop set their own.
+ */
+const TEST_DEADLINE_AT = Date.now() + 120_000
 
 describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
   it('uses non-recency Grok fallback instructions for evergreen research', async () => {
@@ -158,6 +190,7 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
       .mockResolvedValueOnce(OIL_UAE_SYNTH)
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: OIL_UAE,
       posture: 'evergreen',
       userId: 'u',
@@ -176,6 +209,7 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026 housing measures',
       userId: 'user-1',
       serviceClient: serviceClient(cap),
@@ -202,6 +236,7 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
 
   it('rejects a too-short topic without calling the model', async () => {
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'ab',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -214,6 +249,7 @@ describe('researchTopicToArticle — Grok fallback (no Tavily key)', () => {
     vi.mocked(callOpenRouter).mockResolvedValueOnce('[]') // Grok returns nothing; no Tavily key
     const cap: { insert?: Record<string, unknown> } = {}
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'an extremely obscure nonexistent subject',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -248,6 +284,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: OIL_UAE,
       posture: 'evergreen',
       userId: 'u',
@@ -286,6 +323,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     vi.mocked(callOpenRouter).mockResolvedValueOnce(currentNewsSynthesis('Malaysia Budget 2026'))
 
     await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       posture: 'current_news',
       userId: 'u',
@@ -313,6 +351,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: "Malaysia's economic outlook 2026",
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -342,6 +381,7 @@ describe('researchTopicToArticle — Tavily primary (key set)', () => {
       .mockResolvedValueOnce(currentNewsSynthesis('Malaysia Budget 2026'))
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -1202,6 +1242,7 @@ describe('protected-topic adherence', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: OIL_UAE,
       posture: 'evergreen',
       userId: 'u',
@@ -1219,6 +1260,7 @@ describe('protected-topic adherence', () => {
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: OIL_UAE,
       posture: 'evergreen',
       userId: 'u',
@@ -1244,6 +1286,7 @@ The research explains the technical context around watermarking AI-generated tex
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic,
       posture: 'current_news',
       userId: 'u',
@@ -1277,6 +1320,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'placenta smoothie miracle cure',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1297,6 +1341,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1331,6 +1376,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1379,6 +1425,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1401,6 +1448,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
       .mockResolvedValueOnce(SYNTH_MD)
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -1425,6 +1473,7 @@ describe('researchTopicToArticle — three-state verification wiring (U3)', () =
       .mockResolvedValueOnce(SYNTH_MD)
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia Budget 2026',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -1467,6 +1516,7 @@ describe('citation freshness dates (#360.1 / U6)', () => {
     vi.mocked(callOpenRouter).mockResolvedValueOnce(currentNewsSynthesis('Malaysia economy this week'))
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'Malaysia economy this week',
       userId: 'u',
       serviceClient: serviceClient({}),
@@ -1732,6 +1782,7 @@ describe('ENG-170 U2 — the writer drafts from the VERIFIED excerpt, not the se
     const cap: { insert?: Record<string, unknown> } = {}
 
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'yen intervention',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -1847,6 +1898,71 @@ Key facts: ${candidate.key_facts?.join('; ')}`
     expect(found).toContain('ZZ_TAVILY_KEY_FACTS_ZZ') // U3's drop reverted
   })
 
+  /**
+   * ENG-276 R7/KTD7 — the block's named fields, ENUMERATED.
+   *
+   * The sentinel test above proves no CANDIDATE field leaks in; this proves the count of named lines
+   * is the one we intend. They are different guards: a new field whose content the SERVER authors
+   * (like `Note:`) is invisible to the sentinel seeder, because the seeder walks the candidate's keys
+   * and a server-derived line has no candidate key to seed. Adding one is legitimate — and it must
+   * still be a deliberate, reviewed act rather than something that lands silently.
+   */
+  const NAMED_BLOCK_FIELDS = ['Title', 'Source', 'URL', 'Note', 'Summary']
+
+  it('the block has exactly the five NAMED fields — a sixth cannot appear silently', () => {
+    const pressRelease: WebSource = {
+      ...FULL_CANDIDATE,
+      url: 'https://www.prnewswire.com/news-releases/x',
+    }
+    const block = buildSourceBlock(
+      survivor(pressRelease, { excerpt: 'our verified text' }),
+      'our verified text',
+    )
+    const labels = block.split('\n').map((line) => line.split(':')[0])
+    expect(labels).toEqual(NAMED_BLOCK_FIELDS)
+  })
+
+  it('ENG-276 — `Note:` carries a SERVER-authored constant, not anything the page supplied', () => {
+    // What makes the fifth field a safe named exception: its content is selected by a closed enum
+    // the server derived from the URL's host, so a page cannot populate it and cannot choose it
+    // beyond the domain it is served from. The removed `Key facts:` line failed exactly this test —
+    // it carried a search provider's summary OF THE PAGE.
+    const pressRelease: WebSource = {
+      ...FULL_CANDIDATE,
+      url: 'https://www.businesswire.com/news/home/x',
+    }
+    const { candidate, sentinels } = seedTavilySentinels(pressRelease)
+    const block = buildSourceBlock(survivor(candidate, { excerpt: 'our verified text' }), 'corpus')
+    expect(block).toContain('Note: company press release')
+    for (const sentinel of sentinels) expect(block).not.toContain(sentinel)
+  })
+
+  it('an ORDINARY source\'s block is byte-identical to before — no empty Note line', () => {
+    // The label is emitted only when a class applies, so every piece already measured against the
+    // ENG-171 corpus produces the prompt it always did.
+    const block = buildSourceBlock(
+      survivor(FULL_CANDIDATE, { excerpt: 'our verified text' }),
+      'our verified text',
+    )
+    expect(block).not.toContain('Note:')
+    expect(block.split('\n').map((line) => line.split(':')[0])).toEqual(['Title', 'Source', 'URL', 'Summary'])
+  })
+
+  it('the page HEAD SLICE never reaches the writer, though it rides on the same struct', () => {
+    // ENG-276 KTD3 carries a raw slice of attacker-controlled page text on `VerifiedSource` for the
+    // paid scan. Every consumer builds from NAMED fields, so it is excluded by construction — this
+    // asserts the construction rather than trusting it.
+    const block = buildSourceBlock(
+      survivor(FULL_CANDIDATE, { excerpt: 'clean corpus', headSlice: 'ZZ_HEAD_SLICE_LEAK_ZZ' }),
+      'clean corpus',
+    )
+    expect(block).not.toContain('ZZ_HEAD_SLICE_LEAK_ZZ')
+    const input = buildSynthesisInput('t', [
+      survivor(FULL_CANDIDATE, { excerpt: 'clean corpus', headSlice: 'ZZ_HEAD_SLICE_LEAK_ZZ' }),
+    ])
+    expect(input).not.toContain('ZZ_HEAD_SLICE_LEAK_ZZ')
+  })
+
   it('a NEWLY ADDED candidate string field is covered without editing this test', () => {
     // Simulates tomorrow's field: the seeder walks the object's keys, so it is seeded and asserted
     // with no change here. Only a field added to the *fixture* and to the *block* would slip, which
@@ -1867,6 +1983,19 @@ describe('ENG-170 U5 — the excerpt is budgeted against MEASURED framing, never
     summary: 'tavily body',
     key_facts: [],
   }
+
+  it('ENG-276 — a LABELLED source\'s full excerpt survives uncut too; the Note is in the framing', () => {
+    // The property ENG-170 U5 established, re-asserted for the fifth field. `buildSynthesisInput`
+    // measures framing as "the block with an empty corpus", so the `Note:` line is accounted for
+    // automatically — but "automatically" is a claim, and a claim about the excerpt budget is the
+    // one this repo has already silently broken once by adding a field.
+    const excerpt = `HEAD_MARKER ${filler(4_000 - 24)} TAIL_MARKER`
+    const labelled: WebSource = { ...candidate, url: 'https://www.prnewswire.com/news-releases/x' }
+    const input = buildSynthesisInput('t', [survivor(labelled, { excerpt })])
+    expect(input).toContain('Note: company press release')
+    expect(input).toContain('HEAD_MARKER')
+    expect(input).toContain('TAIL_MARKER')
+  })
 
   it('a full 4,000-char excerpt survives into the block UNCUT — tail asserted specifically', () => {
     // Exactly EXCERPT_MAX_CHARS — the largest excerpt `selectRelevantExcerpt` can ever produce.
@@ -1933,6 +2062,7 @@ describe('ENG-170 R2 — set parity: the writer reads the same SOURCES the gate 
     vi.mocked(verifySources).mockResolvedValue({ verified: survivors, rejected: [], outage: false })
     const cap: { insert?: Record<string, unknown> } = {}
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'yen intervention',
       userId: 'u',
       serviceClient: serviceClient(cap),
@@ -2052,6 +2182,7 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
         excerptHash: `hash-${url}`,
         excerptVersion: 2,
         score: 10,
+        headSlice: excerpt,
       },
       thin: false,
       excerptChars: excerpt.length,
@@ -2084,6 +2215,7 @@ describe('ENG-176 U5 — research_topic accepts operator URLs as URLs', () => {
         .mockResolvedValueOnce(currentNewsSynthesis('the minister diagnosis story, as a how-to explainer')) // step 2: synthesis
     }
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'the minister diagnosis story, as a how-to explainer',
       sourceUrls,
       userId: 'user-1',
@@ -2217,6 +2349,7 @@ describe('ENG-176 U7 — every refusal names its cause, and none substitutes sea
   async function run(topic: string, sourceUrls: string[] = []) {
     const cap: { insert?: Record<string, unknown> } = {}
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic,
       sourceUrls,
       userId: 'user-1',
@@ -2276,6 +2409,7 @@ describe('ENG-176 U7 — every refusal names its cause, and none substitutes sea
       { ok: true as const, url: 'https://ok.example/a', source: {
           candidate: { title: 't', url: 'https://ok.example/a', source_name: 'ok.example' },
           finalUrl: 'https://ok.example/a', excerpt: 'read', excerptHash: 'h', excerptVersion: 2, score: 10,
+          headSlice: 'read',
         }, thin: false, excerptChars: 4, outboundLinks: [] },
       failedRead(PASTED, 'empty_body'),
     ])
@@ -2343,6 +2477,7 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
       excerptHash: `hash-${url}`,
       excerptVersion: 2,
       score: 10,
+      headSlice: excerpt,
     }
   }
 
@@ -2358,6 +2493,7 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
       .mockResolvedValueOnce(RESEARCH_JSON)
       .mockResolvedValueOnce(currentNewsSynthesis('a how-to explainer from this post'))
     const result = await researchTopicToArticle({
+      deadlineAt: TEST_DEADLINE_AT,
       topic: 'a how-to explainer from this post',
       sourceUrls: [POST],
       userId: 'user-1',
@@ -2444,5 +2580,547 @@ describe('ENG-176 U3/U8 — a pasted post, and the destination it points at', ()
     if (result.ok) return
     expect(result.reason).toBe('pinned_read_failed')
     expect(insert).toBeUndefined()
+  })
+})
+
+/**
+ * ENG-335 — the recency window, end to end through the research engine.
+ *
+ * The unit-level mapping lives in `src/lib/ai/__tests__/recency-window.test.ts` and the ladder's
+ * mechanics in `research-provider-fallback.test.ts`. What this suite proves is the WIRING: that the
+ * window reaches the provider as a real date bound, that the audit record is written beside
+ * `news.sources` rather than inside it, and that a run that finds nothing says how far back it looked.
+ */
+describe('ENG-335 — the recency window reaches the search and the row', () => {
+  const NOW = new Date('2026-08-18T04:00:00.000Z')
+
+  beforeEach(() => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+    verifierPassesAll()
+  })
+
+  /** A Tavily response with one dated result, and a fetch mock that records every request body. */
+  function tavilyFetch(published = 'Sat, 15 Aug 2026 09:00:00 GMT') {
+    return vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [{
+          title: 'DAP convention',
+          url: 'https://thestar.com.my/dap',
+          content: 'the convention opened',
+          raw_content: 'the convention opened on Saturday with a full agenda',
+          published_date: published,
+          score: 0.9,
+        }],
+      }),
+    }))
+  }
+
+  it('R6 — the window arrives at Tavily as a real start_date, in the workspace timezone', async () => {
+    const fetchMock = tavilyFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'Asia/Kuala_Lumpur', forcedNews: true, now: NOW },
+    })
+
+    expect(tavilyBody(fetchMock).start_date).toBe('2026-07-19')
+    // AE7 — a forced-news turn searches the NEWS index, where results carry dates at all.
+    expect(tavilyBody(fetchMock).topic).toBe('news')
+    vi.unstubAllGlobals()
+  })
+
+  it('omits start_date entirely when no window binds, and leaves searchWeb byte-identical', async () => {
+    const fetchMock = tavilyFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'Malaysia palm oil industry history',
+      posture: 'evergreen',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: null, effectiveDays: null, timezone: 'UTC', now: NOW },
+    })
+
+    expect(tavilyBody(fetchMock)).not.toHaveProperty('start_date')
+    vi.unstubAllGlobals()
+
+    // The brand-research primitive must be untouched by all of this — its recall is shared, and the
+    // request is asserted key-for-key rather than "does not contain start_date".
+    const brandFetch = tavilyFetch()
+    vi.stubGlobal('fetch', brandFetch)
+    await searchWeb('competitor positioning')
+    expect(tavilyBody(brandFetch)).toEqual({
+      query: 'competitor positioning',
+      search_depth: 'advanced',
+      max_results: 8,
+      topic: 'general',
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it('R10 — the audit record lands in its OWN column, with scores and the provider order', async () => {
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    const record = cap.insert?.research_recency as {
+      window: Record<string, unknown>
+      sources: Array<Record<string, unknown>>
+    }
+    expect(record.window).toEqual({
+      requested_days: 30,
+      effective_days: 30,
+      widened: false,
+      newest_source_date: 'Sat, 15 Aug 2026 09:00:00 GMT',
+      posture: 'current_news',
+      // KD6 — the operator's own time words forced news mode for this turn.
+      forced_news: true,
+    })
+    expect(record.sources).toHaveLength(1)
+    expect(record.sources[0]).toMatchObject({
+      url: 'https://thestar.com.my/dap',
+      provider: 'tavily',
+      provider_index: 0,
+      undated: false,
+    })
+    for (const key of ['recency', 'authority', 'depth', 'total']) {
+      expect(typeof record.sources[0][key], key).toBe('number')
+    }
+    vi.unstubAllGlobals()
+  })
+
+  /** Two results: one on the topic, one the Panama-City-shaped roundup that will be gated out. */
+  function tavilyFetchWithJunk() {
+    return vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        results: [
+          {
+            title: 'DAP convention',
+            url: 'https://thestar.com.my/dap',
+            content: 'the convention opened',
+            raw_content: 'the convention opened on Saturday with a full agenda',
+            published_date: 'Sat, 15 Aug 2026 09:00:00 GMT',
+            score: 0.9,
+          },
+          {
+            title: 'Morning Coffee: Top headlines',
+            url: 'https://roundup.example/morning-coffee',
+            content: 'ten unrelated local stories',
+            raw_content: 'ten unrelated local stories from somewhere else entirely',
+            published_date: 'Sat, 15 Aug 2026 09:00:00 GMT',
+            score: 0.88,
+          },
+        ],
+      }),
+    }))
+  }
+
+  it('ENG-276 R6/KTD8 — a gate removal lands in the audit record\'s `dropped` array', async () => {
+    vi.stubGlobal('fetch', tavilyFetchWithJunk())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    vi.mocked(judgeSourceRelevance).mockImplementation(async ({ excerpt }) => (
+      // The shared `verifierPassesAll` survivor builds its excerpt from the candidate TITLE, so that
+      // is what a per-source verdict is addressed by here.
+      excerpt.includes('Morning Coffee')
+        ? { verdict: 'off_topic', score: 0 }
+        : { verdict: 'on_topic', score: 9 }
+    ))
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    expect(result.ok).toBe(true)
+    const record = cap.insert?.research_recency as { dropped: unknown[]; sources: unknown[] }
+    // The junk is REMOVED from the cited set...
+    const persisted = cap.insert?.sources as Array<{ url: string }>
+    expect(persisted.map((source) => source.url)).toEqual(['https://thestar.com.my/dap'])
+    // ...and RECORDED, which is what "the sourcing of any article can be audited" means (R6).
+    expect(record.dropped).toEqual([
+      { url: 'https://roundup.example/morning-coffee', provider: 'tavily', reason: 'off_topic' },
+    ])
+    // The ranking audit covers only what survived — a dropped source has no position to explain.
+    expect(record.sources).toHaveLength(1)
+    // And the operator-facing report agrees with the persisted record, from the same source of truth.
+    expect(result.ok && result.article.source_quality).toMatchObject({
+      dropped_count: 1,
+      reasons: ['off_topic'],
+      final_searched_count: 1,
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it('ENG-276 — page text NEVER reaches the persisted audit record', async () => {
+    // KTD8's hard line. `research_recency` is jsonb that is read back and can reach a prompt, so the
+    // record carries url, provider and a closed reason enum — and the matched paid-placement phrase
+    // stays in the server log, where it explains a block without crossing a persistence boundary.
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    const record = cap.insert?.research_recency as { dropped?: unknown[] }
+    expect(record).toHaveProperty('dropped')
+    expect(record.dropped).toEqual([])
+    expect(JSON.stringify(record)).not.toContain('the convention opened')
+    vi.unstubAllGlobals()
+  })
+
+  it('KTD6 — no score leaks into news.sources, which stays exactly the shape it was', async () => {
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+    const cap: { insert?: Record<string, unknown> } = {}
+
+    await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    const persisted = cap.insert?.sources as Array<Record<string, unknown>>
+    // `normalizeSources` whitelists on the copy hop, `message-store`'s source schema THROWS on an
+    // unknown key, and `pipeline.ts` stringifies this array straight into a generation prompt. A
+    // ranking score in here would reach the writer as though it were evidence.
+    expect(Object.keys(persisted[0]).sort()).toEqual([
+      'excerpt', 'excerpt_hash', 'excerpt_v', 'final_url', 'published_date', 'source_name', 'title', 'url',
+    ])
+    vi.unstubAllGlobals()
+  })
+
+  it('R12 — a successful result reports the window it searched under', async () => {
+    vi.stubGlobal('fetch', tavilyFetch())
+    vi.mocked(callOpenRouter).mockResolvedValueOnce(SYNTH_MD)
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 30, effectiveDays: 30, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.article.recency).toEqual({
+      requested_days: 30,
+      effective_days: 30,
+      widened: false,
+      newest_source_date: 'Sat, 15 Aug 2026 09:00:00 GMT',
+      posture: 'current_news',
+      forced_news: true,
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it("R5's terminal case — the refusal names how far back it looked and the newest thing found", async () => {
+    // The window search is empty at every rung; the final unbounded probe finds one stale story.
+    let call = 0
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      call += 1
+      const body = JSON.parse(init.body) as { start_date?: string }
+      return {
+        ok: true,
+        json: async () => ({
+          results: body.start_date
+            ? []
+            : [{
+                title: 'DAP convention 2025',
+                url: 'https://thestar.com.my/dap-2025',
+                content: 'old',
+                published_date: '2025-03-16T00:00:00.000Z',
+                score: 0.9,
+              }],
+        }),
+      }
+    }))
+    // Both the Grok fallback (retrieval) and any synthesis are unavailable — nothing survives.
+    vi.mocked(callOpenRouter).mockResolvedValue('[]')
+    vi.mocked(verifySources).mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: 'the recent malaysia DAP convention',
+      userId: 'u',
+      serviceClient: serviceClient({}),
+      recency: { requestedDays: 2, effectiveDays: 2, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('no_survivors')
+    // The whole point of the ticket, in one string: not "no sources", but how far back we looked and
+    // what the newest thing that exists actually is.
+    expect(result.error).toMatch(/no date limit at all|going back/)
+    expect(result.error).toContain('2025-03-16')
+    expect(call).toBeGreaterThan(1)
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('ENG-344 — a starved run is an outage, not an editorial verdict', () => {
+  const NOW = new Date('2026-08-18T04:00:00.000Z')
+  const TOPIC = 'the recent malaysia DAP convention'
+
+  beforeEach(() => {
+    process.env.TAVILY_API_KEY = 'tvly-test'
+  })
+
+  /**
+   * Tavily answers every rung with ONE fresh candidate, so the ladder always has something to verify
+   * and the only thing that can stop it is the budget — which is the variable under test.
+   */
+  function tavilyAlwaysFinds() {
+    let n = 0
+    return vi.fn(async () => {
+      n += 1
+      return {
+        ok: true,
+        json: async () => ({
+          results: [{
+            title: `DAP convention report ${n}`,
+            url: `https://thestar.com.my/dap-${n}`,
+            content: 'the convention opened',
+            raw_content: 'the convention opened on Saturday with a full agenda',
+            published_date: '2026-08-15T09:00:00.000Z',
+            score: 0.9,
+          }],
+        }),
+      }
+    })
+  }
+
+  /** A verify pass that returns the given rejections and spends the WHOLE byte budget doing it. */
+  function passSpendingBudget(
+    reason: 'timeout' | 'off_topic' | 'judge_failed',
+    outage = false,
+  ) {
+    return async ({ candidates, budget }: {
+      candidates: Array<{ url: string }>
+      budget?: { used: number }
+    }): Promise<VerifySourcesResult> => {
+      if (budget) budget.used = MAX_BATCH_BYTES
+      return {
+        verified: [],
+        rejected: candidates.map((c) => ({
+          url: c.url, finalUrl: c.url, reason, httpStatus: 200,
+        })),
+        outage,
+      }
+    }
+  }
+
+  async function research(sourceUrls: string[] = []) {
+    const cap: { insert?: Record<string, unknown> } = {}
+    const result = await researchTopicToArticle({
+      deadlineAt: Date.now() + 120_000,
+      topic: TOPIC,
+      sourceUrls,
+      userId: 'u',
+      serviceClient: serviceClient(cap),
+      recency: { requestedDays: 2, effectiveDays: 2, timezone: 'UTC', forcedNews: true, now: NOW },
+    })
+    return { result, insert: cap.insert }
+  }
+
+  it('R3 — a pass whose candidates ALL failed pre-judge is a 503 outage, never a 422 verdict', async () => {
+    // THE EMPTY DENOMINATOR, and the reason `hadDefinitiveVerdict` cannot be the classifier. The
+    // outage canary in `verifySources` needs at least one JUDGED item, so a pass where every fetch
+    // died before the judge returns `outage: false` — which flips `hadDefinitiveVerdict` TRUE. The run
+    // then holds zero verdicts and a flag saying it holds a definitive one, and told the operator
+    // "I could not verify a single reliable source on this topic": a terminal editorial claim about
+    // their subject, sourced entirely from our own clock.
+    vi.stubGlobal('fetch', tavilyAlwaysFinds())
+    vi.mocked(verifySources).mockImplementation(passSpendingBudget('timeout'))
+
+    const { result, insert } = await research()
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('backend_unavailable')
+    expect(result.status).toBe(503)
+    expect(result.reason).not.toBe('no_survivors')
+    expect(insert).toBeUndefined()
+    vi.unstubAllGlobals()
+  })
+
+  it('R3 — a judge-OUTAGE pass does not count as a judgment the later starvation can hide behind', async () => {
+    // Rung 1 hits a judge outage (every verdict a fail-closed sentinel). Rung 2 gets candidates whose
+    // fetches all die pre-judge, and spends the byte budget doing it, so the ladder stops. That second
+    // pass is what sets `hadDefinitiveVerdict` — and if the sentinels from rung 1 were counted as
+    // judgments, this run would look like a topic that was examined and found wanting. It was not
+    // examined at all.
+    vi.stubGlobal('fetch', tavilyAlwaysFinds())
+    vi.mocked(verifySources)
+      .mockImplementationOnce(async ({ candidates }): Promise<VerifySourcesResult> => ({
+        verified: [],
+        rejected: candidates.map((c) => ({
+          url: c.url, finalUrl: c.url, reason: 'judge_failed' as const, httpStatus: 200,
+        })),
+        outage: true,
+      }))
+      .mockImplementationOnce(passSpendingBudget('timeout'))
+
+    const { result } = await research()
+
+    expect(vi.mocked(verifySources)).toHaveBeenCalledTimes(2)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('backend_unavailable')
+    vi.unstubAllGlobals()
+  })
+
+  it('R3 — a ladder that ran out of RUNGS with the byte cap spent is a 503 too, and starts no Grok', async () => {
+    // The shape KTD4 added, reached end to end. This run never "stopped early" in the old sense — it
+    // climbed every rung honestly and ran out of ladder — so nothing flagged it, and it went on to
+    // start a 30s Grok search on a byte budget with nothing left in it. It is a starved run either
+    // way, and the operator is owed the same retryable answer.
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { start_date?: string }
+      return {
+        ok: true,
+        // Only the UNBOUNDED rung answers, so the cap is not spent until the last rung is reached.
+        json: async () => ({
+          results: body.start_date ? [] : [{
+            title: 'DAP convention, any date',
+            url: 'https://thestar.com.my/dap-unbounded',
+            content: 'the convention opened',
+            published_date: '2026-08-15T09:00:00.000Z',
+            score: 0.9,
+          }],
+        }),
+      }
+    }))
+    vi.mocked(verifySources).mockImplementation(passSpendingBudget('timeout'))
+
+    const { result } = await research()
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('backend_unavailable')
+    // The Grok fallback is reached through `callOpenRouter`; the entry gate means it never fires.
+    expect(vi.mocked(callOpenRouter)).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('R4 — a stop AFTER real verdicts keeps its 422, and says the search was cut short', async () => {
+    // The other side of the line. Candidates were judged and genuinely rejected here, so "nothing
+    // verified" is a real finding and the 422 stands — but the sentence around it must not imply a
+    // sweep that finished.
+    vi.stubGlobal('fetch', tavilyAlwaysFinds())
+    vi.mocked(verifySources).mockImplementation(passSpendingBudget('off_topic'))
+
+    const { result } = await research()
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('no_survivors')
+    expect(result.status).toBe(422)
+    expect(result.error).toContain('did not finish that search')
+    // Named as the BUDGET, not the clock: this fixture stops on the byte cap, and a sentence added to
+    // stop one lie must not tell a smaller one.
+    expect(result.error).toContain('ran out of its search budget')
+    // And the honest window sentence ENG-335 added is still there, unchanged.
+    expect(result.error).toMatch(/going back|no date limit at all/)
+    // The inline agent leg's stable token for the same fact.
+    expect(result.stoppedEarly).toBe(true)
+    vi.unstubAllGlobals()
+  })
+
+  it('R4 control — a 422 from a run that was NOT cut short keeps the completed-sweep wording', async () => {
+    // The ladder runs every rung to the unbounded one, inside budget, and the fallback finds nothing.
+    // A completed sweep that verified nothing is exactly what the original sentence describes, and
+    // this run must keep it byte for byte.
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { start_date?: string }
+      return {
+        ok: true,
+        json: async () => ({
+          results: body.start_date ? [] : [{
+            title: 'DAP convention 2025',
+            url: 'https://thestar.com.my/dap-2025',
+            content: 'old',
+            published_date: '2025-03-16T00:00:00.000Z',
+            score: 0.9,
+          }],
+        }),
+      }
+    }))
+    vi.mocked(callOpenRouter).mockResolvedValue('[]') // the Grok fallback finds nothing either
+    vi.mocked(verifySources).mockResolvedValue({ verified: [], rejected: [], outage: false })
+
+    const { result } = await research()
+
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.reason).toBe('no_survivors')
+    expect(result.error).not.toContain('did not finish')
+    expect(result.error).not.toContain('ran out of its search budget')
+    expect(result.stoppedEarly).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it('R6 — a search stop is NOT fatal to a run holding the operator\'s own pasted source', async () => {
+    // Search starvation degrades to a pinned-only article. This is what the stop\'s well-formed empty
+    // result is for: a throw, or a shape the caller could not read, would turn a budget stop into a
+    // refusal for a run that already held the evidence the operator chose.
+    const PASTED = 'https://thestar.com.my/news/2026/07/24/dap-convention'
+    const excerpt = `the article body we actually read from ${PASTED}`
+    vi.mocked(readOperatorUrls).mockResolvedValue([{
+      ok: true,
+      url: PASTED,
+      source: {
+        candidate: { title: 'DAP convention, as the operator pasted it', url: PASTED, source_name: 'thestar.com.my' },
+        finalUrl: PASTED,
+        excerpt,
+        excerptHash: 'hash-pinned',
+        excerptVersion: 2,
+        score: 10,
+        headSlice: excerpt,
+      },
+      thin: false,
+      excerptChars: excerpt.length,
+      outboundLinks: [],
+    }])
+    vi.stubGlobal('fetch', tavilyAlwaysFinds())
+    vi.mocked(verifySources).mockImplementation(passSpendingBudget('timeout'))
+    vi.mocked(callOpenRouter).mockResolvedValue(currentNewsSynthesis(TOPIC))
+
+    const { result, insert } = await research([PASTED])
+
+    expect(result.ok).toBe(true)
+    const persisted = (insert?.sources as Array<Record<string, unknown>>) ?? []
+    expect(persisted.map((src) => src.url)).toEqual([PASTED])
+    vi.unstubAllGlobals()
   })
 })

@@ -21,8 +21,10 @@ import { describe, it, expect } from 'vitest'
 import { ImageResponse } from 'next/og'
 import sharp from 'sharp'
 import {
+  hasOverlayFont,
   loadOverlayFonts,
   overlayWeight,
+  registerOverlayFonts,
   renderAbsoluteTextLayer,
   OVERLAY_FONT_FAMILY,
   OVERLAY_FONT_STACK,
@@ -40,6 +42,20 @@ async function inkCoverage(buf: Buffer): Promise<number> {
     if (data[i] > 128) ink++
   }
   return ink
+}
+
+async function inkBounds(buf: Buffer): Promise<{ left: number; right: number }> {
+  const { data, info } = await sharp(buf).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  let left = info.width
+  let right = -1
+  for (let y = 0; y < info.height; y++) {
+    for (let x = 0; x < info.width; x++) {
+      if (data[(y * info.width + x) * info.channels + 3] <= 128) continue
+      left = Math.min(left, x)
+      right = Math.max(right, x)
+    }
+  }
+  return { left, right }
 }
 
 /** One-line render through the production layer (full embedded fallback stack). */
@@ -83,6 +99,33 @@ async function renderMontserratOnly(text: string, fontWeight = 700): Promise<Buf
 }
 
 describe('U3 font fallback (R4)', () => {
+  it('keeps semantic colour runs inline without adding a word gap', async () => {
+    const text = 'Market Demand Dynamics Shape'
+    const plain = await renderAbsoluteTextLayer(W, H, [
+      { text, x: 10, baseline: 110, fontSize: SIZE, fontWeight: 700, color: '#FFFFFF' },
+    ])
+    const colored = await renderAbsoluteTextLayer(W, H, [
+      {
+        text,
+        runs: [
+          { text: 'Market Demand', color: '#E5BE4B' },
+          { text: ' Dynamics Shape', color: '#FFFFFF' },
+        ],
+        x: 10,
+        baseline: 110,
+        fontSize: SIZE,
+        fontWeight: 700,
+        color: '#FFFFFF',
+      },
+    ])
+
+    expect(plain).not.toBeNull()
+    expect(colored).not.toBeNull()
+    const [plainBounds, coloredBounds] = await Promise.all([inkBounds(plain!), inkBounds(colored!)])
+    expect(coloredBounds.left).toBe(plainBounds.left)
+    expect(Math.abs(coloredBounds.right - plainBounds.right)).toBeLessThanOrEqual(1)
+  })
+
   it('registers the full fallback chain at both weights', () => {
     const fonts = loadOverlayFonts()
     const byName = new Map<string, number[]>()
@@ -97,6 +140,17 @@ describe('U3 font fallback (R4)', () => {
 
   it('exposes a CSS stack with Montserrat first', () => {
     expect(OVERLAY_FONT_STACK.startsWith('Montserrat, ')).toBe(true)
+  })
+
+  it('registerOverlayFonts copy-on-writes so in-flight renders keep their font list', () => {
+    const snapshot = loadOverlayFonts()
+    const lengthBefore = snapshot.length
+    const name = `CacheIsolationFace-${lengthBefore}`
+    registerOverlayFonts([{ name, data: snapshot[0]!.data, weight: 400 }])
+    expect(snapshot.length).toBe(lengthBefore)
+    expect(hasOverlayFont(name)).toBe(true)
+    expect(loadOverlayFonts()).not.toBe(snapshot)
+    expect(loadOverlayFonts().length).toBe(lengthBefore + 1)
   })
 
   it.each([

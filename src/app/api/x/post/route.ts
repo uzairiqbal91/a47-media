@@ -8,6 +8,7 @@ import { assertPublishAllowed, publishBlockedToHttp } from "@/lib/compliance/pub
 import { splitIntoTweetSegments } from "@/lib/social/x-tweet-segments"
 import { beginPublishing } from "@/lib/compliance/publish-state"
 import { applyCaptionSources } from "@/lib/content/publish-sources"
+import { recordPublishRefusal } from "@/lib/content/publish-refusals"
 import { isTweetThreadOutput, TweetThreadOutput } from "@/types/text-content"
 import { NextRequest, NextResponse } from "next/server"
 import { after } from "next/server"
@@ -140,6 +141,15 @@ export async function POST(req: NextRequest) {
     const baseTweet = String(tweet_text ?? "")
     const sourced = applyCaptionSources(owned, baseTweet, "x")
     if (sourced.blocked) {
+      // ENG-298 R8 — one row per refusal, at the refusal site. Best-effort: never changes this response.
+      await recordPublishRefusal(serviceClient, {
+        surface: 'x_post',
+        gate: 'sources',
+        reason: sourced.reason,
+        contentOutputId: owned.id,
+        workspaceId: owned.client_workspace_id,
+        contentClass: owned.content_class,
+      })
       return NextResponse.json(
         { error: `Cannot publish: ${sourced.reason}.`, code: "sources_required" },
         { status: 422 }

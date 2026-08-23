@@ -41,6 +41,7 @@ function record(over: Partial<GuidelineCheckRecord> = {}): GuidelineCheckRecord 
     preRepair: null,
     repair: null,
     unenforcedCountable: [],
+    lengthViolations: [],
     judgedAt: '2026-08-17T00:00:00.000Z',
     ...over,
   }
@@ -174,6 +175,69 @@ describe('per-rule and per-workspace grouping (R16)', () => {
       row('compliant', record({ unenforcedCountable: ['Never exceed 280 characters.'] })),
     ])[0]
     expect(report.unenforcedCountable).toEqual(['Never exceed 280 characters.'])
+  })
+})
+
+describe('the word band is measured, and kept OUT of the block rate (ENG-327, warn decision)', () => {
+  const over = (actual: number, max: number) =>
+    record({ lengthViolations: [{ code: 'article_words_over' as const, actual, max }] })
+  const under = (actual: number, min: number) =>
+    record({ lengthViolations: [{ code: 'article_words_under' as const, actual, min }] })
+
+  it('a piece over the cap with a clean judge verdict is COMPLIANT and flagged, not blocked', () => {
+    // The live symptom this kills: MENA Fintech read 75% blocked on three pieces the judge had
+    // passed `compliant`. The pieces were genuinely long; the rate was describing the wrong thing.
+    const report = buildGuidelineReport([row('compliant', over(749, 400)), row('compliant', over(420, 400))])[0]
+    expect(report.violated).toBe(0)
+    expect(report.blockRate).toBe(0)
+    expect(report.lengthFlagged).toBe(2)
+    expect(report.lengthOver).toBe(2)
+    expect(report.worstOverBy).toBe(349)
+  })
+
+  it('a length miss never appears in the per-rule BLOCK table — it blocks nothing', () => {
+    const report = buildGuidelineReport([row('compliant', over(749, 400))])[0]
+    expect(report.rules).toEqual([])
+  })
+
+  it('over and under are counted apart — they call for opposite corrections', () => {
+    const report = buildGuidelineReport([
+      row('compliant', over(900, 800)),
+      row('compliant', under(400, 600)),
+    ])[0]
+    expect(report.lengthOver).toBe(1)
+    expect(report.lengthUnder).toBe(1)
+    expect(report.worstOverBy).toBe(100)
+    expect(report.worstUnderBy).toBe(200)
+  })
+
+  it('reports NULL, not 0, for a miss that never happened', () => {
+    const report = buildGuidelineReport([row('compliant', over(900, 800))])[0]
+    expect(report.worstOverBy).toBe(100)
+    // "no piece ran short" and "the worst shortfall was 0 words" are different facts.
+    expect(report.worstUnderBy).toBeNull()
+  })
+
+  it('counts the band miss on a piece that is ALSO prose-blocked, without double-counting the block', () => {
+    // The two findings are independent: this piece is refused for its prose and separately runs
+    // long. Counting only blocked rows, or only clean ones, would lose one of them.
+    const report = buildGuidelineReport([
+      row('violated', record({
+        final: judged({ outcome: 'violated', violations: [violation('R1')] }),
+        lengthViolations: [{ code: 'article_words_over', actual: 900, max: 800 }],
+      })),
+    ])[0]
+    expect(report.violated).toBe(1)
+    expect(report.rules.map((r) => r.rule)).toEqual(['R1'])
+    expect(report.lengthFlagged).toBe(1)
+  })
+
+  it('a pre-2026-08-22 record without the stored measure contributes no length count', () => {
+    const legacy = record()
+    delete (legacy as { lengthViolations?: unknown }).lengthViolations
+    const report = buildGuidelineReport([row('compliant', legacy)])[0]
+    expect(report.lengthFlagged).toBe(0)
+    expect(report.worstOverBy).toBeNull()
   })
 })
 

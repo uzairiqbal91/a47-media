@@ -1,6 +1,7 @@
 ---
 title: "A surface that accepts a source but only takes a query will discard the source and still look successful — silent substitution is the failure mode to design against"
 date: "2026-07-26"
+last_updated: "2026-08-18"
 category: "conventions"
 module: "src/lib/ai/research-topic.ts, src/lib/agent/agent-tools.ts, src/lib/ai/read-operator-url.ts"
 problem_type: "convention"
@@ -91,4 +92,9 @@ argument, which by construction cannot resolve it.
 - ENG-170 (`docs/solutions/conventions/a-harness-that-mirrors-production-inherits-the-bug-it-measures.md`)
   is the same class one layer later: there the writer read a *different fetch of the same URL* than the
   gate judged. Here the operator names the corpus and the corpus is swapped underneath them.
+- ENG-334 (`docs/solutions/conventions/a-value-the-server-already-owns-must-never-be-recited-back-by-the-model.md`)
+  is this rule turned inward, and the reason the third bullet above is not self-executing. The
+  per-turn state pattern was in place and carried only the fact that motivated it — the research
+  outcome — while the article's *identity*, the other server-known fact of the same tool result, was
+  still recited back by the model. It was mistyped by one character in production on 2026-08-17.
 - Plan: `docs/plans/2026-07-25-006-fix-eng176-pasted-url-source-fidelity-plan.md`.

@@ -11,7 +11,7 @@ function input(photo = 'https://assets.example/photo.webp', logo = 'https://asse
       brandName: 'A47', brandMarkUrl: logo,
     },
     styleProfile: {
-      version: 16, source: 'fallback', confidence: 1, warnings: [], referenceAssetIds: [],
+      version: 17, source: 'fallback', confidence: 1, warnings: [], referenceAssetIds: [],
       referenceSequence: [], semanticPalette: undefined,
       slideArchetypes: [{
         id: 'cover', role: 'cover', confidence: 1, mediaMode: 'full_bleed',
@@ -28,6 +28,85 @@ function input(photo = 'https://assets.example/photo.webp', logo = 'https://asse
 const variant = { id: 'variant-1', method: 'ai_reference' as const, imageUrls: ['https://assets.example/seedream.png'] }
 
 describe('buildEditableCarouselDocument', () => {
+  it('uses a persisted post-render reconstruction instead of rebuilding from the selected reference', () => {
+    const reconstructedManifest = {
+      manifestVersion: 1 as const,
+      revision: 1,
+      canvas: { width: 1080, height: 1350, background: '#09080a' },
+      provenance: { fixture: 'post_render_reconstruction_v1', sourceVariantId: 'variant-1', sourceMethod: 'ai_reference' },
+      elements: [{
+        id: 'slide-1-clean-background', name: 'Clean generated background', type: 'image' as const,
+        src: 'https://assets.example/clean.png', box: { x: 0, y: 0, width: 1, height: 1 },
+        zIndex: 0, locked: false, origin: 'detected' as const, warnings: [], fit: 'fill' as const,
+        objectPosition: '50% 50%', alt: 'clean',
+      }, {
+        id: 'slide-1-headline', name: 'headline', type: 'text' as const,
+        box: { x: 0.1, y: 0.2, width: 0.8, height: 0.12 }, zIndex: 30, locked: false,
+        origin: 'detected' as const, warnings: [], text: 'After 22 Years, Loke Steps Down', spans: [],
+        color: '#ffffff', fontFamily: 'Montserrat', fontSizePx: 64, fontWeight: 700,
+        lineHeight: 1.05, align: 'left' as const, paddingPx: 0, borderRadiusPx: 0,
+      }],
+    }
+    const document = buildEditableCarouselDocument({
+      input: input(),
+      variant: {
+        ...variant,
+        renderMetadata: {
+          editable_reconstruction: {
+            version: 2, status: 'ready', requestedAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z', completedSlides: 1, expectedSlides: 1,
+            slides: [{ position: 1, status: 'ready', sourceImageUrl: variant.imageUrls[0],
+              cleanBackgroundUrl: 'https://assets.example/clean.png', sourceBindings: [], reasonCodes: [],
+              manifest: reconstructedManifest }],
+          },
+        },
+      },
+    })
+    expect(document.classification).toBe('layered')
+    expect(document.slides[0]).toEqual(reconstructedManifest)
+    expect(document.slides[0].elements.some((element) => element.name === 'Text panel')).toBe(false)
+  })
+
+  it('keeps a partial post-render reconstruction downloadable', () => {
+    const reconstructedManifest = buildEditableCarouselDocument({ input: input(), variant }).slides[0]
+    const document = buildEditableCarouselDocument({
+      input: input(),
+      variant: {
+        ...variant,
+        renderMetadata: {
+          editable_reconstruction: {
+            version: 2, status: 'partial', requestedAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z', completedSlides: 1, expectedSlides: 1,
+            slides: [{
+              position: 1, status: 'partial', sourceImageUrl: variant.imageUrls[0],
+              cleanBackgroundUrl: null, sourceBindings: [],
+              reasonCodes: ['editable_reconstruction_slide_fallback'], manifest: reconstructedManifest,
+            }],
+          },
+        },
+      },
+    })
+    expect(document.classification).toBe('partial')
+    expect(document.reasonCodes).toContain('post_render_reconstruction_partial')
+    expect(document.warnings).toContain('editable_reconstruction_slide_fallback')
+  })
+
+  it('U4: prefers the persisted clean background over the flattened fallback for layered variants', () => {
+    const base = input('', '')
+    base.slides[0].resolvedImageUrl = undefined
+    const layered = {
+      id: 'variant-2', method: 'html_css' as const, imageUrls: ['https://assets.example/composite.png'],
+      renderMetadata: { layout_metrics: [{ position: 1, backgroundUrl: 'https://assets.example/slide-1-bg.png' }] },
+    }
+    const doc = buildEditableCarouselDocument({ input: base, variant: layered })
+    const bg = doc.slides[0].elements.find((el) => el.id === 'slide-1-background')
+    expect(bg?.type).toBe('image')
+    expect(bg && 'src' in bg ? bg.src : undefined).toBe('https://assets.example/slide-1-bg.png')
+    expect(bg?.box).toEqual({ x: 0, y: 0, width: 1, height: 1 })
+    expect(doc.warnings).not.toContain('flattened_ai_artwork_used_as_export_fallback')
+    expect(doc.reasonCodes ?? []).not.toContain('clean_source_photo_missing')
+  })
+
   it('builds a layered document from structured copy and clean brand assets', () => {
     const document = buildEditableCarouselDocument({ input: input(), variant })
     expect(document.classification).toBe('layered')
@@ -38,6 +117,28 @@ describe('buildEditableCarouselDocument', () => {
     expect(headline?.type === 'text' && headline.spans).toEqual([])
     expect(document.slides[0].elements.some((element) => element.type === 'image' && element.src === variant.imageUrls[0])).toBe(false)
     expect(document.slides[0].elements.some((element) => element.type === 'image' && element.src === 'https://assets.example/photo.webp')).toBe(true)
+    expect(document.slides[0].elements.find((element) => element.name === 'Text panel')).toMatchObject({
+      box: { y: 0.62, height: 0.38 },
+    })
+  })
+
+  it('does not invent a text panel when the selected reference explicitly has none', () => {
+    const value = input('', '')
+    value.styleProfile.referenceSequence = [{
+      position: 1,
+      archetypeId: 'cover',
+      layout: {
+        source: 'reconciled_component_analysis', confidence: 0.98, warnings: [],
+        backgroundTreatment: { type: 'none', confidence: 0.9, source: 'pixel_measurement' },
+      },
+    }]
+    const document = buildEditableCarouselDocument({ input: value, variant })
+    expect(document.slides[0].elements.some((element) => element.name === 'Text panel')).toBe(false)
+    expect(document.slides[0].elements[0]).toMatchObject({ name: 'Flattened AI artwork fallback' })
+  })
+
+  it('keeps the default panel when no analysed reference layout exists', () => {
+    const document = buildEditableCarouselDocument({ input: input(), variant })
     expect(document.slides[0].elements.find((element) => element.name === 'Text panel')).toMatchObject({
       box: { y: 0.62, height: 0.38 },
     })
@@ -119,9 +220,9 @@ describe('buildEditableCarouselDocument', () => {
     expect(document.slides[0].elements.some((element) => element.name === 'Workspace primary logo')).toBe(false)
   })
 
-  it('blocks layered classification when the workspace logo is absent', () => {
+  it('a missing workspace logo downgrades to partial — reported, never blocking (2026-08-17)', () => {
     const document = buildEditableCarouselDocument({ input: input('https://assets.example/photo.webp', ''), variant })
-    expect(document.classification).toBe('unavailable')
+    expect(document.classification).toBe('partial')
     expect(document.reasonCodes).toContain('workspace_logo_missing')
   })
 

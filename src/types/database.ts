@@ -1369,6 +1369,7 @@ export type Database = {
           last_error_code: string | null
           last_error_message: string | null
           last_reconciled_at: string | null
+          origin_env: string | null
           output: Json | null
           reconciliation_reason: string | null
           runtime: string | null
@@ -1403,6 +1404,7 @@ export type Database = {
           last_error_code?: string | null
           last_error_message?: string | null
           last_reconciled_at?: string | null
+          origin_env?: string | null
           output?: Json | null
           reconciliation_reason?: string | null
           runtime?: string | null
@@ -1437,6 +1439,7 @@ export type Database = {
           last_error_code?: string | null
           last_error_message?: string | null
           last_reconciled_at?: string | null
+          origin_env?: string | null
           output?: Json | null
           reconciliation_reason?: string | null
           runtime?: string | null
@@ -3903,6 +3906,7 @@ export type Database = {
           podcast_text: string | null
           publisher_id: string | null
           research_posture: string | null
+          research_recency: Json | null
           search_keyword: string | null
           search_tsv: unknown
           signal: string | null
@@ -3937,6 +3941,7 @@ export type Database = {
           podcast_text?: string | null
           publisher_id?: string | null
           research_posture?: string | null
+          research_recency?: Json | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null
@@ -3971,6 +3976,7 @@ export type Database = {
           podcast_text?: string | null
           publisher_id?: string | null
           research_posture?: string | null
+          research_recency?: Json | null
           search_keyword?: string | null
           search_tsv?: unknown
           signal?: string | null

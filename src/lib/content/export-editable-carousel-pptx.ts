@@ -1,8 +1,10 @@
 import PptxGenJS from 'pptxgenjs'
 import sharp from 'sharp'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import type { EditableCarouselDocument, EditableCarouselElement } from './editable-carousel-manifest'
 import { parseEditableCarouselDocument } from './editable-carousel-manifest'
 import { downloadImageAsBase64 } from '@/lib/net/safe-fetch'
+import { BRAND_KIT_BUCKET } from '@/lib/ingest/mirror-images'
 
 const PAGE_WIDTH_IN = 8
 const PAGE_HEIGHT_IN = 10
@@ -12,9 +14,43 @@ export type EditableCarouselAssetResolver = (src: string) => Promise<string>
 const SUPPORTED_IMAGE_MIME = /^image\/(png|jpe?g|webp|gif|svg\+xml)$/i
 const UNSAFE_SVG_CONTENT = /<!doctype|<!entity|<image\b|(?:xlink:)?href\s*=|url\s*\(/i
 
+export class CarouselAssetResolutionError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly retryable = false,
+    options?: { cause?: unknown },
+  ) {
+    super(message, options)
+    this.name = 'CarouselAssetResolutionError'
+  }
+}
+
+export class CarouselAssetValidationError extends Error {
+  constructor(
+    public readonly sourceIndex: number,
+    public readonly src: string,
+    public readonly attempts: number,
+    public readonly retryable: boolean,
+    options: { cause: unknown },
+  ) {
+    super('Carousel export asset validation failed', options)
+    this.name = 'CarouselAssetValidationError'
+  }
+}
+
+export function isRetryableCarouselAssetError(error: unknown): boolean {
+  if (error instanceof CarouselAssetValidationError) return error.retryable
+  if (error instanceof CarouselAssetResolutionError) return error.retryable
+  return false
+}
+
 async function normalizeRasterImage(mime: string, base64: string): Promise<string> {
   if (!SUPPORTED_IMAGE_MIME.test(mime)) {
-    throw new Error('Carousel export asset uses an unsupported image format')
+    throw new CarouselAssetResolutionError(
+      'unsupported_image_format',
+      'Carousel export asset uses an unsupported image format',
+    )
   }
   try {
     const source = Buffer.from(base64, 'base64')
@@ -24,34 +60,131 @@ async function normalizeRasterImage(mime: string, base64: string): Promise<strin
     const png = await sharp(source, { failOn: 'error', density: 144, animated: false }).png().toBuffer()
     return `data:image/png;base64,${png.toString('base64')}`
   } catch {
-    throw new Error('Carousel export asset is not a valid image')
+    throw new CarouselAssetResolutionError(
+      'invalid_image_data',
+      'Carousel export asset is not a valid image',
+    )
   }
 }
 
-export function createSafeCarouselAssetResolver(options: { maxTotalBytes?: number } = {}): EditableCarouselAssetResolver {
+type DownloadedCarouselAsset = { base64: string; mime: string }
+
+export function createSafeCarouselAssetResolver(options: {
+  maxTotalBytes?: number
+  resolvePrivateAsset?: (src: string) => Promise<DownloadedCarouselAsset | null>
+} = {}): EditableCarouselAssetResolver {
   const maxTotalBytes = options.maxTotalBytes ?? 30 * 1024 * 1024
   let totalBytes = 0
   return async (src) => {
     if (src.startsWith('data:image/')) {
       const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/=\s]+)$/i.exec(src)
-      if (!match) throw new Error('Carousel export asset data is malformed')
+      if (!match) {
+        throw new CarouselAssetResolutionError(
+          'malformed_data_image',
+          'Carousel export asset data is malformed',
+        )
+      }
       totalBytes += Buffer.byteLength(match[2], 'base64')
-      if (totalBytes > maxTotalBytes) throw new Error('Carousel export assets exceed the size limit')
+      if (totalBytes > maxTotalBytes) {
+        throw new CarouselAssetResolutionError(
+          'asset_size_limit_exceeded',
+          'Carousel export assets exceed the size limit',
+        )
+      }
       return normalizeRasterImage(match[1], match[2])
     }
-    const downloaded = await downloadImageAsBase64(src)
+    const downloaded = await options.resolvePrivateAsset?.(src) ?? await downloadImageAsBase64(src)
     if (!downloaded || !SUPPORTED_IMAGE_MIME.test(downloaded.mime)) {
-      throw new Error('Carousel export asset could not be fetched safely')
+      throw new CarouselAssetResolutionError(
+        !downloaded ? 'external_asset_fetch_failed' : 'unsupported_image_format',
+        'Carousel export asset could not be fetched safely',
+        !downloaded,
+      )
     }
     totalBytes += Buffer.byteLength(downloaded.base64, 'base64')
-    if (totalBytes > maxTotalBytes) throw new Error('Carousel export assets exceed the size limit')
+    if (totalBytes > maxTotalBytes) {
+      throw new CarouselAssetResolutionError(
+        'asset_size_limit_exceeded',
+        'Carousel export assets exceed the size limit',
+      )
+    }
     return normalizeRasterImage(downloaded.mime, downloaded.base64)
   }
+}
+
+function validWorkspaceStoragePath(path: string, workspaceId: string): boolean {
+  if (!path.startsWith(`${workspaceId}/`) || path.includes('\\') || path.includes('\0')) return false
+  return path.split('/').every((segment) => segment.length > 0 && segment !== '.' && segment !== '..')
+}
+
+/**
+ * Resolve only workspace-owned files from the private brand-kit bucket. The browser never receives
+ * a service credential, storage path, or refreshed signed URL.
+ */
+export function createWorkspaceCarouselAssetResolver(options: {
+  serviceClient: SupabaseClient
+  workspaceId: string
+  supabaseUrl?: string
+  maxTotalBytes?: number
+}): EditableCarouselAssetResolver {
+  const configuredOrigin = (() => {
+    try { return options.supabaseUrl ? new URL(options.supabaseUrl).origin : null } catch { return null }
+  })()
+
+  const privateStoragePath = (src: string): { recognized: boolean; path: string | null } => {
+    if (src.startsWith('a47-brand-asset:')) {
+      try {
+        const path = decodeURIComponent(src.slice('a47-brand-asset:'.length))
+        return { recognized: true, path: validWorkspaceStoragePath(path, options.workspaceId) ? path : null }
+      } catch {
+        return { recognized: true, path: null }
+      }
+    }
+    if (!configuredOrigin) return { recognized: false, path: null }
+    try {
+      const url = new URL(src)
+      if (url.origin !== configuredOrigin) return { recognized: false, path: null }
+      const prefix = `/storage/v1/object/sign/${BRAND_KIT_BUCKET}/`
+      if (!url.pathname.startsWith('/storage/v1/object/sign/')) return { recognized: false, path: null }
+      if (!url.pathname.startsWith(prefix)) return { recognized: true, path: null }
+      const path = decodeURIComponent(url.pathname.slice(prefix.length))
+      return { recognized: true, path: validWorkspaceStoragePath(path, options.workspaceId) ? path : null }
+    } catch {
+      return { recognized: false, path: null }
+    }
+  }
+
+  return createSafeCarouselAssetResolver({
+    maxTotalBytes: options.maxTotalBytes,
+    resolvePrivateAsset: async (src) => {
+      const resolved = privateStoragePath(src)
+      if (!resolved.recognized) return null
+      if (!resolved.path) {
+        throw new CarouselAssetResolutionError(
+          'private_asset_forbidden',
+          'Carousel export private asset is not available',
+        )
+      }
+      const path = resolved.path
+      const { data, error } = await options.serviceClient.storage.from(BRAND_KIT_BUCKET).download(path)
+      if (error || !data) {
+        throw new CarouselAssetResolutionError(
+          'private_asset_download_failed',
+          'Carousel export private asset is not available',
+          true,
+          { cause: error },
+        )
+      }
+      const bytes = Buffer.from(await data.arrayBuffer())
+      return { base64: bytes.toString('base64'), mime: data.type || 'application/octet-stream' }
+    },
+  })
 }
 
 export async function validateEditableCarouselAssets(
   document: EditableCarouselDocument,
   resolveAsset: EditableCarouselAssetResolver,
+  options: { concurrency?: number; retries?: number; retryDelayMs?: number } = {},
 ): Promise<void> {
   const sources = new Set<string>()
   for (const slide of document.slides) {
@@ -59,7 +192,38 @@ export async function validateEditableCarouselAssets(
       if (element.type === 'image') sources.add(element.src)
     }
   }
-  await Promise.all([...sources].map((src) => resolveAsset(src)))
+  const sourceList = [...sources]
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? 4, sourceList.length || 1))
+  const retries = Math.max(0, options.retries ?? 2)
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? 150)
+  let nextIndex = 0
+  const worker = async () => {
+    while (nextIndex < sourceList.length) {
+      const sourceIndex = nextIndex
+      nextIndex += 1
+      const src = sourceList[sourceIndex]
+      for (let attempt = 0; attempt <= retries; attempt += 1) {
+        try {
+          await resolveAsset(src)
+          break
+        } catch (error) {
+          if (attempt >= retries || !isRetryableCarouselAssetError(error)) {
+            throw new CarouselAssetValidationError(
+              sourceIndex,
+              src,
+              attempt + 1,
+              isRetryableCarouselAssetError(error),
+              { cause: error },
+            )
+          }
+          if (retryDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelayMs * (attempt + 1)))
+          }
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: concurrency }, () => worker()))
 }
 
 function color(value: string): string {

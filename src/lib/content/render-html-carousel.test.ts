@@ -148,4 +148,10 @@ describe('slide url contracts — position-aligned out, compacted to the DB', ()
   it('the array is allocated per slide, so an index means a position', () => {
     expect(SOURCE).toContain("new Array<string>(context.input.slides.length).fill('')")
   })
+
+  it('keeps the layered renderer on GPT Image 2 with Seedream as its background-only fallback', () => {
+    expect(SOURCE).toContain("contentAssetModel: 'gpt-image-2'")
+    expect(SOURCE).toContain("contentAssetFallbackModels: ['seedream']")
+    expect(SOURCE).toContain('fallbackModels: options.contentAssetFallbackModels')
+  })
 })

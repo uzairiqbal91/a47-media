@@ -26,6 +26,11 @@ const STATUS_OPTIONS = [
   // on `guideline_verdict`, and the two are independent (a piece can be editorially approved AND
   // §15-blocked, which is exactly the state that needs finding).
   { value: 'awaiting_guideline_clearance', label: 'Awaiting §15 clearance' },
+  // ENG-326 R9 — the advisory queue, same control, same independence from `review_status`. It keys on
+  // `article_requirements_status` (repair_failed | unchecked) and blocks nothing: this is the list of
+  // pieces that shipped and want a human read. Deliberately labelled in operator language, not
+  // "§15"-style shorthand — the two queues are different work.
+  { value: 'requirements_flagged', label: 'Missed writing rules' },
 ]
 
 const FORMAT_OPTIONS = [

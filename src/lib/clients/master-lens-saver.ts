@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { validateMasterLensStructure } from './master-lens-validator'
 import { parseMasterMarkdown } from './master-lens-parser'
+import { targetToCarryForward } from './lens-target-carry-forward'
 
 /**
  * Business logic for `POST /api/clients/[workspaceId]/master-lens/[lensId]/save` (U7).
@@ -59,6 +60,8 @@ interface CurrentVersionRow {
   is_definitive: boolean
   json_payload: Record<string, unknown> | null
   lens_type: string
+  /** ENG-317 R9 — the ONE writer column a new version inherits. See `lens-target-carry-forward`. */
+  writer_target_article_words?: number | null
 }
 
 export async function saveMasterLens(
@@ -73,7 +76,7 @@ export async function saveMasterLens(
   // is now the source of truth for the version-match check.
   const { data: currentRow, error: readErr } = await client
     .from('lens_versions')
-    .select('id, version_number, is_definitive, json_payload, lens_type')
+    .select('id, version_number, is_definitive, json_payload, lens_type, writer_target_article_words')
     .eq('lens_id', params.lensId)
     .eq('is_current', true)
     .maybeSingle()
@@ -215,6 +218,14 @@ export async function saveMasterLens(
   // is_definitive = false.
   const nextVersion = current.version_number + 1
 
+  // ENG-317 R9 / KTD6 — the article-length target travels; the band and the confirmation columns do
+  // NOT. That omission is the decision, not an oversight: a band is an attestation somebody made
+  // about specific prose, and this row's prose is new. See `lens-target-carry-forward.ts`.
+  const carriedTarget = await targetToCarryForward(client, {
+    lensId: params.lensId,
+    replacedVersion: current as unknown as Record<string, unknown>,
+  })
+
   const { data: inserted, error: insertErr } = await client
     .from('lens_versions')
     .insert({
@@ -225,6 +236,7 @@ export async function saveMasterLens(
       is_definitive: current.is_definitive,
       created_by: params.changedByUserId,
       lens_type: 'master',
+      writer_target_article_words: carriedTarget,
     })
     .select('id, version_number, is_definitive')
     .single()

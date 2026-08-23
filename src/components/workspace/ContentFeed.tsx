@@ -220,6 +220,29 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
     return () => observer.disconnect()
   }, [hasMore, loadingMore, loadMore])
 
+  /**
+   * ENG-370 KTD3 — the ONE place a review outcome becomes card state.
+   *
+   * The approve button now exists in two places (the card and the detail panel's attention panel)
+   * and both call the same endpoint, so both must land in the same local update. Two copies of this
+   * updater is how the panel's approve and the card's approve start disagreeing about the same
+   * piece.
+   */
+  const applyReviewResult = useCallback((id: string, reviewStatus: string, rejectionReason?: string) => {
+    setItems((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              reviewStatus,
+              reviewedAt: new Date().toISOString(),
+              ...(rejectionReason === undefined ? {} : { rejectionReason }),
+            }
+          : item,
+      ),
+    )
+  }, [])
+
   const handleApprove = useCallback(
     async (id: string) => {
       setActioningId(id)
@@ -235,13 +258,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           return
         }
         // Pessimistic update — update local state after server confirms
-        setItems((prev) =>
-          prev.map((item) =>
-            item.id === id
-              ? { ...item, reviewStatus: 'approved', reviewedAt: new Date().toISOString() }
-              : item
-          )
-        )
+        applyReviewResult(id, 'approved')
         toast.success('Content approved')
       } catch {
         toast.error('Failed to approve')
@@ -249,7 +266,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         setActioningId(null)
       }
     },
-    []
+    [applyReviewResult]
   )
 
   const handleReject = useCallback((id: string) => {
@@ -324,18 +341,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
           toast.error(data.error || 'Failed to reject')
           return
         }
-        setItems((prev) =>
-          prev.map((item) =>
-            item.id === id
-              ? {
-                  ...item,
-                  reviewStatus: 'rejected',
-                  rejectionReason: reason,
-                  reviewedAt: new Date().toISOString(),
-                }
-              : item
-          )
-        )
+        applyReviewResult(id, 'rejected', reason)
         toast.success('Content rejected')
       } catch {
         toast.error('Failed to reject')
@@ -343,7 +349,7 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
         setActioningId(null)
       }
     },
-    [rejectingId]
+    [rejectingId, applyReviewResult]
   )
 
   // ENG-117 R5 — whether THIS feed should paint the "Creating content…" placeholder.
@@ -488,7 +494,20 @@ export function ContentFeed({ statusFilter, formatFilter, sourceFilter, conversa
   // Inline click-to-view: a selected card opens the piece wholesale in its own container, right here
   // in the feed area — no navigation to a separate library/history route.
   if (openId) {
-    return <ContentDetailPanel contentOutputId={openId} onClose={() => setOpenId(null)} />
+    return (
+      <ContentDetailPanel
+        contentOutputId={openId}
+        onClose={() => setOpenId(null)}
+        onReviewChanged={applyReviewResult}
+        // The rejection REASON dialog already exists, and it lives in the feed branch below — so a
+        // reject from inside the panel closes the panel and opens that dialog rather than growing a
+        // second reason-collection surface with its own copy of the same rules.
+        onRequestReject={(id) => {
+          setOpenId(null)
+          setRejectingId(id)
+        }}
+      />
+    )
   }
 
   if (loading) {

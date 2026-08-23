@@ -25,7 +25,16 @@ import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
-import { readFormatIntent, type FormatIntent } from '@/lib/content/format-intent'
+import {
+  DEFAULT_CAROUSEL_RENDER_METHOD,
+  readFormatIntent,
+  type FormatIntent,
+} from '@/lib/content/format-intent'
+// ENG-334 — the accessibility predicate and the self-correcting not-found text live with the
+// rescue helper so this lookup and the rescue probe can never disagree about what "accessible"
+// means. A miss at one layer that resolves at the other would silently skip the rescue.
+import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
+import { articleHasSources } from '@/lib/content/sources'
 
 // ─── Types ───
 
@@ -327,7 +336,7 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
       if (!isCarousel) return { runId, contentOutputId, skipped: true }
       const { data: run } = await client.from('runs').select('metadata').eq('id', runId).single()
       const intent = readFormatIntent((run as { metadata?: unknown } | null)?.metadata)
-      const method = intent?.carouselRenderMethod ?? 'html_css'
+      const method = intent?.carouselRenderMethod ?? DEFAULT_CAROUSEL_RENDER_METHOD
       const render = await renderCarouselVariantsForRun({
         runId,
         client,
@@ -463,18 +472,43 @@ export async function prepareRun(
   }
 
   if (articleNewsId) {
-    // Pre-selected article — validate it exists
+    // Pre-selected article — validate it exists AND that this publisher may use it.
+    //
+    // ENG-334 (R10/KTD7): the accessibility filter is new here. This lookup was a bare
+    // `.eq('news_id', …)`, so an article sitting in another client's private workspace resolved
+    // perfectly well and got generated from — the media path has always applied this predicate, and
+    // the two disagreeing is also what would let an article the rescue probe scored as a MISS
+    // resolve one layer later, silently skipping the rescue. Both agent callers pass the acting
+    // user as `publisherId`; the automation path reaches articles through `selectionCriteria`, not
+    // this branch, so no non-agent surface changes.
     const { data: existingArticle, error: articleError } = await client
       .from('news')
-      .select('news_id, title, summary, search_keyword, research_posture')
+      // ENG-298 R7: `sources, source_type` join the projection for the sourced-ness refusal below.
+      .select('news_id, title, summary, search_keyword, research_posture, sources, source_type')
       .eq('news_id', articleNewsId)
+      .or(accessibleArticleFilter(publisherId))
       .single()
 
     if (articleError && !isNoRowsError(articleError)) {
       throw new PrepareRunReadError('Article could not be read; retry the run')
     }
     if (!existingArticle) {
-      throw new Error(`Article not found: ${articleNewsId}`)
+      // ENG-334 (R7): the bare `Article not found: <id>` gave the model nothing to act on, so in the
+      // incident it retried the identical mistyped id twice and then told the operator it was "a
+      // backend issue". Nothing was down. This message names the recovery instead.
+      throw new Error(articleNotFoundGuidance(articleNewsId))
+    }
+    // ENG-298 R7/KTD2 — the TEXT half of the by-ID refusal, deliberately in THIS branch only.
+    //
+    // This branch runs once, at run CREATION, before the `runs` row is inserted and before any
+    // credit is spent. `pipeline.ts` re-fetches the article at every stage and regeneration
+    // traverses those fetches — putting the refusal there would retroactively brick pre-ship runs,
+    // which is exactly the grandfather R7 promises. The seam matters more than the predicate here.
+    if (
+      existingArticle.source_type === 'editorial'
+      && !articleHasSources((existingArticle as { sources?: unknown }).sources)
+    ) {
+      throw new Error(unsourcedArticleGuidance(articleNewsId))
     }
     article = existingArticle
   } else if (selectionCriteria) {

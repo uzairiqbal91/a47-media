@@ -68,7 +68,6 @@ function coItem(over: Record<string, unknown> = {}) {
   return {
     id: 'co-1',
     review_status: 'pending_review',
-    confidence_score: null,
     created_at: '2026-07-22T00:00:00Z',
     runs: {
       publisher_id: 'staff-a',

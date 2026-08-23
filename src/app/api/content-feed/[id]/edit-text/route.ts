@@ -3,6 +3,9 @@ import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { resolveWorkspaceActor, workspaceActorErrorResponse } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveArticleBody, replaceArticleBody } from '@/lib/content/article-body'
 import { citationDropError } from '@/lib/content/citation-guard'
+import { isMissingArticleRequirementsColumn } from '@/lib/content/article-requirements-flag'
+import { isMissingWritingRuleColumn } from '@/lib/content/writing-rule-flag'
+import { guidelineVerdictAfterBodyChange } from '@/lib/content/guideline-verdict'
 import { onContentEdited } from '@/lib/compliance/gate'
 
 export const maxDuration = 30
@@ -61,7 +64,13 @@ export async function POST(
   const service = await createServiceClient()
   const { data: co } = await service
     .from('content_outputs')
-    .select('id, client_workspace_id, content, is_current, review_status')
+    // `guideline_verdict` is READ here, unlike the ENG-326/ENG-371 flags below which are cleared
+    // blind. It has to be: the §15 transition is value-dependent (`violated` becomes
+    // `stale_after_violation` and keeps refusing; anything else collapses to NULL), so a blind
+    // write could not tell those apart. Naming it in the select is safe where the blind-clear
+    // pattern was not — the 20260817 migration predates both of the hand-applied ones the retries
+    // below tolerate, and is applied on every database this route runs against.
+    .select('id, client_workspace_id, content, is_current, review_status, guideline_verdict')
     .eq('id', id)
     .single()
   if (!co) return NextResponse.json({ error: 'Content not found' }, { status: 404 })
@@ -110,12 +119,86 @@ export async function POST(
   if (typeof co.review_status === 'string' && VOIDABLE_REVIEW_STATES.has(co.review_status)) {
     contentUpdate.review_status = 'draft'
   }
-  const { data: updatedRows, error: updateError } = await service
+  // ENG-326 KTD9 / R16 — CLEAR the article-requirements flag in the same write, because the body it
+  // described no longer exists.
+  //
+  // The flag says "this piece missed a confirmed writing rule; have a look". Once an operator has
+  // looked and edited the prose, the badge is about text nobody will read again — and the write
+  // guard forbids every non-service clear, so this route is the ONLY exit the flag has. Without it
+  // the "Missed writing rules" queue could only grow, and a queue that never drains is a badge
+  // everyone learns to ignore.
+  //
+  // Gated on the body ACTUALLY changing (AE8). A save that re-submits identical text has not made
+  // the flag stale, and clearing on it would let a no-op save dismiss a badge — the acknowledge
+  // action this iteration deliberately does not ship. Clearing an already-NULL column is a harmless
+  // no-op, so no read of the current flag is needed (and a read would have to name the columns in
+  // the select above, which the pre-migration window makes fail wholesale).
+  const bodyChanged = newBody !== resolved.body
+  const flagKeys = ['article_requirements_status', 'article_requirements_check'] as const
+  // ENG-371 — the writing-rule count clears on exactly the same event, for exactly the same reason:
+  // it describes prose that no longer exists, and the write guard makes this route its only exit.
+  //
+  // The column names are spelled out here rather than imported as a constant ON PURPOSE. The
+  // allowlist test re-derives every seam by `git grep`-ing the COLUMN NAME across `src/`, and the
+  // ENG-326 review found this exact route missing from a plan's file list — a seam that names the
+  // column only through an import would be invisible to the check that exists to find it.
+  const writingRuleKeys = ['writing_rule_status', 'writing_rule_check'] as const
+  if (bodyChanged) {
+    for (const key of flagKeys) contentUpdate[key] = null
+    for (const key of writingRuleKeys) contentUpdate[key] = null
+    // ─── §15 U8 — the verdict describes ONE body, and that body is being replaced (ENG-392) ───
+    //
+    // The same reason the two pairs above are cleared, applied to the columns beside them. This
+    // unit shipped in August with zero callers, which made `stale_after_violation` a value four
+    // surfaces read and nothing could write, and left every edited piece asserting a verdict about
+    // prose that no longer exists.
+    //
+    // The transition is ASYMMETRIC and the helper owns it: `violated` becomes
+    // `stale_after_violation`, which STILL REFUSES — collapsing it to NULL would make "edit one
+    // character, save, publish" strictly cheaper than the clearance path, violating sentence
+    // intact and no audit row. Everything else collapses to NULL, because a stale PASS is exactly
+    // as wrong as a stale block. A never-judged row yields `{}` and is not stamped.
+    //
+    // `guideline_check` is deliberately NOT cleared — it is the forensic record, and the detail
+    // route already withholds its advisory length line once the verdict is voided
+    // (`guidelineRecordDescribesCurrentBody`).
+    Object.assign(contentUpdate, guidelineVerdictAfterBodyChange(co.guideline_verdict as string | null))
+  }
+
+  const saveEdit = () => service
     .from('content_outputs')
     .update(contentUpdate)
     .eq('id', co.id)
     .eq('is_current', true)
     .select('id')
+
+  let { data: updatedRows, error: updateError } = await saveEdit()
+  if (updateError && isMissingArticleRequirementsColumn(updateError)) {
+    // R14 — the deploy landed before the hand-applied migration. Editing an article must not 500
+    // because a column that would have been set to NULL anyway does not exist yet.
+    console.warn(
+      '[edit-text] article_requirements_* columns are missing — saving the edit without clearing '
+      + `the flag (apply supabase/migrations/20260818_content_output_article_requirements_flag.sql): ${updateError.message}`,
+    )
+    for (const key of flagKeys) delete contentUpdate[key]
+    const retried = await saveEdit()
+    updatedRows = retried.data
+    updateError = retried.error
+  }
+  if (updateError && isMissingWritingRuleColumn(updateError)) {
+    // The same tolerance, as its OWN block rather than a shared one: the two migrations are applied
+    // by hand on two different days, so "one pair exists and the other does not" is a real state,
+    // and each predicate matches only its own column names. If BOTH are absent the first retry
+    // above has already dropped its keys and failed again naming these — which lands here.
+    console.warn(
+      '[edit-text] writing_rule_* columns are missing — saving the edit without clearing the '
+      + `writing-rule count (apply supabase/migrations/20260821_content_output_writing_rule_flag.sql): ${updateError.message}`,
+    )
+    for (const key of writingRuleKeys) delete contentUpdate[key]
+    const retried = await saveEdit()
+    updatedRows = retried.data
+    updateError = retried.error
+  }
   if (updateError) {
     console.error('[edit-text] update failed:', updateError.message)
     return NextResponse.json({ error: 'Failed to save the edit' }, { status: 500 })

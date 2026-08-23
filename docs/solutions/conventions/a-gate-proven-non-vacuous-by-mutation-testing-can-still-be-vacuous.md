@@ -48,7 +48,7 @@ The harness had already produced one catastrophic false zero. The writer returns
 handled a string `content`, fell through to `JSON.stringify`, and scored the serialised blob. That
 blob has no real line breaks, so every paragraph check saw one giant paragraph of escaped `\n`, and
 **all three arms reported a clean zero**. The failure is documented at the extractor itself
-(`scripts/spike-projection-delivery.ts:370-378`, on `origin/main`) and in the writeup
+(`scripts/spike-projection-delivery.ts:406-416`, on `origin/main`) and in the writeup
 (`docs/analysis/2026-08-05-projection-delivery-spike.md:269-277`). The sentence that matters is in
 both: *a zero from a blind scorer is indistinguishable from a compliant model.*
 
@@ -62,12 +62,14 @@ The analysis doc records both revisions plainly at
 > 20/20 with the closing-paragraph skip restored, and one passed 34/34 with `total` reduced to
 > `longSentences` alone.
 
-The gate went from 6 checks to 41. **Four** distinct mechanisms let a "mutation-tested" gate stay
-blind, and they split two ways: the first is a property of the *runner* that reports on checks, and
-the other three are properties of the *checks themselves*. That split matters, because every
+The gate went from 6 checks to 41. **Five** distinct mechanisms let a "mutation-tested" gate stay
+blind. The first four split two ways: the first is a property of the *runner* that reports on checks,
+and the next three are properties of the *checks themselves*. That split matters, because every
 technique aimed at auditing checks is blind to the first — it destroys the evidence rather than
-falsifying it. All four are recorded here because none is specific to this harness, and each one
-survives an "is it tested?" review.
+falsifying it. The fifth was added later from ENG-241 and asks a different question altogether —
+whether the fixture is a state production can reach — which is why §5 opens by saying so. All five
+are recorded here because none is specific to this harness, and each one survives an "is it tested?"
+review.
 
 ## Guidance
 
@@ -77,7 +79,7 @@ that you reintroduced that defect and watched the check turn red, individually, 
 code. And the mutation loop that establishes this must distinguish *"the check ran and passed"* from
 *"nothing ran"*, because those two produce identical output on a naive harness.
 
-Four concrete shapes follow.
+The concrete shapes follow.
 
 ### 1. Eager check arrays: a throwing check aborts the run and prints nothing
 
@@ -100,9 +102,9 @@ whole of `selftest()` down before it prints a single line. Output: nothing. A ca
 lines sees zero failures. Silence reads as success.
 
 The fix is a thunk per check, each evaluated in its own `try/catch`, with a throw reported as `FAIL`
-rather than allowed to abort. The type at `scripts/spike-projection-delivery.ts:454` is
+rather than allowed to abort. The type at `scripts/spike-projection-delivery.ts:490` is
 `Array<[string, () => boolean]>`, and the header comment at
-`scripts/spike-projection-delivery.ts:445-451` states the reasoning in the file itself.
+`scripts/spike-projection-delivery.ts:481-487` states the reasoning in the file itself.
 
 **How this was found is the point.** It was not found by reading the code. It was found because the
 mutation harness reported "0 FAIL" for a mutation that should obviously have failed. In other words:
@@ -114,8 +116,8 @@ for positive evidence that work happened.
 ### 2. A fixture that passes via the wrong branch of a multi-arm assertion
 
 `assertLooksLikeProse` has two independent throw arms
-(`scripts/spike-projection-delivery.ts:405-412`): one rejects text starting with `{` or `[`
-(`:406-408`), and one rejects text with no blank-line paragraph break (`:409-411`). They guard
+(`scripts/spike-projection-delivery.ts:440-448`): one rejects text starting with `{` or `[`
+(`:442-444`), and one rejects text with no blank-line paragraph break (`:445-447`). They guard
 different failures. The `{`/`[` arm is the one that guards the harness's original all-zeros disaster
 — a stringified JSON blob.
 
@@ -125,9 +127,9 @@ asserted only that *something* threw, and something always did — just not the 
 
 The sting: the identical defect had already been found and fixed on the sibling `[` fixture, and its
 fix carries a comment explaining exactly this reasoning
-(`scripts/spike-projection-delivery.ts:590-591`). The reasoning was not carried one line across to
+(`scripts/spike-projection-delivery.ts:626-627`). The reasoning was not carried one line across to
 its neighbour. Both fixtures now carry deliberate paragraph breaks so that only the intended arm can
-catch them (`:589-594` and `:611-617`).
+catch them (`:625-630` and `:647-653`).
 
 **Rule:** when an assertion helper has more than one throw arm, `expect(it).toThrow()` proves
 nothing about *which* arm fired. Either assert on the message, or construct each fixture so it is
@@ -137,26 +139,26 @@ every sibling fixture in the same commit.
 ### 3. Pinning the parts instead of the published aggregate
 
 `scoreViolations` returns four counters plus a derived `total`
-(`scripts/spike-projection-delivery.ts:158-166`), summed at
-`scripts/spike-projection-delivery.ts:229`:
+(`scripts/spike-projection-delivery.ts:159-167`), summed at
+`scripts/spike-projection-delivery.ts:230`:
 
 ```ts
 v.total = v.longSentences + v.longParagraphs + v.bodyQuestions + v.bodyExclamations
 ```
 
 At 34 checks, every one of the four counters was pinned by a dedicated detection check. Exactly one
-check read `.total` — `'scores clean prose as zero'` at `scripts/spike-projection-delivery.ts:471`
+check read `.total` — `'scores clean prose as zero'` at `scripts/spike-projection-delivery.ts:507`
 — and it expects `0`, which the mutated code also produces. So the mutation
 `v.total = v.longSentences`, which silently drops three of the four summands, **passed 34 of 34
 checks**.
 
 And `total` is the number every published statistic in the analysis document is a mean of: `meanTotal`
-and `sdTotal` at `scripts/spike-projection-delivery.ts:765-766`, `cleanPieces` at `:771`, and the
-`CONTROL SCORED ZERO` guard at `:797-801` all read it. The most-quoted number in the study was the
+and `sdTotal` at `scripts/spike-projection-delivery.ts:844-845`, `cleanPieces` at `:850`, and the
+`CONTROL SCORED ZERO` guard at `:876-880` all read it. The most-quoted number in the study was the
 least-tested value in the scorer, precisely because it was assumed covered by its parts being covered.
 
 The fix pins the aggregate as an aggregate — the identity *and* a known fixture total — at
-`scripts/spike-projection-delivery.ts:457-466`:
+`scripts/spike-projection-delivery.ts:493-501`:
 
 ```ts
 [
@@ -178,10 +180,10 @@ concrete expected value on a known fixture.
 ### 4. A fixture whose expected value coincides with the broken value
 
 `sentencesOf` splits on a terminator followed by whitespace and something that can start a sentence.
-The lookahead at `scripts/spike-projection-delivery.ts:141` requires a capital, digit, quote, open
+The lookahead at `scripts/spike-projection-delivery.ts:142` requires a capital, digit, quote, open
 bracket, emphasis marker, or emoji. A rejoin loop
-(`scripts/spike-projection-delivery.ts:144-150`) then undoes any split that landed after a known
-abbreviation from `ABBREVIATION_TAIL` (`:123`).
+(`scripts/spike-projection-delivery.ts:145-151`) then undoes any split that landed after a known
+abbreviation from `ABBREVIATION_TAIL` (`:124`).
 
 The check meant to prove that rejoin loop works asserted:
 
@@ -194,7 +196,7 @@ was 1 regardless — the **entire rejoin loop could be deleted** and the check s
 expected value and the broken value coincide, so the fixture cannot discriminate.
 
 The fix capitalises the follower so the split really is attempted and the rejoin is what suppresses
-it (`scripts/spike-projection-delivery.ts:495-500`), and it carries the explanation inline:
+it (`scripts/spike-projection-delivery.ts:531-536`), and it carries the explanation inline:
 
 ```ts
 // The follower MUST be capitalised, or the splitter never attempts a split here and the check
@@ -260,7 +262,7 @@ clean number is exactly what a decision to stop building looks for. The harness'
 this: the first pass reported zero violations in all three arms and read as a clean result
 (`docs/analysis/2026-08-05-projection-delivery-spike.md:269-277`).
 
-The general point is the transferable one. Each of the four shapes above **passes an "is it tested?"
+The general point is the transferable one. Each of the shapes above **passes an "is it tested?"
 review and fails a "can it fail?" review**:
 
 - There *is* a check named `detects a body question`. It is in an eager array, so a sibling's throw
@@ -294,10 +296,10 @@ Apply this whenever the failing mode of a check is *absence of output* rather th
   where the "good" result and the "instrument broken" result are the same value (zero violations,
   zero regressions, 100% pass). This harness carries three separate guards against exactly that
   shape: the run refuses to score anything that is not prose
-  (`scripts/spike-projection-delivery.ts:404-412`), it exits non-zero if any arm scored fewer trials
-  than requested (`:786-796`), and it exits non-zero if the *control* arm scores zero (`:797-801`) —
+  (`scripts/spike-projection-delivery.ts:440-448`), it exits non-zero if any arm scored fewer trials
+  than requested (`:865-875`), and it exits non-zero if the *control* arm scores zero (`:876-880`) —
   because a clean control means the instrument is blind, not that the premise held. The comment at
-  `:678-680` records a fourth instance: a typo in the `SPIKE_ARMS` env var used to filter silently to
+  `:757-759` records a fourth instance: a typo in the `SPIKE_ARMS` env var used to filter silently to
   nothing, exit 0, and write a results file with zero trials.
 - **Any assertion helper with multiple throw arms** — validators, guards, parsers, schema checks.
   `toThrow()` without a message assertion cannot tell you which arm fired, and fixtures drift into
@@ -326,7 +328,7 @@ const checks: Array<[string, boolean]> = [
 ]
 ```
 
-After — real code, `scripts/spike-projection-delivery.ts:454` (declaration) and `:625-639` (runner):
+After — real code, `scripts/spike-projection-delivery.ts:490` (declaration) and `:661-675` (runner):
 
 ```ts
 const checks: Array<[string, () => boolean]> = [
@@ -356,7 +358,7 @@ from the failure count rather than left to chance.
 
 ### Before and after: the fixture that passed via the wrong arm
 
-The guard, real code at `scripts/spike-projection-delivery.ts:405-412`:
+The guard, real code at `scripts/spike-projection-delivery.ts:440-448`:
 
 ```ts
 export function assertLooksLikeProse(s: string, arm: string, trial: number): void {
@@ -377,7 +379,7 @@ survives deletion of the `{` arm:
   threw(() => assertLooksLikeProse(JSON.stringify({ body: 'x' }), 'test', 0))],
 ```
 
-After — real code, `scripts/spike-projection-delivery.ts:611-617`:
+After — real code, `scripts/spike-projection-delivery.ts:647-653`:
 
 ```ts
 [
@@ -389,7 +391,7 @@ After — real code, `scripts/spike-projection-delivery.ts:611-617`:
 ],
 ```
 
-The sibling `[` check at `scripts/spike-projection-delivery.ts:589-594` carries the same fix and the
+The sibling `[` check at `scripts/spike-projection-delivery.ts:625-630` carries the same fix and the
 same comment — it was written first, and its reasoning was not carried one line down to the `{` case.
 
 ### The mutation-testing loop itself
@@ -446,10 +448,10 @@ Two of those exist only because a specific mutation was observed to survive:
 
 - `if (index === questionExemptFrom) return` passed the gate 20/20 while restoring the blind zero on
   a heading-plus-one-paragraph piece. It is now killed by the pair at
-  `scripts/spike-projection-delivery.ts:519-526`, whose comment at `:517-518` names the mutation it
+  `scripts/spike-projection-delivery.ts:555-562`, whose comment at `:553-554` names the mutation it
   exists to catch.
 - `v.total = v.longSentences` passed the gate 34/34. It is now killed at
-  `scripts/spike-projection-delivery.ts:457-466`, whose comment at `:456` names the mutation.
+  `scripts/spike-projection-delivery.ts:493-501`, whose comment at `:491-492` names the mutation.
 
 And the survivors are stated rather than papered over
 (`docs/analysis/2026-08-05-projection-delivery-spike.md:248-252`): dropping the `(?:^|\s)` token
@@ -459,6 +461,15 @@ Writing a survivor down is what keeps "41 checks, all green" from being re-read 
 "the scorer is verified".
 
 ## Related
+
+- [`a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md`](a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md)
+  — the **adjacent axis, and the one this doc's discipline cannot reach**. §5 asks whether the
+  fixture's state is reachable at all; that doc's fixture *is* reachable and its check *does*
+  discriminate — what is wrong is the causal claim made beside it ("here is how you reproduce this
+  state"), read off the test's NAME. Detection tests prove classification; only a write-site grep
+  proves the mechanism, and only a production query proves the population. Note the scoping so §5's
+  rule is not over-applied there: §5 governs a fixture value some function in `src/` derives *within
+  the same row*; a hand-set column a database function writes is not that case.
 
 - [`structural-test-guards-that-match-the-import-not-the-call.md`](../best-practices/structural-test-guards-that-match-the-import-not-the-call.md) — the taxonomy home, which now carries the four mechanisms described here alongside the rest, plus a later drift-over-time one (see [test needles must derive from the production string](test-needles-must-derive-from-the-production-string-except-one-wording-pin.md)). Read the census itself for the current set: this page deliberately does not restate the count, because a count transcribed into a second file is the drift both pages are about — and it had in fact gone stale here twice before this sentence stopped naming a number.
 - [`a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md`](a-test-double-that-cannot-fail-cannot-exercise-failure-handling.md) — sibling mechanism (cause 4 in that taxonomy). Same method — prove non-vacuity by mutation, not by reading — different species.
