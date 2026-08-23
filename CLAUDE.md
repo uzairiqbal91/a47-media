@@ -72,7 +72,7 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **Credits**: upfront `deduct_credits` → refund on failure; webhook + poll claim via CAS `processing → downloading`. **Always the model-specific refund RPC** (`refund_credits` / `refund_avatar_credits` / `refund_voice_credits`) — each hardcodes a different table in its idempotency guard, so reuse silently no-ops.
 - **Kling**: **HTTP 200 with a non-zero body `code` is a failure**; over-limit re-queues with the charge held, NEVER refunds. Always `klingSubmitOptionsFromStored()`. The webhook leg is **unproven**.
 - **Retired Story Studio/Reels/Avatars**: do not add features or restore exposure. Existing safety rules still apply during incident containment and removal: all `story_*` DDL is manual-run (probe `pg_proc` first); Story Studio delete = ARCHIVE; re-render must null `video_generation_id` on **both** paths or the reconciler silently re-charges; use the generation-type-specific refund RPC.
-- **AI Voice**: bill server-side via `billableWords`, never `countWords` (CJK/spaceless drains the shared prepaid pool).
+- **AI Voice**: bill server-side via `billableCharacters` → `calculateVoiceCreditCost` (1 credit per model `charsPerCredit`, min 1). `countWords` is display/analytics ONLY — it must never reach a charge, and the character measure is what closes the CJK/spaceless bypass that used to drain the shared prepaid pool. Rates: [`docs/reference/credit-pricing.md`](docs/reference/credit-pricing.md).
 
 ### TypeScript / build
 - No `next/dynamic` with `{ ssr: false }` in Server Components.

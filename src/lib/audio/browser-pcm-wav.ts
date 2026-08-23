@@ -29,8 +29,26 @@ function validateDecodedAudio(decoded: DecodedBrowserAudio): number {
   return durationSeconds
 }
 
+type AudioContextCtor = new () => AudioContext
+
+/**
+ * Safari (and any embedded WebView old enough) only exposes `webkitAudioContext`, and a bare
+ * `new AudioContext()` there is a ReferenceError, not a feature-detect miss. VoiceCloneSheet renders
+ * `sampleError.message` verbatim, so an unguarded throw shows the user the literal string
+ * "AudioContext is not defined" and no way forward — resolve the vendor name, and when neither
+ * exists say what the user can actually do about it.
+ */
+function resolveAudioContextCtor(): AudioContextCtor {
+  const scope = globalThis as typeof globalThis & { webkitAudioContext?: AudioContextCtor }
+  const ctor = scope.AudioContext ?? scope.webkitAudioContext
+  if (typeof ctor !== 'function') {
+    throw new Error('This browser cannot read audio files. Try Chrome, Safari, or Edge on a desktop.')
+  }
+  return ctor
+}
+
 async function decodeBrowserAudio(file: File): Promise<DecodedBrowserAudio> {
-  const context = new AudioContext()
+  const context = new (resolveAudioContextCtor())()
   try {
     const decoded = await context.decodeAudioData(await file.arrayBuffer())
     return {

@@ -34,17 +34,28 @@ export type VoiceConfig =
   | { type: 'elevenlabs'; voiceId: string }
   | { type: 'ilmu'; voiceId: string }
 
+/**
+ * Returning null here is SILENT everywhere it is called: the caller falls back to a stock voice and
+ * the piece narrates in the wrong voice with no error. A row that has a provider voice id but whose
+ * (adapter, model) pair does not bind is therefore not "no clone" — it is a clone we can no longer
+ * address, and the operator has to be told. `registerVoiceClone` stores `data.output.target_model`
+ * verbatim, so a provider-side model rename lands here rather than at enrollment.
+ */
 export function voiceCloneConfigFromStoredRow(row: {
   dashscope_voice_id?: unknown
   dashscope_model?: unknown
   provider_adapter?: unknown
 } | null): VoiceCloneConfig | null {
+  if (typeof row?.dashscope_voice_id !== 'string' || row.dashscope_voice_id.length === 0) return null
+
   if (
-    typeof row?.dashscope_voice_id !== 'string'
-    || row.dashscope_voice_id.length === 0
-    || typeof row.dashscope_model !== 'string'
+    typeof row.dashscope_model !== 'string'
     || !isVoiceCloneProviderBinding(row.provider_adapter, row.dashscope_model)
   ) {
+    console.error(
+      '[tts-provider] cloned voice has an unbindable provider pairing — falling back to a stock voice:',
+      { providerAdapter: row.provider_adapter, dashscopeModel: row.dashscope_model },
+    )
     return null
   }
 

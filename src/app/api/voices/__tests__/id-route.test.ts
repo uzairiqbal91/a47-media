@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const USER_ID = '11111111-1111-1111-1111-111111111111'
 const mockGetUser = vi.fn()
 const mockDeleteProvider = vi.fn()
+/** Which adapter the route selected for the provider delete — the whole point of ENG fix below. */
+const deleteAdapters: string[] = []
 const mockDeleteSample = vi.fn()
 const rows = new Map<string, Record<string, unknown>>()
 const billingRows = new Map<string, Record<string, unknown>>()
@@ -12,6 +14,7 @@ let deleteCount = 0
 function row(overrides: Record<string, unknown> = {}) {
   return {
     id: 'clone-1', publisher_id: USER_ID, name: 'Maya', status: 'ready',
+    provider_adapter: 'qwen_tts_legacy', provider_status: null,
     dashscope_voice_id: 'provider-1', ref_audio_path: `${USER_ID}/clones/clone-1/original.mp3`,
     ref_audio_bucket: 'voice-clone-samples',
     sample_duration_seconds: 24, credits_charged: 5, credits_refunded: false,
@@ -51,7 +54,14 @@ vi.mock('@/lib/supabase/server', () => ({
   createServiceClient: async () => serviceClient,
 }))
 vi.mock('@/lib/ai/dashscope-tts', () => ({
-  deleteDashScopeVoice: (...args: unknown[]) => mockDeleteProvider(...args),
+  // The route MUST go through the adapter factory: the legacy and Qwen-Audio deletes post different
+  // payloads, and calling the legacy one at a Qwen-Audio voice strands the row in `deleting` forever.
+  getDashScopeVoiceCloneAdapter: (providerAdapter: string) => ({
+    deleteVoice: (...args: unknown[]) => {
+      deleteAdapters.push(providerAdapter)
+      return mockDeleteProvider(...args)
+    },
+  }),
   isDashScopeVoiceNotFound: (error: unknown) => (error as { code?: string })?.code === 'VOICE_NOT_FOUND',
 }))
 vi.mock('@/lib/ai/voice-clone-storage', () => ({
@@ -78,6 +88,7 @@ beforeEach(() => {
   rows.set('clone-1', row())
   mockGetUser.mockResolvedValue({ data: { user: { id: USER_ID } }, error: null })
   mockDeleteProvider.mockResolvedValue('request-1')
+  deleteAdapters.length = 0
   mockDeleteSample.mockResolvedValue(undefined)
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -189,5 +200,20 @@ describe('DELETE /api/voices/:id', () => {
     const response = await DELETE(request, context())
     expect(response.status).toBe(200)
     expect(rows.has('clone-1')).toBe(false)
+  })
+
+  it.each([
+    ['qwen_tts_legacy'],
+    ['qwen_audio'],
+  ])('routes the provider delete through the %s adapter stored on the row', async (adapter) => {
+    rows.set('clone-1', row({ provider_adapter: adapter }))
+
+    const response = await DELETE(request, context())
+
+    expect(response.status).toBe(200)
+    // Not "an adapter was used" — the one the ROW names. The legacy payload at a Qwen-Audio voice
+    // returns a 400 that is not VoiceNotFound, so the route 502s forever and the row never leaves
+    // `deleting`: the clone becomes undeletable and the provider voice is never removed.
+    expect(deleteAdapters).toEqual([adapter])
   })
 })

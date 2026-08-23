@@ -217,6 +217,8 @@ export function VoiceCloneSheet({
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const openRef = useRef(open)
   const wasOpenRef = useRef(open)
+  /** Set when `submit()` reopens the sheet on a failure, so the reopen is not treated as a fresh open. */
+  const failureReopenRef = useRef(false)
   openRef.current = open
 
   const resetCapture = useCallback((updateState = true) => {
@@ -280,13 +282,26 @@ export function VoiceCloneSheet({
   }, [initialName, resetCapture])
 
   useEffect(() => {
-    if (!open) resetSheet()
+    // A close that lands WHILE a create is in flight must not reset. `submit()` closes the sheet
+    // optimistically so the studio stays usable, and resetting here would bump `requestEpochRef` and
+    // null `retainedAttemptRef` — which is what made every failure branch in `submit()` unreachable:
+    // the error was never shown and the Retry button could never render. `submit()` resets on success
+    // and reopens the sheet on failure. A deliberate user close goes through `handleOpenChange`, which
+    // still resets unconditionally — cancelling means cancelling.
+    if (!open && !submittingRef.current) resetSheet()
   }, [open, resetSheet])
 
   useEffect(() => {
     const opening = open && !wasOpenRef.current
     wasOpenRef.current = open
-    if (opening) setName(initialName)
+    if (!opening) return
+    // A reopen WE triggered to surface a failed create is the same attempt continuing, not a new one:
+    // clobbering the name here would hand the user a Retry button with an empty voice name on it.
+    if (failureReopenRef.current) {
+      failureReopenRef.current = false
+      return
+    }
+    setName(initialName)
   }, [initialName, open])
 
   useEffect(() => {
@@ -559,6 +574,10 @@ export function VoiceCloneSheet({
     setSubmitting(true)
     setError(null)
     let outcome: VoiceCloneCreateOutcome = 'ambiguous'
+    // Decided inside the request, acted on in `finally` — resetting mid-try would bump the epoch the
+    // rest of this function still guards on.
+    let clearSheetOnFinish = false
+    let reopenSheetOnFinish = false
 
     // Creation progress belongs to the library once its stable browser ID has
     // been handed off. Closing here keeps the studio usable while the provider
@@ -579,38 +598,48 @@ export function VoiceCloneSheet({
       const safeVoice = isStudioClonedVoice(candidate) ? candidate : null
       if (safeVoice) onCreated(safeVoice)
 
-      if (response.ok && safeVoice?.status === 'ready') {
+      if (response.ok && (safeVoice?.status === 'ready' || safeVoice?.status === 'registering')) {
         outcome = 'created'
-        if (requestEpoch === requestEpochRef.current && openRef.current) {
-          resetCapture()
-        }
-        return
-      }
-
-      if (response.ok && safeVoice?.status === 'registering') {
-        outcome = 'created'
-        if (requestEpoch === requestEpochRef.current && openRef.current) {
-          resetCapture()
-        }
+        clearSheetOnFinish = requestEpoch === requestEpochRef.current
         return
       }
 
       const failure = safeFailure(response.status, safeVoice)
       outcome = failure.outcome
-      if (requestEpoch === requestEpochRef.current && openRef.current) setError(failure.message)
+      if (requestEpoch === requestEpochRef.current && mountedRef.current) {
+        setError(failure.message)
+        reopenSheetOnFinish = true
+      }
     } catch {
-      if (requestEpoch === requestEpochRef.current && openRef.current && mountedRef.current) {
+      if (requestEpoch === requestEpochRef.current && mountedRef.current) {
         setError(AMBIGUOUS_RESULT)
+        reopenSheetOnFinish = true
       }
     } finally {
       onCreateFinished({ cloneId: attempt.cloneId, outcome })
       if (requestEpoch === requestEpochRef.current) {
         if (outcome !== 'ambiguous') {
+          // A DEFINITIVE failure releases the attempt: the user may need a different sample or more
+          // credits, so the sample unlocks and the next try is a fresh clone id. An AMBIGUOUS one
+          // keeps it, because retrying with the SAME id is what makes the retry safe.
           retainedAttemptRef.current = null
           setRetainedAttempt(null)
         }
         submittingRef.current = false
         if (mountedRef.current) setSubmitting(false)
+
+        if (mountedRef.current) {
+          if (clearSheetOnFinish) {
+            // The library owns this clone now; clear so the next open starts fresh. The close in
+            // `submit()` deliberately skipped this while the request was in flight.
+            resetSheet()
+          } else if (reopenSheetOnFinish && !openRef.current) {
+            // Nothing has told the user this failed — the sheet closed optimistically. Bring it back
+            // with the error and, for an ambiguous result, the same-id Retry the copy tells them to use.
+            failureReopenRef.current = true
+            onOpenChange(true)
+          }
+        }
       }
     }
   }
