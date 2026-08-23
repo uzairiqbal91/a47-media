@@ -143,14 +143,32 @@ export type ArticleIdRescueFields = Readonly<{
 }>
 
 export function articleIdRescueFields(rescue: ArticleIdRescue): ArticleIdRescueFields {
-  const note = rescue.reason === 'wrong_id'
-    ? `The article_id you passed (${rescue.suppliedArticleId}) matched no article available to this `
-      + `client, so the server used the article research_topic created in this message instead `
-      + `(${rescue.articleId}). Tell the operator which article the piece was built from. Do NOT claim `
-      + 'the id you passed was used, and do not report this as a failure — the generation ran.'
-    : `No article_id was passed, so the server used the article research_topic created in this message `
-      + `(${rescue.articleId}). This is the expected path after researching; mention the article the `
-      + 'piece was built from and carry on.'
+  // A switch, not a ternary. Both notes below assert WHERE the identity came from, so a new reason
+  // falling into an `else` would state something false to the model — `conversation_carry` did not
+  // come from research in this message, and saying so would have the agent tell the operator it
+  // researched when it did not.
+  let note: string
+  switch (rescue.reason) {
+    case 'wrong_id':
+      note =
+        `The article_id you passed (${rescue.suppliedArticleId}) matched no article available to this `
+        + `client, so the server used the article research_topic created in this message instead `
+        + `(${rescue.articleId}). Tell the operator which article the piece was built from. Do NOT claim `
+        + 'the id you passed was used, and do not report this as a failure — the generation ran.'
+      break
+    case 'conversation_carry':
+      note =
+        `No research ran in this message, so the server used the last article this conversation `
+        + `produced (${rescue.articleId}) — the piece the operator is referring to. Say which piece `
+        + 'you changed so they can confirm it is the one they meant. Do NOT claim you researched '
+        + 'anything in this message, and do not report this as a failure — the generation ran.'
+      break
+    default:
+      note =
+        `No article_id was passed, so the server used the article research_topic created in this message `
+        + `(${rescue.articleId}). This is the expected path after researching; mention the article the `
+        + 'piece was built from and carry on.'
+  }
   return {
     articleIdRescue: {
       corrected: true,
@@ -171,11 +189,20 @@ export function articleIdRescueFields(rescue: ArticleIdRescue): ArticleIdRescueF
  * fact both readers need and nothing else.
  */
 export function articleIdRescueFailureNote(rescue: ArticleIdRescue): string {
-  return rescue.reason === 'wrong_id'
-    ? `Note: the supplied article_id (${rescue.suppliedArticleId}) matched no article available to `
-      + `this client, so the run used the article researched in this message (${rescue.articleId}). `
-      + 'Re-read article_id from the research_topic result before retrying; do not retype it.'
-    : `Note: the run used the article researched in this message (${rescue.articleId}).`
+  switch (rescue.reason) {
+    case 'wrong_id':
+      return (
+        `Note: the supplied article_id (${rescue.suppliedArticleId}) matched no article available to `
+        + `this client, so the run used the article researched in this message (${rescue.articleId}). `
+        + 'Re-read article_id from the research_topic result before retrying; do not retype it.'
+      )
+    case 'conversation_carry':
+      // This string is copied verbatim into an operator-facing notice and onto `runs.skip_reason`,
+      // so it says which piece was acted on in terms a human reads, and claims no research.
+      return `Note: the run used the last article this conversation produced (${rescue.articleId}).`
+    default:
+      return `Note: the run used the article researched in this message (${rescue.articleId}).`
+  }
 }
 
 /** Where the record is written to. Absent for non-loop callers, which have no task to hang it on. */
@@ -243,12 +270,55 @@ async function recordRescue(
   })
 }
 
+/**
+ * ENG-389 — the last article this CONVERSATION produced.
+ *
+ * The per-turn rescue is scoped to one `runAgentLoop` invocation on purpose, and that boundary is
+ * exactly where "now make that one simpler" falls off: turn 2 runs no research, so
+ * `TurnResearchState.articleId` is null and there is nothing to offer. The operator is pointing at a
+ * piece they can see; the server can too — `runs.conversation_id` already records which conversation
+ * produced each run.
+ *
+ * The ENG-334 rule holds unchanged: the model never retypes an id. This resolves server-side from a
+ * value the server wrote itself, and the caller still probes the result for actor access before using
+ * it, so a conversation id cannot reach another client's article.
+ *
+ * Ordered by `created_at` rather than by run status: the most recent article this conversation
+ * produced is the one "that one" refers to, whether or not its run went on to succeed.
+ */
+async function lastConversationArticleId(
+  client: SupabaseClient,
+  conversationId: string,
+): Promise<string | null> {
+  const { data, error } = await client
+    .from('runs')
+    .select('news_id')
+    .eq('conversation_id', conversationId)
+    .not('news_id', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  // A read failure is NOT a miss. Returning null on an outage is correct here — the caller falls
+  // through to `unresolvable` and tells the operator, rather than substituting an article chosen by
+  // a query that never ran.
+  if (error || !data) return null
+  const newsId = (data as { news_id?: unknown }).news_id
+  return typeof newsId === 'string' && newsId.trim() ? newsId.trim() : null
+}
+
 export type ResolveArticleIdInput = Readonly<{
   client: SupabaseClient
   /** The `article_id` the tool call carried, if any. */
   suppliedArticleId?: string | null
   /** `TurnResearchState.articleId` — what research recorded THIS turn, if anything. */
   recordedArticleId?: string | null
+  /**
+   * ENG-389 — the conversation this call belongs to. Enables the one-scope-wider fallback when this
+   * turn recorded nothing: the last article this conversation produced. Omit it and behaviour is
+   * exactly ENG-334's.
+   */
+  conversationId?: string | null
   /** The authenticated turn actor. Never a tool argument, never the service identity. */
   actorUserId: string
   toolName: GenerationToolName
@@ -283,20 +353,49 @@ export async function resolveArticleIdWithRescue(
   // A recorded identity identical to the id that just missed cannot rescue anything: the swap would
   // hand `prepareRun` the same unusable value and fail one layer later, with a disclosure claiming a
   // correction that never happened.
-  if (!recorded || recorded === supplied) {
-    return {
-      outcome: 'unresolvable',
-      articleId: null,
-      rescue: null,
-      message: articleNotFoundGuidance(supplied || null),
+  const usableRecorded = recorded && recorded !== supplied ? recorded : ''
+
+  if (usableRecorded) {
+    const rescue: ArticleIdRescue = {
+      reason: supplied ? 'wrong_id' : 'omitted_id',
+      suppliedArticleId: supplied || null,
+      articleId: usableRecorded,
+    }
+    await recordRescue(rescue, input.toolName, input.audit ?? {})
+    return { outcome: 'rescued', articleId: usableRecorded, rescue }
+  }
+
+  // ENG-389 — nothing was recorded THIS turn. Before giving up, ask one scope wider: the last
+  // article this CONVERSATION produced. That is what "now make that one simpler" points at, and
+  // until now it resolved to nothing, so the correction either re-researched a different article or
+  // was declined.
+  //
+  // This runs only AFTER the same-turn identity has been exhausted, so it can never override a
+  // fresher one, and only when the supplied id was absent or already proven unusable above.
+  const conversationId = (input.conversationId ?? '').trim()
+  if (conversationId) {
+    const carried = await lastConversationArticleId(input.client, conversationId)
+    // The carried id is probed under the SAME actor filter as a supplied one. A conversation id is
+    // not an authorization: without this probe, a run whose article later became inaccessible — or a
+    // conversation id crossing workspaces — would hand the writer an article this actor cannot read.
+    if (carried && carried !== supplied) {
+      const probe = await probeArticle(input.client, carried, input.actorUserId)
+      if (probe.found) {
+        const rescue: ArticleIdRescue = {
+          reason: 'conversation_carry',
+          suppliedArticleId: supplied || null,
+          articleId: carried,
+        }
+        await recordRescue(rescue, input.toolName, input.audit ?? {})
+        return { outcome: 'rescued', articleId: carried, rescue }
+      }
     }
   }
 
-  const rescue: ArticleIdRescue = {
-    reason: supplied ? 'wrong_id' : 'omitted_id',
-    suppliedArticleId: supplied || null,
-    articleId: recorded,
+  return {
+    outcome: 'unresolvable',
+    articleId: null,
+    rescue: null,
+    message: articleNotFoundGuidance(supplied || null),
   }
-  await recordRescue(rescue, input.toolName, input.audit ?? {})
-  return { outcome: 'rescued', articleId: recorded, rescue }
 }

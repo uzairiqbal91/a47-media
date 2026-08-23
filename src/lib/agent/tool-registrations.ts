@@ -97,10 +97,23 @@ const currentPipelineInputShape = {
    * production chat down; see `numericCount` above.) Wording copied from `generate_video`'s own
    * optional id.
    */
+  /**
+   * ENG-389 — the third sentence used to read "Pass it only to generate from a DIFFERENT existing
+   * article", which left the commonest correction with no affordance at all. When the operator says
+   * "now make that one simpler" in a later message, the piece they mean is not a different article,
+   * so the wording read as "do not pass it here" — while the server's own rescue was per-TURN and
+   * had nothing recorded, because turn 2 ran no research. The agent then re-researched the topic
+   * from scratch (a new news_id, new sources, a piece that is not the one they asked to change) or
+   * declined. The server now falls back to the last article this conversation produced, so omitting
+   * the id is the RIGHT move in that case too — and the ENG-334 rule is unchanged either way: the
+   * model never retypes an id it was shown.
+   */
   article_id: id(
-    'The news_id of the article to use. OMIT this when research_topic ran in this same message — the '
-    + 'server uses the article it created, and retyping the id from memory is how runs die. Pass it '
-    + 'only to generate from a DIFFERENT existing article, copied verbatim from a tool result.',
+    'The news_id of the article to use. OMIT this when research_topic ran in this same message, and '
+    + 'also when the operator is asking you to change a piece from earlier in this conversation ("make '
+    + 'that one simpler") — in both cases the server resolves the article itself, and retyping the id '
+    + 'from memory is how runs die. Pass it only to generate from a DIFFERENT article than the one '
+    + 'this conversation last produced, copied verbatim from a tool result.',
   ).optional(),
   format_description: z.string().trim().min(1).describe(
     'WHAT to produce — the deliverable itself, in your words, as specifically as the operator expressed it ("a short commentary article", "a 5-slide explainer carousel"). Craft direction does NOT go here; it goes in instructions.',
