@@ -1432,7 +1432,7 @@ async function executeGenerateFullPipeline(
     return {
       success: false,
       error:
-        'Video is produced by generate_video, NOT generate_full_pipeline. Call generate_video now (it auto-routes avatar vs multi-scene from the Brand Kit and returns a storyboard for approval). Do not report failure. If you only need the spoken SCRIPT as text, call generate_full_pipeline again with modality "text".',
+        'Video is produced by generate_video, NOT generate_full_pipeline. Call generate_video now (it auto-routes to a storyboard for approval). Do not report failure. If you only need the spoken SCRIPT as text, call generate_full_pipeline again with modality "text".',
     }
   }
 

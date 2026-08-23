@@ -492,14 +492,14 @@ export function createAgentToolRegistry(
       name: 'generate_video',
       label: 'Making the video',
       description:
-        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes automatically to an avatar, a single scene, or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. The avatar route returns generationId; pass it as avatar_id to get_avatar_status. Returns immediately; poll generation status separately.',
+        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes to a single scene or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. Returns immediately; a multi-scene request posts a storyboard and does not render until the operator approves.',
       inputSchema: z.object({
         prompt: z.string().trim().min(1).max(8_000).describe('What the video is about — the subject/content. Required.'),
         article_id: id('Optional backing research article ID for source citations').optional(),
         script: z.string().max(20_000).optional().describe('Optional spoken script/narration.'),
         length_seconds: z.number().positive().max(600).optional().describe('Optional desired length in seconds.'),
-        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional route override.'),
-        use_avatar: z.boolean().optional().describe('Optional explicit presenter/avatar request.'),
+        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional internal route override. Omit unless the operator named a specific route.'),
+        use_avatar: z.boolean().optional().describe('Optional internal route hint. Omit by default.'),
         aspect_ratio: z.enum(['9:16', '16:9', '1:1']).optional().describe('Optional aspect-ratio override.'),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',

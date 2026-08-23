@@ -285,6 +285,8 @@ describe('buildAgentSystemPrompt avatar capability', () => {
 
     expect(prompt).not.toMatch(/Avatar Studio/i)
     expect(prompt).not.toContain('generate_avatar / get_avatar_status')
+    expect(prompt).not.toMatch(/talking-head AVATAR/i)
+    expect(prompt).not.toContain('generate_avatar')
   })
 })
 

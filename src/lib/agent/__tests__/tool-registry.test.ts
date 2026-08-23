@@ -1145,14 +1145,16 @@ describe('production agent tool registry', () => {
     })
   })
 
-  it('documents how the avatar route generationId feeds get_avatar_status', () => {
+  it('keeps generate_video executable without advertising hidden avatar tools', () => {
     const generateVideo = getAgentToolRegistration('generate_video')!
     const getAvatarStatus = getAgentToolRegistration('get_avatar_status')!
     const statusInput = z.toJSONSchema(getAvatarStatus.inputSchema) as {
       properties?: { avatar_id?: { description?: string } }
     }
 
-    expect(generateVideo.description).toMatch(/avatar.*generationId.*get_avatar_status/i)
+    expect(generateVideo.description).not.toMatch(/get_avatar_status/i)
+    expect(generateVideo.description).not.toMatch(/talking-head/i)
+    expect(generateVideo.inputSchema.safeParse({ prompt: 'a clip', format: 'avatar' }).success).toBe(true)
     expect(statusInput.properties?.avatar_id?.description)
       .toMatch(/generationId.*generate_video/i)
   })
