@@ -9,6 +9,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
 import { resolveEnabledTools } from './tool-policy'
+import { isToolOfferedToModel } from './tool-registry'
 import { loadBrandIdentity } from '@/lib/brand/brand-identity'
 import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models'
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
@@ -175,10 +176,11 @@ You are a content production assistant for the client "${workspace.name}". You h
 - Edit a specific point or rectangular region of an existing Seedream carousel render (edit_carousel_image)
 - List content feed items with filters (status, format)
 ${reviewPublishCapabilities}
-- Produce an actual VIDEO for this client from chat (generate_video) — it reads the workspace Brand Kit and auto-routes to a talking-head avatar or a multi-scene storyboard; a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
+- Produce an actual VIDEO for this client from chat (generate_video) — it reads the workspace Brand Kit and auto-routes to a single scene or a multi-scene storyboard; a multi-scene request posts a STORYBOARD to the feed for human approval, and NOTHING renders or is charged until the operator approves
 - View video scene breakdowns, reorder scenes, and trigger re-renders
-- Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)
-- Check production status across the workspace
+${isToolOfferedToModel('generate_avatar', enabledTools)
+    ? '- Generate 9:16 talking-avatar videos from a short script (generate_avatar / get_avatar_status)\n'
+    : ''}- Check production status across the workspace
 - Persist desk working habits the operator asks you to remember (remember_desk_habit)
 - Provide recommendations based on the client's brand voice
 ${complianceRules}
@@ -206,7 +208,7 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - When generate_full_pipeline returns \`carouselStyleContract.warning\`, include that warning in your response and state the resolved slide count. Do not describe a brand-adapted result as an exact recreation.
 - CAROUSEL RENDERING: generate_full_pipeline creates an AI whole-slide carousel by default: GPT Image 2 receives the raw selected style, article image, canonical copy, and workspace brand assets. The layered renderer remains available in the render panel as the immediately editable fallback; AI whole-slide outputs can be reconstructed for Canva/PPTX after selection.
 - TARGETED CAROUSEL EDITS: call edit_carousel_image only after an \`ai_reference\` render variant exists. Use a \`point\` selection for a precise local add/replace instruction and a \`bbox\` selection for a bounded regional change. Coordinates are normalized integers from 0 to 999, with (0,0) at the upper-left and (999,999) at the lower-right. Never invent coordinates when the operator has not identified the target visually or numerically; ask them to click/identify the region first. Put logos, headlines, dates, faces, and other areas that must not change into \`protected_areas\` when their bounds are known. The edit always creates a NEW unselected review variant and leaves the source variant unchanged. Tell the operator to compare and select it; never claim it replaced the current output automatically.
-- To make an actual VIDEO, call generate_video — NEVER generate_full_pipeline. generate_video reads the workspace Brand Kit and auto-routes: a talking-head AVATAR when a presenter is configured and the script is short, otherwise a multi-scene STORYBOARD. A multi-scene request returns a storyboard posted to the feed as pending review — nothing is rendered or charged until a human approves it. (generate_full_pipeline can only write a video SCRIPT, as modality "text"; it cannot produce a video file.)
+- To make an actual VIDEO, call generate_video — NEVER generate_full_pipeline. generate_video reads the workspace Brand Kit and auto-routes to a single scene or a reviewable multi-scene STORYBOARD. A multi-scene request returns a storyboard posted to the feed as pending review — nothing is rendered or charged until a human approves it. (generate_full_pipeline can only write a video SCRIPT, as modality "text"; it cannot produce a video file.)
 
 ## Important rules:
 - Always use the client's brand voice when generating content
@@ -242,7 +244,7 @@ Every piece you generate for this client — scripts, captions, headlines, body 
   // 1b. Avatar Studio capability — tell the agent which preset avatars + voices it can
   // pick. The `upload` source (real-person photo) is deliberately NOT mentioned because
   // it is consent-gated/human-only; the agent tool only allows preset + generated.
-  if (isAvatarStudioEnabled()) {
+  if (isToolOfferedToModel('generate_avatar', enabledTools) && isAvatarStudioEnabled()) {
     // #343 — the agent's voice menu is WORKSPACE-scoped: system voices + the workspace's configured
     // slug (from the brand kit we already loaded), NOT the triggerer's personal voices. Charset-guard
     // the slug before it reaches the raw `.or()` filter.

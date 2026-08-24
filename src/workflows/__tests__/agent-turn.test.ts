@@ -58,7 +58,10 @@ function runtime(overrides: Partial<ProductionAgentRuntime> = {}): ProductionAge
       status: 'dispatching',
     })),
     resolveActor: vi.fn(async () => ({ ok: true as const })),
-    buildSystemPrompt: vi.fn(async () => 'System prompt'),
+    buildSystemPrompt: vi.fn(async () => ({
+      prompt: 'System prompt',
+      enabledTools: [] as const,
+    })),
     loadHistory: vi.fn(async () => []),
     generateConversationTitle: vi.fn(async () => 'Generated title'),
     enqueuePreferenceNap: vi.fn(async () => ({ started: false })),
@@ -201,6 +204,7 @@ describe('production agent turn', () => {
       'deriveApprovalWaitTokenFromStep',
     )
     expect(production.runAgentStream.toString()).not.toMatch(/['"]use step['"]/)
+    expect(production.runAgentStream.toString()).not.toContain('loadOfferedWorkflowToolsFromStep')
   })
 
   it('binds by task id only and returns duplicate_start before loading context', async () => {
@@ -862,6 +866,9 @@ describe('workflow tool adapters', () => {
       executeLocalTool: vi.fn(),
       sendEffectCommand,
     })
+    expect(adapters.generate_avatar).toBeUndefined()
+    expect(adapters.get_avatar_status).toBeUndefined()
+    expect(adapters.generate_video).toBeDefined()
     const base = {
       article_id: 'article-1',
       modality: 'text' as const,

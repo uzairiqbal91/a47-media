@@ -19,17 +19,20 @@
  * ─── Semantics ───
  *
  *   enabledTools: []           → the default set: every tool except the gated ones
+ *                                and catalog-retired tools
  *   enabledTools: ['a', 'b']   → an allowlist: exactly those, plus the always-on ones
+ *                                (catalog-retired names are ignored)
  *
  * The empty array is the schema default, so it must mean "defaults", not "nothing" —
  * treating it as an empty allowlist would silently strip every workspace of every tool.
  *
  * ─── Enforced twice, on purpose ───
  *
- * Filtering the tool *definitions* keeps a disabled tool out of the model's context.
- * That is a hint, not a boundary — a model can emit a tool call for a name it was
- * never offered. {@link assertToolEnabled} is the boundary, and the executor calls
- * it on every tool call.
+ * Filtering the tool *definitions* (and the Workflow adapters) keeps a disabled
+ * or catalog-hidden tool out of the model's context. That is a hint, not a
+ * boundary — a model can emit a tool call for a name it was never offered.
+ * {@link assertToolEnabled} is the boundary, and the executor calls it on every
+ * tool call.
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -37,6 +40,8 @@ import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import {
   AGENT_TOOL_DEFINITIONS,
   AGENT_TOOL_REGISTRY,
+  getAgentToolRegistration,
+  isToolOfferedToModel,
   type AgentToolName,
 } from './tool-registry'
 
@@ -70,13 +75,19 @@ export function resolveEnabledTools(agentConfig: unknown): Set<AgentToolName> {
 
   const enabled = new Set<AgentToolName>(
     configured.length === 0
-      ? ALL_TOOL_NAMES.filter((name) => !GATED_TOOLS.includes(name))
-      : (configured.filter((name): name is AgentToolName =>
-          ALL_TOOL_NAMES.includes(name as AgentToolName),
-        )),
+      ? ALL_TOOL_NAMES.filter((name) => {
+          const tool = getAgentToolRegistration(name)
+          return tool?.availability !== 'gated' && tool?.catalogStatus !== 'retired'
+        })
+      : (configured.filter((name): name is AgentToolName => {
+          if (!ALL_TOOL_NAMES.includes(name as AgentToolName)) return false
+          return getAgentToolRegistration(name as AgentToolName)?.catalogStatus !== 'retired'
+        })),
   )
 
-  for (const name of ALWAYS_ON_TOOLS) enabled.add(name)
+  for (const name of ALWAYS_ON_TOOLS) {
+    if (getAgentToolRegistration(name)?.catalogStatus !== 'retired') enabled.add(name)
+  }
 
   return enabled
 }
@@ -86,7 +97,7 @@ export function toolDefinitionsFor(
   enabled: Set<AgentToolName>,
 ): readonly (typeof AGENT_TOOL_DEFINITIONS)[number][] {
   return AGENT_TOOL_DEFINITIONS.filter((t) =>
-    enabled.has(t.function.name as AgentToolName),
+    isToolOfferedToModel(t.function.name as AgentToolName, enabled),
   )
 }
 
@@ -123,6 +134,9 @@ export async function assertToolEnabled(
   workspaceId: string,
   client: SupabaseClient,
 ): Promise<void> {
+  if (getAgentToolRegistration(toolName)?.catalogStatus === 'retired') {
+    throw new ToolNotEnabledError(toolName)
+  }
   const enabled = await loadEnabledTools(workspaceId, client)
   if (!enabled.has(toolName)) {
     throw new ToolNotEnabledError(toolName)

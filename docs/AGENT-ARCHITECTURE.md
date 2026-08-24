@@ -1,6 +1,6 @@
 # Agent Architecture
 
-Last updated: August 20, 2026
+Last updated: August 24, 2026
 
 The production agent runtime is WorkflowAgent on Vercel Workflow, backed by Supabase task, message, wait, approval, event, and effect-ledger tables. One human chat instruction creates one durable `agent_tasks` row and one Workflow run. The browser streams through the A47 task ID, not a vendor run ID, so work can continue after the initiating browser disconnects.
 
@@ -34,37 +34,40 @@ It never stores raw vendor run IDs. Reconnect maps the A47 task ID to `/api/agen
 
 ## Tool Surfaces
 
-The canonical tool registry is `src/lib/agent/tool-registry.ts`. Its legacy code declares exactly 20 tools; avatar tools remain registered pending removal but are not supported product capabilities:
+**Get up to speed:** [TOOL-CATALOG.md](./TOOL-CATALOG.md) (short). Then this table. Then `src/lib/agent/tool-registrations.ts`.
 
-1. `research_topic`
-2. `search_articles`
-3. `generate_full_pipeline`
-4. `get_workspace_status`
-5. `review_content`
-6. `list_content_feed`
-7. `publish_content`
-8. `get_video_assembly`
-9. `reorder_video_scenes`
-10. `render_video`
-11. `generate_video`
-12. `generate_avatar`
-13. `get_avatar_status`
-14. `list_avatars`
-15. `delete_avatar`
-16. `resolve_partial_video`
-17. `complete_task`
+The canonical catalog is `src/lib/agent/tool-registrations.ts` (assembled by `src/lib/agent/tool-registry.ts`). It declares **22 tools**. Chat is offered only `catalogStatus: 'active'` tools that workspace policy also allows.
 
-Every registry entry has:
+Add, hide, retire, or customize a tool on the `register({...})` entry: `label`, `availability`, `catalogStatus`, `headless`, schemas, credits, approval, retry, and operation keys. Adapters, operator labels, unattended-run strips, and prompt capability lines derive from that entry.
 
-- input/output schema,
-- safe output projection,
-- execution class,
-- approval policy,
-- retry policy,
-- operation keys,
-- credit ceiling.
+Avatar tools remain registered (`catalogStatus: 'hidden'`) pending safe removal. They are not offered to the model. Handlers stay for replay and for `generate_video`'s internal avatar route.
 
-Workflow adapters are built by `src/workflows/agent-tool-adapters.ts` from the registry. Executor handlers are aggregated by `src/lib/agent/effects/handlers/default.ts`. Parity is enforced by `__tests__/integration/agent-tool-parity.test.ts`.
+| name | catalogStatus | notes |
+| --- | --- | --- |
+| `research_topic` | active | live web research |
+| `search_articles` | active | library search |
+| `generate_full_pipeline` | active | text / carousel / image / audio |
+| `edit_carousel_image` | active | Seedream slide edit |
+| `get_workspace_status` | active | |
+| `review_content` | active | |
+| `list_content_feed` | active | |
+| `publish_content` | active | `gated` + headless-forbidden |
+| `get_video_assembly` | active | |
+| `reorder_video_scenes` | active | |
+| `render_video` | active | |
+| `generate_video` | active | |
+| `generate_avatar` | hidden | retired product; still executable internally |
+| `get_avatar_status` | hidden | |
+| `list_avatars` | hidden | |
+| `delete_avatar` | hidden | |
+| `resolve_partial_video` | active | |
+| `reframe_as_opinion` | active | headless-forbidden |
+| `read_image_url` | active | |
+| `watch_video` | active | |
+| `remember_desk_habit` | active | headless-forbidden |
+| `complete_task` | active | `always` on |
+
+Workflow adapters are built by `src/workflows/agent-tool-adapters.ts` from the offered set. Workspace policy is loaded in the same durable prompt step as the system prompt — not a second checkpoint. Executor handlers are aggregated by `src/lib/agent/effects/handlers/default.ts`. Parity is enforced by `__tests__/agent/agent-tool-parity.test.ts`.
 
 ## Execution Classes
 

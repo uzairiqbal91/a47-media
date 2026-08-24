@@ -211,12 +211,25 @@ const currentPipelineInputSchema = z.preprocess(
     }),
 )
 
+/**
+ * Canonical chat-agent tool catalog.
+ *
+ * Add, hide, retire, or customize a tool HERE — not in adapters, labels, prompt lists,
+ * or the unattended-run strip list. Those all derive from this file.
+ *
+ * Catalog switches on each `register({...})`:
+ * - `availability` — workspace policy (`default` / `gated` / `always`)
+ * - `catalogStatus` — `active` (offered) / `hidden` (not offered, still executable) / `retired` (refused)
+ * - `headless` — `forbidden` tools are stripped from unattended (cron) runs
+ * - `label` — operator-facing progress phrase
+ */
 export function createAgentToolRegistry(
   register: (input: RegistrationInput) => AgentToolRegistration<unknown, unknown>,
 ) {
   return Object.freeze([
     register({
       name: 'research_topic',
+      label: 'Researching the topic',
       description:
         'Research a topic with LIVE WEB SEARCH and create a source article for content generation. Live research gathers verified evidence; it does not automatically turn the operator\'s subject into a breaking-news story. This is your PRIMARY way to source content for any topic the operator names, including evergreen, local, niche, or very recent subjects. Returns an article_id to pass to generate_full_pipeline.',
       inputSchema: z.object({
@@ -258,6 +271,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'search_articles',
+      label: 'Searching the library',
       description:
         'Search the pre-indexed article library for this client. NOTE: this library is a global editorial feed and is often missing local or very recent stories — for most requests prefer research_topic (live web search). '
         + 'Returns ONLY articles that carry at least one source: an unsourced library article can never back a piece, so it is never offered here. '
@@ -272,6 +286,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'generate_full_pipeline',
+      label: 'Creating the content',
       version: 2,
       replayInputSchemas: { 1: legacyPipelineInputSchema },
       // ENG-346 — the description IS the contract the model reads. It used to open with
@@ -304,6 +319,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'edit_carousel_image',
+      label: 'Editing the carousel image',
       description:
         'Edit one already-generated AI carousel slide with Seedream 5.0 Pro. This creates a new flattened review variant; it never overwrites or selects the source variant. THE SELECTION FIELD: selection.type is "point" or "bbox". For "point" pass selection.x and selection.y. For "bbox" pass selection.x1, selection.y1, selection.x2, selection.y2, with x1 < x2 and y1 < y2. Coordinates are normalized integers from 0 to 999, measured from the upper-left of the slide. Use a point for a precise add/replace near one location, a bounding box to replace/remove a bounded region.',
       inputSchema: z.object({
@@ -397,6 +413,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'get_workspace_status',
+      label: 'Checking status',
       description: 'Get current production status for this client workspace — counts of content by status, recent activity.',
       inputSchema: z.object({}),
       executionClass: 'read', approval: 'never', availability: 'default',
@@ -404,6 +421,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'review_content',
+      label: 'Updating review',
       description:
         'Approve or reject a content output. Use after reviewing content in the feed. action is "approve" or "reject"; when it is "reject" you MUST also pass reason.',
       // ENG-343 — "(required when rejecting)" lived only in prose, where nothing enforced it. The
@@ -424,6 +442,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'list_content_feed',
+      label: 'Reading the content feed',
       description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
       inputSchema: z.object({
         status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
@@ -437,6 +456,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'publish_content',
+      label: 'Publishing',
       description:
         'Publish approved content to social media platforms. platforms is a non-empty array drawn from exactly these values: "youtube", "tiktok", "facebook", "instagram", "linkedin", "x".',
       inputSchema: z.object({
@@ -445,11 +465,13 @@ export function createAgentToolRegistry(
           .min(1).max(6).describe('Platforms to publish to'),
       }),
       executionClass: 'external_effect', approval: 'publish_exact_action', availability: 'gated',
+      headless: 'forbidden',
       maxCredits: 0, timeoutMs: 300_000, retry: 'observe_existing',
       operationKeys: ['youtube', 'tiktok', 'facebook', 'instagram', 'linkedin', 'x'],
     }),
     register({
       name: 'get_video_assembly',
+      label: 'Loading the video breakdown',
       description: 'Get the scene breakdown for a video content output. Returns stable scene IDs and the assembly version required by reorder_video_scenes.',
       inputSchema: z.object({ content_output_id: id('The video content output ID') }),
       executionClass: 'read', approval: 'never', availability: 'default',
@@ -457,6 +479,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'reorder_video_scenes',
+      label: 'Reordering scenes',
       version: 2,
       description: 'Reorder all scenes in a video using the stable scene IDs and assembly version returned by get_video_assembly.',
       inputSchema: z.object({
@@ -471,6 +494,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'render_video',
+      label: 'Rendering the video',
       description: 'Trigger a re-render of a video with the current scene order. Returns immediately — rendering happens in the background.',
       inputSchema: z.object({ content_output_id: id('The video content output ID to re-render') }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
@@ -479,15 +503,16 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'generate_video',
+      label: 'Making the video',
       description:
-        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes automatically to an avatar, a single scene, or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. The avatar route returns generationId; pass it as avatar_id to get_avatar_status. Returns immediately; poll generation status separately.',
+        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes to a single scene or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. Returns immediately; a multi-scene request posts a storyboard and does not render until the operator approves.',
       inputSchema: z.object({
         prompt: z.string().trim().min(1).max(8_000).describe('What the video is about — the subject/content. Required.'),
         article_id: id('Optional backing research article ID for source citations').optional(),
         script: z.string().max(20_000).optional().describe('Optional spoken script/narration.'),
         length_seconds: z.number().positive().max(600).optional().describe('Optional desired length in seconds.'),
-        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional route override.'),
-        use_avatar: z.boolean().optional().describe('Optional explicit presenter/avatar request.'),
+        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional internal route override. Omit unless the operator named a specific route.'),
+        use_avatar: z.boolean().optional().describe('Optional internal route hint. Omit by default.'),
         aspect_ratio: z.enum(['9:16', '16:9', '1:1']).optional().describe('Optional aspect-ratio override.'),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
@@ -499,6 +524,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'generate_avatar',
+      label: 'Creating the avatar video',
+      catalogStatus: 'hidden',
       description:
         'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. avatar_source is "preset" or "generated": with "preset" you MUST also pass preset_id, with "generated" you MUST also pass portrait_url. Uploading a real person\'s photo is not available to the agent.',
       // ENG-343 — the source→field mapping was prose on two `.describe()` calls and enforced
@@ -548,6 +575,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'get_avatar_status',
+      label: 'Checking the avatar',
+      catalogStatus: 'hidden',
       description: 'Poll the status of an avatar generation by id.',
       inputSchema: z.object({
         avatar_id: id(
@@ -559,6 +588,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'list_avatars',
+      label: 'Listing avatars',
+      catalogStatus: 'hidden',
       description: 'List recent avatar generations for this client, newest first.',
       inputSchema: z.object({
         limit: z.number().int().min(1).max(20).optional().describe('Max items to return (1-20). Default 10.'),
@@ -568,6 +599,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'delete_avatar',
+      label: 'Deleting the avatar',
+      catalogStatus: 'hidden',
       description: 'Delete (or cancel, if still in progress) an avatar generation by id. Cancelling an in-progress render refunds its credits.',
       inputSchema: z.object({ avatar_id: id('The avatar generation id to delete or cancel') }),
       executionClass: 'external_effect', approval: 'destructive_external', availability: 'default',
@@ -576,6 +609,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'resolve_partial_video',
+      label: 'Resolving the partial video',
       description:
         'Resolve a partially rendered multi-scene video. retry_failed re-renders only failed scenes. accept_partial irreversibly stitches completed scenes and drops failed scenes. Only call after the human explicitly chooses the action.',
       inputSchema: z.object({
@@ -594,6 +628,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'reframe_as_opinion',
+      label: 'Reframing as opinion',
+      headless: 'forbidden',
       description:
         'After research returned a genuine no-survivors result, ask the attended operator whether to reframe the piece as clearly labelled opinion with no sources. Call only with confirm=true after explicit consent.',
       inputSchema: z.object({
@@ -604,6 +640,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'read_image_url',
+      label: 'Reading the image',
       description:
         'Read and describe a public image URL, re-hosting it into this workspace so it can be reused as a visual reference.',
       inputSchema: z.object({
@@ -616,6 +653,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'watch_video',
+      label: 'Watching the video',
       description:
         'Watch a public YouTube video and return an ephemeral transcript plus structural and visual breakdown.',
       inputSchema: z.object({
@@ -628,6 +666,8 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'remember_desk_habit',
+      label: 'Saving a desk habit',
+      headless: 'forbidden',
       description:
         'Save a durable desk working habit for future turns in this workspace (default format, language, reply length, just-draft). Call this when the operator says remember / from now on / always / never about HOW they want to be helped. Pass their request in candidate — the server keeps or drops it; you do not write the stored line. Never use this for House Lens, brand voice, facts, URLs, or personal likes. After the result: if kept, confirm you will follow it; if dropped, say you only keep desk habits. Never claim you cannot remember between conversations. Never offer Brand Voice, Editorial Guidelines, or Topics Covered.',
       inputSchema: z.object({
@@ -640,6 +680,7 @@ export function createAgentToolRegistry(
     }),
     register({
       name: 'complete_task',
+      label: 'Wrapping up',
       description: 'Signal that the current task is complete. Call this when you have finished all requested work and provided a summary.',
       inputSchema: z.object({ summary: z.string().trim().min(1).max(4_000).describe('Brief summary of what was accomplished') }),
       executionClass: 'control', approval: 'never', availability: 'always',

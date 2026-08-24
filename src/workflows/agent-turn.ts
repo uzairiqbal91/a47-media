@@ -73,6 +73,8 @@ import {
   type SendWorkflowEffectCommand,
   type WaitForSubmittedWorkflowEffect,
 } from './agent-tool-adapters'
+import { type AgentToolName } from '@/lib/agent/tool-registry'
+import { loadEnabledTools } from '@/lib/agent/tool-policy'
 import { preferenceNapWorkflow } from './preference-nap'
 import {
   collectToolInputRejections,
@@ -109,9 +111,16 @@ export interface ProductionTaskRow {
   status: string
 }
 
+export type LoadedAgentSystemPrompt = {
+  prompt: string
+  /** Workspace policy set from the same durable prompt step. Includes hidden names. */
+  enabledTools: AgentToolName[]
+}
+
 export type LoadedProductionAgentTurn = {
   task: ProductionTaskRow
   systemPrompt: string
+  enabledTools: AgentToolName[]
   messages: ModelMessage[]
   inputMessageCount: number
   userInstruction: string
@@ -147,7 +156,7 @@ export interface ProductionAgentRuntime {
   buildSystemPrompt: (
     workspaceId: string,
     actorUserId: string,
-  ) => Promise<string>
+  ) => Promise<LoadedAgentSystemPrompt>
   loadHistory: (conversationId: string | null) => Promise<AgentHistoryRow[]>
   generateConversationTitle: (
     conversationId: string,
@@ -402,11 +411,17 @@ async function resolveActorFromDatabase(
 async function buildSystemPromptFromDatabase(
   workspaceId: string,
   actorUserId: string,
-): Promise<string> {
+): Promise<LoadedAgentSystemPrompt> {
   'use step'
+  // Prompt and workspace policy share one checkpoint. A second durable step was a full
+  // workflow round-trip for a policy set the prompt builder already had to read.
   const { buildAgentSystemPrompt } = await import('@/lib/agent/workspace-context')
   const service = await createServiceClient()
-  return await buildAgentSystemPrompt(workspaceId, actorUserId, service)
+  const [prompt, enabled] = await Promise.all([
+    buildAgentSystemPrompt(workspaceId, actorUserId, service),
+    loadEnabledTools(workspaceId, service),
+  ])
+  return { prompt, enabledTools: [...enabled] }
 }
 
 async function loadHistoryFromDatabase(conversationId: string | null): Promise<AgentHistoryRow[]> {
@@ -488,6 +503,11 @@ async function runWorkflowAgentStream(
     requestApproval?: RequestWorkflowApproval
   },
 ): Promise<{ messages: ModelMessage[]; inputMessageCount: number }> {
+  const forbiddenTools = Array.isArray(loaded.task.input?.forbiddenTools)
+    ? loaded.task.input.forbiddenTools.filter(
+        (value): value is string => typeof value === 'string',
+      )
+    : []
   const agent = new WorkflowAgent({
     id: 'a47-agent-turn',
     model: createOpenRouterWorkflowModel(AGENT_MODEL),
@@ -499,11 +519,8 @@ async function runWorkflowAgentStream(
         actorUserId: loaded.task.actorUserId,
         conversationId: loaded.task.conversationId,
       },
-      forbiddenTools: Array.isArray(loaded.task.input?.forbiddenTools)
-        ? loaded.task.input.forbiddenTools.filter(
-            (value): value is any => typeof value === 'string',
-          )
-        : [],
+      enabledTools: new Set(loaded.enabledTools),
+      forbiddenTools,
       executeLocalTool: executeLocalWorkflowToolFromStep,
       sendEffectCommand: sendWorkflowEffectCommandFromStep,
       prepareApproval: async (approval) => await prepareWorkflowApprovalFromStep(loaded, approval),
@@ -1005,10 +1022,11 @@ async function loadProductionAgentTurn(
     : []
   const modelInstruction = attachmentManifestFor(instruction, attachments)
 
-  const [systemPrompt, historyRows] = await Promise.all([
+  const [promptBundle, historyRows] = await Promise.all([
     runtime.buildSystemPrompt(task.workspaceId, task.actorUserId),
     runtime.loadHistory(task.conversationId),
   ])
+  const systemPrompt = promptBundle.prompt
   // `create_agent_turn` already inserts this turn's plain user row as `user:initial` before the
   // workflow starts. History therefore already contains it — drop that trailing row so we append
   // the (possibly attachment-enriched) modelInstruction exactly once. Without this the model saw
@@ -1043,6 +1061,7 @@ async function loadProductionAgentTurn(
   return {
     task,
     systemPrompt,
+    enabledTools: promptBundle.enabledTools,
     messages,
     inputMessageCount: messages.length,
     userInstruction: instruction,

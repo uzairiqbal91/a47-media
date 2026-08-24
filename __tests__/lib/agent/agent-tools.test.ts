@@ -8,7 +8,7 @@
  *  - generate_avatar with an unknown preset id / inactive voice slug → validation
  *    error, no submit
  *  - get_avatar_status → returns the row state
- *  - buildAgentSystemPrompt → includes the avatar capability + a preset id + a voice slug
+ *  - buildAgentSystemPrompt → does not advertise Avatar Studio while the tool is catalog-hidden
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -248,7 +248,7 @@ describe('get_avatar_status executor', () => {
 })
 
 describe('buildAgentSystemPrompt avatar capability', () => {
-  it('includes the avatar capability + at least one preset id and voice slug', async () => {
+  it('does not advertise Avatar Studio while generate_avatar is catalog-hidden', async () => {
     // Chainable client that returns the workspace, a couple of avatar voices, and no
     // compliance config / lens / brand kit / recent content (minimal happy path).
     const client = {
@@ -283,9 +283,10 @@ describe('buildAgentSystemPrompt avatar capability', () => {
 
     const prompt = await buildAgentSystemPrompt('ws-1', USER_ID, client)
 
-    expect(prompt).toMatch(/Avatar Studio/i)
-    expect(prompt).toContain(PRESET_AVATARS[0].id)
-    expect(prompt).toContain('vincent')
+    expect(prompt).not.toMatch(/Avatar Studio/i)
+    expect(prompt).not.toContain('generate_avatar / get_avatar_status')
+    expect(prompt).not.toMatch(/talking-head AVATAR/i)
+    expect(prompt).not.toContain('generate_avatar')
   })
 })
 
