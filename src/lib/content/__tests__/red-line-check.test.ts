@@ -363,6 +363,78 @@ describe('evidence grounding — ENG-384', () => {
     expect(isMeasuredOutcome(result.outcome)).toBe(true)
   })
 
+  /**
+   * ENG-401 — the same fabrication, moved into the field ENG-384 does not grep.
+   *
+   * Production shape (`d4421098`, 2026-08-24): the evidence is a REAL sentence from the article, so
+   * the ENG-384 check passes it — and the reason names a phrase the article does not contain,
+   * lifted out of the rule's own in-line example list. `reason` is the field copied into the
+   * operator-facing notice, so the wrong block arrives wearing a genuine quotation.
+   */
+  it('a violation whose REASON claims a phrase the body lacks does not count, even when its evidence is real', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: FORMULAIC_RULE,
+        category: 'red_lines',
+        reason: 'The article uses the formulaic phrase "the move is being driven by" which is explicitly prohibited.',
+        // Really in CLEAN_BODY — this is what made the pair survive the ENG-384 check.
+        evidence: 'Central banks accumulate reserves',
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('compliant')
+    expect(result.violations).toEqual([])
+    expect(result.ungroundedViolations).toHaveLength(1)
+  })
+
+  it('a REASON quoting the rule it cites is untouched — that quote is not a claim about the article', async () => {
+    // The over-firing risk. "in breach of <rule>" quotes the RULE, which is of course absent from
+    // the body; killing that would convert real violations into passes, the one direction this
+    // check may never move. The quote is not governed by a containment verb, so it is not a claim.
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: 'Never include calls to action (subscribe, share, comment).',
+        category: 'red_lines',
+        reason: 'The closing paragraph solicits sign-ups, in breach of "Never include calls to action".',
+        evidence: 'Central banks accumulate reserves',
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: 'Never include calls to action (subscribe, share, comment).' }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+    expect(result.ungroundedViolations).toEqual([])
+  })
+
+  it('a REASON whose claimed phrase IS in the body still stands', async () => {
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: FORMULAIC_RULE,
+        category: 'red_lines',
+        reason: 'The article uses the phrase "Central banks accumulate reserves" verbatim.',
+        evidence: 'Central banks accumulate reserves',
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: FORMULAIC_RULE }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+  })
+
+  it('an OMISSION reason with no quoted claim is untouched', async () => {
+    // The class that is always legitimate-by-absence: nothing to quote, nothing to grep.
+    callOpenRouter.mockResolvedValue(JSON.stringify({
+      violations: [{
+        rule: 'Always include a risk disclaimer.',
+        category: 'red_lines',
+        reason: 'The article contains no risk disclaimer anywhere in the body.',
+        evidence: null,
+      }],
+    }))
+    const result = await checkGuidelineCompliance({ body: CLEAN_BODY, rules: rules({ redLines: 'Always include a risk disclaimer.' }), now })
+    expect(result.outcome).toBe('violated')
+    expect(result.violations).toHaveLength(1)
+    expect(result.ungroundedViolations).toEqual([])
+  })
+
   it('a violation whose evidence IS in the body stands', async () => {
     callOpenRouter.mockResolvedValue(JSON.stringify({
       violations: [{

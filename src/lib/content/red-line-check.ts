@@ -378,6 +378,52 @@ function passageOccursIn(body: string, passage: string): boolean {
   return normalizeForGrounding(body).includes(needle)
 }
 
+/**
+ * A COMMISSION claim in the reason: the judge asserting the article *contains* a specific phrase.
+ *
+ * The quote has to be governed by a containment verb — `uses`, `contains`, `includes` — within a
+ * short run, so this matches *"the article uses the formulaic phrase 'X'"* and not
+ * *"…in breach of 'Never include calls to action'"*, where the quoted string is the RULE being
+ * cited rather than a passage claimed to be present.
+ */
+const COMMISSION_CLAIM =
+  /\b(?:uses?|used|contains?|includes?|employs?|features?)\b[^"'“”‘’]{0,60}["'“”‘’]([^"'“”‘’]{4,90})["'“”‘’]/gi
+
+/**
+ * ENG-401 — the phrase the REASON claims is in the article, when the body checkably lacks it.
+ *
+ * ENG-384 made the judge quote the offending passage into `evidence` and grepped that against the
+ * body. It works, and the fabrication moved next door. Observed 2026-08-24 on
+ * `d4421098`, which was blocked on this pair:
+ *
+ *     reason  : "The article uses the formulaic phrase 'the move is being driven by'"
+ *     evidence: "Five stocks drove 89% of the 852-point drop"
+ *
+ * The evidence is real, so the ENG-384 check passed it. The evidence does not contain the phrase
+ * the reason names, and the article contains no variant of that phrase anywhere. The judge had
+ * lifted the example out of the rule's own in-line list — *"never use phrases like 'X'"* — which is
+ * precisely the failure ENG-384 was opened to end, arriving through the one field nobody grepped.
+ *
+ * That field is the one the human reads: `reason` is copied verbatim into the operator-facing
+ * notice and onto `runs.skip_reason`. So the wrong block reached the operator wearing a real
+ * quotation, which is the shape a spot-check is least likely to survive.
+ *
+ * ─── Fail direction, unchanged ───
+ *
+ * This may only kill a violation whose OWN reason makes a checkable claim that the body checkably
+ * contradicts. A reason with no quoted commission claim is untouched, and so is every omission —
+ * an absent required phrase still has nothing to quote. Measured before shipping over all 20
+ * control violations from both calibration runs: 12 carry a quoted commission claim, 8 would be
+ * dropped, and all 8 are the same fabricated phrase. No genuine violation was affected.
+ */
+function claimedPhraseAbsentFromBody(body: string, reason: string): string | null {
+  for (const match of reason.matchAll(COMMISSION_CLAIM)) {
+    const phrase = match[1]
+    if (phrase && !passageOccursIn(body, phrase)) return phrase
+  }
+  return null
+}
+
 /** Non-empty lines, the reporting figure for how many rules were in scope. Not a parse. */
 function countRules(sets: StrictGuidelineRuleSet[]): number {
   return sets.reduce(
@@ -497,7 +543,20 @@ Which of the rules above, if any, does this article breach or fail to satisfy?`
   const grounded: RedLineViolation[] = []
   const ungrounded: RedLineViolation[] = []
   for (const violation of violations) {
-    if (typeof violation.evidence === 'string' && !passageOccursIn(body, violation.evidence)) {
+    // TWO ways a violation fails grounding, and they cover different fields on purpose.
+    //
+    //   1. ENG-384 — the `evidence` passage is not in the body.
+    //   2. ENG-401 — the `reason` claims the article USES a phrase the body checkably lacks. The
+    //      evidence can be a perfectly real sentence and the claim about it still false, which is
+    //      how `d4421098` was blocked despite check 1 passing.
+    //
+    // A violation that fails EITHER is ungrounded. Both only ever fire on a claim the judge itself
+    // made and the body contradicts, so the fail-open direction is preserved.
+    const evidenceMissing =
+      typeof violation.evidence === 'string' && !passageOccursIn(body, violation.evidence)
+    const claimMissing = claimedPhraseAbsentFromBody(body, violation.reason) !== null
+
+    if (evidenceMissing || claimMissing) {
       ungrounded.push(violation)
     } else {
       grounded.push(violation)
