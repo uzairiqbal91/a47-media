@@ -13,7 +13,7 @@ They share authentication, credits, media providers, storage, components, and a 
 
 **Stack**: Next.js 16 (App Router) · React 19 · TypeScript · Supabase · OpenRouter (Claude Sonnet 4.5)
 
-> **Docs**: [Map](docs/README.md) · [Agent Runtime runbook](docs/operations/runbooks/agent-workflow-runtime.md). Product and engineering behavior is owned by code and the root instructions.
+> **Docs**: [Map](docs/README.md) · [Architecture](docs/engineering/architecture/overview.md) · [Agent architecture](docs/engineering/agent-runtime/architecture.md) · [Agent Runtime runbook](docs/operations/runbooks/agent-workflow-runtime.md). Implementation behavior is owned by code and the root instructions.
 > **[`docs/solutions/`](docs/solutions/)** — Compound Engineering problem writeups; **grep before debugging**, but do not reorganize this plugin-managed directory.
 
 > **RETIRED AND UNSUPPORTED — August 20, 2026:** Story Studio, Reels/Paper Explainer, and AI Avatars are outside the product even though their code, routes, jobs, tables, and provider integrations remain. Do not extend, market, onboard, or route new work to them. Only incident containment, data preservation, security, and safe removal are authorized. Preserve their safety invariants until the corresponding code and data are removed.

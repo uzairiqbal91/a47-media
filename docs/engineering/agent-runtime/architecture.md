@@ -1,0 +1,176 @@
+# Agent Runtime Architecture
+
+**Status:** Current architectural contract  
+**Last reviewed:** August 24, 2026
+
+The agency operating workbench uses Vercel Workflow DevKit for durable agent execution. This runtime is separate from the consumer generation platform, although approved tools may reuse existing generation services.
+
+Code and tests own the exact tool list, schemas, route labels, model configuration, and execution details.
+
+## Runtime boundary
+
+One operator instruction creates a durable A47 task and a Workflow run. Work continues independently of the initiating browser connection.
+
+```text
+operator message
+  -> agent chat API
+  -> persist conversation, message, and task
+  -> dispatch WorkflowAgent run
+  -> execute model/tool turns
+  -> wait for approval, input, or effect observation when required
+  -> persist events and assistant messages
+  -> complete, fail, cancel, or escalate for reconciliation
+```
+
+The browser uses A47 task and conversation identifiers. Vendor run identifiers and private workflow hook tokens remain server-side.
+
+WorkflowAgent is the only supported newsroom chat runtime. Do not introduce Trigger.dev, revive the removed request-bound loop, or create a parallel runtime flag.
+
+## Ownership
+
+| Responsibility | Code owner |
+|---|---|
+| Workflow turn | `src/workflows/agent-turn.ts` |
+| Workflow tool adapters | `src/workflows/agent-tool-adapters.ts` |
+| Tool definitions and policy | `src/lib/agent/tool-registry.ts` and adjacent policy modules |
+| Durable task/event storage | `src/lib/agent/durable/` |
+| Effect protocol and execution | `src/lib/agent/effects/` |
+| Runtime reconciliation | `src/lib/agent/durable/reconciler.ts` |
+| HTTP chat/task surfaces | `src/app/api/agent/` |
+| Isolated effect endpoint | `src/app/api/internal/agent-effects/route.ts` |
+| Workspace chat UI | `src/components/workspace/ChatPanel.tsx` |
+
+Use the registry and its parity tests to discover the current tools. Do not copy a numbered tool inventory into documentation.
+
+Retired Reels/Paper Explainer and AI Avatar adapters may still appear in code while removal is incomplete. They are not supported product capabilities or extension points. Their remaining authorization, approval, billing, and reconciliation protections must stay intact until the executable paths and data are safely removed.
+
+## Tool contract
+
+Each registered tool defines enough information for the runtime to enforce its boundary, including:
+
+- input and output schemas;
+- safe output projection;
+- execution class;
+- approval and retry policy;
+- operation/idempotency identity;
+- credit ceiling where spending is possible.
+
+The registry, workflow adapters, and executor handlers must remain in parity. A tool cannot become effectful merely because its implementation calls an external service; its execution and approval classes must explicitly describe that behavior.
+
+## Authorization and policy
+
+The task records the human actor who triggered it. The service identity running a workflow is never a substitute for user authorization.
+
+Every side-effect boundary must:
+
+1. Resolve the original human actor.
+2. Reauthorize that actor for the workspace.
+3. Recheck the workspace tool policy.
+4. Revalidate any required approval against current action state.
+5. Claim a deterministic effect-ledger identity before provider submission.
+
+Tool visibility in the model prompt is not a sufficient policy gate. Executor code enforces the policy again.
+
+## Approvals and input waits
+
+Approvals and operator-input waits use private, server-derived hook tokens. Browsers receive only safe identifiers and summaries.
+
+An approval is action-bound, not a generic permission. Its identity must cover the current resource version, destination/account, quoted maximum spend, and other state whose change would make the previous approval stale.
+
+The agent cannot acknowledge or waive a human-only publishing or compliance decision on the operator’s behalf.
+
+## Durable effects
+
+Provider calls and other paid or externally visible actions go through the durable effect layer.
+
+The control plane may execute an effect through the embedded default executor or an isolated executor deployment. Both modes share the same typed command, authorization, policy, approval, ledger, and handler composition.
+
+Effect states distinguish at least these outcomes:
+
+- not submitted;
+- submitted and awaiting observation;
+- definitively succeeded;
+- definitively failed;
+- indeterminate and requiring reconciliation.
+
+Indeterminate does not mean failed. The runtime must observe or escalate it, never blindly resubmit or refund it.
+
+## Idempotency
+
+An idempotency key reduces duplicate work but does not create exactly-once execution by itself. The durable ledger must bind canonical tool arguments, operation identity, task/tool-call identity, and provider observation state.
+
+After a submission may have reached a provider, retry logic observes the existing effect rather than issuing a second paid request.
+
+## Cancellation
+
+Cancellation is a settlement process:
+
+1. The client requests task cancellation.
+2. The UI stops reading its local stream.
+3. The runtime determines whether every effect is terminal.
+4. The task becomes cancelled only after safe settlement.
+
+If an effect is unresolved, the task moves to a reconciliation state instead of pretending cancellation erased the external action.
+
+## Reconciliation
+
+The scheduled reconciler repairs cross-system gaps such as:
+
+- a committed task without a bound workflow run;
+- terminal workflow state missing from the database;
+- approval or input wake-up retries;
+- stale effect claims;
+- submitted effects awaiting observation;
+- incomplete cancellation settlement;
+- stale capacity reservations;
+- operator escalation records.
+
+The reconciler never treats an unknown provider outcome as permission to resubmit.
+
+## Persistence
+
+The runtime persists conversations, messages, tasks, task events, approval requests, operator inputs, and effect-ledger operations in Supabase/Postgres.
+
+Important invariants include:
+
+- the task’s triggering actor is the human principal;
+- vendor run identifiers are server-managed;
+- event keys are idempotent within a task;
+- approval identity binds the action and its current state;
+- input submission is idempotent by wait sequence and client request identity;
+- effect operation identity derives from canonical arguments and the operation key.
+
+Database migrations and task-store types own exact table and column names.
+
+## Streaming and reconnect
+
+The chat transport streams UI events through the A47 task endpoint and reconciles persisted messages when a turn ends. Reconnect uses the A47 task ID and a stream cursor/tail index; it does not expose or depend on a vendor run ID in browser state.
+
+The persisted database record is the recovery source when a browser disconnects, reloads, or observes an interrupted stream.
+
+## Security and observability
+
+- Never log private hook tokens, authorization headers, raw provider payloads, or hidden tool arguments.
+- Public agent routes must not import private effect-ledger or wait-token primitives.
+- Operator-facing exceptions contain safe reason, stage, workflow, and error identifiers only.
+- Mission Control links exceptions back to the affected workspace/task for human resolution.
+- Boundary verification scripts and parity tests are part of the architecture, not optional cleanup tooling.
+
+## Routing
+
+Routing selects existing generators. It must not introduce parallel carousel, image, audio, text, or video implementations.
+
+Route decisions may persist candidates, reason codes, confidence, clarification state, and missing information. They must not store or expose chain-of-thought. Reference media alone does not determine the requested output format.
+
+Use the current routing code and evaluation commands for exact labels and behavior:
+
+```bash
+npm run eval:agent-media-routing
+npm run eval:agent-video-routing
+```
+
+## Operational reference
+
+Use the [agent workflow runtime runbook](../../operations/runbooks/agent-workflow-runtime.md) for investigation, recovery, and deployment procedures. Use the [routing debugging runbook](../../operations/runbooks/eng-186-routing-debugging.md) for routing incidents.
+
+Update this document only when the durable runtime boundary changes. Tool additions, route labels, model changes, and implementation checklists belong in code, tests, Linear, or Git history.
