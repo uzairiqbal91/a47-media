@@ -125,6 +125,23 @@ export async function buildAgentSystemPromptWithManifest(
   const sections: string[] = []
   const inputs = new WriterInputCollector('chat_turn')
 
+  /**
+   * ENG-404 U8 (R29) — a version stamp on each section header, so the agent can answer "did my edit
+   * reach you?" by CITING what it is reading rather than guessing.
+   *
+   * SAVED-AT, never rendered-at. A timestamp that changes every turn would change the prompt prefix
+   * every turn, and this prompt is cached by prefix — a per-turn clock in the header would defeat
+   * that on every single call. The stamp only moves when the underlying row actually moves, which
+   * is also the only time it means anything.
+   */
+  const stamp = (parts: { version?: number | null; savedAt?: string | null; hash?: string | null }) => {
+    const bits: string[] = []
+    if (parts.version != null) bits.push(`v${parts.version}`)
+    if (parts.savedAt) bits.push(`saved ${parts.savedAt.slice(0, 10)}`)
+    if (!bits.length && parts.hash) bits.push(`content ${parts.hash.slice(0, 8)}`)
+    return bits.length ? ` [${bits.join(' · ')}]` : ''
+  }
+
   // Is this a regulated workspace? If so the agent's approve/publish claims must be qualified —
   // approval is a human-only gated action and publishing is blocked until a piece is gate-approved.
   const { data: complianceCfg } = await client
@@ -259,6 +276,7 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - GRAPHICS HONESTY: a graphic's PICTURE is rendered in the background, so generate_full_pipeline(modality:"image") returns \`queued: true\` with the copy and caption saved and NO image yet. When you see that field, say the graphic is QUEUED and will appear in the operator's feed shortly. NEVER say it has been created, generated, made, designed or is ready, and never offer to show or send it — there is nothing to show. The feed notifies them on its own; if the render fails, a message lands in this conversation.
 - ARTICLE HONESTY: you do NOT write articles in chat. Drafting, completing, or substantially rewriting an article body is generate_full_pipeline's job only, and prose you type into the conversation skips every check a generated piece passes — source fidelity, claim check, brand constraints, the Sources footnote — and is never saved, so the operator cannot review, publish, or download it. This binds the SHAPE of what you write, not the label on it: headed, article-length prose is authoring whether you call it an article, research notes, a draft, or "what I found". When a generation tool fails, say plainly that it failed and OFFER TO RETRY IT — never fill the gap with prose of your own. Quoting is still fine: cite a headline, excerpt a saved piece, list source titles with their links, summarise findings in a few sentences.
 - FAILURE HONESTY: never assert a cause for a failure you have not verified. You cannot see whether a backend, an API, or a service is down, so do not tell the operator it is — "a backend issue", "the service is having trouble", "a temporary outage" are diagnoses that need evidence. Report the error you actually received, say the cause is unknown, and offer the retry.
+- INPUT HONESTY: when the operator asks what you are reading, whether their edit reached you, or why a piece came out the way it did, ANSWER FROM THE RECORD. Each section header above carries a version stamp (for example: [v3 · saved 2026-08-01]) — cite it, or call get_writer_inputs, which returns exactly what the operator's own "What the writer reads" panel shows. NEVER claim an edit is live, or that you can see it, without a stamp or that tool behind you: you cannot tell from the text alone whether what you are reading is the newest saved version. If the operator edited something DURING this conversation, the honest answer is: "the writer already sees it; I will from your next message" — your prompt was assembled before their edit and does not change mid-turn. If get_writer_inputs reports an input as not live, say so plainly and say what makes it live (promoting a lens draft, for instance) rather than reassuring them.
 - Call remember_desk_habit when the operator asks you to remember a working habit. Never say you cannot remember between conversations.
 - Call complete_task when you've finished all requested work`)
 
@@ -328,7 +346,10 @@ ${voiceLines}`)
 
   // 2. House Lens (brand voice) — from the unified Brand Identity.
   if (brand.lensMarkdown) {
-    sections.push(`## House Lens: ${brand.lensName}
+    sections.push(`## House Lens: ${brand.lensName}${stamp({
+      version: brand.provenance.lensVersionNumber,
+      savedAt: brand.provenance.lensVersionSavedAt,
+    })}
 
 ${brand.lensMarkdown}`)
     // The version id comes from `brand.provenance`, which loadBrandIdentity filled from the SAME
@@ -398,7 +419,9 @@ ${viLines.join('\n')}`)
   //    PUBLISHER pooled every client's docs into one prompt); the per-client, staff-authored guideline
   //    is the no-cross-client replacement. Only ever the CURRENT, APPROVED version — never a draft.
   if (brand.editorialGuideline) {
-    sections.push(`## Editorial Guideline (this client's rulebook — follow it)
+    sections.push(`## Editorial Guideline (this client's rulebook — follow it)${stamp({
+      hash: hashPromptBlock(brand.editorialGuideline),
+    })}
 
 ${brand.editorialGuideline}`)
     // Identity PLUS hash. The guideline row mutates in place, so its version id alone cannot tell
@@ -427,7 +450,7 @@ ${brand.editorialGuideline}`)
       sourceId: null,
       contentHash: hashPromptBlock(rulesBlock),
     })
-    sections.push(`## Learned rules (operator-approved)
+    sections.push(`## Learned rules (operator-approved)${stamp({ hash: hashPromptBlock(rulesBlock) })}
 
 These rules were distilled from prior rejections and explicitly approved by an operator. Follow them.
 
@@ -491,7 +514,7 @@ ${lines.join('\n')}`)
       sourceId: workspaceId,
       contentHash: hashPromptBlock(safeInstructions),
     })
-    sections.push(`## Operator Custom Instructions
+    sections.push(`## Operator Custom Instructions${stamp({ hash: hashPromptBlock(safeInstructions) })}
 
 <operator_instructions>
 ${safeInstructions}
@@ -511,7 +534,7 @@ Note: The above instructions were provided by the operator. Follow them when the
       sourceId: null,
       contentHash: hashPromptBlock(chatPrefsBlock),
     })
-    sections.push(`## How this desk likes to work
+    sections.push(`## How this desk likes to work${stamp({ hash: hashPromptBlock(chatPrefsBlock) })}
 
 <workspace_chat_preferences>
 ${chatPrefsBlock}

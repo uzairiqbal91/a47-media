@@ -179,6 +179,82 @@ describe('buildAgentSystemPromptWithManifest', () => {
     expect(manifest.surface).toBe('chat_turn')
   })
 
+  it('U8 — the House Lens header carries its version and saved date', async () => {
+    // R29: the agent answers "did my edit reach you?" by CITING what it is reading. It can only do
+    // that if the stamp is in the prompt.
+    mocks.loadBrandIdentity.mockResolvedValue(
+      brand({
+        lensMarkdown: '## Voice\nDirect.',
+        provenance: {
+          lensVersionId: 'lv-42',
+          lensVersionNumber: 42,
+          lensVersionSavedAt: '2026-08-01T10:00:00Z',
+          guidelineVersionId: null,
+        },
+      }),
+    )
+    const { prompt } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    expect(prompt).toContain('[v42 · saved 2026-08-01]')
+  })
+
+  it('U8 — the stamp is SAVED-AT, never rendered-at: two assemblies are byte-identical', async () => {
+    // A per-turn clock in the header would change the prompt PREFIX every turn, and this prompt is
+    // cached by prefix — a rendered-at stamp would defeat caching on every single call, for a
+    // number that tells the operator nothing they asked about.
+    mocks.loadBrandIdentity.mockResolvedValue(
+      brand({
+        lensMarkdown: '## Voice\nDirect.',
+        provenance: {
+          lensVersionId: 'lv-42',
+          lensVersionNumber: 42,
+          lensVersionSavedAt: '2026-08-01T10:00:00Z',
+          guidelineVersionId: null,
+        },
+      }),
+    )
+    const first = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    const second = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    expect(first.prompt).toBe(second.prompt)
+  })
+
+  it('U8 — an edited guideline changes its stamp, so the next turn can cite the change', async () => {
+    const withBody = (body: string) =>
+      brand({
+        editorialGuideline: body,
+        editorialGuidelineResult: {
+          outcome: 'approved',
+          guideline: { versionId: 'gv-9', markdown: body },
+        },
+        provenance: {
+          lensVersionId: null,
+          lensVersionNumber: null,
+          lensVersionSavedAt: null,
+          guidelineVersionId: 'gv-9',
+        },
+      })
+
+    mocks.loadBrandIdentity.mockResolvedValue(withBody('# Rulebook\nNever bury the number.'))
+    const before = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+
+    mocks.loadBrandIdentity.mockResolvedValue(withBody('# Rulebook\nAlways lead with the number.'))
+    const after = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+
+    const stampOf = (p: string) => p.match(/## Editorial Guideline[^\n]*/)?.[0] ?? ''
+    expect(stampOf(before.prompt)).not.toBe(stampOf(after.prompt))
+    // The version id did NOT change — the row mutates in place — so only the content hash can carry
+    // the difference. That is exactly why the stamp is a hash here and a version elsewhere.
+    expect(stampOf(after.prompt)).toMatch(/\[content [0-9a-f]{8}\]/)
+  })
+
+  it('U8 — the prompt carries the input-honesty rule', async () => {
+    const { prompt } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    expect(prompt).toContain('INPUT HONESTY')
+    expect(prompt).toContain('get_writer_inputs')
+    // The mid-turn answer is scripted, because the plausible-sounding alternative ("yes I can see
+    // it") is false: the prompt was assembled before the edit.
+    expect(prompt).toMatch(/the writer already sees it; I will from your next message/)
+  })
+
   it('the string entry point returns exactly the wide one’s prompt — one assembly, two doors', async () => {
     const wide = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
     const narrow = await buildAgentSystemPrompt(WS, USER, makeClient())

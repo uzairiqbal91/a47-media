@@ -6,6 +6,8 @@ export const EXPECTED_AGENT_TOOLS = [
   'generate_full_pipeline',
   'edit_carousel_image',
   'get_workspace_status',
+  // ENG-404 U8 (R29) — the agent's half of the writer-inputs panel.
+  'get_writer_inputs',
   'review_content',
   'list_content_feed',
   'publish_content',

@@ -95,6 +95,40 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
       creator: { id: 'publisher-1', name: 'Publisher' },
     }],
   },
+  get_writer_inputs: {
+    inputs: [{
+      section: 'house_lens',
+      label: 'House Lens',
+      present: true,
+      state: 'not_live',
+      stateReason: 'A newer Master Lens draft (v5) is saved.',
+      version: 3,
+      savedAt: '2026-08-01T00:00:00.000Z',
+      sourceId: 'lv-1',
+      sourceTable: 'lens_versions',
+      contentHash: null,
+    }],
+    lastGeneration: {
+      runId: '00000000-0000-4000-8000-000000000009',
+      contentOutputId: 'co-1',
+      surface: 'pipeline_writer',
+      recordedAt: '2026-08-02T00:00:00.000Z',
+      entries: [{
+        section: 'editorial_guideline',
+        label: 'Editorial guideline',
+        present: true,
+        version: null,
+        savedAt: null,
+        contentHash: 'abc123def456',
+        sourceId: 'gv-1',
+        sourceTable: 'editorial_guideline_versions',
+      }],
+    },
+    hasNotLiveInput: true,
+    // null until U10 ships the company-fact sheet — NOT zero, which would assert a fact about an
+    // unbuilt feature.
+    pendingFactsAwaitingConfirmation: null,
+  },
   review_content: {
     contentOutputId: 'c',
     action: 'approve',

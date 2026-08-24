@@ -23,6 +23,7 @@ import { checkRateLimit } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
 import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
+import { resolveStandingWriterInputs } from '@/lib/agent/standing-writer-inputs'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
 import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import {
@@ -760,6 +761,9 @@ export async function executeAgentTool(
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
+
+      case 'get_writer_inputs':
+        return await executeGetWriterInputs(scoped)
 
       case 'review_content':
         return await executeReviewContent(validatedArgs, userId, scoped, serviceClient)
@@ -1800,6 +1804,57 @@ async function resolveRunCreators(
 function creatorForRun(run: unknown, creators: Map<string, { id: string; name: string }>) {
   const publisherId = (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
   return publisherId ? (creators.get(publisherId) ?? null) : null
+}
+
+/**
+ * ENG-404 U8 (R29; KTD6) — what the writer is reading, from the SAME resolver the operator's panel
+ * uses.
+ *
+ * The parity is the point, and it is structural rather than promised: both callers go through
+ * `resolveStandingWriterInputs`, so the agent cannot describe a different set of inputs than the one
+ * on the operator's screen. A second read here — even a careful one — would be a second answer to
+ * "what does the writer read", and two answers to that question is precisely the state this unit
+ * exists to end. There is a test asserting the two payloads deep-equal.
+ *
+ * Acts as the RESOLVED ACTOR, never the service identity: the panel is staff-gated and this must be
+ * too, or the tool becomes a way to read a workspace's configuration around that gate.
+ */
+async function executeGetWriterInputs(
+  scoped: WorkspaceActorSession,
+): Promise<ToolExecutionResult> {
+  try {
+    const standing = await resolveStandingWriterInputs(
+      scoped.client,
+      scoped.workspaceId,
+      scoped.actorUserId,
+    )
+    return {
+      success: true,
+      data: {
+        inputs: standing.inputs,
+        lastGeneration: standing.lastGeneration,
+        hasNotLiveInput: standing.hasNotLiveInput,
+        /**
+         * ENG-404 — the count of researched company facts awaiting human confirmation.
+         *
+         * `null` means the company-fact sheet does not exist yet (it lands in U10), NOT that there
+         * are zero pending facts. Reporting 0 for an unbuilt feature would be the agent stating a
+         * fact about the world it cannot know — the exact habit the honesty rule above exists to
+         * break. U10 replaces this with the real count.
+         */
+        pendingFactsAwaitingConfirmation: null,
+      },
+    }
+  } catch (err) {
+    // A failure must read as a failure. "I could not check" is a usable answer; an empty input list
+    // would be the agent telling the operator their client has no configuration at all.
+    return {
+      success: false,
+      error:
+        'Could not read what the writer is using for this client. Tell the operator the check '
+        + 'failed — do not answer from memory.',
+    }
+  }
 }
 
 async function executeGetWorkspaceStatus(

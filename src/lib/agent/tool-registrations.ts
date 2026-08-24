@@ -453,6 +453,27 @@ export function createAgentToolRegistry(
       maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
+      name: 'get_writer_inputs',
+      label: 'Checking what I read',
+      // ENG-404 U8 (R29) — the agent's half of the writer-inputs panel. It answers the one question
+      // operators could not get a straight answer to, and which the agent used to answer from
+      // imagination because it had no data at all: "did my edit reach you?"
+      //
+      // Description written to be USED, not admired: the model needs to know this is the same data
+      // the operator is looking at, so its answer and their screen cannot disagree.
+      description:
+        'What this client\'s writer is actually reading right now: every standing input (House Lens, '
+        + 'editorial guideline, language settings, custom instructions, desk habits, learned rules), '
+        + 'each with its version, when it was saved, and whether it is LIVE or saved-but-not-reaching-'
+        + 'the-writer. This is the exact data the operator sees in their own "What the writer reads" '
+        + 'panel, so your answer and their screen cannot disagree. Call it whenever the operator asks '
+        + 'what you are reading, whether an edit reached you, why a piece came out a certain way, or '
+        + 'why their change seems to have done nothing. Takes no arguments.',
+      inputSchema: z.object({}),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 60_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
       name: 'review_content',
       label: 'Updating review',
       description:
