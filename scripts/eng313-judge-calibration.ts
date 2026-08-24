@@ -109,9 +109,17 @@ async function main() {
     .from('client_workspaces')
     .select('id, name')
     .ilike('name', '%Daman%')
-  const workspaceIds = (wsRows ?? []).map((w) => (w as { id: string }).id)
   const damanProd = (wsRows ?? []).find((w) => (w as { name: string }).name.includes('prod'))
   if (!damanProd) throw new Error('Daman Markets (prod) workspace not found')
+
+  // ONE workspace, and the rules read below belong to it.
+  //
+  // The first run of this script matched every workspace named "%Daman%", which pulled in the
+  // Daman-QA test account and judged its 15 bodies against Daman PROD's guideline — a different
+  // client's rules (4,531 chars vs 3,311). That contaminated both headline figures, and the
+  // resulting numbers were discarded rather than reported. A body must only ever be judged against
+  // the rules its own workspace has approved, which is what production does.
+  const workspaceIds = [(damanProd as { id: string }).id]
 
   const { data: gRows } = await supabase
     .from('editorial_guidelines')
