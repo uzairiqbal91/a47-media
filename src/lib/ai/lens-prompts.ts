@@ -370,6 +370,14 @@ Return ONLY a JSON object, no prose around it:
   ]
 }
 
+## Which passage a rewrite replaces
+
+When you supply a \`proposedRewrite\`, **the FIRST entry in \`evidence\` is the passage it replaces, and that entry must have \`source: "master_lens"\`.** An operator who accepts your card gets exactly that substitution applied to their Lens, so this is not a formatting preference — it decides which of their words get overwritten.
+
+Put the supporting quotes after it. For a \`self_contradiction\`, lead with the passage you are proposing to change and follow it with the one it currently contradicts; your rewrite should make the first agree with the second.
+
+If the passage that needs changing is not something you can quote from the Lens — the fix is an addition, or it belongs to the client to decide — set \`proposedRewrite\` to null and explain it in the summary. A card with no rewrite is still worth showing.
+
 ## The quote rule — read this twice
 
 Every \`quote\` MUST be copied character for character from the source named in \`source\`. Not summarised, not tidied, not corrected, not shortened with an ellipsis, not stitched together from two places. \`source\` must be one of: master_lens, sample_lens, qa_lens, interview_answers.

@@ -228,11 +228,28 @@ export function parseLensReviewFindings(raw: string): LensReviewFinding[] {
     })
 
     const rewrite = f.proposedRewrite
+    const proposedRewrite = typeof rewrite === 'string' && rewrite.trim() !== '' ? rewrite : null
+
+    // U13's apply path substitutes `proposedRewrite` for evidence[0] in the lens markdown. That
+    // makes evidence[0] load-bearing: it decides WHICH of the client's words get overwritten.
+    //
+    // Enforced here rather than inferred at apply time. The alternative — "find the first
+    // master_lens quote and hope that is the one" — is a guess about a destructive edit to a
+    // client's voice document, and for a self_contradiction (two lens passages, one rewrite) it is
+    // a coin flip. A finding that does not meet this cannot be applied safely, so it fails the run
+    // instead of arriving at an operator with an apply button that would do the wrong thing.
+    if (proposedRewrite && evidence[0].source !== 'master_lens') {
+      throw new LensReviewParseError(
+        `finding ${i} proposed a rewrite but its first evidence quote is from `
+        + `${evidence[0].source}, not master_lens — there is nothing to replace`,
+      )
+    }
+
     return {
       category: f.category as LensReviewCategory,
       summary: f.summary,
       evidence,
-      proposedRewrite: typeof rewrite === 'string' && rewrite.trim() !== '' ? rewrite : null,
+      proposedRewrite,
     }
   })
 }

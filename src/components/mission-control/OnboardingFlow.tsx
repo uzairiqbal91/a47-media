@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { OnboardingBasicsStep } from './OnboardingBasicsStep'
 import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
+import { LensReviewCard } from '@/components/clients/LensReviewCard'
 import { PipelineStepper, type PipelineStepperProps } from '@/components/clients/PipelineStepper'
 import { EditorialGuidelineStep } from '@/components/clients/EditorialGuidelineStep'
 import { BrandSources } from '@/components/workspace/BrandSources'
@@ -366,6 +367,27 @@ export function OnboardingFlow({
           </p>
         </div>
         <WriterInputsPanel workspaceId={basics.workspaceId} />
+      </section>
+
+      {/*
+        ENG-404 U13 — the lens review, directly under "what the writer reads".
+
+        The two answer adjacent questions and are most useful together: the panel says WHETHER the
+        Lens is reaching the writer, and this says whether the Lens is worth reaching them. Both
+        stay valuable long after onboarding, which is why neither sits inside the numbered setup
+        steps above.
+      */}
+      <section className="space-y-3">
+        <div>
+          <h2 className="font-display text-base font-semibold text-foreground">
+            Is the Lens any good?
+          </h2>
+          <p className="font-sans text-sm text-muted-foreground">
+            Where this client&apos;s Master Lens contradicts itself, disagrees with their own
+            writing, or is too vague for a writer to follow.
+          </p>
+        </div>
+        <LensReviewCard workspaceId={basics.workspaceId} />
       </section>
     </div>
   )

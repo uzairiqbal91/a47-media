@@ -305,6 +305,30 @@ describe('the parser never salvages', () => {
     expect(findingsInsert(c)).toHaveLength(0)
   })
 
+  it('rejects a rewrite whose first quote is not from the lens', () => {
+    // U13 substitutes the rewrite for evidence[0] in the lens markdown, so evidence[0] decides
+    // which of the client's words get overwritten. Inferring it at apply time would be a guess
+    // about a destructive edit — and for a self_contradiction (two lens passages, one rewrite) a
+    // coin flip. The run fails instead of reaching an operator with an apply button that would do
+    // the wrong thing.
+    expect(() =>
+      parseLensReviewFindings(
+        '{"findings":[{"category":"sample_disproves","summary":"s","proposedRewrite":"new text",'
+        + '"evidence":[{"source":"sample_lens","quote":"x"},'
+        + '{"source":"master_lens","quote":"y"}]}]}',
+      ),
+    ).toThrow(LensReviewParseError)
+  })
+
+  it('allows a NON-lens first quote when there is no rewrite to apply', () => {
+    // An advisory card with nothing to substitute is still worth showing.
+    const [f] = parseLensReviewFindings(
+      '{"findings":[{"category":"sample_disproves","summary":"s","proposedRewrite":null,'
+      + '"evidence":[{"source":"sample_lens","quote":"x"}]}]}',
+    )
+    expect(f.proposedRewrite).toBeNull()
+  })
+
   it('a missing proposedRewrite becomes null, not the string "undefined"', () => {
     const [f] = parseLensReviewFindings(
       '{"findings":[{"category":"too_vague","summary":"s","evidence":[{"source":"master_lens","quote":"x"}]}]}',

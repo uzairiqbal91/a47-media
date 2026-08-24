@@ -1,0 +1,233 @@
+/**
+ * ENG-404 U13 (R22, R23, R24; KD13, KD14, KD19; KTD10) — turning accepted cards into one new
+ * lens version.
+ *
+ * ─── One save, not one per card ───
+ *
+ * An operator walks the findings and decides each one; finishing applies every accepted rewrite as
+ * a SINGLE edit-save. Saving per card would produce a version per finding, each briefly definitive,
+ * and would leave a half-applied review behind if the operator stopped in the middle.
+ *
+ * ─── The staleness check is the whole safety story (KTD10) ───
+ *
+ * The review was computed against one specific version. If the lens has moved since — someone
+ * regenerated it, an operator edited it in another tab — the accepted rewrites describe wording that
+ * may no longer exist. Substituting them onto newer text would silently corrupt passages nobody
+ * reviewed, so a moved lens is reported and NOTHING is written. `save_master_lens_version` also
+ * enforces this at the database, under a lock; the check here is what turns it into a sentence an
+ * operator can act on rather than a 409.
+ *
+ * ─── What this does NOT touch ───
+ *
+ * `onboarding_status`, and promotion. The RPC carries `is_definitive` across from the replaced
+ * version, so an onboarded client's writer picks the new version up immediately and an onboarding
+ * client's stays a draft their AM promotes. There is no promote call on this path and no unlock
+ * (R24 — the review never blocks or forces promotion), and since 2026-08-25 the RPC also carries
+ * the confirmed writer constraints, so applying a review cannot drop a client to
+ * HOUSE_DEFAULT_CONSTRAINTS as a side effect (KD19).
+ */
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { getLensReviewRun, type LensReviewFindingRow } from './lens-review-reader'
+import { saveMasterLens } from './master-lens-saver'
+import { getCurrentLensVersion, getMasterLensMarkdown } from './lens-persistence'
+
+export type ApplyLensReviewResult =
+  | {
+      status: 'ok'
+      versionId: string
+      versionNumber: number
+      isDefinitive: boolean
+      applied: number
+    }
+  /** Every card was rejected, or none carried a rewrite. Decisions stand; no version written. */
+  | { status: 'nothing_to_apply'; applied: 0 }
+  /** The lens moved since the review ran. Nothing written; the operator re-runs the review. */
+  | { status: 'lens_changed'; currentVersion: number | null }
+  | { status: 'run_not_found' }
+  /** A quote the operator accepted is no longer in the lens text. Nothing written. */
+  | { status: 'passage_missing'; findingId: string }
+  /**
+   * The accepted rewrites broke the Lens's required structure — a rewrite swallowed a heading the
+   * writer pipeline depends on. Nothing written, and the missing sections are named so the operator
+   * can see which card did it.
+   */
+  | { status: 'invalid_result'; missing: string[] }
+
+export interface ApplyLensReviewParams {
+  workspaceId: string
+  runId: string
+  /** From the verified session, never a request field (KTD6). */
+  actorUserId: string
+}
+
+/**
+ * Which findings actually change the document.
+ *
+ * `accepted` uses the model's wording; `accepted_edited` uses the OPERATOR's, which is the entire
+ * point of that outcome — the card review is the approval (KD14), so what they typed is what the
+ * client's lens will say.
+ */
+export function rewritesToApply(
+  findings: LensReviewFindingRow[],
+): Array<{ findingId: string; target: string; replacement: string }> {
+  const out: Array<{ findingId: string; target: string; replacement: string }> = []
+  for (const f of findings) {
+    if (f.outcome !== 'accepted' && f.outcome !== 'accepted_edited') continue
+    const replacement = f.outcome === 'accepted_edited' ? f.editedRewrite : f.proposedRewrite
+    if (!replacement) continue
+    // U12 guarantees evidence[0] is the master_lens passage the rewrite replaces, for any finding
+    // that carries a rewrite. A finding without one is advisory-only and simply does not appear
+    // here — an operator can accept it as "noted" without it editing anything.
+    const target = f.evidence[0]
+    if (!target || target.source !== 'master_lens') continue
+    out.push({ findingId: f.id, target: target.quote, replacement })
+  }
+  return out
+}
+
+/**
+ * Apply the rewrites to the lens markdown.
+ *
+ * Whitespace-tolerant matching, exactly as the evidence check uses: the quote was validated against
+ * this document with newlines collapsed, so the apply has to find it the same way or an accepted
+ * card would report its own passage missing. Each target is replaced ONCE — a phrase appearing
+ * twice in a lens is two different passages, and rewriting both from one card would edit something
+ * the operator never saw.
+ */
+export function applyRewrites(
+  markdown: string,
+  rewrites: Array<{ findingId: string; target: string; replacement: string }>,
+): { markdown: string; missing: string | null } {
+  let out = markdown
+  for (const r of rewrites) {
+    const index = findFlexible(out, r.target)
+    if (index === null) return { markdown, missing: r.findingId }
+    out = out.slice(0, index.start) + r.replacement + out.slice(index.end)
+  }
+  return { markdown: out, missing: null }
+}
+
+/**
+ * Locate `needle` in `haystack` ignoring differences in whitespace RUNS only, and return the span in
+ * the ORIGINAL string so the replacement preserves everything around it.
+ *
+ * A plain `indexOf` fails whenever the quote crossed a line break in the source, which is most long
+ * quotes in a markdown document. Normalising the haystack instead would give an offset into the
+ * normalised copy, and slicing the original at it would cut mid-word.
+ */
+function findFlexible(haystack: string, needle: string): { start: number; end: number } | null {
+  const target = needle.replace(/\s+/g, ' ').trim()
+  if (target === '') return null
+
+  // Map each non-space position of the normalised haystack back to its original index.
+  const map: number[] = []
+  let normalised = ''
+  let pendingSpace = false
+  for (let i = 0; i < haystack.length; i++) {
+    const ch = haystack[i]
+    if (/\s/.test(ch)) {
+      pendingSpace = normalised.length > 0
+      continue
+    }
+    if (pendingSpace) {
+      normalised += ' '
+      map.push(i) // a space maps to the start of the token that follows it
+      pendingSpace = false
+    }
+    normalised += ch
+    map.push(i)
+  }
+
+  const at = normalised.indexOf(target)
+  if (at === -1) return null
+  return { start: map[at], end: map[at + target.length - 1] + 1 }
+}
+
+export async function applyLensReview(
+  client: SupabaseClient,
+  params: ApplyLensReviewParams,
+): Promise<ApplyLensReviewResult> {
+  const run = await getLensReviewRun(client, params.workspaceId, params.runId)
+  if (!run) return { status: 'run_not_found' }
+
+  const rewrites = rewritesToApply(run.findings)
+
+  // Record that the walk-through is finished even when nothing changes. An all-rejected review IS a
+  // completed review — leaving it open would show the operator an in-progress badge forever for work
+  // they finished, which is the same "forever pending" failure the stale reaper exists to prevent.
+  if (rewrites.length === 0) {
+    await markWalkthroughFinished(client, params.runId, null)
+    return { status: 'nothing_to_apply', applied: 0 }
+  }
+
+  // The version the writer reads NOW. Compared against the reviewed one by IDENTITY, not by number:
+  // a regenerate produces a new row, and a number comparison alone would pass if numbering restarted
+  // or if two rows shared a number.
+  const current = await getCurrentLensVersion(client, {
+    workspaceId: params.workspaceId,
+    lensType: 'master',
+  })
+  if (!current || current.versionId !== run.lensVersionId) {
+    return { status: 'lens_changed', currentVersion: current?.versionNumber ?? null }
+  }
+
+  const markdown = getMasterLensMarkdown({
+    lens_type: 'master',
+    json_payload: current.jsonPayload,
+  })
+  if (!markdown) return { status: 'lens_changed', currentVersion: current.versionNumber }
+
+  const applied = applyRewrites(markdown, rewrites)
+  if (applied.missing) return { status: 'passage_missing', findingId: applied.missing }
+
+  const saved = await saveMasterLens(client, {
+    workspaceId: params.workspaceId,
+    lensId: run.lensId,
+    expectedVersion: current.versionNumber,
+    masterLensMd: applied.markdown,
+    changedByUserId: params.actorUserId,
+  })
+
+  if (saved.status === 'stale') {
+    return { status: 'lens_changed', currentVersion: saved.currentVersion }
+  }
+  if (saved.status === 'not_found') {
+    return { status: 'lens_changed', currentVersion: null }
+  }
+  // The saver validates the structural skeleton the writer pipeline reads. A rewrite that ate a
+  // required heading is caught HERE, before anything is written — the operator gets the section
+  // names back rather than a lens that saves clean and breaks generation later.
+  if (saved.status === 'validation_error') {
+    return { status: 'invalid_result', missing: saved.missing }
+  }
+
+  await markWalkthroughFinished(client, params.runId, saved.versionId)
+
+  return {
+    status: 'ok',
+    versionId: saved.versionId,
+    versionNumber: saved.versionNumber,
+    isDefinitive: saved.isDefinitive,
+    applied: rewrites.length,
+  }
+}
+
+async function markWalkthroughFinished(
+  client: SupabaseClient,
+  runId: string,
+  appliedVersionId: string | null,
+): Promise<void> {
+  const { error } = await client
+    .from('lens_review_runs')
+    .update({
+      walkthrough_finished_at: new Date().toISOString(),
+      applied_lens_version_id: appliedVersionId,
+    })
+    .eq('id', runId)
+
+  // Logged, not thrown: the new lens version is already saved and live. Failing the request here
+  // would tell the operator their review did not apply when it did, and they would apply it twice.
+  if (error) {
+    console.error('[lens-review] could not close the walk-through', { runId, error: error.message })
+  }
+}
