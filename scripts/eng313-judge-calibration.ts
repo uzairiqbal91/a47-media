@@ -132,25 +132,54 @@ async function main() {
   const rules = extractStrictGuidelineRules(rendered.rendered_markdown)
   if (rules.isEmpty) throw new Error('Extractor found no strict rules — cannot test')
 
-  // ─── The corpus: bodies the judge ALREADY passed, so a flag on the control is a false alarm ───
+  // ─── The corpus: Daman bodies that SHIPPED (prereg Amendment 1) ───
+  //
+  // Not restricted to those already judged `compliant`: only 14 of those exist, below the prereg's
+  // own floor of 20 pairs. A flag on a control is therefore a CANDIDATE false alarm needing a
+  // hand-check, not automatically a false one — and the headline figure is the refusal rate on
+  // work we already publish, which is the decision question stated directly.
+  //
+  // `previouslyJudged` rides along so the 14 re-judged bodies give a determinism probe for free:
+  // this judge is known not to be deterministic even at temperature 0, and a verdict that flips
+  // between two reads of identical text is a finding about the instrument.
   const { data: outputs } = await supabase
     .from('content_outputs')
-    .select('id, content, created_at, client_workspace_id')
+    .select('id, content, created_at, client_workspace_id, guideline_verdict')
     .in('client_workspace_id', workspaceIds)
     .eq('is_current', true)
-    .eq('guideline_verdict', 'compliant')
     .order('created_at', { ascending: false })
-    .limit(limit)
+    .limit(limit * 3)
 
   const bodies = (outputs ?? [])
     .map((r) => {
-      const resolved = resolveArticleBody((r as { content: unknown }).content)
-      return { id: (r as { id: string }).id, body: resolved?.body ?? '' }
+      const row = r as { id: string; content: unknown; guideline_verdict: string | null }
+      const resolved = resolveArticleBody(row.content)
+      return { id: row.id, body: resolved?.body ?? '', previouslyJudged: row.guideline_verdict }
     })
     .filter((b) => b.body.length > 400)
+    .slice(0, limit)
 
-  console.log(`[calibration] rules: ${rules.redLines.judged?.length ?? 0} red lines, `
-    + `${rules.neverDo.judged?.length ?? 0} never-do; corpus: ${bodies.length} compliant bodies`)
+  // `judged` is the prose block the judge reads, NOT an array — counting `.length` on it reports
+  // characters and reads like a rule count. Count non-empty lines instead, and PRINT them: if the
+  // extractor ever grabs the wrong section, every number this script produces is meaningless, and
+  // a silent wrong-rules run is the failure mode with no other symptom.
+  const ruleLines = (s: string | null) => (s ?? '').split('\n').map((l) => l.trim()).filter(Boolean)
+  const redLineRules = ruleLines(rules.redLines.judged)
+  const neverDoRules = ruleLines(rules.neverDo.judged)
+  console.log(`[calibration] extracted ${redLineRules.length} red lines, ${neverDoRules.length} never-do; `
+    + `corpus: ${bodies.length} Daman bodies`)
+  console.log('[calibration] the rules the judge will read:')
+  for (const r of [...redLineRules, ...neverDoRules]) console.log(`   · ${r.slice(0, 110)}`)
+
+  // Every plant must name a rule the extractor actually produced. A plant quoting a rule the judge
+  // never sees is unfalsifiable — it would score as a miss no matter how good the judge is.
+  const extracted = new Set([...redLineRules, ...neverDoRules].map((r) => r.toLowerCase()))
+  const orphaned = PLANTS.filter((p) => ![...extracted].some((r) => r.includes(p.rule.slice(0, 40).toLowerCase())))
+  if (orphaned.length > 0) {
+    throw new Error(`${orphaned.length} plant(s) quote a rule the extractor did not produce: `
+      + orphaned.map((p) => p.id).join(', ')
+      + ' — fix the quoted rule text before running, or the misses are unfalsifiable.')
+  }
 
   const results: unknown[] = []
   let judgeFailures = 0
@@ -174,6 +203,9 @@ async function main() {
 
     results.push({
       outputId: item.id,
+      previouslyJudged: item.previouslyJudged,
+      // Determinism probe: identical text, judged before and now. A flip is a finding.
+      verdictFlipped: item.previouslyJudged !== null && item.previouslyJudged !== control.outcome,
       plantId: plant.id,
       plantRule: plant.rule,
       plantSentence: plant.sentence,
