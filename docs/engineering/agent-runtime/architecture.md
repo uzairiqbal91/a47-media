@@ -42,7 +42,7 @@ WorkflowAgent is the only supported newsroom chat runtime. Do not introduce Trig
 
 Use the registry and its parity tests to discover the current tools. Do not copy a numbered tool inventory into documentation.
 
-Retired Reels/Paper Explainer and AI Avatar adapters may still appear in code while removal is incomplete. They are not supported product capabilities or extension points. Their remaining authorization, approval, billing, and reconciliation protections must stay intact until the executable paths and data are safely removed.
+Retired Reels/Paper Explainer and AI Avatar tools are not supported product capabilities or extension points. Historical records and storage assets remain available through the shared media library, but executable agent paths must not be restored.
 
 ## Tool contract
 
