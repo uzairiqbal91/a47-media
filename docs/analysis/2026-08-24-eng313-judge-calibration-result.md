@@ -215,3 +215,52 @@ instrument disagrees with a careful editor roughly one time in eight.
 
 **And the non-determinism is untouched.** The same article still returns different verdicts on
 identical text. For a gate that remains disqualifying on its own, independent of the rate.
+
+---
+
+# Reproducibility — four identical runs, 2026-08-24
+
+Run to test a claim made earlier in this document, not to improve the score. Nothing changed
+between these runs: same rules, same corpus, same code, same model.
+
+| Run | False alarms | Rate | Catches |
+| -- | -- | -- | -- |
+| Run 4 | 4/30 | 13.3% | 30/30 |
+| Repeat 1 | 4/30 | 13.3% | 30/30 |
+| Repeat 2 | 4/30 | 13.3% | 30/30 |
+| Repeat 3 | 5/30 | 16.7% | 30/30 |
+
+Five distinct articles were flagged across all four runs. **Four of the five were flagged in every
+run.** One (`d4421098`) was flagged in 1 of 4.
+
+## CORRECTION: the non-determinism claim above is overstated
+
+Earlier in this document I wrote that verdict instability is *"disqualifying on its own,
+independent of accuracy"*, citing a 29% flip rate. **That figure does not survive a clean
+measurement and the conclusion drawn from it was too strong.**
+
+The 29% came from comparing **stored production verdicts against fresh judge calls** — different
+times, and in some cases verdicts written before ENG-384/ENG-385 corrections landed. That is a
+comparison across conditions, not a measurement of run-to-run variance.
+
+Measured properly — four fresh runs of one unchanged system — the instrument is far steadier:
+
+* **Aggregate rate is reproducible**: 13.3%, 13.3%, 13.3%, 16.7%. A 3.4-point spread.
+* **Catches are perfectly stable**: 30/30 in all four.
+* **Article-level instability is ~1 in 30 (3%)**, not 29%.
+
+A judge that disagrees with itself on roughly 3% of articles is a real defect and worth recording,
+but it is **not** disqualifying on its own, and this document should not have said it was.
+
+Some of the earlier instability was also self-inflicted: `d4421098` was the article ENG-401 was
+found on, and its flag came from a fabricated reason. Removing fabricated flags removed a source of
+noise, so the ENG-401 fix improved reproducibility as well as accuracy.
+
+## What this does to the decision
+
+It strengthens it, by removing a bad argument.
+
+The no-go now rests on **one** finding rather than two: the false-alarm rate is **13.3–16.7%
+against a pre-registered bar of 5%**, and it is reproducible — which means it is a property of the
+instrument, not a sampling accident. The second argument, non-determinism, has been withdrawn as
+overstated.
