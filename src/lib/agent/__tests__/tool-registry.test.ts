@@ -7,10 +7,6 @@ import {
   getAgentToolRegistration,
 } from '@/lib/agent/tool-registry'
 import { AGENT_TOOL_DEFINITIONS } from '@/lib/agent/tool-definitions'
-import {
-  calculateAvatarCreditCost,
-  MAX_AVATAR_DURATION_SECONDS,
-} from '@/lib/ai/ai-avatar-models'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
 
@@ -129,10 +125,6 @@ const SAFE_SUCCESS_DATA: Record<string, unknown> = {
     durationSec: 5,
     model: 'seedance-2-0',
   },
-  generate_avatar: { id: 'a', status: 'pending' },
-  get_avatar_status: { id: 'a', status: 'pending' },
-  list_avatars: { avatars: [{ id: 'a', status: 'pending' }], count: 1 },
-  delete_avatar: { id: 'a', deleted: true },
   resolve_partial_video: { contentOutputId: 'c', action: 'retry_failed' },
   reframe_as_opinion: {
     reframed: true,
@@ -447,16 +439,6 @@ describe('production agent tool registry', () => {
         submit_generation: { resourceId: 'video-1' },
         observe_generation: { resourceId: 'video-1' },
       },
-      generate_avatar: {
-        synthesize_voice: { resourceId: 'audio-1' },
-        submit_avatar: { resourceId: 'avatar-1' },
-        observe_avatar: { resourceId: 'avatar-1' },
-      },
-      delete_avatar: {
-        cancel_provider: { resourceId: 'avatar-1', cancelled: true },
-        refund: { resourceId: 'avatar-1', refundedCredits: 1 },
-        delete_asset: { resourceId: 'avatar-1', deleted: true },
-      },
       resolve_partial_video: {
         retry_failed_scenes: {
           contentOutputId: 'content-1',
@@ -605,30 +587,6 @@ describe('production agent tool registry', () => {
     const registration = getAgentToolRegistration('generate_video')!
     const safeOutputSchema = registration.safeOutputSchema
 
-    const avatar = registration.renderSafeResult({
-      success: true,
-      data: {
-        route: 'avatar',
-        id: 'avatar-generation-1',
-        status: 'processing',
-        output: { provider: 'private' },
-        usage: { credits: 5 },
-      },
-    })
-    expect(avatar).toEqual({
-      success: true,
-      data: {
-        route: 'avatar',
-        generationId: 'avatar-generation-1',
-        status: 'processing',
-      },
-    })
-    expect(safeOutputSchema.safeParse(avatar).success).toBe(true)
-    expect(safeOutputSchema.safeParse({
-      success: true,
-      data: { route: 'avatar', id: 'avatar-generation-1', status: 'processing' },
-    }).success).toBe(false)
-
     const singleScene = registration.renderSafeResult({
       success: true,
       data: {
@@ -685,46 +643,24 @@ describe('production agent tool registry', () => {
     expect(safeOutputSchema.safeParse(multiScene).success).toBe(true)
     expect(JSON.stringify([singleScene, multiScene])).not.toContain('injected-provider-id')
     expect(JSON.stringify([singleScene, multiScene])).not.toContain('"status"')
-    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"output"')
-    expect(JSON.stringify([avatar, singleScene, multiScene])).not.toContain('"usage"')
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('"output"')
+    expect(JSON.stringify([singleScene, multiScene])).not.toContain('"usage"')
   })
 
-  it('allows only bounded avatar statuses in the generate_video handoff', () => {
-    const registration = getAgentToolRegistration('generate_video')!
-    const statuses = ['pending', 'processing', 'downloading', 'completed', 'failed', 'cancelled']
-
-    for (const status of statuses) {
-      expect(registration.renderSafeResult({
-        success: true,
-        data: { route: 'avatar', id: 'avatar-generation-1', status },
-      })).toEqual({
-        success: true,
-        data: { route: 'avatar', generationId: 'avatar-generation-1', status },
-      })
-    }
-    expect(registration.renderSafeResult({
-      success: true,
-      data: {
-        route: 'avatar',
-        id: 'avatar-generation-1',
-        status: 'provider-private-state',
-      },
-    })).toEqual({
-      success: false,
-      error: 'Tool result did not match its registered output contract.',
-    })
-  })
-
-  it('documents how the avatar route generationId feeds get_avatar_status', () => {
+  it('publishes only supported scene-based video generation capabilities', () => {
     const generateVideo = getAgentToolRegistration('generate_video')!
-    const getAvatarStatus = getAgentToolRegistration('get_avatar_status')!
-    const statusInput = z.toJSONSchema(getAvatarStatus.inputSchema) as {
-      properties?: { avatar_id?: { description?: string } }
+    const input = z.toJSONSchema(generateVideo.inputSchema) as {
+      properties?: {
+        format?: { enum?: string[] }
+        use_avatar?: unknown
+      }
     }
 
-    expect(generateVideo.description).toMatch(/avatar.*generationId.*get_avatar_status/i)
-    expect(statusInput.properties?.avatar_id?.description)
-      .toMatch(/generationId.*generate_video/i)
+    expect(input.properties?.format?.enum).toEqual(['auto', 'scene'])
+    expect(input.properties).not.toHaveProperty('use_avatar')
+    for (const retiredTool of ['generate_avatar', 'get_avatar_status', 'list_avatars', 'delete_avatar']) {
+      expect(getAgentToolRegistration(retiredTool)).toBeUndefined()
+    }
   })
 
   it('keeps only intended citation fields in nested research sources', () => {
@@ -755,16 +691,12 @@ describe('production agent tool registry', () => {
   })
 
   it('derives media credit ceilings from enforced domain constants', () => {
-    const avatarCap = calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS)
     const storyboardCap = calculateVideoCreditCost(
       'seedance-2-0',
       MAX_SCENES * MAX_SCENE_SECONDS,
       '720p',
     )
-    expect(getAgentToolRegistration('generate_avatar')?.maxCredits).toBe(avatarCap)
-    expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(
-      Math.max(avatarCap, storyboardCap),
-    )
+    expect(getAgentToolRegistration('generate_video')?.maxCredits).toBe(storyboardCap)
     expect(getAgentToolRegistration('resolve_partial_video')?.maxCredits).toBe(
       storyboardCap,
     )

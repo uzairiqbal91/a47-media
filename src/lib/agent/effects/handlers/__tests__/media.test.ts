@@ -153,45 +153,6 @@ describe('media effect handlers', () => {
     expect(observeApi.finalize).toHaveBeenCalledTimes(1)
   })
 
-  it('splits avatar generation into voice, provider submit, and observation', async () => {
-    const caps = capabilities()
-    const handlers = createMediaEffectHandlers(caps)
-    const voiceApi = effects()
-    await handlers.generate_avatar!(context('generate_avatar', 'synthesize_voice', {
-      avatar_source: 'preset',
-      preset_id: 'presenter',
-      script: 'hello',
-      voice_slug: 'aiden',
-    }, voiceApi))
-    expect(voiceApi.beginSubmission).toHaveBeenCalledTimes(1)
-    expect(voiceApi.markSucceeded).toHaveBeenCalledWith({ resourceId: RESOURCE_ID })
-
-    const submitApi = effects({ synthesize_voice: { resourceId: RESOURCE_ID } })
-    await handlers.generate_avatar!(context('generate_avatar', 'submit_avatar', {
-      avatar_source: 'preset',
-      preset_id: 'presenter',
-      script: 'hello',
-      voice_slug: 'aiden',
-    }, submitApi))
-    expect(caps.submitAvatar).toHaveBeenCalledWith(expect.objectContaining({ voiceResourceId: RESOURCE_ID }))
-  })
-
-  it('settles delete_avatar cancellation, refund, and deletion independently', async () => {
-    const caps = capabilities()
-    const handlers = createMediaEffectHandlers(caps)
-    const cancelApi = effects()
-    await handlers.delete_avatar!(context('delete_avatar', 'cancel_provider', { avatar_id: RESOURCE_ID }, cancelApi))
-    expect(cancelApi.markSucceeded).toHaveBeenCalledWith({ resourceId: RESOURCE_ID, cancelled: true })
-
-    const refundApi = effects({ cancel_provider: { resourceId: RESOURCE_ID, cancelled: true } })
-    await handlers.delete_avatar!(context('delete_avatar', 'refund', { avatar_id: RESOURCE_ID }, refundApi))
-    expect(refundApi.markSucceeded).toHaveBeenCalledWith({ resourceId: RESOURCE_ID, refundedCredits: 4 })
-
-    const deleteApi = effects({ refund: { resourceId: RESOURCE_ID, refundedCredits: 4 } })
-    await handlers.delete_avatar!(context('delete_avatar', 'delete_asset', { avatar_id: RESOURCE_ID }, deleteApi))
-    expect(deleteApi.finalize).toHaveBeenCalledTimes(1)
-  })
-
   it('routes partial-video retry and accept actions to distinct terminal operations', async () => {
     const caps = capabilities()
     const handlers = createMediaEffectHandlers(caps)

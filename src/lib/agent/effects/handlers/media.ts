@@ -7,7 +7,7 @@ import type {
 } from '../executor'
 import { clientForAgentEffectHandler } from '../executor'
 
-type VideoRoute = 'multi_scene' | 'avatar' | 'single_scene'
+type VideoRoute = 'multi_scene' | 'single_scene'
 type PartialAction = 'retry_failed' | 'accept_partial'
 
 export interface MediaEffectCapabilities {
@@ -105,7 +105,7 @@ function requireStringCheckpoint(
 
 function requireRoute(checkpoint: Record<string, unknown>): VideoRoute {
   const route = checkpoint.route
-  if (route === 'multi_scene' || route === 'avatar' || route === 'single_scene') return route
+  if (route === 'multi_scene' || route === 'single_scene') return route
   throw new Error('Prior checkpoint is missing route.')
 }
 
@@ -169,7 +169,7 @@ async function executeOwnedEffect(
 export function createMediaEffectHandlers(
   capabilities: MediaEffectCapabilities,
 ): Partial<Record<
-  'render_video' | 'generate_video' | 'generate_avatar' | 'delete_avatar' | 'resolve_partial_video',
+  'render_video' | 'generate_video' | 'resolve_partial_video',
   AgentEffectHandler
 >> {
   return {
@@ -212,7 +212,7 @@ export function createMediaEffectHandlers(
           const route = data.route
           const decisionId = typeof data.decisionId === 'string' ? data.decisionId : 'unknown'
           return {
-            route: route === 'multi_scene' || route === 'avatar' || route === 'single_scene'
+            route: route === 'multi_scene' || route === 'single_scene'
               ? route
               : 'single_scene',
             decisionId,
@@ -247,88 +247,6 @@ export function createMediaEffectHandlers(
         })
       }
       throw new Error(`Unsupported generate_video operation: ${context.operationKey}`)
-    },
-
-    async generate_avatar(context) {
-      const client = serviceClientFromContext(context)
-      if (context.operationKey === 'synthesize_voice') {
-        const owned = await executeOwnedEffect(capabilities, context, client, (result) => ({
-          resourceId: String(resultData(result).id ?? context.command.toolCallId),
-        }))
-        if (owned) return owned
-      }
-      if (context.operationKey === 'synthesize_voice') {
-        return await runCheckpointed(context, {
-          submitted: true,
-          run: async () => await capabilities.synthesizeVoice({ client, context }),
-        })
-      }
-      if (context.operationKey === 'submit_avatar') {
-        const voice = await context.effects.getPriorCheckpoint('synthesize_voice')
-        return await runCheckpointed(context, {
-          submitted: true,
-          run: async () => await capabilities.submitAvatar({
-            voiceResourceId: requireStringCheckpoint(voice, 'resourceId'),
-            client,
-            context,
-          }),
-        })
-      }
-      if (context.operationKey === 'observe_avatar') {
-        const submitted = await context.effects.getPriorCheckpoint('submit_avatar')
-        return await finalizeCheckpoint(context, {
-          run: async () => await capabilities.observeAvatar({
-            resourceId: requireStringCheckpoint(submitted, 'resourceId'),
-            client,
-            context,
-          }),
-        })
-      }
-      throw new Error(`Unsupported generate_avatar operation: ${context.operationKey}`)
-    },
-
-    async delete_avatar(context) {
-      const client = serviceClientFromContext(context)
-      if (context.operationKey === 'cancel_provider') {
-        const owned = await executeOwnedEffect(capabilities, context, client, (result) => ({
-          resourceId: stringArg(context.command.args, 'avatar_id'),
-          cancelled: resultData(result).status === 'cancelled',
-        }))
-        if (owned) return owned
-      }
-      if (context.operationKey === 'cancel_provider') {
-        return await runCheckpointed(context, {
-          submitted: true,
-          run: async () => await capabilities.cancelProvider({
-            resourceId: stringArg(context.command.args, 'avatar_id'),
-            client,
-            context,
-          }),
-        })
-      }
-      if (context.operationKey === 'refund') {
-        const cancelled = await context.effects.getPriorCheckpoint('cancel_provider')
-        return await runCheckpointed(context, {
-          run: async () => await capabilities.refund({
-            resourceId: requireStringCheckpoint(cancelled, 'resourceId'),
-            cancelled: cancelled.cancelled === true,
-            client,
-            context,
-          }),
-        })
-      }
-      if (context.operationKey === 'delete_asset') {
-        const refunded = await context.effects.getPriorCheckpoint('refund')
-        return await finalizeCheckpoint(context, {
-          run: async () => await capabilities.deleteAsset({
-            resourceId: requireStringCheckpoint(refunded, 'resourceId'),
-            refundedCredits: Number(refunded.refundedCredits ?? 0),
-            client,
-            context,
-          }),
-        })
-      }
-      throw new Error(`Unsupported delete_avatar operation: ${context.operationKey}`)
     },
 
     async resolve_partial_video(context) {
@@ -392,8 +310,6 @@ async function executeMediaTool(
     input.context.command.toolName as
       | 'render_video'
       | 'generate_video'
-      | 'generate_avatar'
-      | 'delete_avatar'
       | 'resolve_partial_video',
     input.context.command.args,
     input.context.workspaceId,

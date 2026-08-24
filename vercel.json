@@ -17,10 +17,6 @@
       "schedule": "* * * * *"
     },
     {
-      "path": "/api/cron/ai-avatar-reupload",
-      "schedule": "* * * * *"
-    },
-    {
       "path": "/api/cron/poll-dashscope",
       "schedule": "* * * * *"
     },
@@ -33,15 +29,7 @@
       "schedule": "* * * * *"
     },
     {
-      "path": "/api/cron/story-shot-queue",
-      "schedule": "* * * * *"
-    },
-    {
       "path": "/api/cron/graphics-queue",
-      "schedule": "* * * * *"
-    },
-    {
-      "path": "/api/cron/reels-drain",
       "schedule": "* * * * *"
     },
     {

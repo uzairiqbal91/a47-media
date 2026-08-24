@@ -149,32 +149,11 @@ export const TOOL_OPERATION_CHECKPOINT_SCHEMAS: Record<
   },
   generate_video: {
     route: z.object({
-      route: z.enum(['multi_scene', 'avatar', 'single_scene']),
+      route: z.enum(['multi_scene', 'single_scene']),
       decisionId: checkpointId,
     }).strict(),
     submit_generation: z.object({ resourceId: checkpointId }).strict(),
     observe_generation: z.object({ resourceId: checkpointId }).strict(),
-  },
-  generate_avatar: {
-    synthesize_voice: z.object({ resourceId: checkpointId }).strict(),
-    submit_avatar: z.object({ resourceId: checkpointId }).strict(),
-    observe_avatar: z.object({ resourceId: checkpointId }).strict(),
-  },
-  get_avatar_status: {},
-  list_avatars: {},
-  delete_avatar: {
-    cancel_provider: z.object({
-      resourceId: checkpointId,
-      cancelled: z.boolean(),
-    }).strict(),
-    refund: z.object({
-      resourceId: checkpointId,
-      refundedCredits: z.number().int().nonnegative(),
-    }).strict(),
-    delete_asset: z.object({
-      resourceId: checkpointId,
-      deleted: z.boolean(),
-    }).strict(),
   },
   resolve_partial_video: {
     retry_failed_scenes: z.object({

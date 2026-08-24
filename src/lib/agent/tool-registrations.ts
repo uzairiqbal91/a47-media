@@ -1,9 +1,4 @@
 import { z } from 'zod'
-import {
-  calculateAvatarCreditCost,
-  MAX_AVATAR_DURATION_SECONDS,
-  MAX_SCRIPT_CHARS,
-} from '@/lib/ai/ai-avatar-models'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/constants'
 import {
@@ -290,67 +285,19 @@ export function createAgentToolRegistry(
     register({
       name: 'generate_video',
       description:
-        'Make a video for this client from chat. Reads the workspace Brand Kit video defaults and routes automatically to an avatar, a single scene, or a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. The avatar route returns generationId; pass it as avatar_id to get_avatar_status. Returns immediately; poll generation status separately.',
+        'Make a scene-based video for this client from chat. Routes short requests to a single scene and longer requests to a reviewable multi-scene storyboard. Defaults to 9:16 vertical unless overridden. Returns immediately; poll generation status separately.',
       inputSchema: z.object({
         prompt: z.string().trim().min(1).max(8_000).describe('What the video is about — the subject/content. Required.'),
         article_id: id('Optional backing research article ID for source citations').optional(),
         script: z.string().max(20_000).optional().describe('Optional spoken script/narration.'),
         length_seconds: z.number().positive().max(600).optional().describe('Optional desired length in seconds.'),
-        format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional route override.'),
-        use_avatar: z.boolean().optional().describe('Optional explicit presenter/avatar request.'),
+        format: z.enum(['auto', 'scene']).optional().describe('Optional scene-format override.'),
         aspect_ratio: z.enum(['9:16', '16:9', '1:1']).optional().describe('Optional aspect-ratio override.'),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
-      maxCredits: Math.max(
-        calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
-        calculateVideoCreditCost('seedance-2-0', MAX_SCENES * MAX_SCENE_SECONDS, '720p'),
-      ), timeoutMs: 300_000, retry: 'observe_existing',
-      operationKeys: ['route', 'submit_generation', 'observe_generation'],
-    }),
-    register({
-      name: 'generate_avatar',
-      description: 'Generate a 9:16 talking-avatar video from a short script, voiced by a chosen video voice. Uploading a real person\'s photo is not available to the agent.',
-      inputSchema: z.object({
-        avatar_source: z.enum(['preset', 'generated']).describe('Avatar face source.'),
-        preset_id: id('Required for a curated preset avatar').optional(),
-        portrait_url: workflowHttpUrl('Required for an AI-generated portrait').max(2_000).optional(),
-        script: z.string().min(1).max(MAX_SCRIPT_CHARS)
-          .describe(`The spoken script (≤${MAX_SCRIPT_CHARS} characters).`),
-        voice_slug: z.string().trim().min(1).max(200).describe('An active video voice slug.'),
-        article_id: id('Optional backing research article ID for source citations').optional(),
-      }),
-      executionClass: 'async_effect', approval: 'never', availability: 'default',
-      maxCredits: calculateAvatarCreditCost(MAX_AVATAR_DURATION_SECONDS),
+      maxCredits: calculateVideoCreditCost('seedance-2-0', MAX_SCENES * MAX_SCENE_SECONDS, '720p'),
       timeoutMs: 300_000, retry: 'observe_existing',
-      operationKeys: ['synthesize_voice', 'submit_avatar', 'observe_avatar'],
-    }),
-    register({
-      name: 'get_avatar_status',
-      description: 'Poll the status of an avatar generation by id.',
-      inputSchema: z.object({
-        avatar_id: id(
-          'The avatar generation id returned by generate_avatar, or generationId from the generate_video avatar route',
-        ),
-      }),
-      executionClass: 'read', approval: 'never', availability: 'default',
-      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
-    }),
-    register({
-      name: 'list_avatars',
-      description: 'List recent avatar generations for this client, newest first.',
-      inputSchema: z.object({
-        limit: z.number().int().min(1).max(20).optional().describe('Max items to return (1-20). Default 10.'),
-      }),
-      executionClass: 'read', approval: 'never', availability: 'default',
-      maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
-    }),
-    register({
-      name: 'delete_avatar',
-      description: 'Delete (or cancel, if still in progress) an avatar generation by id. Cancelling an in-progress render refunds its credits.',
-      inputSchema: z.object({ avatar_id: id('The avatar generation id to delete or cancel') }),
-      executionClass: 'external_effect', approval: 'destructive_external', availability: 'default',
-      maxCredits: 0, timeoutMs: 120_000, retry: 'observe_existing',
-      operationKeys: ['cancel_provider', 'refund', 'delete_asset'],
+      operationKeys: ['route', 'submit_generation', 'observe_generation'],
     }),
     register({
       name: 'resolve_partial_video',

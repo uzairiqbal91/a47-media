@@ -10,7 +10,6 @@ import { DEFAULT_ASPECT_RATIO } from '@/types/story-studio'
 describe('resolveVideoConfig', () => {
   it('happy path: a fully-set config resolves every field verbatim', () => {
     const raw = {
-      presenterAvatarId: 'preset-anchor-1',
       voiceSlug: 'ali',
       visualStyle: 'anime',
       aspectRatio: '16:9',
@@ -18,7 +17,6 @@ describe('resolveVideoConfig', () => {
       qualityTier: '1080p',
     }
     expect(resolveVideoConfig(raw)).toEqual<VideoConfig>({
-      presenterAvatarId: 'preset-anchor-1',
       voiceSlug: 'ali',
       visualStyle: 'anime',
       aspectRatio: '16:9',
@@ -27,11 +25,10 @@ describe('resolveVideoConfig', () => {
     })
   })
 
-  it('edge: empty object → native defaults, aspect 9:16, no presenter/style', () => {
+  it('edge: empty object → native defaults, aspect 9:16, no style', () => {
     const r = resolveVideoConfig({})
     expect(r).toEqual(defaultVideoConfig())
     expect(r.aspectRatio).toBe(DEFAULT_ASPECT_RATIO)
-    expect(r.presenterAvatarId).toBeNull()
     expect(r.visualStyle).toBeNull()
     expect(r.voiceSlug).toBeNull()
   })
@@ -51,7 +48,6 @@ describe('resolveVideoConfig', () => {
     const r = resolveVideoConfig({ voiceSlug: 'aisha' })
     expect(r.voiceSlug).toBe('aisha')
     expect(r.aspectRatio).toBe(DEFAULT_ASPECT_RATIO)
-    expect(r.presenterAvatarId).toBeNull()
     expect(r.visualStyle).toBeNull()
     expect(r.preferredModel).toBeNull()
     expect(r.qualityTier).toBeNull()
@@ -91,10 +87,6 @@ describe('resolveVideoConfig', () => {
       expect(warn).toHaveBeenCalled()
     })
 
-    it('empty presenterAvatarId string → dropped to null', () => {
-      const r = resolveVideoConfig({ presenterAvatarId: '   ' })
-      expect(r.presenterAvatarId).toBeNull()
-    })
   })
 })
 
@@ -105,7 +97,6 @@ describe('serializeVideoConfig', () => {
 
   it('stores only diverging fields; the vertical default aspect is omitted', () => {
     const out = serializeVideoConfig({
-      presenterAvatarId: 'preset-1',
       voiceSlug: 'ali',
       visualStyle: 'anime',
       aspectRatio: DEFAULT_ASPECT_RATIO,
@@ -113,7 +104,6 @@ describe('serializeVideoConfig', () => {
       qualityTier: '720p',
     })
     expect(out).toEqual({
-      presenterAvatarId: 'preset-1',
       voiceSlug: 'ali',
       visualStyle: 'anime',
       qualityTier: '720p',
@@ -127,7 +117,7 @@ describe('serializeVideoConfig', () => {
   })
 
   it('round-trips through resolve → serialize back to the same minimal shape', () => {
-    const raw = { presenterAvatarId: 'p1', aspectRatio: '1:1', visualStyle: 'watercolor' }
+    const raw = { aspectRatio: '1:1', visualStyle: 'watercolor' }
     const resolved = resolveVideoConfig(raw)
     expect(serializeVideoConfig(resolved)).toEqual(raw)
   })

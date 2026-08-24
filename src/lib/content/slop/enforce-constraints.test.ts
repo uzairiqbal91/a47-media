@@ -1143,7 +1143,7 @@ describe('R44 — enforcement acts at the writer text seam only', () => {
 
   it('a planted violation on a narration seam is NOT edited — the loop refuses the seam', async () => {
     const m = model([asBody(FIXED)])
-    const result = await enforce({ seam: 'reels-voiceover' }, m.fn)
+    const result = await enforce({ seam: 'agent-video-script' }, m.fn)
     expect(result.text).toBe(PIECE)
     expect(result.changed).toBe(false)
     expect(result.record.outcome).toBe('seam-not-enforceable')
@@ -1155,7 +1155,7 @@ describe('R44 — enforcement acts at the writer text seam only', () => {
     // narration seam, the shipped config keeps all 31 detect-only there — the violation is
     // RECORDED and the text is byte-identical.
     const result = await filterFieldsAtSeam([{ value: PIECE }], {
-      seam: 'reels-voiceover',
+      seam: 'agent-video-script',
       surface: 'spoken',
       workspaceId: null,
       client: null as never,

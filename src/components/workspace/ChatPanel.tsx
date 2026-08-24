@@ -132,7 +132,7 @@ function formatRelativeTime(dateStr: string): string {
 const MAX_STREAM_REATTACHES = 5
 
 /** Tools whose completion produces a new feed item worth showing a "generating…" placeholder for. */
-const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'generate_avatar', 'render_video', 'generate_video'])
+const CONTENT_PRODUCING_TOOLS = new Set(['generate_full_pipeline', 'render_video', 'generate_video'])
 
 interface PendingAttachment {
   id: string

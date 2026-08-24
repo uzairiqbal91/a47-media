@@ -2,9 +2,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { VideoConfigSection } from '../VideoConfigSection'
 
-// The AI-avatar preset registry is a client-safe const; assert against its first entry's name.
-import { PRESET_AVATARS } from '@/lib/ai/ai-avatar-models'
-
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 const WS = 'ws-1'
@@ -50,15 +47,14 @@ describe('VideoConfigSection', () => {
     expect(calls.some((c) => c.includes('/api/video-voices'))).toBe(true)
   })
 
-  it('renders saved values in the pickers (presenter name shows in its trigger)', async () => {
-    const preset = PRESET_AVATARS[0]
+  it('renders saved scene-video values in the pickers', async () => {
     mockFetch({
-      brandKit: { presenterAvatarId: preset.id, aspectRatio: '16:9' },
+      brandKit: { voiceSlug: 'ali', aspectRatio: '16:9' },
       voices: [{ slug: 'ali', name: 'Ali' }],
     })
     render(<VideoConfigSection workspaceId={WS} />)
 
-    await waitFor(() => expect(screen.getByText(preset.name)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('Ali')).toBeInTheDocument())
     // The non-default aspect ratio's label is surfaced too (Radix trigger reflects the value).
     expect(screen.getByText('Horizontal (16:9)')).toBeInTheDocument()
   })

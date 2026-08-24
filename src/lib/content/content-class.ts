@@ -105,7 +105,7 @@ function isCorroboratingUrl(url: string | null | undefined): boolean {
 }
 
 /**
- * Derive the class for the AGENT media path (`generate_video` / `generate_avatar`), from U10's
+ * Derive the class for the AGENT media path (`generate_video`), from U10's
  * server-side per-turn research outcome — never from a model-supplied `article_id`:
  *
  *  - outcome `'factual'`    → `factual`

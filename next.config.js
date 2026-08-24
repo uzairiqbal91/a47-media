@@ -72,7 +72,7 @@ const nextConfig = {
               // observed; docs show other numbers) so both Kling-operated domains ride wildcards —
               // keep in lockstep with ALLOWED_VIDEO_HOSTS in ai-video-providers.ts.
               "media-src 'self' blob: https://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://*.heygen.ai https://static.heygen.ai https://resource.heygen.ai https://resource2.heygen.ai https://storage.googleapis.com https://*.klingai.com https://*.kechuangai.com",
-              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://api.heygen.com https://upload.heygen.com https://*.klingai.com https://*.kechuangai.com",
+              "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.volces.com https://*.bytepluses.com https://*.aliyuncs.com https://openrouter.ai https://app.cal.com https://*.klingai.com https://*.kechuangai.com",
               "frame-src 'self' https://app.cal.com https://www.youtube.com https://a47news.ai https://www.a47news.ai",
               "frame-ancestors 'none'",
             ].join('; '),
