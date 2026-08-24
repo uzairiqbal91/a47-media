@@ -1,6 +1,6 @@
 # Agent Architecture
 
-Last updated: August 20, 2026
+Last updated: August 24, 2026
 
 The production agent runtime is WorkflowAgent on Vercel Workflow, backed by Supabase task, message, wait, approval, event, and effect-ledger tables. One human chat instruction creates one durable `agent_tasks` row and one Workflow run. The browser streams through the A47 task ID, not a vendor run ID, so work can continue after the initiating browser disconnects.
 
@@ -33,6 +33,13 @@ It never stores raw vendor run IDs. Reconnect maps the A47 task ID to `/api/agen
 `ChatPanel` posts through `createA47WorkflowChatTransport`, consumes AI SDK `UIMessageChunk` events in `consumeWorkflowStream`, and reconciles persisted `agent_messages` at turn end. For the ENG-188 keep-list, phased UX roadmap, and PR #471 supersession notes, see [Mission Control agent chat revamp](plans/2026-07-27-eng-188-mission-control-agent-chat-revamp.md).
 
 ## Tool Surfaces
+
+**Get up to speed (catalog + chat tools):**
+
+1. This section — what is offered vs hidden vs retired, and where the control panel lives
+2. `src/lib/agent/tool-registrations.ts` — the catalog itself; each `register({...})` is add / hide / retire / customize
+3. [Agent workflow runbook](runbooks/agent-workflow-runtime.md) — how one operator message becomes a durable turn
+4. [CLAUDE.md](../CLAUDE.md) — publish gates, source fidelity, credits (the gotchas that still apply)
 
 The canonical catalog is `src/lib/agent/tool-registrations.ts` (assembled by `src/lib/agent/tool-registry.ts`). It declares **22 tools**. Chat is offered only `catalogStatus: 'active'` tools that workspace policy also allows.
 
