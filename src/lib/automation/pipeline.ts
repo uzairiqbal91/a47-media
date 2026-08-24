@@ -2441,6 +2441,21 @@ Transform this storyboard into publish-ready content that matches the creator's 
     // fed it and we lost the version" must never render the same.
     writerInputs.absent('editorial_guideline', 'Editorial guideline')
   }
+  // ENG-404 U11 — the facts block was pinned onto the run at prepare, so the record describes what
+  // this piece was actually written from rather than what the guideline says now.
+  const pinnedFacts = (generationContext as { confirmedFacts?: { block?: string; rendered?: number; totalConfirmed?: number } })
+    .confirmedFacts
+  if (pinnedFacts?.block) {
+    writerInputs.record({
+      section: 'confirmed_facts',
+      label: `Confirmed company facts (${pinnedFacts.rendered ?? 0} of ${pinnedFacts.totalConfirmed ?? 0})`,
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: typeof guideline?.versionId === 'string' ? guideline.versionId : null,
+      contentHash: hashPromptBlock(pinnedFacts.block),
+    })
+  } else {
+    writerInputs.absent('confirmed_facts', 'Confirmed company facts')
+  }
   if (recordedLanguage) {
     writerInputs.record({
       section: 'language',

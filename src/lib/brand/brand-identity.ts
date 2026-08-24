@@ -61,6 +61,17 @@ export interface BrandVoice {
 export interface EditorialGuidelineSnapshot {
   versionId: string
   markdown: string
+  /**
+   * ENG-404 U11 — the version's structured payload, carried so the CONFIRMED COMPANY FACTS can be
+   * resolved from the SAME version whose markdown this is.
+   *
+   * Read here rather than fetched again by each consumer. A second read is a second version: the
+   * chat prompt and the writer would be able to serve a guideline and a fact sheet from different
+   * versions of the same document, which is precisely the drift the writer-inputs panel exists to
+   * expose. `null` for a row whose payload could not be read — never an empty object, which would
+   * be indistinguishable from a guideline with no facts.
+   */
+  payload: unknown | null
 }
 
 export type MasterLensLoadResult =
@@ -493,7 +504,10 @@ async function readApprovedEditorialGuideline(
   // this shipped, so what is served here is the payload as it stands, not an approval-time snapshot.
   const v = await client
     .from('editorial_guideline_versions')
-    .select('id, rendered_markdown, rendered_generation_markdown, is_approved')
+    // `json_payload` joins the ONE select literal (ENG-404 U11) — the confirmed company facts are
+    // resolved from it, and resolving them from a second read would let the facts and the markdown
+    // come from different versions of the same guideline.
+    .select('id, rendered_markdown, rendered_generation_markdown, is_approved, json_payload')
     .eq('editorial_guideline_id', id)
     .eq('is_current', true)
     .is('archived_at', null)
@@ -515,6 +529,7 @@ async function readApprovedEditorialGuideline(
         rendered_markdown?: string | null
         rendered_generation_markdown?: string | null
         is_approved?: boolean | null
+        json_payload?: unknown
       }
     | null
   if (!row) {
@@ -581,7 +596,7 @@ async function readApprovedEditorialGuideline(
 
   return {
     outcome: 'resolved',
-    guideline: { versionId: row.id, markdown },
+    guideline: { versionId: row.id, markdown, payload: row.json_payload ?? null },
     state: isApproved ? 'approved' : 'never_approved',
   }
 }

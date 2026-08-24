@@ -21,6 +21,7 @@ import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
 import { workspaceLanguageDirective } from '@/lib/i18n/resolve-generation-language'
+import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import {
   formatAppliedRulesForPrompt,
@@ -436,6 +437,34 @@ ${brand.editorialGuideline}`)
     })
   } else {
     inputs.absent('editorial_guideline', 'Editorial guideline')
+  }
+
+  // 4a. ENG-404 U11 (R18, R30; KD8, KTD6, KTD8) — CONFIRMED company facts.
+  //
+  // Resolved from the SAME guideline version whose markdown was just pushed, through the one
+  // resolver the writer pipeline also uses. Only human-confirmed facts appear: a researched claim
+  // is inert until somebody vouches for it, because a wrong fact about a client is worse than a
+  // missing one.
+  //
+  // The block arrives already wrapped in the untrusted-content delimiters. A fact's text is prose
+  // about a third party landing in the same prompt as the agent's instructions — wrapped, an
+  // instruction-shaped fact reads as quoted data; unwrapped it is indistinguishable from a directive.
+  const facts = resolveConfirmedFacts(brand.editorialGuidelineResult.guideline?.payload ?? null)
+  if (facts.block) {
+    sections.push(`## Confirmed facts about ${workspace.name}
+
+These are researched claims a human has confirmed. Treat them as true, and do not restate anything here that is not.
+
+${facts.block}`)
+    inputs.record({
+      section: 'confirmed_facts',
+      label: `Confirmed company facts (${facts.rendered} of ${facts.totalConfirmed})`,
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: brand.provenance.guidelineVersionId,
+      contentHash: hashPromptBlock(facts.block),
+    })
+  } else {
+    inputs.absent('confirmed_facts', 'Confirmed company facts')
   }
 
   // 4b. Operator-approved learning rules — durable distillations from rejections (ENG-39).

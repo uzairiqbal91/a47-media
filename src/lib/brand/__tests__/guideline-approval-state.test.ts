@@ -191,9 +191,13 @@ describe('guideline approval state — the three states behind `none`', () => {
 
     const load = await loadApprovedEditorialGuideline(WS, client)
 
-    expect(load).toEqual({
-      outcome: 'resolved',
-      guideline: { versionId: 'v-draft', markdown: '# Guideline\n\nDrafted, never approved.' },
+    // matchObject, not toEqual: ENG-404 U11 added `payload` to the snapshot so confirmed company
+    // facts resolve from the same version this markdown came from. This test is about WHICH version
+    // is served, and should not red every time the snapshot gains a field.
+    expect(load.outcome).toBe('resolved')
+    expect(load.guideline).toMatchObject({
+      versionId: 'v-draft',
+      markdown: '# Guideline\n\nDrafted, never approved.',
     })
     const raised = alertCalls(GUIDELINE_NEVER_APPROVED_KIND)
     expect(raised).toHaveLength(1)
@@ -234,10 +238,9 @@ describe('guideline approval state — the three states behind `none`', () => {
     // ENG-404 U9 — the CURRENT draft is what the writer reads, not the superseded approval. The old
     // approved version stays unread exactly as before; what changed is that the draft is now read
     // instead of nothing.
-    expect(await loadApprovedEditorialGuideline(WS, client)).toEqual({
-      outcome: 'resolved',
-      guideline: { versionId: 'v-draft', markdown: '# Guideline\n\nDrafted, never approved.' },
-    })
+    const served = await loadApprovedEditorialGuideline(WS, client)
+    expect(served.outcome).toBe('resolved')
+    expect(served.guideline).toMatchObject({ versionId: 'v-draft' })
     expect(alertCalls(GUIDELINE_NEVER_APPROVED_KIND)).toHaveLength(1) // the loader is not
   })
 
@@ -247,9 +250,10 @@ describe('guideline approval state — the three states behind `none`', () => {
     const load = await loadApprovedEditorialGuideline(WS, client)
     const classified = await classifyEditorialGuidelineApproval(WS, client)
 
-    expect(load).toEqual({
-      outcome: 'resolved',
-      guideline: { versionId: 'v-approved', markdown: '# Guideline\n\nNo side-picking.' },
+    expect(load.outcome).toBe('resolved')
+    expect(load.guideline).toMatchObject({
+      versionId: 'v-approved',
+      markdown: '# Guideline\n\nNo side-picking.',
     })
     expect(classified.state).toBe('approved')
     expect(classified.guideline?.markdown).toBe('# Guideline\n\nNo side-picking.')

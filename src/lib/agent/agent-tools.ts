@@ -1835,14 +1835,16 @@ async function executeGetWriterInputs(
         lastGeneration: standing.lastGeneration,
         hasNotLiveInput: standing.hasNotLiveInput,
         /**
-         * ENG-404 — the count of researched company facts awaiting human confirmation.
+         * ENG-404 U11 — researched company facts awaiting a human (R30).
          *
-         * `null` means the company-fact sheet does not exist yet (it lands in U10), NOT that there
-         * are zero pending facts. Reporting 0 for an unbuilt feature would be the agent stating a
-         * fact about the world it cannot know — the exact habit the honesty rule above exists to
-         * break. U10 replaces this with the real count.
+         * The agent may LIST these and cite their sources; it can never confirm one. There is no
+         * confirm tool, deliberately: confirming a factual claim about a real company is the human's
+         * act, and an agent that could do it would make the confirmation worthless.
+         *
+         * A real count now, not the U8 placeholder — which was `null` rather than 0 precisely so the
+         * agent never reported a fact about a feature that did not exist yet.
          */
-        pendingFactsAwaitingConfirmation: null,
+        pendingFactsAwaitingConfirmation: standing.pendingFactsCount,
       },
     }
   } catch (err) {

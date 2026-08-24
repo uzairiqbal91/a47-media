@@ -79,9 +79,14 @@ describe('loadBrandIdentity — editorial guideline generation view (U16)', () =
     )
     expect(id.editorialGuideline).toBe(VIEW.trim())
     expect(id.editorialGuideline).not.toContain('Max sentence length')
-    expect(id.editorialGuidelineResult).toEqual({
-      outcome: 'resolved',
-      guideline: { versionId: 'egv-1', markdown: VIEW.trim() },
+    // ENG-404 U11 — the snapshot also carries `payload`, so the confirmed company facts resolve from
+    // the SAME version this markdown came from. Matched rather than deep-equalled so this test keeps
+    // asserting the ONE thing it is about (which render is preferred) and does not red every time
+    // the snapshot gains a field.
+    expect(id.editorialGuidelineResult.outcome).toBe('resolved')
+    expect(id.editorialGuidelineResult.guideline).toMatchObject({
+      versionId: 'egv-1',
+      markdown: VIEW.trim(),
     })
   })
 
@@ -117,8 +122,12 @@ describe('loadBrandIdentity — editorial guideline generation view (U16)', () =
     // still needs to know, because the resolved row's `state` and the never-approved signal both
     // depend on it. Still ONE literal — supabase-js parses select strings at the type level, so a
     // split select is how a column silently stops being read.
+    // ENG-404 U11 added `json_payload`: the CONFIRMED COMPANY FACTS resolve from it, and resolving
+    // them from a second read would let the facts and the markdown come from different versions of
+    // the same guideline. Still ONE literal — a split select is how a column silently stops
+    // being read.
     expect(captured.versionSelect).toBe(
-      'id, rendered_markdown, rendered_generation_markdown, is_approved',
+      'id, rendered_markdown, rendered_generation_markdown, is_approved, json_payload',
     )
   })
 

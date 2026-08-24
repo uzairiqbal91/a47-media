@@ -55,6 +55,7 @@ const RESOLVER_OUTPUT = {
     entries: [],
   },
   hasNotLiveInput: true,
+  pendingFactsCount: 3,
 }
 
 const SESSION_CLIENT = { from: () => ({}) } as never
@@ -130,12 +131,13 @@ describe('get_writer_inputs — execution', () => {
     )
   })
 
-  it('reports pending facts as null, not 0 — the fact sheet does not exist yet', async () => {
-    // Reporting 0 would be the agent stating a fact about an unbuilt feature, which is the habit
-    // the honesty rule exists to break. U10 replaces this with a real count.
+  it('reports the REAL pending-facts count (R30) — the agent lists them, never confirms one', async () => {
+    // U8 shipped this as `null` rather than 0, so the agent never asserted a fact about a feature
+    // that did not exist. U11 built the fact sheet, so it is a real number now — and there is still
+    // no tool that lets the agent confirm one.
     const res = await run()
     const data = (res as { data: Record<string, unknown> }).data
-    expect(data.pendingFactsAwaitingConfirmation).toBeNull()
+    expect(data.pendingFactsAwaitingConfirmation).toBe(3)
   })
 
   it('a resolver failure returns an ERROR telling the agent not to answer from memory', async () => {

@@ -25,6 +25,11 @@ vi.mock('@/lib/lens/approved-lens', () => ({
   findWorkspaceMasterLensId: mocks.findWorkspaceMasterLensId,
   resolveApprovedLensVersion: mocks.resolveApprovedLensVersion,
 }))
+// ENG-404 U11 — the pending-facts count reads the current guideline version. Stubbed to "no
+// guideline" here; the count's own behaviour is covered in `company-facts.test.ts`.
+vi.mock('@/lib/clients/editorial-guideline-persistence', () => ({
+  getCurrentLiveVersion: vi.fn(async () => null),
+}))
 
 import { resolveStandingWriterInputs } from '@/lib/agent/standing-writer-inputs'
 

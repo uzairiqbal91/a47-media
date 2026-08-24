@@ -35,6 +35,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildAgentSystemPromptWithManifest } from './workspace-context'
 import type { WriterInputEntry, WriterInputManifest, WriterInputSection } from './writer-input-manifest'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
+import { getCurrentLiveVersion } from '@/lib/clients/editorial-guideline-persistence'
+import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 
 export type StandingInputState = 'live' | 'not_live' | 'awaiting_first_use' | 'absent'
 
@@ -60,6 +62,13 @@ export interface StandingWriterInputs {
   lastGeneration: LastGenerationRecord | null
   /** True when at least one input is `not_live` — the panel's loud state. */
   hasNotLiveInput: boolean
+  /**
+   * ENG-404 U11 (R30) — researched company facts awaiting a human confirmation.
+   *
+   * Surfaced here so the panel and the agent report the same number from the same read. The agent
+   * may LIST them; it can never confirm one, and no tool exists that would let it.
+   */
+  pendingFactsCount: number
 }
 
 /** How many of a workspace's recorded generations to consider. One: only the newest matters here. */
@@ -177,7 +186,7 @@ export async function resolveStandingWriterInputs(
   workspaceId: string,
   actorUserId: string,
 ): Promise<StandingWriterInputs> {
-  const [{ manifest }, lastGeneration, lensLiveness] = await Promise.all([
+  const [{ manifest }, lastGeneration, lensLiveness, pendingFactsCount] = await Promise.all([
     buildAgentSystemPromptWithManifest(workspaceId, actorUserId, client),
     loadLastGeneration(client, workspaceId),
     resolveLensLiveness(client, workspaceId).catch((err) => {
@@ -186,6 +195,16 @@ export async function resolveStandingWriterInputs(
         error: err instanceof Error ? err.message : String(err),
       })
       return { notLive: false as const }
+    }),
+    countPendingFacts(client, workspaceId).catch((err) => {
+      // A count that cannot be read is reported as zero rather than failing the panel, and the log
+      // carries the difference. The count is informational; the confirm UI is the authority on what
+      // is actually pending.
+      console.error('[standing-writer-inputs] pending-facts count failed', {
+        workspaceId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return 0
     }),
   ])
 
@@ -223,7 +242,20 @@ export async function resolveStandingWriterInputs(
     inputs,
     lastGeneration,
     hasNotLiveInput: inputs.some((i) => i.state === 'not_live'),
+    pendingFactsCount,
   }
+}
+
+/**
+ * How many researched company facts are still awaiting a human (R30).
+ *
+ * Reads the CURRENT guideline version's payload — the same version the prompt assembly above reads,
+ * so the panel's "3 facts awaiting you" and the writer's silence about those 3 describe one document.
+ */
+async function countPendingFacts(client: SupabaseClient, workspaceId: string): Promise<number> {
+  const version = await getCurrentLiveVersion(client, { workspaceId })
+  if (!version) return 0
+  return resolveConfirmedFacts(version.json_payload).pendingCount
 }
 
 /**
