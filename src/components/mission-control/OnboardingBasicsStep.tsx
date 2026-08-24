@@ -18,6 +18,7 @@ import {
 import { CONTENT_LANGUAGES, CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
 import { ALWAYS_ALLOWED_LANGUAGE, storedMenuOrNull } from '@/lib/i18n/language-menu'
 import { ensureBrandKitId } from '@/components/workspace/ensure-brand-kit'
+import { JurisdictionPairPicker } from '@/components/compliance/JurisdictionPairPicker'
 
 /**
  * O4 — the onboarding "Basics" step, and (ENG-404 R26) the PERMANENT settings surface for the
@@ -329,31 +330,18 @@ export function OnboardingBasicsStep({
         </div>
 
         {regulated && (
-          <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="jurisdiction" className="font-sans text-xs text-foreground">
-                Jurisdiction
-              </Label>
-              <Input
-                id="jurisdiction"
-                value={jurisdiction}
-                onChange={(e) => setJurisdiction(e.target.value)}
-                placeholder="e.g. UAE (DIFC)"
-                className="h-9"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="regulator" className="font-sans text-xs text-foreground">
-                Regulator
-              </Label>
-              <Input
-                id="regulator"
-                value={regulator}
-                onChange={(e) => setRegulator(e.target.value)}
-                placeholder="e.g. DFSA"
-                className="h-9"
-              />
-            </div>
+          <div className="pt-1">
+            {/* ENG-404 U4 (R5, KD4) — the same picker the client compliance page uses. Free text
+                is gone from both: the stored value is a rules LOOKUP KEY, and a typed one that
+                matches no rulebook is what broke the only regulated client in production. */}
+            <JurisdictionPairPicker
+              workspaceId={workspaceId}
+              value={jurisdiction || null}
+              onChange={(pair) => {
+                setJurisdiction(pair?.jurisdictionKey ?? '')
+                setRegulator(pair?.regulatorName ?? '')
+              }}
+            />
           </div>
         )}
 

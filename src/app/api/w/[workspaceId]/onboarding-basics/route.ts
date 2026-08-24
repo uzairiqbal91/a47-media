@@ -11,6 +11,10 @@ import {
 } from '@/lib/clients/compliance-config'
 import { normalizeLanguageMenu } from '@/lib/i18n/language-menu'
 import { normalizeWebsiteUrl } from '@/lib/clients/website-url'
+import {
+  resolveSelectableJurisdiction,
+  UnselectableJurisdictionError,
+} from '@/lib/compliance/jurisdiction-pairs'
 
 /**
  * POST /api/w/[workspaceId]/onboarding-basics  (O4 — the onboarding "Basics" step)
@@ -124,16 +128,34 @@ export async function POST(request: NextRequest, { params }: Params) {
   if (regulated) {
     const jurisdiction =
       typeof body.jurisdiction === 'string' ? body.jurisdiction.trim() : ''
-    const regulator = typeof body.regulator === 'string' ? body.regulator.trim() : ''
-    if (!jurisdiction || !regulator) {
+    if (!jurisdiction) {
       return NextResponse.json(
         {
           error: 'regulated_requires_jurisdiction',
-          detail: 'A regulated client needs both a jurisdiction and a regulator.',
+          detail: 'A regulated client needs a country and regulator.',
         },
         { status: 400 },
       )
     }
+
+    // ENG-404 U4 (R5, R6; KTD3) — the posted key is validated against the APPROVED rulebooks, and
+    // the regulator's display name comes from the matched rulebook rather than the request body.
+    // The dropdown is an affordance; this is the check. A stale page whose regime was un-approved
+    // since it loaded, or any caller bypassing the UI, must not be able to store a jurisdiction the
+    // gate cannot resolve — that is the exact state the one regulated workspace is stuck in.
+    let pair: Awaited<ReturnType<typeof resolveSelectableJurisdiction>>
+    try {
+      pair = await resolveSelectableJurisdiction(session.client, jurisdiction)
+    } catch (err) {
+      if (err instanceof UnselectableJurisdictionError) {
+        return NextResponse.json(
+          { error: 'jurisdiction_not_approved', detail: err.message },
+          { status: 400 },
+        )
+      }
+      throw err
+    }
+    const regulator = pair.regulatorName
     // Preserve any existing residency/brand-pack/approver state; only set the two fields the
     // onboarding basics step owns.
     const existing = await loadComplianceConfig(session.client, workspaceId)
@@ -161,6 +183,10 @@ export async function POST(request: NextRequest, { params }: Params) {
         {
           jurisdiction,
           regulator,
+          jurisdictionDisplay: {
+            countryName: pair.countryName,
+            regulatorName: pair.regulatorName,
+          },
           dataResidencyRegion: existing.dataResidencyRegion,
           brandPackReady: existing.brandPackReady,
           approvers: existing.approvers,

@@ -30,14 +30,41 @@ const getUser = vi.fn()
 // Captures the content_language written to client_workspaces.
 let langUpdate: Record<string, unknown> | null = null
 
+/**
+ * ENG-404 U4 — the approved rulebooks the route validates a posted jurisdiction against.
+ * `AE-DFSA` here stands for an APPROVED baseline; the route refuses anything not in this list.
+ */
+let approvedRulesets: Array<Record<string, unknown>> = [
+  {
+    jurisdiction: 'AE-DFSA',
+    country_code: 'AE',
+    regulator_code: 'DFSA',
+    regulator_name: 'Dubai Financial Services Authority',
+  },
+]
+
 function sessionClient() {
   return {
-    from: (_t: string) => ({
-      update: (payload: Record<string, unknown>) => {
-        langUpdate = payload
-        return { eq: () => Promise.resolve({ error: null }) }
-      },
-    }),
+    from: (table: string) => {
+      if (table === 'compliance_rulesets') {
+        const builder: Record<string, unknown> = {}
+        const chain = () => builder
+        builder.select = chain
+        builder.is = chain
+        builder.eq = chain
+        builder.order = () => ({
+          ...builder,
+          order: () => Promise.resolve({ data: approvedRulesets, error: null }),
+        })
+        return builder
+      }
+      return {
+        update: (payload: Record<string, unknown>) => {
+          langUpdate = payload
+          return { eq: () => Promise.resolve({ error: null }) }
+        },
+      }
+    },
   }
 }
 
@@ -53,6 +80,14 @@ const PARAMS = { params: Promise.resolve({ workspaceId: WS }) }
 beforeEach(() => {
   vi.clearAllMocks()
   langUpdate = null
+  approvedRulesets = [
+    {
+      jurisdiction: 'AE-DFSA',
+      country_code: 'AE',
+      regulator_code: 'DFSA',
+      regulator_name: 'Dubai Financial Services Authority',
+    },
+  ]
   getUser.mockResolvedValue({ data: { user: { id: USER } } })
   vi.mocked(createClient).mockResolvedValue({ auth: { getUser } } as never)
   vi.mocked(createStaffWorkspaceSession).mockResolvedValue({
@@ -72,16 +107,54 @@ beforeEach(() => {
 })
 
 describe('POST /api/w/[workspaceId]/onboarding-basics', () => {
-  it('saves content_language and, when regulated, writes jurisdiction + regulator', async () => {
-    const res = await POST(req({ content_language: 'ms', regulated: true, jurisdiction: 'UAE', regulator: 'DFSA' }), PARAMS)
+  it('saves content_language and, when regulated, writes the CHOSEN pair', async () => {
+    // ENG-404 U4: the jurisdiction is an approved rulebook KEY, and the regulator's display name
+    // comes from the matched rulebook — not from the request body, which no longer decides it.
+    const res = await POST(
+      req({ content_language: 'ms', regulated: true, jurisdiction: 'AE-DFSA', regulator: 'ignored' }),
+      PARAMS,
+    )
     expect(res.status).toBe(200)
     expect(langUpdate).toMatchObject({ content_language: 'ms' })
     expect(saveComplianceConfig).toHaveBeenCalledWith(
       expect.anything(),
       WS,
-      expect.objectContaining({ jurisdiction: 'UAE', regulator: 'DFSA' }),
+      expect.objectContaining({
+        jurisdiction: 'AE-DFSA',
+        regulator: 'Dubai Financial Services Authority',
+        jurisdictionDisplay: {
+          countryName: 'United Arab Emirates',
+          regulatorName: 'Dubai Financial Services Authority',
+        },
+      }),
       USER,
     )
+  })
+
+  it('refuses a free-typed jurisdiction — the exact value that broke the live regulated client', async () => {
+    const res = await POST(
+      req({
+        content_language: 'en',
+        regulated: true,
+        jurisdiction: 'United Arab Emirates (UAE) Mainland',
+        regulator: 'SCA',
+      }),
+      PARAMS,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('jurisdiction_not_approved')
+    expect(saveComplianceConfig).not.toHaveBeenCalled()
+  })
+
+  it('refuses a rulebook key that exists but is not approved', async () => {
+    // The dropdown would not have offered it; a stale page or a direct caller still might post it.
+    approvedRulesets = []
+    const res = await POST(
+      req({ content_language: 'en', regulated: true, jurisdiction: 'AE-DFSA' }),
+      PARAMS,
+    )
+    expect(res.status).toBe(400)
+    expect(saveComplianceConfig).not.toHaveBeenCalled()
   })
 
   it('flags needsApprovers when it marks a client regulated with NO approvers (ENG-288)', async () => {
@@ -89,7 +162,7 @@ describe('POST /api/w/[workspaceId]/onboarding-basics', () => {
     // `existing.approvers` (`[]` for a new client) and, unlike the compliance-config route, cannot
     // refuse the combination — approvers are appointed on another page. So it must SAY so. 19 articles
     // were generated over the following 5 days, correctly and invisibly unpublishable.
-    const res = await POST(req({ content_language: 'en', regulated: true, jurisdiction: 'UAE', regulator: 'CMA' }), PARAMS)
+    const res = await POST(req({ content_language: 'en', regulated: true, jurisdiction: 'AE-DFSA' }), PARAMS)
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ ok: true, regulated: true, needsApprovers: true })
   })

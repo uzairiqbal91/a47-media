@@ -39,11 +39,23 @@ export interface ComplianceApprover {
 }
 
 export interface ComplianceConfig {
+  /**
+   * ENG-404 U4 (KTD3) — the rulebook LOOKUP KEY (e.g. "AE-DFSA"), chosen from a dropdown of
+   * approved baselines. Never free text: the gate resolves rules by exact match on this string, and
+   * a hand-typed value that matches no rulebook is unresolvable forever.
+   */
   jurisdiction: string | null
+  /** The regulator's display name. Derived from the chosen pair, not typed. */
   regulator: string | null
   dataResidencyRegion: string | null
   brandPackReady: boolean
   approvers: ComplianceApprover[]
+  /**
+   * ENG-404 U4 — the human-readable pair behind `jurisdiction`, stored in the config row's
+   * `settings` jsonb so every surface can render "United Arab Emirates · DFSA" without re-querying
+   * the rulebook table (KTD3). Display only: nothing resolves rules from it.
+   */
+  jurisdictionDisplay?: { countryName: string; regulatorName: string } | null
 }
 
 /** Raised when the database refuses the config for a reason the operator must read. */
@@ -54,6 +66,17 @@ export class ComplianceConfigError extends Error {
   }
 }
 
+/** Read the stored display pair, tolerating a legacy row that has none. */
+function readJurisdictionDisplay(
+  settings: Record<string, unknown> | null | undefined,
+): { countryName: string; regulatorName: string } | null {
+  const raw = settings?.jurisdiction_display
+  if (!raw || typeof raw !== 'object') return null
+  const { countryName, regulatorName } = raw as Record<string, unknown>
+  if (typeof countryName !== 'string' || typeof regulatorName !== 'string') return null
+  return { countryName, regulatorName }
+}
+
 export async function loadComplianceConfig(
   client: SupabaseClient,
   workspaceId: string,
@@ -61,7 +84,7 @@ export async function loadComplianceConfig(
   const [{ data: config }, { data: approvers }] = await Promise.all([
     client
       .from('compliance_workspace_config')
-      .select('jurisdiction, regulator, data_residency_region, brand_pack_ready')
+      .select('jurisdiction, regulator, data_residency_region, brand_pack_ready, settings')
       .eq('client_workspace_id', workspaceId)
       .maybeSingle(),
     client
@@ -76,6 +99,7 @@ export async function loadComplianceConfig(
     regulator?: string | null
     data_residency_region?: string | null
     brand_pack_ready?: boolean
+    settings?: Record<string, unknown> | null
   } | null
 
   return {
@@ -83,6 +107,7 @@ export async function loadComplianceConfig(
     regulator: row?.regulator ?? null,
     dataResidencyRegion: row?.data_residency_region ?? null,
     brandPackReady: row?.brand_pack_ready ?? false,
+    jurisdictionDisplay: readJurisdictionDisplay(row?.settings),
     approvers: ((approvers ?? []) as Array<{ approver_id: string; role: ApproverRole }>).map(
       (a) => ({ approverId: a.approver_id, role: a.role }),
     ),
@@ -109,6 +134,16 @@ export async function saveComplianceConfig(
       regulator: input.regulator || null,
       data_residency_region: input.dataResidencyRegion || null,
       brand_pack_ready: input.brandPackReady,
+      // ENG-404 U4 — the display pair travels WITH the key it describes, in the same write, so the
+      // two cannot drift into showing one regime's name over another's rules. Clearing the
+      // jurisdiction clears the names.
+      ...(input.jurisdictionDisplay !== undefined || !input.jurisdiction
+        ? {
+            settings: input.jurisdiction && input.jurisdictionDisplay
+              ? { jurisdiction_display: input.jurisdictionDisplay }
+              : {},
+          }
+        : {}),
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'client_workspace_id' },

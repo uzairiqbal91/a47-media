@@ -12,6 +12,7 @@ import {
   type ApproverRole,
   type ComplianceConfig,
 } from '@/lib/clients/compliance-config'
+import { JurisdictionPairPicker } from '@/components/compliance/JurisdictionPairPicker'
 
 interface StaffMember {
   id: string
@@ -89,28 +90,27 @@ export function ComplianceConfigForm({
           Jurisdiction
         </h2>
         <p className="font-sans text-xs text-muted-foreground mb-4">
-          Leave blank for an unregulated client. Setting it turns on the compliance gate:
+          Leave the country on &ldquo;Not regulated&rdquo; for an unregulated client. Setting it
+          turns on the compliance gate:
           every piece this workspace produces enters an approval queue, and publishing is
           blocked until an independent human approves it.
         </p>
 
         <div className="space-y-4">
-          <div>
-            <Label className="font-sans text-sm mb-1.5 block">Jurisdiction</Label>
-            <Input
-              value={config.jurisdiction ?? ''}
-              onChange={(e) => setConfig((p) => ({ ...p, jurisdiction: e.target.value }))}
-              placeholder="e.g. UAE"
-            />
-          </div>
-          <div>
-            <Label className="font-sans text-sm mb-1.5 block">Regulator</Label>
-            <Input
-              value={config.regulator ?? ''}
-              onChange={(e) => setConfig((p) => ({ ...p, regulator: e.target.value }))}
-              placeholder="e.g. DFSA"
-            />
-          </div>
+          {/* ENG-404 U4 (R5, KD4) — dropdowns, never free text. The value stored here is the rules
+              LOOKUP KEY; a typed one that matches no rulebook is what left the only regulated
+              client in production unable to resolve its rules at all. */}
+          <JurisdictionPairPicker
+            workspaceId={workspaceId}
+            value={config.jurisdiction}
+            onChange={(pair) =>
+              setConfig((p) => ({
+                ...p,
+                jurisdiction: pair?.jurisdictionKey ?? null,
+                regulator: pair?.regulatorName ?? null,
+              }))
+            }
+          />
           <div>
             <Label className="font-sans text-sm mb-1.5 block">Data residency region</Label>
             <Input

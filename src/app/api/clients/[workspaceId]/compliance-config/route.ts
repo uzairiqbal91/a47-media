@@ -1,3 +1,7 @@
+import {
+  resolveSelectableJurisdiction,
+  UnselectableJurisdictionError,
+} from '@/lib/compliance/jurisdiction-pairs'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createClient } from '@/lib/supabase/server'
@@ -114,13 +118,32 @@ export async function PUT(
   // whole-set check above it. The DB trigger still exempts `service_role`, so the function is
   // the real guard for every caller of this writer.
 
+  // ENG-404 U4 (R5, R6; KTD3) — a jurisdiction may only be one of the APPROVED rulebook keys, and
+  // the regulator's display name comes from the matched rulebook rather than the request body. The
+  // dropdown is an affordance; this is the check. Both save routes validate identically, through
+  // the same function — a per-route rule is how one of six publish surfaces went ungated.
+  let pair: Awaited<ReturnType<typeof resolveSelectableJurisdiction>> | null = null
+  if (jurisdiction) {
+    try {
+      pair = await resolveSelectableJurisdiction(session.client, jurisdiction)
+    } catch (err) {
+      if (err instanceof UnselectableJurisdictionError) {
+        return NextResponse.json({ error: err.message }, { status: 400 })
+      }
+      throw err
+    }
+  }
+
   try {
     const config = await saveComplianceConfig(
       session.client,
       workspaceId,
       {
         jurisdiction: jurisdiction ?? null,
-        regulator: parsed.data.regulator ?? null,
+        regulator: pair ? pair.regulatorName : null,
+        jurisdictionDisplay: pair
+          ? { countryName: pair.countryName, regulatorName: pair.regulatorName }
+          : null,
         dataResidencyRegion: parsed.data.dataResidencyRegion ?? null,
         brandPackReady: parsed.data.brandPackReady,
         approvers,

@@ -62,15 +62,47 @@ function req(body: unknown): NextRequest {
 
 const params = Promise.resolve({ workspaceId: WORKSPACE })
 
+/**
+ * ENG-404 U4 — the route now validates the posted jurisdiction against the APPROVED baseline
+ * rulebooks, so the session client has to answer that query. `AE-DFSA` stands for an approved
+ * rulebook; anything else the route is asked to store is refused.
+ */
+let approvedRulesets: Array<Record<string, unknown>> = []
+
+function rulesetClient() {
+  return {
+    from: (_table: string) => {
+      const builder: Record<string, unknown> = {}
+      const chain = () => builder
+      builder.select = chain
+      builder.is = chain
+      builder.eq = chain
+      builder.order = () => ({
+        ...builder,
+        order: () => Promise.resolve({ data: approvedRulesets, error: null }),
+      })
+      return builder
+    },
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(createClient).mockResolvedValue({
     auth: { getUser },
   } as unknown as Awaited<ReturnType<typeof createClient>>)
   getUser.mockResolvedValue({ data: { user: { id: STAFF } } })
+  approvedRulesets = [
+    {
+      jurisdiction: 'AE-DFSA',
+      country_code: 'AE',
+      regulator_code: 'DFSA',
+      regulator_name: 'Dubai Financial Services Authority',
+    },
+  ]
   sessionMock.mockResolvedValue({
     ok: true,
-    client: {} as never,
+    client: rulesetClient() as never,
     workspaceId: WORKSPACE,
   } as unknown as Awaited<ReturnType<typeof createStaffWorkspaceSession>>)
   vi.mocked(staffSessionErrorResponse).mockReturnValue(
@@ -86,7 +118,7 @@ describe('PUT compliance-config — self-grant lives in saveComplianceConfig', (
     // shared function's job; this route must pass the body through.
     const res = await PUT(
       req({
-        jurisdiction: 'UAE',
+        jurisdiction: 'AE-DFSA',
         approvers: [{ approverId: STAFF, role: 'compliance_officer' }],
       }),
       { params },
@@ -113,7 +145,7 @@ describe('PUT compliance-config — self-grant lives in saveComplianceConfig', (
 
     const res = await PUT(
       req({
-        jurisdiction: 'UAE',
+        jurisdiction: 'AE-DFSA',
         approvers: [{ approverId: STAFF, role: 'compliance_officer' }],
       }),
       { params },
@@ -128,7 +160,7 @@ describe('PUT compliance-config — self-grant lives in saveComplianceConfig', (
   it('ACCEPTS appointing a colleague', async () => {
     const res = await PUT(
       req({
-        jurisdiction: 'UAE',
+        jurisdiction: 'AE-DFSA',
         approvers: [{ approverId: COLLEAGUE, role: 'compliance_officer' }],
       }),
       { params },
@@ -143,8 +175,47 @@ describe('PUT compliance-config — self-grant lives in saveComplianceConfig', (
 })
 
 describe('PUT compliance-config — the other guards', () => {
+  it('REFUSES a free-typed jurisdiction — free text is what broke the live regulated client', async () => {
+    // ENG-404 U4 (R5, KD4). The stored value is a rules LOOKUP KEY; "United Arab Emirates (UAE)
+    // Mainland" matches no rulebook, so the gate could never resolve rules for that workspace.
+    const res = await PUT(
+      req({
+        jurisdiction: 'United Arab Emirates (UAE) Mainland',
+        approvers: [{ approverId: COLLEAGUE, role: 'mlro' }],
+      }),
+      { params },
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/not an approved regulator rulebook/)
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('takes the regulator NAME from the matched rulebook, not from the request body', async () => {
+    await PUT(
+      req({
+        jurisdiction: 'AE-DFSA',
+        regulator: 'whatever the caller typed',
+        approvers: [{ approverId: COLLEAGUE, role: 'mlro' }],
+      }),
+      { params },
+    )
+    expect(saveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      WORKSPACE,
+      expect.objectContaining({
+        jurisdiction: 'AE-DFSA',
+        regulator: 'Dubai Financial Services Authority',
+        jurisdictionDisplay: {
+          countryName: 'United Arab Emirates',
+          regulatorName: 'Dubai Financial Services Authority',
+        },
+      }),
+      STAFF,
+    )
+  })
+
   it('REFUSES a jurisdiction with no approver — that workspace could never publish anything', async () => {
-    const res = await PUT(req({ jurisdiction: 'UAE', approvers: [] }), { params })
+    const res = await PUT(req({ jurisdiction: 'AE-DFSA', approvers: [] }), { params })
 
     expect(res.status).toBe(400)
     await expect(res.json()).resolves.toMatchObject({
@@ -176,7 +247,7 @@ describe('PUT compliance-config — the other guards', () => {
     sessionMock.mockResolvedValue({ ok: false, reason: 'not_staff' } as never)
 
     const res = await PUT(
-      req({ jurisdiction: 'UAE', approvers: [{ approverId: COLLEAGUE, role: 'mlro' }] }),
+      req({ jurisdiction: 'AE-DFSA', approvers: [{ approverId: COLLEAGUE, role: 'mlro' }] }),
       { params },
     )
 
@@ -186,7 +257,7 @@ describe('PUT compliance-config — the other guards', () => {
 
   it('400s an unknown approver role rather than writing it', async () => {
     const res = await PUT(
-      req({ jurisdiction: 'UAE', approvers: [{ approverId: COLLEAGUE, role: 'ceo' }] }),
+      req({ jurisdiction: 'AE-DFSA', approvers: [{ approverId: COLLEAGUE, role: 'ceo' }] }),
       { params },
     )
 
