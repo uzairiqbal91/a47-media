@@ -341,12 +341,40 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
 
   const handleGenerate = async () => {
     if (!canSubmit) return
-    const payloadKey = JSON.stringify({ text: text.trim(), voice: selection })
+    const inputText = text.trim()
+    const payloadKey = JSON.stringify({ text: inputText, voice: selection })
     let attempt = generationAttemptRef.current
     if (!attempt || attempt.payloadKey !== payloadKey) {
       attempt = { id: crypto.randomUUID(), payloadKey }
       generationAttemptRef.current = attempt
     }
+
+    const optimisticVoiceLabel = selection.type === 'clone'
+      ? clones.find((voice) => voice.id === selection.cloneId)?.name ?? 'Cloned voice'
+      : stockVoices.find((voice) => voice.id === selection.voiceId && stockVoiceModelId(voice) === selection.model)?.label ?? 'Stock voice'
+    const optimisticGeneration: AiVoiceGeneration = {
+      id: attempt.id,
+      model: selection.type === 'clone' ? ILMU_TTS_MODEL : selection.model,
+      voice_id: selection.type === 'clone' ? selection.cloneId : selection.voiceId,
+      voice_label: optimisticVoiceLabel,
+      input_text: inputText,
+      word_count: countWords(inputText),
+      char_count: billableCharacters(inputText),
+      credits_charged: creditCost ?? 0,
+      credits_refunded: false,
+      status: 'pending',
+      audio_format: selectedModel?.outputFormat ?? null,
+      duration_sec: null,
+      error_code: null,
+      error_message: null,
+      created_at: new Date().toISOString(),
+      completed_at: null,
+      audioUrl: null,
+    }
+    setGenerations((current) => current.some((generation) => generation.id === attempt.id)
+      ? current.map((generation) => generation.id === attempt.id ? optimisticGeneration : generation)
+      : [optimisticGeneration, ...current])
+
     setSubmitting(true)
     try {
       const response = await fetch('/api/ai-voice', {
@@ -356,12 +384,21 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
       })
       const body = await response.json().catch(() => ({}))
       if (response.status === 202 || body.outcome === 'pending') {
+        if (body.generation?.id === attempt.id) {
+          setGenerations((current) => current.map((generation) => generation.id === attempt.id
+            ? { ...body.generation, audioUrl: body.audioUrl ?? null }
+            : generation))
+        }
         toast.error(body.error ?? 'The generation outcome is unconfirmed and is still being processed. Retry safely with the same request.')
         return
       }
       if (!response.ok) {
+        const confirmedFailure = response.status < 500 || response.status === 502 || body.outcome === 'failed'
+        if (confirmedFailure) {
+          setGenerations((current) => current.filter((generation) => generation.id !== attempt.id))
+        }
         toast.error(body.error ?? 'Generation failed')
-        if (response.status < 500 || response.status === 502 || body.outcome === 'failed') {
+        if (confirmedFailure) {
           generationAttemptRef.current = null
         }
         return
@@ -371,7 +408,11 @@ export function VoiceStudio({ stockVoices, initialClones, initialGenerations }: 
         return
       }
       generationAttemptRef.current = null
-      setGenerations((current) => [{ ...body.generation, audioUrl: body.audioUrl }, ...current])
+      setGenerations((current) => current.some((generation) => generation.id === attempt.id)
+        ? current.map((generation) => generation.id === attempt.id
+          ? { ...body.generation, audioUrl: body.audioUrl }
+          : generation)
+        : [{ ...body.generation, audioUrl: body.audioUrl }, ...current])
       setText('')
       setCreationOpen(false)
       toast.success('Voiceover ready')

@@ -80,6 +80,12 @@ describe('VoiceHistoryList refund state', () => {
     expect(screen.getByText(/generating/i)).toBeTruthy()
     expect(screen.queryByText(/refunded|could not be returned/i)).toBeNull()
   })
+
+  it('does not offer deletion while a generation is in progress', () => {
+    show(gen({ status: 'pending', error_code: null, error_message: null }))
+
+    expect(screen.queryByLabelText('Delete generation')).toBeNull()
+  })
 })
 
 describe('VoiceHistoryList voice snapshots and downloads', () => {
