@@ -1,7 +1,6 @@
 -- ENG-404 U12 (R20, R21, R24, R25; KD12, KD15, KD22, KTD10) — the Master Lens review.
 --
--- PENDING PROD APPLICATION — HAND-RUN, THEN GRADUATE INTO supabase/migrations/ UNDER
--- `20260825_lens_review_runs.sql` WITH AN `APPLIED TO PROD <date>` HEADER.
+-- APPLIED TO PROD 2026-08-25.
 --
 -- ─── What this stores ───
 --
@@ -127,7 +126,19 @@ COMMENT ON TABLE public.lens_review_findings IS
 CREATE INDEX IF NOT EXISTS lens_review_findings_run_idx
   ON public.lens_review_findings (run_id);
 
--- ─── RLS: service-role writes, creator/staff read (the agent_route_decisions shape) ───
+-- ─── RLS: service-role writes, staff read (the agent_route_decisions shape) ───
+--
+-- The USING clauses below say `created_by = auth.uid() OR is_staff(auth.uid())`, but read what that
+-- actually resolves to: the EXISTS runs under the CALLER's row-level security, and
+-- `client_workspaces` own policy is `created_by = auth.uid() AND is_staff(auth.uid())`. A non-staff
+-- owner therefore cannot see the workspace row at all, so the `created_by` branch never fires on its
+-- own and the effective rule is STAFF READ.
+--
+-- Left as written rather than narrowed to `is_staff` alone: the OR is the workspace predicate this
+-- codebase uses everywhere, it fails closed, and hard-coding staff-only here would silently diverge
+-- if the parent table is ever widened. `lens-review-retention.test.ts` asserts BOTH halves of the
+-- current behaviour, so a future widening shows up there as a changed expectation rather than as a
+-- surprise.
 
 ALTER TABLE public.lens_review_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.lens_review_findings ENABLE ROW LEVEL SECURITY;
