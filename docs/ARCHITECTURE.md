@@ -16,6 +16,7 @@ This doc is the **hub**: system-level map, data-model overview, integration inve
 |-----|--------|
 | [WORKSPACE-MODEL.md](WORKSPACE-MODEL.md) | Client workspaces, `resolveWorkspaceActor` authorization, RLS, onboarding gate, migration/cutover |
 | [AGENT-ARCHITECTURE.md](AGENT-ARCHITECTURE.md) | Agent loop, tools, memory, SSE streaming, confidence scorer |
+| [TOOL-CATALOG.md](TOOL-CATALOG.md) | One-file chat tool catalog — add / hide / retire |
 | [AI-VIDEOS.md](AI-VIDEOS.md) | AI video studio: providers (Seedance/Wan/HappyHorse/HeyGen/Gemini Omni Flash), credits, CAS claims, SSRF allowlist |
 | [Credit pricing reference](reference/credit-pricing.md) | Current credit packages, product rates, model-aware exceptions, and billing behavior |
 | [Video model pricing](reference/video-model-pricing.md) | Video provider costs, margins, and detailed video billing policy |
