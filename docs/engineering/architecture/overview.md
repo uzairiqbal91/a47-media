@@ -72,7 +72,7 @@ Agency chat uses Vercel Workflow DevKit. The active implementation is split acro
 - `src/app/api/agent/` — HTTP transport and task/conversation surfaces
 - `src/components/workspace/` — persisted workspace chat UI
 
-There is no Trigger.dev newsroom runtime and no supported request-bound agent loop. Side-effecting tools must retain authorization, approval, idempotency, and durable-effect protections. See the [agent architecture](../agent-runtime/architecture.md) and [runtime runbook](../../operations/runbooks/agent-workflow-runtime.md).
+There is no Trigger.dev newsroom runtime and no supported request-bound agent loop. Side-effecting tools must retain authorization, approval, idempotency, and durable-effect protections. See the [agent architecture](../agent-runtime/architecture.md) and `CLAUDE.md`.
 
 ## Data and authorization
 
@@ -144,7 +144,7 @@ General documentation under `docs/` must not become a production runtime depende
 - The Next.js application and scheduled endpoints deploy to Vercel.
 - Supabase migrations and infrastructure files live under `supabase/`.
 - Build-time plugin-manifest synchronization is owned by `scripts/fetch-manifest.ts` and its generated snapshot.
-- Operational procedures live under `docs/operations/`.
+- Operational procedures belong with the scripts, configuration, and code that own them; safety-critical cross-cutting constraints live in `CLAUDE.md`.
 
 Secrets stay in deployment environment configuration. Never copy a live secret inventory into documentation.
 

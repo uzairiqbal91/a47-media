@@ -171,6 +171,6 @@ npm run eval:agent-video-routing
 
 ## Operational reference
 
-Use the [agent workflow runtime runbook](../../operations/runbooks/agent-workflow-runtime.md) for investigation, recovery, and deployment procedures. Use the [routing debugging runbook](../../operations/runbooks/eng-186-routing-debugging.md) for routing incidents.
+Use the runtime implementation, its evaluation commands, and the safety constraints in `CLAUDE.md` when investigating agent behavior. Keep incident-specific procedures with the code, scripts, or issue that owns them rather than expanding this architecture document.
 
 Update this document only when the durable runtime boundary changes. Tool additions, route labels, model changes, and implementation checklists belong in code, tests, Linear, or Git history.

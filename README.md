@@ -19,7 +19,7 @@ Read these before changing the repository:
 2. [CLAUDE.md](CLAUDE.md) — safety-critical engineering invariants and gotchas.
 3. [Architecture overview](docs/engineering/architecture/overview.md) — cross-cutting system architecture.
 4. [Agent architecture](docs/engineering/agent-runtime/architecture.md) — the durable agency agent runtime.
-5. [Documentation map](docs/README.md) — operational runbooks and Compound Engineering solutions.
+5. [Documentation map](docs/README.md) — current architecture and retained historical evidence.
 
 Code, database schemas, and tests are authoritative when documentation disagrees with implementation.
 
@@ -76,7 +76,6 @@ supabase/                      Schema, migrations, infrastructure, and email tem
 remotion/                      Shared video compositions
 public/marketing/              Static marketing media served by the application
 scripts/                       Maintenance, evaluation, and verification tools
-docs/operations/               Current operational procedures
 docs/solutions/                Compound Engineering artifacts; plugin-managed
 ```
 
@@ -101,6 +100,6 @@ Run `npm run docs:check` after documentation changes.
 
 ## Deployment
 
-The web application deploys to Vercel. Production deployment configuration, database migrations, and provider credentials are operationally sensitive; follow the relevant runbooks under `docs/operations/` and the safety rules in `CLAUDE.md`.
+The web application deploys to Vercel. Production deployment configuration, database migrations, and provider credentials are operationally sensitive; follow the safety rules in `CLAUDE.md` and the scripts/configuration that own each operation.
 
 This repository is private and proprietary.

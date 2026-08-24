@@ -13,7 +13,7 @@ They share authentication, credits, media providers, storage, components, and a 
 
 **Stack**: Next.js 16 (App Router) · React 19 · TypeScript · Supabase · OpenRouter (Claude Sonnet 4.5)
 
-> **Docs**: [Map](docs/README.md) · [Architecture](docs/engineering/architecture/overview.md) · [Agent architecture](docs/engineering/agent-runtime/architecture.md) · [Agent Runtime runbook](docs/operations/runbooks/agent-workflow-runtime.md). Implementation behavior is owned by code and the root instructions.
+> **Docs**: [Map](docs/README.md) · [Architecture](docs/engineering/architecture/overview.md) · [Agent architecture](docs/engineering/agent-runtime/architecture.md). Implementation behavior is owned by code and the root instructions.
 > **[`docs/solutions/`](docs/solutions/)** — Compound Engineering problem writeups; **grep before debugging**, but do not reorganize this plugin-managed directory.
 
 > **RETIRED AND UNSUPPORTED — August 20, 2026:** Story Studio, Reels/Paper Explainer, and AI Avatars are outside the product even though their code, routes, jobs, tables, and provider integrations remain. Do not extend, market, onboard, or route new work to them. Only incident containment, data preservation, security, and safe removal are authorized. Preserve their safety invariants until the corresponding code and data are removed.
@@ -68,7 +68,7 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **Unconfirmed workspaces get `HOUSE_DEFAULT_CONSTRAINTS`** (both `forbid*` FALSE) — never hold a client to a rule it never agreed to.
 - **The fidelity comparator must not fire on a sentence split** (ENG-270) — that is the loop's own repair. Do NOT restore either comparator arm to its broad form.
 
-### Durable agent runtime ([runbook](docs/operations/runbooks/agent-workflow-runtime.md))
+### Durable agent runtime
 - **Vercel Workflow DevKit, NOT Trigger.dev** — zero `@trigger.dev` imports here. WorkflowAgent is the ONLY chat runtime; do NOT reintroduce a request-bound loop or a runtime flag.
 - **Side-effecting work goes through the durable effect ledger.** `indeterminate` is NOT `failed` — the cron escalates for a human and never refunds.
 - **`idempotencyKey` ≠ exactly-once**, and **no remaining-budget gate exists**: `registration.timeoutMs` binds only the isolated-executor HTTP path, not the default embedded one.

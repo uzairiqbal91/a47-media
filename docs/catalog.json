@@ -6,7 +6,6 @@
     { "path": "README.md", "lifecycle": "canonical", "owner": "engineering", "reviewBy": "2026-11-24", "purpose": "Repository overview and setup" },
     { "path": "docs/README.md", "lifecycle": "canonical", "owner": "engineering", "reviewBy": "2026-11-24", "purpose": "Documentation routing and authority" },
     { "path": "docs/engineering/architecture/overview.md", "lifecycle": "canonical", "owner": "platform", "reviewBy": "2026-11-24", "purpose": "Current cross-cutting technical architecture" },
-    { "path": "docs/engineering/agent-runtime/architecture.md", "lifecycle": "canonical", "owner": "agent-runtime", "reviewBy": "2026-11-24", "purpose": "Durable agency agent architecture" },
-    { "path": "docs/operations/runbooks/agent-workflow-runtime.md", "lifecycle": "runbook", "owner": "agent-runtime", "reviewBy": "2026-09-24", "purpose": "Agent runtime operations and recovery" }
+    { "path": "docs/engineering/agent-runtime/architecture.md", "lifecycle": "canonical", "owner": "agent-runtime", "reviewBy": "2026-11-24", "purpose": "Durable agency agent architecture" }
   ]
 }
