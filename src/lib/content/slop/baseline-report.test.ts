@@ -27,8 +27,6 @@ import {
   type CorpusPiece,
 } from './baseline-report'
 
-const REPO_ROOT = resolve(__dirname, '../../../..')
-
 const piece = (over: Partial<CorpusPiece> & { text: string }): CorpusPiece => ({
   id: over.id ?? 'p1',
   format: over.format ?? 'text',
@@ -38,25 +36,6 @@ const piece = (over: Partial<CorpusPiece> & { text: string }): CorpusPiece => ({
 })
 
 describe('one rule module, shared by the harness and the filter (KTD2)', () => {
-  it('the pilot script carries no inline rule table — asserted structurally, not by eye', () => {
-    const src = readFileSync(resolve(REPO_ROOT, 'scripts/slop-pilot.ts'), 'utf8')
-    expect(src).toContain("from '../src/lib/content/slop/rules'")
-    // The shape the table had: a `Rule[]` literal of `{ id, category, test }` entries.
-    expect(src).not.toMatch(/const\s+rules\s*:\s*Rule\[\]\s*=/)
-    expect(src).not.toMatch(/category:\s*'(vocabulary|structural|formatting)'/)
-    expect(src).not.toMatch(/const\s+BANNED\s*=\s*\[/)
-    // And the shim must be DERIVED from the registry rather than re-listed.
-    expect(src).toMatch(/RULES\.map\(/)
-  })
-
-  it('the baseline script imports the shared module and defines no rule of its own', () => {
-    const src = readFileSync(resolve(REPO_ROOT, 'scripts/slop-baseline.ts'), 'utf8')
-    expect(src).toContain("from '../src/lib/content/slop/baseline-report'")
-    expect(src).toContain("from '../src/lib/content/slop/config'")
-    expect(src).not.toMatch(/const\s+BANNED\s*=\s*\[/)
-    expect(src).not.toMatch(/\.match\(new RegExp\(/)
-  })
-
   it('the report module scans through the shared registry, not a copied literal', () => {
     const src = readFileSync(resolve(__dirname, 'baseline-report.ts'), 'utf8')
     expect(src).toContain("from './rules'")
@@ -235,7 +214,7 @@ describe('the report', () => {
   // statements, and only one of them is a reason to keep waiting.
   it('distinguishes an unbuilt corpus from one built and below its floor', () => {
     const unbuilt = renderBaselineReport({ runDate: '2026-08-04', configName: 'shipped', scored, humanCorpusStatus: 'absent' })
-    expect(unbuilt).toContain('no human corpus built yet')
+    expect(unbuilt).toContain('no maintained human reference corpus is available')
 
     const belowFloor = renderBaselineReport({
       runDate: '2026-08-04',
@@ -244,7 +223,7 @@ describe('the report', () => {
       humanCorpusStatus: 'below-floor',
     })
     expect(belowFloor).toContain('below R28’s floor')
-    expect(belowFloor).not.toContain('no human corpus built yet')
+    expect(belowFloor).not.toContain('no maintained human reference corpus is available')
   })
 
   // The report file is OVERWRITTEN on every run, so a caveat hand-added to the markdown is deleted

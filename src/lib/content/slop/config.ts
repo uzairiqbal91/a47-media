@@ -64,9 +64,7 @@ export interface SlopFilterConfig {
  *
  * So the filter detects and records at every seam and edits nothing, until a real corpus exists.
  * Rebuilding it needs BOTH gates to hold: `isBeforeFirstGenerated` (now fail-closed on an unknown
- * generation history) and `looksPlatformGenerated`. Re-run
- * `scripts/corpus/build-human-reference.ts` when more clients connect a site — it now refuses to
- * overwrite an existing fixture without `--rebuild`.
+ * generation history) and `looksPlatformGenerated`, plus a representative multi-site source set.
  */
 export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   name: 'shipped',

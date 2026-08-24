@@ -7,6 +7,6 @@ Only two supporting collections are retained:
 - [`engineering/`](engineering/) — the current system and durable agent-runtime architecture.
 - [`solutions/`](solutions/) — Compound Engineering artifacts. This directory is plugin-managed historical evidence and must not be reorganized or cleaned manually.
 
-Runtime prompts and templates live beside their owners under `src/lib/**` or `supabase/**`. Evaluation evidence lives beside its scripts under `scripts/evidence/`. Implementation details belong in code; the architecture documents explain cross-cutting boundaries that are difficult to recover from one source file. Completed plans, brainstorms, reports, exports, active-work narratives, and superseded specifications are intentionally absent; use Linear and Git history when reconstruction is necessary.
+Runtime prompts and templates live beside their owners under `src/lib/**` or `supabase/**`. Implementation details belong in code; the architecture documents explain cross-cutting boundaries that are difficult to recover from one source file. Completed plans, evaluations, brainstorms, reports, exports, active-work narratives, and superseded specifications are intentionally absent; use Linear and Git history when reconstruction is necessary.
 
 Run `npm run docs:check` after changing current documentation.
