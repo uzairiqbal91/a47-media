@@ -25,7 +25,13 @@ rulebook starts.
 
 ## Status
 
-**Three regimes are approved and selectable as of 2026-08-25: `AE-CMA`, `AE-DFSA`, `MY-SC`.**
+**Four regimes are approved and selectable as of 2026-08-25: `AE-CMA`, `AE-DFSA`, `MY-SC`, `MY-BNM`.**
+
+⚠ **Malaysia is the first country offering TWO entries, and nothing checks which one fits the piece.**
+The SC covers capital markets; Bank Negara covers banking, insurance and consumer credit. The
+regulator names in the dropdown are the only thing telling them apart. A wrong pick produces a clean
+scan against rules that do not apply — reassurance, which is worse than no scan. If Malaysian clients
+become common, this wants a guard rather than a convention.
 
 Ordering follows **KD17**: the four UAE regimes are drafted and submitted for approval first, because
 the one broken regulated workspace cannot be remapped until its UAE rulebook is approved.
@@ -47,14 +53,15 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 | `OM-FSA` | Oman | Financial Services Authority | ❌ | — | Flagged in the plan as likely NEEDS-LEGAL |
 | `OM-CBO` | Oman | Central Bank of Oman | ❌ | — | |
 | `MY-SC` | Malaysia | Securities Commission Malaysia | ✅ | ✅ **APPROVED + LIVE 2026-08-25** | Approved by Andre Teow. 17 phrases + 2 disclaimers, from SC-GL/ADV-2020 **(R1-2025, eff. 1 Nov 2025)** read in full. ⚠ Both disclaimer wordings are OURS, not the SC's — they ship `warn`, and its NEEDS-LEGAL (1) is still open |
-| `MY-BNM` | Malaysia | Bank Negara Malaysia | ✅ 2026-08-25 | ⚠ **NEEDS-LEGAL** | 16 phrases + 1 disclaimer, from PTD BNM/RH/PD 028-136 ¶13 read in full. Endorsement rules are inferred, not named |
+| `MY-BNM` | Malaysia | Bank Negara Malaysia | ✅ | ✅ **APPROVED + LIVE 2026-08-25** | Approved by Andre Teow. 16 phrases + 1 disclaimer, from PTD BNM/RH/PD 028-136 ¶13 read in full. ⚠ Endorsement rules are INFERRED from the general misleading standard, not named; disclaimer wording is ours |
 | `MY-LFSA` | Malaysia (Labuan) | Labuan FSA | ❌ | — | Only when a Labuan client exists |
 | `SG-MAS` | Singapore | Monetary Authority of Singapore | ❌ **BLOCKED** | — | Attempted 2026-08-25 and abandoned: **mas.gov.sg returned a maintenance page on every URL tried**, and Singapore Statutes Online returns 403 to automated fetches. No primary source could be read, so nothing was drafted rather than drafting from summaries |
 
 ## Drafted 2026-08-25 — the openly-published batch (KD24)
 
-Four regimes drafted. **`MY-SC` was applied and approved on 2026-08-25** and has graduated to
-`supabase/migrations/`; the other three remain staged, unapplied and unapproved. KD24 scoped this batch to regulators that
+**`MY-SC` and `MY-BNM` were applied and approved on 2026-08-25** and have graduated to
+`supabase/migrations/`. **`SA-CMA` and `SA-SAMA` remain staged, unapplied and unapproved** — each for
+a reason stated in its own NEEDS-LEGAL block, not for want of attention. KD24 scoped this batch to regulators that
 publish their conduct rules openly enough to ground; Qatar, Kuwait, Oman, the UAE central bank and the
 ADGM gaps still wait for a client or for someone who can retrieve the primary texts.
 

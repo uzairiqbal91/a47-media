@@ -1,8 +1,22 @@
 -- ENG-404 U5 — A47 baseline rulebook: MALAYSIA — Bank Negara Malaysia (MY-BNM).
 --
--- PENDING PROD APPLICATION, AND PENDING ANDRE'S APPROVAL (KD10, KD15, KD24).
+-- APPLIED TO PROD 2026-08-25, AND **APPROVED BY ANDRE TEOW** (`pengu`,
+-- 3fdec07a-342e-4511-9313-e7c268d7ec7c) the same day, immediately after MY-SC.
 --
--- APPLIED IS NOT APPROVED. Every row lands `is_approved = false`.
+-- Landed: 1 ruleset, 1 required disclaimer, 16 prohibited phrases (17 rules).
+--
+-- The INSERT below still writes `is_approved = false`, deliberately: a replay must never silently
+-- re-approve a regime. Approval is the separate UPDATE at the foot, already run, and the ON CONFLICT
+-- clause does not touch the column.
+--
+-- ⚠ APPROVING THIS MADE THE MALAYSIA-PICKS-TWO RISK REAL, which was flagged before approval and is
+-- now live: the dropdown offers "Securities Commission Malaysia" and "Bank Negara Malaysia" as two
+-- MY entries, and NOTHING VALIDATES THAT THE OPERATOR PICKED THE RIGHT ONE FOR THE PIECE. The
+-- regulator names are the only thing distinguishing them. A wrong pick scans cleanly against rules
+-- that do not apply, which reads as reassurance rather than as a miss.
+--
+-- ⚠ DATE NOTE: `approved_at` records 2026-08-24 because the database stamps UTC while this header
+-- uses Andre's local date. Same moment, not a discrepancy.
 --
 -- REQUIRES: 20260824_02_compliance_ruleset_release_state.sql (applied to prod 2026-08-24).
 --
