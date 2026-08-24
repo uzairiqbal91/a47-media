@@ -1,0 +1,187 @@
+/**
+ * ENG-404 U6 — the chat prompt reports which versioned inputs it assembled from (R9, R10; KTD5).
+ *
+ * The property that matters: the manifest names the lens version the prompt ACTUALLY assembled
+ * from, taken from the same resolution that produced the markdown. A manifest built by a second
+ * lookup could name a different version than the one that fed the piece, and a record that can
+ * disagree with reality is worse than no record.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+const mocks = vi.hoisted(() => ({
+  loadBrandIdentity: vi.fn(),
+  resolveWorkspaceActor: vi.fn(),
+}))
+vi.mock('@/lib/brand/brand-identity', async (orig) => {
+  const actual = await orig<typeof import('@/lib/brand/brand-identity')>()
+  return { ...actual, loadBrandIdentity: mocks.loadBrandIdentity }
+})
+vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
+  resolveWorkspaceActor: mocks.resolveWorkspaceActor,
+}))
+
+import {
+  buildAgentSystemPromptWithManifest,
+  buildAgentSystemPrompt,
+} from '@/lib/agent/workspace-context'
+import { findEntry } from '@/lib/agent/writer-input-manifest'
+
+const WS = '11111111-1111-1111-1111-111111111111'
+const USER = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+
+function makeClient(): SupabaseClient {
+  return {
+    from() {
+      const b: Record<string, unknown> = {}
+      const chain = () => b
+      b.select = chain
+      b.eq = chain
+      b.or = chain
+      b.order = chain
+      b.is = chain
+      b.in = chain
+      b.limit = () => Promise.resolve({ data: [], error: null })
+      b.single = () => Promise.resolve({ data: null, error: null })
+      b.maybeSingle = () => Promise.resolve({ data: null, error: null })
+      return b
+    },
+  } as unknown as SupabaseClient
+}
+
+function brand(overrides: Record<string, unknown> = {}) {
+  return {
+    workspaceId: WS,
+    name: 'Client Co',
+    lensName: 'House Voice',
+    lensPayload: null,
+    lensMarkdown: null,
+    hasBrandKit: false,
+    visualIdentity: null,
+    colors: null,
+    guidelines: null,
+    editorialGuideline: null,
+    editorialGuidelineResult: { outcome: 'none', guideline: null },
+    masterLensResult: { outcome: 'none' },
+    provenance: {
+      lensVersionId: null,
+      lensVersionNumber: null,
+      lensVersionSavedAt: null,
+      guidelineVersionId: null,
+    },
+    paletteDirective: '',
+    referenceImageUrls: [],
+    referenceTier: 'none',
+    palette: [],
+    video: { voiceSlug: null },
+    voice: { tts: null, narrationSlug: null },
+    ...overrides,
+  }
+}
+
+function actor(workspace: Record<string, unknown> = {}) {
+  return {
+    ok: true,
+    workspace: {
+      id: WS,
+      name: 'Client Co',
+      agent_config: {},
+      content_language: null,
+      content_languages: null,
+      ...workspace,
+    },
+    workspaceId: WS,
+    actorUserId: USER,
+    via: 'staff',
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.resolveWorkspaceActor.mockResolvedValue(actor())
+  mocks.loadBrandIdentity.mockResolvedValue(brand())
+})
+
+describe('buildAgentSystemPromptWithManifest', () => {
+  it('names the lens version the prompt actually assembled from', async () => {
+    mocks.loadBrandIdentity.mockResolvedValue(
+      brand({
+        lensMarkdown: '## Voice\nDirect and verified.',
+        provenance: {
+          lensVersionId: 'lv-42',
+          lensVersionNumber: 42,
+          lensVersionSavedAt: '2026-08-01T10:00:00Z',
+          guidelineVersionId: null,
+        },
+      }),
+    )
+    const { prompt, manifest } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+
+    expect(prompt).toContain('## House Lens')
+    expect(findEntry(manifest, 'house_lens')).toMatchObject({
+      present: true,
+      sourceTable: 'lens_versions',
+      sourceId: 'lv-42',
+      version: 42,
+      savedAt: '2026-08-01T10:00:00Z',
+    })
+  })
+
+  it('a workspace with no guideline records an ABSENCE, not a null-version entry', async () => {
+    const { manifest } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    const entry = findEntry(manifest, 'editorial_guideline')
+    expect(entry).toBeDefined()
+    expect(entry?.present).toBe(false)
+    expect(entry?.sourceId).toBeUndefined()
+  })
+
+  it('the guideline entry carries identity PLUS hash — the row mutates in place', async () => {
+    mocks.loadBrandIdentity.mockResolvedValue(
+      brand({
+        editorialGuideline: '# Rulebook\nNever bury the number.',
+        editorialGuidelineResult: {
+          outcome: 'approved',
+          guideline: { versionId: 'gv-9', markdown: '# Rulebook' },
+        },
+        provenance: {
+          lensVersionId: null,
+          lensVersionNumber: null,
+          lensVersionSavedAt: null,
+          guidelineVersionId: 'gv-9',
+        },
+      }),
+    )
+    const { manifest } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    const entry = findEntry(manifest, 'editorial_guideline')
+    expect(entry?.sourceId).toBe('gv-9')
+    // Without the hash, the id alone cannot say whether the text that fed a piece is the text there
+    // now — an edit changes the body under a stable version id.
+    expect(entry?.contentHash).toHaveLength(32)
+  })
+
+  it('records the language settings when a directive is emitted, and their absence when not', async () => {
+    const unset = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    expect(findEntry(unset.manifest, 'language')?.present).toBe(false)
+
+    mocks.resolveWorkspaceActor.mockResolvedValue(
+      actor({ content_language: 'ms', content_languages: ['en', 'ms'] }),
+    )
+    const set = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    expect(findEntry(set.manifest, 'language')).toMatchObject({
+      present: true,
+      sourceTable: 'client_workspaces',
+      sourceId: WS,
+    })
+  })
+
+  it('marks the manifest as the chat surface — chat and the pipeline read different things', async () => {
+    const { manifest } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    expect(manifest.surface).toBe('chat_turn')
+  })
+
+  it('the string entry point returns exactly the wide one’s prompt — one assembly, two doors', async () => {
+    const wide = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    const narrow = await buildAgentSystemPrompt(WS, USER, makeClient())
+    expect(narrow).toBe(wide.prompt)
+  })
+})

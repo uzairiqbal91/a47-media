@@ -14,6 +14,12 @@ function identity(overrides: Partial<BrandIdentity>): BrandIdentity {
     colors: null,
     guidelines: null,
     editorialGuideline: null,
+    provenance: {
+      lensVersionId: null,
+      lensVersionNumber: null,
+      lensVersionSavedAt: null,
+      guidelineVersionId: null,
+    },
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',

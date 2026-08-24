@@ -155,6 +155,26 @@ export interface BrandIdentity {
   /** The client's voice, both families, resolved from the WORKSPACE kit (#343). ALWAYS present;
    *  `{ tts: null, narrationSlug: null }` when nothing is configured. */
   voice: BrandVoice
+  /**
+   * ENG-404 U6 (KTD5) — WHICH versioned rows this identity was assembled from.
+   *
+   * References only, never copies. The resolution already happens above; without this the writer-
+   * inputs manifest would have to re-derive it, and a second derivation of "which lens version fed
+   * this piece" is exactly the drift the panel exists to expose. ALWAYS present; its fields are
+   * null when the corresponding source is absent.
+   */
+  provenance: BrandIdentityProvenance
+}
+
+/** ENG-404 U6 — the versioned identities behind a {@link BrandIdentity}. */
+export interface BrandIdentityProvenance {
+  lensVersionId: string | null
+  lensVersionNumber: number | null
+  /** The lens version row's creation time — what the panel shows as "saved at". */
+  lensVersionSavedAt: string | null
+  /** The guideline version the prompt used. Its row mutates in place, so the panel pairs this with
+   *  a content hash rather than treating the id as a content anchor. */
+  guidelineVersionId: string | null
 }
 
 function emptyIdentity(workspaceId: string): BrandIdentity {
@@ -174,6 +194,7 @@ function emptyIdentity(workspaceId: string): BrandIdentity {
     guidelines: null,
     editorialGuideline: null,
     editorialGuidelineResult: { outcome: 'none', guideline: null },
+    provenance: { lensVersionId: null, lensVersionNumber: null, lensVersionSavedAt: null, guidelineVersionId: null },
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',
@@ -723,6 +744,14 @@ export async function loadBrandIdentity(
       guidelines: kit?.guidelines ?? null,
       editorialGuideline: editorialGuidelineResult.guideline?.markdown ?? null,
       editorialGuidelineResult,
+      // ENG-404 U6 — taken from the SAME `version` the markdown above was assembled from, not a
+      // second lookup: that is the whole point of recording it here rather than in the recorder.
+      provenance: {
+        lensVersionId: version?.id ?? null,
+        lensVersionNumber: version?.version_number ?? null,
+        lensVersionSavedAt: version?.created_at ?? null,
+        guidelineVersionId: editorialGuidelineResult.guideline?.versionId ?? null,
+      },
       paletteDirective: imageBranding.paletteDirective,
       referenceImageUrls: imageBranding.referenceImageUrls,
       referenceTier: imageBranding.refTier,
@@ -765,6 +794,7 @@ export async function loadBrandIdentity(
           ...fallback,
           masterLensResult: { outcome: 'error' },
           editorialGuidelineResult: { outcome: 'error', guideline: null },
+          provenance: { lensVersionId: null, lensVersionNumber: null, lensVersionSavedAt: null, guidelineVersionId: null },
         }
       : fallback
   }

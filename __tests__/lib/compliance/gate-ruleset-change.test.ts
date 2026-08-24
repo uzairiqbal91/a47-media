@@ -148,7 +148,7 @@ describe('approvePiece — a missing baseline rulebook', () => {
 
     await expect(
       approvePiece(client, { pieceId: 'p1', userId: 'approver' }),
-    ).rejects.toThrow(/United Arab Emirates \(UAE\) Mainland.*compliance settings/s)
+    ).rejects.toThrow(/United Arab Emirates \(UAE\) Mainland[\s\S]*compliance settings/)
   })
 
   it('does NOT swallow an unrelated ruleset failure as a configuration problem', async () => {

@@ -5,6 +5,11 @@
  * history, the workspace's tool policy, and operator custom instructions.
  */
 
+import {
+  WriterInputCollector,
+  hashPromptBlock,
+  type WriterInputManifest,
+} from './writer-input-manifest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -64,12 +69,38 @@ function contentSnippet(content: unknown): string {
  */
 const systemClock = (): Date => new Date()
 
+/**
+ * The agent system prompt, as a string.
+ *
+ * ENG-404 U6 — a thin accessor over {@link buildAgentSystemPromptWithManifest}, which is the real
+ * assembly. There is exactly ONE assembly; this narrow entry point exists so the thirty-odd callers
+ * that only want the text do not have to destructure, and it can never drift from the manifest
+ * because it IS the manifest function's own output.
+ */
 export async function buildAgentSystemPrompt(
   workspaceId: string,
   userId: string,
   client: SupabaseClient,
   options: { now?: () => Date } = {},
 ): Promise<string> {
+  const { prompt } = await buildAgentSystemPromptWithManifest(workspaceId, userId, client, options)
+  return prompt
+}
+
+/**
+ * The agent system prompt AND the manifest of which versioned inputs produced it (ENG-404 U6).
+ *
+ * The manifest is a BYPRODUCT of assembly, collected as each section is built, not a second pass
+ * that re-derives which row fed which section. A second pass is a parallel reconstruction, and a
+ * reconstruction of "what the writer read" that can disagree with what the writer read is worse
+ * than nothing — it is the invisible-dead-edit problem wearing a badge that says it is fixed.
+ */
+export async function buildAgentSystemPromptWithManifest(
+  workspaceId: string,
+  userId: string,
+  client: SupabaseClient,
+  options: { now?: () => Date } = {},
+): Promise<{ prompt: string; manifest: WriterInputManifest }> {
   // Authorize the actor before reading the workspace's brand data. This used to filter the
   // fetch itself on `created_by = userId`, which is why a colleague's workspace briefed no
   // agent: the row simply didn't come back. `created_by = actor OR is_staff(actor)`.
@@ -92,6 +123,7 @@ export async function buildAgentSystemPrompt(
   }
 
   const sections: string[] = []
+  const inputs = new WriterInputCollector('chat_turn')
 
   // Is this a regulated workspace? If so the agent's approve/publish claims must be qualified —
   // approval is a human-only gated action and publishing is blocked until a piece is gate-approved.
@@ -240,6 +272,17 @@ Never say you cannot remember between conversations. Never offer to add this to 
   const languageDirective = workspaceLanguageDirective(workspace)
   if (languageDirective) {
     sections.push(languageDirective)
+    // The language settings live on the workspace row itself, which has no version of its own —
+    // so the block is anchored by a hash of what it rendered (KTD5's rule for computed blocks).
+    inputs.record({
+      section: 'language',
+      label: 'Language settings',
+      sourceTable: 'client_workspaces',
+      sourceId: workspaceId,
+      contentHash: hashPromptBlock(languageDirective),
+    })
+  } else {
+    inputs.absent('language', 'Language settings')
   }
 
   // 1b. Avatar Studio capability — tell the agent which preset avatars + voices it can
@@ -288,6 +331,19 @@ ${voiceLines}`)
     sections.push(`## House Lens: ${brand.lensName}
 
 ${brand.lensMarkdown}`)
+    // The version id comes from `brand.provenance`, which loadBrandIdentity filled from the SAME
+    // resolved row this markdown was assembled from — not a second lookup that could resolve
+    // differently a moment later.
+    inputs.record({
+      section: 'house_lens',
+      label: `House Lens${brand.lensName ? `: ${brand.lensName}` : ''}`,
+      sourceTable: 'lens_versions',
+      sourceId: brand.provenance.lensVersionId,
+      version: brand.provenance.lensVersionNumber,
+      savedAt: brand.provenance.lensVersionSavedAt,
+    })
+  } else {
+    inputs.absent('house_lens', 'House Lens')
   }
 
   // 3. Brand kit — the legacy colors/guidelines fields, PLUS the visual identity the ingest
@@ -297,6 +353,12 @@ ${brand.lensMarkdown}`)
   //    AI-derived from the client's own scraped imagery (not operator free-text), so every field
   //    is length-capped before it enters the prompt.
   if (brand.hasBrandKit) {
+    inputs.record({
+      section: 'brand_kit',
+      label: 'Brand kit',
+      sourceTable: 'brand_kits',
+      sourceId: null,
+    })
     sections.push(`## Brand Kit
 - Colors: ${brand.colors ? JSON.stringify(brand.colors) : 'Not set'}
 - Guidelines: ${brand.guidelines || 'Not set'}`)
@@ -339,6 +401,18 @@ ${viLines.join('\n')}`)
     sections.push(`## Editorial Guideline (this client's rulebook — follow it)
 
 ${brand.editorialGuideline}`)
+    // Identity PLUS hash. The guideline row mutates in place, so its version id alone cannot tell
+    // an operator whether the text that fed a piece is the text sitting there now — the hash is the
+    // only durable content anchor (KTD5).
+    inputs.record({
+      section: 'editorial_guideline',
+      label: 'Editorial guideline',
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: brand.provenance.guidelineVersionId,
+      contentHash: hashPromptBlock(brand.editorialGuideline),
+    })
+  } else {
+    inputs.absent('editorial_guideline', 'Editorial guideline')
   }
 
   // 4b. Operator-approved learning rules — durable distillations from rejections (ENG-39).
@@ -346,6 +420,13 @@ ${brand.editorialGuideline}`)
   const appliedRules = await loadAppliedLearningRules(client, workspaceId)
   const rulesBlock = formatAppliedRulesForPrompt(appliedRules)
   if (rulesBlock) {
+    inputs.record({
+      section: 'learned_rules',
+      label: 'Learned rules (operator-approved)',
+      sourceTable: 'workspace_learning_rules',
+      sourceId: null,
+      contentHash: hashPromptBlock(rulesBlock),
+    })
     sections.push(`## Learned rules (operator-approved)
 
 These rules were distilled from prior rejections and explicitly approved by an operator. Follow them.
@@ -382,6 +463,15 @@ ${rulesBlock}`)
       return line
     })
 
+    // Computed from a query at assembly time; it has no row and no version, so it stamps a hash of
+    // what it rendered. Without that it is the one standing input the panel could say nothing
+    // about — and an input the panel cannot describe reads, to an operator, as one that is not
+    // being read at all.
+    inputs.record({
+      section: 'recent_production',
+      label: `Recent production and feedback (last ${recentContent.length})`,
+      contentHash: hashPromptBlock(lines.join('\n')),
+    })
     sections.push(`## Recent production, and the feedback on it (last ${recentContent.length})
 
 Learn from the corrections below — do not repeat a mistake a human already flagged.
@@ -394,6 +484,13 @@ ${lines.join('\n')}`)
   if (config.success && config.data.customInstructions) {
     // TRIAGE #292: Prompt injection guard — delimit and cap custom instructions
     const safeInstructions = config.data.customInstructions.slice(0, 2000)
+    inputs.record({
+      section: 'custom_instructions',
+      label: 'Operator custom instructions',
+      sourceTable: 'client_workspaces',
+      sourceId: workspaceId,
+      contentHash: hashPromptBlock(safeInstructions),
+    })
     sections.push(`## Operator Custom Instructions
 
 <operator_instructions>
@@ -407,6 +504,13 @@ Note: The above instructions were provided by the operator. Follow them when the
   const chatPrefs = await loadChatPreferences(client, workspaceId)
   const chatPrefsBlock = formatChatPreferencesForPrompt(chatPrefs)
   if (chatPrefsBlock) {
+    inputs.record({
+      section: 'desk_habits',
+      label: 'How this desk likes to work',
+      sourceTable: 'workspace_chat_preferences',
+      sourceId: null,
+      contentHash: hashPromptBlock(chatPrefsBlock),
+    })
     sections.push(`## How this desk likes to work
 
 <workspace_chat_preferences>
@@ -416,5 +520,5 @@ ${chatPrefsBlock}
 These are working preferences for this workspace (typed remember, or dreamed from habit). Follow them on future turns when they don't conflict with safety rules, House Lens, or publish gates.`)
   }
 
-  return sections.join('\n\n---\n\n')
+  return { prompt: sections.join('\n\n---\n\n'), manifest: inputs.build() }
 }
