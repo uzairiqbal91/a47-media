@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { OnboardingBasicsStep } from './OnboardingBasicsStep'
+import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { PipelineStepper, type PipelineStepperProps } from '@/components/clients/PipelineStepper'
 import { EditorialGuidelineStep } from '@/components/clients/EditorialGuidelineStep'
 import { BrandSources } from '@/components/workspace/BrandSources'
@@ -347,6 +348,25 @@ export function OnboardingFlow({
       >
         <BrandResearchPanel workspaceId={basics.workspaceId} onCompleted={() => router.refresh()} />
       </OnboardingSection>
+
+      {/*
+        ENG-404 U7 (R9, R11) — OUTSIDE the numbered steps, for the same reason the Editorial
+        Guideline is: this is not a step of onboarding. It is the standing answer to "did my edit
+        reach the writer?", and it is most useful long after a client is live — an operator who
+        edits a guideline on day 90 needs it more than one who is setting the client up on day 1.
+      */}
+      <section className="space-y-3">
+        <div>
+          <h2 className="font-display text-base font-semibold text-foreground">
+            What the writer reads
+          </h2>
+          <p className="font-sans text-sm text-muted-foreground">
+            Every standing input feeding this client&apos;s generated content, and whether your
+            latest saves are actually live.
+          </p>
+        </div>
+        <WriterInputsPanel workspaceId={basics.workspaceId} />
+      </section>
     </div>
   )
 }
