@@ -1,9 +1,18 @@
 -- ENG-404 U5 — A47 baseline rulebook: MALAYSIA — Securities Commission Malaysia (MY-SC).
 --
--- PENDING PROD APPLICATION, AND PENDING ANDRE'S APPROVAL (KD10, KD15, KD24).
+-- APPLIED TO PROD 2026-08-25, AND **APPROVED BY ANDRE TEOW** (`pengu`,
+-- 3fdec07a-342e-4511-9313-e7c268d7ec7c) the same day. Malaysia · Securities Commission is live in the operator
+-- dropdown alongside AE-CMA and AE-DFSA.
 --
--- APPLIED IS NOT APPROVED. Every row lands `is_approved = false`, so the jurisdiction dropdown does
--- not offer the SC until the UPDATE at the foot of this file is run deliberately.
+-- The INSERT below still writes `is_approved = false`, which is correct and deliberate: a replay of
+-- this file must not silently re-approve a regime. Approval is the separate UPDATE at the foot, and
+-- it has already been run against prod — re-running this file leaves the existing row approved
+-- because the ON CONFLICT clause does not touch `is_approved`.
+--
+-- Landed: 1 ruleset, 2 required disclaimers, 17 prohibited phrases (19 rules).
+--
+-- ⚠ DATE NOTE: `approved_at` records **2026-08-24** because the database stamps UTC, while this
+-- header uses Andre's local date. Both are the same moment; they are not a discrepancy.
 --
 -- REQUIRES: 20260824_02_compliance_ruleset_release_state.sql (applied to prod 2026-08-24).
 --

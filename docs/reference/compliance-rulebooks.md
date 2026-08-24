@@ -25,6 +25,8 @@ rulebook starts.
 
 ## Status
 
+**Three regimes are approved and selectable as of 2026-08-25: `AE-CMA`, `AE-DFSA`, `MY-SC`.**
+
 Ordering follows **KD17**: the four UAE regimes are drafted and submitted for approval first, because
 the one broken regulated workspace cannot be remapped until its UAE rulebook is approved.
 
@@ -44,14 +46,15 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 | `BH-CBB` | Bahrain | Central Bank of Bahrain | ❌ | — | |
 | `OM-FSA` | Oman | Financial Services Authority | ❌ | — | Flagged in the plan as likely NEEDS-LEGAL |
 | `OM-CBO` | Oman | Central Bank of Oman | ❌ | — | |
-| `MY-SC` | Malaysia | Securities Commission Malaysia | ✅ 2026-08-25 | ⚠ **NEEDS-LEGAL** | 17 phrases + 2 disclaimers, from SC-GL/ADV-2020 **(R1-2025, eff. 1 Nov 2025)** read in full. Both disclaimer wordings are ours, not the SC's |
+| `MY-SC` | Malaysia | Securities Commission Malaysia | ✅ | ✅ **APPROVED + LIVE 2026-08-25** | Approved by Andre Teow. 17 phrases + 2 disclaimers, from SC-GL/ADV-2020 **(R1-2025, eff. 1 Nov 2025)** read in full. ⚠ Both disclaimer wordings are OURS, not the SC's — they ship `warn`, and its NEEDS-LEGAL (1) is still open |
 | `MY-BNM` | Malaysia | Bank Negara Malaysia | ✅ 2026-08-25 | ⚠ **NEEDS-LEGAL** | 16 phrases + 1 disclaimer, from PTD BNM/RH/PD 028-136 ¶13 read in full. Endorsement rules are inferred, not named |
 | `MY-LFSA` | Malaysia (Labuan) | Labuan FSA | ❌ | — | Only when a Labuan client exists |
 | `SG-MAS` | Singapore | Monetary Authority of Singapore | ❌ **BLOCKED** | — | Attempted 2026-08-25 and abandoned: **mas.gov.sg returned a maintenance page on every URL tried**, and Singapore Statutes Online returns 403 to automated fetches. No primary source could be read, so nothing was drafted rather than drafting from summaries |
 
 ## Drafted 2026-08-25 — the openly-published batch (KD24)
 
-Four regimes drafted, **none applied and none approved**. KD24 scoped this batch to regulators that
+Four regimes drafted. **`MY-SC` was applied and approved on 2026-08-25** and has graduated to
+`supabase/migrations/`; the other three remain staged, unapplied and unapproved. KD24 scoped this batch to regulators that
 publish their conduct rules openly enough to ground; Qatar, Kuwait, Oman, the UAE central bank and the
 ADGM gaps still wait for a client or for someone who can retrieve the primary texts.
 
