@@ -49,11 +49,14 @@ const DFSA: Row = {
   regulator_code: 'DFSA',
   regulator_name: 'Dubai Financial Services Authority',
 }
-const SCA: Row = {
-  jurisdiction: 'AE-SCA',
+// The UAE's federal mainland regulator. The Securities and Commodities Authority (SCA) it replaced
+// was dissolved on 1 January 2026, so a fixture named SCA would teach the wrong market structure to
+// whoever reads this file next.
+const CMA: Row = {
+  jurisdiction: 'AE-CMA',
   country_code: 'AE',
-  regulator_code: 'SCA',
-  regulator_name: 'Securities and Commodities Authority',
+  regulator_code: 'CMA',
+  regulator_name: 'Capital Market Authority',
 }
 const MAS: Row = {
   jurisdiction: 'SG-MAS',
@@ -64,13 +67,16 @@ const MAS: Row = {
 
 describe('listSelectableJurisdictionPairs', () => {
   it('groups approved regulators under their country', async () => {
-    const { client } = fakeClient([DFSA, SCA, MAS])
+    const { client } = fakeClient([CMA, DFSA, MAS])
     const pairs = await listSelectableJurisdictionPairs(client)
 
     expect(pairs.map((c) => c.countryName)).toEqual(['Singapore', 'United Arab Emirates'])
     const uae = pairs.find((c) => c.countryCode === 'AE')!
-    expect(uae.regulators.map((r) => r.jurisdictionKey)).toEqual(['AE-DFSA', 'AE-SCA'])
-    expect(uae.regulators[0].regulatorName).toBe('Dubai Financial Services Authority')
+    expect(uae.regulators.map((r) => r.jurisdictionKey)).toEqual(['AE-CMA', 'AE-DFSA'])
+    expect(uae.regulators.map((r) => r.regulatorName)).toEqual([
+      'Capital Market Authority',
+      'Dubai Financial Services Authority',
+    ])
   })
 
   it('asks the database for baseline + current + approved only', async () => {
@@ -89,7 +95,7 @@ describe('listSelectableJurisdictionPairs', () => {
   })
 
   it('skips a row with an incomplete pair rather than emptying the whole dropdown', async () => {
-    const broken: Row = { ...SCA, regulator_name: null }
+    const broken: Row = { ...CMA, regulator_name: null }
     const { client } = fakeClient([DFSA, broken])
     const pairs = await listSelectableJurisdictionPairs(client)
     expect(pairs).toHaveLength(1)
@@ -120,6 +126,44 @@ describe('listSelectableJurisdictionPairs', () => {
     } as never
     await expect(listSelectableJurisdictionPairs(client)).rejects.toThrow(/boom/)
   })
+
+  it('keeps the UAE CMA and the Saudi CMA apart — same acronym, different regulators', () => {
+    // A real trap: the UAE's federal CMA (successor to the SCA since 1 January 2026) and Saudi
+    // Arabia's CMA (under the Capital Market Law) share a code and regulate different markets under
+    // different rulebooks. The COUNTRY prefix in the key is what separates them; keying on the bare
+    // regulator code would merge two regulators into one rulebook.
+    const saudiCma: Row = {
+      jurisdiction: 'SA-CMA',
+      country_code: 'SA',
+      regulator_code: 'CMA',
+      regulator_name: 'Capital Market Authority',
+    }
+    const { client } = fakeClient([CMA, saudiCma])
+    return listSelectableJurisdictionPairs(client).then((pairs) => {
+      expect(pairs.map((c) => c.countryCode)).toEqual(['SA', 'AE'])
+      expect(findPair(pairs, 'AE-CMA')?.country.countryCode).toBe('AE')
+      expect(findPair(pairs, 'SA-CMA')?.country.countryCode).toBe('SA')
+    })
+  })
+
+  it('the UAE free zones are their own regimes — the federal CMA does not cover them', async () => {
+    // DIFC answers to the DFSA and ADGM to the FSRA; neither is regulated by the mainland CMA. So a
+    // UAE country pick must offer all three separately rather than collapsing to one "UAE" rulebook.
+    const fsra: Row = {
+      jurisdiction: 'AE-FSRA',
+      country_code: 'AE',
+      regulator_code: 'FSRA',
+      regulator_name: 'Financial Services Regulatory Authority (ADGM)',
+    }
+    const { client } = fakeClient([CMA, DFSA, fsra])
+    const pairs = await listSelectableJurisdictionPairs(client)
+    expect(pairs).toHaveLength(1)
+    expect(pairs[0].regulators.map((r) => r.jurisdictionKey)).toEqual([
+      'AE-CMA',
+      'AE-DFSA',
+      'AE-FSRA',
+    ])
+  })
 })
 
 describe('findPair', () => {
@@ -140,7 +184,7 @@ describe('findPair', () => {
   it('refuses a key that is not currently selectable', () => {
     // The exact shape of the production breakage: a value that is not an approved rulebook key.
     expect(findPair(pairs, 'United Arab Emirates (UAE) Mainland')).toBeNull()
-    expect(findPair(pairs, 'AE-SCA')).toBeNull()
+    expect(findPair(pairs, 'AE-CMA')).toBeNull()
   })
 })
 

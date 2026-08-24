@@ -2,21 +2,22 @@
 --
 -- ═══ GATE — DO NOT RUN THIS YET ═══
 --
--- This script is blocked on TWO things, in order:
+-- The TARGET IS KNOWN. The affected workspace is a MAINLAND UAE client: its stored regulator reads
+-- "Capital Market Authority (CMA)", which is correct and current — the federal CMA replaced the
+-- Securities and Commodities Authority (SCA) entirely on 1 January 2026. Only its free-text
+-- `jurisdiction` ("United Arab Emirates (UAE) Mainland") is unresolvable. So the remap target is
+-- `AE-CMA`, not DFSA (which regulates DIFC only) and not FSRA (ADGM only) — the federal CMA does not
+-- regulate either free zone, so neither is a near-enough substitute.
 --
---   1. The target regime's rulebook exists AND is approved (KD10, KD15, KD17). Until then there is
---      no correct value to remap TO, and remapping to a neighbouring regime because it happens to
---      be approved would point a real client at rules it does not answer to. That is worse than the
---      current state: today the gate refuses with a readable error naming the problem; a wrong
---      remap would let content through against the wrong rulebook, silently.
+-- This script is therefore blocked on ONE thing:
 --
---   2. Andre confirms WHICH regime that client actually answers to. The stored value reads
---      "United Arab Emirates (UAE) Mainland", which suggests the SCA/CBUAE mainland regime rather
---      than DFSA (DIFC) or FSRA (ADGM) — but "suggests" is not "is", and this is the one place in
---      this plan where a guess has a regulator on the other end of it. KD17 settles the sequencing:
---      the UAE regimes are drafted and approved FIRST, precisely so this remap has a correct target.
+--   The `AE-CMA` rulebook exists AND is approved (KD10, KD15, KD17). It is not drafted yet. Until it
+--   is, there is no correct value to remap TO — and remapping to a neighbouring regime because it
+--   happens to be approved would point a real client at rules it does not answer to. That is worse
+--   than the current state: today the gate refuses with a readable error naming the problem; a wrong
+--   remap would let content through against the wrong rulebook, silently.
 --
--- Until both hold, the affected workspace keeps refusing with the typed `ruleset_missing` gate error
+-- Until it holds, the affected workspace keeps refusing with the typed `ruleset_missing` gate error
 -- ("This client is set to …, which has no approved rulebook"). That is the designed interim.
 --
 -- ═══ WHY A SCRIPT AND NOT A UI EDIT ═══
@@ -61,13 +62,13 @@ ORDER BY w.name;
 -- not fire — but that was true on one day, and this file may be run on another. Re-check.
 
 -- UPDATE public.compliance_workspace_config c
---    SET jurisdiction = '<APPROVED_RULESET_KEY>',          -- e.g. 'AE-SCA'
+--    SET jurisdiction = '<APPROVED_RULESET_KEY>',          -- 'AE-CMA' for the known mainland client
 --        regulator    = r.regulator_name,
 --        settings     = jsonb_set(
 --                         coalesce(c.settings, '{}'::jsonb),
 --                         '{jurisdiction_display}',
 --                         jsonb_build_object(
---                           'countryName',   '<COUNTRY_DISPLAY_NAME>',   -- e.g. 'United Arab Emirates'
+--                           'countryName',   '<COUNTRY_DISPLAY_NAME>',   -- 'United Arab Emirates'
 --                           'regulatorName', r.regulator_name
 --                         )
 --                       ),

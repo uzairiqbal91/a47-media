@@ -32,9 +32,9 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 |---|---|---|---|---|---|
 | `AE-DFSA` | UAE (DIFC) | Dubai Financial Services Authority | ✅ | ✅ **applied to prod 2026-08-24, awaiting approval** | Superseded the 2026-06-19 placeholder (now `is_current = false`) |
 | `AE-FSRA` | UAE (ADGM) | Financial Services Regulatory Authority | ✅ | ❌ **NEEDS-LEGAL** | Status disclosure wording unread; source version not current |
-| `AE-SCA` | UAE (mainland) | Securities and Commodities Authority | ❌ | — | Not drafted — see "Not yet drafted" |
+| `AE-CMA` | UAE (mainland) | Capital Market Authority | ❌ | — | **Highest priority.** Successor to the SCA; the broken client's regime |
 | `AE-CBUAE` | UAE | Central Bank of the UAE | ❌ | — | Not drafted — see "Not yet drafted" |
-| `SA-CMA` | Saudi Arabia | Capital Market Authority | ❌ | — | |
+| `SA-CMA` | Saudi Arabia | Capital Market Authority (Saudi) | ❌ | — | ⚠ A DIFFERENT regulator from `AE-CMA` — see "Two CMAs" |
 | `SA-SAMA` | Saudi Arabia | Saudi Central Bank | ❌ | — | |
 | `QA-QFMA` | Qatar | Qatar Financial Markets Authority | ❌ | — | |
 | `QA-QCB` | Qatar | Qatar Central Bank | ❌ | — | Flagged in the plan as likely NEEDS-LEGAL |
@@ -48,6 +48,49 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 | `MY-BNM` | Malaysia | Bank Negara Malaysia | ❌ | — | |
 | `MY-LFSA` | Malaysia (Labuan) | Labuan FSA | ❌ | — | Only when a Labuan client exists |
 | `SG-MAS` | Singapore | Monetary Authority of Singapore | ❌ | — | |
+
+## Market structure — the two things a drafter gets wrong
+
+### The UAE is a split jurisdiction; Saudi Arabia is not
+
+The UAE runs **two independent financial free zones with their own legal codes**, plus the federal
+mainland. Three separate rulebooks, and none of them substitutes for another:
+
+| Where | Regulator | Key |
+|---|---|---|
+| DIFC (Dubai International Financial Centre) | DFSA | `AE-DFSA` |
+| ADGM (Abu Dhabi Global Market) | FSRA | `AE-FSRA` |
+| Mainland — the DFM and ADX markets | CMA (federal) | `AE-CMA` |
+
+**The federal CMA does not regulate DIFC or ADGM.** They are independent free zones. A mainland
+rulebook applied to a DIFC client would be the wrong rulebook, not a stricter one.
+
+Saudi Arabia is the opposite shape: **one unified civil-law financial jurisdiction, no free zones.**
+Every institution nationwide answers to two federal regulators — **SAMA** (the central bank) and the
+**Saudi CMA**, an independent securities regulator under the Capital Market Law, which oversees the
+Saudi Exchange (Tadawul), asset managers, funds and brokerages. So Saudi needs two rulebooks, not
+one per zone.
+
+### The SCA no longer exists
+
+On **1 January 2026** the UAE federal government dissolved the **Securities and Commodities
+Authority (SCA)** and replaced it entirely with the **Capital Market Authority (CMA)**.
+
+This matters in three places, and it is why the mainland key is `AE-CMA` and not `AE-SCA`:
+
+1. Most published commentary, and the 2023 promotion decisions themselves, are written in the SCA's
+   name. They are the inherited instrument lineage, not a different regulator — but a drafter
+   reading them will find no "CMA" anywhere and may conclude the source is wrong.
+2. The one regulated workspace in production carries `regulator = 'Capital Market Authority (CMA)'`,
+   which is **correct and current**. Only its free-text `jurisdiction` is unresolvable.
+3. Anything still referring to `AE-SCA` predates this correction.
+
+### Two CMAs
+
+`AE-CMA` (UAE, federal, successor to the SCA) and `SA-CMA` (Saudi Arabia, under the Capital Market
+Law) share an acronym and are **different regulators with different rulebooks**. The country prefix
+in the key is what keeps them apart; never key a rulebook on the bare regulator code, and never let a
+search for "CMA promotion rules" return one and get used for the other.
 
 ## Sources read
 
@@ -92,21 +135,27 @@ year and at least five years' data where available, which DIFC COB 3.2.6 does no
 
 ## Not yet drafted
 
-`AE-SCA` (mainland UAE) and `AE-CBUAE` complete the UAE batch KD17 puts first, and neither could be
+`AE-CMA` (mainland UAE) and `AE-CBUAE` complete the UAE batch KD17 puts first, and neither could be
 drafted from a primary source in this pass:
 
-- **SCA.** The governing instruments are the Promotion and Introduction Regulations under SCA Board
-  Decision No. 13 of 2021, as amended by Decisions 02/RM, 03/RM and 04/RM of 2023. Law-firm
-  summaries describe the content requirements (promotions must not be misleading and must disclose
+- **CMA (mainland UAE).** The governing instruments are the Promotion and Introduction Regulations
+  under Board Decision No. 13 of 2021, as amended by Decisions 02/RM, 03/RM and 04/RM of 2023 — all
+  issued in the SCA's name, and inherited by the CMA on its 1 January 2026 succession. Law-firm
+  summaries describe the content requirements (promotions must not be misleading, and must disclose
   investment risk), but a summary is not a source to draft a regulated client's rulebook from. The
-  decision texts themselves need retrieving from the SCA.
+  decision texts themselves need retrieving, and the drafter should confirm what the CMA has
+  re-issued or amended under its own name since the succession rather than assuming the 2023 texts
+  carried over unchanged.
 - **CBUAE.** The Consumer Protection Regulation (2020) and Consumer Protection Standards (2021)
   cover disclosure, fair treatment and the promotion of financial products, and mandate Arabic and
   English disclosure. `rulebook.centralbank.ae` refused automated access.
 
 This is the one place in ENG-404 where a guess has a regulator on the other end of it, so neither is
-drafted from inference. **The remap of the broken regulated workspace is blocked on the mainland
-rulebook** (KD17), which makes SCA the highest-value next item in this workstream.
+drafted from inference.
+
+**`AE-CMA` is the highest-value item left in this workstream.** The one broken regulated workspace
+is a mainland client — its stored regulator, "Capital Market Authority (CMA)", is correct and
+current — so its remap (KD17) is blocked on this one rulebook and nothing else.
 
 ## Conventions a new seed must follow
 
