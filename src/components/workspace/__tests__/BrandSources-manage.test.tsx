@@ -74,45 +74,28 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('BrandSources management (U6)', () => {
-  it('offers website instead of YouTube and sends a browser-free website ingest request', async () => {
-    const calls: Array<{ url: string; method: string; body?: unknown }> = []
-    global.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-      const requestUrl = String(url)
-      const method = init?.method ?? 'GET'
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined
-      calls.push({ url: requestUrl, method, body })
-
-      if (method === 'GET' && requestUrl.endsWith('/brand-kit')) {
+  it('no longer offers Website — that field moved to Basics (ENG-404 R16) — and never offered YouTube', async () => {
+    // Rewritten, not deleted: this case used to prove Website was offered HERE and that its ingest
+    // was browser-free. The field moved to the Basics step so a client's URL is typed once and both
+    // the colours ingest and the fact research read the same value; two boxes for one URL is how
+    // they end up pointing at different sites. The browser-free-ingest half of the old assertion
+    // moved with it, to OnboardingBasicsStep.test.tsx.
+    global.fetch = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/brand-kit')) {
         return new Response(JSON.stringify({ brandKit: { id: 'kit-1' } }), { status: 200 })
-      }
-      if (method === 'POST' && requestUrl === '/api/brand-kits/kit-1/ingest') {
-        return new Response(
-          JSON.stringify({ ingestRunId: 'run-web', sourceType: 'website', status: 'completed', itemCount: 2 }),
-          { status: 200 },
-        )
       }
       return new Response(JSON.stringify({ assets: [], runs: [], visualIdentity: null }), { status: 200 })
     }) as unknown as typeof fetch
 
     render(<BrandSources workspaceId={WS} />)
     expect(screen.queryByRole('button', { name: 'YouTube' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Website' }))
-    fireEvent.change(screen.getByPlaceholderText('https://clientwebsite.com'), {
-      target: { value: 'https://example.com' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Add source' }))
-
-    await waitFor(() =>
-      expect(
-        calls.some(
-          (call) =>
-            call.url === '/api/brand-kits/kit-1/ingest' &&
-            JSON.stringify(call.body) ===
-              JSON.stringify({ sourceType: 'website', sourceRef: 'https://example.com' }),
-        ),
-      ).toBe(true),
-    )
-    expect(calls.some((call) => call.url.includes('/ingest-runs/reconcile'))).toBe(false)
+    expect(screen.queryByRole('button', { name: 'Website' })).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('https://clientwebsite.com')).not.toBeInTheDocument()
+    // Instagram is untouched — the source picker still works for the channels that stayed.
+    expect(screen.getByRole('button', { name: 'Instagram' })).toBeInTheDocument()
+    expect(
+      screen.getByPlaceholderText('@handle or instagram.com/handle'),
+    ).toBeInTheDocument()
   })
 
   it('shows website colours separately from the image-derived palette', async () => {

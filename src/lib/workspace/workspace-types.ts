@@ -98,6 +98,13 @@ export interface WorkspaceRow {
   // Content language (ISO code, e.g. 'ms', 'en'); captured in the onboarding basics step and
   // injected into the agent prompt (O7). Grandfathered rows stay null (agent unchanged).
   content_language: string | null
+  // ENG-404 — the MENU of languages this workspace's pieces may be written in (R1/R2). NULL for a
+  // workspace whose language was never set: that is directive-free, NOT English. `content_language`
+  // above keeps its meaning as the MAIN language and must be a member of this menu.
+  content_languages: string[] | null
+  // ENG-404 R16/KD9 — the client's website, owned by the Basics step. Read by the brand-kit colours
+  // ingest and the company-fact research. Server-managed, like the two columns above it.
+  website_url: string | null
 }
 
 // ─── API Input Types ───

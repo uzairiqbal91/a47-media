@@ -65,6 +65,10 @@ export interface OnboardingFlowProps {
   basics: {
     workspaceId: string
     initialContentLanguage: string | null
+    /** ENG-404 — the language MENU; null for a workspace whose language was never set. */
+    initialContentLanguages: string[] | null
+    /** ENG-404 R16 — the client website, moved up from the Sources step. */
+    initialWebsiteUrl: string | null
     initialRegulated: boolean
     initialJurisdiction: string | null
     initialRegulator: string | null
@@ -237,7 +241,7 @@ export function OnboardingFlow({
       <OnboardingSection
         index={1}
         title="Basics"
-        description="The language the agent writes in, and whether this client is regulated."
+        description="The languages the agent writes in, the client's website, and whether this client is regulated."
       >
         <OnboardingBasicsStep {...basics} />
       </OnboardingSection>
@@ -245,7 +249,7 @@ export function OnboardingFlow({
       <OnboardingSection
         index={2}
         title="Sources"
-        description="Scrape the client's own channels — Instagram, YouTube, website — for their real voice and imagery."
+        description="Scrape the client's own social channels — Instagram, YouTube — for their real voice and imagery. Their website lives in Basics."
       >
         <BrandSources workspaceId={basics.workspaceId} />
       </OnboardingSection>

@@ -139,6 +139,8 @@ function flowProps(
     basics: {
       workspaceId: 'workspace-1',
       initialContentLanguage: 'en',
+      initialContentLanguages: ['en'],
+      initialWebsiteUrl: null,
       initialRegulated: false,
       initialJurisdiction: null,
       initialRegulator: null,

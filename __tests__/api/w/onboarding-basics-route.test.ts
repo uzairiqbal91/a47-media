@@ -131,4 +131,98 @@ describe('POST /api/w/[workspaceId]/onboarding-basics', () => {
     expect(res.status).toBe(200)
     expect(saveComplianceConfig).not.toHaveBeenCalled()
   })
+
+  // ─── ENG-404 U2 — the language MENU, the main language, and the website ───
+
+  it('writes the menu with English pinned, even when the caller omits it (R2)', async () => {
+    const res = await POST(
+      req({ content_language: 'ms', content_languages: ['ms'], regulated: false }),
+      PARAMS,
+    )
+    expect(res.status).toBe(200)
+    expect(langUpdate).toMatchObject({ content_language: 'ms', content_languages: ['en', 'ms'] })
+    expect(await res.json()).toMatchObject({ content_languages: ['en', 'ms'] })
+  })
+
+  it('rejects a main language outside the menu server-side (R4)', async () => {
+    const res = await POST(
+      req({ content_language: 'ar', content_languages: ['en', 'ms'], regulated: false }),
+      PARAMS,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).detail).toMatch(/must be one of the selected languages/)
+    expect(langUpdate).toBeNull()
+  })
+
+  it('rejects a language that is not on the offered list', async () => {
+    const res = await POST(
+      req({ content_language: 'en', content_languages: ['en', 'kl'], regulated: false }),
+      PARAMS,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).detail).toMatch(/Unknown language "kl"/)
+  })
+
+  it('clearing the main language clears the menu too — back to the directive-free state (R4)', async () => {
+    const res = await POST(req({ content_language: null, regulated: false }), PARAMS)
+    expect(res.status).toBe(200)
+    expect(langUpdate).toMatchObject({ content_language: null, content_languages: null })
+  })
+
+  it('stores a website typed as a bare host (R16)', async () => {
+    const res = await POST(
+      req({ content_language: 'en', website_url: 'clientsite.com', regulated: false }),
+      PARAMS,
+    )
+    expect(res.status).toBe(200)
+    expect(langUpdate).toMatchObject({ website_url: 'https://clientsite.com/' })
+  })
+
+  it('a save that does not mention the website leaves the stored one alone', async () => {
+    // The failure this pins: a language-only save silently wiping the client's website.
+    const res = await POST(req({ content_language: 'en', regulated: false }), PARAMS)
+    expect(res.status).toBe(200)
+    expect(langUpdate).not.toHaveProperty('website_url')
+  })
+
+  it('an explicit null website clears the column', async () => {
+    const res = await POST(
+      req({ content_language: 'en', website_url: null, regulated: false }),
+      PARAMS,
+    )
+    expect(res.status).toBe(200)
+    expect(langUpdate).toMatchObject({ website_url: null })
+  })
+
+  it('rejects a non-fetchable website scheme before it reaches the column', async () => {
+    const res = await POST(
+      req({ content_language: 'en', website_url: 'javascript:alert(1)', regulated: false }),
+      PARAMS,
+    )
+    expect(res.status).toBe(400)
+    expect((await res.json()).detail).toMatch(/http:\/\/ or https:\/\//)
+    expect(langUpdate).toBeNull()
+  })
+
+  it('an onboarded workspace can still edit its basics (R26) — the route has no onboarding gate', async () => {
+    vi.mocked(createStaffWorkspaceSession).mockResolvedValue({
+      ok: true,
+      workspace: { id: WS, name: 'c', onboarding_status: 'onboarded' } as never,
+      client: sessionClient() as never,
+      workspaceId: WS,
+    })
+    const res = await POST(
+      req({ content_language: 'en', content_languages: ['en'], regulated: false }),
+      PARAMS,
+    )
+    expect(res.status).toBe(200)
+    expect(langUpdate).toMatchObject({ content_language: 'en', content_languages: ['en'] })
+  })
+
+  it('a non-staff caller is refused', async () => {
+    vi.mocked(createStaffWorkspaceSession).mockResolvedValue({ ok: false, reason: 'not_staff' })
+    const res = await POST(req({ content_language: 'en', regulated: false }), PARAMS)
+    expect(res.status).toBe(403)
+    expect(langUpdate).toBeNull()
+  })
 })
