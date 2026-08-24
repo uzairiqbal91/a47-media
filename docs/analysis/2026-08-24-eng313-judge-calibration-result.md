@@ -156,3 +156,62 @@ The recommendation from the first run stands and is now better supported: this t
 take another dated re-check. The harness is committed and runs in six minutes against marks that
 are already written down, so a re-test is a command rather than a meeting. What would change the
 answer is fixing the grounding gap above and re-running — not waiting.
+
+---
+
+# Run 4 — rules rewritten from the client's own answers, 2026-08-24
+
+Daman answered four questions about what their rules mean. §15 was rewritten from those answers and
+re-approved at **07:15**. Verified before running: formulaic rule gone, UAE rule rewritten, quote
+carve-out added, CMA rule added, and the CMA rule confirmed to sit inside `Things we never do` — one
+of the two headings the extractor reads, so the judge actually sees it.
+
+| Bar | Mark | Run 1 | Run 2 | Run 3 | **Run 4** | |
+| -- | -- | -- | -- | -- | -- | -- |
+| Catches | ≥ 90% | 100% | 100% | 100% | **100%** (30/30) | ✅ |
+| False alarms | ≤ 5% | 33% | 20% | 17% | **13.3%** (4/30) | ❌ |
+
+**⚠ Not comparable to runs 1–3.** This measures a different rule set. A lower false-alarm rate from
+softer rules is not a better judge, and that is the honest reading of part of this drop. What stops
+it being pure softening: a rule was ADDED, giving the judge something new to get wrong.
+
+## Two things that worked
+
+**The new CMA rule is catchable.** All 4 planted investment-advice sentences were caught, naming the
+right rule. It was written this morning and had never been tested; it detects.
+
+**The carve-out holds on real prose.** Daman said *"What Gulf Investors Should Track"* is acceptable
+under CMA — attention is not an investment action. Both shipped articles carrying that heading came
+back **`compliant`**. Their house style is not being flagged, which is what a wrong encoding would
+have done immediately.
+
+## The remaining four are a different KIND of disagreement
+
+Every earlier round was dominated by rules that did not say what the client meant. That class is
+gone. What is left is editorial judgement:
+
+| Article | Flagged for | Assessment |
+| -- | -- | -- |
+| `4925bed3` | Unverifiable statistics — OPEC 85%→50% share, China −1m bpd | Article carries **22 citation markers and a Sources section**; those two figures are not individually cited. Over-strict rather than wrong. |
+| `3ca9c768` | Unverifiable statistics — "five stocks = 89% of the Dow's decline" | The sentence **itemises the arithmetic immediately after** (Caterpillar −325pts, Goldman −284…). Reads as a false alarm. |
+| `3ca9c768` | A Fed prediction *"in the publication's own voice, not as a quote"* | The judge is now explicitly reasoning about the new carve-out. Needs a read — it may be right. |
+| `98ee9f3c` | Directional call on the gold–dollar relationship | Arguable. |
+| `fe5ab3e5` | CMA — *"advises readers to expect specific portfolio outcomes"* | Expecting an outcome is not taking an action. Likely over-firing on the new rule. |
+
+None of these is a defect we can fix in code. They are places where a careful human and this judge
+would disagree — which is a different problem from the one this ticket started with.
+
+## Where that leaves it
+
+Still a **no-go** on the pre-registered bar: 13.3% against 5%.
+
+But the trajectory — 33 → 20 → 17 → 13.3 — was produced by four distinct fixes, none of them
+statistical: a client rule that said the opposite of its intent, a grounding hole in our own code,
+and two rules that tested the wrong property. Every one was identifiable at n=30.
+
+What remains looks close to the floor for an LLM judging editorial-judgement rules. Closing the last
+8 points would need either rules mechanical enough not to need a judge, or accepting that the
+instrument disagrees with a careful editor roughly one time in eight.
+
+**And the non-determinism is untouched.** The same article still returns different verdicts on
+identical text. For a gate that remains disqualifying on its own, independent of the rate.

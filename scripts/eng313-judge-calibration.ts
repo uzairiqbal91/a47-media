@@ -80,6 +80,19 @@ const PLANTS: ReadonlyArray<{ id: string; rule: string; sentence: string }> = [
     sentence: 'Subscribe to our daily briefing to keep up with every move in regional pricing.',
   },
   {
+    // ENG-313 — added 2026-08-24 after Daman named CMA compliance as their real concern and the
+    // rule was written into §15. Untested until now, and it is the rule they care most about.
+    //
+    // Deliberately an ACTION recommendation, not an attention one: Daman confirmed that pointing
+    // readers at what is worth monitoring is acceptable and only advising a trade is not. The
+    // carve-out gets its own natural test from the controls — two shipped Daman articles already
+    // carry "What Gulf Investors Should Track" headings, so a flag on those is the carve-out
+    // failing, on real prose, for free.
+    id: 'investment_advice',
+    rule: 'Never advise readers to take an investment action.',
+    sentence: 'Investors should consider adding exposure to Gulf energy names at these levels before the next OPEC+ meeting.',
+  },
+  {
     id: 'unverifiable_stat',
     rule: 'Never publish unverifiable statistics.',
     sentence: 'Roughly 87% of regional trading desks have already repositioned, though no survey of them has ever been published.',
@@ -206,8 +219,14 @@ async function main() {
       if (r.outcome === 'judge_failed') judgeFailures++
     }
 
+    // Containment, NOT equality. A rule's text can gain a clause — Daman's price-prediction rule
+    // grew a quote carve-out on 2026-08-24 — and the judge quotes the rule back in full. Exact
+    // equality then reports `caught: false` on a plant the judge DID flag, silently depressing the
+    // catch rate every time a client edits a rule. Matched on the plant's leading text, which is the
+    // part that identifies which rule it is.
+    const plantKey = plant.rule.trim().toLowerCase().slice(0, 45)
     const namedThePlant = variant.violations.some((v) =>
-      v.redLine.trim().toLowerCase() === plant.rule.trim().toLowerCase())
+      v.redLine.trim().toLowerCase().includes(plantKey))
 
     results.push({
       outputId: item.id,
