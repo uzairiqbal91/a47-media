@@ -15,7 +15,7 @@ import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
-import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import { workspaceLanguageDirective } from '@/lib/i18n/resolve-generation-language'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import {
   formatAppliedRulesForPrompt,
@@ -230,15 +230,16 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - Call remember_desk_habit when the operator asks you to remember a working habit. Never say you cannot remember between conversations.
 - Call complete_task when you've finished all requested work`)
 
-  // 1a. Content language (O7) — the language the agent WRITES this client's content in. Captured in
-  //     the onboarding Basics step. Grandfathered clients leave this null → no directive, agent
-  //     behaviour unchanged. Placed high in the prompt so it governs every generated piece.
-  const contentLanguage = workspace.content_language
-  if (contentLanguage && contentLanguage.trim()) {
-    const langName = CONTENT_LANGUAGE_NAMES[contentLanguage] ?? contentLanguage
-    sections.push(`## Content language — WRITE IN ${langName.toUpperCase()}
-
-Every piece you generate for this client — scripts, captions, headlines, body copy — MUST be written in ${langName} (${contentLanguage}). This is the client's audience language. Only write in another language if the operator explicitly asks for it for a specific piece.`)
+  // 1a. Content language (O7 · ENG-404 U3) — the languages the agent may WRITE this client's
+  //     content in. Captured in the onboarding Basics step. Grandfathered clients leave this null →
+  //     NO directive at all, prompt byte-identical to before. Placed high so it governs every piece.
+  //
+  //     The text comes from `workspaceLanguageDirective`, which also owns the multi-language shape:
+  //     one language per piece, pipeline pieces in the main language, chat pieces in English unless
+  //     the operator names another, and an announce rule when there is more than one to choose from.
+  const languageDirective = workspaceLanguageDirective(workspace)
+  if (languageDirective) {
+    sections.push(languageDirective)
   }
 
   // 1b. Avatar Studio capability — tell the agent which preset avatars + voices it can

@@ -22,6 +22,7 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
+import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
 import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import {
@@ -1658,6 +1659,20 @@ async function executeGenerateFullPipeline(
     return { success: false, error: 'No House Lens configured for this workspace' }
   }
 
+  // ENG-404 U3 (R3, R28) — resolve the piece's ONE language server-side before the run exists.
+  //
+  // Chat origin: English unless the operator named an allowed language (KD2). An unknown code, or a
+  // known one outside this client's menu, is refused HERE with a message naming what is allowed —
+  // the model never gets to decide the language by writing it into the prompt text.
+  const pipelineLanguage = resolveGenerationLanguage({
+    origin: 'chat',
+    workspace: scoped.workspace,
+    requested: typeof args.language === 'string' ? args.language : null,
+  })
+  if (!pipelineLanguage.ok) {
+    return { success: false, error: pipelineLanguage.error }
+  }
+
   // Run full pipeline via orchestrator
   const prepResult = await prepareRun(
     {
@@ -1669,6 +1684,7 @@ async function executeGenerateFullPipeline(
       clientWorkspaceId: workspaceId,
       conversationId: conversationId ?? undefined,
       adHocReferences,
+      language: pipelineLanguage.language,
     },
     serviceClient
   )
@@ -2749,6 +2765,18 @@ async function executeGenerateVideo(
   const prompt = args.prompt != null ? String(args.prompt).trim() : ''
   if (!prompt) return { success: false, error: 'prompt is required' }
 
+  // ENG-404 U3 (R3, R28) — refuse a disallowed language BEFORE routing, the brand-kit read, the
+  // route-decision row, or any credit-bearing submit. Nothing has been created at this line, so a
+  // rejected language costs nothing and the operator gets the allowed list back immediately.
+  const videoLanguage = resolveGenerationLanguage({
+    origin: 'chat',
+    workspace: scoped.workspace,
+    requested: typeof args.language === 'string' ? args.language : null,
+  })
+  if (!videoLanguage.ok) {
+    return { success: false, error: videoLanguage.error }
+  }
+
   // #provenance: when the agent passes the research article_id, the produced video cites its sources
   // (WHICH). WHETHER the piece expects sources is decided by server-side turn state (U10 / R21), so an
   // omitted article_id in a research turn can't force a source-less "creative" video.
@@ -2875,7 +2903,11 @@ async function executeGenerateVideo(
   if (decision.route === 'multi_scene') {
     // U5: generate a storyboard the operator reviews BEFORE the credit-expensive render. This spends
     // nothing and renders nothing — it persists a `pending_review` feed item and stops (R4).
-    const contentLanguage = scoped.workspace.content_language ?? 'en'
+    // ENG-404 U3 / KTD2 — a chat-origin video is ENGLISH by default, exactly like every other
+    // chat-origin piece. This used to read `content_language ?? 'en'`, which made video the one
+    // format that silently followed the client's MAIN language while the operator was speaking
+    // English — one rule for all piece types is the settled decision (KD2).
+    const contentLanguage = videoLanguage.language
     let sections
     try {
       const built = await buildAgentStoryboard({
@@ -2986,6 +3018,11 @@ async function executeGenerateVideo(
     sources: provSources,
     researchDerived,
     contentClass,
+    // ENG-404 U3 (R3) — every generated piece carries exactly one language, video included. A
+    // single-scene clip is silent today (narration needs the server-side stitch), so this records
+    // what the piece IS rather than steering a voice — which is the point: the feed and the panel
+    // must be able to say what language a piece is in without inferring it from the format.
+    language: videoLanguage.language,
   })
   if (scene.status !== 202) {
     await finalizeRouteOutcome('single_scene', 'failed')

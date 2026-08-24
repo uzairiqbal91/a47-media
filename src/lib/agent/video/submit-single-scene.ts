@@ -58,6 +58,8 @@ export interface SubmitSingleSceneInput {
   researchDerived?: boolean
   /** Internal content class (U5 / R18) — forwarded to the media bridge onto the content_outputs row. */
   contentClass?: ContentClass | null
+  /** ENG-404 U3 (R3) — the resolved language for this piece; recorded on the feed row. */
+  language?: string | null
 }
 
 export interface SubmitSingleSceneResult {
@@ -66,7 +68,7 @@ export interface SubmitSingleSceneResult {
 }
 
 export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<SubmitSingleSceneResult> {
-  const { serviceClient, workspaceId, actorUserId, prompt, aspectRatio, visualStyle, conversationId, sources, researchDerived, contentClass } = input
+  const { serviceClient, workspaceId, actorUserId, prompt, aspectRatio, visualStyle, conversationId, sources, researchDerived, contentClass, language } = input
 
   const cleanPrompt = prompt?.trim() ?? ''
   if (!cleanPrompt) return { status: 400, body: { error: 'A prompt is required to generate a scene.' } }
@@ -204,6 +206,7 @@ export async function submitSingleScene(input: SubmitSingleSceneInput): Promise<
         sources,
         researchDerived,
         contentClass,
+        language,
       })
     } catch (bridgeErr) {
       console.error('[submitSingleScene] feed link failed:', bridgeErr instanceof Error ? bridgeErr.message : bridgeErr)

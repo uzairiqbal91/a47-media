@@ -1,3 +1,4 @@
+import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
@@ -748,6 +749,31 @@ async function prepareInputFromArgs(
     adHocReferences = checked.refs.map((reference) => `${reference.bucket}/${reference.path}`)
   }
 
+  // ─── ENG-404 U3 (R3, R28) — the piece's ONE language, resolved server-side ───
+  //
+  // THIS is the path production chat takes for `generate_full_pipeline` (the tool is
+  // `external_effect`, so `agent-tool-adapters.ts` routes it here rather than to the legacy
+  // executor). The legacy executor resolves the same way; a field present on one construction site
+  // and absent on the other is exactly how craft direction went missing before.
+  //
+  // Chat origin → English unless the operator named a language this client allows (KD2). A refused
+  // language throws here, before the run row exists, with the allowed list in the message.
+  let language: string | undefined
+  if (canQuery) {
+    const { data: workspace } = await client
+      .from('client_workspaces')
+      .select('content_language, content_languages')
+      .eq('id', context.workspaceId)
+      .maybeSingle()
+    const resolved = resolveGenerationLanguage({
+      origin: 'chat',
+      workspace: (workspace ?? {}) as { content_language?: string | null; content_languages?: string[] | null },
+      requested: typeof args.language === 'string' ? args.language : null,
+    })
+    if (!resolved.ok) throw new Error(resolved.error)
+    language = resolved.language
+  }
+
   return {
     publisherId: context.actorUserId,
     lensId,
@@ -757,6 +783,7 @@ async function prepareInputFromArgs(
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
     adHocReferences,
+    language,
     client,
     context,
     articleIdRescue: article.articleIdRescue,

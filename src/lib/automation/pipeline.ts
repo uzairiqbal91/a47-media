@@ -31,6 +31,7 @@ import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
+import { resolveRunLanguage, type RunLanguageRow } from '@/lib/i18n/resolve-run-language'
 import {
   normalizeSources,
   appendFootnoteToTextContent,
@@ -752,6 +753,9 @@ export async function generateContentForRun(
       ),
       news!runs_news_id_fkey (
         id, title, search_keyword, summary, deep_research_article, image_scrape_url, sources, source_type
+      ),
+      client_workspaces!runs_client_workspace_id_fkey (
+        content_language, content_languages
       )
     `)
     .eq('id', runId)
@@ -2376,6 +2380,19 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.writing_rule_status = writingRuleStatus
     insertPayload.writing_rule_check = writingRuleCheck ?? null
   }
+
+  // ─── ENG-404 U3 — the piece's LANGUAGE, recorded at creation (R3, R28) ───
+  //
+  // One language per piece, written where the piece is written. Before this, nothing on this path
+  // recorded a language at all and compliance intake stamped `'en'` onto every regulated piece
+  // seconds later — which is how a Malay client's regulated articles were all filed as English.
+  //
+  // `resolveRunLanguage` prefers what the caller stamped on the run (chat callers resolve their own
+  // language, including an explicit operator choice) and otherwise derives it from the workspace,
+  // with chat-vs-pipeline origin taken from server-owned run state. `null` — a run with no client
+  // workspace — leaves the key absent, exactly as today.
+  const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
+  if (recordedLanguage) insertPayload.language = recordedLanguage
 
   // Insert content output.
   //

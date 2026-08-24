@@ -65,10 +65,27 @@ export interface PrepareRunInput {
    * `{bucket}/{path}` strings ALREADY validated against `clientWorkspaceId` by the caller
    * (`resolveWorkspaceReferences`). Stamped onto `runs.metadata.ad_hoc_references` — the render
    * context is rebuilt from the run by `runId`, so an in-memory param would be dropped; the run
-   * row is the carriage. The read side re-validates (`sanitizeAdHocReferencePaths`) because
-   * `runs.metadata` is client-writable under `runs_update_own` RLS.
+   * row is the carriage. The read side still re-validates (`sanitizeAdHocReferencePaths`) —
+   * defence in depth, kept deliberately.
+   *
+   * (This comment used to say `runs.metadata` is client-writable under `runs_update_own`. It is
+   * not, any more: the run-generation-context guard rejects a non-service write to `metadata` with
+   * 42501, on INSERT as well as UPDATE — see `__tests__/integration/runs-generation-context-guard.test.ts`.
+   * The re-validation stays regardless; a second check on a prompt-reaching value is cheap.)
    */
   adHocReferences?: string[]
+  /**
+   * ENG-404 U3 (R3, R28) — the ONE language this piece is written in, already resolved by the
+   * caller through `resolveGenerationLanguage` (the caller is the only party that knows whether
+   * this run is chat- or pipeline-origin). Stamped onto `runs.metadata.language`, which is
+   * server-managed — a forged client write to `runs.metadata` is refused with 42501, pinned by
+   * `runs-generation-context-guard.test.ts`. The writer seam reads it back and records it on
+   * `content_outputs.language`.
+   *
+   * Absent means "the caller did not resolve one": the writer seam then derives it from the
+   * workspace, so no path is left recording a language nobody chose.
+   */
+  language?: string
 }
 
 export interface RunGenerationContext {
@@ -390,6 +407,7 @@ export async function prepareRun(
     clientWorkspaceId,
     conversationId,
     adHocReferences,
+    language,
   } = input
 
   // If automation-scoped, clean up stale runs and check for in-progress
@@ -594,6 +612,10 @@ export async function prepareRun(
   const metadata: Record<string, unknown> = { generation_context: generationContext }
   if (formatIntent) metadata.format_intent = formatIntent
   if (adHocReferences && adHocReferences.length > 0) metadata.ad_hoc_references = adHocReferences
+  // ENG-404 U3 — the resolved language rides the same server-managed metadata seam as the format
+  // intent, for the same reason: the writer seam rebuilds its context from the run by runId, so an
+  // in-memory parameter would not survive the durable step boundary.
+  if (language) metadata.language = language
   runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client
