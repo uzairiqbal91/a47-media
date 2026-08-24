@@ -310,4 +310,105 @@ describe('finalize carousel QA gate', () => {
       },
     })
   })
+
+  it('prefers render-carousel checkpoint QA when carousel_copy has no qa_snapshot', async () => {
+    const checkpointQa = {
+      status: 'pass' as const,
+      renderedCount: 4,
+      expectedCount: 4,
+      reasonCodes: [] as string[],
+      safeSummary: 'All 4 slides rendered and passed QA.',
+    }
+    const updates: Record<string, unknown>[] = []
+    const selectBuilder = {
+      eq: vi.fn(() => selectBuilder),
+      single: vi.fn(async () => ({
+        data: {
+          content: { headline: 'AI carousel' },
+          carousel_copy: {
+            slides: [
+              { content: { headline: 'Slide one' } },
+              { content: { headline: 'Slide two' } },
+              { content: { headline: 'Slide three' } },
+              { content: { headline: 'Slide four' } },
+            ],
+          },
+          review_status: 'draft',
+          runs: {
+            news: { title: 'Article' },
+            format_specs: { spec_name: 'Instagram Carousel' },
+          },
+        },
+        error: null,
+      })),
+    }
+    const updateBuilder = { eq: vi.fn(async () => ({ data: null, error: null })) }
+    const client = {
+      from: vi.fn(() => ({
+        select: vi.fn(() => selectBuilder),
+        update: vi.fn((value: Record<string, unknown>) => {
+          updates.push(value)
+          return updateBuilder
+        }),
+      })),
+    }
+
+    const finalized = await createDefaultContentEffectCapabilities().finalize({
+      runId: 'run-1',
+      contentOutputId: 'content-1',
+      client: client as never,
+      context: {
+        actorUserId: ACTOR_ID,
+        effects: {
+          getPriorCheckpoint: vi.fn(async (key: string) => {
+            if (key === 'render-carousel') {
+              return { runId: 'run-1', contentOutputId: 'content-1', qa: checkpointQa }
+            }
+            return {}
+          }),
+        },
+      } as unknown as AgentEffectHandlerContext,
+    })
+
+    expect(updates).toEqual([{ review_status: 'pending_review' }])
+    expect(finalized.result).toMatchObject({
+      success: true,
+      data: {
+        reviewStatus: 'pending_review',
+        carouselQa: checkpointQa,
+      },
+    })
+    expect(
+      (finalized.result as { success: true; data: { carouselQa: { reasonCodes: string[] } } }).data
+        .carouselQa.reasonCodes,
+    ).not.toContain('qa_snapshot_unavailable')
+  })
+
+  it('emits synthetic unavailable QA when copy and checkpoint both lack evidence', async () => {
+    const { client } = finalizeClient('completed', {
+      carousel_copy: {
+        slides: [{ content: { headline: 'Slide one' } }],
+      },
+    })
+
+    const finalized = await createDefaultContentEffectCapabilities().finalize({
+      runId: RUN_ID,
+      contentOutputId: OUTPUT_ID,
+      client: client as never,
+      context: context(),
+    })
+
+    expect(finalized.result).toMatchObject({
+      success: true,
+      data: {
+        reviewStatus: 'pending_review',
+        carouselQa: {
+          status: 'unknown',
+          renderedCount: 0,
+          expectedCount: 1,
+          reasonCodes: ['qa_snapshot_unavailable'],
+        },
+      },
+    })
+  })
 })

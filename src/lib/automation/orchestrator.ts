@@ -36,8 +36,6 @@ import {
 import { accessibleArticleFilter, articleNotFoundGuidance, unsourcedArticleGuidance } from '@/lib/agent/article-id-rescue'
 import { articleHasSources } from '@/lib/content/sources'
 
-// ─── Types ───
-
 export interface PrepareRunInput {
   publisherId: string
   lensId: string
@@ -345,7 +343,12 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
       })
       if (render.ok) {
         console.log(`[Orchestrator] rendered ${render.rendered}/${render.total} carousel slides with ${method} for run ${runId}`)
-        return { runId, contentOutputId, artifactId: contentOutputId, qa: render.qa }
+        return {
+          runId,
+          contentOutputId,
+          artifactId: contentOutputId,
+          ...(render.qa ? { qa: render.qa } : {}),
+        }
       }
       console.error(`[Orchestrator] carousel render failed for run ${runId}: ${render.error}`)
       return { runId, contentOutputId, skipped: true }
@@ -358,20 +361,9 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
   }
 }
 
-// ─── prepareRun() ───
-
 /**
  * Prepares a pipeline run: validates lens, selects article, creates run record,
  * fetches brand context. Used by both executeAutomation() and agent tool executors.
- *
- * Handles:
- * - Stale run cleanup (if automationId provided)
- * - In-progress guard (if automationId provided)
- * - Lens validation and loading
- * - Article selection (or accepts pre-selected article)
- * - Duplicate article guard (if automationId provided)
- * - Run record creation
- * - Brand context caching
  */
 export async function prepareRun(
   input: PrepareRunInput,
@@ -392,7 +384,6 @@ export async function prepareRun(
     adHocReferences,
   } = input
 
-  // If automation-scoped, clean up stale runs and check for in-progress
   if (automationId) {
     const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString()
     await client
@@ -462,7 +453,6 @@ export async function prepareRun(
   // a row that omits the column rather than falling back and looking fine.
   const lensMarkdown = assembleLensText(lensVersion, NO_LENS_SENTINEL)
 
-  // Select or validate article
   let article: {
     news_id: string
     title: string
@@ -522,7 +512,6 @@ export async function prepareRun(
     throw new Error('Either articleNewsId or selectionCriteria is required')
   }
 
-  // Duplicate guard (automation only)
   if (automationId) {
     const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
     const { count: duplicateCount } = await client
@@ -621,13 +610,8 @@ export async function prepareRun(
   }
 }
 
-// ─── routeByFormat() ───
-
 /**
- * Runs the full content generation pipeline for a prepared run:
- * angles → best angle → storyboard → content → n8n images / TTS audio
- *
- * Returns the generated content data and metadata.
+ * Runs the full content generation pipeline for a prepared run.
  */
 export async function routeByFormat(
   runId: string,

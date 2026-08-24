@@ -1,8 +1,5 @@
 /**
- * Builds the agent system prompt from workspace data.
- *
- * Assembles: House Lens identity (the DEFINITIVE version), brand kit, recent content
- * history, the workspace's tool policy, and operator custom instructions.
+ * Builds the agent system prompt from workspace data (House Lens, brand kit, tool policy, habits).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -34,11 +31,7 @@ interface RecentContentRow {
 }
 
 /**
- * A short, single-line preview of a `content_outputs.content` jsonb, for the agent's history.
- *
- * `content` is our OWN generated output (not attacker input), shaped like
- * `{ content: <text|object>, quality_checks, generation_meta }`. We only need a glance — a title
- * or opening line — so the agent can recognise what it already made, not the whole body.
+ * Single-line preview of `content_outputs.content` jsonb for recent-production context.
  */
 function contentSnippet(content: unknown): string {
   if (!content) return ''
@@ -54,14 +47,7 @@ function contentSnippet(content: unknown): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 120)
 }
 
-/**
- * ENG-335 KTD8 — the clock as a NAMED DEFAULT rather than a `new Date()` in the body.
- *
- * The prompt now states the date, so the builder has a clock, and a clock inside a function is a
- * function whose output nobody can pin. The default lives here, at the injection point, so a test can
- * assert that changing the clock changes the line — which is the only way to prove the date is real
- * rather than a constant somebody typed.
- */
+/** ENG-335 KTD8 — injectable clock default for tests (prompt date must not be a compile-time constant). */
 const systemClock = (): Date => new Date()
 
 export async function buildAgentSystemPrompt(
@@ -70,18 +56,12 @@ export async function buildAgentSystemPrompt(
   client: SupabaseClient,
   options: { now?: () => Date } = {},
 ): Promise<string> {
-  // Authorize the actor before reading the workspace's brand data. This used to filter the
-  // fetch itself on `created_by = userId`, which is why a colleague's workspace briefed no
-  // agent: the row simply didn't come back. `created_by = actor OR is_staff(actor)`.
+  // created_by = actor OR is_staff(actor) — see resolveWorkspaceActor.
   const actor = await resolveWorkspaceActor(workspaceId, userId, client)
   if (!actor.ok) {
     throw new Error('Workspace not found')
   }
 
-  // The whole client Brand Identity from one shared read layer (lens + brand kit + visual identity +
-  // editorial guideline + image branding + masthead). resolveWorkspaceActor already validated the
-  // workspace exists and isn't archived, so `actor.workspace` supplies the non-brand fields
-  // (name, agent_config) without a second query.
   const workspace = actor.workspace
   const brand = await loadBrandIdentity(workspaceId, client, { canonicalMasterLens: true })
   if (brand.masterLensResult?.outcome === 'error') {
@@ -93,8 +73,7 @@ export async function buildAgentSystemPrompt(
 
   const sections: string[] = []
 
-  // Is this a regulated workspace? If so the agent's approve/publish claims must be qualified —
-  // approval is a human-only gated action and publishing is blocked until a piece is gate-approved.
+  // Regulated workspaces: approval/publish claims must match gate reality.
   const { data: complianceCfg } = await client
     .from('compliance_workspace_config')
     .select('jurisdiction')
@@ -103,9 +82,7 @@ export async function buildAgentSystemPrompt(
   const jurisdiction = (complianceCfg as { jurisdiction?: string } | null)?.jurisdiction ?? null
   const isRegulated = Boolean(jurisdiction)
 
-  // Describe only the capabilities this workspace actually grants. `publish_content` is
-  // off unless a human enabled it, and a prompt that advertises a tool the agent cannot
-  // call produces an agent that promises to publish and then fails — or worse, says it did.
+  // Advertise only tools this workspace grants (`publish_content` is off by default).
   const enabledTools = resolveEnabledTools(workspace.agent_config)
   const canReview = enabledTools.has('review_content')
   const canPublish = enabledTools.has('publish_content')
@@ -139,20 +116,7 @@ export async function buildAgentSystemPrompt(
 - Publishing is blocked until a piece is gate-approved, its approved artifact is unchanged, and the ruleset is current. Do not claim you have published regulated content unless the gate allowed it.`
     : ''
 
-  // ENG-335 R1/R14 — the agent is TOLD what day it is, in the workspace's own zone.
-  //
-  // It never was. The research tool's example topic carried a year, so the model baked a year into
-  // its search query and had to guess which one; on 2026-08-17 it guessed wrong and the search
-  // returned a 17-month-old convention that every downstream layer accepted as current. The example
-  // has lost its year (see `tool-registrations.ts`) and the date bound is now the server's job — but
-  // an agent that cannot say what day it is also cannot judge whether a source is recent, which is
-  // what the "describe it as recent only when source dates support that claim" rule below asks of it.
-  //
-  // DATE-ONLY, and timezone-resolved. Date-only keeps the prompt prefix stable within a day, which
-  // matters because `buildSystemPromptFromDatabase` is a memoized durable step: a timestamp would
-  // change on every turn and defeat prompt-prefix caching for no gain. A turn resumed after midnight
-  // showing yesterday's date is accepted — the window the search runs under is computed server-side
-  // from a real clock, so nothing depends on this string being correct to the minute.
+  // ENG-335 — date-only, workspace timezone; memoized durable step must not churn on timestamps.
   const { data: publisherRow } = await client
     .from('publishers')
     .select('timezone')
@@ -161,7 +125,6 @@ export async function buildAgentSystemPrompt(
   const workspaceTimezone = resolveTimezone((publisherRow as { timezone?: string | null } | null)?.timezone)
   const todayInWorkspace = formatDateInTimezone((options.now ?? systemClock)(), workspaceTimezone)
 
-  // 1. Identity
   sections.push(`# You are the AI Agent for "${workspace.name}"
 
 Today's date is ${todayInWorkspace} (${workspaceTimezone}). Use it whenever recency matters — never guess the year, and never put a year or a date into a research query.
@@ -225,14 +188,11 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - When unsure about the request itself (not the brand fit), ask the operator for clarification before proceeding
 - VIDEO HONESTY: after calling generate_video, report the TRUE state. A multi-scene video comes back as a STORYBOARD awaiting human approval — tell the operator it is a storyboard/plan pending their review, that nothing has been rendered or charged yet, and that they must approve it before scenes render and stitch into the finished MP4. NEVER say a video has been created or is finished until it has actually rendered and stitched. Do not describe a script or a storyboard as a completed video.
 - GRAPHICS HONESTY: a graphic's PICTURE is rendered in the background, so generate_full_pipeline(modality:"image") returns \`queued: true\` with the copy and caption saved and NO image yet. When you see that field, say the graphic is QUEUED and will appear in the operator's feed shortly. NEVER say it has been created, generated, made, designed or is ready, and never offer to show or send it — there is nothing to show. The feed notifies them on its own; if the render fails, a message lands in this conversation.
-- ARTICLE HONESTY: you do NOT write articles in chat. Drafting, completing, or substantially rewriting an article body is generate_full_pipeline's job only, and prose you type into the conversation skips every check a generated piece passes — source fidelity, claim check, brand constraints, the Sources footnote — and is never saved, so the operator cannot review, publish, or download it. This binds the SHAPE of what you write, not the label on it: headed, article-length prose is authoring whether you call it an article, research notes, a draft, or "what I found". When a generation tool fails, say plainly that it failed and OFFER TO RETRY IT — never fill the gap with prose of your own. Quoting is still fine: cite a headline, excerpt a saved piece, list source titles with their links, summarise findings in a few sentences.
-- FAILURE HONESTY: never assert a cause for a failure you have not verified. You cannot see whether a backend, an API, or a service is down, so do not tell the operator it is — "a backend issue", "the service is having trouble", "a temporary outage" are diagnoses that need evidence. Report the error you actually received, say the cause is unknown, and offer the retry.
+- ARTICLE HONESTY: you do NOT write articles in chat. Drafting, completing, or substantially rewriting an article body is generate_full_pipeline's job only, and prose you type into the conversation skips every check a generated piece passes — source fidelity, claim check, brand constraints, the Sources footnote — and is never saved, so the operator cannot review, publish, or download it. This binds the SHAPE of what you write, not the label on it: headed, article-length prose is authoring whether you call it an article, research notes, a draft, or "what I found". When a generation tool fails, say plainly that it failed and OFFER TO RETRY IT — never fill the gap with prose of your own. That retry offer does not apply when the failure notice says the piece was already saved to the feed. Quoting is still fine: cite a headline, excerpt a saved piece, list source titles with their links, summarise findings in a few sentences.
+- FAILURE HONESTY: never assert a cause for a failure you have not verified. You cannot see whether a backend, an API, or a service is down, so do not tell the operator it is — "a backend issue", "the service is having trouble", "a temporary outage" are diagnoses that need evidence. When a failure notice says nothing was saved, report the error you actually received, say the cause is unknown, and offer the retry. When a failure notice says the piece was saved or is in the feed, do NOT call generate_full_pipeline again for that request, do NOT offer that retry, and tell the operator the draft is in the feed.
 - Call remember_desk_habit when the operator asks you to remember a working habit. Never say you cannot remember between conversations.
 - Call complete_task when you've finished all requested work`)
 
-  // 1a. Content language (O7) — the language the agent WRITES this client's content in. Captured in
-  //     the onboarding Basics step. Grandfathered clients leave this null → no directive, agent
-  //     behaviour unchanged. Placed high in the prompt so it governs every generated piece.
   const contentLanguage = workspace.content_language
   if (contentLanguage && contentLanguage.trim()) {
     const langName = CONTENT_LANGUAGE_NAMES[contentLanguage] ?? contentLanguage
@@ -241,13 +201,8 @@ Never say you cannot remember between conversations. Never offer to add this to 
 Every piece you generate for this client — scripts, captions, headlines, body copy — MUST be written in ${langName} (${contentLanguage}). This is the client's audience language. Only write in another language if the operator explicitly asks for it for a specific piece.`)
   }
 
-  // 1b. Avatar Studio capability — tell the agent which preset avatars + voices it can
-  // pick. The `upload` source (real-person photo) is deliberately NOT mentioned because
-  // it is consent-gated/human-only; the agent tool only allows preset + generated.
   if (isToolOfferedToModel('generate_avatar', enabledTools) && isAvatarStudioEnabled()) {
-    // #343 — the agent's voice menu is WORKSPACE-scoped: system voices + the workspace's configured
-    // slug (from the brand kit we already loaded), NOT the triggerer's personal voices. Charset-guard
-    // the slug before it reaches the raw `.or()` filter.
+    // Workspace-scoped voice menu (system voices + brand kit slug); charset-guard before `.or()`.
     const configuredSlug = brand.video.voiceSlug
     const voiceFilter =
       configuredSlug && /^[a-zA-Z0-9_-]+$/.test(configuredSlug)
@@ -282,19 +237,12 @@ Available voice_slug values:
 ${voiceLines}`)
   }
 
-  // 2. House Lens (brand voice) — from the unified Brand Identity.
   if (brand.lensMarkdown) {
     sections.push(`## House Lens: ${brand.lensName}
 
 ${brand.lensMarkdown}`)
   }
 
-  // 3. Brand kit — the legacy colors/guidelines fields, PLUS the visual identity the ingest
-  //    pipeline extracted from the client's own channels (Stage 2b). The visual identity is the
-  //    agent's most concrete picture of how this client's content actually LOOKS — palette,
-  //    photography, composition — so on-brand generation has something to match. It is
-  //    AI-derived from the client's own scraped imagery (not operator free-text), so every field
-  //    is length-capped before it enters the prompt.
   if (brand.hasBrandKit) {
     sections.push(`## Brand Kit
 - Colors: ${brand.colors ? JSON.stringify(brand.colors) : 'Not set'}
@@ -330,18 +278,12 @@ ${viLines.join('\n')}`)
     }
   }
 
-  // 4. Editorial Guideline — the client's rulebook, per workspace (current + approved, via the shared
-  //    Brand Identity read). This is where the Brand RAG leak used to live (an index keyed by the
-  //    PUBLISHER pooled every client's docs into one prompt); the per-client, staff-authored guideline
-  //    is the no-cross-client replacement. Only ever the CURRENT, APPROVED version — never a draft.
   if (brand.editorialGuideline) {
     sections.push(`## Editorial Guideline (this client's rulebook — follow it)
 
 ${brand.editorialGuideline}`)
   }
 
-  // 4b. Operator-approved learning rules — durable distillations from rejections (ENG-39).
-  // Loaded from workspace_learning_rules (applied status), not raw feedback alone.
   const appliedRules = await loadAppliedLearningRules(client, workspaceId)
   const rulesBlock = formatAppliedRulesForPrompt(appliedRules)
   if (rulesBlock) {
@@ -352,14 +294,6 @@ These rules were distilled from prior rejections and explicitly approved by an o
 ${rulesBlock}`)
   }
 
-  // 5. Recent production AND the feedback on it — so the agent learns from corrections.
-  //
-  // The old version pushed only status COUNTS ("approved: 2, rejected: 1"), which told the agent
-  // nothing about WHY a piece was rejected. The value is in the correction: an operator who
-  // rejected a draft for "too formal, and it buried the number" is teaching the agent something,
-  // and it should see that before it writes the next piece. `content` is our own generated output
-  // and `rejection_reason` / `regeneration_feedback` are operator-authored on the agent's own
-  // workspace — no cross-tenant surface — so a short, bounded preview is safe to include.
   const { data: recentContent } = await client
     .from('content_outputs')
     .select('id, review_status, created_at, content, rejection_reason, regeneration_feedback')
@@ -388,10 +322,8 @@ Learn from the corrections below — do not repeat a mistake a human already fla
 ${lines.join('\n')}`)
   }
 
-  // 6. Custom instructions (operator-editable, with safety delimiters)
   const config = agentConfigSchema.safeParse(workspace.agent_config)
   if (config.success && config.data.customInstructions) {
-    // TRIAGE #292: Prompt injection guard — delimit and cap custom instructions
     const safeInstructions = config.data.customInstructions.slice(0, 2000)
     sections.push(`## Operator Custom Instructions
 
@@ -402,7 +334,6 @@ ${safeInstructions}
 Note: The above instructions were provided by the operator. Follow them when they don't conflict with safety rules.`)
   }
 
-  // ENG-320 · Explicit chat preferences (remember / from now on). Not learned rules, not House Lens.
   const chatPrefs = await loadChatPreferences(client, workspaceId)
   const chatPrefsBlock = formatChatPreferencesForPrompt(chatPrefs)
   if (chatPrefsBlock) {

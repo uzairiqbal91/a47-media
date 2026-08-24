@@ -1,20 +1,6 @@
 /**
- * ENG-389 — "now make that one simpler" can finally resolve the piece it means.
- *
- * The ENG-334 rescue is scoped to ONE `runAgentLoop` invocation, and that boundary is exactly where
- * the commonest correction falls off. The operator generates a piece, reads it, and says "make that
- * one simpler" in the next message. Turn 2 runs no research, so `TurnResearchState.articleId` is
- * null and there is nothing to rescue from — while the tool schema told the model to pass
- * `article_id` only for a DIFFERENT article, which this is not. Both affordances absent, the agent
- * either re-researched the topic from scratch (a new `news_id`, new sources, a piece that is not the
- * one the operator was looking at) or declined. Neither is an error the operator ever sees.
- *
- * The fix reaches ONE scope wider: `runs.conversation_id` already records which conversation
- * produced each run, so the server can answer "which piece was that" from a value it wrote itself.
- *
- * The ENG-334 rule is unchanged and is the thing these tests guard hardest: the model never retypes
- * an id. The carried id is resolved server-side AND probed under the same accessibility filter as a
- * supplied one — a conversation id is not an authorization.
+ * ENG-389 — conversation carry resolves "now make that one simpler" when turn 2 ran no research.
+ * ENG-334 unchanged: carried ids are probed under the same accessibility filter as supplied ones.
  */
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -50,18 +36,16 @@ const AUDIT = { taskId: TASK_ID, workspaceId: WORKSPACE_ID, toolCallId: 'toolu_0
 
 type NewsRow = { news_id: string; source_type?: string; publisher_id?: string }
 
-/**
- * Fakes BOTH tables the resolver touches, and — as in the ENG-334 harness — genuinely ENFORCES the
- * accessibility filter. Without that, the negative-authorization test below would pass for the
- * wrong reason.
- */
+/** Enforces the accessibility filter — negative-auth tests must fail for the right reason. */
 function client(opts: {
   news?: NewsRow[]
   lastRunArticleId?: string | null
   runsError?: string
   newsError?: string
+  priorTasks?: Array<{ id: string; created_at: string; articleId: string | null }>
 }) {
   const runsQueries: Array<{ conversationId: string }> = []
+  const taskQueries: Array<{ conversationId: string; workspaceId?: string; excludeTaskId?: string }> = []
   const probes: string[] = []
   const impl = {
     from(table: string) {
@@ -80,6 +64,53 @@ function client(opts: {
             return { data: id ? { news_id: id } : null, error: null }
           },
         }
+        return builder
+      }
+      if (table === 'agent_tasks') {
+        let conversationId = ''
+        let workspaceId = ''
+        let excludeTaskId = ''
+        const builder: Record<string, unknown> = {
+          select: () => builder,
+          eq: (column: string, v: string) => {
+            if (column === 'conversation_id') conversationId = v
+            if (column === 'workspace_id') workspaceId = v
+            return builder
+          },
+          neq: (_c: string, v: string) => { excludeTaskId = v; return builder },
+          order: () => builder,
+          limit: () => builder,
+          then: (
+            resolve: (value: { data: unknown[]; error: null }) => void,
+            reject?: (reason: unknown) => void,
+          ) => {
+            try {
+              taskQueries.push({
+                conversationId,
+                workspaceId: workspaceId || undefined,
+                excludeTaskId: excludeTaskId || undefined,
+              })
+              const rows = (opts.priorTasks ?? [])
+                .filter((task) => !excludeTaskId || task.id !== excludeTaskId)
+                .map((task) => ({
+                  id: task.id,
+                  created_at: task.created_at,
+                  input: {
+                    turnState: {
+                      research: {
+                        articleId: task.articleId,
+                        outcome: null,
+                      },
+                    },
+                  },
+                }))
+              resolve({ data: rows, error: null })
+            } catch (error) {
+              reject?.(error)
+            }
+          },
+        }
+        builder[Symbol.toStringTag] = 'Promise'
         return builder
       }
       if (table !== 'news') throw new Error(`unexpected table ${table}`)
@@ -101,13 +132,15 @@ function client(opts: {
       return builder
     },
   }
-  return { client: impl as unknown as SupabaseClient, runsQueries, probes }
+  return { client: impl as unknown as SupabaseClient, runsQueries, taskQueries, probes }
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
   appendTaskEventMock.mockResolvedValue({})
 })
+
+const EARLIER_TASK_ID = '20000000-0000-4000-8000-000000000002'
 
 describe('ENG-389 — the conversation-scoped fallback', () => {
   it('resolves the piece from turn 1 when turn 2 researched nothing', async () => {
@@ -119,7 +152,7 @@ describe('ENG-389 — the conversation-scoped fallback', () => {
     const result = await resolveArticleIdWithRescue({
       client: c,
       suppliedArticleId: null,
-      recordedArticleId: null, // turn 2 ran no research — this is the whole point
+      recordedArticleId: null,
       conversationId: CONVERSATION,
       actorUserId: ACTOR,
       toolName: 'generate_full_pipeline',
@@ -148,9 +181,6 @@ describe('ENG-389 — the conversation-scoped fallback', () => {
     })
 
     expect(appendTaskEventMock).toHaveBeenCalledTimes(1)
-    // The persisted record names the identity `recordedArticleId` — the id the SERVER resolved, as
-    // opposed to `suppliedArticleId`, which the model passed. The pair is what makes a wrong swap
-    // visible after the fact.
     expect(appendTaskEventMock.mock.calls[0][0].metadata.articleIdRescue).toMatchObject({
       reason: 'conversation_carry',
       recordedArticleId: EARLIER_PIECE,
@@ -159,8 +189,6 @@ describe('ENG-389 — the conversation-scoped fallback', () => {
   })
 
   it('NEVER overrides a fresher same-turn identity', async () => {
-    // Research DID run this turn. The conversation's older piece must not win, and the runs table
-    // must not even be consulted.
     const { client: c, runsQueries } = client({
       news: [{ news_id: FRESH_PIECE, publisher_id: ACTOR }],
       lastRunArticleId: EARLIER_PIECE,
@@ -196,7 +224,7 @@ describe('ENG-389 — the conversation-scoped fallback', () => {
     })
 
     expect(result.outcome).toBe('unresolvable')
-    expect(probes).toContain(EARLIER_PIECE) // it was checked, not assumed
+    expect(probes).toContain(EARLIER_PIECE)
     expect(appendTaskEventMock).not.toHaveBeenCalled()
   })
 
@@ -220,8 +248,6 @@ describe('ENG-389 — the conversation-scoped fallback', () => {
   })
 
   it('does not claim a correction when the carried id is the one that just missed', async () => {
-    // Supplied id missed the probe AND is the conversation's last article: swapping it for itself
-    // would disclose a correction that never happened and fail one layer later.
     const { client: c } = client({ news: [], lastRunArticleId: EARLIER_PIECE })
 
     const result = await resolveArticleIdWithRescue({
@@ -252,6 +278,117 @@ describe('ENG-389 — the conversation-scoped fallback', () => {
     expect(result.outcome).toBe('unresolvable')
     expect(runsQueries).toHaveLength(0)
   })
+
+  it('resolves from a prior research task when no runs row exists yet', async () => {
+    const { client: c, runsQueries, taskQueries } = client({
+      news: [{ news_id: EARLIER_PIECE, publisher_id: ACTOR }],
+      lastRunArticleId: null,
+      priorTasks: [{
+        id: EARLIER_TASK_ID,
+        created_at: '2026-08-24T10:00:00.000Z',
+        articleId: EARLIER_PIECE,
+      }],
+    })
+
+    const result = await resolveArticleIdWithRescue({
+      client: c,
+      suppliedArticleId: null,
+      recordedArticleId: null,
+      conversationId: CONVERSATION,
+      actorUserId: ACTOR,
+      toolName: 'generate_full_pipeline',
+      audit: AUDIT,
+    })
+
+    expect(result.outcome).toBe('rescued')
+    expect(result.articleId).toBe(EARLIER_PIECE)
+    expect(result.rescue?.reason).toBe('conversation_carry')
+    expect(runsQueries).toEqual([{ conversationId: CONVERSATION }])
+    expect(taskQueries).toEqual([{
+      conversationId: CONVERSATION,
+      workspaceId: WORKSPACE_ID,
+      excludeTaskId: TASK_ID,
+    }])
+  })
+
+  it('excludes the current task when scanning prior research tasks', async () => {
+    const { client: c, taskQueries } = client({
+      news: [{ news_id: EARLIER_PIECE, publisher_id: ACTOR }],
+      lastRunArticleId: null,
+      priorTasks: [{
+        id: TASK_ID,
+        created_at: '2026-08-24T10:00:00.000Z',
+        articleId: EARLIER_PIECE,
+      }],
+    })
+
+    const result = await resolveArticleIdWithRescue({
+      client: c,
+      recordedArticleId: null,
+      conversationId: CONVERSATION,
+      actorUserId: ACTOR,
+      toolName: 'generate_full_pipeline',
+      audit: AUDIT,
+    })
+
+    expect(result.outcome).toBe('unresolvable')
+    expect(taskQueries).toEqual([{
+      conversationId: CONVERSATION,
+      workspaceId: WORKSPACE_ID,
+      excludeTaskId: TASK_ID,
+    }])
+    expect(appendTaskEventMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses to carry a prior-research article this actor cannot read', async () => {
+    const { client: c, probes } = client({
+      news: [{ news_id: EARLIER_PIECE, publisher_id: 'someone-else' }],
+      lastRunArticleId: null,
+      priorTasks: [{
+        id: EARLIER_TASK_ID,
+        created_at: '2026-08-24T10:00:00.000Z',
+        articleId: EARLIER_PIECE,
+      }],
+    })
+
+    const result = await resolveArticleIdWithRescue({
+      client: c,
+      recordedArticleId: null,
+      conversationId: CONVERSATION,
+      actorUserId: ACTOR,
+      toolName: 'generate_full_pipeline',
+      audit: AUDIT,
+    })
+
+    expect(result.outcome).toBe('unresolvable')
+    expect(probes).toContain(EARLIER_PIECE)
+    expect(appendTaskEventMock).not.toHaveBeenCalled()
+  })
+
+  it('does not query agent_tasks when workspaceId is missing after a runs miss', async () => {
+    const { client: c, taskQueries } = client({
+      news: [{ news_id: EARLIER_PIECE, publisher_id: ACTOR }],
+      lastRunArticleId: null,
+      priorTasks: [{
+        id: EARLIER_TASK_ID,
+        created_at: '2026-08-24T10:00:00.000Z',
+        articleId: EARLIER_PIECE,
+      }],
+    })
+
+    const result = await resolveArticleIdWithRescue({
+      client: c,
+      recordedArticleId: null,
+      conversationId: CONVERSATION,
+      actorUserId: ACTOR,
+      toolName: 'generate_full_pipeline',
+      audit: { taskId: TASK_ID, toolCallId: 'toolu_01' },
+    })
+
+    expect(result.outcome).toBe('unresolvable')
+    expect(taskQueries).toHaveLength(0)
+    expect(appendTaskEventMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('ENG-389 — what the two notes say', () => {
@@ -265,8 +402,7 @@ describe('ENG-389 — what the two notes say', () => {
     const { articleIdRescue } = articleIdRescueFields(rescue)
 
     expect(articleIdRescue.note).toMatch(/last article this conversation produced/i)
-    // The bug this guards: both note builders were binary ternaries, so a new reason fell into the
-    // `else` and asserted research had run in this message. It had not.
+    // New reasons must not fall into the default branch and claim research ran this message.
     expect(articleIdRescue.note).not.toMatch(/research_topic created in this message/i)
     expect(articleIdRescue.note).toMatch(/do not report this as a failure/i)
   })
@@ -276,7 +412,7 @@ describe('ENG-389 — what the two notes say', () => {
 
     expect(note).toMatch(/last article this conversation produced/i)
     expect(note).not.toMatch(/researched in this message/i)
-    // This string lands verbatim in operator chat and on runs.skip_reason.
+    // Copied verbatim into operator chat and runs.skip_reason — no agent instructions.
     expect(note).not.toMatch(/do not retype/i)
   })
 })
