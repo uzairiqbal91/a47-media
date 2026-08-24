@@ -35,9 +35,20 @@ const GUIDELINE_ID = 'guideline-1'
 
 type Row = Record<string, unknown>
 
-/** Which of the two `editorial_guideline_versions` reads a builder is: the pre-existing
- *  current+approved lookup, or ENG-316's classification query (current, approval-agnostic). */
-type VersionQuery = 'approved_version' | 'classification'
+/**
+ * Which of the two `editorial_guideline_versions` reads a builder is.
+ *
+ * ENG-404 U9 changed how they are told apart, and the old way silently stopped working. They used to
+ * differ by FILTER — the serving read carried `.eq('is_approved', true)` and the classifier did not.
+ * Liveness removed that filter, so both reads became filter-identical and every injected
+ * `live_version` error started landing on the classifier instead. The tests still passed, against
+ * the wrong query.
+ *
+ * They now differ by SELECT, which is a real and stable difference: the serving read needs the
+ * rendered columns (it is about to hand that text to a writer) and the classifier needs the payload
+ * (it is deciding whether anything was ever written).
+ */
+type VersionQuery = 'live_version' | 'classification'
 
 interface ClientScript {
   guidelines?: Row[]
@@ -63,8 +74,12 @@ function makeClient(script: ClientScript): SupabaseClient {
   function from(table: string) {
     let rows = [...(tables[table] ?? [])]
     const columns = new Set<string>()
+    let selected = ''
     const b: Record<string, unknown> = {}
-    b.select = () => b
+    b.select = (cols: string) => {
+      selected = typeof cols === 'string' ? cols : ''
+      return b
+    }
     b.eq = (column: string, value: unknown) => {
       columns.add(column)
       rows = rows.filter((row) => row[column] === value)
@@ -78,8 +93,8 @@ function makeClient(script: ClientScript): SupabaseClient {
     b.maybeSingle = async () => {
       const key =
         table === 'editorial_guideline_versions'
-          ? columns.has('is_approved')
-            ? ('approved_version' as const)
+          ? selected.includes('rendered_markdown')
+            ? ('live_version' as const)
             : ('classification' as const)
           : (table as 'editorial_guidelines' | 'client_workspaces')
       const message = script.errors?.[key]
@@ -110,6 +125,14 @@ const emptyPayload = {
   },
 }
 
+/**
+ * A saved but unapproved draft.
+ *
+ * ENG-404 U9 — it now carries a RENDER. The saver renders both markdown columns on every save and
+ * fails the save closed if rendering throws, so a saved draft with null renders is no longer a state
+ * this system can produce. Modelling it as null would test a shape that cannot occur and would hide
+ * the behaviour that actually matters: the writer reads this draft.
+ */
 const draftVersion = (over: Row = {}): Row => ({
   id: 'v-draft',
   editorial_guideline_id: GUIDELINE_ID,
@@ -117,8 +140,8 @@ const draftVersion = (over: Row = {}): Row => ({
   is_approved: false,
   archived_at: null,
   json_payload: draftedPayload,
-  rendered_markdown: null,
-  rendered_generation_markdown: null,
+  rendered_markdown: '# Guideline\n\nDrafted, never approved.',
+  rendered_generation_markdown: '# Guideline\n\nDrafted, never approved.',
   ...over,
 })
 
@@ -154,16 +177,27 @@ describe('guideline approval state — the three states behind `none`', () => {
     expect(reportOpsAlertMock).not.toHaveBeenCalled()
   })
 
-  it('never approved: a drafted, unapproved current version raises the new kind once, keyed per workspace', async () => {
+  it('never approved: the draft IS served, and STILL raises the signal (ENG-404 U9)', async () => {
+    // The meaning of this alert changed, and that is the point of the rewrite rather than a
+    // relaxation. ENG-316 raised it because an unapproved draft meant the agent ran with NO
+    // guideline. After KD7 the guideline is live and steering content; what is missing is the
+    // sign-off. So the draft resolves AND the signal still fires — a client's rules governing its
+    // output with nobody having approved them is worth a staff member knowing.
+    //
+    // Left where it was (on the absence of a row) it would have gone silent the day liveness
+    // shipped, which is the quietest kind of regression: an alert that stops firing looks exactly
+    // like a problem that stopped happening.
     const client = makeClient({ guidelines: [parent], versions: [draftVersion()] })
 
     const load = await loadApprovedEditorialGuideline(WS, client)
 
-    expect(load).toEqual({ outcome: 'none', guideline: null })
+    expect(load).toEqual({
+      outcome: 'resolved',
+      guideline: { versionId: 'v-draft', markdown: '# Guideline\n\nDrafted, never approved.' },
+    })
     const raised = alertCalls(GUIDELINE_NEVER_APPROVED_KIND)
     expect(raised).toHaveLength(1)
     expect((raised[0][1] as { dedupeKey: string }).dedupeKey).toBe(`${WS}:editorial-guideline-never-approved`)
-    expect((raised[0][1] as { message: string }).message).toContain('not approved')
     expect(alertCalls(BRAND_VOICE_FAILURE_KIND)).toHaveLength(0)
   })
 
@@ -197,7 +231,13 @@ describe('guideline approval state — the three states behind `none`', () => {
 
     expect(classified.state).toBe('never_approved')
     expect(alertCalls(GUIDELINE_NEVER_APPROVED_KIND)).toHaveLength(0) // the classifier is silent
-    expect(await loadApprovedEditorialGuideline(WS, client)).toEqual({ outcome: 'none', guideline: null })
+    // ENG-404 U9 — the CURRENT draft is what the writer reads, not the superseded approval. The old
+    // approved version stays unread exactly as before; what changed is that the draft is now read
+    // instead of nothing.
+    expect(await loadApprovedEditorialGuideline(WS, client)).toEqual({
+      outcome: 'resolved',
+      guideline: { versionId: 'v-draft', markdown: '# Guideline\n\nDrafted, never approved.' },
+    })
     expect(alertCalls(GUIDELINE_NEVER_APPROVED_KIND)).toHaveLength(1) // the loader is not
   })
 
@@ -208,7 +248,7 @@ describe('guideline approval state — the three states behind `none`', () => {
     const classified = await classifyEditorialGuidelineApproval(WS, client)
 
     expect(load).toEqual({
-      outcome: 'approved',
+      outcome: 'resolved',
       guideline: { versionId: 'v-approved', markdown: '# Guideline\n\nNo side-picking.' },
     })
     expect(classified.state).toBe('approved')
@@ -219,7 +259,16 @@ describe('guideline approval state — the three states behind `none`', () => {
   it('a seeded but EMPTY draft is not alertable — the skeleton is non-null and is not content', async () => {
     const client = makeClient({
       guidelines: [parent],
-      versions: [draftVersion({ json_payload: emptyPayload })],
+      // An untouched skeleton: the payload is the empty shape AND nothing renders from it. Both
+      // have to be true — the saver renders on every save, so a payload with no content produces a
+      // blank render rather than a null one.
+      versions: [
+        draftVersion({
+          json_payload: emptyPayload,
+          rendered_markdown: '',
+          rendered_generation_markdown: '',
+        }),
+      ],
     })
 
     const classified = await classifyEditorialGuidelineApproval(WS, client)
@@ -240,7 +289,7 @@ describe('guideline approval state — failure containment (KTD3)', () => {
   })
 
   it('a failing VERSION read still reports the read-failure kind, never the new one', async () => {
-    const client = makeClient({ guidelines: [parent], errors: { approved_version: 'boom' } })
+    const client = makeClient({ guidelines: [parent], errors: { live_version: 'boom' } })
 
     expect(await loadApprovedEditorialGuideline(WS, client)).toEqual({ outcome: 'error', guideline: null })
     expect(alertCalls(BRAND_VOICE_FAILURE_KIND)).toHaveLength(1)
@@ -250,7 +299,12 @@ describe('guideline approval state — failure containment (KTD3)', () => {
   it('a failing CLASSIFICATION query cannot escalate the outcome, and reports as unknown', async () => {
     const client = makeClient({
       guidelines: [parent],
-      versions: [draftVersion()],
+      // The classifier only runs when NOTHING renders — a resolved draft never reaches it. So the
+      // fixture is a blank draft: the serving read succeeds and finds no content, then the
+      // classification query fails.
+      versions: [
+        draftVersion({ rendered_markdown: '', rendered_generation_markdown: '' }),
+      ],
       errors: { classification: 'classification exploded' },
     })
 

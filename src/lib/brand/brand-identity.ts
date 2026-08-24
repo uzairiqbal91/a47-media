@@ -67,8 +67,18 @@ export type MasterLensLoadResult =
   | { outcome: 'resolved' | 'none' }
   | { outcome: 'error' }
 
+/**
+ * ENG-404 U9 — `resolved`, not `approved`.
+ *
+ * This member used to be called `approved`, and after KD7 that name would be a lie: the writer now
+ * reads the latest SAVED version, so a resolved guideline may never have been signed off by anyone.
+ * The approval fact lives in `state` (`'approved'` vs `'never_approved'`), which is where a caller
+ * that genuinely cares about sign-off must look. A predicate reading `outcome === 'approved'` to
+ * mean "a human approved this" would have been quietly wrong from the day liveness shipped — the
+ * exact class of bug this codebase keeps paying for.
+ */
 export type EditorialGuidelineLoadResult =
-  | { outcome: 'approved'; guideline: EditorialGuidelineSnapshot }
+  | { outcome: 'resolved'; guideline: EditorialGuidelineSnapshot }
   | { outcome: 'none'; guideline: null }
   | { outcome: 'error'; guideline: null }
 
@@ -474,12 +484,18 @@ async function readApprovedEditorialGuideline(
   // NOTE: `rendered_generation_markdown` ships in
   // `supabase/migrations/20260807_guideline_rendered_generation_markdown.sql` — hand-run on prod
   // BEFORE this deploys, or this select 400s and every brand document loses its guideline.
+  // ENG-404 U9 (R13, R14; KD7, KTD7) — the CURRENT SAVED version, approved or not.
+  //
+  // The `.eq('is_approved', true)` that used to sit here is the line that made an operator's edit
+  // reach no model until somebody re-approved it. Approval is now a recorded milestone, not a
+  // precondition for being read; the publish-time compliance gate is the backstop it was standing
+  // in for. Every current version's rendered columns were recomputed from `json_payload` before
+  // this shipped, so what is served here is the payload as it stands, not an approval-time snapshot.
   const v = await client
     .from('editorial_guideline_versions')
-    .select('id, rendered_markdown, rendered_generation_markdown')
+    .select('id, rendered_markdown, rendered_generation_markdown, is_approved')
     .eq('editorial_guideline_id', id)
     .eq('is_current', true)
-    .eq('is_approved', true)
     .is('archived_at', null)
     .maybeSingle()
   if (v.error) {
@@ -494,43 +510,80 @@ async function readApprovedEditorialGuideline(
     return { outcome: 'error', guideline: null, state: 'unknown' }
   }
   const row = v.data as
-    | { id?: string; rendered_markdown?: string | null; rendered_generation_markdown?: string | null }
+    | {
+        id?: string
+        rendered_markdown?: string | null
+        rendered_generation_markdown?: string | null
+        is_approved?: boolean | null
+      }
     | null
   if (!row) {
-    // ENG-316 (R1 - KTD3) - the never-approved exit. THIS is where `south asian desk` sat silently
-    // for eight days with 21,053 characters of its own policy one click from live. Classify what is
-    // actually here, and alert only on the alertable answer.
+    // No CURRENT version at all — nothing was ever drafted, or every version is archived. After
+    // ENG-404 U9 this is the only way to reach here: an unapproved current version now RESOLVES
+    // (see below), where before it fell through to this branch.
     //
     // The extra query runs ONLY here, after the two existing lookups have already answered "no
-    // approved guideline": a healthy workspace pays nothing new on any of its several reads per
-    // run. And it can never hurt - its own failure leaves `outcome` at `none` (never `error`, which
-    // would escalate an observability query into a run-blocking outcome), raises no new-kind alert,
-    // and reports `unknown` so every banner goes ABSENT instead of asserting health.
+    // version": a healthy workspace pays nothing new on any of its several reads per run. And it
+    // can never hurt — its own failure leaves `outcome` at `none` (never `error`, which would
+    // escalate an observability query into a run-blocking outcome), raises no alert, and reports
+    // `unknown` so every banner goes ABSENT instead of asserting health.
     const classified = await classifyUnapprovedGuideline(workspaceId, client, id)
-    if (classified.state === 'never_approved' && opts.alertNeverApproved) {
-      await reportGuidelineNeverApproved(client, {
-        workspaceId,
-        context: {
-          surface: 'loadApprovedEditorialGuideline',
-          guidelineId: id,
-          draftVersionId: classified.versionId,
-        },
-      }).catch(() => {})
-    }
     return { outcome: 'none', guideline: null, state: classified.state }
   }
   const generation = row.rendered_generation_markdown
   // A post-U16 approval whose view is blank asserts no rules; it must never fall back to the full
   // render. NULL remains the compatibility path for approvals created before the generation view.
   const markdown = generation != null ? generation.trim() : row.rendered_markdown?.trim()
-  // An approved current version whose view renders blank ASSERTS no rules (U16). Deliberate, so it
-  // stays silent everywhere (R4) - no banner, no alert.
-  if (!markdown) return { outcome: 'none', guideline: null, state: 'approved_empty_view' }
+  if (!markdown) {
+    // Nothing renders. WHY that is depends on approval, and the two answers are not the same fact:
+    //
+    //   - APPROVED and blank — a deliberate assertion of no rules (U16). Silent everywhere (R4).
+    //   - UNAPPROVED and blank — an untouched skeleton, or a draft nobody has written yet. Calling
+    //     that `approved_empty_view` would report a deliberate editorial choice where there was
+    //     none, so the classifier answers instead (it distinguishes never_seeded from a real draft).
+    //
+    // Either way there is no content steering anything, so neither raises the never-approved
+    // signal: that signal is about rules governing output, and blank rules govern nothing.
+    if (row.is_approved === true) {
+      return { outcome: 'none', guideline: null, state: 'approved_empty_view' }
+    }
+    const classified = await classifyUnapprovedGuideline(workspaceId, client, id)
+    return { outcome: 'none', guideline: null, state: classified.state }
+  }
   if (!row.id) {
-    console.error('[brand-identity] approved editorial guideline version is missing its id', { workspaceId })
+    console.error('[brand-identity] current editorial guideline version is missing its id', { workspaceId })
     return { outcome: 'error', guideline: null, state: 'unknown' }
   }
-  return { outcome: 'approved', guideline: { versionId: row.id, markdown }, state: 'approved' }
+
+  // ─── ENG-404 U9 — the alert changes MEANING, and keeping it unchanged would have been worse ───
+  //
+  // ENG-316 raised this when a drafted, unapproved guideline meant the agent ran with NO guideline
+  // at all — `south asian desk` sat for eight days with 21,053 characters of its own policy one
+  // click from live and nothing said so.
+  //
+  // After KD7 that is no longer what the state means: the guideline IS live and IS steering
+  // content. What is missing is the SIGN-OFF, not the guideline. So the signal stays — a client's
+  // rules governing its output with nobody having approved them is worth a staff member knowing —
+  // but it now fires on the RESOLVED row rather than on the absence of one. Left where it was, it
+  // would have gone silent on the day liveness shipped, which is the quietest kind of regression:
+  // an alert that stops firing looks exactly like a problem that stopped happening.
+  const isApproved = row.is_approved === true
+  if (!isApproved && opts.alertNeverApproved) {
+    await reportGuidelineNeverApproved(client, {
+      workspaceId,
+      context: {
+        surface: 'loadApprovedEditorialGuideline',
+        guidelineId: id,
+        draftVersionId: row.id,
+      },
+    }).catch(() => {})
+  }
+
+  return {
+    outcome: 'resolved',
+    guideline: { versionId: row.id, markdown },
+    state: isApproved ? 'approved' : 'never_approved',
+  }
 }
 
 async function runEditorialGuidelineApprovalRead(
@@ -576,8 +629,8 @@ export async function loadApprovedEditorialGuideline(
   const read = await runEditorialGuidelineApprovalRead(workspaceId, client, {
     alertNeverApproved: opts?.alertNeverApproved ?? true,
   })
-  return read.outcome === 'approved' && read.guideline
-    ? { outcome: 'approved', guideline: read.guideline }
+  return read.outcome === 'resolved' && read.guideline
+    ? { outcome: 'resolved', guideline: read.guideline }
     : { outcome: read.outcome === 'error' ? 'error' : 'none', guideline: null }
 }
 

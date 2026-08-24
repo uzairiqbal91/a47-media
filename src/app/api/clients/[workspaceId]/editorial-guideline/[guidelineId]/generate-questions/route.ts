@@ -256,6 +256,19 @@ export async function POST(request: NextRequest, { params }: Params) {
       // reaching here means the validator found something it must not persist.
       return NextResponse.json({ error: 'invalid_payload', detail: saved.reason }, { status: 400 })
     }
+    // ENG-404 U9 (KTD7) — the payload would not render, so the saver wrote NOTHING. Reported rather
+    // than swallowed: the generated question set was not persisted, and telling the caller it was
+    // would be the silent-drop this route's siblings already refuse.
+    if (saved.status === 'render_failed') {
+      return NextResponse.json(
+        {
+          error: 'render_failed',
+          field_key: saved.fieldKey,
+          detail: `The generated questions could not be saved — the guideline failed to render (${saved.reason}). Nothing was saved.`,
+        },
+        { status: 422 },
+      )
+    }
 
     return NextResponse.json({
       question_set: result.questionSet,

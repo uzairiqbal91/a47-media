@@ -5,6 +5,7 @@ import {
   type FieldDescriptor,
 } from './editorial-guideline-schema'
 import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
+import { renderGuidelineGenerationMarkdown } from './editorial-guideline-generation-view'
 import { SLOP_FILTER_PAYLOAD_KEY, parseDeclaration } from '@/lib/content/slop/lens-exemptions'
 import type {
   DroppedPatchKey,
@@ -105,6 +106,21 @@ export type SaveGuidelineResult =
    * no visible error. Rejected at the keyboard instead.
    */
   | { status: 'invalid'; reason: string }
+  /**
+   * ENG-404 U9 (KTD7) — rendering the payload threw, so the save was REJECTED and nothing was
+   * written. `fieldKey` names the field being saved when it happened.
+   *
+   * Fail-closed, deliberately, and it is the harder of the two choices. The alternative — save the
+   * payload and skip the render, which is what this used to do — leaves the row's stored markdown
+   * disagreeing with its payload. Under liveness that markdown IS what the writer reads, so the
+   * operator's edit would be saved, visible in the editor, and invisible to the writer: exactly the
+   * bug this unit exists to kill, recreated by the repair for it.
+   *
+   * The cost is real and accepted: a render failure loses that keystroke's save. The operator must
+   * SEE it — a persistent inline banner, never a toast, because a toast can be missed in precisely
+   * the way this whole unit is about.
+   */
+  | { status: 'render_failed'; fieldKey: string; reason: string }
 
 export interface SaveGuidelineInPlaceParams {
   versionId: string
@@ -514,16 +530,27 @@ export async function saveGuidelineInPlace(
   // and self-healing) while `!is_approved` would publish unreviewed text to a live agent. Fail
   // toward the harmless one.
   const updateFields: Record<string, unknown> = { json_payload: nextPayload, version: nextVersion }
-  if (current.is_approved === false) {
-    try {
-      updateFields.rendered_markdown = renderGuidelineMarkdown(
-        nextPayload as unknown as EditorialGuidelinePayload,
-      )
-    } catch (err) {
-      console.warn(
-        '[editorial-guideline-saver] renderGuidelineMarkdown threw — saving payload without a fresh render',
-        { versionId, error: (err as Error).message },
-      )
+  try {
+    updateFields.rendered_markdown = renderGuidelineMarkdown(
+      nextPayload as unknown as EditorialGuidelinePayload,
+    )
+    updateFields.rendered_generation_markdown = renderGuidelineGenerationMarkdown(
+      nextPayload as unknown as EditorialGuidelinePayload,
+    )
+  } catch (err) {
+    // FAIL CLOSED. Saving the payload while skipping the render is what this used to do, and under
+    // liveness it would leave the stored markdown — the thing the writer reads — disagreeing with
+    // the payload the operator can see in the editor. That is the invisible-dead-edit bug, rebuilt
+    // by its own fix. Better to lose one save loudly than to persist a row that lies quietly.
+    console.error('[editorial-guideline-saver] render threw — save REJECTED, nothing written', {
+      versionId,
+      fieldKey: patchedFields[0]?.fieldKey ?? '(unknown)',
+      error: (err as Error).message,
+    })
+    return {
+      status: 'render_failed',
+      fieldKey: patchedFields[0]?.fieldKey ?? '(unknown)',
+      reason: (err as Error).message,
     }
   }
   const { data: updatedRows, error: updateErr } = await client

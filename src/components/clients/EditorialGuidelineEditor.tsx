@@ -102,6 +102,13 @@ export type EditorialGuidelineSaveResult =
       droppedKeys?: DroppedPatchKey[]
     }
   | { stale: true; currentVersion: number }
+  /**
+   * ENG-404 U9 (KTD7) — the save was REJECTED: the guideline would not render, so the server wrote
+   * NOTHING. Its own arm rather than a thrown error, because the editor must react specifically —
+   * re-arm the pending patch AND raise a persistent banner. A generic throw would surface as a
+   * transient network-style message and the operator could easily conclude their text landed.
+   */
+  | { stale?: false; renderFailed: { fieldKey: string; detail: string } }
 
 export type EditorialGuidelineEditorError =
   | { type: 'stale'; message?: string; fieldKey?: string }
@@ -180,6 +187,12 @@ export function EditorialGuidelineEditor({
   // the non-read_only classes ("could not be saved"); a later save with none of those clears it.
   // Failed saves (stale/network) leave it untouched — they dropped nothing, they saved nothing.
   const [droppedKeys, setDroppedKeys] = useState<DroppedPatchKey[]>([])
+  // ENG-404 U9 (KTD7): the last save was REJECTED because the guideline would not render, and
+  // nothing was written. Persists until a save succeeds — the operator's text exists only in this
+  // browser until then, so a banner that cleared itself would be worse than none.
+  const [renderFailure, setRenderFailure] = useState<{ fieldKey: string; detail: string } | null>(
+    null,
+  )
 
   // Patch accumulator + debounce machinery. Refs (not state) so we never
   // close over a stale callback during the debounced fire.
@@ -281,8 +294,17 @@ export function EditorialGuidelineEditor({
         onErrorRef.current({ type: 'stale' })
         return
       }
+      if ('renderFailed' in res) {
+        // ENG-404 U9 — NOTHING was written. Re-arm the pending patch so the operator's keystrokes
+        // are not lost from the accumulator, exactly as the stale and network paths do: the save
+        // failed, so the text is still theirs to retry.
+        rearmPendingPatch(pendingPatchRef, snapshot)
+        setRenderFailure(res.renderFailed)
+        return
+      }
       // Success path: the server returns the canonical (validated +
       // marker-transitioned) payload + new version. Adopt it wholesale.
+      setRenderFailure(null)
       setLocalPayload(res.payload)
       setLocalVersion(res.version)
       // U16 (R47): surface any keys the server discarded; clear the warning
@@ -388,6 +410,35 @@ export function EditorialGuidelineEditor({
           <span className="font-mono">{alarmingDrops.map(d => d.key).join(', ')}</span>
         </div>
       )}
+      {renderFailure && (
+        // ENG-404 U9 (KTD7) — PERSISTENT, and in the destructive palette rather than the amber one
+        // used above for partially-dropped keys. Those two failures are not the same: a dropped key
+        // means most of the save landed, this means NONE of it did. It stays on screen until the
+        // next successful save, because the operator's text is still only in their browser.
+        <div
+          role="alert"
+          className="rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive"
+        >
+          <span className="font-semibold">Nothing was saved.</span>{' '}
+          {renderFailure.detail}
+        </div>
+      )}
+
+      {/*
+        ENG-404 U9 · KD20 — the TEMPORARY liveness banner.
+        Edits now reach the writer immediately, and for the window before the writer-inputs panel
+        ships beside this editor there is nothing else on screen saying so. Without it, liveness is
+        the mirror image of the bug it fixes: edits going live with nobody able to see that they
+        have. U7's panel supersedes this; delete it then.
+      */}
+      <div className="rounded-md border border-border bg-muted/30 px-4 py-2.5">
+        <p className="font-sans text-xs text-muted-foreground">
+          <span className="font-medium text-foreground">Saved changes are live.</span>{' '}
+          What you save here is what the writer reads on the next piece — approving is a record that
+          someone signed it off, not a switch that turns it on.
+        </p>
+      </div>
+
       <Accordion type="multiple" className="border rounded-lg bg-card">
       {EDITORIAL_GUIDELINE_SECTION_SPEC.map(section => {
         const sectionValue = localPayload.sections[section.id]
@@ -494,6 +545,22 @@ export async function postEditorialGuidelineSave(
       current_version?: number
     }
     return { stale: true, currentVersion: body.current_version ?? -1 }
+  }
+
+  // ENG-404 U9 (KTD7) — the save was REJECTED because the guideline would not render, and NOTHING
+  // was written. Surfaced as a persistent banner rather than a thrown generic, because the operator
+  // has to know their text did not land: a transient toast can be missed in exactly the way this
+  // whole unit is about.
+  if (res.status === 422) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string; fieldKey?: string; detail?: string }
+    if (body.error === 'render_failed') {
+      return {
+        renderFailed: {
+          fieldKey: body.fieldKey ?? '(unknown field)',
+          detail: body.detail ?? 'The guideline could not be rendered, so nothing was saved.',
+        },
+      }
+    }
   }
 
   if (!res.ok) {

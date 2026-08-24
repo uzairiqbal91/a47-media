@@ -206,6 +206,28 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 400 },
     )
   }
+  // ENG-404 U9 (KTD7) — the save was REJECTED because the payload would not render.
+  //
+  // 422, not 400: the patch itself is well-formed; the resulting document cannot be rendered, which
+  // is a state conflict rather than a malformed request. `fieldKey` is returned so the editor can
+  // pin a PERSISTENT inline banner to the field that failed — a toast would be missed in exactly
+  // the way this whole unit is about.
+  //
+  // Nothing was written. The operator's text is still in their editor and must be retried or
+  // corrected; it has NOT been silently accepted.
+  if (result.status === 'render_failed') {
+    return NextResponse.json(
+      {
+        error: 'render_failed',
+        fieldKey: result.fieldKey,
+        detail:
+          `This change could not be saved: the guideline failed to render (${result.reason}). `
+          + `Nothing was saved. Fix the value in "${result.fieldKey}" and try again.`,
+      },
+      { status: 422 },
+    )
+  }
+
   if (result.status === 'invalid') {
     // ENG-126: a `slop_filter` declaration naming an unknown pattern id. Rejected here rather than
     // accepted and thrown at every read — where the seam catches it and silently skips the filter.

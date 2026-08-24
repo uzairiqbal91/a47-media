@@ -80,7 +80,7 @@ describe('loadBrandIdentity — editorial guideline generation view (U16)', () =
     expect(id.editorialGuideline).toBe(VIEW.trim())
     expect(id.editorialGuideline).not.toContain('Max sentence length')
     expect(id.editorialGuidelineResult).toEqual({
-      outcome: 'approved',
+      outcome: 'resolved',
       guideline: { versionId: 'egv-1', markdown: VIEW.trim() },
     })
   })
@@ -113,7 +113,13 @@ describe('loadBrandIdentity — editorial guideline generation view (U16)', () =
       'ws-1',
       makeClient({ rendered_markdown: FULL, rendered_generation_markdown: VIEW }, captured),
     )
-    expect(captured.versionSelect).toBe('id, rendered_markdown, rendered_generation_markdown')
+    // ENG-404 U9 added `is_approved`: the reader no longer FILTERS on approval (liveness), but it
+    // still needs to know, because the resolved row's `state` and the never-approved signal both
+    // depend on it. Still ONE literal — supabase-js parses select strings at the type level, so a
+    // split select is how a column silently stops being read.
+    expect(captured.versionSelect).toBe(
+      'id, rendered_markdown, rendered_generation_markdown, is_approved',
+    )
   })
 
   it('U16 review finding 2: a version-read FAILURE returns null AND raises the brand-voice ops alert — never a silent "no guideline"', async () => {

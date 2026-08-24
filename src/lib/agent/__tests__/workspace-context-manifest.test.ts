@@ -140,7 +140,7 @@ describe('buildAgentSystemPromptWithManifest', () => {
       brand({
         editorialGuideline: '# Rulebook\nNever bury the number.',
         editorialGuidelineResult: {
-          outcome: 'approved',
+          outcome: 'resolved',
           guideline: { versionId: 'gv-9', markdown: '# Rulebook' },
         },
         provenance: {
@@ -222,7 +222,7 @@ describe('buildAgentSystemPromptWithManifest', () => {
       brand({
         editorialGuideline: body,
         editorialGuidelineResult: {
-          outcome: 'approved',
+          outcome: 'resolved',
           guideline: { versionId: 'gv-9', markdown: body },
         },
         provenance: {
