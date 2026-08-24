@@ -32,7 +32,7 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 |---|---|---|---|---|---|
 | `AE-DFSA` | UAE (DIFC) | Dubai Financial Services Authority | ✅ | ✅ **applied to prod 2026-08-24, awaiting approval** | Superseded the 2026-06-19 placeholder (now `is_current = false`) |
 | `AE-FSRA` | UAE (ADGM) | Financial Services Regulatory Authority | ✅ | ❌ **NEEDS-LEGAL** | Status disclosure wording unread; source version not current |
-| `AE-CMA` | UAE (mainland) | Capital Market Authority | ❌ | — | **Highest priority.** Successor to the SCA; the broken client's regime |
+| `AE-CMA` | UAE (mainland) | Capital Market Authority | ✅ | ⚠ **partial — approvable with eyes open** | Successor to the SCA; **the broken client's regime** |
 | `AE-CBUAE` | UAE | Central Bank of the UAE | ❌ | — | Not drafted — see "Not yet drafted" |
 | `SA-CMA` | Saudi Arabia | Capital Market Authority (Saudi) | ❌ | — | ⚠ A DIFFERENT regulator from `AE-CMA` — see "Two CMAs" |
 | `SA-SAMA` | Saudi Arabia | Saudi Central Bank | ❌ | — | |
@@ -110,6 +110,47 @@ requirement (COB 3.2.4(1)(a) — the checker cannot know a workspace's licensed 
 Professional-Clients-only statement (COB 3.2.4(1)(c) — the checker cannot know a piece's intended
 audience), and the past-performance source identification (COB 3.2.6(b)).
 
+### `AE-CMA` — UAE mainland, Capital Market Authority
+
+| Reference | Document | Version read | URL |
+|---|---|---|---|
+| MANUAL Ch.5 | Regulations Manual of the Financial Activities, Ch.5 "General obligations", Art.(1) cl.1 | Read verbatim from the regulator's PDF | [PDF](https://www.sca.gov.ae/assets/7949008c/en-licensing-of-the-financial-activities-and-jobs-approval.aspx) |
+| MANUAL adopt | Chairman Decision No. (13/Chairman) of 2021 adopting the Manual | Full text | [PDF](https://www.sca.gov.ae/assets/5b93d7b5/the-chairman-of-the-authoritys-board-of-directors-decision-no-13chairman-of-2021-on-the.aspx) |
+| DL 32/2025 · 33/2025 | The CMA's founding and market-regulation decree-laws | Cited in every 2026 Chairman Decision | — |
+| RES 18/2026 | Chairman's Resolution No. (18/Chairman) of 2026, Technical Services Fees | Full text | [PDF](https://www.uaecma.gov.ae/assets/download/f5e3540b/18-2026wenglish.aspx) |
+
+The grounding rule is one sentence, quoted verbatim from Ch.5 Art.(1) cl.1: licensed bodies must
+ensure **"provision of valid, clear, fair and non-misleading information."** Every prohibited phrase
+in the seed is a claim that fails that duty on its face. Promotion is a licensed activity in its own
+right under the Manual (activity 9), with a licensed "Promotion manager" role.
+
+The seed also flags both the current **CMA** name and the dissolved **SCA** name in endorsement
+claims: a 2026 piece claiming "approved by the SCA" asserts endorsement by an authority that no
+longer exists.
+
+**Three NEEDS-LEGAL gaps, all recorded in the seed:**
+
+1. **No mandated disclosure wording found.** The DFSA prescribes two exact strings; no CMA
+   equivalent surfaced. So this rulebook enforces *no* required disclaimer, and a mainland piece will
+   never be told it is missing one. **Do not fill the gap by copying the DIFC wording** — different
+   jurisdiction, different regulator named.
+2. **The pre-approval question is open.** The 2018 fee schedule carried a "Fee for approval for a
+   licensed company to launch promotional advertising campaigns", implying campaigns needed the
+   regulator's approval. Resolution 18/Chairman of 2026 Art.(3) **repeals that fee** — which does
+   not say whether the *requirement* survives. It may now be free, or it may be gone. Both readings
+   fit the text. If pre-approval still applies, **no content checker substitutes for it**: a piece
+   could pass every rule and still be unlawful to publish without CMA sign-off. This is a workflow
+   question for the client, not a rule.
+3. **The Manual was not read end to end.** Ch.5 was read verbatim; the other sections are published
+   through a JavaScript-rendered listing that could not be enumerated, so a dedicated
+   promotion/marketing chapter may exist unread. Re-verify against the Manual as amended by Chairman
+   Decisions (11/Chairman) and (13/Chairman) of 2026.
+
+**Approving this one is a judgement call, and it is not the same call as DFSA's.** DFSA is complete.
+This is partial — but the alternative for the mainland client is the status quo, where every submit
+and approve fails outright because no rulebook resolves at all. Approving turns the gate on with
+real, grounded phrase checks and no disclosure check; leaving it unapproved keeps the gate off.
+
 ### `AE-FSRA` — UAE (ADGM), Financial Services Regulatory Authority
 
 | Reference | Document | Version read | URL |
@@ -135,27 +176,15 @@ year and at least five years' data where available, which DIFC COB 3.2.6 does no
 
 ## Not yet drafted
 
-`AE-CMA` (mainland UAE) and `AE-CBUAE` complete the UAE batch KD17 puts first, and neither could be
-drafted from a primary source in this pass:
+`AE-CBUAE` is the last of the UAE batch KD17 puts first, and it could not be drafted from a primary
+source in this pass:
 
-- **CMA (mainland UAE).** The governing instruments are the Promotion and Introduction Regulations
-  under Board Decision No. 13 of 2021, as amended by Decisions 02/RM, 03/RM and 04/RM of 2023 — all
-  issued in the SCA's name, and inherited by the CMA on its 1 January 2026 succession. Law-firm
-  summaries describe the content requirements (promotions must not be misleading, and must disclose
-  investment risk), but a summary is not a source to draft a regulated client's rulebook from. The
-  decision texts themselves need retrieving, and the drafter should confirm what the CMA has
-  re-issued or amended under its own name since the succession rather than assuming the 2023 texts
-  carried over unchanged.
 - **CBUAE.** The Consumer Protection Regulation (2020) and Consumer Protection Standards (2021)
   cover disclosure, fair treatment and the promotion of financial products, and mandate Arabic and
   English disclosure. `rulebook.centralbank.ae` refused automated access.
 
-This is the one place in ENG-404 where a guess has a regulator on the other end of it, so neither is
-drafted from inference.
-
-**`AE-CMA` is the highest-value item left in this workstream.** The one broken regulated workspace
-is a mainland client — its stored regulator, "Capital Market Authority (CMA)", is correct and
-current — so its remap (KD17) is blocked on this one rulebook and nothing else.
+Nothing here is drafted from inference — this is the one place in ENG-404 where a guess has a
+regulator on the other end of it.
 
 ## Conventions a new seed must follow
 
