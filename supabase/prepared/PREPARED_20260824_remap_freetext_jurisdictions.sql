@@ -1,6 +1,15 @@
 -- ENG-404 U4 step 5 / R8 — remap the free-typed jurisdiction on existing regulated workspaces.
 --
--- ═══ GATE — DO NOT RUN THIS YET ═══
+-- ═══ STATUS: THE ONE KNOWN CASE IS DONE (2026-08-24) ═══
+--
+-- `AE-CMA` was approved and Daman Markets (prod) was remapped onto it on 2026-08-24. The census in
+-- step 1 now returns ZERO rows, which is the whole point of it. This file is kept as a standing
+-- CENSUS tool: run step 1 alone, any time, to check that no regulated workspace points at a
+-- jurisdiction with no approved rulebook. The dropdown makes that state unreachable for NEW
+-- configuration, but a rulebook can still be superseded or un-approved AFTER a client is pointed at
+-- it — and that is exactly the state this query finds.
+--
+-- ═══ ORIGINAL GATE (kept for the next case) ═══
 --
 -- The TARGET IS KNOWN. The affected workspace is a MAINLAND UAE client: its stored regulator reads
 -- "Capital Market Authority (CMA)", which is correct and current — the federal CMA replaced the

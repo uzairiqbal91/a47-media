@@ -30,9 +30,9 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 
 | Key | Market | Regulator | Drafted | Approvable | Notes |
 |---|---|---|---|---|---|
-| `AE-DFSA` | UAE (DIFC) | Dubai Financial Services Authority | ✅ | ✅ **applied to prod 2026-08-24, awaiting approval** | Superseded the 2026-06-19 placeholder (now `is_current = false`) |
+| `AE-DFSA` | UAE (DIFC) | Dubai Financial Services Authority | ✅ | ⏳ **applied, awaiting approval** | Complete and ready to review; **a DIFC client cannot be configured until it is approved** |
 | `AE-FSRA` | UAE (ADGM) | Financial Services Regulatory Authority | ✅ | ❌ **NEEDS-LEGAL** | Status disclosure wording unread; source version not current |
-| `AE-CMA` | UAE (mainland) | Capital Market Authority | ✅ | ⚠ **partial — approvable with eyes open** | Successor to the SCA; **the broken client's regime** |
+| `AE-CMA` | UAE (mainland) | Capital Market Authority | ✅ | ✅ **APPROVED + LIVE 2026-08-24** | Approved by Andre Teow; Daman Markets (prod) remapped onto it |
 | `AE-CBUAE` | UAE | Central Bank of the UAE | ❌ | — | Not drafted — see "Not yet drafted" |
 | `SA-CMA` | Saudi Arabia | Capital Market Authority (Saudi) | ❌ | — | ⚠ A DIFFERENT regulator from `AE-CMA` — see "Two CMAs" |
 | `SA-SAMA` | Saudi Arabia | Saudi Central Bank | ❌ | — | |
@@ -48,6 +48,23 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 | `MY-BNM` | Malaysia | Bank Negara Malaysia | ❌ | — | |
 | `MY-LFSA` | Malaysia (Labuan) | Labuan FSA | ❌ | — | Only when a Labuan client exists |
 | `SG-MAS` | Singapore | Monetary Authority of Singapore | ❌ | — | |
+
+## Live state, 2026-08-24
+
+**One regime is approved and in the dropdown: `AE-CMA`.**
+
+- Approved by Andre Teow, 2026-08-24. 15 rules, all prohibited phrases, **no required disclaimer**
+  (see its NEEDS-LEGAL note 1).
+- **Daman Markets (prod)** — the workspace whose free-typed jurisdiction
+  ("United Arab Emirates (UAE) Mainland") had never resolved — is remapped onto it. Its gate now
+  loads 15 rules where every submit and approve previously failed outright. Its 35 pieces were all
+  `draft`, so the exempt-pieces trigger did not fire; it has 2 active approvers, so it can publish.
+- The remap was written joined to the ruleset row, so it could only land on a current, approved
+  baseline: a wrong key would have matched zero rows rather than storing a bad value.
+
+**Consequence to know:** the dropdown offers exactly one pair. `AE-DFSA` is applied but unapproved,
+so **a DIFC client cannot be configured today** — the country/regulator dropdown will not offer it.
+Approving DFSA is a one-line UPDATE (at the foot of its migration) whenever its rules have been read.
 
 ## Market structure — the two things a drafter gets wrong
 
