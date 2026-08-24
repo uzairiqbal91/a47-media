@@ -594,6 +594,14 @@ These are session-settled on the same footing as KD1–KD16: do not re-ask or re
 
 ---
 
+### Answered by Andre, 2026-08-25 (mid-build)
+
+- KD23. **The lens review runs on Opus 5** (session-settled: user-directed — chosen over Sonnet 4.5 and over a Sonnet-auto/Opus-on-demand split). Governs U12. The claim-check judge already uses Opus 5, and a subtle self-contradiction across a long lens is the case a weaker model misses. Consequence: the review fires on every Master Lens creation, so the cost is per-creation, not per-review-request; the durable execution path (U12) is what keeps that off any request's time budget.
+- KD24. **The remaining rulebooks stop at the openly-published regimes** (session-settled: user-directed — chosen over drafting all 15, over stopping entirely, and over finishing ADGM first). Next batch: Saudi (SAMA, CMA), Malaysia (SC, BNM), Singapore (MAS) — five regimes whose regulators publish their conduct rules openly enough to ground. Qatar, Kuwait, Oman, the UAE central bank and the ADGM gaps wait for a client or for someone who can retrieve the primary texts.
+- KD25. **The branch stays local until all thirteen units are done** (session-settled: user-directed — chosen over opening a PR now, merging now, or pushing without a PR). Consequence: U1–U11 are built and unshipped; the migrations ARE applied to prod and are additive, and the one live client's fix works on currently-deployed code because it was a data change. Nothing else is live for anyone.
+
+---
+
 ## Deferred / Open Questions
 
 None open. The six items raised by the 2026-08-24 review were answered above on 2026-08-24 and are now session-settled decisions KD17–KD22.

@@ -103,6 +103,10 @@
     {
       "path": "/api/cron/preference-dream",
       "schedule": "0 */4 * * *"
+    },
+    {
+      "path": "/api/cron/lens-review-maintenance",
+      "schedule": "17 * * * *"
     }
   ]
 }

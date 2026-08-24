@@ -1,0 +1,394 @@
+/**
+ * ENG-404 U12 — the Master Lens review (R20, R21, R24, R25; KD23; KTD10).
+ *
+ * The evidence check is what these tests are mostly about, because it is the only thing standing
+ * between an operator and a card that quotes words nobody ever wrote. Four ways it could fail:
+ *
+ *   - too loose  → a fabricated quote is stored and reads as real
+ *   - too strict → every long quote fails on line wrapping and the feature is a failure generator
+ *   - wrong-source → a true quote under a false label sends the operator to edit a passage that
+ *     does not exist in the document they open
+ *   - partial     → one bad quote drops one finding and the rest of a degraded run looks clean
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
+
+const mocks = vi.hoisted(() => ({ callOpenRouter: vi.fn() }))
+vi.mock('@/lib/ai', () => ({ callOpenRouter: mocks.callOpenRouter }))
+vi.mock('@/lib/clients/lens-persistence', () => ({
+  getCurrentLensVersion: vi.fn(async (_c: unknown, p: { lensType: string }) =>
+    p.lensType === 'sample'
+      ? { lensId: 'l-s', versionId: 'v-s', versionNumber: 1, jsonPayload: { sample_lens_md: SAMPLE_MD } }
+      : { lensId: 'l-q', versionId: 'v-q', versionNumber: 1, jsonPayload: { qa_lens_md: QA_MD } },
+  ),
+}))
+
+import {
+  runLensReview,
+  parseLensReviewFindings,
+  validateLensReviewEvidence,
+  renderInterviewAnswers,
+  reapStaleLensReviews,
+  deleteExpiredLensReviews,
+  LENS_REVIEW_RETENTION_MONTHS,
+  LensReviewParseError,
+  LensReviewEvidenceError,
+  LENS_REVIEW_MODEL,
+  type LensReviewSourceTexts,
+} from '@/lib/clients/lens-review-engine'
+
+// The planted contradiction: "never use the first person" against "write as we". Both are ordinary
+// sentences; only reading them together shows a writer cannot obey both.
+const MASTER_MD = `# House Lens — Daman Markets
+
+## Voice
+Never use the first person. The publication speaks from outside the story.
+
+## Register
+Write as we — our readers expect a desk that stands behind its calls, and a sentence
+that runs across a line break is normal in this document.
+
+## Tone
+Be authentic and write with real energy.
+`
+const SAMPLE_MD = `Their published pieces open with a market number, not a scene.`
+const QA_MD = `The editorial team asked for short paragraphs and a named analyst in every piece.`
+
+const WS = '11111111-1111-4111-8111-111111111111'
+const LENS = '22222222-2222-4222-8222-222222222222'
+const VERSION = '33333333-3333-4333-8333-333333333333'
+
+const SOURCES: LensReviewSourceTexts = {
+  master_lens: MASTER_MD,
+  sample_lens: SAMPLE_MD,
+  qa_lens: QA_MD,
+  interview_answers: 'house_style: We never name a competitor.',
+}
+
+/** Records every write so a test can prove a finding was NOT persisted. */
+function makeClient(opts: { insertRunError?: { code?: string; message: string } } = {}) {
+  const ops: Array<{ table: string; op: string; payload?: unknown }> = []
+  const client = {
+    ops,
+    from(table: string) {
+      const b: Record<string, unknown> = {}
+      b.insert = (payload: unknown) => {
+        ops.push({ table, op: 'insert', payload })
+        const sel: Record<string, unknown> = {}
+        sel.select = () => sel
+        sel.single = async () =>
+          table === 'lens_review_runs' && opts.insertRunError
+            ? { data: null, error: opts.insertRunError }
+            : { data: { id: 'run-1' }, error: null }
+        // findings insert is awaited directly
+        ;(sel as { then?: unknown }).then = (r: (v: unknown) => void) => r({ error: null })
+        return sel
+      }
+      b.update = (payload: unknown) => {
+        ops.push({ table, op: 'update', payload })
+        const u: Record<string, unknown> = {}
+        const chain = () => u
+        u.eq = chain
+        u.lt = chain
+        u.select = async () => ({ data: [], error: null })
+        // Awaited directly by the engine's completed/failed bookkeeping.
+        u.then = (r?: (v: unknown) => void) => (r ? r({ data: [], error: null }) : undefined)
+        return u
+      }
+      b.delete = () => {
+        const d: Record<string, unknown> = {}
+        d.lt = (col: string, val: unknown) => {
+          ops.push({ table, op: 'delete', payload: { [col]: val } })
+          return d
+        }
+        d.select = async () => ({ data: [{ id: 'gone-1' }], error: null })
+        return d
+      }
+      b.select = () => {
+        const s: Record<string, unknown> = {}
+        const chain = () => s
+        s.eq = chain
+        s.is = chain
+        s.order = chain
+        s.limit = chain
+        s.maybeSingle = async () => ({ data: { captured_answers: { house_style: 'We never name a competitor.' } }, error: null })
+        return s
+      }
+      return b
+    },
+  }
+  // The engine takes a SupabaseClient; this stub implements only the handful of builder methods it
+  // touches, and keeps `ops` visible so a test can assert what was NOT written.
+  return client as unknown as SupabaseClient & { ops: typeof ops; from: typeof client.from }
+}
+
+const findingsInsert = (c: ReturnType<typeof makeClient>) =>
+  c.ops.filter((o) => o.table === 'lens_review_findings' && o.op === 'insert')
+
+const runUpdates = (c: ReturnType<typeof makeClient>) =>
+  c.ops.filter((o) => o.table === 'lens_review_runs' && o.op === 'update')
+
+function modelReturns(findings: unknown) {
+  mocks.callOpenRouter.mockResolvedValue(JSON.stringify({ findings }))
+}
+
+const REVIEW = { workspaceId: WS, lensId: LENS, lensVersionId: VERSION, masterLensMarkdown: MASTER_MD, trigger: 'auto' as const }
+
+beforeEach(() => vi.clearAllMocks())
+
+describe('a real finding survives end to end', () => {
+  it('stores a self-contradiction whose evidence quotes BOTH passages', async () => {
+    modelReturns([
+      {
+        category: 'self_contradiction',
+        summary: 'The Lens forbids the first person and then requires it.',
+        evidence: [
+          { source: 'master_lens', quote: 'Never use the first person.' },
+          { source: 'master_lens', quote: 'Write as we' },
+        ],
+        proposedRewrite: 'Write in the first person plural ("we") throughout.',
+      },
+    ])
+    const c = makeClient()
+    const r = await runLensReview(c, REVIEW)
+
+    expect(r.status).toBe('ok')
+    if (r.status !== 'ok') return
+    expect(r.findings[0].evidence).toHaveLength(2)
+    expect(findingsInsert(c)).toHaveLength(1)
+    expect(runUpdates(c)[0].payload).toMatchObject({ status: 'completed' })
+  })
+
+  it('runs on Opus 5 (KD23)', async () => {
+    modelReturns([])
+    await runLensReview(makeClient(), REVIEW)
+    expect(mocks.callOpenRouter).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({ model: LENS_REVIEW_MODEL, temperature: 0 }),
+    )
+  })
+
+  it('records the run BEFORE calling the model, so a crash leaves a reapable row', async () => {
+    // If the row were written on success only, a worker that died mid-review would be
+    // indistinguishable from one that never started, and R25's badge would show nothing.
+    const order: string[] = []
+    mocks.callOpenRouter.mockImplementation(async () => {
+      order.push('model')
+      return JSON.stringify({ findings: [] })
+    })
+    const c = makeClient()
+    const origFrom = c.from.bind(c)
+    ;(c as { from: unknown }).from = (t: string) => {
+      if (t === 'lens_review_runs') order.push('run-row')
+      return origFrom(t)
+    }
+    await runLensReview(c, REVIEW)
+    expect(order[0]).toBe('run-row')
+    expect(order).toContain('model')
+    expect(order.indexOf('run-row')).toBeLessThan(order.indexOf('model'))
+  })
+
+  it('an empty result completes cleanly and writes no findings', async () => {
+    modelReturns([])
+    const c = makeClient()
+    const r = await runLensReview(c, REVIEW)
+    expect(r.status).toBe('ok')
+    expect(findingsInsert(c)).toHaveLength(0)
+    expect(runUpdates(c)[0].payload).toMatchObject({ status: 'completed' })
+  })
+})
+
+describe('a fabricated quote discards the WHOLE run', () => {
+  it('persists nothing when one quote appears in no source', async () => {
+    modelReturns([
+      {
+        category: 'too_vague',
+        summary: 'real one',
+        evidence: [{ source: 'master_lens', quote: 'Be authentic and write with real energy.' }],
+        proposedRewrite: null,
+      },
+      {
+        category: 'self_contradiction',
+        summary: 'invented one',
+        evidence: [{ source: 'master_lens', quote: 'Always lead with a quotation from a minister.' }],
+        proposedRewrite: null,
+      },
+    ])
+    const c = makeClient()
+    const r = await runLensReview(c, REVIEW)
+
+    expect(r.status).toBe('failed')
+    // The GOOD finding is gone too. A model that fabricated one quote was not reliably reading the
+    // document for the others.
+    expect(findingsInsert(c)).toHaveLength(0)
+    expect(runUpdates(c)[0].payload).toMatchObject({ status: 'failed' })
+  })
+
+  it('a true quote attributed to the WRONG source fails', () => {
+    // Reads as correct and sends the operator to edit a passage that is not in the document they
+    // open. Worse than a fabrication, which at least looks wrong when checked.
+    expect(() =>
+      validateLensReviewEvidence(
+        [{ category: 'sample_disproves', summary: 's', evidence: [{ source: 'master_lens', quote: SAMPLE_MD }], proposedRewrite: null }],
+        SOURCES,
+      ),
+    ).toThrow(LensReviewEvidenceError)
+  })
+})
+
+describe('what "verbatim" means', () => {
+  const check = (quote: string, source: keyof LensReviewSourceTexts = 'master_lens') =>
+    validateLensReviewEvidence(
+      [{ category: 'too_vague', summary: 's', evidence: [{ source, quote }], proposedRewrite: null }],
+      SOURCES,
+    )
+
+  it('a quote spanning a line break matches — that difference carries no meaning', () => {
+    // The source wraps between "sentence" and "that". A model quoting it correctly sends a space.
+    expect(() => check('our readers expect a desk that stands behind its calls, and a sentence that runs across a line break is normal')).not.toThrow()
+  })
+
+  it('a changed WORD does not match', () => {
+    expect(() => check('Never use the first person voice.')).toThrow(LensReviewEvidenceError)
+  })
+
+  it('changed CASE does not match', () => {
+    expect(() => check('never use the first person.')).toThrow(LensReviewEvidenceError)
+  })
+
+  it('changed PUNCTUATION does not match', () => {
+    expect(() => check('Never use the first person')).not.toThrow() // a shorter true span is fine
+    expect(() => check('Never, use the first person.')).toThrow(LensReviewEvidenceError)
+  })
+
+  it('an ellipsis-stitched quote does not match', () => {
+    expect(() => check('Never use the first person… Write as we')).toThrow(LensReviewEvidenceError)
+  })
+
+  it('an empty quote never matches, even against an empty source', () => {
+    // `''.includes('')` is true — the one input that would make the check vacuous.
+    expect(() =>
+      validateLensReviewEvidence(
+        [{ category: 'too_vague', summary: 's', evidence: [{ source: 'master_lens', quote: '   ' }], proposedRewrite: null }],
+        { ...SOURCES, master_lens: '' },
+      ),
+    ).toThrow(LensReviewEvidenceError)
+  })
+})
+
+describe('the parser never salvages', () => {
+  const cases: Array<[string, string]> = [
+    ['not JSON at all', 'here are your findings:'],
+    ['no findings array', '{"result":"ok"}'],
+    ['an unknown category', '{"findings":[{"category":"style_nit","summary":"s","evidence":[{"source":"master_lens","quote":"x"}]}]}'],
+    ['an unknown source', '{"findings":[{"category":"too_vague","summary":"s","evidence":[{"source":"the_web","quote":"x"}]}]}'],
+    ['a finding with no evidence', '{"findings":[{"category":"too_vague","summary":"s","evidence":[]}]}'],
+    ['a finding with no summary', '{"findings":[{"category":"too_vague","summary":"","evidence":[{"source":"master_lens","quote":"x"}]}]}'],
+  ]
+  for (const [name, raw] of cases) {
+    it(`rejects ${name}`, () => {
+      expect(() => parseLensReviewFindings(raw)).toThrow(LensReviewParseError)
+    })
+  }
+
+  it('tolerates a ```json fence — that is packaging, not content', () => {
+    const f = parseLensReviewFindings('```json\n{"findings":[]}\n```')
+    expect(f).toEqual([])
+  })
+
+  it('a malformed response persists no findings and fails the run', async () => {
+    mocks.callOpenRouter.mockResolvedValue('I reviewed the lens and found three problems.')
+    const c = makeClient()
+    const r = await runLensReview(c, REVIEW)
+    expect(r.status).toBe('failed')
+    expect(findingsInsert(c)).toHaveLength(0)
+  })
+
+  it('a missing proposedRewrite becomes null, not the string "undefined"', () => {
+    const [f] = parseLensReviewFindings(
+      '{"findings":[{"category":"too_vague","summary":"s","evidence":[{"source":"master_lens","quote":"x"}]}]}',
+    )
+    expect(f.proposedRewrite).toBeNull()
+  })
+})
+
+describe('failure is recorded, never propagated (R24)', () => {
+  it('a model error marks the run failed and returns rather than throwing', async () => {
+    mocks.callOpenRouter.mockRejectedValue(new Error('OpenRouter 503'))
+    const c = makeClient()
+    const r = await runLensReview(c, REVIEW)
+    expect(r.status).toBe('failed')
+    if (r.status !== 'failed') return
+    expect(r.reason).toContain('503')
+    expect(runUpdates(c)[0].payload).toMatchObject({ status: 'failed' })
+  })
+
+  it('a failed run always names a reason — the DB CHECK requires it', async () => {
+    mocks.callOpenRouter.mockRejectedValue(new Error('boom'))
+    const c = makeClient()
+    await runLensReview(c, REVIEW)
+    const payload = runUpdates(c)[0].payload as { failure_reason?: string }
+    expect(payload.failure_reason).toBeTruthy()
+  })
+
+  it('a second review of the same lens is reported as already running, not as an error', async () => {
+    modelReturns([])
+    const c = makeClient({ insertRunError: { code: '23505', message: 'duplicate key' } })
+    expect((await runLensReview(c, REVIEW)).status).toBe('already_running')
+    expect(mocks.callOpenRouter).not.toHaveBeenCalled()
+  })
+
+  it('an empty Master Lens is refused before a run row is written', async () => {
+    const c = makeClient()
+    const r = await runLensReview(c, { ...REVIEW, masterLensMarkdown: '   ' })
+    expect(r.status).toBe('no_master_lens')
+    expect(c.ops).toHaveLength(0)
+  })
+})
+
+describe('interview answers render stably', () => {
+  it('renders what the checker will search', () => {
+    expect(renderInterviewAnswers({ a: 'one', b: ['x', 'y'] })).toBe('a: one\nb: x; y')
+  })
+  it('skips empties rather than rendering blank lines', () => {
+    expect(renderInterviewAnswers({ a: 'one', b: '', c: null })).toBe('a: one')
+  })
+  it('a missing interview is an empty string, not a throw', () => {
+    expect(renderInterviewAnswers(null)).toBe('')
+    expect(renderInterviewAnswers('nonsense')).toBe('')
+  })
+})
+
+describe('the stale reaper (R25)', () => {
+  it('fails runs older than the cutoff and names why', async () => {
+    const c = makeClient()
+    await reapStaleLensReviews(c, { now: new Date('2026-08-25T12:00:00Z') })
+    const payload = runUpdates(c)[0].payload as { status: string; failure_reason: string }
+    expect(payload.status).toBe('failed')
+    expect(payload.failure_reason).toMatch(/did not finish/)
+  })
+})
+
+describe('retention (KD22)', () => {
+  it('deletes runs older than twelve months and reports the count', async () => {
+    const c = makeClient()
+    const removed = await deleteExpiredLensReviews(c, { now: new Date('2026-08-25T00:00:00Z') })
+    expect(removed).toBe(1)
+    const cut = c.ops.find((o) => o.op === 'delete')?.payload as { started_at: string }
+    expect(cut.started_at).toBe('2025-08-25T00:00:00.000Z')
+  })
+
+  it('rolls the month back rather than subtracting 365 days', async () => {
+    // A leap year makes "365 days" and "twelve months" disagree, and the window an operator was
+    // told about is the one in months.
+    const c = makeClient()
+    await deleteExpiredLensReviews(c, { now: new Date('2028-03-01T00:00:00Z') })
+    const cut = c.ops.find((o) => o.op === 'delete')?.payload as { started_at: string }
+    expect(cut.started_at).toBe('2027-03-01T00:00:00.000Z')
+  })
+
+  it('the retention window is twelve months', () => {
+    expect(LENS_REVIEW_RETENTION_MONTHS).toBe(12)
+  })
+})
