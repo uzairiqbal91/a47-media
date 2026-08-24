@@ -15,6 +15,7 @@ import {
   type BrandResearchResult,
 } from '@/lib/clients/brand-research-engine'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
+import { researchAndMergeCompanyFacts } from '@/lib/clients/company-facts-merge'
 import type { EditorialGuidelinePayload } from '@/lib/clients/editorial-guideline-types'
 
 /**
@@ -198,9 +199,12 @@ export async function POST(_req: NextRequest, { params }: Params) {
   const runId = (run as { id: string }).id
 
   // `primary_beats` was read here to build a fourth "recent coverage" search query. That query is
-  // gone with the rest of the non-competitor sweep, so the workspace read narrows to the name.
-  const workspace = session.workspace as { name: string }
+  // gone with the rest of the non-competitor sweep, so the workspace read narrowed to the name —
+  // and widened again by one for ENG-404: the company-facts pass searches the client's own site,
+  // which is what makes its results about THIS company rather than about the name.
+  const workspace = session.workspace as { name: string; website_url: string | null }
   const clientName = workspace.name
+  const websiteUrl = workspace.website_url
 
   // Fire-and-forget: the sweep + merge run AFTER the response returns.
   after(async () => {
@@ -215,7 +219,41 @@ export async function POST(_req: NextRequest, { params }: Params) {
           // result nothing consumes.
           const result = await runBrandDeepResearch({ clientName })
           const outcome = await mergeResearchIntoCurrentGuideline(client, workspaceId, result)
-          return { result, outcome }
+
+          // ENG-404 U10 — the client's OWN company facts, on the same click and under the same lock.
+          //
+          // Deliberately one button, not two. This sweep already owns the staff gate, the spend cap,
+          // the lock that stops two runs colliding, and the run record the panel polls; a second
+          // "research" control beside it inherited none of that and left an operator guessing which
+          // one to press.
+          //
+          // Its failures are RECORDED, never propagated. The competitor sweep above is what this
+          // run is named for, and losing a completed brand research because a separate fact search
+          // timed out would be the tail wagging the dog. Everything it writes is inert until a human
+          // confirms it, so a missed sweep costs an operator a re-click, not a client anything.
+          let facts: Awaited<ReturnType<typeof researchAndMergeCompanyFacts>> | null = null
+          try {
+            facts = await researchAndMergeCompanyFacts(client, {
+              workspaceId,
+              clientName,
+              websiteUrl: websiteUrl ?? null,
+            })
+            if (facts.status !== 'merged') {
+              console.error('[brand-research] company facts did not merge', {
+                workspaceId,
+                runId,
+                status: facts.status,
+              })
+            }
+          } catch (err) {
+            console.error('[brand-research] company facts threw', {
+              workspaceId,
+              runId,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+
+          return { result, outcome, facts }
         },
       )
 
@@ -237,7 +275,10 @@ export async function POST(_req: NextRequest, { params }: Params) {
       // retry would find the same thing, so calling it failed would send staff round a loop that
       // cannot converge. It completes with no error — the panel's copy is written to be true of a
       // sweep that changed nothing as well as one that did.
-      const { result, outcome } = locked.result
+      const { result, outcome, facts } = locked.result
+      // Both spends land on the one run row: the operator pressed one button and should see one
+      // cost, not a sweep's cost with a second one invisible behind it.
+      const totalCost = result.costUsd + (facts?.status === 'merged' ? facts.costUsd : 0)
       await client
         .from('brand_research_runs')
         .update({
@@ -249,7 +290,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
                 ? 'no_guideline'
                 : null,
           sources: result.sources,
-          cost_usd: result.costUsd,
+          cost_usd: totalCost,
           completed_at: new Date().toISOString(),
         })
         .eq('id', runId)

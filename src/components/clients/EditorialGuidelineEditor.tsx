@@ -471,7 +471,7 @@ export function EditorialGuidelineEditor({
             <AccordionContent className="px-4">
               <div className="space-y-5 py-2">
                 {section.id === 'section_20' && !readOnly ? (
-                  <CompanyFactsResearchAction workspaceId={workspaceId} />
+                  <CompanyFactsHint />
                 ) : null}
                 {section.fields.map(field => {
                   const fieldValue =
@@ -589,62 +589,22 @@ export async function postEditorialGuidelineSave(
 
 
 /**
- * ENG-404 U10 — the button that runs the company-facts research.
+ * ENG-404 U10 — where the facts in §20 come from.
  *
- * This is the seam whose ABSENCE was the bug: the research engine and the confirm UI both shipped
- * and passed their tests, and nothing called the engine, so every client's fact sheet read
- * "No facts researched yet." forever. Both halves were green; the feature did not exist.
- *
- * It reloads the page on success rather than patching state locally. The route writes a new
- * guideline version through the saver, so the editor's in-memory payload is stale the moment it
- * returns — merging the response into local state would show facts that disagree with the version
- * actually stored, which is the same class of lie the writer-inputs panel exists to prevent.
+ * NOT a button. There was one here briefly and it was the wrong call: the guideline page already has
+ * "Run deep research", and a second research control beside it left an operator guessing which one
+ * to press and why. The company-facts pass now runs inside that same sweep, so this only has to say
+ * so — an empty §20 otherwise reads as broken rather than as not-yet-run.
  */
-function CompanyFactsResearchAction({ workspaceId }: { workspaceId: string }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const run = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      const res = await fetch(`/api/clients/${workspaceId}/company-facts/research`, {
-        method: 'POST',
-      })
-      const body = (await res.json().catch(() => ({}))) as { detail?: string }
-      if (!res.ok) {
-        setError(body.detail ?? 'The research could not be completed.')
-        return
-      }
-      window.location.reload()
-    } catch {
-      setError('The research could not be completed.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
+function CompanyFactsHint() {
   return (
     <div className="rounded-md border border-border bg-muted/40 px-3 py-3">
-      <p className="font-sans text-sm text-foreground">
-        Research this company&rsquo;s facts
-      </p>
+      <p className="font-sans text-sm text-foreground">Where these come from</p>
       <p className="mt-1 font-sans text-xs text-muted-foreground">
-        Searches the web for facts about this client and lists them here with their sources. Nothing
-        found is used in their content until you confirm it, one fact at a time.
+        These facts are gathered by <strong>Run deep research</strong> on this client&rsquo;s page.
+        Each one arrives unconfirmed and is used in nothing until you confirm it individually.
+        Re-running the research keeps everything you have already confirmed.
       </p>
-      {error ? (
-        <p className="mt-2 font-sans text-xs text-destructive">{error}</p>
-      ) : null}
-      <Button
-        variant="outline"
-        size="sm"
-        className="mt-3"
-        disabled={busy}
-        onClick={() => void run()}
-      >
-        {busy ? 'Researching\u2026' : 'Research company facts'}
-      </Button>
     </div>
   )
 }
