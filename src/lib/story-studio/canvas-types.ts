@@ -8,7 +8,7 @@ import type {
 // Story Studio canvas — shared type contracts.
 // Ported patterns from feat/ai-flow-node-editor (runtime map, NodeShell), but
 // typed for Story Studio's richer state. See
-// docs/plans/2026-06-13-feat-story-studio-node-canvas-plan.md (Type Contracts).
+// historical implementation record in Git (Type Contracts).
 // ============================================================
 
 // ── 1. Shot reducer — one exhaustive action union (replaces ad-hoc setters) ──

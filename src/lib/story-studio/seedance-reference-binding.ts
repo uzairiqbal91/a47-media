@@ -1,4 +1,4 @@
-// Seedance 2.0 reference binding (docs/seedance-2.0-prompt-guide.md).
+// Seedance 2.0 reference binding (src/lib/ai/prompt-assets/seedance-2.0-prompt-guide.md).
 // Seedance requires the prompt to explicitly map each reference image to its
 // subject via `@Image N` syntax — "It is strictly forbidden to only use
 // character names." We attach the references but the storyboard writes the

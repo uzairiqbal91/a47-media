@@ -12,7 +12,7 @@ import { buildKlingEnhanceSystemPrompt } from '@/lib/ai/kling-enhance-prompt'
 describe('buildKlingEnhanceSystemPrompt', () => {
   it('embeds the Kling guide, not a Seedance one', () => {
     const sp = buildKlingEnhanceSystemPrompt('kling-3-0', 2500)
-    expect(sp).toContain('Kling Prompt Guide')      // docs/kling-prompt-guide.md heading
+    expect(sp).toContain('Kling Prompt Guide')      // src/lib/ai/prompt-assets/kling-prompt-guide.md heading
     expect(sp).toContain('<kling_guide>')
     expect(sp).not.toMatch(/seedance/i)             // wrong-guide regression guard
   })

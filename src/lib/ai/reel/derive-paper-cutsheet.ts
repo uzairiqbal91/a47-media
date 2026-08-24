@@ -7,7 +7,7 @@
  * gap-free EDL, and wrap in a PaperCutSheet with the verbatim style preambles + video defaults.
  * Retries once on malformed output, then throws — never returns a partial cutsheet.
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U5).
+ * Plan: historical implementation record in Git (U5).
  */
 
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'

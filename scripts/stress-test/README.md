@@ -249,7 +249,7 @@ See [CHANGES-TO-REVERT.md](./CHANGES-TO-REVERT.md) for production code that was 
 
 ## Full Documentation
 
-See [Stress Test Runbook](../../docs/plans/2026-03-17-stress-test-runbook.md) for:
+See [Stress Test Runbook](../../historical implementation record in Git) for:
 - Step-by-step instructions for each tier
 - What to monitor during each test
 - DB audit queries for verification

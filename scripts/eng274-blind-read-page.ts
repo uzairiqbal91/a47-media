@@ -1,14 +1,14 @@
 /**
  * ENG-274 — render the blind reading packet as a working page.
  *
- *   npx tsx scripts/eng274-blind-read-page.ts docs/analysis/2026-08-09-eng274-blind-read-packet.json <out.html>
+ *   npx tsx scripts/eng274-blind-read-page.ts scripts/evidence/2026-08-09-eng274-blind-read-packet.json <out.html>
  *
  * The packet is 68 decisions across 18 items. A flat document makes the reader hold "where am I" in
  * their head; this page keeps the count on screen, persists every mark to localStorage so the read
  * survives a closed tab, and emits a paste-able summary at the end. Generated from the blind JSON —
  * the page never sees an arm or a claim-check verdict, so the read stays blind by construction.
  *
- * Palette and type follow the project's own system (DESIGN.md): cream ground, ink text, rust as the
+ * Palette and type follow the project's own system (the design tokens and component contract): cream ground, ink text, rust as the
  * only saturated accent, hairline rules, 6px radius, flat with no shadows. Fraunces/Inter are not
  * loadable under the artifact CSP without inlining a face, so the stacks below stand in for them —
  * a serif with the same editorial weight, and the system UI sans.

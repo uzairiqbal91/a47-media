@@ -7,7 +7,7 @@
  * hard-cut concat + VO mux at the EDL timecodes. NO PIL/Python — text cards are drawtext/ASS.
  * Assembly stays LOCAL (Vercel has no ffmpeg); this is a PURE string builder (no I/O, no spend).
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U8).
+ * Plan: historical implementation record in Git (U8).
  */
 
 import type { PaperCut, PaperCutSheet } from '@/lib/ai/reel/paper-cutsheet'

@@ -13,7 +13,7 @@
  *   npx tsx scripts/seed-ilmu-voice-samples.ts          # staging (SUPABASE_STAGING_*)
  *   npx tsx scripts/seed-ilmu-voice-samples.ts --prod   # production
  *
- * Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md (U5)
+ * Plan: historical implementation record in Git (U5)
  */
 
 import { config } from 'dotenv'

@@ -7,7 +7,7 @@
  * guard). Consumed by deriveReelSpec (src/lib/ai/reel/derive-reel-spec.ts), which
  * does the deterministic A/B assignment + validation on top of this plan.
  *
- * Plan: docs/plans/2026-07-02-001-feat-ugc-reel-generator-plan.md (U3).
+ * Plan: historical implementation record in Git (U3).
  */
 
 import { SHOT_VOCABULARY_GUIDANCE } from '@/lib/ai/shot-vocabulary'

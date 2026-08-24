@@ -15,7 +15,7 @@
  * converge the three sets toward whoever spoke first, and a converged set that was never
  * independent measures agreement with that person rather than agreement about the articles.
  *
- * Plan: docs/plans/2026-07-25-005-fix-eng171-claim-check-calibration-plan.md (U3, R4, KTD6).
+ * Plan: historical implementation record in Git (U3, R4, KTD6).
  */
 
 // ── Packet ordering ─────────────────────────────────────────────────────────────────────────────

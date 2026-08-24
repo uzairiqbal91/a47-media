@@ -77,7 +77,7 @@ import { cn } from '@/lib/utils'
  * `useDebouncedSave`. The hand-rolled ref-based debounce + accumulator
  * here is intentional, exercised by `__tests__/components/clients/
  * EditorialGuidelineEditor.test.tsx`, and pinned by the U6 plan in
- * `docs/plans/2026-05-11-004-feat-editorial-guideline-pipeline-plan.md`.
+ * `historical implementation record in Git`.
  *
  * `readOnly` disables every control (used by "view past version" mode).
  */

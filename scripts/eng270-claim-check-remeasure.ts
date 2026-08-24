@@ -4,7 +4,7 @@
  *   npx tsx scripts/eng270-claim-check-remeasure.ts --trials 3 --ceiling 20
  *   npx tsx scripts/eng270-claim-check-remeasure.ts --trials 0            # dry: pairs only, no judge
  *
- * Pre-registration: `docs/analysis/2026-08-09-eng270-claim-check-remeasurement-prereg.md`. Read it
+ * Pre-registration: `scripts/evidence/2026-08-09-eng270-claim-check-remeasurement-prereg.md`. Read it
  * first — the criteria below were fixed before the first judge call.
  *
  * THE QUESTION. `claim-check-parity.test.ts` states the standard: the claim check is a judge over a

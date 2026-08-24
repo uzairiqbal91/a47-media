@@ -7,7 +7,7 @@
  * nothing else. Fails OPEN — a classifier hiccup never blocks a legit article (the contact-sheet
  * review gate in U6 is the backstop before any Seedance spend).
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U3).
+ * Plan: historical implementation record in Git (U3).
  */
 
 import { callOpenRouter, parseAIResponse, HAIKU_MODEL } from '@/lib/ai/openrouter'

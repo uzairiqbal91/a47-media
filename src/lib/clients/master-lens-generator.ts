@@ -13,7 +13,7 @@ import { parseMasterMarkdown } from './master-lens-parser'
  * Business logic for `POST /api/clients/[workspaceId]/master-lens/generate` (U7).
  *
  * Synthesises the final Master House Lens from the previously-generated
- * Sample Lens + Q&A Lens. Per docs/master-lens-sysprompt.md, this is the
+ * Sample Lens + Q&A Lens. Per src/lib/ai/prompt-assets/master-lens.md, this is the
  * writer agent's voice anchor for autonomous publishing — the AM reviews +
  * marks it Definitive before any autonomous output ships.
  *

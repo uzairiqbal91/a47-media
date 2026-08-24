@@ -7,7 +7,7 @@
  * gap-free downstream and the local handover times each segment to the VO, so small drift is
  * absorbed. (An accuracy upgrade would use ElevenLabs' with-timestamps alignment.)
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U5 — beat timing).
+ * Plan: historical implementation record in Git (U5 — beat timing).
  */
 
 import type { MeasuredBeat } from '@/lib/ai/reel/paper-cutsheet'

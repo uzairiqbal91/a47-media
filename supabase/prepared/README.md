@@ -9,7 +9,7 @@ not enforced yet.
 
 | File | Gate |
 |---|---|
-| `PREPARED_set_workspace_id_not_null.sql` | `GET /api/workspaces/cutover-status` shows zero NULL `client_workspace_id` rows on every table — see `docs/WORKSPACE-MODEL.md` ("Cutover Gate") |
+| `PREPARED_set_workspace_id_not_null.sql` | `GET /api/workspaces/cutover-status` shows zero NULL `client_workspace_id` rows on every table — see `the workspace schema and authorization code` ("Cutover Gate") |
 
 _Applied and graduated into `supabase/migrations/`:_
 - _`PREPARED_20260720_drop_figma_template_tables.sql` (the Figma-table drop) → `migrations/20260720_drop_figma_template_tables.sql`, hand-run on prod 2026-07-20 after the plan-2026-07-20-003 retirement deployed._

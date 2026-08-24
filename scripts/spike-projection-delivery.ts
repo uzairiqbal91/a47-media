@@ -6,7 +6,7 @@
  * is NOT committed (it lives in the untracked scratchpad), so the pre-registered rule is quoted in
  * full in the analysis doc's Limits section instead — treat the quote as the record.
  *
- * Kept (not deleted) because `docs/analysis/2026-08-05-projection-delivery-spike.md` names this
+ * Kept (not deleted) because `scripts/evidence/2026-08-05-projection-delivery-spike.md` names this
  * file as the reproduction path. Delete it only together with that Reproducing section.
  *
  *   npx tsx scripts/spike-projection-delivery.ts selftest    # scorer non-vacuity gate (no env needed)

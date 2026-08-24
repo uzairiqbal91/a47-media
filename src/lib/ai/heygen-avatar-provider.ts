@@ -1,7 +1,7 @@
 /**
  * HeyGen Avatar IV provider client (website-side).
  *
- * Verified contract: docs/reference/heygen-avatar-iv-api.md
+ * Verified contract: the adjacent provider implementation and tests
  *  - Upload assets to upload.heygen.com/v1/asset (WAV MUST be Content-Type audio/x-wav).
  *  - Create via v3 POST /v3/videos  {type:'image', image:{type:'asset_id', asset_id}, audio_asset_id, resolution, aspect_ratio}.
  *  - Poll GET /v3/videos/{id}  → waiting → processing → completed.

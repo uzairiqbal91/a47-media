@@ -2,7 +2,7 @@
  * AI Avatar Studio — configuration, preset registry, and credit costing.
  *
  * One engine (HeyGen Avatar IV), one resolution (1080p), one aspect ratio (9:16).
- * Verified contract: docs/reference/heygen-avatar-iv-api.md
+ * Verified contract: the adjacent provider implementation and tests
  */
 
 // ============================================================

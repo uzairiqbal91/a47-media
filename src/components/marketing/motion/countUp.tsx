@@ -9,14 +9,14 @@ import { hasPlayed, markPlayed } from './sessionOnce'
 export interface CountUpProps extends FormatCountOptions {
   /** Target value to count up to. */
   value: number
-  /** Animation duration in ms (DESIGN.md §8.4 narrative = 1200ms). */
+  /** Animation duration in ms (the design tokens and component contract narrative = 1200ms). */
   durationMs?: number
   className?: string
   /** Stable id for the once-per-session guard. Defaults to value+affixes. */
   id?: string
 }
 
-// ease-out-soft — DESIGN.md §8.2
+// ease-out-soft — the design tokens and component contract
 const EASE_OUT_SOFT: [number, number, number, number] = [0.2, 0, 0, 1]
 
 /**

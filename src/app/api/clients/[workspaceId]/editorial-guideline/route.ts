@@ -15,7 +15,7 @@
 // RESPONSE SHAPE (locked at schema_version: 1):
 //   {
 //     structured_json: EditorialGuidelinePayload,  // see src/lib/clients/editorial-guideline-types.ts
-//     rendered_markdown: string,                    // matches docs/editorial_guidelines_samples.md format
+//     rendered_markdown: string,                    // matches the renderer tests format
 //     approved_at: string,                          // ISO timestamp
 //     approved_by_name: string | null,              // snapshot at approval time
 //     version_number: number,                       // monotonic counter on the parent guideline

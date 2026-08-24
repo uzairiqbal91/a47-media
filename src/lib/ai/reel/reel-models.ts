@@ -5,7 +5,7 @@
  * constants, and the ReelSpec type produced by derivation (src/lib/ai/reel/derive-reel-spec.ts)
  * and consumed by the handover builder (src/lib/reel/build-reel-handover.ts).
  *
- * Plan: docs/plans/2026-07-02-001-feat-ugc-reel-generator-plan.md (U2).
+ * Plan: historical implementation record in Git (U2).
  */
 
 import type { ShotAngle, ShotMovement, ShotSize, ShotType } from '@/lib/ai/shot-vocabulary'

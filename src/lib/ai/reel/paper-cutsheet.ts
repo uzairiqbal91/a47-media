@@ -6,8 +6,8 @@
  * `PaperCut` is one gap-free segment on the EDL with a production tier (text card / static +
  * Ken-Burns / Seedance i2v) and an art-direction style (A ink-engraving / B collage / text).
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U1).
- * Creative contract: docs/plans/2026-07-03-001-...-HANDOFF.md (§6, §10.A/B).
+ * Plan: historical implementation record in Git (U1).
+ * Creative contract: historical implementation record in Git (§6, §10.A/B).
  */
 
 /** A measured narration beat (from Whisper word-alignment of the VO). Times are REAL. */

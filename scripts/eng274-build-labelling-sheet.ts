@@ -20,7 +20,7 @@
  *   eng274-key.json             piece id -> what the judge said. DO NOT OPEN UNTIL LABELS ARE IN.
  *
  * THE DECISION RULE, FIXED BEFORE ANY LABEL IS WRITTEN (a pre-registration, per the house pattern
- * in `docs/analysis/2026-08-07-voice-fidelity-baseline-prereg.md`):
+ * in `scripts/evidence/2026-08-07-voice-fidelity-baseline-prereg.md`):
  *
  *   Let F = the share of judge-refused pieces the labeller marks SUPPORTED (i.e. false flags).
  *

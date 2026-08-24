@@ -10,7 +10,7 @@
  *     timecodes / on-screen text — then validates it through the shared reel-spec-core,
  *     so downstream (U5/U7) is identical whether the spec came from a script or a brief.
  *
- * Plan: docs/plans/2026-07-06-001-feat-reel-brief-ingestion-plan.md (R7).
+ * Plan: historical implementation record in Git (R7).
  */
 
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'

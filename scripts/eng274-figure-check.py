@@ -8,7 +8,7 @@ narrows where a human has to look, which is the whole point of building it.
 import re
 import sys
 
-SHEET = 'docs/analysis/2026-08-09-eng274-labelling-sheet.md'
+SHEET = 'scripts/evidence/2026-08-09-eng274-labelling-sheet.md'
 text = open(SHEET).read()
 
 # split into pieces

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 // Per-model prompt guides used to optimize a shot's motion prompt at render.
-// Read from docs/ at runtime (same pattern as load-seedance-guide), cached.
+// Read from the AI prompt-assets directory at runtime, cached.
 // Keyed by API model id. `wan2.7-i2v` (continuous first+last) maps to the Wan
 // guide; unknown ids throw → the optimizer falls back to the raw prompt.
 const GUIDE_FILES: Record<string, string> = {
@@ -20,7 +20,7 @@ export function loadRenderGuide(model: string): string {
   if (!cache[model]) {
     const file = GUIDE_FILES[model]
     if (!file) throw new Error(`No prompt guide for model ${model}`)
-    cache[model] = fs.readFileSync(path.join(process.cwd(), 'docs', file), 'utf-8')
+    cache[model] = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'ai', 'prompt-assets', file), 'utf-8')
   }
   return cache[model]
 }

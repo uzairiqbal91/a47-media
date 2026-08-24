@@ -339,12 +339,12 @@ async function main() {
     lines.push('')
   })
 
-  const packetPath = 'docs/analysis/2026-08-09-eng274-blind-read-packet.md'
+  const packetPath = 'scripts/evidence/2026-08-09-eng274-blind-read-packet.md'
   writeFileSync(packetPath, lines.join('\n'))
 
   // The BLIND data, for the reading page. Carries no arm and no claim-check verdict — anything the
   // reader must not see before ruling stays in the key file, which the page never reads.
-  const blindPath = 'docs/analysis/2026-08-09-eng274-blind-read-packet.json'
+  const blindPath = 'scripts/evidence/2026-08-09-eng274-blind-read-packet.json'
   writeFileSync(
     blindPath,
     JSON.stringify(
@@ -373,7 +373,7 @@ async function main() {
     ),
   )
 
-  const keyPath = 'docs/analysis/2026-08-09-eng274-blind-read-key.json'
+  const keyPath = 'scripts/evidence/2026-08-09-eng274-blind-read-key.json'
   writeFileSync(
     keyPath,
     JSON.stringify(

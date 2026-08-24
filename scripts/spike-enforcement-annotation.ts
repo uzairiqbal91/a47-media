@@ -2,7 +2,7 @@
  * SPIKE — does an ENFORCEMENT ANNOTATION change anything?
  *
  * The prior spike (`scripts/spike-projection-delivery.ts`,
- * `docs/analysis/2026-08-05-projection-delivery-spike.md`) settled that DELIVERY halves violations
+ * `scripts/evidence/2026-08-05-projection-delivery-spike.md`) settled that DELIVERY halves violations
  * and closes none: 0 of 120 pieces satisfied all four of xyz-2's machine-checkable constraints. So
  * detection is not the question — that spike's scorer already flags violations with their offsets.
  *

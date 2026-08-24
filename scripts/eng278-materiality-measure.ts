@@ -4,7 +4,7 @@
  *   npx tsx scripts/eng278-materiality-measure.ts --ceiling 8
  *   npx tsx scripts/eng278-materiality-measure.ts --dry     # corpus only, no judge
  *
- * PRE-REGISTRATION: `docs/analysis/2026-08-09-eng278-u3-prereg.md`. Read it first — the decision rule
+ * PRE-REGISTRATION: `scripts/evidence/2026-08-09-eng278-u3-prereg.md`. Read it first — the decision rule
  * and the vacuity check were fixed before the first judge call.
  *
  * GROUND TRUTH IS THE HUMAN, NOT THE GATE. The 15 decided articles from ENG-274's blind read, with
@@ -96,7 +96,7 @@ async function main() {
   const { resolveArticleBody } = await import('../src/lib/content/article-body')
   const { checkClaims } = await import('../src/lib/content/claim-check')
 
-  const labels = JSON.parse(readFileSync('docs/analysis/2026-08-09-eng274-blind-read-labels.json', 'utf8')) as {
+  const labels = JSON.parse(readFileSync('scripts/evidence/2026-08-09-eng274-blind-read-labels.json', 'utf8')) as {
     items: Array<{ item: number; outputId: string; humanVerdict: string; workspace: string }>
   }
 
@@ -237,7 +237,7 @@ async function main() {
   writeFileSync(
     out,
     JSON.stringify(
-      { prereg: 'docs/analysis/2026-08-09-eng278-u3-prereg.md', arms: ARMS, vacuous, minorCounts, deltaFalseFlagsPP: dFF, deltaMissesPP: dMS, excluded, results },
+      { prereg: 'scripts/evidence/2026-08-09-eng278-u3-prereg.md', arms: ARMS, vacuous, minorCounts, deltaFalseFlagsPP: dFF, deltaMissesPP: dMS, excluded, results },
       null,
       2,
     ),

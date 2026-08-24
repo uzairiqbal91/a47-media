@@ -3,7 +3,7 @@
  * POST: Generate speech from text with a stock or owned cloned voice, billed per input character
  * GET:  Fetch the caller's generation history with fresh signed URLs
  *
- * Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md (U4)
+ * Plan: historical implementation record in Git (U4)
  */
 
 // A full-length synthesis runs minutes (ILMU generates ~2.4x realtime). The input

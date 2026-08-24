@@ -33,7 +33,7 @@
  *      returned the fail-closed sentinel (`failed: true`) — a genuinely unanimous verdict (all
  *      'supports' or all 'does_not_support') at temperature:0 is a real result, not an outage.
  *
- * Plan: docs/plans/2026-07-23-001-feat-source-verification-plan.md (U2).
+ * Plan: historical implementation record in Git (U2).
  * Patterns followed: `src/lib/ingest/score-brand-asset.ts` (shared-cursor pool),
  * `src/lib/net/extract-text.ts` (streaming cap + cheerio strip), `src/lib/agent/read-image-url.ts`
  * (typed error code). Judging is NOT reimplemented — it goes through `judgeGrounded` (U11).

@@ -8,7 +8,7 @@
  * start/end. v3 audio tags (e.g. "[tense]") occupy positions in the alignment but are stripped from
  * the beat's visible `voText`. estimate-beats stays as the fallback when no timestamps are available.
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (Post-Ship Fixes v1.1).
+ * Plan: historical implementation record in Git (Post-Ship Fixes v1.1).
  */
 
 import type { CharAlignment } from '@/lib/ai/elevenlabs-tts'

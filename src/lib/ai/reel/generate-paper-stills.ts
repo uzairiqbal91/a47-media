@@ -6,7 +6,7 @@
  * charge/refund). These stills are the CONTACT SHEET the user approves BEFORE any Seedance spend
  * (the H-checkpoint). Concurrency-bounded so parallel image calls stay under the per-user limit.
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U6).
+ * Plan: historical implementation record in Git (U6).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'

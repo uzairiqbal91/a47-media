@@ -8,7 +8,7 @@
  * On malformed LLM output it retries once, then throws — it never returns a
  * partial spec.
  *
- * Plan: docs/plans/2026-07-02-001-feat-ugc-reel-generator-plan.md (U3).
+ * Plan: historical implementation record in Git (U3).
  */
 
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'

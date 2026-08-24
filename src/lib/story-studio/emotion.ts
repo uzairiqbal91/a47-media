@@ -2,7 +2,7 @@ import type { Beat, StoryValence, NarrationDensity } from '@/types/story-studio'
 import { CAMERA_VOCAB } from '@/lib/ai/seedance-prompt-kit'
 
 // Emotion-layer helpers. Phase 1: a SOFT validator of the emotional curve — the
-// research-backed contrast rules (see docs/plans/2026-06-25-feat-story-studio-
+// research-backed contrast rules (see historical implementation record in Git
 // emotional-pacing-plan.md). It never throws or blocks; the beat prompt is the
 // primary control. The route logs any warnings so we can see if the model drifts
 // from contrast-shaping. Phases 2-3 will add the consumption helpers
@@ -113,7 +113,7 @@ export function shotTempoGuidance(mood?: string | null, intensity?: number | nul
 /** The single camera decision for a beat: one primary move + same-family alternates.
  *  Emotion decides the FAMILY/bounds (the source of truth); the caller lets the LLM
  *  pick within {key} ∪ alternates ∪ 'static' for scene fit. See the plan
- *  docs/plans/2026-07-08-001-feat-story-studio-camera-source-of-truth-plan.md. */
+ *  historical implementation record in Git */
 export interface CameraDecision { key: string; alternates: string[]; phrase: string; effect: string }
 
 // Family → camera keys, gated by mood family FIRST then the arousal backbone. The
@@ -152,7 +152,7 @@ function pickCameraKeys(fam: CamFamily, a: Arousal, valence: StoryValence): [str
 
 /**
  * The SINGLE camera decider — emotion (mood family + valence + arousal) → one move.
- * Grounded in cinematography grammar (docs/reference/camera-grammar.md): camera
+ * Grounded in cinematography grammar (the camera vocabulary in this module): camera
  * AMPLIFIES the beat's mood, it does not create it. Replaces the old intensity-only
  * cameraGuidance branching, which mis-advised still-but-intense feelings (grief,
  * restrained tension) toward fast/aggressive moves. Returns null on no signal.

@@ -27,7 +27,7 @@ const nextConfig = {
   },
   async redirects() {
     // Marketing site IA migration (May 2026). All old URLs 301 to their new
-    // equivalents per docs/A47_Website_Implementation_Brief.md §3.4.
+    // equivalents per the deployed security-header contract
     return [
       { source: '/about', destination: '/company', permanent: true },
       // Old /platform/* tree → consolidated /how-it-works tree. (Point straight at

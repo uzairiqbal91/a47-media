@@ -14,7 +14,7 @@
  * reviewed/approved by the user before POST /api/reels ever spends credits, so a
  * 1-liner never silently generates a reel.
  *
- * Plan: docs/plans/2026-07-02-001-feat-ugc-reel-generator-plan.md (R1).
+ * Plan: historical implementation record in Git (R1).
  */
 
 import { callOpenRouter, parseAIResponse } from '@/lib/ai/openrouter'

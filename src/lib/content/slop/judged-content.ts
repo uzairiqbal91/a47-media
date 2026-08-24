@@ -3,7 +3,7 @@
  *
  * Moved out of `scripts/claim-check-parity-stage1.ts` so the enforcement fidelity gate
  * (`furniture-parity.ts`) and the parity harness share ONE extractor instead of twins — the
- * amendment history of `docs/analysis/2026-08-06-claim-check-parity-prereg.md` is a catalogue of
+ * amendment history of `scripts/evidence/2026-08-06-claim-check-parity-prereg.md` is a catalogue of
  * what twin extractors cost. The stage-1 script now imports from here.
  *
  * THE SIGN HISTORY, WHICH IS WHY THIS MODULE EXISTS (KTD16)
@@ -78,7 +78,7 @@ export function judgedFigures(text: string): string[] {
  * `"all sides should stand down"` and `"all sides should stand down."` were two different
  * quotations. Measured cost of that gap: 10 of 26 rejection reasons across the four ENG-262 runs
  * that shipped unrepaired, every one of them a full stop moving inside the quote marks at a split
- * boundary with NO WORD CHANGED (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`).
+ * boundary with NO WORD CHANGED (`scripts/evidence/2026-08-08-eng270-rejection-diagnosis.md`).
  *
  * `?` AND `!` ARE DELIBERATELY NOT IN THE SET. A comma or a full stop at a quote boundary is
  * typography — US style tucks it inside the marks, and where the sentence divides decides which

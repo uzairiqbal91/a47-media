@@ -6,7 +6,7 @@
  * excerpts the writer had never seen. Asked for ~800 words from ~630 words of summary stripped of
  * specifics, the writer supplied the difference from model memory: invented figures, invented
  * quotations, one index conflation. Four of four audited pieces.
- * `docs/analysis/2026-08-09-eng275-where-fabrication-enters.md`.
+ * `scripts/evidence/2026-08-09-eng275-where-fabrication-enters.md`.
  *
  * WHY STRUCTURAL. The convention of `pipeline-freeform-guards.test.ts`, for its stated reason: a
  * behavioural test of `generateContentForRun` needs the whole angles → storyboard → AI flow mocked,

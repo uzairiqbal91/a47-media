@@ -8,7 +8,7 @@ The **agentic newsroom for digital publishers**. A47 runs a publisher's content 
 
 **Stack**: Next.js 16 (App Router) + React 19 + TypeScript + Supabase + OpenRouter (Claude Sonnet 4.5)
 
-> **New here?** Read **[CLAUDE.md](CLAUDE.md)** first — it carries the critical gotchas and patterns. For the domain glossary see **[CONCEPTS.md](CONCEPTS.md)**, for product/voice see **[PRODUCT.md](PRODUCT.md)**, and for the design system see **[DESIGN.md](DESIGN.md)**.
+> **New here?** Read **[AGENTS.md](AGENTS.md)** for repository boundaries and **[CLAUDE.md](CLAUDE.md)** for critical engineering gotchas. Supporting operational material is indexed in **[docs/README.md](docs/README.md)**.
 
 ---
 
@@ -29,7 +29,7 @@ Node 24.x. Deployed on Vercel (team `a47-media`, project `a47-newsroom-platform-
 
 ## 🧭 Product Shape
 
-A47 is **two products sharing one editorial design system** (see [PRODUCT.md](PRODUCT.md) / [DESIGN.md](DESIGN.md)):
+A47 is **two products sharing infrastructure and an editorial design system**:
 
 - **Marketing site** (`src/app/(marketing)/**`) — serves `a47media.com`: homepage, how-it-works, solutions, customers, company, investors, legal.
 - **Product** — gated behind auth, split into two tiers by the `publishers.is_staff` flag (dashboard-consolidation refactor, Jul 2026 — the old `full_platform_access` flag is dormant):
@@ -103,20 +103,16 @@ stitch-worker/              # video-stitch worker (multi-scene assembly) — sep
 remotion/                   # shared Remotion compositions
 
 docs/
-├── plans/                  # dated implementation plans (living documents)
-├── solutions/              # searchable problem writeups (YAML frontmatter by category)
-├── reference/              # model pricing, API contracts
-└── archive/                # historical reference (may be outdated)
+├── operations/             # current deployment and recovery runbooks
+└── solutions/              # Compound Engineering problem writeups (plugin-managed)
 
-CLAUDE.md    # AI assistant context + critical gotchas (authoritative, actively maintained)
-CONCEPTS.md  # domain glossary
-PRODUCT.md   # product/brand/voice brief
-DESIGN.md    # master design system (single source of truth for UI)
+AGENTS.md    # repository and product boundaries
+CLAUDE.md    # critical engineering gotchas
 README.md    # this file
 ```
 
 **Key conventions**:
-- All AI prompts live in `/src/lib/ai/*.ts` (code is source of truth, not docs).
+- AI prompts live in `/src/lib/ai/*.ts` or `/src/lib/ai/prompt-assets/` beside their loaders.
 - All LLM/vision/search/image/video calls route through **OpenRouter** via `callOpenRouter()` — no direct provider SDKs (there is no `openai` npm dependency; OpenRouter is called with `OPENROUTER_API_KEY` + fetch). Exceptions are the media providers reached directly by contract: DashScope, BytePlus, HeyGen, ElevenLabs, Gemini Developer API.
 - RLS enabled on all tables; use `createServiceClient()` for admin operations.
 - `@/` path alias maps to `src/`.
@@ -284,21 +280,20 @@ This project uses [Every's Compound Engineering](https://every.to/guides/compoun
 ## 📚 Documentation
 
 **Actively maintained**:
-1. **[CLAUDE.md](CLAUDE.md)** — AI assistant context, critical gotchas, project patterns (authoritative).
-2. **[CONCEPTS.md](CONCEPTS.md)** — domain glossary (entities, processes, status concepts).
-3. **[PRODUCT.md](PRODUCT.md)** — product/brand/voice brief.
-4. **[DESIGN.md](DESIGN.md)** — master design system (single source of truth for UI).
-5. **[docs/solutions/](docs/solutions/)** — searchable problem writeups by category.
-6. **[docs/plans/](docs/plans/)** — dated implementation plans. Current direction: the [operator-platform backlog](docs/plans/2026-07-24-001-feat-operator-platform-backlog-plan.md) (Linear ENG-35 + ENG-136–141: publish/scheduling spine → AI reviewer trust ladder → operator console → client links + analytics → autopilot).
 
-**Historical reference** (`docs/archive/`) — may be outdated; the codebase + CLAUDE.md are the current source of truth.
+1. **[AGENTS.md](AGENTS.md)** — product boundaries and repository rules.
+2. **[CLAUDE.md](CLAUDE.md)** — critical engineering gotchas and cross-cutting invariants.
+3. **[docs/README.md](docs/README.md)** — operational-document map and authority rules.
+4. **[docs/solutions/](docs/solutions/)** — Compound Engineering problem writeups, managed by the plugin.
+
+Code, schemas, and tests own implementation truth. Linear owns open-work state; Git history owns deleted plans and reports.
 
 ---
 
 ## 🤝 Support
 
-- **Project context & patterns**: [CLAUDE.md](CLAUDE.md)
-- **Domain vocabulary**: [CONCEPTS.md](CONCEPTS.md)
+- **Project context and boundaries**: [AGENTS.md](AGENTS.md)
+- **Engineering patterns**: [CLAUDE.md](CLAUDE.md)
 - **Technical issues**: open a GitHub issue or ask the team.
 
 **License**: Private and proprietary.

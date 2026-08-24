@@ -132,7 +132,7 @@ async function main() {
   const falseFlags = shipped.filter((r) => r.human === 'PUBLISH')
   const correctBlocks = shipped.filter((r) => r.human === 'BLOCK')
 
-  const labels = JSON.parse(readFileSync('docs/analysis/2026-08-09-eng274-blind-read-labels.json', 'utf8')) as {
+  const labels = JSON.parse(readFileSync('scripts/evidence/2026-08-09-eng274-blind-read-labels.json', 'utf8')) as {
     items: Array<{ item: number; outputId: string; workspace: string; angle: string }>
   }
   const byItem = new Map(labels.items.map((i) => [i.item, i]))

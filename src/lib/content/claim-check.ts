@@ -33,7 +33,7 @@
  * EVERY factual publish. The env flag lets ops disable the check without a redeploy. When disabled,
  * `checkClaims` is a no-op (returns ok) and logs that it was skipped.
  *
- * Plan: docs/plans/2026-07-23-001-feat-source-verification-plan.md (### U8., KTD15, AE7).
+ * Plan: historical implementation record in Git (### U8., KTD15, AE7).
  */
 
 import { judgeGrounded, MAX_MULTI_SOURCE_BODY_LENGTH, type VerdictSchema } from '@/lib/ai/grounded-judge'

@@ -13,8 +13,8 @@ They share authentication, credits, media providers, storage, components, and a 
 
 **Stack**: Next.js 16 (App Router) · React 19 · TypeScript · Supabase · OpenRouter (Claude Sonnet 4.5)
 
-> **Docs**: [Design](DESIGN.md) · [Architecture](docs/ARCHITECTURE.md) · [Workspaces](docs/WORKSPACE-MODEL.md) · [Agent](docs/AGENT-ARCHITECTURE.md) · [Agent Runtime](docs/runbooks/agent-workflow-runtime.md) · [Source Fidelity](docs/SOURCE-FIDELITY.md) · [Constraints](docs/CONSTRAINT-ENFORCEMENT.md) · [AI Videos](docs/AI-VIDEOS.md) · [Social](docs/SOCIAL-POSTING.md) · [History](docs/HISTORY.md). [Story Studio](docs/STORY-STUDIO.md) and [Reels](docs/UGC-REELS.md) are legacy removal references only.
-> **[`docs/solutions/`](docs/solutions/)** — past problem writeups; **grep before debugging**. Vocabulary: [`CONCEPTS.md`](CONCEPTS.md).
+> **Docs**: [Map](docs/README.md) · [Agent Runtime runbook](docs/operations/runbooks/agent-workflow-runtime.md). Product and engineering behavior is owned by code and the root instructions.
+> **[`docs/solutions/`](docs/solutions/)** — Compound Engineering problem writeups; **grep before debugging**, but do not reorganize this plugin-managed directory.
 
 > **RETIRED AND UNSUPPORTED — August 20, 2026:** Story Studio, Reels/Paper Explainer, and AI Avatars are outside the product even though their code, routes, jobs, tables, and provider integrations remain. Do not extend, market, onboard, or route new work to them. Only incident containment, data preservation, security, and safe removal are authorized. Preserve their safety invariants until the corresponding code and data are removed.
 
@@ -34,41 +34,41 @@ npm run build    # `prebuild` fetches the manifest from GitHub first
 npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 ```
 
-**Signup credits**: 30. Current package and generation pricing: [`docs/reference/credit-pricing.md`](docs/reference/credit-pricing.md).
+**Signup credits**: 30. Current package and generation pricing is owned by the credit constants, model registries, and checkout configuration in code.
 
 ## Critical Gotchas
 
-> **16 convention rules were deliberately REMOVED on 2026-08-09** (naming, `Array.from`, `queryInChunks`, `withAdvisoryLock`, `createServiceClient`, the OpenRouter/Grok rules, carousel tokens, the Next 16 route export, `sharp`, body-size limits, and the rest). Each was cold-tested — Opus 5 derived all 16 from the code alone, usually from a comment at the point of use. **Do not re-add a rule here without first checking whether the code already says it**; if it doesn't, write the comment in the code instead. Method + results: [`docs/analysis/2026-08-09-opus5-cold-tests.md`](docs/analysis/2026-08-09-opus5-cold-tests.md).
+> **16 convention rules were deliberately REMOVED on 2026-08-09** (naming, `Array.from`, `queryInChunks`, `withAdvisoryLock`, `createServiceClient`, the OpenRouter/Grok rules, carousel tokens, the Next 16 route export, `sharp`, body-size limits, and the rest). Each was cold-tested — Opus 5 derived all 16 from the code alone, usually from a comment at the point of use. **Do not re-add a rule here without first checking whether the code already says it**; if it doesn't, write the comment in the code instead. Method + results: [`scripts/evidence/2026-08-09-opus5-cold-tests.md`](scripts/evidence/2026-08-09-opus5-cold-tests.md).
 >
-> **TRIAL WINDOW ENDED on 2026-08-23.** [`docs/opus5-trial-log.md`](docs/opus5-trial-log.md) contains no logged entries, but its final verdict remains unrecorded. Do not infer that the removed rules were confirmed unnecessary; any restoration or new trial requires a reviewed decision and belongs as a code comment at the point of use unless the trap genuinely spans files.
+> **The convention-removal trial window ended on 2026-08-23 without a recorded final disposition.** Do not infer that the removed rules were confirmed unnecessary; any restoration or new trial requires a reviewed decision and belongs as a code comment at the point of use unless the trap genuinely spans files.
 
-### Database ([Architecture](docs/ARCHITECTURE.md))
+### Database
 - **brand_kits: never query the table directly.** Go through `resolvePersonalBrandKit` (read) / `getOrCreatePersonalBrandKitId` (write) in `src/lib/brand/personal-brand-kit.ts` — service client, workspace-first with a legacy `publisher_id` fallback. #344 nulls `publisher_id`, which breaks a direct `.eq('publisher_id', …)` **by filter alone**, independent of RLS.
 - **Articles privacy filter**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')`.
 - **Cursor pagination**: validate ISO timestamp + UUID before interpolating (injection).
 - **`credits` is in `supabase_realtime`** — every column ships to the browser; no sensitive columns.
-- **Brand visual identity comes from `brand_kits.visual_identity`** — never guess colours/fonts. ENG-194's `loadResolvedVisualSystem()` is UNWIRED and now throws (it reads a §16 that ENG-241 deleted); do not wire it as-is — see `docs/ARCHITECTURE.md`.
+- **Brand visual identity comes from `brand_kits.visual_identity`** — never guess colours/fonts. ENG-194's `loadResolvedVisualSystem()` is UNWIRED and now throws (it reads a §16 that ENG-241 deleted); do not wire it as-is.
 
-### Authorization & publishing ([Workspaces](docs/WORKSPACE-MODEL.md) · [Social](docs/SOCIAL-POSTING.md))
+### Authorization & publishing
 - **ONE predicate**: `created_by = actor OR is_staff(actor)` via `resolveWorkspaceActor()`. Tool executors re-verify it per side-effecting call, acting as `agent_tasks.triggered_by` — never the service identity.
 - **Clients-section `SECURITY DEFINER` RPCs**: `REVOKE … FROM authenticated, PUBLIC` + `GRANT TO service_role` only, else `p_user_id` audit forgery.
 - **SIX publish surfaces, all gated**: `social/post`, `linkedin/post-{text,image,multi-image}`, `x/post`, `social/wordpress/publish` (the missed one). Each calls `blockedByApprovalGate` on server-owned `output.client_workspace_id`, never a request field.
 - **Onboarding gate**: read `onboarding_status` ONLY via `isWorkspaceUnlocked()` (fails CLOSED); sole writer `markMasterDefinitive`. **`publish_content` is OFF by default** (enforced twice). **LinkedIn OAuth**: confidential-client only. **Social status truth**: `content_output_posts`.
 
-### Source fidelity — the publish gates (**[full details](docs/SOURCE-FIDELITY.md)**)
+### Source fidelity — the publish gates
 - **The writer reads the string the gate judges** (ENG-170): `sv.excerpt`, never a second fetch. `selectCitedSurvivors` runs ONCE and feeds both the writer and `news.sources` — never re-filter or re-cap one side.
 - **A pasted URL IS the source** (ENG-176): an unreadable one yields **no content at all**. Do NOT restore a search fallback — the run still looks successful while citing an invented query.
 - **The social-host exemption is adapter-gated, not trust-gated**: only X has a reader. Widen by adding an adapter, never a host. Social-only cited set → `factual_unverified`, never `creative`.
 - **`ClaimCheckResult.overridable` is true ONLY for a COMPLETED adverse verdict** — never a judge failure or skip. The agent may never self-acknowledge; the server recomputes `body_hash`. Judge is **Opus 5**, whose 60s timeout means every calling surface declares a larger `maxDuration`. Detection is ~98.5%, **not 100%**.
 
-### Constraint enforcement — LIVE on all workspaces (**[full details](docs/CONSTRAINT-ENFORCEMENT.md)**)
+### Constraint enforcement — LIVE on all workspaces
 - Wired at the **writer ARTICLE seam ONLY**, via the whole-piece annotation loop — **never** the Haiku span-rewriter. `SHIPPED_SLOP_CONFIG.detectOnly` holds all 31; do NOT narrow it.
 - **The switch is a CONJUNCTION, both halves fail closed**: `CONSTRAINT_ENFORCEMENT_ENABLED === 'true'` AND `CONSTRAINT_ENFORCEMENT_WORKSPACES` names the workspace (prod = `'*'`, a deployed config, not a code default).
 - **Every decline writes a record** (ENG-269) — do NOT re-add a call-site gate. `declarationLoadFailed` is an explicit flag, never inferred from `declaration === undefined`.
 - **Unconfirmed workspaces get `HOUSE_DEFAULT_CONSTRAINTS`** (both `forbid*` FALSE) — never hold a client to a rule it never agreed to.
 - **The fidelity comparator must not fire on a sentence split** (ENG-270) — that is the loop's own repair. Do NOT restore either comparator arm to its broad form.
 
-### Durable agent runtime ([runbook](docs/runbooks/agent-workflow-runtime.md) · [agent](docs/AGENT-ARCHITECTURE.md))
+### Durable agent runtime ([runbook](docs/operations/runbooks/agent-workflow-runtime.md))
 - **Vercel Workflow DevKit, NOT Trigger.dev** — zero `@trigger.dev` imports here. WorkflowAgent is the ONLY chat runtime; do NOT reintroduce a request-bound loop or a runtime flag.
 - **Side-effecting work goes through the durable effect ledger.** `indeterminate` is NOT `failed` — the cron escalates for a human and never refunds.
 - **`idempotencyKey` ≠ exactly-once**, and **no remaining-budget gate exists**: `registration.timeoutMs` binds only the isolated-executor HTTP path, not the default embedded one.
@@ -92,11 +92,11 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 ## AI Models
 
-All LLM/vision/search via OpenRouter. Full roster: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+All LLM/vision/search via OpenRouter. The model registries in code are authoritative.
 
 ## Design System
 
-All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.md](PRODUCT.md). Benchmark: `a47media.com`.
+Use the existing design tokens and components in code. Benchmark: `a47media.com`.
 
 ## Deployment
 

@@ -5,7 +5,7 @@
  * — concrete numbers, a conflict/turn, real stakes — to sustain a 60–120s explainer? This runs
  * BEFORE any script/still/clip spend so a numbers-free PR piece is rejected cheaply.
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U3).
+ * Plan: historical implementation record in Git (U3).
  */
 
 import type { MeasuredBeat } from '@/lib/ai/reel/paper-cutsheet'

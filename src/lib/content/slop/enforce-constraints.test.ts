@@ -237,7 +237,7 @@ describe('the F3 prompt', () => {
    *   - about 14 words: writing to the ceiling fails whenever the model's count is off by one.
    *
    * The three EVAL runs behind these lines: order-only 1/20 enforced, order+counting 6/20, against
-   * a 1/20 baseline (`docs/analysis/2026-08-07-enforcement-parity-recheck.md`, ROUND 3).
+   * a 1/20 baseline (`scripts/evidence/2026-08-07-enforcement-parity-recheck.md`, ROUND 3).
    */
   it('carries the order-preserving and counting instructions the round-3 EVAL measured', () => {
     expect(prompt).toContain('Split IN PLACE.')
@@ -1281,7 +1281,7 @@ describe('the record ride (telemetry only — the two-keys doctrine)', () => {
 /**
  * ENG-270 U0 — the response contract is a nonce-delimited block, not JSON.
  *
- * Measured cause (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`): the quote-densest of
+ * Measured cause (`scripts/evidence/2026-08-08-eng270-rejection-diagnosis.md`): the quote-densest of
  * the four real articles failed to parse on EVERY trial, because the model reproduces a quotation's
  * `"` marks unescaped inside the JSON string value; and one heading's emoji came back as a broken
  * surrogate. Markdown carrying quotations and emoji is a poor fit for a JSON string.

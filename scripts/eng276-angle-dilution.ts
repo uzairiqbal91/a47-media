@@ -4,7 +4,7 @@
  *   npx tsx scripts/eng276-angle-dilution.ts <eng275-live-refusal-rate.json> --ceiling 5
  *   npx tsx scripts/eng276-angle-dilution.ts <json> --dry     # corpus + angles only, no judge
  *
- * PRE-REGISTRATION: `docs/analysis/2026-08-09-eng276-angle-dilution-prereg.md`. Read it first — the
+ * PRE-REGISTRATION: `scripts/evidence/2026-08-09-eng276-angle-dilution-prereg.md`. Read it first — the
  * primary criterion and the 10-percentage-point decision rule were fixed before the first judge call
  * and this script does not get to move them.
  *
@@ -392,7 +392,7 @@ async function main() {
     out,
     JSON.stringify(
       {
-        prereg: 'docs/analysis/2026-08-09-eng276-angle-dilution-prereg.md',
+        prereg: 'scripts/evidence/2026-08-09-eng276-angle-dilution-prereg.md',
         workspace: WORKSPACE_NAME,
         angleSource: 'news.title (pre-writing, uncontaminated by the writer)',
         model: JUDGE_MODEL,

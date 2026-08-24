@@ -8,7 +8,7 @@
  * ENG-241 — WHY THIS FILE IS 15 FIELDS AND NOT 122
  * ------------------------------------------------
  * The spec used to carry 23 sections and ~122 fields, authored verbatim from
- * `docs/editorial_guidelines_template.md`. An operator filled in a form that long once per client.
+ * `src/lib/clients/editorial-guideline-schema.ts`. An operator filled in a form that long once per client.
  * Of those ~122 fields, only a handful were read by anything — the rest were written, stored,
  * rendered, and never consulted by a prompt or a gate. They are deleted here, and the operator
  * form shrinks to the fields that change what the system does.
@@ -93,7 +93,7 @@
  * So the deleted content survives as DATA and stops existing as a DOCUMENT. That is the accepted
  * price of the reduction, not an oversight — but it is a one-way step, so migrate before it is
  * taken on a client whose signed-off document matters:
- * `docs/analysis/2026-08-09-eng241-guideline-migration-table.md`.
+ * `scripts/evidence/2026-08-09-eng241-guideline-migration-table.md`.
  */
 import type { StatusMarker } from './editorial-guideline-types'
 

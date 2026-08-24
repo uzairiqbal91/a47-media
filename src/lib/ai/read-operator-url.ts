@@ -44,7 +44,7 @@
  * a post that is fabrication, and nothing reachable from this module may import it (R19/KTD23 — a
  * module-graph test asserts it).
  *
- * Plan: docs/plans/2026-07-25-006-fix-eng176-pasted-url-source-fidelity-plan.md (U1).
+ * Plan: historical implementation record in Git (U1).
  */
 
 import { createHash } from 'node:crypto'

@@ -4,7 +4,7 @@ import path from 'node:path'
 /**
  * Load the Config Seeder system prompt from disk at module load.
  *
- * Source of truth lives at `docs/config_seeder_prompt.md` so non-engineers
+ * Source of truth lives at `src/lib/ai/prompt-assets/config-seeder.md` so non-engineers
  * (AMs, editors) can review and propose edits via PR without touching code.
  * Reads once on import; throws at server-start if the file is missing.
  *
@@ -92,7 +92,7 @@ Hard rules for the JSON shape:
 `
 
 function loadConfigSeederPrompt(): string {
-  const filePath = path.join(process.cwd(), 'docs', 'config_seeder_prompt.md')
+  const filePath = path.join(process.cwd(), 'src', 'lib', 'ai', 'prompt-assets', 'config-seeder.md')
   try {
     const raw = fs.readFileSync(filePath, 'utf8')
     return `${raw}${OUTPUT_OVERRIDE}`

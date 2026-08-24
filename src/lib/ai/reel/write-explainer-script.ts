@@ -6,7 +6,7 @@
  * narration only — the cutsheet derivation (U5) measures it and plans the visuals. Runs after the
  * suitability gate, so it only fires on articles worth the (cheap, script-only) LLM call.
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U4).
+ * Plan: historical implementation record in Git (U4).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'

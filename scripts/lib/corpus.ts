@@ -21,7 +21,7 @@
  * claim about the diff rather than a description of it. These mutations are string surgery with the
  * before/after recorded, and `verifyMutation` re-derives the twin from the good body to prove it.
  *
- * Plan: docs/plans/2026-07-25-005-fix-eng171-claim-check-calibration-plan.md (U2).
+ * Plan: historical implementation record in Git (U2).
  */
 
 import { filledVerdictRows } from './labels'

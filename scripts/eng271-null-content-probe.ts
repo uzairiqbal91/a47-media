@@ -7,7 +7,7 @@
  * `--easy` builds the checked text out of the excerpts, so every claim is supported and the model
  * has nothing to weigh. Default (`hard`) keeps the same prompt SIZE and makes the judgement
  * contested. Both are controls: neither reproduced the failure, which is how prompt size was ruled
- * out — see the results in `docs/analysis/2026-08-09-eng271-judge-token-budget.md`.
+ * out — see the results in `scripts/evidence/2026-08-09-eng271-judge-token-budget.md`.
  *
  * WHY THIS EXISTS. The re-measurement saw 14 of 40 judgements return `content: null`. Two very
  * different worlds produce that number, and the fix differs completely between them:

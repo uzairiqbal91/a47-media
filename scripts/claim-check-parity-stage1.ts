@@ -1,7 +1,7 @@
 /**
  * Stage 1 of the claim-check parity re-measurement (ENG-245).
  *
- * Pre-registration: `docs/analysis/2026-08-06-claim-check-parity-prereg.md`.
+ * Pre-registration: `scripts/evidence/2026-08-06-claim-check-parity-prereg.md`.
  *
  * The question: with ENG-245's four rules EDITING, does anything the claim check judges move?
  * The judge reads figures, quotations, attributions and source labels. A change that never reaches
@@ -304,7 +304,7 @@ async function run(): Promise<void> {
   )
 
   writeFileSync(
-    resolve(process.cwd(), 'docs/analysis/claim-check-parity-stage1-results.json'),
+    resolve(process.cwd(), 'scripts/evidence/claim-check-parity-stage1-results.json'),
     JSON.stringify(
       {
         // Provenance, RECORDED AND UNGUARDED. No test reads this blob — `claim-check-parity.test.ts`

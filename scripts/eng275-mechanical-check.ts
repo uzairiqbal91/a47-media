@@ -13,7 +13,7 @@
  * way. Such a comparison can only produce FALSE POSITIVES, and it produces them in the direction the
  * author already expects — which is why they read as confirmation rather than as a bug.
  *
- *   1. WHITESPACE (withdrawn 2026-08-09, `docs/analysis/2026-08-09-eng274-correction-quote-finding-withdrawn.md`).
+ *   1. WHITESPACE (withdrawn 2026-08-09, `scripts/evidence/2026-08-09-eng274-correction-quote-finding-withdrawn.md`).
  *      The article side was collapsed to single spaces, the source side kept its newlines. Every quote
  *      spanning a line break "vanished". 13 findings withdrawn; 6 of 7 phrases were present.
  *   2. WRONG FIELD (caught on this script's own first run). Comparing against `excerpt` ALONE flagged

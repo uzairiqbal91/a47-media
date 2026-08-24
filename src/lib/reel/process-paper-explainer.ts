@@ -8,7 +8,7 @@
  * Ready/failed resolution + the handover reuse the existing reel status route (the clips are stored
  * in broll_generation_ids, faceless-like). Reuses leaf fns; does NOT branch processReelGeneration.
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (orchestration of U2–U8).
+ * Plan: historical implementation record in Git (orchestration of U2–U8).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'

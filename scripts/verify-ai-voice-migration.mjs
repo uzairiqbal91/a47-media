@@ -6,7 +6,7 @@
 //   node scripts/verify-ai-voice-migration.mjs            # staging (SUPABASE_STAGING_*)
 //   node scripts/verify-ai-voice-migration.mjs --prod     # prod (NEXT_PUBLIC_SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY)
 //
-// Plan: docs/plans/2026-08-03-001-feat-ai-voice-studio-plan.md (U1 verification)
+// Plan: historical implementation record in Git (U1 verification)
 
 import { readFileSync } from 'node:fs'
 

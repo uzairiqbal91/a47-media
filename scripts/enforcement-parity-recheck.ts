@@ -1,7 +1,7 @@
 /**
  * ENG-250 (U14) — the parity re-check of the SHIPPED enforcement loop.
  *
- * Pre-registration: `docs/analysis/2026-08-07-enforcement-parity-recheck.md` — bounds fixed and
+ * Pre-registration: `scripts/evidence/2026-08-07-enforcement-parity-recheck.md` — bounds fixed and
  * committed BEFORE the first model call. Read it first; this header only restates the shape.
  *
  * The question: does the shipped `enforceConstraints` — the real function, uninjected, kill
@@ -638,7 +638,7 @@ function selftest(): void {
     // closing line of both prompts. The measured F3 INSTRUCTION text — the constraints block, the
     // annotation, PRESERVE_BLOCK — is byte-unchanged; what moved is how the piece comes back, and
     // it moved because the JSON contract failed deterministically on the quote-densest real article
-    // in the corpus (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`). A results file
+    // in the corpus (`scripts/evidence/2026-08-08-eng270-rejection-diagnosis.md`). A results file
     // produced under the old pin is therefore NOT resumable under this one, which is exactly what
     // the pin is for.
     ['the committed F3 prompt hashes to its pinned value', f3PromptFingerprint() === '5520c98e4258'],

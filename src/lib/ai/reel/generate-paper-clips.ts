@@ -7,7 +7,7 @@
  * approval, so only the ≤9 hero beats spend Seedance credits. `generateAudio:false` — the clip is
  * silent under the VO. The 10 fps stepped decimation is a LOCAL handover step (U8), not here.
  *
- * Plan: docs/plans/2026-07-03-002-feat-paper-explainer-url-to-video-plan.md (U7).
+ * Plan: historical implementation record in Git (U7).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'

@@ -1439,7 +1439,7 @@ describe('consumer voice-clone provider-attempt detection', () => {
         preferredName: 'a47_crashwindow',
         lifecycleMarker: 'provider_registration_started',
         action: expect.stringMatching(/DashScope/),
-        runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
+        runbook: 'docs/operations/runbooks/voice-clone-provider-reconciliation.md',
       }),
     })
   })

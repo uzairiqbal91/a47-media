@@ -559,7 +559,7 @@ export async function GET(request: NextRequest) {
         preferredName: row.preferred_name,
         lifecycleMarker: 'provider_registration_started',
         action: 'Search DashScope by preferred_name, then attach or delete the result before retrying.',
-        runbook: 'docs/runbooks/voice-clone-provider-reconciliation.md',
+        runbook: 'docs/operations/runbooks/voice-clone-provider-reconciliation.md',
       },
     })
     const { error: finishAlertError } = await client.rpc('complete_voice_clone_reconciliation_alert', {

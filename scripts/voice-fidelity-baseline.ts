@@ -1,10 +1,10 @@
 /**
  * ENG-255 (U11) — the voice-fidelity baseline RUN.
  *
- * Pre-registration: `docs/analysis/2026-08-07-voice-fidelity-baseline-prereg.md` (BINDING — the
+ * Pre-registration: `scripts/evidence/2026-08-07-voice-fidelity-baseline-prereg.md` (BINDING — the
  * decision rule, both amendments and both void conditions live there, not here).
- * Runbook:          `docs/analysis/2026-08-07-voice-fidelity-RUNBOOK.md`.
- * Result:           `docs/analysis/2026-08-07-voice-fidelity-baseline.md`.
+ * Runbook:          `scripts/evidence/2026-08-07-voice-fidelity-RUNBOOK.md`.
+ * Result:           `scripts/evidence/2026-08-07-voice-fidelity-baseline.md`.
  *
  * Forced-choice discrimination: the judge sees two pieces for the same client — one client-written
  * sample, one generated through the production free-form writer prompt — shuffled, and says which

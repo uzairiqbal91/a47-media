@@ -4,7 +4,7 @@ import path from 'node:path'
 /**
  * Load the Master Lens Synthesizer system prompt from disk at module load.
  *
- * Source of truth lives at `docs/master-lens-sysprompt.md` so non-engineers
+ * Source of truth lives beside this loader in `prompt-assets/master-lens.md` so non-engineers
  * (AMs, editors) can review and propose edits via PR without touching code.
  * Reads once on import; throws at server-start if the file is missing.
  *
@@ -15,7 +15,7 @@ import path from 'node:path'
  * the pattern used by `scripts/fetch-manifest.ts` for handbook docs.
  */
 function loadMasterLensSystemPrompt(): string {
-  const filePath = path.join(process.cwd(), 'docs', 'master-lens-sysprompt.md')
+  const filePath = path.join(process.cwd(), 'src', 'lib', 'ai', 'prompt-assets', 'master-lens.md')
   try {
     return fs.readFileSync(filePath, 'utf8')
   } catch (err) {

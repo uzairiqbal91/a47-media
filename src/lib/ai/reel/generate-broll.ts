@@ -33,7 +33,7 @@
  *     own credits and records a warning; `ugc_ad` drops that b-roll span (reverts to
  *     A-roll), `faceless` holds the previous frame. Returns the surviving ids + warnings.
  *
- * Plan: docs/plans/2026-07-02-001-feat-ugc-reel-generator-plan.md (U7).
+ * Plan: historical implementation record in Git (U7).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'

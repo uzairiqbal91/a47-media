@@ -4,7 +4,7 @@
  *
  * THE MECHANISM IS THE SPIKE'S F3 ARM, EXACTLY
  * --------------------------------------------
- * `docs/analysis/2026-08-06-enforcement-annotation-spike.md` measured every element of this chain
+ * `scripts/evidence/2026-08-06-enforcement-annotation-spike.md` measured every element of this chain
  * on 30 real generated pieces (paired, p < 0.0001 per contrast):
  *
  *   scan → annotate (each violation with its rule, MEASURED value, numeric limit, the offending
@@ -38,7 +38,7 @@
  * ----------------------------------------------------------
  * R42 was "converge or ship the original": only a candidate that re-scanned CLEAN could replace the
  * piece. Measured over 30 real pipeline articles, that discarded 4 gate-clean rewrites — 24
- * repaired violations — each over a single residual (`docs/analysis/2026-08-08-eng268-ship-improved
+ * repaired violations — each over a single residual (`scripts/evidence/2026-08-08-eng268-ship-improved
  * -evidence.md`). The fidelity argument is already spent by then: the candidate passed the
  * furniture gate, so discarding it protects nothing.
  *
@@ -203,7 +203,7 @@ export const CONSTRAINT_ENFORCEMENT_ALL_WORKSPACES = '*'
  * list that does not contain this workspace ⇒ no enforcement.
  *
  * WHY a second switch rather than the single boolean it replaces: the evidence licensing this loop
- * (`docs/analysis/2026-08-07-enforcement-parity-recheck.md`, ROUND 4) is narrower than the fleet in
+ * (`scripts/evidence/2026-08-07-enforcement-parity-recheck.md`, ROUND 4) is narrower than the fleet in
  * two ways the numbers state plainly — every piece came from ONE client lineage's prose, and only
  * the two LENGTH rules ever fired, so the two `forbid*` rules are enabled but unmeasured. A single
  * boolean would have made "turn it on where it was measured" and "turn it on everywhere" the same
@@ -512,7 +512,7 @@ export interface EnforceConstraintsResult {
  *
  * It used to be `{"body": "<markdown>"}`, and that contract fails on precisely the copy this loop
  * exists to edit. Measured over the four ENG-262 runs that shipped unrepaired
- * (`docs/analysis/2026-08-08-eng270-rejection-diagnosis.md`):
+ * (`scripts/evidence/2026-08-08-eng270-rejection-diagnosis.md`):
  *
  *   - the quote-densest piece failed to parse on EVERY trial — the model reproduces a quotation's
  *     `"` marks unescaped inside the JSON string value, and the 3-layer repair could not recover
@@ -558,7 +558,7 @@ function constraintsBlock(c: DerivedConstraints): string {
  *
  * The ORDER-PRESERVING paragraph is ENG-250's round-3 enablement addition, and it is aimed at a
  * measured rejection class, not a guess. Run 3 of the parity re-check
- * (`docs/analysis/2026-08-07-enforcement-parity-recheck.md`) rejected 14 of 60 passes on the
+ * (`scripts/evidence/2026-08-07-enforcement-parity-recheck.md`) rejected 14 of 60 passes on the
  * `figures` arm, and the probe showed why: the multiset was IDENTICAL and the ORDER had changed —
  * the model re-pairs or re-orders figure-bearing clauses while shortening. The #542 F5 arm refuses
  * that deterministically and correctly (a moved figure and a re-paired figure are indistinguishable
@@ -742,7 +742,7 @@ Write the markdown exactly as it should appear — quotation marks, emoji and pu
  *
  * That pin is NOT the hash round 3's P3 EVAL files carry (`88923cf3a64b`): those candidates were
  * hand-edited in place and the last edit did not reproduce the exact bytes. The disclosure lives at
- * the runs it describes in `docs/analysis/2026-08-07-enforcement-parity-recheck.md` (ROUND 3), and
+ * the runs it describes in `scripts/evidence/2026-08-07-enforcement-parity-recheck.md` (ROUND 3), and
  * this pointer exists so the comment cannot be read as claiming a continuity it does not have.
  */
 function wrappedPiece(body: string, nonce: string): string {

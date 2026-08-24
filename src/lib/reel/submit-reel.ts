@@ -28,7 +28,7 @@
  *     clip (CDN-expiry safety) — the permanent url is read off the gen row, never a denorm.
  *   - terminal transitions are CAS'd (the [id] route claims from a non-terminal status).
  *
- * Plan: docs/plans/2026-07-02-001-feat-ugc-reel-generator-plan.md (U4).
+ * Plan: historical implementation record in Git (U4).
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js'
