@@ -92,3 +92,67 @@ checked the other clients' rules for the same fault.
 
 **Then re-test, on the same protocol** — not on a date. The harness is committed and takes about
 six minutes to run. A re-test is a command, not a meeting, and the bar is already written down.
+
+---
+
+# Re-test after the rule fix — 2026-08-24, same protocol, same bars
+
+Daman's §15 was corrected and re-approved at **04:20** (`retire` → `use`), verified against the
+approved version before re-running. Old text confirmed absent. Identical harness, identical marks.
+
+| Bar | Pre-registered | Before fix | **After fix** | |
+| -- | -- | -- | -- | -- |
+| Catches planted violations | ≥ 90% | 100% | **100%** (30/30) | ✅ |
+| False alarms | ≤ 5% | 33% | **20%** (6/30) | ❌ |
+
+**Still a no-go.** The fix cut false alarms by a third — a real improvement, and worth having for
+the writer regardless — but 20% is four times the bar.
+
+Note the fix helped less than predicted. The estimate from the first run was ~6.7%; the measured
+result is 20%. That gap is not a modelling error, it is the instrument moving: see below.
+
+## Finding 1 — the judge is not reproducible, confirmed twice
+
+`98ee9f3c` returned **`violated`** in the calibration run and **`compliant`** in a probe minutes
+later, on byte-identical text against byte-identical rules. Combined with the two `violated →
+compliant` flips seen earlier on production rows, verdict instability is now observed in three
+separate instances.
+
+For a gate this is disqualifying on its own, independent of accuracy. A refused article that
+passes on resubmission teaches an operator that the gate is arbitrary — and they would be right.
+
+## Finding 2 — ENG-384's grounding works, and has a specific hole
+
+The grounding check is live and it does its job. On `98ee9f3c` the judge claimed the article used
+*"the move is being driven by"*; the phrase is absent (verified: no `driven by`, no `being driven`,
+no `move is being`, across 12,517 characters), and grounding **correctly dropped the violation**,
+flipping the outcome to `compliant`.
+
+But `d4421098` was blocked on this pair:
+
+```
+reason  : "The article uses the formulaic phrase 'the move is being driven by'"
+evidence: "Five stocks drove 89% of the 852-point drop"
+```
+
+The evidence **is** in the article, so grounding passed it. The evidence does **not contain the
+phrase the reason claims**. The article contains no variant of it at all.
+
+**The gap:** grounding verifies *the quote is real*. It does not verify *the quote demonstrates the
+stated violation*. A judge that quotes a genuine sentence and attaches a false claim to it passes
+every check we have — and the operator-facing notice shows them the reason, which is the part that
+is wrong.
+
+That is a narrow, concrete, fixable defect and it deserves its own ticket. For a commission-type
+claim ("the article USES phrase X") the check could be made much stronger cheaply: the quoted
+phrase from the reason should itself appear in the evidence.
+
+## Decision
+
+**No-go, on the pre-registered rule, twice.** Both runs failed the false-alarm bar — 33% before the
+rule fix and 20% after it.
+
+The recommendation from the first run stands and is now better supported: this ticket should not
+take another dated re-check. The harness is committed and runs in six minutes against marks that
+are already written down, so a re-test is a command rather than a meeting. What would change the
+answer is fixing the grounding gap above and re-running — not waiting.
