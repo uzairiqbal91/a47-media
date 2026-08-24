@@ -1,11 +1,11 @@
 -- ENG-404 U5 — A47 baseline rulebook: UAE / DIFC — Dubai Financial Services Authority (AE-DFSA).
 --
--- APPLIED TO PROD 2026-08-24 — and STILL PENDING ANDRE'S APPROVAL (KD10, KD15).
+-- APPLIED TO PROD 2026-08-24. APPROVED BY ANDRE TEOW 2026-08-24 (KD10, KD15) — DFSA is LIVE in the
+-- jurisdiction dropdown, and a DIFC client can now be configured against it.
 --
--- APPLIED IS NOT APPROVED. This rulebook's rows exist in production, and `is_approved` is false, so
--- the jurisdiction dropdown does not offer DFSA and no client can be pointed at it. Approving it is
--- a separate, deliberate operator action — the UPDATE at the foot of this file — taken after reading
--- the rules. Do not treat the presence of this migration as sign-off.
+-- The approval is recorded on the row (`is_approved`, `approved_at`, `approved_by`), not merely in
+-- this comment. To pull the regime back out of the dropdown, set `is_approved = false`; nothing else
+-- changes and no client's stored jurisdiction is touched.
 --
 -- Graduated from supabase/prepared/ on the day it was applied; the replay tooling must apply it too,
 -- or the test schemas silently diverge from prod.

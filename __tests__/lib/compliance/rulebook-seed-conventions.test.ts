@@ -41,14 +41,27 @@ describe('staged regulator rulebooks', () => {
     expect(files.length).toBeGreaterThan(0)
   })
 
-  it('an APPLIED rulebook still says it is not approved — applied is not approved', () => {
-    // The distinction the release-state column exists for. A migration landing in the tree reads,
-    // to a future reader, like a decision that was made; this keeps the file saying otherwise.
+  it('an APPLIED rulebook states its RELEASE STATE explicitly, either way', () => {
+    // The distinction the release-state column exists for. A migration sitting in the tree reads,
+    // to a future reader, like a decision that was made — so the header has to say which decision.
+    // Approved and not-approved are both fine; SILENCE is not, because silence defaults to the
+    // reader's assumption, and the assumption is "it shipped, so someone signed it off".
+    //
+    // The database row is the authority (`is_approved`), never this comment. The comment exists so
+    // a person reading the file learns the state without querying prod.
     for (const { dir, file } of files) {
       if (dir !== 'supabase/migrations') continue
       const sql = readFileSync(join(process.cwd(), dir, file), 'utf8')
       expect(sql).toMatch(/APPLIED TO PROD/)
-      expect(sql).toMatch(/APPLIED IS NOT APPROVED|PENDING ANDRE'S APPROVAL/)
+      const declaresUnapproved = /APPLIED IS NOT APPROVED|PENDING ANDRE'S APPROVAL/.test(sql)
+      const declaresApproved = /APPROVED BY [A-Z]/.test(sql)
+      expect(
+        declaresUnapproved || declaresApproved,
+        `${file} does not state whether it is approved`,
+      ).toBe(true)
+      // Never both — a header claiming the regime is simultaneously approved and awaiting approval
+      // is worse than one that says nothing, because it looks authoritative.
+      expect(declaresUnapproved && declaresApproved).toBe(false)
     }
   })
 
