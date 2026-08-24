@@ -8,6 +8,7 @@ import {
   AccordionTrigger,
 } from '@/components/ui/accordion'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { EditorialGuidelineFieldControl } from './EditorialGuidelineFieldControl'
 import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
 import { resolveFieldMarker } from '@/lib/clients/editorial-guideline-markers'
@@ -167,7 +168,7 @@ export interface EditorialGuidelineEditorProps {
 }
 
 export function EditorialGuidelineEditor({
-  workspaceId: _workspaceId,
+  workspaceId,
   guidelineId: _guidelineId,
   payload,
   version,
@@ -469,6 +470,9 @@ export function EditorialGuidelineEditor({
             </AccordionTrigger>
             <AccordionContent className="px-4">
               <div className="space-y-5 py-2">
+                {section.id === 'section_20' && !readOnly ? (
+                  <CompanyFactsResearchAction workspaceId={workspaceId} />
+                ) : null}
                 {section.fields.map(field => {
                   const fieldValue =
                     sectionValue?.fields[field.key] ?? undefined
@@ -581,4 +585,66 @@ export async function postEditorialGuidelineSave(
       ? body.dropped_keys.filter((d): d is DroppedPatchKey => typeof d?.key === 'string')
       : [],
   }
+}
+
+
+/**
+ * ENG-404 U10 — the button that runs the company-facts research.
+ *
+ * This is the seam whose ABSENCE was the bug: the research engine and the confirm UI both shipped
+ * and passed their tests, and nothing called the engine, so every client's fact sheet read
+ * "No facts researched yet." forever. Both halves were green; the feature did not exist.
+ *
+ * It reloads the page on success rather than patching state locally. The route writes a new
+ * guideline version through the saver, so the editor's in-memory payload is stale the moment it
+ * returns — merging the response into local state would show facts that disagree with the version
+ * actually stored, which is the same class of lie the writer-inputs panel exists to prevent.
+ */
+function CompanyFactsResearchAction({ workspaceId }: { workspaceId: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const run = async () => {
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await fetch(`/api/clients/${workspaceId}/company-facts/research`, {
+        method: 'POST',
+      })
+      const body = (await res.json().catch(() => ({}))) as { detail?: string }
+      if (!res.ok) {
+        setError(body.detail ?? 'The research could not be completed.')
+        return
+      }
+      window.location.reload()
+    } catch {
+      setError('The research could not be completed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="rounded-md border border-border bg-muted/40 px-3 py-3">
+      <p className="font-sans text-sm text-foreground">
+        Research this company&rsquo;s facts
+      </p>
+      <p className="mt-1 font-sans text-xs text-muted-foreground">
+        Searches the web for facts about this client and lists them here with their sources. Nothing
+        found is used in their content until you confirm it, one fact at a time.
+      </p>
+      {error ? (
+        <p className="mt-2 font-sans text-xs text-destructive">{error}</p>
+      ) : null}
+      <Button
+        variant="outline"
+        size="sm"
+        className="mt-3"
+        disabled={busy}
+        onClick={() => void run()}
+      >
+        {busy ? 'Researching\u2026' : 'Research company facts'}
+      </Button>
+    </div>
+  )
 }
