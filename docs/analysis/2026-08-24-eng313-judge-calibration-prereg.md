@@ -110,3 +110,36 @@ The result is void, not merely negative, if any of these hold:
 - **Both bars pass** → recommend switching blocking on, starting with Daman only.
 - **Either bar fails** → no-go, and the ticket closes rather than taking another dated re-check.
   Two have now produced nothing, for a reason that will still be true next month.
+
+---
+
+## Amendment 1 — the control pool, 2026-08-24
+
+**Recorded before any judge call was made.** Discovered while building the harness, after the
+protocol above was committed.
+
+**The problem.** Only **14** Daman bodies carry a pre-confirmed `compliant` verdict. The floor set
+above is 20 matched pairs, so the test as written voids itself before it starts.
+
+**The change.** Controls are drawn from Daman bodies that **shipped**, rather than only those the
+judge previously passed. 55 are available.
+
+**What this costs, stated plainly.** A control is no longer pre-confirmed clean, so a flag on one
+is a **candidate** false alarm rather than automatically a false alarm — some may be genuine
+breaches that shipped. Flagged controls therefore get the same hand-check the operator applied on
+2026-08-21, and the headline figure is reported as **refusal rate on shipped work**, split into
+confirmed-false and confirmed-true by that check.
+
+**Why this is arguably better, not merely necessary.** Judging prose the judge has already passed
+is close to circular. "If we switch this on, how much of what we already publish gets refused?" is
+the decision question, and the widened pool answers it directly.
+
+**Unaffected:** the catch bar. Plants are ground truth by construction, independent of what the
+control was.
+
+**Gained:** a determinism probe. The 14 previously-judged bodies are re-judged here; any verdict
+that flips is a finding in itself, since this judge is known not to be deterministic even at
+temperature 0.
+
+**Unchanged:** both pass marks (≤5% false alarms, ≥90% catches), the void conditions, and the
+decision rule.
