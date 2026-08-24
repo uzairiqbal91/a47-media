@@ -4,7 +4,14 @@
 
 ## Overview
 
-A47 Media is the **agentic newsroom for digital publishers**: six AI agents run a publisher's content operation — source to verified, on-brand, multi-format story — in the masthead's voice via the "House Lens" / workspace brand-identity system.
+A47 Media ships **two distinct products in one deployment**:
+
+- The **consumer platform** under `/dashboard/**` is a consumer-facing wrapper around standalone generation tools such as AI Images, AI Videos, and AI Voice, plus their shared media library.
+- The **agency operating workbench** under `/mission-control`, `/w/[workspaceId]/**`, and the agent runtime is invite-only for A47's internal team and explicitly whitelisted users. It runs client workspaces, House Lens, agent workflows, automations, approvals, and publishing.
+
+They share authentication, credits, media providers, storage, components, and database infrastructure, but they are separate products with different audiences and journeys.
+
+> **Marketing/architecture boundary:** Pulse, Verify, Canvas, Editorial, Studio, and Press are marketing personas used to describe A47's service outcome. They do not map to six runtime agents, product modules, route groups, or a mandatory execution pipeline. The architecture below documents the real studio pipelines and the single durable WorkflowAgent runtime.
 
 This doc is the **hub**: system-level map, data-model overview, integration inventory, and cross-cutting operational gotchas. Deep domain detail lives in the domain docs below — follow the links instead of duplicating them here.
 
@@ -110,14 +117,14 @@ graph TB
 
 ## Product Surfaces (post dashboard-consolidation, Jul 2026 — #416/#417)
 
-The dashboard was split into two audiences (plan `docs/plans/2026-07-21-002-*.md`):
+The deployment contains a consumer product and a restricted agency product. Their shared infrastructure must not be mistaken for a shared product journey (plan `docs/plans/2026-07-21-002-*.md`):
 
 | Surface | Audience | Contents |
 |---------|----------|----------|
 | `(marketing)` | Public | a47media.com: `/`, `/how-it-works`, `/solutions/*`, `/customers`, `/company`, `/contact`, `/investors`, legal |
-| `/dashboard` | Public creators | Supported AI studio tools: **AI Videos, AI Images, and AI Voice**, plus articles, history, automations, templates, video-templates, handbook, notifications, settings, and help. Legacy Story Studio, Reels, and AI Avatar routes may remain but are retired and unsupported. |
-| `/mission-control` | Staff only | Cross-client ops dashboard (stat cards, attention queue, agent activity, ops-alerts) |
-| `/w/[workspaceId]` | Staff + client owner | One client workspace: Chat + Feed, Content Library, Brand, Automations, Config tabs; `video/[id]` smart assembly |
+| `/dashboard` | Consumer-facing users | Consumer generation platform: supported AI studio tools **AI Videos, AI Images, and AI Voice**, plus their shared media library and supporting account surfaces. Legacy Story Studio, Reels, and AI Avatar routes may remain but are retired and unsupported. |
+| `/mission-control` | Internal staff + explicitly whitelisted workbench users | Invite-only cross-client operations dashboard (stat cards, attention queue, agent activity, ops alerts) |
+| `/w/[workspaceId]` | Authorized workbench users | Invite-only client workspace: Chat + Feed, Content Library, Brand, Automations, Config tabs; `video/[id]` smart assembly |
 
 **Redirects (replace-don't-delete convention)**:
 - `/dashboard/create` → `/dashboard/ai-videos` — the 6-step wizard was retired (#370); the personal-workspace agentic "Create" entry was retired in consolidation (R7). Ad-hoc creative work happens in the standalone studio tools; agentic work lives inside a client workspace.
@@ -588,7 +595,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 │   │                              #   company, contact, investors, privacy-policy, terms-of-service
 │   ├── api/                       # ~40 route groups — see Component & File Path Index
 │   ├── auth/                      # login / signup / callback
-│   ├── dashboard/                 # public creator front (post-consolidation)
+│   ├── dashboard/                 # consumer generation platform
 │   │   ├── ai-videos/  ai-images/  ai-voice/   # supported AI studio tools
 │   │   ├── story-studio/  reels/  ai-avatars/  # retired legacy surfaces pending removal
 │   │   ├── video/  video-templates/  templates/  handbook/

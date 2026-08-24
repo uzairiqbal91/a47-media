@@ -1,8 +1,15 @@
 # A47 Media
 
-*Last Updated: August 20, 2026*
+*Last Updated: August 24, 2026*
 
-The **agentic newsroom for digital publishers**: six AI agents run a publisher's content operation — source to verified, on-brand, multi-format story, in the masthead's voice via the "House Lens" system, no editors in the loop.
+This repo ships **two distinct products on shared infrastructure**:
+
+1. **Consumer platform (`/dashboard/**`)** — a consumer-facing wrapper around standalone generation tools such as AI Images, AI Videos, and AI Voice, with a shared media library. It is a creative-generation product in the category of Higgsfield.
+2. **Agency operating workbench (`/mission-control`, `/w/[workspaceId]/**`, agent runtime)** — an invite-only system for A47's internal team and explicitly whitelisted users to operate client workspaces, House Lenses, agent workflows, automations, approvals, and publishing. It is analogous to an internal supercomputer for the agency operation.
+
+They share authentication, credits, media providers, storage, components, and a design language, but they are not one product. Establish the product boundary before changing navigation, access, onboarding, positioning, or workflows.
+
+> **MARKETING COPY IS NOT PLATFORM ARCHITECTURE:** The “six AI agents” story and the names Pulse, Verify, Canvas, Editorial, Studio, and Press are positioning devices. They do not map to six runtime agents, route groups, product modules, or a mandatory execution sequence. The actual agency agent runtime is WorkflowAgent and its registered tools; the consumer generation tools use their actual studio routes and provider pipelines.
 
 **Stack**: Next.js 16 (App Router) · React 19 · TypeScript · Supabase · OpenRouter (Claude Sonnet 4.5)
 

@@ -2,6 +2,20 @@
 
 Shared domain vocabulary for this project — entities, named processes, and status concepts with project-specific meaning. Seeded with core domain vocabulary, then accretes as ce-compound and ce-compound-refresh process learnings; direct edits are fine. Glossary only, not a spec or catch-all.
 
+## Product boundaries
+
+### Consumer platform
+
+The consumer-facing product under `/dashboard/**`: a wrapper around standalone generation tools such as AI Images, AI Videos, and AI Voice, plus the shared media library. A consumer chooses a tool and directly generates an asset. It shares infrastructure with the Agency operating workbench but is a separate product with its own audience, navigation, onboarding, and proposition.
+
+### Agency operating workbench
+
+The invite-only product under Mission Control, client workspaces, and the agent runtime. It is used by A47's internal team and explicitly whitelisted users to operate client work: House Lens, source-grounded generation, automations, approvals, publishing, and cross-client oversight. It is not the ordinary consumer dashboard journey.
+
+### Marketing agent narrative
+
+The public explanation that presents A47 as six agents named Pulse, Verify, Canvas, Editorial, Studio, and Press. These are marketing personas that communicate the service outcome. They are not six runtime agents, route groups, product modules, database entities, or a guaranteed execution sequence. Architecture decisions must follow the actual WorkflowAgent runtime, registered tools, studio pipelines, and routes—not this narrative.
+
 ## Clients & workspaces
 
 ### Client workspace

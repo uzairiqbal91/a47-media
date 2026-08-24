@@ -6,6 +6,8 @@ The production agent runtime is WorkflowAgent on Vercel Workflow, backed by Supa
 
 WorkflowAgent is the only active agent runtime. The request-bound loop, developer spike workflow, spike API routes, and spike UI are removed; there is no feature flag or workspace selector that can reactivate a second chat runtime.
 
+> **Product and naming boundary:** This runtime belongs to the invite-only Agency operating workbench used by A47's internal team and explicitly whitelisted users. It is separate from the consumer generation platform under `/dashboard/**`, whose tools use their actual studio routes and provider pipelines unless a registered workbench tool explicitly reuses one. Pulse, Verify, Canvas, Editorial, Studio, and Press are marketing personas—not runtime agents, tool names, or required workflow stages.
+
 > **Retired media routes:** Reels/Paper Explainer and AI Avatar destinations are retired and unsupported as of August 20, 2026. Their tool registrations, route-decision values, effect handlers, approvals, and records remain documented because legacy code still exists pending safe removal. Do not enable or extend these destinations for new product work. Existing safety controls remain mandatory for incident containment, data preservation, security, and removal. The supported agent-native `single_scene` and `multi_scene_storyboard` video routes are separate from the retired Story Studio dashboard/domain.
 
 ## Runtime Flow

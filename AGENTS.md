@@ -4,7 +4,16 @@ Guidance for Codex, Cursor, Claude Code, and other coding agents working in **a4
 
 ## Product
 
-Agentic newsroom for digital publishers (a47media.com): workspace chat, House Lens, multi-format generation, social publish.
+This repo contains **two distinct products that share one codebase and infrastructure**:
+
+| Product | Primary routes | Audience | Purpose |
+|---------|----------------|----------|---------|
+| **Consumer platform** | `/dashboard/**` | Consumer-facing | A wrapper around standalone generation tools such as AI Images, AI Videos, and AI Voice, plus their shared media library. Treat it as a creative-generation product in the category of Higgsfield, not as the agency newsroom. |
+| **Agency operating workbench** | `/mission-control`, `/w/[workspaceId]/**`, agent routes/runtime | A47's internal team and explicitly whitelisted users | Invite-only client operations: Mission Control, client workspaces, House Lens, agent workflows, automations, approvals, and publishing. |
+
+Shared authentication, credits, media providers, storage, components, and design language do **not** make these one product. Establish which product a task belongs to before changing navigation, permissions, onboarding, positioning, or workflows.
+
+**Marketing narrative is not architecture.** Pulse, Verify, Canvas, Editorial, Studio, and Press are names used to explain A47's service in marketing copy. They are not six implemented runtime agents, product modules, route groups, or a required processing sequence. Never infer platform behavior from that narrative; use the actual routes, `src/lib/agent/`, `src/workflows/`, and the architecture docs.
 
 **Retired product areas (August 20, 2026):** Story Studio, Reels/Paper Explainer, and AI Avatars are unsupported even though their code, routes, jobs, and tables remain. Do not extend, market, onboard, or route new feature work to them. Work in those areas is limited to incident containment, data preservation, security, and safe removal.
 
@@ -22,7 +31,7 @@ Agentic newsroom for digital publishers (a47media.com): workspace chat, House Le
 
 | Repo | Use for |
 |------|---------|
-| **This repo** | Agency workbench, Workflow agent, Supabase workspaces |
+| **This repo** | Consumer generation platform **and** invite-only agency workbench; Workflow agent; Supabase workspaces |
 | **a47news-nextjs** | Public News site (Pages Router, Neon `story`) |
 | **a47-trigger** | RSS/intel Trigger.dev worker — **not** newsroom chat |
 
