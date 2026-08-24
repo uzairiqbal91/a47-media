@@ -114,7 +114,7 @@ calculation.
 - `src/lib/ai/dashscope-video-provider.ts` — Submit/poll + error mapping
 - `src/app/api/cron/poll-dashscope/route.ts` — Server-side polling cron (100 tasks, 20 concurrent)
 
-**Reference**: [wan2.7-api-specs.md](docs/reference/wan2.7-api-specs.md) | [dashscope-video-url-ssrf-csp-dual-allowlist.md](docs/solutions/integration-issues/dashscope-video-url-ssrf-csp-dual-allowlist.md)
+**Reference**: [wan2.7-api-specs.md](reference/wan2.7-api-specs.md) | [dashscope-video-url-ssrf-csp-dual-allowlist.md](solutions/integration-issues/dashscope-video-url-ssrf-csp-dual-allowlist.md)
 
 ## Key Files
 

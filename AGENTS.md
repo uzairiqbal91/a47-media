@@ -23,7 +23,7 @@ Shared authentication, credits, media providers, storage, components, and design
 
 1. [CLAUDE.md](./CLAUDE.md) — critical gotchas (DB, publish gates, sources, media, credits)
 2. [DESIGN.md](./DESIGN.md) — visual system when touching UI
-3. Repo pick: [.cursor/skills/a47-ecosystem/SKILL.md](./.cursor/skills/a47-ecosystem/SKILL.md) (mirrored in `.claude/skills/`)
+3. Repo pick: [.claude/skills/a47-ecosystem/SKILL.md](./.claude/skills/a47-ecosystem/SKILL.md)
 4. [`docs/solutions/`](./docs/solutions/) — writeups of past problems (bugs, conventions, workflow patterns) by category, with YAML frontmatter (`module`, `tags`, `problem_type`); relevant when implementing or debugging in a documented area
 5. [CONCEPTS.md](./CONCEPTS.md) — shared domain vocabulary; relevant when orienting to the codebase or discussing domain concepts
 

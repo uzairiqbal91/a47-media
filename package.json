@@ -22,7 +22,8 @@
     "fonts:catalog:apply:staging": "tsx scripts/seed-system-font-catalog.ts --apply --target=staging",
     "fonts:catalog:apply:main": "tsx scripts/seed-system-font-catalog.ts --apply --target=main",
     "fonts:bundle:inventory": "node --import tsx scripts/inventory-bundled-carousel-fonts.ts",
-    "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs"
+    "lint:rpc-guard": "node scripts/lint/check-rpc-trycatch.mjs",
+    "docs:check": "node scripts/lint/check-docs-hygiene.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.18",

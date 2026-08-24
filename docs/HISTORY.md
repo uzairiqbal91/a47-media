@@ -74,7 +74,7 @@ Ground-up addition of agent-centric agency operations platform ("Mission Control
 - **Phase 4 — Video Assembly + Polish**: Smart Video Assembly (scene strip, preview, detail panel, reorder, re-render), publish flow (platform selector dialog → `content_output_posts`), sidebar pending review badges, state machine for assembly interactions.
 - **Review Fixes (17 items)**: Cursor injection prevention, chat IDOR fix, conversation history order, rate limiting (3 concurrent tasks), message length cap, LLM format validation, PATCH FK ownership checks, ChatPanel persistence in layout, migration batching, agent loop message cap, render state reset, credit init dedup, scopedFrom removal, RAF-batched streaming, crypto.randomUUID IDs, SWAPPING state removal, semantic bg-card tokens.
 
-See: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITECTURE.md) | [Plan](../plans/2026-03-16-002-feat-mission-control-ux-redesign-plan.md)
+See: [Workspace Model](WORKSPACE-MODEL.md) | [Agent Architecture](AGENT-ARCHITECTURE.md) | [Plan](plans/2026-03-16-002-feat-mission-control-ux-redesign-plan.md)
 
 ### v2.1 (Mar 10-18, 2026) — AI Video & Image Studio
 
