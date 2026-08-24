@@ -19,12 +19,19 @@ import { describe, it, expect } from 'vitest'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const PREPARED_DIR = join(process.cwd(), 'supabase/prepared')
+/**
+ * BOTH directories, on purpose. A rulebook starts in `prepared/` and is MOVED into `migrations/`
+ * once it has been applied to prod — so scanning only `prepared/` would quietly stop checking a
+ * rulebook at exactly the moment it became live. `AE-DFSA` is already on the far side of that move.
+ */
+const RULEBOOK_DIRS = ['supabase/prepared', 'supabase/migrations'] as const
 
-function rulebookFiles(): string[] {
-  return readdirSync(PREPARED_DIR)
-    .filter((f) => /_rulebook_.*\.sql$/.test(f))
-    .sort()
+function rulebookFiles(): Array<{ dir: string; file: string }> {
+  return RULEBOOK_DIRS.flatMap((dir) =>
+    readdirSync(join(process.cwd(), dir))
+      .filter((f) => /_rulebook_.*\.sql$/.test(f))
+      .map((file) => ({ dir, file })),
+  ).sort((a, b) => a.file.localeCompare(b.file))
 }
 
 const files = rulebookFiles()
@@ -34,8 +41,19 @@ describe('staged regulator rulebooks', () => {
     expect(files.length).toBeGreaterThan(0)
   })
 
-  describe.each(files)('%s', (file) => {
-    const sql = readFileSync(join(PREPARED_DIR, file), 'utf8')
+  it('an APPLIED rulebook still says it is not approved — applied is not approved', () => {
+    // The distinction the release-state column exists for. A migration landing in the tree reads,
+    // to a future reader, like a decision that was made; this keeps the file saying otherwise.
+    for (const { dir, file } of files) {
+      if (dir !== 'supabase/migrations') continue
+      const sql = readFileSync(join(process.cwd(), dir, file), 'utf8')
+      expect(sql).toMatch(/APPLIED TO PROD/)
+      expect(sql).toMatch(/APPLIED IS NOT APPROVED|PENDING ANDRE'S APPROVAL/)
+    }
+  })
+
+  describe.each(files)('$dir/$file', ({ dir, file }) => {
+    const sql = readFileSync(join(process.cwd(), dir, file), 'utf8')
 
     it('never ships approved — approval is a separate operator action (KD10, KD15)', () => {
       // The INSERT must land is_approved false. An `is_approved = true` anywhere outside a commented

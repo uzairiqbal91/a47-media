@@ -1,10 +1,9 @@
 -- ENG-404 U4 (KTD3) — a baseline rulebook's RELEASE STATE, and the country/regulator pair it is for.
 --
--- PENDING PROD APPLICATION — HAND-RUN IN PROD, THEN GRADUATE INTO supabase/migrations/ UNDER
--- `20260824_compliance_ruleset_release_state.sql` WITH AN `APPLIED TO PROD <date>` HEADER.
--- Apply this BEFORE any of the ~17 regime seeds: each seed sets the columns this adds, and a seed
--- run against the older shape would insert a rulebook with no pair and no release state — which the
--- dropdown would then have to guess about. See supabase/prepared/README.md.
+-- APPLIED TO PROD 2026-08-24 — verified in place (columns/constraints/policies + backfill counts).
+-- Graduated from supabase/prepared/ on the same day; the replay tooling must apply it, or the
+-- test schemas silently diverge from prod.
+
 --
 -- ─── Why approval is a stored column and not an assumption ───
 --

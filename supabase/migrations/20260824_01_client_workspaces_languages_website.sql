@@ -1,11 +1,9 @@
 -- ENG-404 U1 — the language MENU and the client website, both server-managed.
 --
--- PENDING PROD APPLICATION — HAND-RUN IN PROD, THEN GRADUATE INTO supabase/migrations/ UNDER
--- `20260824_client_workspaces_languages_website.sql` WITH AN `APPLIED TO PROD <date>` HEADER.
--- While it sits in supabase/prepared/ neither CI's fresh replay nor the integration harness applies
--- it (both glob supabase/migrations/ wholesale), so the U1 forgery tests in
--- __tests__/integration/rls-smoke.test.ts stay red until graduation. That is the designed order —
--- see supabase/prepared/README.md.
+-- APPLIED TO PROD 2026-08-24 — verified in place (columns/constraints/policies + backfill counts).
+-- Graduated from supabase/prepared/ on the same day; the replay tooling must apply it, or the
+-- test schemas silently diverge from prod.
+
 --
 -- ─── What this adds, and why both columns are server-managed ───
 --

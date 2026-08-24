@@ -17,8 +17,9 @@ Four steps, and none of them is implied by the previous one:
    (KD10, KD15). **This is the step that puts the regime in the operator's dropdown.**
 4. **Selectable** — the country → regulator pair appears in Basics and on the client compliance page.
 
-**Applied is not approved.** A seed can be staged early, or carry `NEEDS-LEGAL` markers on rules
-nobody has validated. The dropdown filters on `is_approved`, so an applied-but-unapproved rulebook is
+**Applied is not approved.** DFSA is the live example: its rulebook rows exist in production as of
+2026-08-24, and it does not appear in the dropdown because nobody has approved it yet. A seed can
+also be staged early, or carry `NEEDS-LEGAL` markers on rules nobody has validated. The dropdown filters on `is_approved`, so an applied-but-unapproved rulebook is
 invisible and no client can be pointed at it. That is the safe resting state, and it is where every
 rulebook starts.
 
@@ -29,7 +30,7 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 
 | Key | Market | Regulator | Drafted | Approvable | Notes |
 |---|---|---|---|---|---|
-| `AE-DFSA` | UAE (DIFC) | Dubai Financial Services Authority | ✅ | ✅ ready for review | Supersedes the 2026-06-19 placeholder seed |
+| `AE-DFSA` | UAE (DIFC) | Dubai Financial Services Authority | ✅ | ✅ **applied to prod 2026-08-24, awaiting approval** | Superseded the 2026-06-19 placeholder (now `is_current = false`) |
 | `AE-FSRA` | UAE (ADGM) | Financial Services Regulatory Authority | ✅ | ❌ **NEEDS-LEGAL** | Status disclosure wording unread; source version not current |
 | `AE-SCA` | UAE (mainland) | Securities and Commodities Authority | ❌ | — | Not drafted — see "Not yet drafted" |
 | `AE-CBUAE` | UAE | Central Bank of the UAE | ❌ | — | Not drafted — see "Not yet drafted" |

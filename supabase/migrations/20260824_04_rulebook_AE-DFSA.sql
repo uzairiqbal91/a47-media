@@ -1,10 +1,15 @@
 -- ENG-404 U5 — A47 baseline rulebook: UAE / DIFC — Dubai Financial Services Authority (AE-DFSA).
 --
--- PENDING PROD APPLICATION AND PENDING ANDRE'S APPROVAL (KD10, KD15).
--- Applying this file does NOT put DFSA in the jurisdiction dropdown. It lands `is_approved = false`;
--- the approval UPDATE at the foot of this file is a SEPARATE, deliberate operator action taken after
--- reading the rules below. Applied is not approved — see
--- supabase/prepared/PREPARED_20260824_compliance_ruleset_release_state.sql.
+-- APPLIED TO PROD 2026-08-24 — and STILL PENDING ANDRE'S APPROVAL (KD10, KD15).
+--
+-- APPLIED IS NOT APPROVED. This rulebook's rows exist in production, and `is_approved` is false, so
+-- the jurisdiction dropdown does not offer DFSA and no client can be pointed at it. Approving it is
+-- a separate, deliberate operator action — the UPDATE at the foot of this file — taken after reading
+-- the rules. Do not treat the presence of this migration as sign-off.
+--
+-- Graduated from supabase/prepared/ on the day it was applied; the replay tooling must apply it too,
+-- or the test schemas silently diverge from prod.
+
 --
 -- REQUIRES: PREPARED_20260824_compliance_ruleset_release_state.sql applied first (this file sets
 -- country_code / regulator_code / regulator_name / is_approved).

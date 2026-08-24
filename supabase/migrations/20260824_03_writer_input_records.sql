@@ -1,7 +1,9 @@
 -- ENG-404 U6 (R9, R10, R12; KTD5) — which versioned inputs fed each generated piece.
 --
--- PENDING PROD APPLICATION — HAND-RUN, THEN GRADUATE INTO supabase/migrations/ UNDER
--- `20260824_writer_input_records.sql` WITH AN `APPLIED TO PROD <date>` HEADER.
+-- APPLIED TO PROD 2026-08-24 — verified in place (columns/constraints/policies + backfill counts).
+-- Graduated from supabase/prepared/ on the same day; the replay tooling must apply it, or the
+-- test schemas silently diverge from prod.
+
 --
 -- ─── What this stores, and what it deliberately does not ───
 --
