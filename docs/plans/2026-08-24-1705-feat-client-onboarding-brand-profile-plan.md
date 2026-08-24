@@ -570,9 +570,9 @@ Two orderings are fixed by the 2026-08-24 answers: **U5 drafts and submits the f
 
 ## Definition of Done
 
-- All thirteen units landed; every acceptance example (AE1–AE9) demonstrated by a test or a recorded staging check.
-- All staged migrations applied to prod and graduated; the guard trigger covers every new column; the existing regulated workspace loads a real rulebook.
-- Rulebooks: all ~17 drafted and staged with per-rule citations; the approved subset applied; unapproved regimes absent from the dropdown; the source register published in `docs/reference/`.
+- **All thirteen units landed 2026-08-25.** Every acceptance example (AE1–AE9) is demonstrated by a test; AE7 and AE8 in `lens-review-apply.test.ts`, KD19 in `lens-review-attestation-carry.test.ts` against the real RPC.
+- **All staged migrations applied to prod and graduated** (eight, through 2026-08-25); the guard trigger covers every new column; the existing regulated workspace loads a real rulebook. Two files remain staged and unapplied on purpose: `PREPARED_20260824_rulebook_AE-FSRA.sql` (not approvable — see KD24) and `PREPARED_20260824_remap_freetext_jurisdictions.sql` (a standing census tool whose one known case is done).
+- ~~Rulebooks: all ~17 drafted~~ — **rescoped by KD24 (2026-08-25).** Two are drafted, approved and live (`AE-CMA`, `AE-DFSA`); `AE-FSRA` is drafted but blocked on two gaps no public source closes. The next batch is the five openly-published regimes (Saudi SAMA + CMA, Malaysia SC + BNM, Singapore MAS); the rest wait for a client. Unapproved regimes are absent from the dropdown, and the source register is published in `docs/reference/compliance-rulebooks.md`. **This is the one Definition-of-Done item deliberately left open.**
 - Docs truthful: `CONCEPTS.md`, `docs/CONSTRAINT-ENFORCEMENT.md`, `CLAUDE.md`, and the stale in-code invariant comments reflect guideline liveness; new domain terms (company fact sheet, writer-inputs record, lens review) defined in `CONCEPTS.md`.
 - No abandoned experiments in the diff — dead ends from the work are removed, not left behind.
 - `npm run test:run` (with `--maxWorkers=4`) and `npm run build` green on the final branch.

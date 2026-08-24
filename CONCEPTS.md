@@ -107,6 +107,83 @@ Two consequences worth holding on to:
 - **Creating a new version is no longer the severe case.** Regenerating a guideline or rolling back to an earlier one used to leave the agent with no guideline at all until someone approved again. The new version is now simply live. Both events — editing in place and creating a version — reach the writer the same way.
 - **Unapproved and live is a real state, and it is surfaced rather than silent.** A client's rules can govern its output with nobody having signed them off. That still raises the never-approved signal and still shows in the writer-inputs panel; what changed is that the guideline is being read, not ignored.
 
+### Company fact sheet
+*Avoid:* Company facts, client facts, the research
+
+A per-client list of factual claims about the client's own company — history, products, key people,
+market position — each carrying the source URL it came from. Researched by an AI, and **inert until
+a named human confirms it, one claim at a time**.
+
+The confirmation is the whole concept. An unconfirmed fact reaches nothing: not the chat prompt, not
+the writer prompt, not the rendered generation view. It is not "shown with a caveat" and not
+"weighted lower" — it is absent, because the failure it prevents is a false statement about a real
+company appearing in published work under that company's own masthead, which no caveat inside a
+prompt can prevent.
+
+Two properties follow from that and are easy to lose:
+
+- **Each fact is its own item with its own marker.** Confirming one does not confirm its neighbours.
+  A single marker over a field of five claims would make one person's judgment about one sentence
+  into an endorsement of four they never read.
+- **The research can never produce a confirmed fact, and cannot cite what it did not find.** A claim
+  whose source URL is not among the ones the search actually returned is dropped, because a
+  model-invented URL is indistinguishable from a real one to a human skimming the confirm screen —
+  and if a fabricated citation could be stored, "cited" would mean nothing.
+
+### Writer-inputs record
+*Avoid:* Prompt log, input audit
+
+A per-generation record of what the writer actually read: which lens version, which guideline
+version, which brand kit, and which sections were absent. Stored as **references and hashes, never
+copies** — the point is to say *which* document fed a piece, and a copy of a document is a second
+truth that can drift from the first.
+
+It exists because the question "did my edit reach the writer?" had no answer. An instrumented trace
+found zero guideline fields in any generation prompt, so "my change did nothing" was frequently true
+and always invisible.
+
+The panel built on it reports its state by ASSEMBLING the real prompt rather than describing it — a
+panel that describes what the writer probably reads is a second implementation of prompt assembly,
+free to disagree with the first, and then the panel becomes a new way to be confidently wrong.
+
+It distinguishes two states that must never render the same. **Not live** means the operator saved
+something the writer will NOT read. **Awaiting first use** means they saved something the writer
+WILL read, but nothing has been generated since — nothing is wrong. Collapsing them cries wolf on
+the normal case and teaches operators to skim past the one that matters.
+
+### Lens review
+*Avoid:* Lens QA, lens check
+
+An AI reading of a finished Master Lens against the material it was built from, reporting four kinds
+of fault: the Lens contradicts itself, the client's own writing disproves a rule it states, something
+the client said in the interview was dropped or reversed, or the guidance is too vague for a writer
+to act on. It runs automatically after every Master Lens creation and on demand.
+
+Nothing about it blocks anything (R24). It never gates promotion, never gates generation, and a
+client whose review failed is exactly where they were before the feature existed. A **failed** review
+is therefore a first-class state that must stay visible: "no findings" and "the review did not run"
+are the same empty screen unless the interface insists on the difference, and the second is where an
+operator wrongly concludes their Lens has been checked.
+
+What earns it an operator's attention is one rule: every finding carries **verbatim quotes**, every
+quote is checked against the source the model named, and one unmatched quote voids the entire run
+rather than dropping that finding. A model that fabricated one quote was not reliably reading the
+document for the others, and a card that says "your lens says X" is worth reading only while that has
+never once been false.
+
+Two calibrations inside that check are load-bearing in opposite directions. Whitespace runs are
+collapsed before matching and **nothing else is** — "verbatim" has to survive markdown line wrapping,
+or every long quote fails and the check becomes a random failure generator instead of a fabrication
+detector; but case, punctuation and wording must match exactly, because those are what a fabricated
+or tidied quote gets wrong. And a quote must appear in the source it **named**, not merely in some
+source: a true quote under a false label reads as correct and sends the operator to edit a passage
+that is not in the document they open, which is worse than a fabrication.
+
+An operator walks the findings card by card and finishing applies the accepted rewrites as one new
+lens version. That version inherits both `is_definitive` and the client's Confirmed writer
+constraints from the one it replaces, so accepting a review never promotes a lens and never withdraws
+what the client agreed to.
+
 ### Red line
 A client's absolute prohibitions and requirements, stated in the Editorial guideline — the highest-authority instruction the client ever gives. They are what the client would treat as a breach if published, so unlike a stylistic preference there is no version of the piece that trades one away for a better sentence.
 

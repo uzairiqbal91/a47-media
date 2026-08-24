@@ -1,5 +1,21 @@
 # Constraint Enforcement (the four lens rules)
 
+> **A lens EDIT no longer withdraws a client's constraints (ENG-404 / KD19, prod 2026-08-25).**
+>
+> `save_master_lens_version` used to carry exactly one writer column onto the new version
+> (`writer_target_article_words`) and leave the other fourteen NULL — including
+> `writer_constraints_confirmed_at`. `resolveWriterConstraints` reads a NULL attestation as "this
+> client confirmed nothing" and serves `HOUSE_DEFAULT_CONSTRAINTS`, where both `forbid*` are FALSE.
+> So every ordinary master-lens edit silently disarmed enforcement for that client, and nothing said
+> so. It fired once, on an archived workspace, before any content was generated under it; six active
+> workspaces holding a confirmed agreement were one edit away.
+>
+> All fifteen now ride across from the replaced row. Carry-forward, not re-confirmation: editing lens
+> TEXT does not withdraw an agreement to a word band, and requiring re-confirmation after every edit
+> would make the safe act — fixing a typo — also the act that disarms enforcement. Carry-forward also
+> never INVENTS an agreement: a client who confirmed nothing still gets house defaults.
+
+
 *Extracted from CLAUDE.md, August 2026. Covers ENG-250, ENG-268, ENG-269, ENG-270.*
 
 **LIVE on every workspace since 2026-08-08.** The four lens rules edit real client
