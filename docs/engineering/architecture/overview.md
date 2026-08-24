@@ -34,10 +34,9 @@ Next.js application on Vercel
    +--> Supabase Storage: user and generated media
    +--> OpenRouter: language, vision, and search workloads
    +--> Direct media providers: image, video, voice, and publishing adapters
-   +--> Video workers: processing and multi-scene assembly
 ```
 
-The application is a modular monolith backed by external managed services and two specialized media workers. Domain boundaries are expressed through route groups and `src/lib/**` modules rather than independently deployed business microservices.
+The application is a modular monolith backed by external managed services. Domain boundaries are expressed through route groups and `src/lib/**` modules rather than independently deployed business microservices.
 
 ## Application surfaces
 
@@ -119,18 +118,14 @@ Generation is generally charged through an insert-first, deduct-before-provider 
 1. Create a durable generation record.
 2. Reserve or deduct credits through the domain-specific database function.
 3. Submit to the provider.
-4. Reconcile completion through webhook, polling, or worker state.
+4. Reconcile completion through webhook or polling state.
 5. Refund through the generation-type-specific path when a definitive failure qualifies.
 
 Provider identifiers, prices, rate limits, and credit amounts are intentionally excluded from this document. Their constants, registries, database functions, and tests are the source of truth.
 
 ## Media processing
 
-The Next.js application owns request validation, generation records, billing, provider submission, and status APIs. Specialized workers own expensive media processing:
-
-- `worker/` — video processing and related FFmpeg/Remotion work
-- `stitch-worker/` — multi-scene assembly
-- `remotion/` — shared compositions
+The Next.js application owns request validation, generation records, billing, provider submission, media processing, and status APIs. Shared compositions remain under `remotion/`.
 
 Provider media must pass the repository’s network allowlists, content-security policy, storage, and reconciliation rules. Do not treat a successful HTTP status as proof of a successful provider job when the provider contract includes body-level status codes.
 
@@ -148,7 +143,6 @@ General documentation under `docs/` must not become a production runtime depende
 
 - The Next.js application and scheduled endpoints deploy to Vercel.
 - Supabase migrations and infrastructure files live under `supabase/`.
-- Media workers are deployed separately from the web application.
 - Build-time plugin-manifest synchronization is owned by `scripts/fetch-manifest.ts` and its generated snapshot.
 - Operational procedures live under `docs/operations/`.
 
@@ -162,6 +156,6 @@ Update this document only when a cross-cutting boundary changes, such as:
 - changing the consumer/agency product boundary;
 - replacing the durable agent runtime;
 - changing the system-wide authorization or publishing model;
-- moving ownership of runtime prompts, billing, storage, or worker processing.
+- moving ownership of runtime prompts, billing, storage, or media processing.
 
 Do not update it for individual routes, models, prices, environment variables, or implementation checklists. Those belong in code, tests, Linear, or Git history.

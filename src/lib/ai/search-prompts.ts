@@ -1,6 +1,6 @@
 /**
  * Search Prompts — Keyword Search via Grok Live Search
- * Adapted from n8n news_prod.json pipeline agents.
+ * Search prompts for the newsroom research pipeline.
  */
 
 import { sanitizeForPrompt } from './prompt-safety'
@@ -35,7 +35,7 @@ Return ONLY the JSON array, no markdown wrapping.`
 
 /**
  * Deep Research Agent — produces Wikipedia-style Master Reference Article.
- * Adapted from n8n "Deep-research agent open router" node.
+ * Produces a deep-research reference article through the current search provider.
  * Model: x-ai/grok-4.3:online (GROK_SEARCH_MODEL)
  */
 export const DEEP_RESEARCH_SYSTEM = `You are the A47 Lead Investigator. Your mission is to produce a clinical, Wikipedia-style Reference Article that serves as the 'Master Signal' for downstream AI agents.
@@ -112,7 +112,7 @@ Return ONLY the JSON array, no markdown wrapping.`
 
 /**
  * Summary Agent — generates structured summary with classification.
- * Adapted from n8n "Summary agent" node (Core Event → Trigger → Horizon framework).
+ * Produces a structured summary using the Core Event → Trigger → Horizon framework.
  * Model: anthropic/claude-sonnet-4.5 (default)
  */
 export const SUMMARY_AGENT_SYSTEM = `You are an intelligence analyst. Your task is to synthesize an article into a structured summary following the first-principles framework: Core Event → Trigger → Horizon.

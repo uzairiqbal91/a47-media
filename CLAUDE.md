@@ -83,7 +83,6 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 ### TypeScript / build
 - No `next/dynamic` with `{ ssr: false }` in Server Components.
-- **n8n**: `/api/webhook/n8n-images` must `await` the response; `imageUrls`/`sourceImageUrls` MUST be JSON arrays; `sourceImageUrls` needs `/public/`.
 - **Manifest** lives in `S-W-Leong/a47-10x-team-plugins`, never the `a47-10x-team` alias (404s). Vercel's `GITHUB_TOKEN` expires ~90d and breaks all builds.
 
 ### Git / merge safety

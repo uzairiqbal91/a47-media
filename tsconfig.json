@@ -40,9 +40,6 @@
   ],
   "exclude": [
     "node_modules",
-    "design-ref",
-    "worker",
-    "stitch-worker",
-    "hyperframes"
+    "design-ref"
   ]
 }

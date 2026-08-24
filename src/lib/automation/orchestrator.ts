@@ -591,7 +591,7 @@ export async function prepareRun(
 
 /**
  * Runs the full content generation pipeline for a prepared run:
- * angles → best angle → storyboard → content → n8n images / TTS audio
+ * angles → best angle → storyboard → content → graphics / TTS audio
  *
  * Returns the generated content data and metadata.
  */

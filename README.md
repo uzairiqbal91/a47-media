@@ -31,7 +31,7 @@ Code, database schemas, and tests are authoritative when documentation disagrees
 - OpenRouter and direct media-provider APIs
 - Vercel Workflow DevKit for the agency agent runtime
 - Vercel for the web application and scheduled jobs
-- Separate video-processing workers under `worker/` and `stitch-worker/`
+- Media generation and processing run through the web application and direct provider integrations.
 
 Provider names, model availability, prices, credit rates, environment variables, and complete route inventories change frequently. Read their registries and implementations in code instead of copying lists from this README.
 
@@ -73,9 +73,8 @@ src/lib/credits/               Credit charging and refund logic
 src/lib/ai/                    AI clients, registries, prompts, and prompt assets
 src/lib/workspace/             Workspace access resolution
 supabase/                      Schema, migrations, infrastructure, and email templates
-worker/                        Video-processing worker
-stitch-worker/                 Multi-scene video assembly worker
 remotion/                      Shared video compositions
+public/marketing/              Static marketing media served by the application
 scripts/                       Maintenance, evaluation, and verification tools
 docs/operations/               Current operational procedures
 docs/solutions/                Compound Engineering artifacts; plugin-managed
@@ -102,6 +101,6 @@ Run `npm run docs:check` after documentation changes.
 
 ## Deployment
 
-The web application deploys to Vercel. Production deployment configuration, database migrations, provider credentials, and worker deployment are operationally sensitive; follow the relevant runbooks under `docs/operations/` and the safety rules in `CLAUDE.md`.
+The web application deploys to Vercel. Production deployment configuration, database migrations, and provider credentials are operationally sensitive; follow the relevant runbooks under `docs/operations/` and the safety rules in `CLAUDE.md`.
 
 This repository is private and proprietary.
