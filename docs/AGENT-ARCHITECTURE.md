@@ -34,12 +34,7 @@ It never stores raw vendor run IDs. Reconnect maps the A47 task ID to `/api/agen
 
 ## Tool Surfaces
 
-**Get up to speed (catalog + chat tools):**
-
-1. This section — what is offered vs hidden vs retired, and where the control panel lives
-2. `src/lib/agent/tool-registrations.ts` — the catalog itself; each `register({...})` is add / hide / retire / customize
-3. [Agent workflow runbook](runbooks/agent-workflow-runtime.md) — how one operator message becomes a durable turn
-4. [CLAUDE.md](../CLAUDE.md) — publish gates, source fidelity, credits (the gotchas that still apply)
+**Get up to speed:** [TOOL-CATALOG.md](./TOOL-CATALOG.md) (short). Then this table. Then `src/lib/agent/tool-registrations.ts`.
 
 The canonical catalog is `src/lib/agent/tool-registrations.ts` (assembled by `src/lib/agent/tool-registry.ts`). It declares **22 tools**. Chat is offered only `catalogStatus: 'active'` tools that workspace policy also allows.
 

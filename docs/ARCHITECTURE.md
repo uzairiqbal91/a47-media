@@ -984,6 +984,7 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 
 - [WORKSPACE-MODEL.md](./WORKSPACE-MODEL.md) — workspaces, authorization, onboarding gate
 - [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) — agent loop, tools, streaming, ENG-186 routing
+- [TOOL-CATALOG.md](./TOOL-CATALOG.md) — one-file chat tool catalog (add / hide / retire)
 - [SOURCE-FIDELITY.md](./SOURCE-FIDELITY.md) — source verification + publish gates (ENG-90/170/171/176)
 - [CONSTRAINT-ENFORCEMENT.md](./CONSTRAINT-ENFORCEMENT.md) — the four lens rules (ENG-250/268/269/270)
 - [AI-VIDEOS.md](./AI-VIDEOS.md) — AI video providers, credits, CAS claims
@@ -1006,7 +1007,7 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 - `/src/workflows/agent-turn.ts` — the agent turn, as a Vercel Workflow DevKit workflow (`WorkflowAgent`). Replaced the deleted request-bound `agent-loop.ts` in the 2026-07-23 cutover; `/api/agent/[workspaceId]/chat` and the automation runner both only `dispatchAgentTask`. See [runbook](runbooks/agent-workflow-runtime.md).
 - `/src/lib/agent/durable/` — durable turn state: effect ledger (incl. the `indeterminate` state), dispatcher, approvals, cancellation, message store; reconciled by the `/api/cron/agent-reconcile` cron
 - `/src/lib/agent/effects/` — typed effect commands + executor and per-domain handlers; runs in-process by default, or against a private executor over Vercel OIDC when `AGENT_EFFECT_EXECUTOR_URL` is set
-- `/src/lib/agent/tool-registrations.ts` + `tool-registry-types.ts` + `tool-operation-checkpoints.ts` — the tool **catalog**. Add/hide/retire on the `register({...})` entry (`catalogStatus`, `headless`, `label`, `availability`). `maxCredits`/`timeoutMs` are REQUIRED fields and the checkpoint map is an exhaustive `Record`, so a tool cannot silently omit either. Orientation: [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) § Tool Surfaces
+- `/src/lib/agent/tool-registrations.ts` + `tool-registry-types.ts` + `tool-operation-checkpoints.ts` — the tool **catalog**. Add/hide/retire on the `register({...})` entry (`catalogStatus`, `headless`, `label`, `availability`). `maxCredits`/`timeoutMs` are REQUIRED fields and the checkpoint map is an exhaustive `Record`, so a tool cannot silently omit either. Orientation: [TOOL-CATALOG.md](./TOOL-CATALOG.md), then [AGENT-ARCHITECTURE.md](./AGENT-ARCHITECTURE.md) § Tool Surfaces
 - `/src/lib/agent/agent-tools.ts` + `tool-definitions.ts` + `tool-policy.ts` — tool executors (re-verify `resolveWorkspaceActor` per side-effecting call); `publish_content` is OFF by default (`agent_config.enabledTools`)
 - `/src/lib/agent/workspace-context.ts` — workspace system-prompt assembly
 - `/src/lib/agent/video/` — agent-native multi-scene video (phase 1)
