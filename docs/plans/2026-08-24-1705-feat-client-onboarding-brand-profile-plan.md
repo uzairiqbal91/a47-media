@@ -56,6 +56,8 @@ Third, the Master Lens — the voice every piece is written from — is synthesi
 - KD15. **The review is advisory — it never blocks marking a lens Definitive** (session-settled: user-approved — chosen over a mandatory gate: onboarding must not get stuck behind an AI). Governs R24.
 - KD16. **Basics becomes the permanent settings surface for language menu, main language, and website after onboarding** (session-settled: user-approved — chosen over leaving these fields one-shot wizard-only with no later edit path). Governs R26.
 
+**KD17–KD22** (UAE-first rulebook ordering, provider boundary, attestation carry-forward, U9's temporary banner, the interview-trace follow-up, and lens-review retention) were settled on 2026-08-24 and are recorded in **Resolved Open Questions** at the foot of this document. They carry the same authority as KD1–KD16.
+
 ### Requirements
 
 **Languages**
@@ -293,6 +295,8 @@ flowchart TB
 
 Units are grouped in phases; within a phase, units are independent unless a dependency says otherwise. Phase A (schema) unblocks everything; B, C, D, E can then proceed in parallel; F depends only on A-adjacent lens plumbing and can start with C.
 
+Two orderings are fixed by the 2026-08-24 answers: **U5 drafts and submits the four UAE regimes before the other 13**, and U4's workspace remap follows that approval rather than blocking U4 (KD17); and **U9 ships without waiting for U7**, carrying its temporary liveness banner until the panel replaces it (KD20).
+
 ### System-Wide Impact
 
 - **One prompt assembly serves two surfaces.** `workspace-context` feeds both operator chat and the headless automation runs (the cron runs the workspace agent headless; the legacy top-level orchestration is retired). Every prompt change in this plan (language directive, stamps, facts block) lands on both at once — a prompt regression breaks automation, not just chat.
@@ -394,7 +398,7 @@ Units are grouped in phases; within a phase, units are independent unless a depe
   2. `jurisdiction` stores the ruleset key; display names into `compliance_workspace_config.settings`.
   3. Missing-baseline throw becomes a typed `GateError` with an actionable message.
   4. `approvePiece` re-runs the phrase advisory check when the resolved ruleset differs from submit time (KTD3).
-  5. Remap the existing workspace's row to its correct pair (operator confirms which regime; its 35 pieces are all `draft`, so the jurisdiction-set trigger will not fire).
+  5. Remap the existing workspace's row to its correct pair (operator confirms which regime; its 35 pieces are all `draft`, so the jurisdiction-set trigger will not fire). **Ordering (KD17):** the remap is gated on Andre's approval of the mainland-UAE rulebook and is therefore a follow-on step, not a merge blocker for this unit — U4 ships the dropdown and the typed gate error first, and the broken workspace keeps surfacing that readable error until U5's UAE batch is approved.
 - **Test scenarios:**
   - Covers AE3: selecting UAE → DFSA stores `AE-DFSA` and `loadResolvedRuleset` succeeds.
   - Covers AE4: post-remap, the existing workspace's lookup loads a real baseline.
@@ -409,6 +413,8 @@ Units are grouped in phases; within a phase, units are independent unless a depe
 - **Requirements:** R7 (per KD5, KD10, KD11; KTD4).
 - **Dependencies:** U4 (key format and dropdown source).
 - **Files:** ~17 staged seeds in `supabase/prepared/`; `docs/reference/compliance-rulebooks.md` (source register from the regulator research in Sources).
+- **Ordering (KD17):** the four UAE regimes (DFSA, ADGM/FSRA, SCA mainland, CBUAE) are researched, drafted and submitted for approval **first**, as their own batch, because the one broken regulated workspace cannot be remapped until its mainland rulebook is approved. The remaining 13 follow. Approval is regime by regime throughout (KD10, KD15) — never one 17-rulebook batch.
+- **Provider boundary (KD18):** the research runs through providers already carrying client content — OpenRouter for models, Tavily-primary / Grok-fallback for search. No new external provider may be introduced for this work.
 - **Approach:** For each regime: deep-research the official advertising/financial-promotion document (Sources list is the starting set), draft `prohibited_phrase` and `required_disclaimer` rows with severity and a citation comment per rule, encode the cross-market conventions (Shariah-claim restriction, risk wording, in-ad rate disclosure, MAS fair-and-balanced), stage, and queue for Andre's approval. Kuwait CMA, QCB, and Oman FSA rules that cannot be grounded get `NEEDS-LEGAL` markers, never invented content.
 - **Execution note:** This is content work with a human approval tail — draft all, apply only approved ones; the dropdown must never show an unapplied regime.
 - **Test scenarios:** Test expectation: none — seed data; correctness is carried by citations and Andre's approval. A schema-level test asserts every seeded rule row has non-empty pattern-or-disclaimer and a citation comment convention in the file.
@@ -444,7 +450,7 @@ Units are grouped in phases; within a phase, units are independent unless a depe
   - Covers AE9: pre-recorder piece shows the not-recorded state.
   - Unpromoted lens draft → warning visible; promoting clears it.
   - Panel payload deep-equals the resolver output (no route-local queries).
-- **Verification:** Success criterion check: from a fresh page, "did my edit flow down?" is answerable in under a minute.
+- **Verification:** Success criterion check: from a fresh page, "did my edit flow down?" is answerable in under a minute. This unit also removes U9's temporary liveness banner (KD20) — the panel supersedes it — and files the interview-value-trace follow-up ticket with its "≥30 recorded generations across ≥3 workspaces" trigger (KD21).
 
 ### U8. Agent parity: read tool, stamps, honesty rule
 
@@ -471,7 +477,8 @@ Units are grouped in phases; within a phase, units are independent unless a depe
   2. **One-time re-render:** a staged script recomputes both rendered columns from `json_payload` for every current guideline version before the readers switch — rows edited after approval hold approval-time renders, and serving those under a live stamp recreates the invisible-dead-edit bug.
   3. Saver: thread the section spec in, render both markdowns on every save, fail closed — a render error rejects the save with a persistent inline banner naming the failing field (a transient toast can be missed exactly like the bug this unit kills); the render compares against the same spec revision, mirroring approve.ts's guards (KTD7).
   4. Readers: switch the three approved-snapshot readers to latest saved version; approval fields remain as milestone records.
-  5. Prune approve-time backfill logic; update the KTD7 comment block in `lens-exemptions.ts`, `CONCEPTS.md`'s Generation view entry, and the constraint-enforcement doc lines that describe approval as the gate — this is an intentional reversal, and stale docs would read as a regression.
+  5. **Temporary liveness banner (KD20):** the guideline editor renders "Saved — this is what the writer reads now" with the saved-at stamp from the moment the reader switch deploys, so liveness is never invisible while U7's panel is still being built. U7 removes it when the panel lands; U9 does **not** wait on U7.
+  6. Prune approve-time backfill logic; update the KTD7 comment block in `lens-exemptions.ts`, `CONCEPTS.md`'s Generation view entry, and the constraint-enforcement doc lines that describe approval as the gate — this is an intentional reversal, and stale docs would read as a regression.
 - **Test scenarios:**
   - Covers AE5: save at T, generation at T+1 reflects the edit.
   - A row edited after approval before this deploy serves its latest payload content after the re-render (not the approval-time text).
@@ -479,7 +486,7 @@ Units are grouped in phases; within a phase, units are independent unless a depe
   - Anti-slop declaration arming follows the latest saved version, including on a never-approved guideline.
   - Rollback still creates a new (now-live) version; outcomes recorded in version history.
   - Unconfirmed-workspace constraint defaults (`HOUSE_DEFAULT_CONSTRAINTS`) still apply — liveness must not hold a client to a rule it never agreed to via the constraints path.
-- **Verification:** The instrumented claim "editing reaches no model until re-approval" is now false in a live trace; docs updated in the same PR.
+- **Verification:** The instrumented claim "editing reaches no model until re-approval" is now false in a live trace; docs updated in the same PR; the temporary banner renders the saved-at stamp on a fresh save (KD20).
 
 ### U10. Company-facts section + fact research engine
 
@@ -493,7 +500,8 @@ Units are grouped in phases; within a phase, units are independent unless a depe
   - Editing a fact re-confirms it with the editor's wording; deleting removes it from the payload.
   - Schema parity test green with the new section.
   - Research failure leaves the guideline untouched and reports the failure.
-- **Verification:** A run against a real client website produces cited facts in the confirm UI.
+- **Provider boundary (KD18):** Tavily-primary / Grok-fallback for search and OpenRouter for models only — the same backends competitors research already uses. This unit also writes `docs/reference/client-data-providers.md`, recording which provider receives which client material across U5, U10 and U12.
+- **Verification:** A run against a real client website produces cited facts in the confirm UI; the provider register exists and names every external call this plan adds.
 
 ### U11. Confirmed-facts resolver + prompt/writer consumption
 
@@ -522,7 +530,10 @@ Units are grouped in phases; within a phase, units are independent unless a depe
   - Engine failure: run recorded as failed; master-lens generation result unaffected.
   - On-demand review of a Definitive lens creates a run against the current version.
   - Findings parse strictly; a malformed model response fails the run, never stores partial garbage.
-- **Verification:** Review runs visible per lens with findings and evidence.
+  - Retention: deleting a workspace removes its review runs and findings (cascade proven by mutation, not by a re-read after rollback); a run older than 12 months is removed by the cleanup, a recent one is not.
+- **Provider boundary (KD18):** the review prompt runs through OpenRouter only; no new provider receives lens, sample or interview material.
+- **Retention (KD22):** `lens_review_runs` carries `ON DELETE CASCADE` from `client_workspaces` and `lens_review_findings` cascades from the run, so deleting a client removes its stored quotes; a scheduled cleanup deletes runs older than 12 months. Deleting an individual sample or interview answer deliberately does **not** blank quotes already stored — considered and declined.
+- **Verification:** Review runs visible per lens with findings and evidence; deleting a test workspace leaves no orphaned runs or findings.
 
 ### U13. Lens review card UI + apply-accepted-version
 
@@ -530,7 +541,7 @@ Units are grouped in phases; within a phase, units are independent unless a depe
 - **Requirements:** R22, R23, R24, R25 (per KD13, KD14; KTD10).
 - **Dependencies:** U12.
 - **Files:** clients-section review components, walk-through API routes, `src/lib/clients/master-lens-saver.ts` (the `save_master_lens_version` path), tests.
-- **Approach:** Card UI shows finding, evidence, proposed rewrite; accept / edit (accept-with-wording) / reject, outcome persisted per card as it is made; reopening an unfinished review rehydrates the prior card decisions and the lens page shows an in-progress badge until Finish; finish applies the accepted rewrites as one edit-save through `save_master_lens_version` (KTD10), **passing the reviewed version's number as the expected version — a stale result surfaces as "lens changed since this review ran — re-run the review," never a merge onto newer text** — so the new version atomically inherits the Definitive flag: an onboarded client's writer reads it immediately and an onboarding client's stays the draft the AM promotes, with no promote call and no `onboarding_status` contact either way. The apply route derives the acting user from the verified session (KTD6). The lens page badges review state (reviewed / findings outstanding / failed) and never blocks promotion (R24).
+- **Approach:** Card UI shows finding, evidence, proposed rewrite; accept / edit (accept-with-wording) / reject, outcome persisted per card as it is made; reopening an unfinished review rehydrates the prior card decisions and the lens page shows an in-progress badge until Finish; finish applies the accepted rewrites as one edit-save through `save_master_lens_version` (KTD10), **passing the reviewed version's number as the expected version — a stale result surfaces as "lens changed since this review ran — re-run the review," never a merge onto newer text** — so the new version atomically inherits the Definitive flag: an onboarded client's writer reads it immediately and an onboarding client's stays the draft the AM promotes, with no promote call and no `onboarding_status` contact either way. The apply route derives the acting user from the verified session (KTD6). **Attestation carry-forward (KD19):** the apply path copies the replaced version's confirmed writer-constraint attestation onto the new version — the card review is the approval (KD14) and does not revoke what the client agreed to, so a workspace must never silently fall back to `HOUSE_DEFAULT_CONSTRAINTS` as a side effect of a review. The lens page badges review state (reviewed / findings outstanding / failed) and never blocks promotion (R24).
 - **Test scenarios:**
   - Covers AE7: accept 2 of 3 → exactly one new version with both changes; writer's next assembly reads it (manifest shows the new version id).
   - Covers AE8: promotion succeeds with a failed or unfinished review.
@@ -539,6 +550,7 @@ Units are grouped in phases; within a phase, units are independent unless a depe
   - Onboarding-time apply produces a non-definitive draft — nothing goes live before the AM promotes.
   - Accept-with-edit stores the operator's wording, not the AI's.
   - A concurrent lens edit between review and finish → the apply reports the lens changed, offers re-run, and writes no version.
+  - A workspace with a confirmed writer-constraint attestation still enforces its own constraints after a review is applied — it does not revert to `HOUSE_DEFAULT_CONSTRAINTS` (KD19); a workspace that never confirmed still gets house defaults.
   - A non-staff caller receives 403 on every walk-through/apply route.
 - **Verification:** End-to-end staging pass: generate lens → review → accept → new version live in the panel.
 
@@ -567,30 +579,21 @@ Units are grouped in phases; within a phase, units are independent unless a depe
 
 ---
 
+## Resolved Open Questions
+
+### Answered by Andre, 2026-08-24 (all six items from the 2026-08-24 review)
+
+These are session-settled on the same footing as KD1–KD16: do not re-ask or reverse them.
+
+- KD17. **The UAE regimes are researched, drafted and approved before the other 13; the broken workspace's remap lands immediately after** (session-settled: user-directed — chosen over accepting an open-ended interim, over remapping to an already-approved neighbouring regime, and over a single 17-rulebook approval batch). Governs U5 ordering, U4 step 5. Consequence: U4 ships with the typed gate error first, and the remap is a follow-on step gated on Andre's approval of the mainland rulebook — not a blocker on U4's merge.
+- KD18. **Client material may go only to providers already carrying client content: OpenRouter (models) and Tavily-primary / Grok-fallback (search)** (session-settled: user-directed — chosen over a regulated-client opt-out, over blocking U5/U10/U12 on a vendor-policy exercise, and over no constraint at all). Governs U5, U10, U12. Consequence: no new external provider may be introduced by this work; `docs/reference/client-data-providers.md` records which provider sees which client material, written as part of U10.
+- KD19. **The lens-review card walk-through carries confirmed writer-constraint attestations forward to the version it publishes** (session-settled: user-directed — chosen over a carry-forward-plus-notice, over an explicit post-apply re-confirmation step, and over a touched-a-rule heuristic). Governs U13. Rationale: KD14 already makes the card review the approval, and the operator individually approved every change — the attestation is not revoked by it. Consequence: the apply path must copy the attestation onto the new version; a workspace must never silently fall back to `HOUSE_DEFAULT_CONSTRAINTS` as a side effect of a review.
+- KD20. **U9 ships independently, carrying a temporary liveness banner until U7's panel replaces it** (session-settled: user-directed — chosen over gating U9 on U7 and over shipping U9 with nothing on screen). Governs U9, U7. Consequence: the guideline editor renders "Saved — this is what the writer reads now", with the saved-at stamp, from the moment the reader switch deploys; U7 removes it when the panel lands. The pre-flip census and one-time re-render (U9 steps 1–2) are unaffected and still precede the switch.
+- KD21. **The interview-value trace is a filed Linear follow-up with a data trigger, not a unit of this plan** (session-settled: user-directed — chosen over adding it as a terminal unit here, which would run the analysis before the data exists, and over abandoning measurement). Governs R15. Consequence: file the ticket during U6/U7 with the trigger "≥30 recorded generations across ≥3 workspaces"; the deferred interview question-set revision blocks on that ticket, not on this plan.
+- KD22. **Lens-review runs and their quoted evidence are deleted with their workspace, plus a 12-month age cleanup** (session-settled: user-directed — chosen over additionally blanking quotes when an individual source is deleted, and over permanent retention). Governs U12. Consequence: `lens_review_runs` carries `ON DELETE CASCADE` from the workspace and `lens_review_findings` cascades from the run; a scheduled cleanup drops runs older than 12 months. Individual-source deletion does **not** blank stored quotes — that was considered and declined.
+
+---
+
 ## Deferred / Open Questions
 
-### From 2026-08-24 review
-
-- **Regulated-workspace remap depends on an unapproved mainland rulebook** — U4 step 5 + U5 remap ordering (P1, adversarial, confidence 75)
-
-  The one broken regulated client most likely answers to mainland UAE regulators, whose rulebook exists only after drafting and operator approval — an unbounded human tail. Until then the remap cannot land on a correct pair: the choices are accepting the interim (the gate keeps refusing with the typed error) or resequencing so the UAE regimes are drafted and approved first.
-
-- **Provider data and secrets posture for client material** — U5/U10/U12 external AI and search calls (P1, cross-model codex, confidence 75)
-
-  Client samples, interview answers, and website data flow to external research and review providers with no stated retention, training-use, or credential-rotation posture. Implementers could send regulated client material to an unapproved trust boundary without a named policy.
-
-- **Does the card walk-through count as re-attesting writer constraints?** — U13 apply path (P2, feasibility, confidence 75)
-
-  Applying a lens review writes a new version, and confirmed writer-constraint attestations deliberately do not travel to new versions — so the workspace silently reverts to house-default constraints until someone re-confirms. Either the card review counts as re-attestation (and the save path carries the attestation forward), or re-confirmation becomes an explicit post-apply step the UI surfaces.
-
-- **May guideline liveness ship before the panel exists?** — Sequencing, U9 vs U7 (P2, adversarial, confidence 75)
-
-  U9 has no dependencies, so edits can go live to the writer while no panel, warnings, or stamps exist to show anyone what now steers content — the inverse of today's invisible-dead-edit. Gating U9 on U7, or shipping it with a temporary saved-versus-generated banner, closes the observation gap at the cost of sequencing freedom.
-
-- **Who runs the interview-value trace?** — R15 (the interview trace requirement) (P2, scope-guardian, confidence 75)
-
-  No unit owns actually running the trace once the recordings exist, and the deferred interview question-set revision is gated on its evidence — so that follow-up has no path to unblock unless someone remembers to run an ad hoc analysis after the panel ships.
-
-- **Retention rules for stored lens-review evidence** — U12 persistence (P2, cross-model codex, confidence 75)
-
-  Review runs store verbatim quotes from client lenses, samples, and interview answers with no retention, deletion, or source-deletion behavior defined — deleting the source can leave copies in review history indefinitely.
+None open. The six items raised by the 2026-08-24 review were answered above on 2026-08-24 and are now session-settled decisions KD17–KD22.
