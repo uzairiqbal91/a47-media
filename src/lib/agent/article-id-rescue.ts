@@ -1,27 +1,16 @@
 /**
  * ENG-334 — the ONE place that decides which article a generation call runs from.
  *
- * The failure this closes: `research_topic` creates an article and returns its `news_id`; the model
- * retypes those 36 characters into the next tool call and gets one wrong. The result is still a
- * well-formed UUID, so validation passes, the lookup finds nothing, and the run dies before anything
- * is saved — while the server had the correct id in hand the whole time. On the media path the same
- * typo is quieter and worse: zero sources attach with no error at all, and the credit-billed video is
- * blocked at publish for missing sources.
- *
- * Three consumers call this — the durable pipeline handler, the local pipeline executor, and the
- * shared media source resolution — so the probe, the substitution, the queryable record and the
- * disclosure cannot drift apart per call site. A rescue that some call sites record and others do not
- * is unmeasurable, which is the state ENG-334 was filed in.
- *
  * What it will NOT do:
- *  - Override a supplied id that resolves. Deliberately generating from a different article keeps
- *    working; the rescue fires only on a PROVEN miss (KD2).
- *  - Swap on a read error. A failed probe is a fourth outcome, surfaced as retryable, never as a
- *    miss — the `PrepareRunReadError` separation, applied here.
- *  - Reach across turns. The recorded identity lives and dies with the turn (KD6); a later turn gets
- *    the self-correcting error instead.
+ *  - Override a supplied id that resolves (KD2).
+ *  - Swap on a read error — failed probes are retryable, never treated as a miss.
+ *  - Reach across turns without ENG-389 conversation carry (KD6).
+ *
+ * ENG-389 carry includes the prior-task research.articleId fallback when this conversation
+ * has no runs row — still workspace-scoped; conversation id alone is not a tenant bound.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { z } from 'zod'
 
 import { appendTaskEvent } from '@/lib/agent/durable/task-event-store'
 import type {
@@ -32,37 +21,50 @@ import type {
 
 export type { ArticleIdRescueReason } from '@/lib/agent/durable/message-store'
 
-/** One substitution, as the callers pass it around before it becomes a record or a disclosure. */
 export type ArticleIdRescue = Readonly<{
   reason: ArticleIdRescueReason
-  /** What the tool call carried; `null` when the model correctly omitted it. */
   suppliedArticleId: string | null
-  /** The recorded identity the run actually uses. */
   articleId: string
 }>
 
 export type ArticleIdResolution =
-  /** The supplied id resolved. Nothing was corrected and nothing is disclosed. */
   | { outcome: 'supplied'; articleId: string; rescue: null }
-  /** The supplied id missed (or was absent) and the recorded identity took its place. */
   | { outcome: 'rescued'; articleId: string; rescue: ArticleIdRescue }
-  /** Nothing usable: no accessible article and nothing recorded this turn. `message` is the R7 text. */
   | { outcome: 'unresolvable'; articleId: null; rescue: null; message: string }
-  /** The probe itself failed. Retry — never substitute on evidence we could not read. */
   | { outcome: 'read_error'; articleId: null; rescue: null; message: string }
 
-/**
- * The accessibility rule, in one place: an article is usable when it is editorial, or when this actor
- * published it. Identical to the filter the media path has always applied — the pipeline's lookup was
- * bare `.eq('news_id', …)`, so an article in another client's private workspace could be generated
- * from through that loophole. The rescue probe and `prepareRun` now both run this predicate, which is
- * what stops a miss at one layer from resolving at the other (KTD7).
- */
+/** Editorial, or published by this actor — same predicate as prepareRun (KTD7). */
 export function accessibleArticleFilter(actorUserId: string): string {
   return `source_type.eq.editorial,publisher_id.eq.${actorUserId}`
 }
 
 type ProbeResult = { found: boolean; error: string | null }
+
+/** Loose parse — extra keys on prior tasks must not suppress a real articleId. */
+const taskInputArticleIdSchema = z
+  .object({
+    turnState: z
+      .object({
+        research: z
+          .object({
+            articleId: z.string().optional(),
+          })
+          .passthrough()
+          .optional(),
+      })
+      .passthrough()
+      .optional(),
+  })
+  .passthrough()
+
+function articleIdFromTaskInput(input: unknown): string | null {
+  const parsed = taskInputArticleIdSchema.safeParse(input)
+  if (!parsed.success) return null
+  const articleId = parsed.data.turnState?.research?.articleId
+  if (typeof articleId !== 'string') return null
+  const trimmed = articleId.trim()
+  return trimmed || null
+}
 
 async function probeArticle(
   client: SupabaseClient,
@@ -131,7 +133,6 @@ export function unsourcedArticleGuidance(articleId: string): string {
   )
 }
 
-/** The disclosure block the model reads. Machine-readable, in the `graphicQueuedHonestyFields` style. */
 export type ArticleIdRescueFields = Readonly<{
   articleIdRescue: {
     corrected: true
@@ -205,7 +206,6 @@ export function articleIdRescueFailureNote(rescue: ArticleIdRescue): string {
   }
 }
 
-/** Where the record is written to. Absent for non-loop callers, which have no task to hang it on. */
 export type ArticleIdRescueAudit = Readonly<{
   taskId?: string | null
   workspaceId?: string | null
@@ -225,15 +225,7 @@ function rescueRecord(
   }
 }
 
-/**
- * R6 — one queryable row per rescue, workspace-scoped, counted with a metadata containment query
- * (the `carousel-render-events.ts` pattern).
- *
- * BEST-EFFORT on purpose: a telemetry failure must never take down a generation that has already been
- * correctly rescued. IDEMPOTENT on purpose too — the durable runtime replays operations, and the key
- * is derived from the task and the model's own tool-call id, so a replay lands on the existing row
- * (unique-violation → return the existing) instead of double-counting the incident.
- */
+/** R6 — best-effort, idempotent rescue telemetry; failure must never block generation. */
 async function recordRescue(
   rescue: ArticleIdRescue,
   toolName: GenerationToolName,
@@ -242,9 +234,6 @@ async function recordRescue(
   const taskId = audit.taskId ?? null
   const workspaceId = audit.workspaceId ?? null
   if (!taskId || !workspaceId) {
-    // A caller with no task cannot write to a task-scoped table. Say so rather than pretending the
-    // measurement channel covered this rescue — an uncounted rescue that looks counted is how a
-    // frequency question gets the wrong answer.
     console.warn(
       `[article-id-rescue] ${toolName} rescued ${rescue.suppliedArticleId ?? '(omitted)'} -> `
       + `${rescue.articleId} outside an agent task; no record written.`,
@@ -271,24 +260,15 @@ async function recordRescue(
 }
 
 /**
- * ENG-389 — the last article this CONVERSATION produced.
- *
- * The per-turn rescue is scoped to one `runAgentLoop` invocation on purpose, and that boundary is
- * exactly where "now make that one simpler" falls off: turn 2 runs no research, so
- * `TurnResearchState.articleId` is null and there is nothing to offer. The operator is pointing at a
- * piece they can see; the server can too — `runs.conversation_id` already records which conversation
- * produced each run.
- *
- * The ENG-334 rule holds unchanged: the model never retypes an id. This resolves server-side from a
- * value the server wrote itself, and the caller still probes the result for actor access before using
- * it, so a conversation id cannot reach another client's article.
- *
- * Ordered by `created_at` rather than by run status: the most recent article this conversation
- * produced is the one "that one" refers to, whether or not its run went on to succeed.
+ * ENG-389 — last article this conversation produced. Runs first; falls back to prior agent_tasks
+ * (workspace-scoped, exclude current task, limit 20) when research created no runs row yet.
+ * Caller probes the result for actor access before use.
  */
 async function lastConversationArticleId(
   client: SupabaseClient,
   conversationId: string,
+  currentTaskId?: string | null,
+  workspaceId?: string | null,
 ): Promise<string | null> {
   const { data, error } = await client
     .from('runs')
@@ -301,34 +281,54 @@ async function lastConversationArticleId(
 
   // A read failure is NOT a miss. Returning null on an outage is correct here — the caller falls
   // through to `unresolvable` and tells the operator, rather than substituting an article chosen by
-  // a query that never ran.
-  if (error || !data) return null
-  const newsId = (data as { news_id?: unknown }).news_id
-  return typeof newsId === 'string' && newsId.trim() ? newsId.trim() : null
+  // a query that never ran. Do NOT fall through to agent_tasks on a runs read error.
+  if (error) return null
+  if (data) {
+    const newsId = (data as { news_id?: unknown }).news_id
+    if (typeof newsId === 'string' && newsId.trim()) return newsId.trim()
+  }
+
+  // Workspace-scoped: service client bypasses RLS; conversation_id alone is not a tenant bound.
+  const trimmedWorkspaceId = (workspaceId ?? '').trim()
+  if (!trimmedWorkspaceId) return null
+
+  let tasksQuery = client
+    .from('agent_tasks')
+    .select('id, created_at, input')
+    .eq('conversation_id', conversationId)
+    .eq('workspace_id', trimmedWorkspaceId)
+  tasksQuery = tasksQuery
+    .order('created_at', { ascending: false })
+    .limit(20)
+
+  const trimmedCurrentTaskId = (currentTaskId ?? '').trim()
+  if (trimmedCurrentTaskId) {
+    tasksQuery = tasksQuery.neq('id', trimmedCurrentTaskId)
+  }
+
+  const { data: tasks, error: tasksError } = await tasksQuery
+  if (tasksError) return null
+
+  for (const row of tasks ?? []) {
+    const input = (row as { input?: unknown }).input
+    const articleId = articleIdFromTaskInput(input)
+    if (articleId) return articleId
+  }
+
+  return null
 }
 
 export type ResolveArticleIdInput = Readonly<{
   client: SupabaseClient
-  /** The `article_id` the tool call carried, if any. */
   suppliedArticleId?: string | null
-  /** `TurnResearchState.articleId` — what research recorded THIS turn, if anything. */
   recordedArticleId?: string | null
-  /**
-   * ENG-389 — the conversation this call belongs to. Enables the one-scope-wider fallback when this
-   * turn recorded nothing: the last article this conversation produced. Omit it and behaviour is
-   * exactly ENG-334's.
-   */
+  /** ENG-389 — enables conversation carry when this turn recorded nothing. */
   conversationId?: string | null
-  /** The authenticated turn actor. Never a tool argument, never the service identity. */
   actorUserId: string
   toolName: GenerationToolName
   audit?: ArticleIdRescueAudit
 }>
 
-/**
- * Resolve the article a generation call runs from, rescuing a proven miss from this turn's recorded
- * identity, disclosing the swap and recording it.
- */
 export async function resolveArticleIdWithRescue(
   input: ResolveArticleIdInput,
 ): Promise<ArticleIdResolution> {
@@ -345,14 +345,11 @@ export async function resolveArticleIdWithRescue(
         message: `Article could not be read; retry the run (${probe.error})`,
       }
     }
-    // KD2 — an id that resolves is ALWAYS honored, even when research recorded a different article
-    // this turn. Generating deliberately from another article is a real thing operators ask for.
+    // KD2 — a resolved supplied id is always honored, even when research recorded a different article.
     if (probe.found) return { outcome: 'supplied', articleId: supplied, rescue: null }
   }
 
-  // A recorded identity identical to the id that just missed cannot rescue anything: the swap would
-  // hand `prepareRun` the same unusable value and fail one layer later, with a disclosure claiming a
-  // correction that never happened.
+  // Same id that just missed cannot rescue — would disclose a correction that never happened.
   const usableRecorded = recorded && recorded !== supplied ? recorded : ''
 
   if (usableRecorded) {
@@ -365,19 +362,15 @@ export async function resolveArticleIdWithRescue(
     return { outcome: 'rescued', articleId: usableRecorded, rescue }
   }
 
-  // ENG-389 — nothing was recorded THIS turn. Before giving up, ask one scope wider: the last
-  // article this CONVERSATION produced. That is what "now make that one simpler" points at, and
-  // until now it resolved to nothing, so the correction either re-researched a different article or
-  // was declined.
-  //
-  // This runs only AFTER the same-turn identity has been exhausted, so it can never override a
-  // fresher one, and only when the supplied id was absent or already proven unusable above.
   const conversationId = (input.conversationId ?? '').trim()
   if (conversationId) {
-    const carried = await lastConversationArticleId(input.client, conversationId)
-    // The carried id is probed under the SAME actor filter as a supplied one. A conversation id is
-    // not an authorization: without this probe, a run whose article later became inaccessible — or a
-    // conversation id crossing workspaces — would hand the writer an article this actor cannot read.
+    const carried = await lastConversationArticleId(
+      input.client,
+      conversationId,
+      input.audit?.taskId,
+      input.audit?.workspaceId,
+    )
+    // Conversation id is not authorization — probe under the same actor filter as a supplied id.
     if (carried && carried !== supplied) {
       const probe = await probeArticle(input.client, carried, input.actorUserId)
       if (probe.found) {
