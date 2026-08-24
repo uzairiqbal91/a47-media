@@ -54,7 +54,8 @@ INSERT INTO public.compliance_rules
   (id, ruleset_id, jurisdiction, format, category, rule_type, disclaimer_text, severity, overridable)
 VALUES
   -- COBS 3.2.6(d): a prominent past-performance warning, in the rule's own words.
-  -- Source: [COBS 3.2] 3.2.6(d). GROUNDED.
+  -- Source: [COBS 3.2] 3.2.6(d). GROUNDED. WORDING IS THE REGULATOR'S — quoted from the clause,
+  -- which is what licenses 'fail' + non-overridable here.
   ('e4404f5a-0000-4000-a000-000000000003', 'e4404f5a-0000-4000-a000-000000000001', 'AE-FSRA', NULL, NULL,
    'required_disclaimer',
    'Past performance is not necessarily a reliable indicator of future results.',

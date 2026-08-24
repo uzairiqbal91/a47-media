@@ -119,15 +119,37 @@ describe('staged regulator rulebooks', () => {
       expect(sql).toMatch(/https?:\/\/\S+/)
     })
 
-    it('required disclaimers are fail + non-overridable; phrases are warn + overridable', () => {
-      // A firm may EXTEND a mandated disclosure but never drop it; a phrase match is advisory,
-      // because the phrase can legitimately appear inside a quotation or a warning.
+    it('every required disclaimer declares WHOSE WORDING it injects', () => {
+      // A `required_disclaimer` is INJECTED into the client's published piece — its text is not a
+      // pattern to search for, it is wording that appears verbatim in a regulated financial
+      // promotion. So the one fact a reviewer always needs is whether the regulator wrote it or we
+      // did, and that fact has to be in the file rather than in someone's memory.
       const disclaimerBlocks = sql.match(
         /rule_type,\s*disclaimer_text[\s\S]*?ON CONFLICT/g,
       ) ?? []
       for (const block of disclaimerBlocks) {
-        expect(block).toMatch(/'fail',\s*false/)
-        expect(block).not.toMatch(/'warn'/)
+        expect(
+          /WORDING IS OURS|WORDING IS THE REGULATOR'S/.test(block),
+          'each required_disclaimer must say WORDING IS OURS or WORDING IS THE REGULATOR\'S',
+        ).toBe(true)
+      }
+    })
+
+    it('a disclaimer is only enforced as fail when the REGULATOR prescribed its wording', () => {
+      // The DFSA prescribes two exact strings, so refusing a piece that lacks one is enforcing the
+      // regulator's rule. Everywhere else the regulator prescribes SUBSTANCE and we drafted the
+      // words — and refusing a client's publication for missing OUR drafting is us enforcing our own
+      // prose as though it were law. A firm may extend a mandated disclosure but never drop it;
+      // ours must stay advisory until a lawyer settles the wording.
+      const disclaimerBlocks = sql.match(
+        /rule_type,\s*disclaimer_text[\s\S]*?ON CONFLICT/g,
+      ) ?? []
+      for (const block of disclaimerBlocks) {
+        if (/WORDING IS OURS/.test(block)) {
+          expect(block, 'our own wording must not be enforced as fail').not.toMatch(/'fail'/)
+        }
+        // The converse is NOT asserted: regulator-worded disclaimers may still ship 'warn' when the
+        // rule is conditional and nothing detects the condition (see SA-CMA NEEDS-LEGAL 6).
       }
       const phraseBlocks = sql.match(/rule_type,\s*pattern[\s\S]*?ON CONFLICT/g) ?? []
       for (const block of phraseBlocks) {

@@ -1,6 +1,6 @@
 # Regulator rulebooks — source register
 
-*ENG-404 U5. Last updated: 2026-08-24.*
+*ENG-404 U5. Last updated: 2026-08-25.*
 
 Every baseline rulebook A47 ships is drafted from the regulator's own published rules, and every rule
 in a seed cites the section it came from. This file is the register: which regimes exist, what was
@@ -10,7 +10,7 @@ read to draft them, and what is still missing.
 
 Four steps, and none of them is implied by the previous one:
 
-1. **Drafted** — a seed file exists in `supabase/prepared/PREPARED_20260824_rulebook_<KEY>.sql`, with
+1. **Drafted** — a seed file exists in `supabase/prepared/PREPARED_<date>_rulebook_<KEY>.sql`, with
    a per-rule citation comment.
 2. **Applied** — Andre hand-runs the seed against prod. The rulebook now exists in the database.
 3. **Approved** — Andre sets `is_approved = true` on the ruleset row after reading the rules
@@ -34,8 +34,8 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 | `AE-FSRA` | UAE (ADGM) | Financial Services Regulatory Authority | ✅ | ❌ **NEEDS-LEGAL** | Status disclosure wording unread; source version not current |
 | `AE-CMA` | UAE (mainland) | Capital Market Authority | ✅ | ✅ **APPROVED + LIVE 2026-08-24** | Approved by Andre Teow; Daman Markets (prod) remapped onto it |
 | `AE-CBUAE` | UAE | Central Bank of the UAE | ❌ | — | Not drafted — see "Not yet drafted" |
-| `SA-CMA` | Saudi Arabia | Capital Market Authority (Saudi) | ❌ | — | ⚠ A DIFFERENT regulator from `AE-CMA` — see "Two CMAs" |
-| `SA-SAMA` | Saudi Arabia | Saudi Central Bank | ❌ | — | |
+| `SA-CMA` | Saudi Arabia | Capital Market Authority (Saudi) | ✅ 2026-08-25 | ⚠ **NEEDS-LEGAL** | ⚠ A DIFFERENT regulator from `AE-CMA` — see "Two CMAs". 16 phrases + 2 disclaimers, from CMIR Annex 5.1 read in full. Blocking gap: the authorisation disclaimer is FALSE for a non-authorised client |
+| `SA-SAMA` | Saudi Arabia | Saudi Central Bank | ✅ 2026-08-25 | ❌ **NEEDS-LEGAL** | 14 phrases + 1 disclaimer. **Weakest of the set — source not read end to end**, citations second-hand |
 | `QA-QFMA` | Qatar | Qatar Financial Markets Authority | ❌ | — | |
 | `QA-QCB` | Qatar | Qatar Central Bank | ❌ | — | Flagged in the plan as likely NEEDS-LEGAL |
 | `QA-QFCRA` | Qatar (QFC) | QFC Regulatory Authority | ❌ | — | |
@@ -44,10 +44,46 @@ the one broken regulated workspace cannot be remapped until its UAE rulebook is 
 | `BH-CBB` | Bahrain | Central Bank of Bahrain | ❌ | — | |
 | `OM-FSA` | Oman | Financial Services Authority | ❌ | — | Flagged in the plan as likely NEEDS-LEGAL |
 | `OM-CBO` | Oman | Central Bank of Oman | ❌ | — | |
-| `MY-SC` | Malaysia | Securities Commission Malaysia | ❌ | — | |
-| `MY-BNM` | Malaysia | Bank Negara Malaysia | ❌ | — | |
+| `MY-SC` | Malaysia | Securities Commission Malaysia | ✅ 2026-08-25 | ⚠ **NEEDS-LEGAL** | 17 phrases + 2 disclaimers, from SC-GL/ADV-2020 **(R1-2025, eff. 1 Nov 2025)** read in full. Both disclaimer wordings are ours, not the SC's |
+| `MY-BNM` | Malaysia | Bank Negara Malaysia | ✅ 2026-08-25 | ⚠ **NEEDS-LEGAL** | 16 phrases + 1 disclaimer, from PTD BNM/RH/PD 028-136 ¶13 read in full. Endorsement rules are inferred, not named |
 | `MY-LFSA` | Malaysia (Labuan) | Labuan FSA | ❌ | — | Only when a Labuan client exists |
-| `SG-MAS` | Singapore | Monetary Authority of Singapore | ❌ | — | |
+| `SG-MAS` | Singapore | Monetary Authority of Singapore | ❌ **BLOCKED** | — | Attempted 2026-08-25 and abandoned: **mas.gov.sg returned a maintenance page on every URL tried**, and Singapore Statutes Online returns 403 to automated fetches. No primary source could be read, so nothing was drafted rather than drafting from summaries |
+
+## Drafted 2026-08-25 — the openly-published batch (KD24)
+
+Four regimes drafted, **none applied and none approved**. KD24 scoped this batch to regulators that
+publish their conduct rules openly enough to ground; Qatar, Kuwait, Oman, the UAE central bank and the
+ADGM gaps still wait for a client or for someone who can retrieve the primary texts.
+
+Three of the four were read clause by clause from the regulator's own document. **`SA-SAMA` was not**,
+and its ruleset label carries `SOURCE NOT READ IN FULL` so that provenance travels with the database
+row rather than living only in a comment. Approve it last, or not until someone opens the PDF.
+
+**Singapore was attempted and dropped.** Every MAS URL returned a maintenance page and Singapore
+Statutes Online refuses automated fetches, so there was no primary source to draft from. Drafting it
+from secondary summaries would have produced citations nobody had read — which is the exact failure
+these rulebooks exist to catch. It is listed as BLOCKED, not missing.
+
+### What is worth a second reader's attention
+
+- **`SA-CMA` carries the one genuinely dangerous row in the set.** CMIR Annex 5.1 §5 requires a
+  *capital market institution* to state that it is authorised by the Authority. Injected into a client
+  that is **not** authorised, that line is a false claim of regulatory status in published work —
+  worse than omitting a required disclosure. It ships `warn` and overridable, but nothing in the
+  system knows which kind of client it is. It should be gated on a per-workspace flag, defaulted off.
+- **`SA-SAMA` bars the regulator's NAME, not just claims of approval** (Art. 5.3), which is broader
+  than any other regime here. Expect its four status rules to fire on ordinary news sentences like
+  "SAMA raised the benchmark rate".
+- **Malaysia needs both rulebooks, chosen per piece.** The SC covers capital markets, BNM covers
+  banking, insurance and consumer credit. Picking the wrong one produces a clean scan against rules
+  that do not apply — reassurance, which is worse than no scan.
+- **Every disclaimer wording in this batch is ours, not the regulator's**, except `SA-CMA`'s
+  past-performance line, which is CMIR Annex 5.1 §9(5)'s own phrasing. The DFSA is still the only
+  regime where the regulator prescribes exact strings. That is why every new disclaimer ships `warn`
+  rather than `fail`.
+
+All four were dry-run against local Postgres inside rolled-back transactions; a deliberately corrupted
+UUID was used to prove the dry-run actually fails rather than passing silently.
 
 ## Live state, 2026-08-24
 

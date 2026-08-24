@@ -79,7 +79,8 @@ VALUES
   -- the longer form; GEN 6.4.2(3)(b) permits "Regulated by the DFSA" instead, so a firm override
   -- substituting that exact alternative is legitimate — but it is still not "overridable" in the
   -- sense this column means (dropping it), hence false.
-  -- Source: [GEN 6.4] 6.4.2(1)-(3). "written promotional materials" and "websites" are named in
+  -- Source: [GEN 6.4] 6.4.2(1)-(3). WORDING IS THE REGULATOR'S — 6.4.2(3) prescribes it verbatim,
+  -- which is what licenses 'fail' + non-overridable here. "written promotional materials" and "websites" are named in
   -- 6.4.2(2) as key business documents, which is what makes this bite on marketing content.
   ('e4404dfa-0000-4000-a000-000000000002', 'e4404dfa-0000-4000-a000-000000000001', 'AE-DFSA', NULL, NULL,
    'required_disclaimer',
@@ -89,7 +90,7 @@ VALUES
   -- COB 3.2.6(c): a PROMINENT warning, required whenever the piece touches past performance or a
   -- forecast built on it, for Retail Clients. The rule prescribes the substance, not a verbatim
   -- string; the wording below is the rule's own phrasing quoted directly from COB 3.2.6(c).
-  -- Source: [COB 3.2] 3.2.6(c).
+  -- Source: [COB 3.2] 3.2.6(c). WORDING IS THE REGULATOR'S — quoted from the clause itself.
   ('e4404dfa-0000-4000-a000-000000000003', 'e4404dfa-0000-4000-a000-000000000001', 'AE-DFSA', NULL, NULL,
    'required_disclaimer',
    'Past performance is not necessarily a reliable indicator of future results.',
