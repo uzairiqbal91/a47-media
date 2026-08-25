@@ -173,7 +173,7 @@ the walk terminates in a test, you have found a contract with no supplier.
    ladder asks.
 
 That question is "**is this read reached?**", and the ladder is complete for it and for nothing
-else. Two adjacent questions look like this one and take different evidence, so name which you are
+else. Three adjacent questions look like this one and take different evidence, so name which you are
 answering before you climb:
 
 - *Does anything ever satisfy the condition the live caller keys on?* A path can be wired and have
@@ -182,6 +182,14 @@ answering before you climb:
 - *Which code path produces the state that value is in?* Readers cannot answer this at any rung.
   Grep the **write** sites of the columns, excluding tests, and trace each to an entry point:
   [a fixture that constructs a state never names the path that produces it](a-fixture-that-constructs-a-state-never-names-the-path-that-produces-it.md).
+- *What downstream behaviour silently degrades when this write never happens?* The ladder is
+  entirely read-side, and answering it can point the wrong way: an importer walk on a stamping
+  helper with no callers returns the definition line alone — correct, and it argues for **deleting**
+  the helper when the right move was **wiring** it, because no rung asks what depends on the write.
+  In ENG-404 a confirmation timestamp nothing wrote left a comparator returning `0` for every pair,
+  so a documented "keep the most recent" cap silently became "keep whatever order the object
+  iterates in":
+  [a comparator keyed on a field nothing writes returns a plausible wrong order](a-comparator-keyed-on-a-field-nothing-writes-returns-a-plausible-wrong-order.md).
 
 **Zeroth-order rule: check whether the question was already answered.** Before re-deriving a
 settled-looking answer from the code, grep `docs/plans/` and `docs/solutions/` for the decision. The
