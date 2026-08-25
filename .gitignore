@@ -102,25 +102,3 @@ cat-dog-seedream.png
 .probe-seedream/
 /.swc
 .cursor/
-
-# ─── docs/ is LOCAL-ONLY (2026-08-25) ───
-#
-# The whole tree is untracked on purpose: it is working material — plans, analyses, probes, briefs,
-# runbooks — that Andre keeps on his machine rather than in the repository. It also held five CSVs of
-# real customer emails and credit balances, which is the part that should never have been here.
-#
-# TWO FILES ARE DELIBERATE EXCEPTIONS, because code reads them and the suite goes red without them:
-#   docs/reference/compliance-rulebooks.md          <- __tests__/lib/compliance/rulebook-seed-conventions.test.ts
-#   docs/analysis/2026-08-09-eng274-blind-read-labels.json  <- scripts/eng278-*.ts
-#
-# Git cannot re-include a file whose PARENT DIRECTORY is excluded, which is why this is written as
-# four exclude/unexclude pairs rather than one `docs/` line plus two negations. If you add another
-# runtime read of a docs/ file, it needs its own pair here or CI will fail on a fresh clone while
-# passing on your machine — the file is still on disk locally, so the failure only shows up remotely.
-docs/*
-!docs/reference/
-docs/reference/*
-!docs/reference/compliance-rulebooks.md
-!docs/analysis/
-docs/analysis/*
-!docs/analysis/2026-08-09-eng274-blind-read-labels.json

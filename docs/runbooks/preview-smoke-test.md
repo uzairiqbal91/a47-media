@@ -1,0 +1,173 @@
+# Smoke-testing a branch on its preview deployment
+
+*Last updated: 2026-08-20*
+
+Before this existed, anything inside the durable agent workflow could only be tested **after** merge,
+on production, against live client data. This runbook is the replacement.
+
+> **Wired and verified end to end on 2026-08-20.** A chat turn ran on a preview, generated a
+> 5-source article into the staging branch, and production gained zero rows — no tasks, no runs, no
+> outputs, no credit transactions. [One-time setup](#one-time-setup) is done; it is kept below as the
+> record of what was changed and what to redo if the environment is ever rebuilt.
+
+---
+
+## The 6-step test
+
+1. **Push the branch.** Vercel builds a preview automatically. Copy the deployment URL.
+2. **Confirm which database it is talking to** — never skip this, it is the whole safety property:
+   ```bash
+   curl -s -H "Authorization: Bearer $CRON_SECRET" https://<preview-url>/api/internal/env-health | jq
+   ```
+   You want `supabaseRefFromUrl` = `tizwxetsanhgrwuzldim` (staging), `refsAgree: true`,
+   `databaseReachable: true`, and `publicBaseUrl` **not** `https://a47media.com`.
+   If it says `cfsktcwxalknmohpuocg`, stop — that is production.
+3. **Log in** at `https://<preview-url>/auth/login` as the seeded operator:
+   `preview-smoke@a47media.test` / `preview-smoke-a47`.
+4. **Do the thing you changed.** Chat, generate an article, ask for an image or a video.
+5. **Tick the scheduler** — Vercel will not do it for you on a preview:
+   ```bash
+   npm run preview:crons -- https://<preview-url> --watch
+   ```
+   Leave it running while media work drains. `Ctrl-C` when done.
+6. **Read the result from the database, not the screen.** In the staging branch:
+   ```sql
+   select id, status, current_stage, origin_env, last_error_code, created_at, finished_at
+     from agent_tasks order by created_at desc limit 5;
+   ```
+   `origin_env` should read `preview`. Then check production has nothing from your test:
+   ```sql
+   select count(*) from agent_tasks where created_at > now() - interval '1 hour';
+   ```
+
+---
+
+## What preview still cannot prove
+
+Say so out loud rather than assuming a green preview means green production.
+
+| Cannot test on preview | Why | Where it does get tested |
+|---|---|---|
+| Connecting a **new** LinkedIn or X account | `LINKEDIN_REDIRECT_URI` / `X_REDIRECT_URI` are registered with the providers as fixed production URLs and cannot be per-deployment | production, deliberately |
+| **Constraint enforcement** behaviour | `CONSTRAINT_ENFORCEMENT_ENABLED` / `_WORKSPACES` are Production-scoped, so preview runs on `HOUSE_DEFAULT_CONSTRAINTS` | production |
+| Anything depending on **real client content** | staging holds one synthetic operator and no client data, by design | production, read-only |
+| **Stripe** checkout | Stripe variables are Production-scoped | production |
+| A cron's **own schedule** | Vercel activates crons on production deployments only; step 5 pokes them by hand | production |
+
+---
+
+## One-time setup
+
+### 1. Make the staging branch persistent — do this first ✅ done 2026-08-20
+
+Supabase dashboard → Branches → `staging` → ⋯ → make persistent. A non-persistent branch can be
+reclaimed, and everything below depends on it surviving.
+
+### 2. Point Preview at staging ✅ done 2026-08-20
+
+Three values, and they must move **together**. A half-finished rescope leaves a deployment whose
+browser talks to staging and whose server writes to production with a production service key — which
+is worse than not starting. Step 2 of the test exists to catch exactly this (`refsAgree`).
+
+Get the values from the Supabase dashboard → branch `staging` → Project Settings → API.
+
+**Release Preview from the shared entries in the Vercel DASHBOARD, not the CLI.** Each of these is
+ONE entry covering several environments, and `vercel env rm <name> preview` does not promise to
+remove only that environment — it may delete the whole record. Losing `SUPABASE_SERVICE_ROLE_KEY`
+would take production's database access with it, and it cannot be read back to restore because
+Vercel marks it Sensitive. Edit each variable and untick `Preview`, leaving Production ticked.
+
+```bash
+# Then add the staging values, Preview only.
+
+# Add the staging values, Preview only. printf, never echo — echo appends a newline that ends up
+# inside the secret.
+# printf, never echo — echo appends a newline that ends up inside the secret.
+# --no-sensitive on the two NEXT_PUBLIC_ ones: the CLI marks new variables sensitive by default, and
+# a URL and an anon key ship to every browser anyway. Marking them secret only means nobody can read
+# them back to debug.
+printf '%s' 'https://tizwxetsanhgrwuzldim.supabase.co' | vercel env add NEXT_PUBLIC_SUPABASE_URL preview --no-sensitive
+printf '%s' '<staging anon key>'                       | vercel env add NEXT_PUBLIC_SUPABASE_ANON_KEY preview --no-sensitive
+printf '%s' '<staging service_role key>'               | vercel env add SUPABASE_SERVICE_ROLE_KEY preview
+```
+
+The service-role key stays sensitive, so you cannot verify it from the CLI at all — step 2 of the
+test is the only proof, because the deployment reports the ref it actually resolved.
+
+Then redeploy any preview and run step 2 of the test. Nothing is wired until that check passes.
+
+### 3. Local `.env.local`
+
+```
+SUPABASE_STAGING_URL=https://tizwxetsanhgrwuzldim.supabase.co
+SUPABASE_STAGING_SERVICE_ROLE_KEY=<staging service_role key>
+SUPABASE_STAGING_DB_URL=<staging Session-pooler DSN>
+```
+
+### 4. Seed the operator
+
+```bash
+npm run preview:seed
+```
+Idempotent — safe to re-run any time, including mid-test, and it converges from its own
+half-finished states. It does NOT reset the password (that would revoke your open session); pass
+`--reset-password` on the rare occasion it is genuinely lost. It refuses to run against production
+twice over: once on the flag, once on the resolved project ref.
+
+It creates the operator (staff, full platform access), the workspace (onboarded, with an account
+manager), a brand kit, a promoted House Lens, and credits — every precondition generation needs.
+
+---
+
+## Keeping staging honest
+
+Staging drifts, because this repo hand-runs DDL. Before trusting a preview result after a gap:
+
+```bash
+npm run staging:drift
+```
+
+Non-zero exit means the agent path will misbehave on preview for reasons that have nothing to do
+with your branch. It compares columns, functions **and triggers** — triggers because on 2026-08-20
+staging was found running a trigger on `agent_tasks` that production had already dropped, and a
+column-and-function comparison showed that only as a spare function name.
+
+---
+
+## If generation fails but chat works
+
+The agent will say it hit "a failure from the generation system" with an unknown cause. It is not
+being evasive — `prepareRun` throws **before** a `runs` row exists, so there is genuinely no error
+row to read. Check these in order; all three are things the seed now sets, so a failure here means
+the seed did not run or did not finish:
+
+1. **House Lens promoted?** `prepareRun` needs `client_workspaces.lens_id`, a non-archived `lenses`
+   row, AND a version with `is_definitive = true`. Miss any and you get
+   *"House Lens has no Definitive version yet"*.
+2. **Workspace has an account manager?** `promote_master_to_definitive` refuses with status
+   `'no_am'` when `am_user_id` is null — and it reports that in its RESULT SET, not as an error, so
+   a caller checking only `error` will believe the promotion succeeded.
+3. **Operator is staff?** `is_staff` plus `full_platform_access`. Without the first the workspace
+   404s; without the second the route guard bounces you to /dashboard.
+
+Re-running `npm run preview:seed` converges all three and no longer logs you out.
+
+## If a task dies seconds after starting
+
+Look for `last_error_code = 'workflow_run_not_found'`.
+
+That was the original defect: Vercel's Workflow backend isolates run data per environment and runs
+crons on production only, so production's reconciler found a preview task, asked its own run store
+about the run, got "not found", and settled the task `failed` while the agent was still working.
+`agent_tasks.origin_env` now stops that — every settling cron skips tasks it does not own.
+
+If you see it again, check in this order:
+
+1. Is `origin_env` on the row **null**? Then the stamp did not land — look for
+   `[dispatch] origin_env stamp failed` in the deployment logs.
+2. Is the row in **production** rather than staging? Then step 2's env-health check was skipped and
+   Preview is still wired to production.
+3. Is it genuinely older than the Workflow store's retention? Then the run really is gone, and
+   settling it `failed` is correct.
+
+Background: [`docs/plans/2026-08-20-0634-feat-preview-smoke-test-enablement-plan.md`](../plans/2026-08-20-0634-feat-preview-smoke-test-enablement-plan.md)

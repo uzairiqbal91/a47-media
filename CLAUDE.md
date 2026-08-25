@@ -8,16 +8,6 @@ The **agentic newsroom for digital publishers**: six AI agents run a publisher's
 
 > **Docs**: [Design](DESIGN.md) · [Architecture](docs/ARCHITECTURE.md) · [Workspaces](docs/WORKSPACE-MODEL.md) · [Agent](docs/AGENT-ARCHITECTURE.md) · [Tool catalog](docs/TOOL-CATALOG.md) · [Agent Runtime](docs/runbooks/agent-workflow-runtime.md) · [Source Fidelity](docs/SOURCE-FIDELITY.md) · [Constraints](docs/CONSTRAINT-ENFORCEMENT.md) · [AI Videos](docs/AI-VIDEOS.md) · [Social](docs/SOCIAL-POSTING.md) · [History](docs/HISTORY.md). [Story Studio](docs/STORY-STUDIO.md) and [Reels](docs/UGC-REELS.md) are legacy removal references only.
 > **[`docs/solutions/`](docs/solutions/)** — past problem writeups; **grep before debugging**. Vocabulary: [`CONCEPTS.md`](CONCEPTS.md).
->
-> ⚠ **`docs/` IS LOCAL-ONLY as of 2026-08-25 — every link above resolves only on a machine that has
-> it.** The tree was untracked deliberately (see the `.gitignore` block); the files still exist on
-> Andre's machine and are still the authority when you are working there, but a fresh clone has just
-> two of them: `docs/reference/compliance-rulebooks.md` and
-> `docs/analysis/2026-08-09-eng274-blind-read-labels.json`, kept because code reads them.
->
-> What that means in practice: **do not assume a `docs/` path is missing because it is absent from
-> git** — check the working tree first. And if you add code that reads a `docs/` file, add its
-> `.gitignore` exception in the same commit, or CI fails on a clone while passing for you.
 
 > **RETIRED AND UNSUPPORTED — August 20, 2026:** Story Studio, Reels/Paper Explainer, and AI Avatars are outside the product even though their code, routes, jobs, tables, and provider integrations remain. Do not extend, market, onboard, or route new work to them. Only incident containment, data preservation, security, and safe removal are authorized. Preserve their safety invariants until the corresponding code and data are removed.
 

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Page 4: Brand Setup</title>
+  <script src="https://mcp.figma.com/mcp/html-to-design/capture.js" async></script>
+  <link href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@400;500;600;700;800&family=Montserrat:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --red: #FF3C51; --red-hover: #E7000B; --navy: #12122E; --navy-light: #1C1C47;
+      --navy-dark: #0A0A1F; --bg: #F5F6FC; --card: #FFFFFF; --text: #0A0A0A;
+      --text-muted: #6A7282; --border: rgba(0,0,0,0.1); --green: #1A7F7F;
+      --yellow: #FFD600; --purple: #7B3FF2; --sidebar-border: #393B54;
+      --destructive: #D4163C; --radius: 16px; --radius-sm: 6px;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Montserrat', sans-serif; color: var(--text); background: var(--bg); font-size: 13px; line-height: 1.5; }
+    h1,h2,h3,h4,h5,h6 { font-family: 'Saira Semi Condensed', sans-serif; font-weight: 600; }
+    .frame { width: 1440px; height: 900px; display: flex; overflow: hidden; background: var(--bg); }
+    .sidebar { width: 260px; min-width: 260px; background: var(--navy); color: white; display: flex; flex-direction: column; height: 100%; }
+    .sidebar-logo { padding: 20px 24px; border-bottom: 1px solid var(--sidebar-border); min-height: 73px; display: flex; flex-direction: column; justify-content: center; }
+    .sidebar-logo .brand { font-family: 'Saira Semi Condensed', sans-serif; font-weight: 700; font-size: 20px; }
+    .sidebar-logo .brand span { color: var(--red); }
+    .sidebar-logo .subtitle { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+    .sidebar-nav { padding: 16px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+    .nav-section-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.15em; color: var(--text-muted); padding: 16px 12px 6px; font-weight: 600; }
+    .nav-item { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; font-size: 13px; font-weight: 500; color: #DDE0E3; }
+    .nav-item.active { background: var(--red); color: white; box-shadow: 0 4px 12px rgba(255,60,81,0.3); }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .status-dot.green { background: #10B981; box-shadow: 0 0 6px rgba(16,185,129,0.5); }
+    .status-dot.yellow { background: #F59E0B; box-shadow: 0 0 6px rgba(245,158,11,0.5); }
+    .status-dot.blue { background: #3B82F6; box-shadow: 0 0 6px rgba(59,130,246,0.5); }
+    .status-dot.red-dot { background: #EF4444; box-shadow: 0 0 6px rgba(239,68,68,0.5); }
+    .sidebar-bottom { padding: 12px; border-top: 1px solid var(--sidebar-border); }
+    .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .header { background: var(--card); border-bottom: 1px solid var(--border); padding: 0 32px; height: 64px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+    .header-title { font-family: 'Saira Semi Condensed', sans-serif; font-size: 20px; font-weight: 700; }
+    .header-title .subtitle { font-family: 'Montserrat', sans-serif; font-size: 12px; color: var(--text-muted); font-weight: 400; }
+    .header-right { display: flex; align-items: center; gap: 20px; }
+    .notif { position: relative; width: 36px; height: 36px; background: var(--bg); border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 16px; }
+    .notif-badge { position: absolute; top: -4px; right: -4px; background: var(--red); color: white; font-size: 9px; font-weight: 700; width: 18px; height: 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+    .avatar { width: 36px; height: 36px; border-radius: 50%; background: linear-gradient(135deg, var(--red), var(--purple)); border: 2px solid #E5E7EB; }
+    .tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); background: var(--card); padding: 0 32px; flex-shrink: 0; }
+    .tab { padding: 12px 20px; font-size: 13px; font-weight: 500; color: var(--text-muted); border-bottom: 2px solid transparent; }
+    .tab.active { color: var(--red); border-bottom-color: var(--red); font-weight: 600; }
+    .content { flex: 1; overflow-y: auto; padding: 24px 32px; }
+    .card { background: var(--card); border-radius: var(--radius); box-shadow: 0 1px 3px rgba(0,0,0,0.06); border: 1px solid var(--border); }
+    .card-header { padding: 18px 20px 14px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); }
+    .card-header h3 { font-size: 14px; display: flex; align-items: center; gap: 8px; }
+    .card-body { padding: 16px 20px; }
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: var(--radius-sm); font-size: 11px; font-weight: 600; }
+    .badge-green { background: rgba(26,127,127,0.1); color: var(--green); }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 16px; border-radius: var(--radius-sm); font-size: 12px; font-weight: 600; border: none; cursor: pointer; font-family: 'Montserrat', sans-serif; }
+    .btn-primary { background: var(--red); color: white; }
+    .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
+    .btn-ghost { background: transparent; color: var(--text-muted); border: none; }
+    .btn-sm { padding: 4px 10px; font-size: 11px; }
+    .brand-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 16px; }
+    .brand-card .field { padding: 8px 0; border-bottom: 1px solid var(--border); }
+    .brand-card .field:last-child { border-bottom: none; }
+    .brand-card .field .field-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+    .brand-card .field .field-value { font-size: 13px; margin-top: 2px; }
+    .color-swatch { width: 32px; height: 32px; border-radius: 6px; display: inline-block; border: 1px solid var(--border); }
+    .social-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .social-row:last-child { border-bottom: none; }
+    .social-icon { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 14px; }
+    .doc-table { width: 100%; border-collapse: collapse; }
+    .doc-table th { text-align: left; font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600; padding: 8px 0; border-bottom: 1px solid var(--border); }
+    .doc-table td { padding: 10px 0; font-size: 13px; border-bottom: 1px solid var(--border); }
+  </style>
+</head>
+<body>
+<div class="frame">
+  <div class="sidebar">
+    <div class="sidebar-logo"><div class="brand"><span>A47</span> Media Workbench</div><div class="subtitle">Content Studio</div></div>
+    <div class="sidebar-nav">
+      <div class="nav-item"><span>&#9889;</span> Mission Control</div>
+      <div class="nav-item"><span>&#128203;</span> Content Feed</div>
+      <div class="nav-section-label">Clients</div>
+      <div class="nav-item active"><span class="status-dot green"></span> Fashion Brand X</div>
+      <div class="nav-item"><span class="status-dot yellow"></span> News Publisher Y</div>
+      <div class="nav-item"><span class="status-dot green"></span> Fast Food Chain Z</div>
+      <div class="nav-item"><span class="status-dot blue"></span> Fitness Brand W</div>
+      <div class="nav-item"><span class="status-dot red-dot"></span> Client D</div>
+    </div>
+    <div class="sidebar-bottom">
+      <div class="nav-item"><span>&#9881;</span> Settings</div>
+    </div>
+  </div>
+  <div class="main">
+    <div class="header">
+      <div class="header-title">Fashion Brand X <div class="subtitle">Brand Setup</div></div>
+      <div class="header-right">
+        <div class="notif">&#128276;<div class="notif-badge">7</div></div>
+        <div class="avatar"></div>
+      </div>
+    </div>
+    <div class="tabs">
+      <div class="tab">Chat + Feed</div>
+      <div class="tab">Content Library</div>
+      <div class="tab active">Brand Setup</div>
+      <div class="tab">Automations</div>
+      <div class="tab">Agent Config</div>
+    </div>
+    <div class="content">
+      <div class="brand-grid">
+        <!-- House Lens -->
+        <div class="card brand-card">
+          <div class="card-header"><h3>&#127968; House Lens</h3><button class="btn btn-outline btn-sm">Edit</button></div>
+          <div class="card-body">
+            <div style="text-align:center;margin-bottom:12px;">
+              <div style="width:56px;height:56px;border-radius:50%;background:var(--navy);color:white;display:inline-flex;align-items:center;justify-content:center;font-weight:700;font-size:18px;">FX</div>
+            </div>
+            <div class="field"><div class="field-label">Brand Name</div><div class="field-value">Fashion Brand X</div></div>
+            <div class="field"><div class="field-label">Industry</div><div class="field-value">Fashion & Lifestyle</div></div>
+            <div class="field"><div class="field-label">Audience</div><div class="field-value">Women 25-45, urban professionals</div></div>
+            <div class="field"><div class="field-label">Tone</div><div class="field-value">Confident, aspirational, warm</div></div>
+            <div class="field"><div class="field-label">Topics</div><div class="field-value">Spring fashion, sustainable clothing, lifestyle, work-from-home style</div></div>
+            <div class="field"><div class="field-label">Banned Words</div><div class="field-value" style="color:var(--destructive);">cheap, discount, budget, fast fashion</div></div>
+          </div>
+        </div>
+        <!-- Brand Kit -->
+        <div class="card brand-card">
+          <div class="card-header"><h3>&#127912; Brand Kit</h3><button class="btn btn-outline btn-sm">Edit</button></div>
+          <div class="card-body">
+            <div class="field">
+              <div class="field-label">Colors</div>
+              <div style="display:flex;gap:8px;margin-top:6px;">
+                <div style="text-align:center;"><div class="color-swatch" style="background:#FF3C51;"></div><div style="font-size:9px;color:var(--text-muted);margin-top:2px;">#FF3C51</div></div>
+                <div style="text-align:center;"><div class="color-swatch" style="background:#12122E;"></div><div style="font-size:9px;color:var(--text-muted);margin-top:2px;">#12122E</div></div>
+                <div style="text-align:center;"><div class="color-swatch" style="background:#F5F6FC;"></div><div style="font-size:9px;color:var(--text-muted);margin-top:2px;">#F5F6FC</div></div>
+                <div style="text-align:center;"><div class="color-swatch" style="background:#1A7F7F;"></div><div style="font-size:9px;color:var(--text-muted);margin-top:2px;">#1A7F7F</div></div>
+                <div style="text-align:center;"><div class="color-swatch" style="background:#FFD600;"></div><div style="font-size:9px;color:var(--text-muted);margin-top:2px;">#FFD600</div></div>
+              </div>
+            </div>
+            <div class="field"><div class="field-label">Logo</div><div style="margin-top:6px;width:64px;height:64px;background:var(--bg);border-radius:8px;border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:24px;">FX</div></div>
+            <div class="field"><div class="field-label">Primary Font</div><div class="field-value">Playfair Display</div></div>
+            <div class="field"><div class="field-label">Secondary Font</div><div class="field-value">Open Sans</div></div>
+            <div class="field"><div class="field-label">Guidelines</div><div class="field-value">Premium brand. No stock photo aesthetics. Prefer real lifestyle imagery. <a href="#" style="color:var(--red);font-size:11px;">Show more</a></div></div>
+          </div>
+        </div>
+        <!-- Connected Accounts -->
+        <div class="card brand-card">
+          <div class="card-header"><h3>&#128279; Connected Accounts</h3><button class="btn btn-outline btn-sm">+ Connect</button></div>
+          <div class="card-body">
+            <div class="social-row"><div class="social-icon" style="background:#E1306C;color:white;">&#128247;</div><div style="flex:1;"><div style="font-weight:600;font-size:13px;">Instagram</div><div style="font-size:11px;color:var(--text-muted);">@fashionbrandx</div></div><span class="badge badge-green">Connected</span></div>
+            <div class="social-row"><div class="social-icon" style="background:#000;color:white;">&#9835;</div><div style="flex:1;"><div style="font-weight:600;font-size:13px;">TikTok</div><div style="font-size:11px;color:var(--text-muted);">@fashionbrandx</div></div><span class="badge badge-green">Connected</span></div>
+            <div class="social-row"><div class="social-icon" style="background:#1877F2;color:white;">f</div><div style="flex:1;"><div style="font-weight:600;font-size:13px;">Facebook</div><div style="font-size:11px;color:var(--text-muted);">Fashion Brand X</div></div><span class="badge badge-green">Connected</span></div>
+            <div class="social-row"><div class="social-icon" style="background:#E5E7EB;color:var(--text-muted);">in</div><div style="flex:1;"><div style="font-weight:600;font-size:13px;">LinkedIn</div><div style="font-size:11px;color:var(--text-muted);">Not connected</div></div><button class="btn btn-outline btn-sm">Connect</button></div>
+            <div class="social-row"><div class="social-icon" style="background:#E5E7EB;color:var(--text-muted);">&#9654;</div><div style="flex:1;"><div style="font-weight:600;font-size:13px;">YouTube</div><div style="font-size:11px;color:var(--text-muted);">Not connected</div></div><button class="btn btn-outline btn-sm">Connect</button></div>
+            <div class="social-row"><div class="social-icon" style="background:#E5E7EB;color:var(--text-muted);">X</div><div style="flex:1;"><div style="font-weight:600;font-size:13px;">X / Twitter</div><div style="font-size:11px;color:var(--text-muted);">Not connected</div></div><button class="btn btn-outline btn-sm">Connect</button></div>
+          </div>
+        </div>
+      </div>
+      <!-- Brand Documents -->
+      <div class="card">
+        <div class="card-header"><h3>&#128196; Brand Documents (RAG Knowledge Base)</h3><button class="btn btn-primary btn-sm">Upload</button></div>
+        <div class="card-body">
+          <table class="doc-table">
+            <thead><tr><th>Document</th><th>Size</th><th>Uploaded</th><th></th></tr></thead>
+            <tbody>
+              <tr><td>Brand Guidelines 2026.pdf</td><td>2.4 MB</td><td>Mar 1, 2026</td><td><button class="btn btn-ghost btn-sm">View</button> <button class="btn btn-ghost btn-sm" style="color:var(--destructive);">Delete</button></td></tr>
+              <tr><td>Tone of Voice Guide.docx</td><td>540 KB</td><td>Feb 28, 2026</td><td><button class="btn btn-ghost btn-sm">View</button> <button class="btn btn-ghost btn-sm" style="color:var(--destructive);">Delete</button></td></tr>
+              <tr><td>Product Catalog Spring 2026.pdf</td><td>8.1 MB</td><td>Mar 15, 2026</td><td><button class="btn btn-ghost btn-sm">View</button> <button class="btn btn-ghost btn-sm" style="color:var(--destructive);">Delete</button></td></tr>
+            </tbody>
+          </table>
+          <div style="font-size:11px;color:var(--text-muted);margin-top:8px;">3 documents &middot; 11.04 MB total</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

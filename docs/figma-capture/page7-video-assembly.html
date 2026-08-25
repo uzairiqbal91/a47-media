@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Page 7: Video Smart Assembly</title>
+  <script src="https://mcp.figma.com/mcp/html-to-design/capture.js" async></script>
+  <link href="https://fonts.googleapis.com/css2?family=Saira+Semi+Condensed:wght@400;500;600;700;800&family=Montserrat:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --red: #FF3C51; --red-hover: #E7000B; --navy: #12122E; --navy-light: #1C1C47;
+      --navy-dark: #0A0A1F; --bg: #F5F6FC; --card: #FFFFFF; --text: #0A0A0A;
+      --text-muted: #6A7282; --border: rgba(0,0,0,0.1); --green: #1A7F7F;
+      --yellow: #FFD600; --purple: #7B3FF2; --sidebar-border: #393B54;
+      --destructive: #D4163C; --radius: 16px; --radius-sm: 6px;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: 'Montserrat', sans-serif; color: var(--text); background: var(--bg); font-size: 13px; line-height: 1.5; }
+    h1,h2,h3,h4,h5,h6 { font-family: 'Saira Semi Condensed', sans-serif; font-weight: 600; }
+    .frame { width: 1440px; height: 900px; display: flex; overflow: hidden; background: var(--bg); }
+    .sidebar { width: 260px; min-width: 260px; background: var(--navy); color: white; display: flex; flex-direction: column; height: 100%; }
+    .sidebar-logo { padding: 20px 24px; border-bottom: 1px solid var(--sidebar-border); min-height: 73px; display: flex; flex-direction: column; justify-content: center; }
+    .sidebar-logo .brand { font-family: 'Saira Semi Condensed', sans-serif; font-weight: 700; font-size: 20px; }
+    .sidebar-logo .brand span { color: var(--red); }
+    .sidebar-logo .subtitle { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+    .sidebar-nav { padding: 16px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+    .nav-section-label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.15em; color: var(--text-muted); padding: 16px 12px 6px; font-weight: 600; }
+    .nav-item { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 8px; font-size: 13px; font-weight: 500; color: #DDE0E3; }
+    .nav-item.active { background: var(--red); color: white; box-shadow: 0 4px 12px rgba(255,60,81,0.3); }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+    .status-dot.green { background: #10B981; box-shadow: 0 0 6px rgba(16,185,129,0.5); }
+    .status-dot.yellow { background: #F59E0B; box-shadow: 0 0 6px rgba(245,158,11,0.5); }
+    .status-dot.blue { background: #3B82F6; box-shadow: 0 0 6px rgba(59,130,246,0.5); }
+    .status-dot.red-dot { background: #EF4444; box-shadow: 0 0 6px rgba(239,68,68,0.5); }
+    .sidebar-bottom { padding: 12px; border-top: 1px solid var(--sidebar-border); }
+    .main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    .header { background: var(--card); border-bottom: 1px solid var(--border); padding: 0 32px; height: 64px; display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+    .header-title { font-family: 'Saira Semi Condensed', sans-serif; font-size: 20px; font-weight: 700; }
+    .header-right { display: flex; align-items: center; gap: 12px; }
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; border-radius: var(--radius-sm); font-size: 11px; font-weight: 600; }
+    .badge-amber { background: rgba(245,158,11,0.1); color: #D97706; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 16px; border-radius: var(--radius-sm); font-size: 12px; font-weight: 600; border: none; cursor: pointer; font-family: 'Montserrat', sans-serif; }
+    .btn-primary { background: var(--red); color: white; }
+    .btn-secondary { background: var(--navy); color: white; }
+    .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
+    .btn-ghost { background: transparent; color: var(--text-muted); border: none; padding: 4px 10px; font-size: 11px; font-weight: 600; font-family: 'Montserrat', sans-serif; cursor: pointer; }
+    .btn-sm { padding: 4px 10px; font-size: 11px; }
+    .assembly-top { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; background: var(--card); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+    .assembly-top .info { display: flex; align-items: center; gap: 12px; }
+    .scene-strip { display: flex; gap: 12px; padding: 20px; overflow-x: auto; background: var(--bg); flex-shrink: 0; }
+    .scene-card { width: 210px; min-width: 210px; background: var(--card); border-radius: 12px; border: 1px solid var(--border); overflow: hidden; }
+    .scene-card .scene-thumb { width: 100%; height: 118px; position: relative; }
+    .scene-card .scene-thumb .play-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,0.2); color: white; font-size: 24px; }
+    .scene-card .scene-info { padding: 10px 12px; }
+    .scene-card .scene-label { font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between; }
+    .scene-card .scene-title { font-family: 'Saira Semi Condensed', sans-serif; font-weight: 600; font-size: 13px; margin: 4px 0; }
+    .scene-card .scene-caption { font-size: 11px; color: var(--text-muted); font-style: italic; }
+    .scene-card .scene-actions { display: flex; gap: 4px; padding: 8px 12px; border-top: 1px solid var(--border); }
+    .assembly-bottom { display: flex; flex: 1; overflow: hidden; }
+    .preview-area { flex: 6; background: var(--navy-dark); display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; }
+    .preview-player { width: 80%; aspect-ratio: 9/16; max-height: 280px; background: var(--navy); border-radius: 8px; display: flex; align-items: center; justify-content: center; color: white; font-size: 40px; }
+    .preview-timeline { width: 80%; margin-top: 12px; display: flex; align-items: center; gap: 8px; color: white; font-size: 11px; }
+    .preview-timeline .bar { flex: 1; height: 4px; background: rgba(255,255,255,0.2); border-radius: 2px; position: relative; }
+    .preview-timeline .bar .progress { width: 55%; height: 100%; background: var(--red); border-radius: 2px; }
+    .detail-panel { flex: 4; background: var(--card); border-left: 1px solid var(--border); padding: 20px; overflow-y: auto; }
+    .detail-panel h3 { font-size: 15px; margin-bottom: 12px; }
+    .detail-field { margin-bottom: 14px; }
+    .detail-field .dlabel { font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 600; margin-bottom: 4px; }
+    .detail-field .dvalue { font-size: 13px; }
+    .detail-field textarea { width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; font-family: 'Montserrat', sans-serif; resize: vertical; min-height: 60px; }
+    .grad-1 { background: linear-gradient(135deg, #FF3C51, #FF8C94); }
+    .grad-2 { background: linear-gradient(135deg, #7B3FF2, #B794F4); }
+    .grad-3 { background: linear-gradient(135deg, #1A7F7F, #38B2AC); }
+    .grad-4 { background: linear-gradient(135deg, #FFD600, #FBBF24); }
+    .grad-5 { background: linear-gradient(135deg, #12122E, #393B54); }
+    .grad-6 { background: linear-gradient(135deg, #FF3C51, #7B3FF2); }
+  </style>
+</head>
+<body>
+<div class="frame">
+  <div class="sidebar">
+    <div class="sidebar-logo"><div class="brand"><span>A47</span> Media Workbench</div><div class="subtitle">Content Studio</div></div>
+    <div class="sidebar-nav">
+      <div class="nav-item"><span>&#9889;</span> Mission Control</div>
+      <div class="nav-item"><span>&#128203;</span> Content Feed</div>
+      <div class="nav-section-label">Clients</div>
+      <div class="nav-item active"><span class="status-dot green"></span> Fashion Brand X</div>
+      <div class="nav-item"><span class="status-dot yellow"></span> News Publisher Y</div>
+      <div class="nav-item"><span class="status-dot green"></span> Fast Food Chain Z</div>
+      <div class="nav-item"><span class="status-dot blue"></span> Fitness Brand W</div>
+      <div class="nav-item"><span class="status-dot red-dot"></span> Client D</div>
+    </div>
+    <div class="sidebar-bottom">
+      <div class="nav-item"><span>&#9881;</span> Settings</div>
+    </div>
+  </div>
+  <div class="main">
+    <div class="header">
+      <div class="header-title">
+        <span style="color:var(--text-muted);font-size:12px;font-family:'Montserrat',sans-serif;font-weight:400;">Fashion Brand X &rsaquo; Content Feed &rsaquo;</span><br>
+        Behind the Scenes: Spring Shoot
+      </div>
+      <div class="header-right">
+        <button class="btn btn-secondary">Re-render All</button>
+        <button class="btn btn-outline">Export ZIP</button>
+        <button class="btn btn-primary">Approve & Publish</button>
+      </div>
+    </div>
+
+    <div class="assembly-top">
+      <div class="info">
+        <span style="font-size:13px;font-weight:600;">&#127916; 6 scenes &middot; 1:24 duration</span>
+        <span class="badge badge-amber">Ready for Review</span>
+      </div>
+    </div>
+
+    <!-- Scene Strip -->
+    <div class="scene-strip">
+      <div class="scene-card">
+        <div class="scene-thumb grad-1"><div class="play-overlay">&#9654;</div></div>
+        <div class="scene-info">
+          <div class="scene-label"><span>Scene 1</span><span>0:12</span></div>
+          <div class="scene-title">Brand Intro</div>
+          <div class="scene-caption">&#127908; "Welcome to our Spring 2026..."</div>
+        </div>
+        <div class="scene-actions"><button class="btn-ghost">&#9654; Preview</button><button class="btn-ghost">&#128260; Swap</button></div>
+      </div>
+      <div class="scene-card" style="border-color:var(--green);">
+        <div class="scene-thumb grad-3"><div class="play-overlay">&#9654;</div><div style="position:absolute;top:6px;right:6px;background:var(--green);color:white;border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:11px;">&#10004;</div></div>
+        <div class="scene-info">
+          <div class="scene-label"><span>Scene 2</span><span>0:15</span></div>
+          <div class="scene-title">Floral Pattern Close-up</div>
+          <div class="scene-caption">&#127908; "Our signature floral prints..."</div>
+        </div>
+        <div class="scene-actions"><button class="btn-ghost">&#9654; Preview</button><button class="btn-ghost">&#128260; Swap</button></div>
+      </div>
+      <div class="scene-card">
+        <div class="scene-thumb grad-6"><div class="play-overlay">&#9654;</div></div>
+        <div class="scene-info">
+          <div class="scene-label"><span>Scene 3</span><span>0:18</span></div>
+          <div class="scene-title">Model Walk</div>
+          <div class="scene-caption">&#127908; "See how these pieces flow..."</div>
+        </div>
+        <div class="scene-actions"><button class="btn-ghost">&#9654; Preview</button><button class="btn-ghost">&#128260; Swap</button></div>
+      </div>
+      <div class="scene-card" style="border-color:#F59E0B;">
+        <div class="scene-thumb grad-4"><div class="play-overlay">&#9654;</div><div style="position:absolute;top:6px;right:6px;background:#F59E0B;color:white;border-radius:4px;padding:2px 6px;font-size:9px;font-weight:700;">&#9888; 67%</div></div>
+        <div class="scene-info">
+          <div class="scene-label"><span>Scene 4</span><span>0:14</span></div>
+          <div class="scene-title">Behind the Scenes</div>
+          <div class="scene-caption">&#127908; "Take a peek behind..."</div>
+        </div>
+        <div class="scene-actions"><button class="btn-ghost">&#9654; Preview</button><button class="btn-ghost">&#128260; Swap</button></div>
+      </div>
+      <div class="scene-card">
+        <div class="scene-thumb grad-2"><div class="play-overlay">&#9654;</div></div>
+        <div class="scene-info">
+          <div class="scene-label"><span>Scene 5</span><span>0:13</span></div>
+          <div class="scene-title">Product Details</div>
+          <div class="scene-caption">&#127908; "Premium fabrics and..."</div>
+        </div>
+        <div class="scene-actions"><button class="btn-ghost">&#9654; Preview</button><button class="btn-ghost">&#128260; Swap</button></div>
+      </div>
+      <div class="scene-card">
+        <div class="scene-thumb grad-5"><div class="play-overlay">&#9654;</div></div>
+        <div class="scene-info">
+          <div class="scene-label"><span>Scene 6</span><span>0:12</span></div>
+          <div class="scene-title">Outro + CTA</div>
+          <div class="scene-caption">&#127908; "Shop the collection now..."</div>
+        </div>
+        <div class="scene-actions"><button class="btn-ghost">&#9654; Preview</button><button class="btn-ghost">&#128260; Swap</button></div>
+      </div>
+    </div>
+
+    <!-- Preview + Detail -->
+    <div class="assembly-bottom">
+      <div class="preview-area">
+        <div class="preview-player">&#9654;</div>
+        <div class="preview-timeline">
+          <span>0:45</span>
+          <div class="bar"><div class="progress"></div></div>
+          <span>1:24</span>
+        </div>
+      </div>
+      <div class="detail-panel">
+        <h3>Scene 4: Behind the Scenes</h3>
+        <div class="detail-field"><div class="dlabel">Duration</div><div class="dvalue">0:45 &#8212; 0:59 (14s)</div></div>
+        <div class="detail-field"><div class="dlabel">Confidence</div><div><span class="badge badge-amber">67%</span></div><div style="font-size:11px;color:var(--text-muted);margin-top:4px;">New scene type, no historical data</div></div>
+        <div class="detail-field"><div class="dlabel">Caption</div><textarea>Take a peek behind the scenes of our Spring 2026 photoshoot. Watch our team bring the collection to life.</textarea></div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <button class="btn btn-primary" style="width:100%;">&#128260; Regenerate Scene</button>
+          <button class="btn btn-outline" style="width:100%;">&#128228; Swap with Upload</button>
+          <button class="btn btn-outline" style="width:100%;">&#9998; Edit Caption</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
