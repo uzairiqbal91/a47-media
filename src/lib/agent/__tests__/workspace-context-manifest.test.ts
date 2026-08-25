@@ -25,7 +25,7 @@ import {
   buildAgentSystemPromptWithManifest,
   buildAgentSystemPrompt,
 } from '@/lib/agent/workspace-context'
-import { findEntry } from '@/lib/agent/writer-input-manifest'
+import { findEntry, WRITER_INPUT_SECTIONS } from '@/lib/agent/writer-input-manifest'
 
 const WS = '11111111-1111-1111-1111-111111111111'
 const USER = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -100,6 +100,62 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.resolveWorkspaceActor.mockResolvedValue(actor())
   mocks.loadBrandIdentity.mockResolvedValue(brand())
+})
+
+describe('every declared section resolves to exactly one entry (ENG-404 U7)', () => {
+  // The wiring assertion, not a behaviour one. `visual_identity` was a declared
+  // WRITER_INPUT_SECTIONS member whose block WAS pushed into the prompt and which
+  // `inputs.record()` was never called for — so the panel headed "what the writer reads" omitted
+  // it entirely, not even as a "Not set" row, and `get_writer_inputs` gave the agent the same
+  // incomplete list. `brand_kit` had the mirror-image gap: recorded when present, never marked
+  // absent when missing. Neither could be caught by asserting on any single section; only by
+  // asserting the SET.
+
+  it('an empty workspace still accounts for all ten', async () => {
+    const { manifest } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+    expect(manifest.entries.map((e) => e.section).sort()).toEqual([...WRITER_INPUT_SECTIONS].sort())
+    for (const section of WRITER_INPUT_SECTIONS) {
+      expect(manifest.entries.filter((e) => e.section === section)).toHaveLength(1)
+    }
+  })
+
+  it('a populated workspace accounts for all ten, and no section is both present and absent', async () => {
+    mocks.resolveWorkspaceActor.mockResolvedValue(
+      actor({
+        content_language: 'ms',
+        content_languages: ['en', 'ms'],
+        agent_config: { customInstructions: 'Lead with the number.' },
+      }),
+    )
+    mocks.loadBrandIdentity.mockResolvedValue(
+      brand({
+        lensMarkdown: '## Voice\nDirect.',
+        hasBrandKit: true,
+        colors: { primary: '#123456' },
+        guidelines: 'Use the wordmark.',
+        visualIdentity: { palette: ['#123456'], mood: 'Sober, documentary' },
+      }),
+    )
+    const { prompt, manifest } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+
+    expect(manifest.entries.map((e) => e.section).sort()).toEqual([...WRITER_INPUT_SECTIONS].sort())
+
+    // The block reached the prompt, so the manifest must say so — that pairing IS the bug.
+    expect(prompt).toContain('## Visual Identity')
+    const vi = findEntry(manifest, 'visual_identity')
+    expect(vi?.present).toBe(true)
+    expect(vi?.contentHash).toBeTruthy()
+    expect(findEntry(manifest, 'brand_kit')?.present).toBe(true)
+  })
+
+  it('a workspace with a brand kit but NO visual identity marks it absent, not missing', async () => {
+    mocks.loadBrandIdentity.mockResolvedValue(brand({ hasBrandKit: true, visualIdentity: null }))
+    const { prompt, manifest } = await buildAgentSystemPromptWithManifest(WS, USER, makeClient())
+
+    expect(prompt).not.toContain('## Visual Identity')
+    expect(findEntry(manifest, 'visual_identity')?.present).toBe(false)
+    expect(manifest.entries.map((e) => e.section).sort()).toEqual([...WRITER_INPUT_SECTIONS].sort())
+  })
 })
 
 describe('buildAgentSystemPromptWithManifest', () => {

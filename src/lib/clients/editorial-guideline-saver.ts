@@ -427,6 +427,8 @@ export async function saveGuidelineInPlace(
   // reason: `read_only` (recognized, deliberately unwritable — not data loss) vs `unknown`
   // (the alarming class the editor warns about).
   const droppedTopLevelKeys: DroppedPatchKey[] = []
+  /** Fact fields whose patch was not an array — see the merge loop below. */
+  const droppedFactFields: DroppedPatchKey[] = []
   for (const [key, value] of Object.entries(jsonPayloadPatch)) {
     if (key === 'sections') continue
     if (READ_ONLY_TOP_LEVEL_KEYS.has(key)) {
@@ -520,9 +522,27 @@ export async function saveGuidelineInPlace(
       // ENG-404 U11 (R27) — a company-fact list is never stored as the client sent it. The
       // confirmation stamps are the audit record of who vouched for a claim about a real company,
       // so they are computed here against what is already stored, from the verified actor.
-      const newValue = isCompanyFactField(p.fieldKey)
-        ? reconcileFactStamps(fieldCurrent?.value, p.newValue, actor, confirmedAt)
-        : p.newValue
+      //
+      // A non-array patch for a fact field is DROPPED, not reconciled. `reconcileFactStamps` reads
+      // through `readFacts`, which answers `[]` for anything that is not an array — so storing its
+      // result would turn a malformed patch into the silent deletion of every confirmed fact in
+      // that field. Dropping it leaves the stored facts alone and tells the caller, through the
+      // same `dropped_keys` envelope that already reports every other discarded entry.
+      let newValue: unknown
+      if (isCompanyFactField(p.fieldKey)) {
+        if (!Array.isArray(p.newValue)) {
+          console.warn('[editorial-guideline-saver] dropping non-array company-fact patch', {
+            versionId,
+            editSource,
+            fieldKey: p.fieldKey,
+          })
+          droppedFactFields.push({ key: `${p.sectionId}.fields.${p.fieldKey}`, reason: 'malformed' })
+          continue
+        }
+        newValue = reconcileFactStamps(fieldCurrent?.value, p.newValue, actor, confirmedAt)
+      } else {
+        newValue = p.newValue
+      }
 
       const newFieldValue: EditorialGuidelineFieldValueWithMarker = {
         value: newValue,
@@ -677,6 +697,6 @@ export async function saveGuidelineInPlace(
     jsonPayload: (updated as { json_payload: EditorialGuidelinePayload }).json_payload,
     // U16 (R47): field-level drops (C-010/misplaced/malformed) + top-level drops (sec-08 +
     // read-only), in patch order.
-    droppedKeys: [...initialExtraction.droppedKeys, ...droppedTopLevelKeys],
+    droppedKeys: [...initialExtraction.droppedKeys, ...droppedTopLevelKeys, ...droppedFactFields],
   }
 }

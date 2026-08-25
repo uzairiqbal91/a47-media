@@ -218,6 +218,21 @@ describe('reconcileFactStamps — the confirmation record is written SERVER-side
     expect(f.confirmedBy).toBeUndefined()
   })
 
+  it('a non-array value yields no facts — which is why the saver DROPS it rather than storing it', () => {
+    // `readFacts` answers [] for anything that is not an array. Storing that result would turn a
+    // malformed patch into the silent deletion of every confirmed fact in the field, so
+    // `saveGuidelineInPlace` skips the field and reports it in `dropped_keys` instead.
+    expect(reconcileFactStamps([fact()], 'not an array', ACTOR, NOW)).toEqual([])
+    expect(reconcileFactStamps([fact()], null, ACTOR, NOW)).toEqual([])
+  })
+
+  it('drops a malformed incoming fact rather than storing an uncheckable claim', () => {
+    // A fact with no citation cannot be confirmed meaningfully — the confirmer would be approving
+    // the researcher's memory.
+    const after = reconcileFactStamps([], [fact({ sourceUrl: '' }), fact({ id: 'ok' })], ACTOR, NOW)
+    expect(after.map((f) => f.id)).toEqual(['ok'])
+  })
+
   it('clears stamps from a fact that is (still) pending', () => {
     const [f] = reconcileFactStamps(
       [],
