@@ -106,6 +106,25 @@ function effectExecutionFailure(error: unknown): ToolExecutionResult | null {
   }
 }
 
+function savedCarouselFailure(contentOutputId: string, error: unknown): ToolExecutionResult {
+  const reason = error instanceof Error && error.message.trim()
+    ? error.message.trim()
+    : 'The carousel workflow could not confirm its final operation.'
+  return {
+    success: false,
+    error:
+      `Generation hit an error after the piece was saved. The draft is in your feed `
+      + `(content_output_id: ${contentOutputId}). Do NOT call generate_full_pipeline again for this request — `
+      + `that would create a duplicate. The pipeline reported: ${reason}`,
+  }
+}
+
+function checkpointContentOutputId(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const candidate = (value as Record<string, unknown>).contentOutputId
+  return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : null
+}
+
 function isLocalExecutionClass(executionClass: ToolExecutionClass): boolean {
   return executionClass === 'read'
     || executionClass === 'local_cas'
@@ -207,6 +226,7 @@ export function createWorkflowToolAdapters(
           throw new Error(`Workflow effect executor is not configured for ${registration.name}`)
         }
         let lastResult: unknown = null
+        let savedCarouselContentOutputId: string | null = null
         const operationKeys = registration.name === 'resolve_partial_video'
           ? registration.operationKeys.filter((operationKey) =>
               canonicalArgs.action === 'accept_partial'
@@ -229,10 +249,26 @@ export function createWorkflowToolAdapters(
             } catch (error) {
               const failure = effectExecutionFailure(error)
               if (failure) return failure
+              // A carousel draft exists from `generate-content` onward. If a later render or
+              // settlement step loses its acknowledgement, returning the generic retryable error
+              // invites the model to issue a brand-new toolCallId and create a duplicate output.
+              // Preserve the durable ledger failure, but tell the current model turn the truthful
+              // saved-draft state so the existing FAILURE HONESTY rule stops that second call.
+              if (
+                registration.name === 'generate_full_pipeline'
+                && canonicalArgs.modality === 'carousel'
+                && savedCarouselContentOutputId
+              ) {
+                return savedCarouselFailure(savedCarouselContentOutputId, error)
+              }
               throw error
             }
             if (response.state === 'succeeded') {
               lastResult = response.result ?? null
+              if (registration.name === 'generate_full_pipeline' && canonicalArgs.modality === 'carousel') {
+                savedCarouselContentOutputId = checkpointContentOutputId(lastResult)
+                  ?? savedCarouselContentOutputId
+              }
               if (isToolFailureResult(lastResult)) return lastResult
               break
             }

@@ -922,6 +922,54 @@ describe('workflow tool adapters', () => {
     expect(sendEffectCommand.mock.calls[0]?.[0].args).not.toHaveProperty('carousel_slide_count')
   })
 
+  it('returns the saved carousel identity instead of inviting a duplicate after a later effect error', async () => {
+    const sendEffectCommand = vi.fn(async (command: AgentEffectCommand) => {
+      if (command.operationKey === 'render-carousel') {
+        throw new Error('The effect outcome could not be reconciled with durable state.')
+      }
+      return {
+        version: 1 as const,
+        ok: true as const,
+        state: 'succeeded' as const,
+        effectId: 'effect-1',
+        replayed: false,
+        result: { runId: 'run-1', contentOutputId: 'output-1' },
+      }
+    })
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-saved' })).resolves.toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again/),
+    })
+
+    expect(sendEffectCommand).toHaveBeenCalledTimes(7)
+  })
+
+  it('does not claim a saved carousel when the pipeline fails before an output checkpoint', async () => {
+    const failure = new Error('prepare failed')
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand: vi.fn(async () => { throw failure }),
+    })
+
+    await expect(adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+    }, { toolCallId: 'pipeline-carousel-pre-save' })).rejects.toBe(failure)
+  })
+
   it('routes read/local tools to the in-process executor with durable identity', async () => {
     const executeLocalTool = vi.fn(async () => ({ success: true, data: { stats: {}, recentContent: [] } }))
     const adapters = createWorkflowToolAdapters({

@@ -262,6 +262,28 @@ describe('ContentDetailPanel carousel review', () => {
     expect(screen.getByLabelText('Carousel image model')).toHaveValue('gpt-image-2')
   })
 
+  it('does not repeat the images for a sole already-selected render variant', async () => {
+    const detail = carouselDetailResponse()
+    detail.renderVariants = [{
+      id: 'variant-ai', contentOutputId: 'co-1', runId: 'run-1', clientWorkspaceId: 'ws-1',
+      method: 'ai_reference', status: 'needs_review', attemptNumber: 1, isSelected: true,
+      imageUrls: detail.generatedImageUrls, qaSnapshot: detail.carouselQa, renderMetadata: {},
+      model: 'gpt-image-2', promptVersion: 'v1', createdAt: '2026-08-04T00:00:00Z', updatedAt: '2026-08-04T00:00:00Z',
+    }]
+    global.fetch = vi.fn(async (url: string) => {
+      if (url === '/api/content-feed/co-1/detail') return new Response(JSON.stringify(detail), { status: 200 })
+      if (url.endsWith('/export-canva')) return new Response(JSON.stringify({ classification: 'layered' }), { status: 200 })
+      return new Response(null, { status: 404 })
+    }) as unknown as typeof fetch
+
+    render(<ContentDetailPanel contentOutputId="co-1" onClose={() => {}} />)
+
+    await waitFor(() => expect(screen.getByText('Selected output · AI + references')).toBeInTheDocument())
+    expect(screen.getAllByAltText('Slide 1')).toHaveLength(1)
+    expect(screen.queryByAltText('ai_reference slide 1')).not.toBeInTheDocument()
+    expect(screen.getByText('AI + selected references')).toBeInTheDocument()
+  })
+
   it('renders both methods on request and lets the operator select the AI-reference output', async () => {
     const detail = carouselDetailResponse()
     const htmlVariant: CarouselRenderVariant = {
