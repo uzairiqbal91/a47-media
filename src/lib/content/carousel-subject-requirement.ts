@@ -281,17 +281,24 @@ export function evaluateCarouselSubjectGate(input: {
     reasonCodes: [...reasonCodes, code],
   })
 
-  if (requirement.kind === 'generic' && !requirement.requiresExactEvent) {
-    return settle(true, 'generic_imagery_permitted')
-  }
+  const isGeneric = requirement.kind === 'generic' && !requirement.requiresExactEvent
 
-  if (!input.analysis) return settle(false, 'identity_evidence_unavailable')
+  if (!input.analysis) {
+    // No evidence at all. A slide that names nobody asserts nothing about identity, so ordinary
+    // imagery may still run; anything that DOES name someone fails closed.
+    return isGeneric
+      ? settle(true, 'generic_imagery_permitted')
+      : settle(false, 'identity_evidence_unavailable')
+  }
 
   if (requirement.requiresExactEvent) {
     if (!input.score.sameEvent) return settle(false, 'exact_event_not_confirmed')
     reasonCodes.push('exact_event_confirmed')
   }
 
+  // Runs for EVERY slide, generic included. A slide about the company rather than the person still
+  // must not be illustrated with a stranger's face: "generic copy" is not permission to show an
+  // unrelated human. Strictness scales with what the copy claims — see below.
   if (input.analysis.depictsIdentifiablePeople) {
     const namedSubjects = requirement.protectedEntities
     const aligned = namedSubjects.filter((entity) =>
@@ -303,9 +310,20 @@ export function evaluateCarouselSubjectGate(input: {
       }
       return settle(true, 'named_entity_confirmed')
     }
-    // The copy names a person and the frame shows a different one. This is the substitution the
-    // whole gate exists to stop, and it is worth its own code — it is not merely "unrelated".
+    // "Could not read a name" is judged BEFORE "is the wrong person". They are different findings:
+    // an unreadable face is missing evidence, not a proven substitution, and reporting it as the
+    // latter would put a claim in the audit record that nothing established.
+    if (input.analysis.entities.length === 0) {
+      // On copy that names someone this is insufficient evidence and fails closed. On generic copy
+      // there is no identity claim to contradict, and rejecting every unnamed face would discard
+      // most real editorial photography for no gain in truthfulness.
+      return isGeneric
+        ? settle(true, 'unnamed_person_permitted_on_generic_slide')
+        : settle(false, 'identity_evidence_unavailable')
+    }
     if (namedSubjects.length > 0 && requirement.kind === 'named_person') {
+      // The copy names a person and the frame shows a name that is not theirs. The substitution
+      // this gate exists to stop, and worth its own code — it is not merely "unrelated".
       return settle(false, 'depicts_different_person_than_named')
     }
     const storyAligned = requirement.storyEntities.some((entity) =>
@@ -318,5 +336,5 @@ export function evaluateCarouselSubjectGate(input: {
     return settle(true, 'depicts_story_participant')
   }
 
-  return settle(true, 'no_identity_claim_in_frame')
+  return settle(true, isGeneric ? 'generic_imagery_permitted' : 'no_identity_claim_in_frame')
 }

@@ -254,6 +254,76 @@ describe('evaluateCarouselSubjectGate', () => {
     expect(result.reasonCodes).toContain('depicts_story_participant')
   })
 
+  it('rejects a NAMED stranger even on a slide whose copy names nobody', () => {
+    // The company-history slides of a story about one person are classified `generic`. That is not
+    // permission to illustrate them with someone else's face.
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        kind: 'generic',
+        protectedEntities: [],
+        storyEntities: ['Jensen Huang', 'NVIDIA Corporation'],
+        requiresExactEvent: false,
+      }),
+      candidateId: 'visual-search-image-9',
+      analysis: {
+        entities: ['Elon Musk'],
+        subjects: ['man on a stage'],
+        depictsIdentifiablePeople: true,
+      },
+      score: { entityMatch: 0.9, sameEvent: false },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).toContain('depicts_unverified_person')
+  })
+
+  it('still allows a story participant on a generic slide', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        kind: 'generic',
+        protectedEntities: [],
+        storyEntities: ['Jensen Huang'],
+        requiresExactEvent: false,
+      }),
+      candidateId: 'verified-source-image-2',
+      analysis: {
+        entities: ['Jensen Huang'],
+        subjects: ['man at a lectern'],
+        depictsIdentifiablePeople: true,
+      },
+      score: { entityMatch: 0.88, sameEvent: false },
+    })
+    expect(result.passed).toBe(true)
+    expect(result.reasonCodes).toContain('depicts_story_participant')
+  })
+
+  it('allows an unnamed face on generic copy but not on a slide naming someone', () => {
+    // No name could be read. Generic copy makes no identity claim to contradict, so the photo runs;
+    // copy that names a person has a claim to protect, so the same photo fails closed.
+    const unnamedFace = {
+      entities: [],
+      subjects: ['executive at a keynote'],
+      depictsIdentifiablePeople: true,
+    }
+    const onGeneric = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        kind: 'generic', protectedEntities: [], storyEntities: ['Jensen Huang'], requiresExactEvent: false,
+      }),
+      candidateId: 'c1',
+      analysis: unnamedFace,
+      score: { entityMatch: 0.2, sameEvent: false },
+    })
+    const onNamedPerson = evaluateCarouselSubjectGate({
+      requirement: requirementFor(),
+      candidateId: 'c1',
+      analysis: unnamedFace,
+      score: { entityMatch: 0.2, sameEvent: false },
+    })
+    expect(onGeneric.passed).toBe(true)
+    expect(onGeneric.reasonCodes).toContain('unnamed_person_permitted_on_generic_slide')
+    expect(onNamedPerson.passed).toBe(false)
+    expect(onNamedPerson.reasonCodes).toContain('identity_evidence_unavailable')
+  })
+
   it('requires BOTH the person and the exact event when the slide names both', () => {
     const both = requirementFor({ requiresExactEvent: true, eventLabel: 'ceremony' })
     const rightPersonWrongEvent = evaluateCarouselSubjectGate({
