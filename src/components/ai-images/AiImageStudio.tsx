@@ -61,7 +61,9 @@ export function AiImageStudio({ initialImages }: Props) {
 
     setIsGenerating(true)
 
-    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' ? modelOpts.gpt_size : opts.size
+    const effectiveSize: ImageSize = modelOpts.model === 'gpt-image-2' || modelOpts.model === 'nano-banana-pro'
+      ? modelOpts.gpt_size
+      : opts.size
 
     // Optimistic: prepend shimmer placeholders
     const placeholders: AiImageGeneration[] = Array.from({ length: opts.count }, (_, i) => ({

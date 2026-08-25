@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { Download, Trash2, RotateCcw, AlertCircle, Loader2 } from 'lucide-react'
-import { SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
+import { NANO_BANANA_PRO_MODEL, SEEDREAM_PRO_MODEL } from '@/lib/ai/ai-image-models'
 import type { AiImageGeneration } from '@/lib/ai/ai-image-models'
 import { downloadFile } from '@/components/ai-videos/utils'
 
@@ -79,6 +79,8 @@ export function ImageCard({ image, onClick, onDelete, onRetry, presentation }: P
         <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded text-[10px] font-medium bg-black/60 text-white z-10">
           {image.model === 'gpt-image-2'
             ? `GPT · ${image.quality ?? 'medium'}`
+            : image.model === NANO_BANANA_PRO_MODEL
+              ? 'Nano Banana Pro'
             : image.model === SEEDREAM_PRO_MODEL
               ? 'Seedream 5.0 Pro'
               : 'Seedream'}

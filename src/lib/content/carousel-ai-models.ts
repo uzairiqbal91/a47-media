@@ -12,7 +12,7 @@ export const CAROUSEL_AI_IMAGE_MODEL_OPTIONS = [
   {
     value: 'nano-banana-pro',
     label: 'Nano Banana Pro',
-    description: 'Reference-guided OpenRouter generation. No provider fallback.',
+    description: 'Reference-guided Google Gemini generation, direct. No provider fallback.',
   },
   {
     value: 'seedream',
@@ -60,7 +60,10 @@ const CAROUSEL_AI_PROVIDER_WINDOW_MS = 240_000
 const AUTO_PER_SLIDE_BUDGET_MS = 65_000
 const EXPLICIT_MODEL_BUDGET_CAP_MS: Record<ExplicitCarouselAiImageModel, number> = {
   'gpt-image-2': 180_000,
-  'nano-banana-pro': 90_000,
+  // Matches MAX_SELECTED_NANO_RUNG_MS in generate-graphic-image.ts. These two move together: this
+  // is the smaller of the pair for the carousel, so leaving it at 90s made the ladder's ceiling
+  // unreachable and silently held direct Gemini to OpenRouter-era headroom.
+  'nano-banana-pro': 180_000,
   seedream: 150_000,
   'seedream-pro': 210_000,
 }

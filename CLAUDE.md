@@ -89,6 +89,10 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 
 All LLM/vision/search via OpenRouter. Full roster: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+**Two APPROVED image-only exceptions** (Andre, 2026-08-26): Seedream via BytePlus/Ark, and Nano
+Banana Pro **direct to Google** on `GEMINI_API_KEY` (`src/lib/ai/gemini-image.ts`). LLM/vision/search
+have none. The reasoning lives in `generate-graphic-image.ts`'s docblock — amend this line to add a third.
+
 ## Design System
 
 All visual decisions follow [DESIGN.md](DESIGN.md); voice/strategy in [PRODUCT.md](PRODUCT.md). Benchmark: `a47media.com`.

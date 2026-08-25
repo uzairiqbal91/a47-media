@@ -32,7 +32,7 @@ input characters, with free output audio; see [dashscope-tts-pricing.md](dashsco
 
 | Product | Current charge |
 |---|---|
-| AI Images — Seedream 5.0, Seedream 5.0 Pro, GPT Image 2 | 1 credit per generated image; GPT Image 2 is limited to one image per request, while Seedream supports up to four |
+| AI Images — Seedream 5.0, Seedream 5.0 Pro, GPT Image 2, Nano Banana Pro | 1 credit per generated image; GPT Image 2 and Nano Banana Pro are limited to one image per request, while Seedream supports up to four |
 | AI Voice — stock or cloned voice | 1 credit per 1,500 billable input characters, rounded up; minimum 1 credit per generation |
 | Legacy Qwen3 voice clone creation | 2 credits per clone; using the clone for voiceover retains the normal character-based AI Voice price |
 | Qwen-Audio voice clone creation | Not released: no customer price is approved until the paid Singapore pilot records provider cost and a named approver selects a whole-credit charge |
@@ -40,7 +40,14 @@ input characters, with free output audio; see [dashscope-tts-pricing.md](dashsco
 
 Authoritative sources:
 
-- Images: `src/lib/ai/ai-image-models.ts` (`IMAGE_CREDITS_PER_IMAGE`)
+- Images: `src/lib/ai/ai-image-models.ts` (`IMAGE_CREDITS_PER_IMAGE`, and `maxBatchFor()` for the
+  per-model batch limits above — help content derives both, so this table must not disagree with them)
+
+> **Nano Banana Pro margin, unresolved (added 2026-08-26).** It shipped at the same flat 1 credit as
+> every other image model, which at $0.167–$0.25 per credit is the thinnest per-image margin in the
+> studio against Gemini 3 Pro Image's list price. No approver is recorded for that price. It is
+> deliberately left as-is rather than changed inside an unrelated PR; repricing is its own decision
+> and needs the provider cost measured first, the way the Qwen-Audio row above is being handled.
 - Voice: `src/lib/ai/ai-voice-models.ts` (per-model character rate, `calculateVoiceCreditCost()`)
 - Legacy voice clones: `src/lib/ai/voice-clones.ts` (`VOICE_CLONE_COST`)
 - Qwen-Audio release/pricing gate: [dashscope-qwen-audio-voice-cloning-pilot.md](dashscope-qwen-audio-voice-cloning-pilot.md)

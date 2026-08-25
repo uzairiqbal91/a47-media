@@ -28,8 +28,23 @@ describe('carousel AI per-slide budgets', () => {
   })
 
   it('uses provider-specific caps for explicit alternatives', () => {
-    expect(carouselAiPerSlideBudgetMs(1, 'nano-banana-pro')).toBe(90_000)
+    expect(carouselAiPerSlideBudgetMs(1, 'nano-banana-pro')).toBe(180_000)
     expect(carouselAiPerSlideBudgetMs(1, 'seedream')).toBe(150_000)
     expect(carouselAiPerSlideBudgetMs(20, 'seedream')).toBe(60_000)
+  })
+
+  // The two halves of a per-model window live in different files, and only the SMALLER one binds:
+  // `rungBudget` in generate-graphic-image.ts takes min(its own ceiling, the caller's budget). When
+  // Nano moved to a direct Google call its ladder ceiling was raised and this cap was not, so the
+  // new ceiling was unreachable and direct Gemini stayed on OpenRouter-era headroom — a config
+  // change that read as a behaviour change and was neither.
+  it('does not let a per-model carousel cap sit below the ladder ceiling it feeds', async () => {
+    const source = await import('node:fs').then(fs =>
+      fs.readFileSync('src/lib/ai/generate-graphic-image.ts', 'utf8'))
+    const ladderCeiling = Number(
+      /const MAX_SELECTED_NANO_RUNG_MS = ([\d_]+)/.exec(source)?.[1].replace(/_/g, ''))
+
+    expect(ladderCeiling).toBeGreaterThan(0)
+    expect(carouselAiPerSlideBudgetMs(1, 'nano-banana-pro')).toBe(ladderCeiling)
   })
 })
