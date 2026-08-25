@@ -20,7 +20,6 @@ export interface CarouselSlideAssetDecision {
     // ENG-409 — the subject/event gate refused every candidate for this slide.
     | 'exact_person_photo_unavailable'
     | 'exact_event_photo_unavailable'
-    | 'content_reference_unsupported'
   sourceUrl?: string
   credit?: string
   candidateId?: string

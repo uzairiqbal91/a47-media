@@ -444,11 +444,17 @@ async function resolveAiAsset(params: {
         .resize(CAROUSEL_RENDER_WIDTH, CAROUSEL_RENDER_HEIGHT, { fit: 'cover', position: 'attention' })
         .png()
         .toBuffer()
+      // Sent a factual reference and the provider carried none of it: the generated image is not
+      // grounded in the researched photo, and the audit record has to say so.
+      const contentReferences = generated.referenceTrace.filter((entry) => entry.label === 'content')
+      const contentReferenceDropped = contentReferences.length > 0
+        && contentReferences.every((entry) => entry.status === 'dropped')
       return {
         resolvedImageUrl: `data:image/png;base64,${png.toString('base64')}`,
         asset: {
           assetType: 'ai_fallback',
           reasonCode: params.fallbackReason,
+          ...(contentReferenceDropped ? { reasonCodes: ['content_reference_unsupported'] } : {}),
           generationModel: generated.model,
           generationPrompt: prompt,
           referenceTrace: generated.referenceTrace,
@@ -875,7 +881,11 @@ export async function loadHtmlCarouselContext(
     const refusals = gateRefusalByPosition.get(slide.position) ?? []
     const gateRefusedEveryCandidate = refusals.length > 0 && !assignmentByPosition.has(slide.position)
     const fallbackReason: CarouselRenderSlide['asset']['reasonCode'] =
-      realImageCandidates.length < slide.position
+      // A matcher outage is not "we looked and found nothing" — it is "we never got to look".
+      // Collapsing the two hid provider failures behind a verdict we never actually reached.
+      imageMatch.status === 'vision_unavailable'
+        ? 'vision_matcher_unavailable'
+        : realImageCandidates.length < slide.position
         ? 'research_source_limit_exhausted'
         : assignmentByPosition.has(slide.position)
           ? 'real_image_fetch_failed'
