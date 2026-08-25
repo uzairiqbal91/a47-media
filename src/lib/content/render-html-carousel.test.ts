@@ -3,6 +3,8 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   buildAiImagePrompt,
+  buildAiReferencePayload,
+  selectContentReferenceUrls,
   formatCarouselReferenceDate,
   selectCarouselSlideArchetype,
 } from './render-html-carousel'
@@ -24,6 +26,35 @@ describe('buildAiImagePrompt', () => {
     expect(prompt).toContain('Slide meaning: The judgment establishes compensation')
     expect(prompt).toContain('lower HTML/CSS text panel')
     expect(prompt).toContain('Do not draw words')
+  })
+
+  it('refuses to approximate a named person when no verified photo survived the gate', () => {
+    const prompt = buildAiImagePrompt({
+      position: 1,
+      total: 5,
+      articleTitle: 'Anthony Loke opens Penang Sentral',
+      headline: 'Anthony Loke opens the terminal',
+      body: 'The minister cut the ribbon.',
+      brandContext: 'Use a restrained teal and black editorial look.',
+      protectedPersonNames: ['Anthony Loke'],
+    })
+
+    expect(prompt).toContain('Do NOT depict, approximate, reconstruct, or imply the likeness')
+    expect(prompt).toContain('no discernible faces')
+    // The name is never handed to the model as something to render.
+    expect(prompt).not.toContain('depict Anthony Loke')
+  })
+
+  it('still bars identifiable individuals on a story that names nobody', () => {
+    const prompt = buildAiImagePrompt({
+      position: 2,
+      total: 5,
+      articleTitle: 'Commuter rail funding keeps slipping',
+      headline: 'Costs keep outrunning budgets',
+      body: '',
+      brandContext: 'Editorial look.',
+    })
+    expect(prompt).toContain('Do not depict any identifiable real individual.')
   })
 })
 
@@ -153,5 +184,132 @@ describe('slide url contracts — position-aligned out, compacted to the DB', ()
     expect(SOURCE).toContain("contentAssetModel: 'gpt-image-2'")
     expect(SOURCE).toContain("contentAssetFallbackModels: ['seedream']")
     expect(SOURCE).toContain('fallbackModels: options.contentAssetFallbackModels')
+  })
+})
+
+describe('buildAiReferencePayload', () => {
+  it('keeps factual content references distinct from brand style references', () => {
+    const payload = buildAiReferencePayload({
+      contentReferenceUrls: ['https://cdn.example/photo.jpg'],
+      brandReferenceUrls: ['https://brand.example/a.png', 'https://brand.example/b.png'],
+    })
+
+    expect(payload.referenceImageUrls).toEqual([
+      'https://cdn.example/photo.jpg',
+      'https://brand.example/a.png',
+      'https://brand.example/b.png',
+    ])
+    expect(payload.referenceLabels).toEqual(['content', 'style', 'style'])
+  })
+
+  it('puts content first so a provider limit never drops the factual reference', () => {
+    const payload = buildAiReferencePayload({
+      contentReferenceUrls: ['https://cdn.example/photo.jpg'],
+      brandReferenceUrls: Array.from({ length: 6 }, (_, i) => `https://brand.example/${i}.png`),
+    })
+    expect(payload.referenceImageUrls[0]).toBe('https://cdn.example/photo.jpg')
+    expect(payload.referenceLabels[0]).toBe('content')
+  })
+
+  it('never labels the same image both content and style', () => {
+    const payload = buildAiReferencePayload({
+      contentReferenceUrls: ['https://cdn.example/photo.jpg'],
+      brandReferenceUrls: ['https://cdn.example/photo.jpg', 'https://brand.example/a.png'],
+    })
+    expect(payload.referenceImageUrls).toEqual([
+      'https://cdn.example/photo.jpg',
+      'https://brand.example/a.png',
+    ])
+    expect(payload.referenceLabels).toEqual(['content', 'style'])
+  })
+
+  it('sends no references when the workspace has none', () => {
+    expect(buildAiReferencePayload({ brandReferenceUrls: [] })).toEqual({
+      referenceImageUrls: [],
+      referenceLabels: [],
+    })
+  })
+})
+
+describe('selectContentReferenceUrls', () => {
+  const candidates = [
+    { id: 'building', imageUrl: 'https://cdn.example/building.jpg', sourceUrl: 'https://news.example/1' },
+    { id: 'portrait', imageUrl: 'https://cdn.example/portrait.jpg', sourceUrl: 'https://news.example/2' },
+  ]
+  const analyses = [
+    {
+      candidateId: 'building',
+      visualSummary: 'terminal exterior',
+      subjects: ['building'],
+      entities: ['Penang Sentral'],
+      depictsIdentifiablePeople: false,
+      textDensity: 0,
+      editorialPhoto: true,
+      cropSuitability: 0.9,
+    },
+    {
+      candidateId: 'portrait',
+      visualSummary: 'minister at a lectern',
+      subjects: ['man'],
+      entities: ['Anthony Loke'],
+      depictsIdentifiablePeople: true,
+      textDensity: 0,
+      editorialPhoto: true,
+      cropSuitability: 0.9,
+    },
+  ]
+  const score = (candidateId: string, totalScore: number) => ({
+    slidePosition: 1,
+    candidateId,
+    semanticRelevance: totalScore,
+    entityMatch: 0.8,
+    sameEvent: true,
+    totalScore,
+    rationale: 'fixture',
+    reasonCodes: [],
+  })
+  const gate = (candidateId: string, passed: boolean) => ({
+    slidePosition: 1,
+    candidateId,
+    kind: 'generic' as const,
+    passed,
+    reasonCodes: [],
+  })
+
+  it('never offers a photograph of a real person as a generation reference', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses,
+        // The portrait scores higher and passed its gate, and is still not eligible.
+        scores: [score('portrait', 0.95), score('building', 0.7)],
+        gateResults: [gate('portrait', true), gate('building', true)],
+      },
+      candidates,
+    })
+    expect(selected.get(1)).toEqual(['https://cdn.example/building.jpg'])
+  })
+
+  it('does not offer a candidate its subject gate refused', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses,
+        scores: [score('building', 0.9)],
+        gateResults: [gate('building', false)],
+      },
+      candidates,
+    })
+    expect(selected.get(1)).toBeUndefined()
+  })
+
+  it('offers nothing when the only person-free candidate is not https', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses,
+        scores: [score('building', 0.9)],
+        gateResults: [gate('building', true)],
+      },
+      candidates: [{ ...candidates[0], imageUrl: 'http://cdn.example/building.jpg' }],
+    })
+    expect(selected.get(1)).toBeUndefined()
   })
 })

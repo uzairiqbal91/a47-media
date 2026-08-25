@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest'
+import {
+  assignedPhotoForPosition,
+  readCarouselSemanticAssignments,
+  replayAssignedPhoto,
+  serializeCarouselSemanticAssignments,
+  type CarouselSemanticAssignmentRecord,
+} from './carousel-semantic-assignment'
+
+const record = (
+  overrides: Partial<CarouselSemanticAssignmentRecord> & { position: number },
+): CarouselSemanticAssignmentRecord => ({
+  assetType: 'real_photo',
+  reasonCode: 'verified_source_relevant_image',
+  requirement: {
+    kind: 'named_person',
+    protectedEntities: ['Anthony Loke'],
+    requiresExactEvent: false,
+  },
+  imageUrl: `https://cdn.example/${overrides.position}.jpg`,
+  sourceUrl: `https://news.example/${overrides.position}`,
+  credit: 'The Star',
+  gate: { passed: true, reasonCodes: ['named_entity_confirmed'] },
+  ...overrides,
+})
+
+const LEGACY_ROWS = [
+  { imageUrl: 'https://cdn.example/first.jpg', sourceUrl: 'https://news.example/first', sourceName: 'First' },
+  { imageUrl: 'https://cdn.example/second.jpg', sourceUrl: 'https://news.example/second', sourceName: 'Second' },
+]
+
+describe('readCarouselSemanticAssignments', () => {
+  it('round-trips what the render persisted', () => {
+    const assignments = [record({ position: 1 }), record({ position: 3, matchScore: 0.81 })]
+    const restored = readCarouselSemanticAssignments({
+      semantic_image_assignments: serializeCarouselSemanticAssignments(assignments),
+    })
+    expect(restored).toHaveLength(2)
+    expect(restored[1]).toMatchObject({
+      position: 3,
+      imageUrl: 'https://cdn.example/3.jpg',
+      credit: 'The Star',
+      matchScore: 0.81,
+    })
+    expect(restored[0].requirement.protectedEntities).toEqual(['Anthony Loke'])
+  })
+
+  it('returns nothing for a variant rendered before the manifest existed', () => {
+    expect(readCarouselSemanticAssignments({ renderer: 'html_css' })).toEqual([])
+    expect(readCarouselSemanticAssignments(undefined)).toEqual([])
+  })
+
+  it('ignores a manifest written by a different version', () => {
+    expect(readCarouselSemanticAssignments({
+      semantic_image_assignments: { version: 99, assignments: [record({ position: 1 })] },
+    })).toEqual([])
+  })
+})
+
+describe('assignedPhotoForPosition', () => {
+  it('withholds a photo whose subject gate failed', () => {
+    const assignments = [record({
+      position: 1,
+      gate: { passed: false, reasonCodes: ['depicts_different_person_than_named'] },
+    })]
+    expect(assignedPhotoForPosition(assignments, 1)).toBeUndefined()
+  })
+
+  it('withholds an AI-generated slide', () => {
+    const assignments = [record({ position: 1, assetType: 'ai_fallback', imageUrl: undefined })]
+    expect(assignedPhotoForPosition(assignments, 1)).toBeUndefined()
+  })
+})
+
+describe('replayAssignedPhoto', () => {
+  it('places the photo the render chose, not the one at the same array index', () => {
+    // The render gave slide 3 its photo and left slides 1 and 2 without one. Positional pairing
+    // would have put `first.jpg` on slide 1 and mis-credited it.
+    const persistedAssignments = [record({ position: 3, imageUrl: 'https://cdn.example/3.jpg' })]
+    const slideOne = replayAssignedPhoto({
+      position: 1,
+      index: 0,
+      persistedAssignments,
+      legacyRows: LEGACY_ROWS,
+    })
+    const slideThree = replayAssignedPhoto({
+      position: 3,
+      index: 2,
+      persistedAssignments,
+      legacyRows: LEGACY_ROWS,
+    })
+
+    expect(slideOne).toBeUndefined()
+    expect(slideThree).toMatchObject({
+      imageUrl: 'https://cdn.example/3.jpg',
+      credit: 'The Star',
+      reasonCodes: ['persisted_semantic_assignment_replayed'],
+    })
+  })
+
+  it('carries the gate verdict and credit into the export', () => {
+    const replayed = replayAssignedPhoto({
+      position: 1,
+      index: 0,
+      persistedAssignments: [record({ position: 1 })],
+      legacyRows: [],
+    })
+    expect(replayed?.subjectGate).toEqual({
+      kind: 'named_person',
+      passed: true,
+      reasonCodes: ['named_entity_confirmed'],
+    })
+    expect(replayed?.sourceUrl).toBe('https://news.example/1')
+  })
+
+  it('keeps a legacy variant exportable and labels the guess as positional', () => {
+    const replayed = replayAssignedPhoto({
+      position: 2,
+      index: 1,
+      persistedAssignments: [],
+      legacyRows: LEGACY_ROWS,
+    })
+    expect(replayed).toMatchObject({
+      imageUrl: 'https://cdn.example/second.jpg',
+      reasonCodes: ['legacy_source_order_assignment'],
+    })
+  })
+
+  it('does not fall back to positional pairing once a manifest exists', () => {
+    const replayed = replayAssignedPhoto({
+      position: 2,
+      index: 1,
+      persistedAssignments: [record({ position: 1 })],
+      legacyRows: LEGACY_ROWS,
+    })
+    expect(replayed).toBeUndefined()
+  })
+})

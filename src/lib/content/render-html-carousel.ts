@@ -59,6 +59,16 @@ import {
   discoverPerplexityVisualSources,
   type PerplexityVisualSearchResult,
 } from '@/lib/content/perplexity-visual-search'
+import {
+  deriveCarouselSubjectRequirements,
+  type CarouselSubjectRequirement,
+} from '@/lib/content/carousel-subject-requirement'
+import {
+  readCarouselSemanticAssignments,
+  replayAssignedPhoto,
+  serializeCarouselSemanticAssignments,
+  type CarouselSemanticAssignmentRecord,
+} from '@/lib/content/carousel-semantic-assignment'
 import { MAX_CITED_SET_SIZE } from '@/lib/content/source-budget'
 import { resolveSourceImageUrls, type ResolvedSourceImage } from '@/lib/content/source-image'
 import { fetchUsableSourcePhoto } from '@/lib/content/source-photo-validation'
@@ -115,6 +125,10 @@ export interface HtmlCarouselContext {
   imageMatch: CarouselImageMatchResult
   visualSearch: PerplexityVisualSearchResult
   styleReferenceAssetIds: string[]
+  /** Per-slide subject/event contract (ENG-409), available to search, matching, render and audit. */
+  subjectRequirements: CarouselSubjectRequirement[]
+  /** Durable per-position photo decision the exports replay instead of re-deriving. */
+  semanticAssignments: CarouselSemanticAssignmentRecord[]
 }
 
 export interface RenderHtmlCarouselResult {
@@ -304,16 +318,90 @@ export function buildAiImagePrompt(params: {
   headline: string
   body: string
   brandContext: string
+  /**
+   * Named people this slide's copy is about. Reaching this function at all means NO verified
+   * photograph of them survived the subject gate — so the model is told to depict nobody, never to
+   * approximate the person it cannot be given. (ENG-409)
+   */
+  protectedPersonNames?: string[]
 }): string {
+  const identityPolicy = params.protectedPersonNames?.length
+    ? [
+        'This story concerns real, named individuals and no verified photograph of them is available.',
+        'Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.',
+        'Produce a non-person composition instead: the setting, objects, documents, architecture, or',
+        'an abstract editorial treatment. Any incidental human presence must be unidentifiable —',
+        'no discernible faces.',
+      ]
+    : ['Do not depict any identifiable real individual.']
   return [
     `Create a text-free editorial news photograph for slide ${params.position} of ${params.total} in a social carousel.`,
     'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
     'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
+    ...identityPolicy,
     `Article: ${params.articleTitle}`,
     `Slide headline: ${params.headline}`,
     params.body ? `Slide meaning: ${params.body}` : '',
     params.brandContext,
   ].filter(Boolean).join('\n')
+}
+
+/**
+ * Order and label the references handed to an image model.
+ *
+ * The two kinds are not interchangeable and must never be flattened into one anonymous list: a
+ * brand reference says how the slide should LOOK, a content reference says what is factually IN it.
+ * Content leads the array because providers truncate at their own limits, and the reference that
+ * gets dropped must not be the factual one. (ENG-409)
+ */
+export function buildAiReferencePayload(params: {
+  contentReferenceUrls?: string[]
+  brandReferenceUrls: string[]
+}): { referenceImageUrls: string[]; referenceLabels: string[] } {
+  const content = (params.contentReferenceUrls ?? []).filter(Boolean)
+  const brand = params.brandReferenceUrls.filter((url) => Boolean(url) && !content.includes(url))
+  return {
+    referenceImageUrls: [...content, ...brand],
+    referenceLabels: [...content.map(() => 'content'), ...brand.map(() => 'style')],
+  }
+}
+
+/**
+ * Researched photographs good enough to ground a GENERATED background.
+ *
+ * These passed a slide's subject gate but lost the one-to-one assignment to another slide, so the
+ * slide is being generated instead. Person-free candidates ONLY: handing a real face to an image
+ * model is asking it to reproduce a likeness, which is precisely what this work forbids. A photo of
+ * the building, the street, or the document carries no such claim and grounds the render in
+ * something real. (ENG-409)
+ */
+export function selectContentReferenceUrls(params: {
+  match: Pick<CarouselImageMatchResult, 'analyses' | 'scores' | 'gateResults'>
+  candidates: CarouselImageCandidate[]
+}): Map<number, string[]> {
+  const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
+  const personFree = new Set(
+    params.match.analyses
+      .filter((analysis) => !analysis.depictsIdentifiablePeople)
+      .map((analysis) => analysis.candidateId),
+  )
+  const gatePassed = new Set(
+    params.match.gateResults
+      .filter((gate) => gate.passed)
+      .map((gate) => `${gate.slidePosition}:${gate.candidateId}`),
+  )
+  const byPosition = new Map<number, string[]>()
+  for (const score of [...params.match.scores].sort((a, b) => b.totalScore - a.totalScore)) {
+    if (byPosition.has(score.slidePosition)) continue
+    if (!gatePassed.has(`${score.slidePosition}:${score.candidateId}`)) continue
+    if (!personFree.has(score.candidateId)) continue
+    const imageUrl = candidateById.get(score.candidateId)?.imageUrl
+    // https only: a reference is fetched server-side, and this is the one place a publisher URL
+    // reaches the image provider's inliner.
+    if (!imageUrl || !imageUrl.startsWith('https://')) continue
+    byPosition.set(score.slidePosition, [imageUrl])
+  }
+  return byPosition
 }
 
 async function resolveAiAsset(params: {
@@ -324,18 +412,30 @@ async function resolveAiAsset(params: {
   body: string
   brandContext: string
   referenceImageUrls: string[]
+  /**
+   * Researched photographs approved for this slide, carried as CONTENT references. Kept in a
+   * separate field from the brand references so the two roles cannot blur: brand imagery says how
+   * the slide should look, a content reference says what is factually in it. (ENG-409)
+   */
+  contentReferenceUrls?: string[]
+  protectedPersonNames?: string[]
   fallbackReason: CarouselRenderSlide['asset']['reasonCode']
   model?: GraphicModel
   fallbackModels?: GraphicModel[]
 }): Promise<Pick<CarouselRenderSlide, 'resolvedImageUrl' | 'asset'>> {
   const prompt = buildAiImagePrompt(params)
+  const { referenceImageUrls, referenceLabels } = buildAiReferencePayload({
+    contentReferenceUrls: params.contentReferenceUrls,
+    brandReferenceUrls: params.referenceImageUrls,
+  })
   if (process.env.OPENROUTER_API_KEY || isSeedreamConfigured()) {
     try {
       const generated = await generateGraphicImage({
         prompt,
         aspectRatio: '4:5',
         seedreamSize: '2K',
-        referenceImageUrls: params.referenceImageUrls.length ? params.referenceImageUrls : undefined,
+        referenceImageUrls: referenceImageUrls.length ? referenceImageUrls : undefined,
+        referenceLabels: referenceImageUrls.length ? referenceLabels : undefined,
         budgetMs: 150_000,
         ...(params.model ? { model: params.model } : {}),
         ...(params.fallbackModels?.length ? { fallbackModels: params.fallbackModels } : {}),
@@ -351,6 +451,7 @@ async function resolveAiAsset(params: {
           reasonCode: params.fallbackReason,
           generationModel: generated.model,
           generationPrompt: prompt,
+          referenceTrace: generated.referenceTrace,
           fellBackFrom: generated.fellBackFrom,
         },
       }
@@ -582,18 +683,51 @@ export async function loadHtmlCarouselContext(
         (!primaryImageUrl || candidate.sourceUrl !== verifiedSources[0]?.url),
     ),
   ].slice(0, storedSlides.length)
+
+  const articleTitle = text(news.title) || slideDrafts[0]?.headline || 'News update'
+  const subjectRequirements = deriveCarouselSubjectRequirements({
+    articleTitle,
+    articleSummary: text(news.summary),
+    slides: slideDrafts.map((slide) => ({
+      position: slide.position,
+      headline: slide.headline,
+      body: slide.body,
+    })),
+    verifiedSources: verifiedSources.map((source) => ({
+      title: source.title,
+      excerpt: source.excerpt,
+    })),
+  })
+  const requirementByPosition = new Map(
+    subjectRequirements.map((requirement) => [requirement.position, requirement]),
+  )
+
   if (options.assetResolution === 'stored_only') {
+    // Replay the render's own semantic assignment. Pairing source N with slide N — which is what
+    // this path used to do — has no relationship to what the matcher decided, so an export could
+    // put slide 3's photo on slide 1 and attribute it to the wrong outlet. A legacy variant with no
+    // persisted manifest keeps the old positional behaviour, flagged in its reason code.
+    const persistedAssignments = readCarouselSemanticAssignments(carouselCopy.render_metadata)
     const slides = slideDrafts.map((slide, index) => {
-      const candidate = verifiedRealImageRows[index]
-      const resolved = candidate
+      const replayed = replayAssignedPhoto({
+        position: slide.position,
+        index,
+        persistedAssignments,
+        legacyRows: verifiedRealImageRows,
+      })
+      const resolved = replayed
         ? {
             ...slide,
-            resolvedImageUrl: candidate.imageUrl,
+            resolvedImageUrl: replayed.imageUrl,
             asset: {
               assetType: 'real_photo' as const,
-              reasonCode: 'verified_source_relevant_image' as const,
-              sourceUrl: candidate.sourceUrl,
-              credit: candidate.sourceName,
+              reasonCode: replayed.reasonCode,
+              sourceUrl: replayed.sourceUrl,
+              credit: replayed.credit,
+              candidateId: replayed.candidateId,
+              matchScore: replayed.matchScore,
+              subjectGate: replayed.subjectGate,
+              reasonCodes: replayed.reasonCodes,
             },
           }
         : slide
@@ -613,7 +747,12 @@ export async function loadHtmlCarouselContext(
       resolvedRealImageCount: verifiedRealImageRows.length,
       requestedImageCount: storedSlides.length,
       imageMatch: {
-        model: 'stored-source-order', status: 'matched', analyses: [], scores: [], assignments: [],
+        model: persistedAssignments.length ? 'persisted-semantic-assignment' : 'stored-source-order',
+        status: 'matched',
+        analyses: [],
+        scores: [],
+        gateResults: [],
+        assignments: [],
       },
       visualSearch: {
         provider: 'openrouter', model: 'disabled-for-export', status: 'skipped',
@@ -624,6 +763,8 @@ export async function loadHtmlCarouselContext(
             (id): id is string => typeof id === 'string',
           )
         : [],
+      subjectRequirements,
+      semanticAssignments: persistedAssignments,
       input: {
         runId,
         contentOutputId: contentOutput.id,
@@ -644,19 +785,26 @@ export async function loadHtmlCarouselContext(
     ...candidate,
     id: `verified-source-image-${index + 1}`,
   }))
-  const initialMatch = await matchCarouselImages(matchSlides, verifiedCandidates)
+  const initialMatch = await matchCarouselImages(matchSlides, verifiedCandidates, subjectRequirements)
   const initiallyCoveredSlides = initialMatch.status === 'matched'
     ? initialMatch.assignments.length
     : 0
   const initialShortfall = Math.max(0, storedSlides.length - initiallyCoveredSlides)
   const visualSearch = await discoverPerplexityVisualSources({
-    articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+    articleTitle,
     slides: slideDrafts.map((slide) => ({
       position: slide.position,
       headline: slide.headline,
       body: slide.body,
     })),
     requestedImages: initialShortfall,
+    protectedEntities: Array.from(new Set(
+      subjectRequirements.flatMap((requirement) => requirement.protectedEntities),
+    )),
+    eventLabel: subjectRequirements.find((requirement) => requirement.eventLabel)?.eventLabel,
+    sourceOutlets: Array.from(new Set(
+      verifiedSources.map((source) => source.source_name).filter((name): name is string => Boolean(name)),
+    )).slice(0, 6),
   })
   const seenImageUrls = new Set(verifiedRealImageRows.map((row) => row.imageUrl))
   const discoveryRows: ResolvedSourceImage[] = visualSearch.candidatePages
@@ -670,6 +818,7 @@ export async function loadHtmlCarouselContext(
       imageUrl: candidate.imageUrl!,
       sourceUrl: candidate.pageUrl,
       sourceName: candidate.pageTitle,
+      outlet: candidate.outlet,
     }))
   // Candidate count is a SEARCH/vision safety cap, not the number of output slides. Keep the full
   // usable pool so the matcher can compare several photos against each slide's copy.
@@ -681,7 +830,7 @@ export async function loadHtmlCarouselContext(
       : `visual-search-image-${index - verifiedRealImageRows.length + 1}`,
   }))
   const imageMatch = discoveryRows.length > 0
-    ? await matchCarouselImages(matchSlides, realImageCandidates)
+    ? await matchCarouselImages(matchSlides, realImageCandidates, subjectRequirements)
     : initialMatch
   // Fail closed: an unavailable matcher must never approve candidates in source order. That path
   // admitted a Wikipedia circuit schematic after an unrelated publisher URL returned 403.
@@ -705,23 +854,58 @@ export async function loadHtmlCarouselContext(
   // carousel fan-out so a 7-slide GPT background run fits the 300s HTTP budget. The omitted auto
   // ladder stays serial — its GPT first rung congests OpenRouter when several slides race.
   const assetConcurrency = options.contentAssetModel ? CAROUSEL_AI_MAX_CONCURRENCY : 1
+  // Which slides had every candidate refused by the subject gate, and why. This is the difference
+  // between "we found nothing" and "we found something and would not stand behind it" — the second
+  // has to reach both the reason code and the operator.
+  const gateRefusalByPosition = new Map<number, string[]>()
+  for (const gate of imageMatch.gateResults) {
+    if (gate.passed) continue
+    const existing = gateRefusalByPosition.get(gate.slidePosition) ?? []
+    gateRefusalByPosition.set(gate.slidePosition, [...existing, ...gate.reasonCodes])
+  }
+
+  const candidateById = new Map(realImageCandidates.map((candidate) => [candidate.id, candidate]))
+  const contentReferencesByPosition = selectContentReferenceUrls({
+    match: imageMatch,
+    candidates: realImageCandidates,
+  })
+
   const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide) => {
+    const requirement = requirementByPosition.get(slide.position)
+    const refusals = gateRefusalByPosition.get(slide.position) ?? []
+    const gateRefusedEveryCandidate = refusals.length > 0 && !assignmentByPosition.has(slide.position)
     const fallbackReason: CarouselRenderSlide['asset']['reasonCode'] =
       realImageCandidates.length < slide.position
         ? 'research_source_limit_exhausted'
         : assignmentByPosition.has(slide.position)
           ? 'real_image_fetch_failed'
-          : realImageCandidates.length > 0
-            ? 'no_semantic_image_match'
-            : 'no_eligible_real_image'
+          : gateRefusedEveryCandidate
+            ? (refusals.includes('exact_event_not_confirmed')
+                ? 'exact_event_photo_unavailable'
+                : requirement?.kind === 'named_person'
+                  ? 'exact_person_photo_unavailable'
+                  : 'no_semantic_image_match')
+            : realImageCandidates.length > 0
+              ? 'no_semantic_image_match'
+              : 'no_eligible_real_image'
     return resolveAiAsset({
       position: slide.position,
       total: slideDrafts.length,
-      articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+      articleTitle,
       headline: slide.headline,
       body: slide.body || '',
       brandContext: brand.paletteDirective,
       referenceImageUrls: brand.referenceImageUrls,
+      // The slide names people and no verified photograph of them survived the gate. Naming them to
+      // the model would be asking it to invent the face we just refused to approximate.
+      protectedPersonNames: requirement?.kind === 'named_person'
+        ? requirement.protectedEntities
+        : undefined,
+      // Never on a named-person slide: the only researched photo worth grounding on there would be
+      // of the person, and that is a likeness the model must not be asked to reproduce.
+      contentReferenceUrls: requirement?.kind === 'named_person'
+        ? undefined
+        : contentReferencesByPosition.get(slide.position),
       fallbackReason,
       model: options.contentAssetModel,
       fallbackModels: options.contentAssetFallbackModels,
@@ -746,9 +930,54 @@ export async function loadHtmlCarouselContext(
   })
   const resolvedRealImageCount = [...realAssetsByPosition.values()].length
 
+  const gateForAssigned = new Map(
+    imageMatch.gateResults
+      .filter((gate) => gate.passed)
+      .map((gate) => [`${gate.slidePosition}:${gate.candidateId}`, gate]),
+  )
+  const semanticAssignments: CarouselSemanticAssignmentRecord[] = slides.map((slide) => {
+    const requirement = requirementByPosition.get(slide.position)
+    const assignment = assignmentByPosition.get(slide.position)
+    const candidate = assignment ? candidateById.get(assignment.candidateId) : undefined
+    const gate = assignment ? gateForAssigned.get(`${slide.position}:${assignment.candidateId}`) : undefined
+    const refusals = gateRefusalByPosition.get(slide.position) ?? []
+    return {
+      position: slide.position,
+      assetType: slide.asset.assetType,
+      reasonCode: slide.asset.reasonCode,
+      requirement: {
+        kind: requirement?.kind ?? 'generic',
+        protectedEntities: requirement?.protectedEntities ?? [],
+        requiresExactEvent: requirement?.requiresExactEvent ?? false,
+        eventLabel: requirement?.eventLabel,
+      },
+      // The candidate's OWN image URL, not the article page — an export has to re-fetch the picture.
+      imageUrl: slide.asset.assetType === 'real_photo' ? candidate?.imageUrl : undefined,
+      sourceUrl: slide.asset.sourceUrl,
+      credit: slide.asset.credit,
+      outlet: candidate?.outlet,
+      candidateId: slide.asset.candidateId,
+      matchScore: slide.asset.matchScore,
+      gate: gate
+        ? { passed: true, reasonCodes: gate.reasonCodes }
+        : refusals.length
+          ? { passed: false, reasonCodes: Array.from(new Set(refusals)) }
+          : undefined,
+      contentReferencesSent: slide.asset.referenceTrace
+        ?.filter((entry) => entry.label === 'content')
+        .map((entry) => ({
+          role: 'content',
+          host: entry.host,
+          status: entry.status,
+          reason: entry.reason,
+        })),
+      fallbackReason: slide.asset.assetType === 'real_photo' ? undefined : slide.asset.reasonCode,
+    }
+  })
+
   return {
     carouselCopy,
-    articleTitle: text(news.title) || slideDrafts[0]?.headline || 'News update',
+    articleTitle,
     articleSummary: text(news.summary),
     researchSourceCount: verifiedSources.length,
     resolvedRealImageCount,
@@ -760,6 +989,8 @@ export async function loadHtmlCarouselContext(
           (id): id is string => typeof id === 'string',
         )
       : [],
+    subjectRequirements,
+    semanticAssignments,
     input: {
       runId,
       contentOutputId: contentOutput.id,
@@ -844,7 +1075,19 @@ async function saveSlideUrls(
       error: context.imageMatch.error,
       analyses: context.imageMatch.analyses,
       scores: context.imageMatch.scores,
+      gate_results: context.imageMatch.gateResults,
     },
+    subject_requirements: context.subjectRequirements.map((requirement) => ({
+      position: requirement.position,
+      kind: requirement.kind,
+      protected_entities: requirement.protectedEntities,
+      requires_exact_event: requirement.requiresExactEvent,
+      event_label: requirement.eventLabel,
+      reason_codes: requirement.reasonCodes,
+    })),
+    // The durable per-position decision the PPTX and Canva exports replay. Written LAST in spirit:
+    // everything above explains it, this is the thing another surface actually acts on.
+    semantic_image_assignments: serializeCarouselSemanticAssignments(context.semanticAssignments),
     visual_search: {
       provider: context.visualSearch.provider,
       model: context.visualSearch.model,
@@ -855,6 +1098,7 @@ async function saveSlideUrls(
         page_url: candidate.pageUrl,
         page_title: candidate.pageTitle,
         image_url: candidate.imageUrl,
+        outlet: candidate.outlet,
         status: candidate.status,
       })),
     },
@@ -871,6 +1115,8 @@ async function saveSlideUrls(
       reason_codes: slide.asset.reasonCodes,
       rationale: slide.asset.rationale,
       matcher_model: slide.asset.matcherModel,
+      subject_gate: slide.asset.subjectGate,
+      reference_trace: slide.asset.referenceTrace,
       generation_model: slide.asset.generationModel,
       generation_prompt: slide.asset.generationPrompt,
       fell_back_from: slide.asset.fellBackFrom,

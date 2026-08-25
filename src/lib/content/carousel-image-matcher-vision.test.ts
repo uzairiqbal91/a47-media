@@ -31,6 +31,7 @@ describe('matchCarouselImages vision boundary', () => {
         visual_summary: 'Exterior of the Kuala Lumpur court complex',
         subjects: ['court building'],
         entities: ['Kuala Lumpur'],
+        depicts_identifiable_people: false,
         text_density: 0.02,
         editorial_photo: true,
         crop_suitability: 0.9,
@@ -57,6 +58,88 @@ describe('matchCarouselImages vision boundary', () => {
       rationale: 'The slide concerns the court ruling shown by the courthouse.',
     })
     expect(result.assignments[0].reasonCodes).toContain('same_event_match')
+  })
+
+  it('applies the subject gate and refuses a candidate showing a different person', async () => {
+    visionMock.mockResolvedValue(JSON.stringify({
+      candidates: [{
+        candidate_index: 0,
+        visual_summary: 'A politician at a lectern',
+        subjects: ['man at a lectern'],
+        entities: ['Rafizi Ramli'],
+        depicts_identifiable_people: true,
+        text_density: 0.02,
+        editorial_photo: true,
+        crop_suitability: 0.9,
+        slide_scores: [{
+          slide_position: 1,
+          semantic_relevance: 0.95,
+          entity_match: 0.9,
+          same_event: true,
+          rationale: 'Same story, different minister.',
+        }],
+      }],
+    }))
+
+    const result = await matchCarouselImages(
+      [{ position: 1, headline: 'Anthony Loke opens the terminal' }],
+      [{ id: 'wrong-person', imageUrl: 'https://cdn/wrong.jpg', sourceUrl: 'https://news/wrong' }],
+      [{
+        position: 1,
+        kind: 'named_person',
+        protectedEntities: ['Anthony Loke'],
+        storyEntities: ['Anthony Loke'],
+        requiresExactEvent: false,
+        reasonCodes: [],
+      }],
+    )
+
+    expect(result.status).toBe('matched')
+    // Scored highly and still refused: identity is a gate, not a term in the score.
+    expect(result.scores[0].totalScore).toBeGreaterThan(0.58)
+    expect(result.assignments).toEqual([])
+    expect(result.gateResults[0]).toMatchObject({
+      passed: false,
+      reasonCodes: ['depicts_different_person_than_named'],
+    })
+  })
+
+  it('keeps the identity gate on when the model omits the depiction flag', async () => {
+    visionMock.mockResolvedValue(JSON.stringify({
+      candidates: [{
+        candidate_index: 0,
+        visual_summary: 'A politician at a lectern',
+        subjects: ['man at a lectern'],
+        entities: ['Rafizi Ramli'],
+        text_density: 0.02,
+        editorial_photo: true,
+        crop_suitability: 0.9,
+        slide_scores: [{
+          slide_position: 1,
+          semantic_relevance: 0.95,
+          entity_match: 0.9,
+          same_event: true,
+          rationale: 'Same story, different minister.',
+        }],
+      }],
+    }))
+
+    const result = await matchCarouselImages(
+      [{ position: 1, headline: 'Anthony Loke opens the terminal' }],
+      [{ id: 'wrong-person', imageUrl: 'https://cdn/wrong.jpg', sourceUrl: 'https://news/wrong' }],
+      [{
+        position: 1,
+        kind: 'named_person',
+        protectedEntities: ['Anthony Loke'],
+        storyEntities: ['Anthony Loke'],
+        requiresExactEvent: false,
+        reasonCodes: [],
+      }],
+    )
+
+    expect(result.status).toBe('matched')
+    expect(result.analyses[0].depictsIdentifiablePeople).toBe(true)
+    expect(result.assignments).toEqual([])
   })
 
   it('names vision failure instead of fabricating semantic scores', async () => {
