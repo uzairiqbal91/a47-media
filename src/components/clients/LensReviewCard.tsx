@@ -15,6 +15,14 @@ import type { FindingOutcome } from '@/lib/clients/lens-review-decisions'
  * next to it. A list of twelve checkboxes gets bulk-accepted; one card at a time is what makes an
  * operator actually read the evidence before agreeing to overwrite their client's words.
  *
+ * ─── A review runs out-of-band, so the card WATCHES rather than assumes ───
+ *
+ * POST answers 202 the moment the workflow service accepts the job; the run row is written inside
+ * the workflow's first step. So a single reload after the 202 shows the PREVIOUS run, and a review
+ * that finishes minutes later never appears at all. The card polls while a run is in flight and
+ * while one has been accepted but not yet materialised, and says "Starting the review…" in between
+ * rather than leaving the operator with no evidence their click did anything.
+ *
  * ─── Advisory, and it must LOOK advisory (R24) ───
  *
  * Nothing here blocks promotion, and a failed review is rendered as a failed review — never as a
@@ -43,11 +51,27 @@ const SOURCE_LABEL: Record<string, string> = {
   interview_answers: 'What they said in the interview',
 }
 
+/**
+ * How often to re-read while a review is in flight, and how long to keep watching for one that has
+ * been accepted but whose row has not appeared yet.
+ *
+ * The POST answers 202 as soon as the workflow service ACCEPTS the job; the run row is inserted
+ * inside the workflow's first step, which has not executed at that point. A single reload after the
+ * 202 therefore fetches the PREVIOUS run — or "This Lens has not been reviewed yet" — and the
+ * operator sees no evidence their click did anything.
+ */
+const POLL_MS = 4_000
+const AWAIT_START_MS = 60_000
+
 export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) {
   const [runs, setRuns] = useState<LensReviewRunRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [applyError, setApplyError] = useState<string | null>(null)
+  /** Set on a successful start; cleared once a new run shows up, or when the window lapses. */
+  const [awaitingStart, setAwaitingStart] = useState<{ priorRunId: string | null; until: number } | null>(
+    null,
+  )
 
   const load = useCallback(async () => {
     setError(null)
@@ -65,9 +89,35 @@ export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) 
     void load()
   }, [load])
 
+  const latest = runs?.[0] ?? null
+  const isRunning = latest?.status === 'running'
+
+  // Stop waiting once a run newer than the one on screen at click time appears.
+  useEffect(() => {
+    if (!awaitingStart) return
+    if (latest && latest.id !== awaitingStart.priorRunId) setAwaitingStart(null)
+  }, [awaitingStart, latest])
+
+  // Poll while a review is running, and while one has been accepted but not yet materialised.
+  // Without this a review that completes two minutes later stays as "Reading the Lens" until the
+  // operator happens to reload the page.
+  useEffect(() => {
+    const waiting = awaitingStart !== null
+    if (!isRunning && !waiting) return
+    const id = setInterval(() => {
+      if (awaitingStart && Date.now() > awaitingStart.until) {
+        setAwaitingStart(null)
+        return
+      }
+      void load()
+    }, POLL_MS)
+    return () => clearInterval(id)
+  }, [isRunning, awaitingStart, load])
+
   const startReview = async () => {
     setBusy(true)
     setApplyError(null)
+    const priorRunId = latest?.id ?? null
     try {
       const res = await fetch(`/api/clients/${workspaceId}/lens-review`, { method: 'POST' })
       const body = (await res.json().catch(() => ({}))) as { detail?: string }
@@ -75,13 +125,14 @@ export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) 
         setApplyError(body.detail ?? 'Could not start the review.')
         return
       }
+      // 202 means accepted, not started. Watch for the run row instead of reloading once and
+      // showing the previous review as though it were the new one.
+      setAwaitingStart({ priorRunId, until: Date.now() + AWAIT_START_MS })
       await load()
     } finally {
       setBusy(false)
     }
   }
-
-  const latest = runs?.[0] ?? null
 
   if (error) {
     return (
@@ -113,8 +164,13 @@ export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) 
             Suggestions only &mdash; nothing changes until you accept it.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void startReview()} disabled={busy}>
-          {busy ? (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void startReview()}
+          disabled={busy || isRunning || awaitingStart !== null}
+        >
+          {busy || isRunning || awaitingStart !== null ? (
             <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           ) : (
             <RefreshCw className="mr-2 h-3.5 w-3.5" aria-hidden="true" />
@@ -129,7 +185,12 @@ export function LensReviewCard({ workspaceId, onApplied }: LensReviewCardProps) 
         </p>
       ) : null}
 
-      {!latest ? (
+      {awaitingStart && (!latest || latest.id === awaitingStart.priorRunId) ? (
+        <p className="flex items-center gap-2 px-4 py-6 font-sans text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Starting the review&hellip;
+        </p>
+      ) : !latest ? (
         <p className="px-4 py-6 font-sans text-sm text-muted-foreground">
           This Lens has not been reviewed yet.
         </p>

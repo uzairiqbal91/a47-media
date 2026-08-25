@@ -164,10 +164,49 @@ describe('AE7 — accepting some of the findings', () => {
       .toBeTruthy()
   })
 
-  it('an undecided card is not applied', async () => {
+  it('an undecided card REFUSES the apply rather than silently discarding it', async () => {
+    // It used to answer `nothing_to_apply`, which stamps `walkthrough_finished_at` — and that stamp
+    // locks every card (`locked={Boolean(run.walkthroughFinishedAt)}`, and the decision route
+    // answers 409 `already_applied`). So finishing early did not merely skip the card, it made the
+    // whole review permanently undecidable.
+    const client = makeClient()
     mocks.getLensReviewRun.mockResolvedValue(run([finding({ outcome: null })]))
-    const r = await applyLensReview(makeClient(), PARAMS)
-    expect(r.status).toBe('nothing_to_apply')
+    const r = await applyLensReview(client, PARAMS)
+    expect(r.status).toBe('undecided_findings')
+    expect(r.status === 'undecided_findings' && r.undecided).toBe(1)
+    expect(client.ops).toEqual([])
+  })
+
+  it('a review that is still RUNNING cannot close its own walk-through', async () => {
+    // The workflow inserts findings after the run row exists. Applying in that window used to take
+    // the empty-rewrites branch and lock a review whose cards had not been written yet.
+    const client = makeClient()
+    mocks.getLensReviewRun.mockResolvedValue(run([], { status: 'running' }))
+    const r = await applyLensReview(client, PARAMS)
+    expect(r.status).toBe('run_not_finished')
+    expect(r.status === 'run_not_finished' && r.runStatus).toBe('running')
+    expect(client.ops).toEqual([])
+  })
+
+  it('a FAILED review is not "nothing to apply" — that reads as a clean review', async () => {
+    const client = makeClient()
+    mocks.getLensReviewRun.mockResolvedValue(run([], { status: 'failed' }))
+    const r = await applyLensReview(client, PARAMS)
+    expect(r.status).toBe('run_not_finished')
+    expect(client.ops).toEqual([])
+  })
+
+  it('an already-finished walk-through is refused rather than re-stamped', async () => {
+    const client = makeClient()
+    mocks.getLensReviewRun.mockResolvedValue(
+      run([finding({ outcome: 'rejected' })], {
+        walkthroughFinishedAt: '2026-08-25T01:00:00Z',
+        appliedLensVersionId: 'lv-9',
+      }),
+    )
+    const r = await applyLensReview(client, PARAMS)
+    expect(r.status).toBe('already_finished')
+    expect(client.ops).toEqual([])
   })
 })
 

@@ -23,12 +23,13 @@ import {
  * disagrees with the agent about what the agent reads is worse than having neither. There is a test
  * asserting the payload deep-equals the resolver's output for exactly this reason.
  *
- * ─── The three per-piece answers ───
+ * ─── The per-piece answers ───
  *
- * A piece with no record gets `recorded: false` plus a REASON. The route does not guess between
- * them; it reports `pre_recorder` when the run predates the recorder's first record for this
- * workspace, and the UI renders the wording. Collapsing "not recorded because this feature did not
- * exist" into a blank panel is the lie AE9 exists to prevent.
+ * A piece with no record gets `recorded: false` plus a REASON, and the reason is DERIVED by
+ * `resolvePieceWriterInputs` from the run's age against this workspace's earliest record — this
+ * route does not guess it. A failed READ is a 500, not a "not recorded": answering `pre_recorder`
+ * for a query that errored tells the operator a false story about the feature's history, which is
+ * the same class of confident-blank AE9 exists to prevent.
  *
  * STAFF-ONLY, same gate as the sibling routes.
  *
@@ -65,13 +66,23 @@ export async function GET(request: NextRequest, { params }: Params) {
       if (!UUID_RE.test(runId)) {
         return NextResponse.json({ error: 'invalid_run_id' }, { status: 400 })
       }
-      const record = await resolvePieceWriterInputs(session.client, runId)
-      if (record) {
-        return NextResponse.json({ recorded: true, record })
+      const lookup = await resolvePieceWriterInputs(session.client, workspaceId, runId)
+      if (lookup.outcome === 'found') {
+        return NextResponse.json({ recorded: true, record: lookup.record })
       }
-      // No record. The UI decides the wording from `reason`; this route never fabricates inputs for
-      // a piece that recorded none (AE9).
-      return NextResponse.json({ recorded: false, reason: 'pre_recorder' })
+      if (lookup.outcome === 'read_failed') {
+        console.error('[writer-inputs] per-piece read failed', { workspaceId, runId, error: lookup.error })
+        return NextResponse.json(
+          {
+            error: 'resolve_failed',
+            detail: 'Could not read what fed this piece. This is a read failure, not an empty record.',
+          },
+          { status: 500 },
+        )
+      }
+      // No record, with the reason the resolver derived. This route never fabricates inputs for a
+      // piece that recorded none, and never fabricates a reason either (AE9).
+      return NextResponse.json({ recorded: false, reason: lookup.reason })
     }
 
     const standing = await resolveStandingWriterInputs(session.client, workspaceId, user.id)

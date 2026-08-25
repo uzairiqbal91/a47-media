@@ -101,6 +101,41 @@ export async function getLensReviewRun(
   return data ? mapRun(data as unknown as RawRun) : null
 }
 
+/**
+ * Is a review already in flight for this lens?
+ *
+ * The one-running-per-lens unique index makes a second `runLensReview` return `already_running` and
+ * review nothing — but that happens INSIDE the workflow, long after the route has answered 202
+ * "started". Without this pre-check the operator is told a review began that never will.
+ *
+ * Advisory by nature: a run could start between this read and the enqueue. It closes the ordinary
+ * case (a human pressing the button twice), not a race.
+ */
+export async function findRunningLensReview(
+  client: SupabaseClient,
+  workspaceId: string,
+  lensId: string,
+): Promise<{ id: string; startedAt: string } | null> {
+  const { data, error } = await client
+    .from('lens_review_runs')
+    .select('id, started_at')
+    .eq('client_workspace_id', workspaceId)
+    .eq('lens_id', lensId)
+    .eq('status', 'running')
+    .order('started_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  // A failed read must not block a review the operator asked for. Log it and let the enqueue
+  // proceed; the unique index is still the real guard.
+  if (error) {
+    console.error('[lens-review] running-run check failed', { workspaceId, lensId, error: error.message })
+    return null
+  }
+  const row = data as { id?: string; started_at?: string } | null
+  return row?.id && row.started_at ? { id: row.id, startedAt: row.started_at } : null
+}
+
 interface RawFinding {
   id: string
   category: string

@@ -36,7 +36,23 @@ export type LanguageMenuInput = {
 }
 
 export type LanguageMenuResult =
-  | { ok: true; menu: string[] | null; main: string | null }
+  | {
+      ok: true
+      menu: string[] | null
+      main: string | null
+      /**
+       * Did the caller MENTION the language pair at all?
+       *
+       * `false` only when both keys were absent from the body — the caller is saving something else
+       * (a jurisdiction, an approver) and must leave the columns alone. `true` covers an explicit
+       * clear (`null`/`''`/`[]`), which DOES write NULL. Modelled on `normalizeWebsiteUrl`, and for
+       * the same reason: without the distinction, a Basics save that never mentioned languages
+       * silently wiped the client's whole language configuration, dropping the WRITE-IN directive
+       * from every future prompt with no error and no log. This route is the PERMANENT settings
+       * surface (R26), not a wizard step that always posts every field.
+       */
+      changed: boolean
+    }
   | { ok: false; error: string }
 
 /**
@@ -49,6 +65,12 @@ export type LanguageMenuResult =
  * of quiet substitution this plan exists to remove.
  */
 export function normalizeLanguageMenu(input: LanguageMenuInput): LanguageMenuResult {
+  // Neither key was sent: the caller is not touching languages. Distinct from "both cleared",
+  // which is an explicit decision and does write NULL below.
+  if (input.main === undefined && input.menu === undefined) {
+    return { ok: true, menu: null, main: null, changed: false }
+  }
+
   const rawMain = input.main === undefined ? null : input.main
   const rawMenu = input.menu === undefined ? null : input.menu
 
@@ -57,7 +79,7 @@ export function normalizeLanguageMenu(input: LanguageMenuInput): LanguageMenuRes
 
   // ─── The untouched-workspace state: both unset. Preserved deliberately (R4). ───
   if (clearedMain && (rawMenu === null || rawMenu.length === 0)) {
-    return { ok: true, menu: null, main: null }
+    return { ok: true, menu: null, main: null, changed: true }
   }
 
   if (rawMenu !== null && !Array.isArray(rawMenu)) {
@@ -96,7 +118,7 @@ export function normalizeLanguageMenu(input: LanguageMenuInput): LanguageMenuRes
   // Stable order: the CONTENT_LANGUAGES order, so a stored menu never churns on re-save (a
   // changing array would look like an edit to the writer-inputs panel's saved-at stamp).
   const menu = CONTENT_LANGUAGES.map((l) => l.value).filter((code) => seen.has(code))
-  return { ok: true, menu, main: mainTrimmed }
+  return { ok: true, menu, main: mainTrimmed, changed: true }
 }
 
 /**

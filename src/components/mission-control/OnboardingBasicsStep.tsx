@@ -99,25 +99,32 @@ export function OnboardingBasicsStep({
    */
   const toggleLanguage = useCallback(
     (code: string) => {
-      setMenu((current) => {
-        const has = current.includes(code)
-        if (has && code === ALWAYS_ALLOWED_LANGUAGE) return current
-        const next = has
-          ? current.filter((c) => c !== code)
+      // Computed OUTSIDE the updater, deliberately. A state updater must be pure: React is free to
+      // call it more than once and discard the result (StrictMode does so in development; a
+      // re-based or concurrent render can anywhere). The previous version called `setMainLanguage`
+      // from inside `setMenu`, so an extra invocation re-fired the main-language change against a
+      // menu snapshot that was then thrown away — leaving `mainLanguage` inconsistent with `menu`,
+      // which the server rejects with a 400 the operator cannot interpret.
+      const has = menu.includes(code)
+      if (has && code === ALWAYS_ALLOWED_LANGUAGE) return
+
+      setMenu(
+        has
+          ? menu.filter((c) => c !== code)
           : CONTENT_LANGUAGES.map((l) => l.value).filter(
-              (c) => current.includes(c) || c === code || c === ALWAYS_ALLOWED_LANGUAGE,
-            )
-        if (has) {
-          setMainLanguage((m) => (m === code ? ALWAYS_ALLOWED_LANGUAGE : m))
-        } else {
-          // First language selected — adopt it as main so the operator is not left with a menu and
-          // no main (which the server refuses).
-          setMainLanguage((m) => (m === NONE ? code : m))
-        }
-        return next
-      })
+              (c) => menu.includes(c) || c === code || c === ALWAYS_ALLOWED_LANGUAGE,
+            ),
+      )
+
+      if (has) {
+        if (mainLanguage === code) setMainLanguage(ALWAYS_ALLOWED_LANGUAGE)
+      } else if (mainLanguage === NONE) {
+        // First language selected — adopt it as main so the operator is not left with a menu and
+        // no main (which the server refuses).
+        setMainLanguage(code)
+      }
     },
-    [],
+    [menu, mainLanguage],
   )
 
   const clearLanguages = useCallback(() => {

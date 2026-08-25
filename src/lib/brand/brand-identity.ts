@@ -32,6 +32,7 @@ import {
   resolveApprovedLensVersion,
   type ApprovedLensVersion,
 } from '@/lib/lens/approved-lens'
+import { renderGuidelineGenerationMarkdown } from '@/lib/clients/editorial-guideline-generation-view'
 import { reportBrandVoiceFailure } from '@/lib/ops/report-brand-voice-failure'
 import { reportGuidelineNeverApproved } from '@/lib/ops/report-guideline-never-approved'
 import { firstOrSelf, type LensWithVersions, type BrandKitRow } from '@/lib/supabase/utils'
@@ -547,8 +548,41 @@ async function readApprovedEditorialGuideline(
   }
   const generation = row.rendered_generation_markdown
   // A post-U16 approval whose view is blank asserts no rules; it must never fall back to the full
-  // render. NULL remains the compatibility path for approvals created before the generation view.
-  const markdown = generation != null ? generation.trim() : row.rendered_markdown?.trim()
+  // render. NULL is the compatibility path for approvals created before the generation view — and
+  // it now COMPUTES the generation view from `json_payload` rather than serving
+  // `rendered_markdown`.
+  //
+  // ─── Why the raw-column fallback had to go (ENG-404 R18) ───
+  //
+  // `rendered_markdown` is the HUMAN review document. It renders every company fact, confirmed or
+  // not, with nothing but a ` [NEEDS CONFIRMATION]` suffix to mark the difference — correct for a
+  // person reading the document, catastrophic in a writer's prompt, where a suffix is not a filter.
+  // R18's whole point is that an unvalidated claim about a real client cannot reach the writer, and
+  // resting that on "no current row has a NULL generation render" made it an untested coupling: one
+  // row restored from a backup, one missed by the census, one future write path that sets only
+  // `rendered_markdown`, and unconfirmed claims are in the prompt. Recomputing the view instead
+  // makes the exclusion structural — §20 is not in `GENERATION_VIEW_FIELD_KEYS`, so it cannot
+  // appear. It also drops the §6 voice/style entries the same fallback used to smuggle in, which
+  // the paragraph above already calls a contradiction of the lens constraints block.
+  let markdown: string | undefined
+  if (generation != null) {
+    markdown = generation.trim()
+  } else {
+    try {
+      markdown = renderGuidelineGenerationMarkdown(
+        (row.json_payload ?? {}) as Parameters<typeof renderGuidelineGenerationMarkdown>[0],
+      ).trim()
+    } catch (err) {
+      // Falling back to `rendered_markdown` on a throw would reopen the hole this closes. No
+      // guideline is the safe answer; the alert makes it visible rather than quiet.
+      console.error('[brand-identity] generation view could not be computed for a legacy row', {
+        workspaceId,
+        versionId: row.id,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return { outcome: 'error', guideline: null, state: 'unknown' }
+    }
+  }
   if (!markdown) {
     // Nothing renders. WHY that is depends on approval, and the two answers are not the same fact:
     //

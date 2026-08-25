@@ -188,6 +188,8 @@ export async function POST(request: NextRequest, { params }: Params) {
         jsonPayloadPatch: attemptPatch,
         expectedVersion: expectedVersionResult.value,
         editSource: 'am_inline',
+        // Top-level trace key only; carried anyway so the parameter is never a guess at a call site.
+        actor: null,
       })
       if (traceSaved.status !== 'ok') {
         // Log so ops can see if the trace-save loses CAS frequently;
@@ -217,6 +219,8 @@ export async function POST(request: NextRequest, { params }: Params) {
       },
       expectedVersion: expectedVersionResult.value,
       editSource: 'am_inline',
+      // Top-level `question_set` only — no section field, so no confirmation can be stamped.
+      actor: null,
     })
 
     if (saved.status === 'not_found') {

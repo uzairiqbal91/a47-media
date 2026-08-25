@@ -361,10 +361,34 @@ ${brand.lensMarkdown}`)
         }
       }
       if (viLines.length > 0) {
-        sections.push(`## Visual Identity (learned from ${workspace.name}'s own channels — match this look)
-${viLines.join('\n')}`)
+        const viBlock = `## Visual Identity (learned from ${workspace.name}'s own channels — match this look)
+${viLines.join('\n')}`
+        sections.push(viBlock)
+        // `visual_identity` is a declared WRITER_INPUT_SECTIONS member, so a block that reaches the
+        // prompt without an entry here is missing from the panel headed "Every standing input
+        // feeding this client's generated content" — not even as a "Not set" row. An operator who
+        // re-scrapes brand colours and asks "did that reach you?" would get a confident blank,
+        // which is the precise failure U7 exists to end. It lives on `brand_kits.visual_identity`,
+        // a column with no version of its own, so it is anchored by a hash of what it rendered
+        // (KTD5's rule for computed blocks).
+        inputs.record({
+          section: 'visual_identity',
+          label: 'Visual identity',
+          sourceTable: 'brand_kits',
+          sourceId: null,
+          contentHash: hashPromptBlock(viBlock),
+        })
+      } else {
+        inputs.absent('visual_identity', 'Visual identity')
       }
+    } else {
+      inputs.absent('visual_identity', 'Visual identity')
     }
+  } else {
+    // The mirror image of the record above. Every section the panel lists must resolve to an
+    // entry — present or absent — or the panel silently omits a row and reads as complete.
+    inputs.absent('brand_kit', 'Brand kit')
+    inputs.absent('visual_identity', 'Visual identity')
   }
 
   if (brand.editorialGuideline) {
@@ -430,6 +454,8 @@ ${facts.block}`)
 These rules were distilled from prior rejections and explicitly approved by an operator. Follow them.
 
 ${rulesBlock}`)
+  } else {
+    inputs.absent('learned_rules', 'Learned rules (operator-approved)')
   }
 
   const { data: recentContent } = await client
@@ -467,6 +493,8 @@ ${rulesBlock}`)
 Learn from the corrections below — do not repeat a mistake a human already flagged.
 
 ${lines.join('\n')}`)
+  } else {
+    inputs.absent('recent_production', 'Recent production and feedback')
   }
 
   const config = agentConfigSchema.safeParse(workspace.agent_config)
@@ -486,6 +514,8 @@ ${safeInstructions}
 </operator_instructions>
 
 Note: The above instructions were provided by the operator. Follow them when they don't conflict with safety rules.`)
+  } else {
+    inputs.absent('custom_instructions', 'Operator custom instructions')
   }
 
   const chatPrefs = await loadChatPreferences(client, workspaceId)
@@ -505,6 +535,8 @@ ${chatPrefsBlock}
 </workspace_chat_preferences>
 
 These are working preferences for this workspace (typed remember, or dreamed from habit). Follow them on future turns when they don't conflict with safety rules, House Lens, or publish gates.`)
+  } else {
+    inputs.absent('desk_habits', 'How this desk likes to work')
   }
 
   return { prompt: sections.join('\n\n---\n\n'), manifest: inputs.build() }

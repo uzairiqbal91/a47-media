@@ -168,11 +168,30 @@ export async function POST(request: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'no_current_version' }, { status: 400 })
   }
 
+  // ─── ENG-404 U11 (R27, R30; KTD6) — who is confirming, from the VERIFIED session ───
+  //
+  // This is the route the company-fact Confirm and Edit buttons post through, and the confirmation
+  // record is the whole point of the field: it names the person who vouched for a factual claim
+  // about a real company. It therefore comes from `user.id` here, never from anything in the body —
+  // the saver stamps it and ignores any stamps the request carried.
+  //
+  // The display name is a nicety and its read is allowed to fail; the id is the record.
+  const { data: profile } = await session.client
+    .from('publishers')
+    .select('name, display_name')
+    .eq('id', user.id)
+    .maybeSingle()
+  const profileRow = profile as { name?: string | null; display_name?: string | null } | null
+
   const result = await saveGuidelineInPlace(session.client, {
     versionId: versionRow.id,
     jsonPayloadPatch: patchResult.value,
     expectedVersion: versionResult.value,
     editSource: sourceResult.value as EditSource,
+    actor: {
+      userId: user.id,
+      displayName: profileRow?.display_name?.trim() || profileRow?.name?.trim() || null,
+    },
   })
 
   if (result.status === 'not_found') {

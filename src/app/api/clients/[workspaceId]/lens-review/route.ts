@@ -6,7 +6,7 @@ import {
 } from '@/lib/workspace/staff-workspace-client'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
-import { listLensReviewRuns } from '@/lib/clients/lens-review-reader'
+import { findRunningLensReview, listLensReviewRuns } from '@/lib/clients/lens-review-reader'
 
 /**
  * ENG-404 U12 (R20, R25; KD12, KTD10) — on-demand Master Lens review, and the review history.
@@ -19,7 +19,10 @@ import { listLensReviewRuns } from '@/lib/clients/lens-review-reader'
  *   that reads as reassurance about live output while the live output follows something else.
  *
  *   The review is advisory (R24) and runs out-of-band, so this returns 202 with a run to watch,
- *   never a finding.
+ *   never a finding. The run row is inserted by the workflow, not here, so 202 means ACCEPTED —
+ *   the caller polls GET until the run appears.
+ *
+ *   409 `already_running` when one is in flight for this lens.
  *
  * GET → the review history for this workspace's Master Lens, findings included (feeds U13's card).
  *
@@ -77,6 +80,21 @@ export async function POST(_req: NextRequest, { params }: Params) {
     return NextResponse.json(
       { error: resolution.outcome === 'error' ? 'lens_read_failed' : 'no_master_lens' },
       { status: resolution.outcome === 'error' ? 500 : 400 },
+    )
+  }
+
+  // Say so rather than answering 202 "started". The one-running-per-lens unique index means the
+  // second run is refused inside the workflow, where the operator never sees it — so pressing
+  // Review twice used to report a review that would never happen.
+  const running = await findRunningLensReview(auth.session.client, workspaceId, lens.lensId)
+  if (running) {
+    return NextResponse.json(
+      {
+        error: 'already_running',
+        run_id: running.id,
+        detail: 'A review of this Lens is already running. Wait for it to finish.',
+      },
+      { status: 409 },
     )
   }
 

@@ -33,7 +33,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildAgentSystemPromptWithManifest } from './workspace-context'
-import type { WriterInputEntry, WriterInputManifest, WriterInputSection } from './writer-input-manifest'
+import type { WriterInputEntry, WriterInputManifest } from './writer-input-manifest'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { getCurrentLiveVersion } from '@/lib/clients/editorial-guideline-persistence'
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
@@ -259,32 +259,57 @@ async function countPendingFacts(client: SupabaseClient, workspaceId: string): P
 }
 
 /**
+ * Why a piece has no writer-input record. Never guessed — see `resolvePieceWriterInputs`.
+ *
+ *   - `pre_recorder`      — the run predates the recorder's first record for this workspace
+ *   - `recording_failed`  — the recorder was already recording here when this run happened, so a
+ *                           missing row means the write failed
+ *   - `unknown`           — nothing has ever been recorded for this workspace, or the run's own age
+ *                           could not be read. There is no evidence either way, and saying so is
+ *                           the honest answer
+ */
+export type MissingRecordReason = 'pre_recorder' | 'recording_failed' | 'unknown'
+
+/**
  * The per-piece view: what a given piece's generation actually recorded (R10).
  *
- * Three distinct answers, and collapsing any two of them is a lie the panel must not tell:
+ * Four distinct answers, and collapsing any two of them is a lie the panel must not tell:
  *
- *   - a record exists  → the inputs that fed it
- *   - no record, and the piece predates the recorder → "not recorded (generated before this feature)"
- *   - no record, and the piece is a format the recorder does not cover → "not recorded for this
- *     format (v1)"
+ *   - a record exists   → the inputs that fed it
+ *   - the read FAILED   → say the read failed. This is not "nothing was recorded"
+ *   - no record, and the piece predates the recorder → "generated before this feature"
+ *   - no record, and the recorder was live → "the recording failed for this piece"
  *
- * The caller supplies which of the last two applies, because only it knows the piece's format and
- * age; this function will not guess.
+ * The reason is DERIVED, from the run's age against this workspace's earliest record — it is not
+ * assumed. Answering `pre_recorder` for every absence (which is what the route used to do) tells an
+ * operator a false story about the feature's history for a piece generated yesterday, and hides a
+ * recorder that has silently stopped working.
  */
-export type PerPieceInputs =
-  | { recorded: true; record: LastGenerationRecord }
-  | { recorded: false; reason: 'pre_recorder' | 'format_not_covered' | 'recording_failed' }
+export type PieceWriterInputsLookup =
+  | { outcome: 'found'; record: LastGenerationRecord }
+  | { outcome: 'absent'; reason: MissingRecordReason }
+  | { outcome: 'read_failed'; error: string }
 
 export async function resolvePieceWriterInputs(
   client: SupabaseClient,
+  workspaceId: string,
   runId: string,
-): Promise<LastGenerationRecord | null> {
+): Promise<PieceWriterInputsLookup> {
   const { data, error } = await client
     .from('writer_input_records')
     .select('run_id, content_output_id, surface, entries, recorded_at')
     .eq('run_id', runId)
     .maybeSingle()
-  if (error || !data) return null
+
+  // A failed read and an absent row used to return the same `null`, and the route turned that null
+  // into "this piece was generated before we started recording inputs" — a claim about the
+  // feature's history made on the strength of a query that errored.
+  if (error) return { outcome: 'read_failed', error: error.message }
+
+  if (!data) {
+    return { outcome: 'absent', reason: await classifyMissingRecord(client, workspaceId, runId) }
+  }
+
   const row = data as {
     run_id: string
     content_output_id: string | null
@@ -293,27 +318,48 @@ export async function resolvePieceWriterInputs(
     recorded_at: string
   }
   return {
-    runId: row.run_id,
-    contentOutputId: row.content_output_id,
-    surface: row.surface,
-    recordedAt: row.recorded_at,
-    entries: Array.isArray(row.entries) ? row.entries : [],
+    outcome: 'found',
+    record: {
+      runId: row.run_id,
+      contentOutputId: row.content_output_id,
+      surface: row.surface,
+      recordedAt: row.recorded_at,
+      entries: Array.isArray(row.entries) ? row.entries : [],
+    },
   }
 }
 
-/** Section keys the panel renders in this order; unknown sections fall to the end. */
-export function sectionLabel(section: WriterInputSection): string {
-  const LABELS: Record<WriterInputSection, string> = {
-    language: 'Language settings',
-    house_lens: 'House Lens',
-    brand_kit: 'Brand kit',
-    visual_identity: 'Visual identity',
-    editorial_guideline: 'Editorial guideline',
-    learned_rules: 'Learned rules',
-    recent_production: 'Recent production and feedback',
-    custom_instructions: 'Operator custom instructions',
-    desk_habits: 'How this desk likes to work',
-    confirmed_facts: 'Confirmed company facts',
-  }
-  return LABELS[section] ?? section
+/**
+ * Was the recorder already recording for this workspace when this run happened?
+ *
+ * The comparison is against this workspace's OWN earliest record, not a global feature date: the
+ * recorder reached workspaces as their first piece was generated, and a hardcoded epoch would
+ * misreport every client onboarded after it. Any leg that cannot be read answers `unknown` rather
+ * than picking the reassuring branch.
+ */
+async function classifyMissingRecord(
+  client: SupabaseClient,
+  workspaceId: string,
+  runId: string,
+): Promise<MissingRecordReason> {
+  const [earliest, run] = await Promise.all([
+    client
+      .from('writer_input_records')
+      .select('recorded_at')
+      .eq('workspace_id', workspaceId)
+      .order('recorded_at', { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+    client.from('runs').select('created_at').eq('id', runId).maybeSingle(),
+  ])
+
+  const firstRecordedAt = (earliest.data as { recorded_at?: string } | null)?.recorded_at
+  const runCreatedAt = (run.data as { created_at?: string } | null)?.created_at
+  if (earliest.error || run.error || !firstRecordedAt || !runCreatedAt) return 'unknown'
+
+  const first = Date.parse(firstRecordedAt)
+  const created = Date.parse(runCreatedAt)
+  if (Number.isNaN(first) || Number.isNaN(created)) return 'unknown'
+
+  return created < first ? 'pre_recorder' : 'recording_failed'
 }

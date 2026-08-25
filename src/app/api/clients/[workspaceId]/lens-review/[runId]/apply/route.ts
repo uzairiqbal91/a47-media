@@ -15,6 +15,9 @@ import { applyLensReview } from '@/lib/clients/lens-review-apply'
  * neither loses the rules they agreed to. Nothing here touches `onboarding_status` or promotion.
  *
  * 200 → applied, or nothing to apply
+ * 409 → `run_not_finished` / `already_finished` / `undecided_findings` — the walk-through is not in
+ *       a state that can be applied. Refusals, not no-ops: the "nothing to apply" path stamps
+ *       `walkthrough_finished_at`, which LOCKS every card permanently.
  * 409 → `lens_changed` — the lens moved since the review ran; re-run the review (KTD10)
  * 422 → `invalid_result` / `passage_missing` — the accepted set cannot be applied; nothing written
  */
@@ -53,6 +56,37 @@ export async function POST(_req: NextRequest, { params }: Params) {
       return NextResponse.json({ status: 'nothing_to_apply', applied: 0 })
     case 'run_not_found':
       return NextResponse.json({ error: 'not_found' }, { status: 404 })
+    case 'run_not_finished':
+      return NextResponse.json(
+        {
+          error: 'run_not_finished',
+          run_status: result.runStatus,
+          detail:
+            result.runStatus === 'running'
+              ? 'This review is still reading the Lens. Wait for it to finish, then walk the cards.'
+              : 'This review did not finish, so there is nothing to apply. Run the review again.',
+        },
+        { status: 409 },
+      )
+    case 'already_finished':
+      return NextResponse.json(
+        {
+          error: 'already_finished',
+          detail: 'This review has already been finished. Run a new review to make further changes.',
+        },
+        { status: 409 },
+      )
+    case 'undecided_findings':
+      return NextResponse.json(
+        {
+          error: 'undecided_findings',
+          undecided: result.undecided,
+          detail:
+            `${result.undecided} suggestion${result.undecided === 1 ? ' is' : 's are'} still undecided. `
+            + 'Accept or reject each one before finishing — nothing was saved.',
+        },
+        { status: 409 },
+      )
     case 'lens_changed':
       return NextResponse.json(
         {

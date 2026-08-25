@@ -43,6 +43,10 @@ import {
  *
  * Body: `{ content_language?: string | null, content_languages?: string[] | null,
  *          website_url?: string | null, regulated: boolean, jurisdiction?: string, regulator?: string }`
+ *
+ * Every optional key follows absent-vs-cleared: OMIT it to leave the column alone, send `null` (or
+ * `''`/`[]`) to clear it. The language pair is one unit — omitting both leaves both columns as they
+ * are.
  * 200 → { ok: true, content_language, content_languages, website_url, regulated }
  * 400 → invalid body, or regulated without jurisdiction+regulator, or a compliance trigger message
  * 401 → unauthenticated · 403 → not staff / workspace missing
@@ -105,20 +109,30 @@ export async function POST(request: NextRequest, { params }: Params) {
 
   const regulated = body.regulated === true
 
-  const { error: langErr } = await session.client
-    .from('client_workspaces')
-    .update({
-      content_language: contentLanguage,
-      content_languages: contentLanguages,
-      ...(website.changed ? { website_url: website.url } : {}),
-    })
-    .eq('id', workspaceId)
-  if (langErr) {
-    console.error('[onboarding-basics] failed to save basics', {
-      workspaceId,
-      error: langErr.message,
-    })
-    return NextResponse.json({ error: 'Failed to save language' }, { status: 500 })
+  // Each of the three columns is written only when the caller MENTIONED it. R26 makes this the
+  // permanent settings surface, so a caller that posts `{regulated, jurisdiction}` alone — to add a
+  // compliance regime, say — must not thereby clear the client's languages or website. Writing
+  // `normalizeLanguageMenu`'s nulls unconditionally did exactly that: it dropped the WRITE-IN
+  // directive from every future prompt, with no error and no log.
+  const columnUpdate: Record<string, unknown> = {
+    ...(language.changed
+      ? { content_language: contentLanguage, content_languages: contentLanguages }
+      : {}),
+    ...(website.changed ? { website_url: website.url } : {}),
+  }
+
+  if (Object.keys(columnUpdate).length > 0) {
+    const { error: langErr } = await session.client
+      .from('client_workspaces')
+      .update(columnUpdate)
+      .eq('id', workspaceId)
+    if (langErr) {
+      console.error('[onboarding-basics] failed to save basics', {
+        workspaceId,
+        error: langErr.message,
+      })
+      return NextResponse.json({ error: 'Failed to save language' }, { status: 500 })
+    }
   }
 
   // ─── regulated → compliance_workspace_config ───
@@ -230,10 +244,14 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
   }
 
+  // Echo back only what this request actually wrote. The form re-seeds itself from this response
+  // (the server pins English into the menu and normalises its order), so reporting nulls for a pair
+  // the request never touched would make the form clear a menu the database still holds.
   return NextResponse.json({
     ok: true,
-    content_language: contentLanguage,
-    content_languages: contentLanguages,
+    ...(language.changed
+      ? { content_language: contentLanguage, content_languages: contentLanguages }
+      : {}),
     ...(website.changed ? { website_url: website.url } : {}),
     regulated,
     needsApprovers,

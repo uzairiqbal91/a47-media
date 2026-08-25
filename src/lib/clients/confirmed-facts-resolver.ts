@@ -57,7 +57,7 @@ export interface ResolvedFacts {
   rendered: number
   /** Facts still awaiting a human. The agent may LIST these; it can never confirm one (R30). */
   pendingCount: number
-  /** A stable hash input for the writer-inputs manifest — the rendered block itself. */
+  /** Which fields contributed at least one rendered fact, in `COMPANY_FACT_FIELDS` order. */
   renderedFor: CompanyFactFieldKey[]
 }
 

@@ -738,14 +738,27 @@ async function prepareInputFromArgs(
   // language throws here, before the run row exists, with the allowed list in the message.
   let language: string | undefined
   if (canQuery) {
-    const { data: workspace } = await client
+    const { data: workspace, error: workspaceError } = await client
       .from('client_workspaces')
       .select('content_language, content_languages')
       .eq('id', context.workspaceId)
       .maybeSingle()
+
+    // A failed read is NOT an empty language menu. Discarding the error and passing `{}` to the
+    // resolver collapses `allowedLanguages` to `['en']`, so an operator legitimately asking for a
+    // Malay piece on a Malay-menu client was told "Malay is not in this client's language menu" and
+    // sent to change a setting that was already correct. Report the read failure as a read failure.
+    if (workspaceError || !workspace) {
+      throw new Error(
+        "Could not read this client's language settings, so the language for this piece cannot be "
+        + 'decided. Nothing was generated. Tell the operator the read failed and offer to retry — '
+        + 'do NOT tell them to change their language settings.',
+      )
+    }
+
     const resolved = resolveGenerationLanguage({
       origin: 'chat',
-      workspace: (workspace ?? {}) as { content_language?: string | null; content_languages?: string[] | null },
+      workspace: workspace as { content_language?: string | null; content_languages?: string[] | null },
       requested: typeof args.language === 'string' ? args.language : null,
     })
     if (!resolved.ok) throw new Error(resolved.error)

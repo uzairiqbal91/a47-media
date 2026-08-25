@@ -78,6 +78,7 @@ describe('saveGuidelineInPlace — render guard is now FAIL-CLOSED (ENG-404 U9 /
       },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('render_failed')

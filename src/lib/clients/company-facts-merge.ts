@@ -53,7 +53,7 @@ export async function researchAndMergeCompanyFacts(
     { fields?: Record<string, { value?: unknown }> }
   >
 
-  const patchFields: Record<string, { value: unknown; marker: string }> = {}
+  const patchFields: Record<string, { value: unknown; marker?: string }> = {}
   let pending = 0
   let keptConfirmed = 0
 
@@ -69,7 +69,13 @@ export async function researchAndMergeCompanyFacts(
     patchFields[key] = {
       // Confirmed first, so human-vouched material stays at the top of the card.
       value: [...confirmed, ...fresh],
-      marker: FACT_NEEDS_VALIDATION,
+      // The field-level "needs validation" badge is set ONLY when this field actually ends up
+      // holding something pending. Stamping it on every sweep put a permanent badge on fields where
+      // every fact was already confirmed and the re-run found nothing new — training operators to
+      // ignore the badge, which is the same cry-wolf failure the panel's not_live /
+      // awaiting_first_use split was carefully designed to avoid. Omitted, the saver preserves
+      // whatever marker the field already carries.
+      ...(fresh.length > 0 ? { marker: FACT_NEEDS_VALIDATION } : {}),
     }
   }
 
@@ -84,6 +90,9 @@ export async function researchAndMergeCompanyFacts(
     expectedVersion: version.version,
     // 'system' — who is WRITING, never who vouched. Every fact still carries NEEDS_VALIDATION.
     editSource: 'system',
+    // No human is behind this write, and saying so is what makes it impossible for the research
+    // path to store a confirmed fact: the saver refuses a confirmation with a null actor.
+    actor: null,
   })
 
   if (saved.status !== 'ok') {

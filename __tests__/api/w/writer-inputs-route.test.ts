@@ -108,18 +108,44 @@ describe('GET writer-inputs — per-piece view (R10 / AE9)', () => {
       recordedAt: '2026-08-02T00:00:00Z',
       entries: [{ section: 'house_lens', label: 'House Lens', present: true }],
     }
-    vi.mocked(resolvePieceWriterInputs).mockResolvedValue(record as never)
+    vi.mocked(resolvePieceWriterInputs).mockResolvedValue({ outcome: 'found', record } as never)
     const res = await GET(req(`?runId=${RUN}`), PARAMS)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ recorded: true, record })
   })
 
   it('AE9 — a piece generated before the recorder shows an explicit not-recorded state', async () => {
-    vi.mocked(resolvePieceWriterInputs).mockResolvedValue(null)
+    vi.mocked(resolvePieceWriterInputs).mockResolvedValue({
+      outcome: 'absent',
+      reason: 'pre_recorder',
+    } as never)
     const res = await GET(req(`?runId=${RUN}`), PARAMS)
     expect(res.status).toBe(200)
     // Explicitly NOT an empty entries array — that would read as "this piece used nothing".
     expect(await res.json()).toEqual({ recorded: false, reason: 'pre_recorder' })
+  })
+
+  it("passes the resolver's reason through instead of always answering pre_recorder", async () => {
+    // The route used to hardcode `pre_recorder` for every absence, telling an operator a piece
+    // generated yesterday predated a feature that was already running when it was made.
+    vi.mocked(resolvePieceWriterInputs).mockResolvedValue({
+      outcome: 'absent',
+      reason: 'recording_failed',
+    } as never)
+    const res = await GET(req(`?runId=${RUN}`), PARAMS)
+    expect(await res.json()).toEqual({ recorded: false, reason: 'recording_failed' })
+  })
+
+  it('a FAILED read is a 500, not a not-recorded answer', async () => {
+    // The lie AE9 exists to prevent: reporting a claim about the feature's history on the strength
+    // of a query that errored.
+    vi.mocked(resolvePieceWriterInputs).mockResolvedValue({
+      outcome: 'read_failed',
+      error: 'connection reset',
+    } as never)
+    const res = await GET(req(`?runId=${RUN}`), PARAMS)
+    expect(res.status).toBe(500)
+    expect((await res.json()).error).toBe('resolve_failed')
   })
 
   it('rejects a malformed run id rather than interpolating it', async () => {

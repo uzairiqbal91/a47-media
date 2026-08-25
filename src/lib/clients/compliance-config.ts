@@ -125,6 +125,17 @@ export async function saveComplianceConfig(
   input: ComplianceConfig,
   grantedBy: string,
 ): Promise<ComplianceConfig> {
+  // ENG-404 U4 — the display pair travels WITH the key it describes, in the same write, so the two
+  // cannot drift into showing one regime's name over another's rules. Clearing the jurisdiction
+  // clears the names.
+  //
+  // READ-MERGE-WRITE, not overwrite. `settings` is a general-purpose `jsonb NOT NULL DEFAULT '{}'`
+  // bag, not a jurisdiction-display column: writing a fresh object here would delete every other
+  // key the moment any feature (or an ops script) stores one, and the old code additionally reset
+  // the whole bag to `{}` on every un-regulate save. Only `jurisdiction_display` is this function's
+  // to set or remove.
+  const settingsPatch = await mergeJurisdictionDisplay(client, workspaceId, input)
+
   // The config row is keyed by workspace, so a plain (non-partial) primary key backs it and
   // an upsert is safe here.
   const { error: configError } = await client.from('compliance_workspace_config').upsert(
@@ -134,16 +145,7 @@ export async function saveComplianceConfig(
       regulator: input.regulator || null,
       data_residency_region: input.dataResidencyRegion || null,
       brand_pack_ready: input.brandPackReady,
-      // ENG-404 U4 — the display pair travels WITH the key it describes, in the same write, so the
-      // two cannot drift into showing one regime's name over another's rules. Clearing the
-      // jurisdiction clears the names.
-      ...(input.jurisdictionDisplay !== undefined || !input.jurisdiction
-        ? {
-            settings: input.jurisdiction && input.jurisdictionDisplay
-              ? { jurisdiction_display: input.jurisdictionDisplay }
-              : {},
-          }
-        : {}),
+      ...settingsPatch,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'client_workspace_id' },
@@ -158,6 +160,41 @@ export async function saveComplianceConfig(
   await reconcileApprovers(client, workspaceId, input.approvers, grantedBy)
 
   return loadComplianceConfig(client, workspaceId)
+}
+
+/**
+ * The `settings` value to write, or `{}` to leave the column untouched.
+ *
+ * Three cases, and only the middle one is a decision this function is allowed to make:
+ *   - the caller did not mention the display pair AND a jurisdiction is set → write nothing, so a
+ *     save that only touched approvers cannot disturb the stored names;
+ *   - a jurisdiction and a display pair → set `jurisdiction_display`, leaving every other key;
+ *   - the jurisdiction is being cleared, or the pair is explicitly null → REMOVE
+ *     `jurisdiction_display`, again leaving every other key.
+ */
+async function mergeJurisdictionDisplay(
+  client: SupabaseClient,
+  workspaceId: string,
+  input: ComplianceConfig,
+): Promise<{ settings?: Record<string, unknown> }> {
+  const touchesDisplay = input.jurisdictionDisplay !== undefined || !input.jurisdiction
+  if (!touchesDisplay) return {}
+
+  const { data } = await client
+    .from('compliance_workspace_config')
+    .select('settings')
+    .eq('client_workspace_id', workspaceId)
+    .maybeSingle()
+
+  const existing = (data as { settings?: Record<string, unknown> | null } | null)?.settings
+  const next: Record<string, unknown> = existing && typeof existing === 'object' ? { ...existing } : {}
+
+  if (input.jurisdiction && input.jurisdictionDisplay) {
+    next.jurisdiction_display = input.jurisdictionDisplay
+  } else {
+    delete next.jurisdiction_display
+  }
+  return { settings: next }
 }
 
 /**

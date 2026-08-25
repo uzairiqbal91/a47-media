@@ -13,7 +13,7 @@ import {
   pendingFacts,
   confirmFact,
   editFact,
-  deleteFact,
+  reconcileFactStamps,
   isCompanyFact,
   FACT_CONFIRMED,
   FACT_NEEDS_VALIDATION,
@@ -154,10 +154,101 @@ describe('confirm, edit, delete (R27)', () => {
   })
 
   it('deleting removes the fact from the writer immediately', () => {
+    // Deletion IS omission: the editor sends the field back without the fact, and the reconciler —
+    // the one production write path — stores exactly what it was sent.
     const facts = confirmFact([fact()], 'f-1', ACTOR, NOW)
     expect(resolveConfirmedFacts(payloadWith(facts)).block).not.toBeNull()
-    const after = deleteFact(facts, 'f-1')
+    const after = reconcileFactStamps(facts, [], ACTOR, NOW)
+    expect(after).toEqual([])
     expect(resolveConfirmedFacts(payloadWith(after)).block).toBeNull()
+  })
+})
+
+describe('reconcileFactStamps — the confirmation record is written SERVER-side (R27, KTD6)', () => {
+  const LATER = '2026-08-26T09:00:00.000Z'
+  const OTHER = { userId: 'u-2', displayName: 'Amna' }
+
+  it('stamps who and when when a fact is newly confirmed', () => {
+    // Before this existed the client's `{...f, marker: 'confirmed by AM'}` was stored verbatim, so
+    // nothing ever recorded who vouched for a claim about a real company.
+    const [f] = reconcileFactStamps([fact()], [fact({ marker: FACT_CONFIRMED })], ACTOR, NOW)
+    expect(f.marker).toBe(FACT_CONFIRMED)
+    expect(f.confirmedBy).toBe('u-1')
+    expect(f.confirmedByName).toBe('Andre Teow')
+    expect(f.confirmedAt).toBe(NOW)
+  })
+
+  it('DISCARDS stamps the client sent — they are the audit record, not an input', () => {
+    const forged = fact({
+      marker: FACT_CONFIRMED,
+      confirmedBy: 'someone-else',
+      confirmedByName: 'Not Me',
+      confirmedAt: '2020-01-01T00:00:00.000Z',
+    })
+    const [f] = reconcileFactStamps([fact()], [forged], ACTOR, NOW)
+    expect(f.confirmedBy).toBe('u-1')
+    expect(f.confirmedByName).toBe('Andre Teow')
+    expect(f.confirmedAt).toBe(NOW)
+  })
+
+  it('carries an existing confirmation forward rather than re-attributing it', () => {
+    // Re-saving the field for any reason must not move a colleague's confirmation onto whoever
+    // touched the form next.
+    const stored = confirmFact([fact()], 'f-1', ACTOR, NOW)
+    const [f] = reconcileFactStamps(stored, stored, OTHER, LATER)
+    expect(f.confirmedBy).toBe('u-1')
+    expect(f.confirmedAt).toBe(NOW)
+  })
+
+  it('an edit re-confirms in the editor’s own words, with a fresh stamp (R27)', () => {
+    const stored = confirmFact([fact()], 'f-1', ACTOR, NOW)
+    const edited = [{ ...stored[0], value: 'Founded in Dubai in 2018.' }]
+    const [f] = reconcileFactStamps(stored, edited, OTHER, LATER)
+    expect(f.value).toBe('Founded in Dubai in 2018.')
+    expect(f.confirmedBy).toBe('u-2')
+    expect(f.confirmedAt).toBe(LATER)
+    expect(f.editedByHuman).toBe(true)
+  })
+
+  it('REFUSES a confirmation with no human behind it, and stores it pending', () => {
+    // The research merge writes with a null actor. If a confirmed marker survived that, the machine
+    // could manufacture the very approval the marker exists to record.
+    const [f] = reconcileFactStamps([fact()], [fact({ marker: FACT_CONFIRMED })], null, NOW)
+    expect(f.marker).toBe(FACT_NEEDS_VALIDATION)
+    expect(f.confirmedBy).toBeUndefined()
+  })
+
+  it('clears stamps from a fact that is (still) pending', () => {
+    const [f] = reconcileFactStamps(
+      [],
+      [fact({ marker: FACT_NEEDS_VALIDATION, confirmedBy: 'ghost', confirmedAt: NOW })],
+      ACTOR,
+      NOW,
+    )
+    expect(f.marker).toBe(FACT_NEEDS_VALIDATION)
+    expect(f.confirmedBy).toBeUndefined()
+    expect(f.confirmedAt).toBeUndefined()
+  })
+
+  it('confirming one fact leaves its neighbours pending', () => {
+    const stored = [fact({ id: 'a' }), fact({ id: 'b' }), fact({ id: 'c' })]
+    const incoming = stored.map((f) => (f.id === 'b' ? { ...f, marker: FACT_CONFIRMED } : f))
+    const after = reconcileFactStamps(stored, incoming, ACTOR, NOW)
+    expect(confirmedFacts(after).map((f) => f.id)).toEqual(['b'])
+    expect(pendingFacts(after)).toHaveLength(2)
+  })
+
+  it('gives the prompt block a real ordering key — the cap is no longer arbitrary', () => {
+    // `byNewestConfirmation` compared undefined against undefined for every pair while nothing
+    // wrote `confirmedAt`, so which facts survived the cap was decided by iteration order.
+    const stored = [fact({ id: 'a' }), fact({ id: 'b' })]
+    const after = reconcileFactStamps(
+      stored,
+      stored.map((f) => ({ ...f, marker: FACT_CONFIRMED })),
+      ACTOR,
+      NOW,
+    )
+    expect(after.every((f) => typeof f.confirmedAt === 'string')).toBe(true)
   })
 })
 

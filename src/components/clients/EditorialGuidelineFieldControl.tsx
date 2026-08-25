@@ -422,8 +422,10 @@ function MultiStringListControl({
  * already expressible by deleting it, and a third state would need a meaning at every reader.
  *
  * Mutations go through `onChange` and are re-validated SERVER-side; this component is an affordance,
- * not the gate. The confirming actor and timestamp are stamped from the verified session there,
- * never from anything this component sends.
+ * not the gate. The confirming actor and timestamp are stamped from the verified session there
+ * (`reconcileFactStamps`, called by `saveGuidelineInPlace`), never from anything this component
+ * sends — every stamp field in the outgoing payload is discarded before storage. So this component
+ * sends the MARKER and, for an edit, the words; nothing else about a confirmation is its to author.
  */
 function FactListControl({
   fieldId,
@@ -474,12 +476,15 @@ function FactListControl({
                     type="button"
                     className="rounded-sm bg-foreground px-2 py-1 font-sans text-xs text-background"
                     onClick={() => {
-                      // An edit re-confirms with the OPERATOR's wording (R27). The server stamps
-                      // who and when; this only carries the words.
+                      // An edit re-confirms with the OPERATOR's wording (R27). This carries the
+                      // words and the marker ONLY — `confirmedBy`, `confirmedAt`,
+                      // `confirmedByName` and `editedByHuman` are stripped and recomputed by
+                      // `reconcileFactStamps` in the saver from the verified session, so the
+                      // "confirmed by …" line appears once the save round-trips, not before.
                       onChange(
                         facts.map((f) =>
                           f.id === fact.id
-                            ? { ...f, value: draft.trim(), marker: FACT_CONFIRMED, editedByHuman: true }
+                            ? { ...f, value: draft.trim(), marker: FACT_CONFIRMED }
                             : f,
                         ),
                       )

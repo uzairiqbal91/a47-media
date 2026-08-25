@@ -119,7 +119,12 @@ export function JurisdictionPairPicker({
     <div className="space-y-4">
       <div>
         <Label className="font-sans text-sm mb-1.5 block">Country</Label>
-        <Select value={country} onValueChange={handleCountry} disabled={disabled || nothingApproved}>
+        {/* Never disabled on `nothingApproved`. "Not regulated" is always a legitimate choice, and
+            it is the ONLY way to clear a stored jurisdiction that is no longer selectable — the
+            exact state a workspace is in when its rulebook was superseded, un-approved, or was
+            free text to begin with. Disabling the whole control there left that client unable to
+            save anything on this page. The notice below still explains why the list is empty. */}
+        <Select value={country} onValueChange={handleCountry} disabled={disabled}>
           <SelectTrigger className="max-w-sm">
             <SelectValue placeholder={countries === null ? 'Loading…' : 'Select a country'} />
           </SelectTrigger>

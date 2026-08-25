@@ -17,6 +17,13 @@
  * enforces this at the database, under a lock; the check here is what turns it into a sentence an
  * operator can act on rather than a 409.
  *
+ * ─── What it refuses before it writes anything ───
+ *
+ * A run that is not `completed`, one whose walk-through is already finished, and one with
+ * undecided cards. All three are refusals rather than no-ops because the "nothing to apply" path
+ * stamps `walkthrough_finished_at`, and that stamp LOCKS every card: a review closed while its
+ * workflow was still inserting findings can never be decided or applied again.
+ *
  * ─── What this does NOT touch ───
  *
  * `onboarding_status`, and promotion. The RPC carries `is_definitive` across from the replaced
@@ -44,6 +51,15 @@ export type ApplyLensReviewResult =
   /** The lens moved since the review ran. Nothing written; the operator re-runs the review. */
   | { status: 'lens_changed'; currentVersion: number | null }
   | { status: 'run_not_found' }
+  /**
+   * The run is not `completed`, so its findings are not all in yet — or it failed and there are
+   * none. Nothing written, and crucially the walk-through is NOT closed.
+   */
+  | { status: 'run_not_finished'; runStatus: 'running' | 'failed' }
+  /** Cards are still undecided. Nothing written; the operator finishes the walk-through first. */
+  | { status: 'undecided_findings'; undecided: number }
+  /** The walk-through was already finished. Nothing written; the earlier apply stands. */
+  | { status: 'already_finished'; appliedLensVersionId: string | null }
   /** A quote the operator accepted is no longer in the lens text. Nothing written. */
   | { status: 'passage_missing'; findingId: string }
   /**
@@ -149,6 +165,32 @@ export async function applyLensReview(
 ): Promise<ApplyLensReviewResult> {
   const run = await getLensReviewRun(client, params.workspaceId, params.runId)
   if (!run) return { status: 'run_not_found' }
+
+  // ─── Three states this must refuse BEFORE the empty-rewrites branch below ───
+  //
+  // That branch stamps `walkthrough_finished_at`, and the card renders every finding
+  // `locked={Boolean(run.walkthroughFinishedAt)}` while `recordFindingDecision` answers 409
+  // `already_applied` for all of them. So closing a walk-through too early does not merely return
+  // the wrong status — it makes the review permanently undecidable and un-appliable, with a new
+  // review the only way out.
+  //
+  //   1. A run still `running` has no findings YET. It would take the empty branch, close itself,
+  //      and the workflow would then insert findings nobody can ever act on. The only thing
+  //      standing between an operator and that was a client-side `disabled` attribute.
+  //   2. A `failed` run has no findings and never will. "Nothing to apply" reads as a clean
+  //      review; it was not one.
+  //   3. Undecided cards mean the operator has not finished. Applying now silently discards every
+  //      card they had not reached.
+  if (run.status !== 'completed') {
+    return { status: 'run_not_finished', runStatus: run.status }
+  }
+  if (run.walkthroughFinishedAt) {
+    return { status: 'already_finished', appliedLensVersionId: run.appliedLensVersionId }
+  }
+  const undecided = run.findings.filter((f) => !f.outcome).length
+  if (undecided > 0) {
+    return { status: 'undecided_findings', undecided }
+  }
 
   const rewrites = rewritesToApply(run.findings)
 

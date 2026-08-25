@@ -7,6 +7,7 @@ import {
 import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
 import { renderGuidelineGenerationMarkdown } from './editorial-guideline-generation-view'
 import { SLOP_FILTER_PAYLOAD_KEY, parseDeclaration } from '@/lib/content/slop/lens-exemptions'
+import { isCompanyFactField, reconcileFactStamps, type FactActor } from './company-facts'
 import type {
   DroppedPatchKey,
   EditorialGuidelineFieldValueWithMarker,
@@ -135,6 +136,18 @@ export interface SaveGuidelineInPlaceParams {
   jsonPayloadPatch: Partial<EditorialGuidelinePayload>
   expectedVersion: number
   editSource: EditSource
+  /**
+   * ENG-404 U11 (R27, R30; KTD6) — who is behind this write, from the caller's VERIFIED session.
+   *
+   * REQUIRED, and `null` is a statement rather than an omission: it means no human is vouching for
+   * anything in this patch (the research merge writes as `null`). A company fact arriving with the
+   * confirmed marker is stamped with this actor, or refused when there is none — the record of who
+   * vouched for a claim about a real company is written HERE, never taken from the request body.
+   *
+   * Not optional-with-a-default on purpose: an optional param that production omits and tests stub
+   * is a feature the suite measures and the product does not have.
+   */
+  actor: FactActor
 }
 
 /** Lookup map from field_key → FieldDescriptor for fast §13 detection. */
@@ -286,11 +299,30 @@ function extractPatchedFields(
   return { patched: out, droppedKeys: dropped }
 }
 
+/**
+ * Markers a `system` write may set on a field.
+ *
+ * The two confirmation markers are excluded by name: they mean a person vouched, and nothing
+ * running without a person may assert one.
+ */
+const SYSTEM_DECLARABLE_MARKERS: ReadonlySet<string> = new Set<StatusMarker>([
+  'INFERRED',
+  'INFERRED_NEEDS_VALIDATION',
+  'DEFAULT_APPLIED',
+  'NEEDS_INTERVIEW',
+])
+
+function isSystemDeclarableMarker(marker: string): marker is StatusMarker {
+  return SYSTEM_DECLARABLE_MARKERS.has(marker)
+}
+
 export async function saveGuidelineInPlace(
   client: SupabaseClient,
   params: SaveGuidelineInPlaceParams,
 ): Promise<SaveGuidelineResult> {
-  const { versionId, jsonPayloadPatch, expectedVersion, editSource } = params
+  const { versionId, jsonPayloadPatch, expectedVersion, editSource, actor } = params
+  // One timestamp for the whole save, so two facts confirmed in the same click sort together.
+  const confirmedAt = new Date().toISOString()
 
   // ─── §13 guard: AM/extractor sources may never touch a needs_tech field ───
   // §13 (CMS / social credentials) is permanently NEEDS_TECH per R23. The
@@ -468,12 +500,32 @@ export async function saveGuidelineInPlace(
 
       // For `'system'` writes, transitionSource is null — preserve the
       // existing marker rather than claiming AM/interview confirmation.
+      //
+      // ─── Except when a system write STATES the marker (ENG-404 U10) ───
+      //
+      // `patchedMarker` was extracted and then read by nothing, so a system writer's declared
+      // marker was silently discarded: the company-facts research merge asked for
+      // `INFERRED_NEEDS_VALIDATION` on every sweep and got whatever the field already had. It is
+      // honoured here for `system` only — `edit_source: 'system'` is rejected at every API route,
+      // so no client can reach this — and NEVER for a confirmation marker, because a machine write
+      // may not claim that a human vouched for anything.
+      const declaredMarker =
+        transitionSource === null && p.patchedMarker && isSystemDeclarableMarker(p.patchedMarker)
+          ? p.patchedMarker
+          : null
       const newMarker = transitionSource
         ? transitionMarkerOnEdit(currentMarker, transitionSource)
-        : currentMarker
+        : (declaredMarker ?? currentMarker)
+
+      // ENG-404 U11 (R27) — a company-fact list is never stored as the client sent it. The
+      // confirmation stamps are the audit record of who vouched for a claim about a real company,
+      // so they are computed here against what is already stored, from the verified actor.
+      const newValue = isCompanyFactField(p.fieldKey)
+        ? reconcileFactStamps(fieldCurrent?.value, p.newValue, actor, confirmedAt)
+        : p.newValue
 
       const newFieldValue: EditorialGuidelineFieldValueWithMarker = {
-        value: p.newValue,
+        value: newValue,
         marker: newMarker,
       }
 

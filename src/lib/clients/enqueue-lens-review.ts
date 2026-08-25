@@ -28,15 +28,20 @@ export async function enqueueLensReview(input: {
   lensVersionId: string
   trigger: 'auto' | 'on_demand'
 }): Promise<{ started: boolean }> {
+  // The handle is captured so the timer can be CLEARED. `Promise.race` does not cancel its losers:
+  // a fast enqueue (the normal case, milliseconds) otherwise left a 10-second timer armed, holding
+  // the invocation's event loop non-empty long after the response — and the on-demand route awaits
+  // this inside the request — with an unhandled rejection at the end of it.
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
       start(lensReviewWorkflow, [input]),
-      new Promise((_, reject) =>
-        setTimeout(
+      new Promise((_, reject) => {
+        timer = setTimeout(
           () => reject(new Error(`workflow service did not accept the job within ${ENQUEUE_TIMEOUT_MS}ms`)),
           ENQUEUE_TIMEOUT_MS,
-        ),
-      ),
+        )
+      }),
     ])
     return { started: true }
   } catch (err) {
@@ -46,5 +51,7 @@ export async function enqueueLensReview(input: {
       error: err instanceof Error ? err.message : String(err),
     })
     return { started: false }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }

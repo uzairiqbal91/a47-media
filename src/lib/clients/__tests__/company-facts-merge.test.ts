@@ -106,14 +106,37 @@ describe('researchAndMergeCompanyFacts', () => {
 
   it('cannot produce a confirmed fact (KD8)', async () => {
     await researchAndMergeCompanyFacts(client, PARAMS)
-    const patch = mocks.saveGuidelineInPlace.mock.calls[0][1].jsonPayloadPatch
-    const fields = patch.sections.section_20.fields as Record<string, { value: unknown[]; marker: string }>
+    const call = mocks.saveGuidelineInPlace.mock.calls[0][1]
+    const patch = call.jsonPayloadPatch
+    const fields = patch.sections.section_20.fields as Record<
+      string,
+      { value: unknown[]; marker?: string }
+    >
     for (const field of Object.values(fields)) {
-      expect(field.marker).toBe(FACT_NEEDS_VALIDATION)
+      expect(field.marker).not.toBe(FACT_CONFIRMED)
       for (const f of field.value as Array<{ marker: string }>) {
         expect(f.marker).not.toBe(FACT_CONFIRMED)
       }
     }
+    // The structural half: no human is behind this write, and the saver refuses a confirmation
+    // stamped by nobody. Without this the research path could manufacture the very approval the
+    // marker exists to record.
+    expect(call.actor).toBeNull()
+  })
+
+  it('flags NEEDS-VALIDATION only on the fields that actually gained a pending fact', async () => {
+    // Stamping every field on every sweep put a permanent "needs validation" badge on fields where
+    // nothing was pending — training operators to ignore the badge, which is the failure the
+    // panel's not_live / awaiting_first_use split was designed to avoid.
+    await researchAndMergeCompanyFacts(client, PARAMS)
+    const fields = mocks.saveGuidelineInPlace.mock.calls[0][1].jsonPayloadPatch.sections.section_20
+      .fields as Record<string, { value: unknown[]; marker?: string }>
+    expect(fields['section_20.products'].marker).toBe(FACT_NEEDS_VALIDATION)
+    // The other three fields got no fresh facts in the fixture, so they declare no marker at all
+    // and the saver preserves whatever they already carried.
+    expect(fields['section_20.key_people'].marker).toBeUndefined()
+    expect(fields['section_20.history'].marker).toBeUndefined()
+    expect(fields['section_20.milestones'].marker).toBeUndefined()
   })
 
   it('a re-run KEEPS confirmed facts and replaces only the pending ones', async () => {

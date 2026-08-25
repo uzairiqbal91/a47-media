@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import type {
   StandingWriterInputs,
   StandingWriterInput,
+  MissingRecordReason,
 } from '@/lib/agent/standing-writer-inputs'
 
 /**
@@ -36,12 +37,20 @@ export interface WriterInputsPanelProps {
 
 type PieceResponse =
   | { recorded: true; record: { recordedAt: string; surface: string; entries: StandingWriterInput[] } }
-  | { recorded: false; reason: 'pre_recorder' | 'format_not_covered' | 'recording_failed' }
+  | { recorded: false; reason: MissingRecordReason }
 
-const NOT_RECORDED_COPY: Record<string, string> = {
+/**
+ * One sentence per reason, and `unknown` gets its own rather than borrowing `pre_recorder`'s.
+ *
+ * The default used to be `pre_recorder` — "generated before we started recording" — which is a
+ * claim about WHEN the feature shipped. Saying that about a piece generated yesterday, or about one
+ * whose reason simply could not be established, is the confident blank this panel exists to end.
+ */
+const NOT_RECORDED_COPY: Record<MissingRecordReason, string> = {
   pre_recorder: 'Not recorded — this piece was generated before we started recording inputs.',
-  format_not_covered: 'Not recorded for this format yet.',
-  recording_failed: 'The recording failed for this piece. The piece itself is unaffected.',
+  recording_failed:
+    'The recording failed for this piece, so we cannot show what fed it. The piece itself is unaffected.',
+  unknown: 'Not recorded, and we cannot tell why. Nothing is wrong with the piece itself.',
 }
 
 function StateBadge({ input }: { input: StandingWriterInput }) {
@@ -174,7 +183,7 @@ export function WriterInputsPanel({ workspaceId, runId }: WriterInputsPanelProps
       return (
         <div className="rounded-lg border border-border bg-muted/30 px-4 py-3">
           <p className="font-sans text-sm text-muted-foreground">
-            {NOT_RECORDED_COPY[piece.reason] ?? NOT_RECORDED_COPY.pre_recorder}
+            {NOT_RECORDED_COPY[piece.reason] ?? NOT_RECORDED_COPY.unknown}
           </p>
         </div>
       )

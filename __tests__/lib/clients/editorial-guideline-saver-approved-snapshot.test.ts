@@ -92,6 +92,7 @@ describe('saveGuidelineInPlace — every save renders (ENG-404 U9 reverses the a
       jsonPayloadPatch: patch,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -114,6 +115,7 @@ describe('saveGuidelineInPlace — every save renders (ENG-404 U9 reverses the a
       jsonPayloadPatch: patch,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -129,6 +131,7 @@ describe('saveGuidelineInPlace — every save renders (ENG-404 U9 reverses the a
       jsonPayloadPatch: patch,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     const updateArg = update.mock.calls[0][0] as Record<string, unknown>

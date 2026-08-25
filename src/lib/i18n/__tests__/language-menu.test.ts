@@ -16,7 +16,7 @@ import {
 describe('normalizeLanguageMenu', () => {
   it('keeps English in the menu even when the caller omits it (R2)', () => {
     const r = normalizeLanguageMenu({ menu: ['ms'], main: 'ms' })
-    expect(r).toEqual({ ok: true, menu: ['en', 'ms'], main: 'ms' })
+    expect(r).toEqual({ ok: true, menu: ['en', 'ms'], main: 'ms', changed: true })
   })
 
   it('orders the menu by the offered-language order, so a re-save is not an edit', () => {
@@ -46,7 +46,12 @@ describe('normalizeLanguageMenu', () => {
   })
 
   it('derives the menu from the main language when the caller sends none (old body shape)', () => {
-    expect(normalizeLanguageMenu({ main: 'ms' })).toEqual({ ok: true, menu: ['en', 'ms'], main: 'ms' })
+    expect(normalizeLanguageMenu({ main: 'ms' })).toEqual({
+      ok: true,
+      menu: ['en', 'ms'],
+      main: 'ms',
+      changed: true,
+    })
   })
 
   it('rejects a menu with no main language — automated pieces would have nothing to write in', () => {
@@ -56,16 +61,30 @@ describe('normalizeLanguageMenu', () => {
   })
 
   it('leaves an untouched workspace fully unset — NOT ["en"] (R4)', () => {
+    // An EXPLICIT clear. `changed: true` — the caller said so, and the columns are written NULL.
     expect(normalizeLanguageMenu({ menu: null, main: null })).toEqual({
       ok: true,
       menu: null,
       main: null,
+      changed: true,
     })
-    expect(normalizeLanguageMenu({})).toEqual({ ok: true, menu: null, main: null })
     expect(normalizeLanguageMenu({ menu: [], main: '' })).toEqual({
       ok: true,
       menu: null,
       main: null,
+      changed: true,
+    })
+  })
+
+  it('an ABSENT pair is not a cleared pair — the columns are left alone', () => {
+    // The distinction `normalizeWebsiteUrl` already draws, and its absence here meant a Basics save
+    // that posted only `{regulated, jurisdiction}` silently NULLed the client's whole language
+    // configuration — dropping the WRITE-IN directive from every future prompt with no error.
+    expect(normalizeLanguageMenu({})).toEqual({
+      ok: true,
+      menu: null,
+      main: null,
+      changed: false,
     })
   })
 
@@ -74,6 +93,7 @@ describe('normalizeLanguageMenu', () => {
       ok: true,
       menu: ['en'],
       main: 'en',
+      changed: true,
     })
   })
 })

@@ -7,21 +7,6 @@ copy of a file like `PREPARED_set_workspace_id_not_null.sql` would be
 *applied* on every fresh build, enforcing NOT NULL constraints production has
 not enforced yet.
 
-| File | Gate |
-|---|---|
-| `PREPARED_set_workspace_id_not_null.sql` | `GET /api/workspaces/cutover-status` shows zero NULL `client_workspace_id` rows on every table — see `docs/WORKSPACE-MODEL.md` ("Cutover Gate") |
-
-_Applied and graduated into `supabase/migrations/`:_
-- _ENG-404, all applied to prod and graduated 2026-08-24:_
-  - _`PREPARED_20260824_client_workspaces_languages_website.sql` → `migrations/20260824_01_…` (language menu + website, both added to the write guard; backfill: 9 `en`→`{en}`, 1 `ms`→`{ms,en}`, 30 null-language rows left null, 3 websites filled, 0 conflicting)._
-  - _`PREPARED_20260824_compliance_ruleset_release_state.sql` → `migrations/20260824_02_…` (rulebook release state; every existing row lands unapproved, so the jurisdiction dropdown starts empty)._
-  - _`PREPARED_20260824_writer_input_records.sql` → `migrations/20260824_03_…` (writer-inputs records table; service-role writes, creator/staff read)._
-  - _`PREPARED_20260824_rulebook_AE-CMA.sql` → `migrations/20260824_05_…` (UAE MAINLAND rulebook, 15 rules — the regime the one broken regulated client answers to). **Applied is not approved**; partial, carries three NEEDS-LEGAL notes._
-  - _`PREPARED_20260824_rulebook_AE-CMA.sql` → `migrations/20260824_05_…` (UAE MAINLAND rulebook, 15 rules — the regime the one broken regulated client answers to). **Applied is not approved**; partial, carries three NEEDS-LEGAL notes._
-  - _`PREPARED_20260824_rulebook_AE-DFSA.sql` → `migrations/20260824_04_…` (DFSA rulebook v2, superseding the 2026-06-19 placeholder). **Applied is not approved** — `is_approved` is still false, so DFSA is not offered in the dropdown._
-- _`PREPARED_20260720_drop_figma_template_tables.sql` (the Figma-table drop) → `migrations/20260720_drop_figma_template_tables.sql`, hand-run on prod 2026-07-20 after the plan-2026-07-20-003 retirement deployed._
-- _`PREPARED_20260721_workspace_automations.sql` (relax `automations.format_spec_id` NOT NULL for the agent-driven engine) → `migrations/20260721_workspace_automations.sql`, applied to prod 2026-07-21 during the PR #416 review._
-
 The operator hand-runs a prepared file in the Supabase SQL Editor when its
 gate is met, then renames it INTO `supabase/migrations/` under a timestamped
 name with an `APPLIED TO PROD <date>` header — once applied it is a
@@ -29,3 +14,52 @@ post-baseline delta, and the replay tooling must apply it too or the test
 schemas silently diverge from prod (nullable where prod enforces NOT NULL).
 It moves to `supabase/migrations-archive/` only when a later baseline
 recapture absorbs it.
+
+**This file is the only record of which prepared scripts have been hand-run
+against prod.** Both tables below must therefore stay complete: every file in
+this directory appears in the first, and every file that has left it appears
+in the second. A missing row reads as "not applied", which is exactly the
+ambiguity this file exists to prevent.
+
+## Still staged — nothing here has been applied
+
+| File | Gate |
+|---|---|
+| `PREPARED_set_workspace_id_not_null.sql` | `GET /api/workspaces/cutover-status` shows zero NULL `client_workspace_id` rows on every table — see `docs/WORKSPACE-MODEL.md` ("Cutover Gate") |
+| `PREPARED_20260720_migrate_brand_kits_to_workspaces.sql` | #344 Stage 2. One-way DATA movement, not schema. Run by hand, once, in the order its own header sets out |
+| `PREPARED_20260824_remap_freetext_jurisdictions.sql` | ENG-404 U4 step 5. Its one known case (Daman Markets → `AE-CMA`) was done on 2026-08-24; kept as a STANDING CENSUS tool — step 1 alone answers "does any regulated workspace point at a jurisdiction with no approved rulebook?" |
+| `PREPARED_20260824_rulebook_AE-FSRA.sql` | ENG-404 U5, UAE / ADGM. Carries two NEEDS-LEGAL gaps, so it is not approvable as drafted |
+| `PREPARED_20260825_rulebook_SA-CMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Capital Market Authority. Drafted; pending prod application AND Andre's approval |
+| `PREPARED_20260825_rulebook_SA-SAMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Saudi Central Bank. Drafted; pending prod application AND Andre's approval |
+
+`SG-MAS` is **blocked, not staged**: mas.gov.sg served a maintenance page on
+every URL and Singapore Statutes Online 403s automated fetches, and drafting a
+rulebook from secondary summaries was refused (KD24).
+
+## Applied and graduated into `supabase/migrations/`
+
+_ENG-404, applied to prod 2026-08-24:_
+
+- `PREPARED_20260824_client_workspaces_languages_website.sql` → `migrations/20260824_01_client_workspaces_languages_website.sql` — language menu + website, both added to the write guard. Backfill: 9 `en`→`{en}`, 1 `ms`→`{ms,en}`, 30 null-language rows left null, 3 websites filled, 0 conflicting.
+- `PREPARED_20260824_compliance_ruleset_release_state.sql` → `migrations/20260824_02_compliance_ruleset_release_state.sql` — rulebook release state. Every existing row lands unapproved, so the jurisdiction dropdown starts empty.
+- `PREPARED_20260824_writer_input_records.sql` → `migrations/20260824_03_writer_input_records.sql` — writer-inputs records table; service-role writes, creator/staff read.
+- `PREPARED_20260824_rulebook_AE-DFSA.sql` → `migrations/20260824_04_rulebook_AE-DFSA.sql` — DFSA rulebook v2, superseding the 2026-06-19 placeholder. **Approved 2026-08-24**; carries 2 required disclaimers.
+- `PREPARED_20260824_rulebook_AE-CMA.sql` → `migrations/20260824_05_rulebook_AE-CMA.sql` — UAE MAINLAND rulebook, 15 rules; the regime the one broken regulated client answers to. **Approved 2026-08-24**, and Daman Markets remapped onto it. Partial: 0 disclaimers, three NEEDS-LEGAL notes.
+
+_ENG-404, applied to prod 2026-08-25:_
+
+- `migrations/20260825_lens_review_runs.sql` — U12's `lens_review_runs` + `lens_review_findings`, the one-running-per-lens unique index, and the retention window.
+- `migrations/20260825_save_master_lens_carries_constraints.sql` — U13 / KD19. `save_master_lens_version` now carries ALL FIFTEEN writer-constraint columns onto the new version, not just `writer_target_article_words`. Body verified against ENG-388's recorded md5 before applying; the deployed body now hashes to `cfa9963129057f404585e4460a04e702`, grants re-verified `authenticated=f, anon=f, service_role=t`.
+- `migrations/20260825_restore_daman_writer_constraints.sql` — the data repair for the bug above: Daman Markets' constraints, dropped by a lens edit on 2026-08-24 09:15 UTC, restored.
+- `migrations/20260825_rulebook_MY-SC.sql` — Malaysia · Securities Commission. Applied **and approved by Andre Teow** the same day; live in the operator dropdown.
+- `migrations/20260825_rulebook_MY-BNM.sql` — Malaysia · Bank Negara Malaysia. Applied **and approved by Andre Teow** the same day. 1 ruleset, 1 required disclaimer, 16 prohibited phrases.
+
+Every rulebook file's INSERT writes `is_approved = false` even where the regime
+is now approved. That is deliberate: a replay must never silently re-approve a
+regime. Approval is the separate UPDATE at the foot of each file, and applying
+a rulebook is not approving it (KD10, KD15).
+
+_Earlier:_
+
+- `PREPARED_20260720_drop_figma_template_tables.sql` → `migrations/20260720_drop_figma_template_tables.sql`, hand-run on prod 2026-07-20 after the plan-2026-07-20-003 retirement deployed.
+- `PREPARED_20260721_workspace_automations.sql` (relax `automations.format_spec_id` NOT NULL for the agent-driven engine) → `migrations/20260721_workspace_automations.sql`, applied to prod 2026-07-21 during the PR #416 review.
