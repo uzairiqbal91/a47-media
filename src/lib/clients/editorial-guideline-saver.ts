@@ -5,7 +5,9 @@ import {
   type FieldDescriptor,
 } from './editorial-guideline-schema'
 import { renderGuidelineMarkdown } from './editorial-guideline-markdown-renderer'
+import { renderGuidelineGenerationMarkdown } from './editorial-guideline-generation-view'
 import { SLOP_FILTER_PAYLOAD_KEY, parseDeclaration } from '@/lib/content/slop/lens-exemptions'
+import { isCompanyFactField, reconcileFactStamps, type FactActor } from './company-facts'
 import type {
   DroppedPatchKey,
   EditorialGuidelineFieldValueWithMarker,
@@ -105,6 +107,21 @@ export type SaveGuidelineResult =
    * no visible error. Rejected at the keyboard instead.
    */
   | { status: 'invalid'; reason: string }
+  /**
+   * ENG-404 U9 (KTD7) — rendering the payload threw, so the save was REJECTED and nothing was
+   * written. `fieldKey` names the field being saved when it happened.
+   *
+   * Fail-closed, deliberately, and it is the harder of the two choices. The alternative — save the
+   * payload and skip the render, which is what this used to do — leaves the row's stored markdown
+   * disagreeing with its payload. Under liveness that markdown IS what the writer reads, so the
+   * operator's edit would be saved, visible in the editor, and invisible to the writer: exactly the
+   * bug this unit exists to kill, recreated by the repair for it.
+   *
+   * The cost is real and accepted: a render failure loses that keystroke's save. The operator must
+   * SEE it — a persistent inline banner, never a toast, because a toast can be missed in precisely
+   * the way this whole unit is about.
+   */
+  | { status: 'render_failed'; fieldKey: string; reason: string }
 
 export interface SaveGuidelineInPlaceParams {
   versionId: string
@@ -119,6 +136,18 @@ export interface SaveGuidelineInPlaceParams {
   jsonPayloadPatch: Partial<EditorialGuidelinePayload>
   expectedVersion: number
   editSource: EditSource
+  /**
+   * ENG-404 U11 (R27, R30; KTD6) — who is behind this write, from the caller's VERIFIED session.
+   *
+   * REQUIRED, and `null` is a statement rather than an omission: it means no human is vouching for
+   * anything in this patch (the research merge writes as `null`). A company fact arriving with the
+   * confirmed marker is stamped with this actor, or refused when there is none — the record of who
+   * vouched for a claim about a real company is written HERE, never taken from the request body.
+   *
+   * Not optional-with-a-default on purpose: an optional param that production omits and tests stub
+   * is a feature the suite measures and the product does not have.
+   */
+  actor: FactActor
 }
 
 /** Lookup map from field_key → FieldDescriptor for fast §13 detection. */
@@ -270,11 +299,30 @@ function extractPatchedFields(
   return { patched: out, droppedKeys: dropped }
 }
 
+/**
+ * Markers a `system` write may set on a field.
+ *
+ * The two confirmation markers are excluded by name: they mean a person vouched, and nothing
+ * running without a person may assert one.
+ */
+const SYSTEM_DECLARABLE_MARKERS: ReadonlySet<string> = new Set<StatusMarker>([
+  'INFERRED',
+  'INFERRED_NEEDS_VALIDATION',
+  'DEFAULT_APPLIED',
+  'NEEDS_INTERVIEW',
+])
+
+function isSystemDeclarableMarker(marker: string): marker is StatusMarker {
+  return SYSTEM_DECLARABLE_MARKERS.has(marker)
+}
+
 export async function saveGuidelineInPlace(
   client: SupabaseClient,
   params: SaveGuidelineInPlaceParams,
 ): Promise<SaveGuidelineResult> {
-  const { versionId, jsonPayloadPatch, expectedVersion, editSource } = params
+  const { versionId, jsonPayloadPatch, expectedVersion, editSource, actor } = params
+  // One timestamp for the whole save, so two facts confirmed in the same click sort together.
+  const confirmedAt = new Date().toISOString()
 
   // ─── §13 guard: AM/extractor sources may never touch a needs_tech field ───
   // §13 (CMS / social credentials) is permanently NEEDS_TECH per R23. The
@@ -379,6 +427,8 @@ export async function saveGuidelineInPlace(
   // reason: `read_only` (recognized, deliberately unwritable — not data loss) vs `unknown`
   // (the alarming class the editor warns about).
   const droppedTopLevelKeys: DroppedPatchKey[] = []
+  /** Fact fields whose patch was not an array — see the merge loop below. */
+  const droppedFactFields: DroppedPatchKey[] = []
   for (const [key, value] of Object.entries(jsonPayloadPatch)) {
     if (key === 'sections') continue
     if (READ_ONLY_TOP_LEVEL_KEYS.has(key)) {
@@ -452,12 +502,50 @@ export async function saveGuidelineInPlace(
 
       // For `'system'` writes, transitionSource is null — preserve the
       // existing marker rather than claiming AM/interview confirmation.
+      //
+      // ─── Except when a system write STATES the marker (ENG-404 U10) ───
+      //
+      // `patchedMarker` was extracted and then read by nothing, so a system writer's declared
+      // marker was silently discarded: the company-facts research merge asked for
+      // `INFERRED_NEEDS_VALIDATION` on every sweep and got whatever the field already had. It is
+      // honoured here for `system` only — `edit_source: 'system'` is rejected at every API route,
+      // so no client can reach this — and NEVER for a confirmation marker, because a machine write
+      // may not claim that a human vouched for anything.
+      const declaredMarker =
+        transitionSource === null && p.patchedMarker && isSystemDeclarableMarker(p.patchedMarker)
+          ? p.patchedMarker
+          : null
       const newMarker = transitionSource
         ? transitionMarkerOnEdit(currentMarker, transitionSource)
-        : currentMarker
+        : (declaredMarker ?? currentMarker)
+
+      // ENG-404 U11 (R27) — a company-fact list is never stored as the client sent it. The
+      // confirmation stamps are the audit record of who vouched for a claim about a real company,
+      // so they are computed here against what is already stored, from the verified actor.
+      //
+      // A non-array patch for a fact field is DROPPED, not reconciled. `reconcileFactStamps` reads
+      // through `readFacts`, which answers `[]` for anything that is not an array — so storing its
+      // result would turn a malformed patch into the silent deletion of every confirmed fact in
+      // that field. Dropping it leaves the stored facts alone and tells the caller, through the
+      // same `dropped_keys` envelope that already reports every other discarded entry.
+      let newValue: unknown
+      if (isCompanyFactField(p.fieldKey)) {
+        if (!Array.isArray(p.newValue)) {
+          console.warn('[editorial-guideline-saver] dropping non-array company-fact patch', {
+            versionId,
+            editSource,
+            fieldKey: p.fieldKey,
+          })
+          droppedFactFields.push({ key: `${p.sectionId}.fields.${p.fieldKey}`, reason: 'malformed' })
+          continue
+        }
+        newValue = reconcileFactStamps(fieldCurrent?.value, p.newValue, actor, confirmedAt)
+      } else {
+        newValue = p.newValue
+      }
 
       const newFieldValue: EditorialGuidelineFieldValueWithMarker = {
-        value: p.newValue,
+        value: newValue,
         marker: newMarker,
       }
 
@@ -514,16 +602,27 @@ export async function saveGuidelineInPlace(
   // and self-healing) while `!is_approved` would publish unreviewed text to a live agent. Fail
   // toward the harmless one.
   const updateFields: Record<string, unknown> = { json_payload: nextPayload, version: nextVersion }
-  if (current.is_approved === false) {
-    try {
-      updateFields.rendered_markdown = renderGuidelineMarkdown(
-        nextPayload as unknown as EditorialGuidelinePayload,
-      )
-    } catch (err) {
-      console.warn(
-        '[editorial-guideline-saver] renderGuidelineMarkdown threw — saving payload without a fresh render',
-        { versionId, error: (err as Error).message },
-      )
+  try {
+    updateFields.rendered_markdown = renderGuidelineMarkdown(
+      nextPayload as unknown as EditorialGuidelinePayload,
+    )
+    updateFields.rendered_generation_markdown = renderGuidelineGenerationMarkdown(
+      nextPayload as unknown as EditorialGuidelinePayload,
+    )
+  } catch (err) {
+    // FAIL CLOSED. Saving the payload while skipping the render is what this used to do, and under
+    // liveness it would leave the stored markdown — the thing the writer reads — disagreeing with
+    // the payload the operator can see in the editor. That is the invisible-dead-edit bug, rebuilt
+    // by its own fix. Better to lose one save loudly than to persist a row that lies quietly.
+    console.error('[editorial-guideline-saver] render threw — save REJECTED, nothing written', {
+      versionId,
+      fieldKey: patchedFields[0]?.fieldKey ?? '(unknown)',
+      error: (err as Error).message,
+    })
+    return {
+      status: 'render_failed',
+      fieldKey: patchedFields[0]?.fieldKey ?? '(unknown)',
+      reason: (err as Error).message,
     }
   }
   const { data: updatedRows, error: updateErr } = await client
@@ -598,6 +697,6 @@ export async function saveGuidelineInPlace(
     jsonPayload: (updated as { json_payload: EditorialGuidelinePayload }).json_payload,
     // U16 (R47): field-level drops (C-010/misplaced/malformed) + top-level drops (sec-08 +
     // read-only), in patch order.
-    droppedKeys: [...initialExtraction.droppedKeys, ...droppedTopLevelKeys],
+    droppedKeys: [...initialExtraction.droppedKeys, ...droppedTopLevelKeys, ...droppedFactFields],
   }
 }

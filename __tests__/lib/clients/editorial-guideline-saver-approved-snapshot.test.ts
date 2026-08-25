@@ -73,8 +73,18 @@ const patch = {
 
 beforeEach(() => vi.clearAllMocks())
 
-describe('saveGuidelineInPlace — the approved snapshot is not editable in place', () => {
-  it('does NOT write rendered_markdown when the row is approved (the agent keeps the approved text)', async () => {
+describe('saveGuidelineInPlace — every save renders (ENG-404 U9 reverses the approved-snapshot rule)', () => {
+  it('DOES write both renders on an approved row — the edit reaches the writer immediately', async () => {
+    // This test asserted the OPPOSITE until ENG-404 U9, and the reversal is the unit's whole point.
+    //
+    // The old rule existed to stop a 1Hz autosave republishing half-typed text to a live client's
+    // agent while `is_approved` still read true — approval was the gate on what the agent read. KD7
+    // removes that gate on purpose: steering speed wins, and the publish-time compliance gate is the
+    // backstop approval was standing in for. The cost is exactly what the old comment warned about,
+    // and it was accepted with eyes open rather than overlooked.
+    //
+    // What made the old rule survivable was a pairing: approval re-rendered rows edited since. That
+    // pairing is gone in both directions now — the saver always renders, so approval never needs to.
     const { client, update } = buildClient(true)
 
     const result = await saveGuidelineInPlace(client, {
@@ -82,17 +92,19 @@ describe('saveGuidelineInPlace — the approved snapshot is not editable in plac
       jsonPayloadPatch: patch,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
     const updateArg = update.mock.calls[0][0] as Record<string, unknown>
-    // The edit itself still lands...
     expect(updateArg.json_payload).toBeDefined()
-    // ...and version bumps past version_at_approval, which is what lights the UI's
-    // "Recent changes are awaiting approval" indicator.
+    // The version still bumps past version_at_approval — approval remains a recorded milestone, and
+    // the UI's "awaiting approval" indicator still means something. It just no longer gates reading.
     expect(updateArg.version).toBe(2)
-    // ...but the agent-visible snapshot is untouched. This is the whole finding.
-    expect('rendered_markdown' in updateArg).toBe(false)
+    // BOTH renders move together. The generation view is what the writer reads; writing one without
+    // the other would leave the two snapshots disagreeing about the same payload.
+    expect(updateArg.rendered_markdown).toBeDefined()
+    expect(updateArg.rendered_generation_markdown).toBeDefined()
   })
 
   it('DOES write rendered_markdown when the row is an unapproved draft (O2: never ship a NULL render)', async () => {
@@ -103,6 +115,7 @@ describe('saveGuidelineInPlace — the approved snapshot is not editable in plac
       jsonPayloadPatch: patch,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -118,6 +131,7 @@ describe('saveGuidelineInPlace — the approved snapshot is not editable in plac
       jsonPayloadPatch: patch,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     const updateArg = update.mock.calls[0][0] as Record<string, unknown>

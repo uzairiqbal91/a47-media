@@ -22,6 +22,7 @@ import {
 } from './pipeline'
 import { selectBestAngle } from './angle-selector'
 import { bindRunIntoComplianceGate } from '@/lib/compliance/gate-intake'
+import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { renderCarouselVariantsForRun } from '@/lib/content/render-carousel-variants'
 import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
 import { IN_FLIGHT_RUN_STATUSES } from '@/lib/content/graphics-queue-status'
@@ -63,16 +64,47 @@ export interface PrepareRunInput {
    * `{bucket}/{path}` strings ALREADY validated against `clientWorkspaceId` by the caller
    * (`resolveWorkspaceReferences`). Stamped onto `runs.metadata.ad_hoc_references` — the render
    * context is rebuilt from the run by `runId`, so an in-memory param would be dropped; the run
-   * row is the carriage. The read side re-validates (`sanitizeAdHocReferencePaths`) because
-   * `runs.metadata` is client-writable under `runs_update_own` RLS.
+   * row is the carriage. The read side still re-validates (`sanitizeAdHocReferencePaths`) —
+   * defence in depth, kept deliberately.
+   *
+   * (This comment used to say `runs.metadata` is client-writable under `runs_update_own`. It is
+   * not, any more: the run-generation-context guard rejects a non-service write to `metadata` with
+   * 42501, on INSERT as well as UPDATE — see `__tests__/integration/runs-generation-context-guard.test.ts`.
+   * The re-validation stays regardless; a second check on a prompt-reaching value is cheap.)
    */
   adHocReferences?: string[]
+  /**
+   * ENG-404 U3 (R3, R28) — the ONE language this piece is written in, already resolved by the
+   * caller through `resolveGenerationLanguage` (the caller is the only party that knows whether
+   * this run is chat- or pipeline-origin). Stamped onto `runs.metadata.language`, which is
+   * server-managed — a forged client write to `runs.metadata` is refused with 42501, pinned by
+   * `runs-generation-context-guard.test.ts`. The writer seam reads it back and records it on
+   * `content_outputs.language`.
+   *
+   * Absent means "the caller did not resolve one": the writer seam then derives it from the
+   * workspace, so no path is left recording a language nobody chose.
+   */
+  language?: string
 }
 
 export interface RunGenerationContext {
   protectedTopic: string
   researchPosture: ResearchPosture
   editorialGuideline: { versionId: string; sha256: string; markdown: string } | null
+  /**
+   * ENG-404 U11 (R18; KD8, KTD6) — the CONFIRMED company facts, already rendered and already
+   * wrapped in the untrusted-content delimiters.
+   *
+   * Resolved ONCE here, at prepare, from the same guideline version `editorialGuideline` came from,
+   * and pinned onto the run. Resolving it again at the writer would be a second read of a document
+   * that can change between the two: a piece would then be written against a fact sheet that never
+   * existed at any single moment. Pinning it also means the writer-inputs record describes what the
+   * piece was actually written from, which is the whole point of recording it.
+   *
+   * `null` when nothing is confirmed — never an empty string, which a reader could mistake for a
+   * client who has confirmed that they have no facts.
+   */
+  confirmedFacts: { block: string; totalConfirmed: number; rendered: number } | null
 }
 
 /**
@@ -382,6 +414,7 @@ export async function prepareRun(
     clientWorkspaceId,
     conversationId,
     adHocReferences,
+    language,
   } = input
 
   if (automationId) {
@@ -553,14 +586,41 @@ export async function prepareRun(
         markdown: guidelineResult.guideline.markdown,
       }
     : null
+  // ENG-404 U11 — resolved from the SAME payload the guideline markdown above came from, through
+  // the one resolver the chat prompt also uses (KTD6). Only human-confirmed facts survive it.
+  const resolvedFacts = resolveConfirmedFacts(guidelineResult.guideline?.payload ?? null)
   const generationContext: RunGenerationContext = {
     protectedTopic,
     researchPosture,
     editorialGuideline,
+    confirmedFacts: resolvedFacts.block
+      ? {
+          block: resolvedFacts.block,
+          totalConfirmed: resolvedFacts.totalConfirmed,
+          rendered: resolvedFacts.rendered,
+        }
+      : null,
   }
-  const brandContext = editorialGuideline
-    ? `## APPROVED EDITORIAL GUIDELINE\n\n${editorialGuideline.markdown}`
-    : ''
+  // ENG-404 U9 — "APPROVED" was dropped from this heading because it is no longer true: the writer
+  // reads the CURRENT SAVED guideline, which may never have been signed off. A heading asserting
+  // approval to the model would be the system telling the writer something the system knows is not
+  // necessarily so.
+  //
+  // ENG-404 U11 — the confirmed facts ride the SAME cached block. One place to append, and the
+  // three writer branches (text, carousel, audio) all read `brand_context_cache` — wiring three
+  // prompt sites individually is how one of them gets missed.
+  const brandContextParts: string[] = []
+  if (editorialGuideline) {
+    brandContextParts.push(`## EDITORIAL GUIDELINE\n\n${editorialGuideline.markdown}`)
+  }
+  if (resolvedFacts.block) {
+    brandContextParts.push(
+      `## CONFIRMED FACTS ABOUT THIS CLIENT\n\n`
+      + `A human has confirmed each of these. Treat them as true, and do not state anything about `
+      + `this client that is not here.\n\n${resolvedFacts.block}`,
+    )
+  }
+  const brandContext = brandContextParts.join('\n\n')
 
   const runInsert: Record<string, unknown> = {
     publisher_id: publisherId,
@@ -583,6 +643,10 @@ export async function prepareRun(
   const metadata: Record<string, unknown> = { generation_context: generationContext }
   if (formatIntent) metadata.format_intent = formatIntent
   if (adHocReferences && adHocReferences.length > 0) metadata.ad_hoc_references = adHocReferences
+  // ENG-404 U3 — the resolved language rides the same server-managed metadata seam as the format
+  // intent, for the same reason: the writer seam rebuilds its context from the run by runId, so an
+  // in-memory parameter would not survive the durable step boundary.
+  if (language) metadata.language = language
   runInsert.metadata = metadata
 
   const { data: run, error: runError } = await client

@@ -64,7 +64,9 @@ describe('the section spec', () => {
 
     expect(ids).toContain('section_17') // Competitive landscape — competitors reach the agent
     expect(ids).not.toContain('section_16') // Visual identity — the brand kit owns it (ENG-241)
-    expect(ids).not.toContain('section_18') // Audience research — read by nothing
+    // §18's KEY must stay unused: 13 stored guideline versions still carry an audience-research
+    // `section_18` payload, and a new section reusing the number would read it as its own data.
+    expect(ids).not.toContain('section_18') // Audience research — read by nothing, key still in prod
     expect(ids).not.toContain('section_19') // Source provenance — read by nothing
   })
 
@@ -72,7 +74,11 @@ describe('the section spec', () => {
     const ids = EDITORIAL_GUIDELINE_SECTION_SPEC.map((s) => s.id)
 
     expect(ids.indexOf('section_15')).toBeLessThan(ids.indexOf('section_17'))
-    expect(ids.indexOf('section_17')).toBe(ids.length - 1)
+    // ENG-404 U10 appended §20 (company facts) after it. §17 is no longer last, but it is still the
+    // last RESEARCH section, which is what this test is about — §20 holds facts about the client
+    // rather than editorial policy, and reaches prompts through a different reader entirely.
+    expect(ids[ids.length - 1]).toBe('section_20')
+    expect(ids.indexOf('section_17')).toBe(ids.indexOf('section_20') - 1)
   })
 
   it('defaults the research field to a marker that says a machine wrote it', () => {

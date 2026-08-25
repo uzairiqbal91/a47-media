@@ -68,6 +68,22 @@ function fakeClient(): SupabaseClient {
           update: () => ({ eq: () => ({ eq: async () => ({ error: null }) }) }),
         }
       }
+      if (table === 'client_workspaces') {
+        // ENG-404 U3 — the durable prepare resolves the piece's language from the workspace before
+        // building the run input. This fixture is English-only, so the resolution is a no-op for
+        // every assertion in this file; it is modelled rather than thrown on because the read is
+        // now a real part of the path under test.
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { content_language: 'en', content_languages: ['en'] },
+                error: null,
+              }),
+            }),
+          }),
+        } as never
+      }
       if (table !== 'news') throw new Error(`unexpected table ${table}`)
       let articleId = ''
       let filter = ''

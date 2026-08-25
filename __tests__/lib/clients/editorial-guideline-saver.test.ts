@@ -177,6 +177,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { transcript_draft: 'hi' },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result).toEqual({ status: 'not_found' })
@@ -215,6 +216,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { transcript_draft: 'hi there' },
       expectedVersion: 3,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -279,6 +281,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     const updateArg = spies.update.mock.calls[0][0] as {
@@ -332,6 +335,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'extractor_apply',
+      actor: null,
     })
 
     const updateArg = spies.update.mock.calls[0][0] as {
@@ -392,6 +396,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     const updateArg = spies.update.mock.calls[0][0] as {
@@ -444,6 +449,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'extractor_apply',
+      actor: null,
     })
 
     const updateArg = spies.update.mock.calls[0][0] as {
@@ -491,6 +497,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { transcript_draft: 'hi' },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result).toEqual({ status: 'stale', currentVersion: 5 })
@@ -535,6 +542,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { transcript_draft: 'second saver' },
       expectedVersion: 5,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result).toEqual({ status: 'stale', currentVersion: 6 })
@@ -568,6 +576,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { transcript_draft: 'hi' },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result).toEqual({ status: 'stale', currentVersion: 7 })
@@ -605,6 +614,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { transcript_draft: 'AM edit during rollback race' },
       expectedVersion: 3,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result).toEqual({
@@ -657,6 +667,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { transcript_draft: 'mid-save race' },
       expectedVersion: 3,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result).toEqual({
@@ -724,6 +735,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     // U16 (R47): the ok result names EXACTLY the dropped keys — the recognized key is saved and
@@ -808,6 +820,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -860,6 +873,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -916,6 +930,7 @@ describe('saveGuidelineInPlace', () => {
       } as unknown as Partial<EditorialGuidelinePayload>,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -955,6 +970,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { sections: 'garbage' } as unknown as Partial<EditorialGuidelinePayload>,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -1004,6 +1020,7 @@ describe('saveGuidelineInPlace', () => {
       } as unknown as Partial<EditorialGuidelinePayload>,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     // U16 (R47): both forged top-level keys are reported; the allowlisted one is not.
@@ -1082,6 +1099,7 @@ describe('saveGuidelineInPlace', () => {
       jsonPayloadPatch: { last_extraction_at: '2026-05-12T00:00:00Z' },
       expectedVersion: 3,
       editSource: 'system',
+      actor: null,
     })
 
     expect(result.status).toBe('ok')
@@ -1143,6 +1161,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'system',
+      actor: null,
     })
 
     const updateArg = spies.update.mock.calls[0][0] as {
@@ -1207,6 +1226,7 @@ describe('saveGuidelineInPlace', () => {
       },
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     const updateArg = spies.update.mock.calls[0][0] as {
@@ -1254,6 +1274,7 @@ describe('saveGuidelineInPlace', () => {
       } as unknown as Partial<EditorialGuidelinePayload>,
       expectedVersion: 1,
       editSource: 'am_inline',
+      actor: null,
     })
 
     // U16 (R47): read-only drops are reported too — the caller's value was discarded either way —

@@ -188,6 +188,8 @@ export async function POST(request: NextRequest, { params }: Params) {
         jsonPayloadPatch: attemptPatch,
         expectedVersion: expectedVersionResult.value,
         editSource: 'am_inline',
+        // Top-level trace key only; carried anyway so the parameter is never a guess at a call site.
+        actor: null,
       })
       if (traceSaved.status !== 'ok') {
         // Log so ops can see if the trace-save loses CAS frequently;
@@ -217,6 +219,8 @@ export async function POST(request: NextRequest, { params }: Params) {
       },
       expectedVersion: expectedVersionResult.value,
       editSource: 'am_inline',
+      // Top-level `question_set` only — no section field, so no confirmation can be stamped.
+      actor: null,
     })
 
     if (saved.status === 'not_found') {
@@ -255,6 +259,19 @@ export async function POST(request: NextRequest, { params }: Params) {
       // Same reason: never swallow a rejected payload. This route patches `question_set` only, so
       // reaching here means the validator found something it must not persist.
       return NextResponse.json({ error: 'invalid_payload', detail: saved.reason }, { status: 400 })
+    }
+    // ENG-404 U9 (KTD7) — the payload would not render, so the saver wrote NOTHING. Reported rather
+    // than swallowed: the generated question set was not persisted, and telling the caller it was
+    // would be the silent-drop this route's siblings already refuse.
+    if (saved.status === 'render_failed') {
+      return NextResponse.json(
+        {
+          error: 'render_failed',
+          field_key: saved.fieldKey,
+          detail: `The generated questions could not be saved — the guideline failed to render (${saved.reason}). Nothing was saved.`,
+        },
+        { status: 422 },
+      )
     }
 
     return NextResponse.json({

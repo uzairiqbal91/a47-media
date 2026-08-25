@@ -1,5 +1,6 @@
 'use client'
 
+import type { DroppedPatchKey } from '@/lib/clients/editorial-guideline-types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
@@ -494,13 +495,21 @@ export function useEditorialGuidelineActions({
           )
           return
         }
+        // ENG-404 U9 (KTD7): the payload would not render, so NOTHING was written. Reported as a
+        // failure rather than folded into the success toast — this seam already exists because it
+        // once discarded droppedKeys and toasted unconditional success, and reporting a rejected
+        // save as "applied" would be the same silent-discard in a new place.
+        if ('renderFailed' in result) {
+          toast.error(result.renderFailed.detail)
+          return
+        }
         // U16 (R47): this path used to discard droppedKeys and toast unconditional success — the
         // exact silent-discard the loud saver retires, one seam over from the editor. Surface the
         // alarming classes here too; a read_only echo is not data loss and stays quiet.
-        const dropped = (result.droppedKeys ?? []).filter(d => d.reason !== 'read_only')
+        const dropped = (result.droppedKeys ?? []).filter((d: DroppedPatchKey) => d.reason !== 'read_only')
         if (dropped.length > 0) {
           toast.warning(
-            `Applied ${accepted.length - dropped.length} of ${accepted.length} extractor change${accepted.length === 1 ? '' : 's'} — could not save: ${dropped.map(d => d.key).join(', ')}`,
+            `Applied ${accepted.length - dropped.length} of ${accepted.length} extractor change${accepted.length === 1 ? '' : 's'} — could not save: ${dropped.map((d: DroppedPatchKey) => d.key).join(', ')}`,
           )
         } else {
           toast.success(
@@ -530,6 +539,9 @@ export function useEditorialGuidelineActions({
         version.version,
         source,
       )
+      // ENG-404 U9 — a rejected save has no version to adopt. Returned to the editor, which owns
+      // the persistent banner and the pending-patch re-arm.
+      if ('renderFailed' in result) return result
       // Reflect the bumped version locally so subsequent saves carry the
       // latest CAS token without needing a full refetch round-trip.
       if (!('stale' in result) || !result.stale) {

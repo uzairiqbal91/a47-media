@@ -475,6 +475,8 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       basics={{
         workspaceId,
         initialContentLanguage: workspace.content_language,
+        initialContentLanguages: workspace.content_languages ?? null,
+        initialWebsiteUrl: workspace.website_url ?? null,
         initialRegulated: regulated,
         initialJurisdiction: compliance.jurisdiction,
         initialRegulator: compliance.regulator,

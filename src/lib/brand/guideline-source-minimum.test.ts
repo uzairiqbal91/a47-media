@@ -113,7 +113,7 @@ describe('confirmedSourceMinimumFromPayload', () => {
 })
 
 describe('readConfirmedSourceMinimum', () => {
-  it('reads the CURRENT APPROVED unarchived version only', async () => {
+  it('reads the CURRENT SAVED unarchived version — approval no longer gates it (ENG-404 U9)', async () => {
     const { client, calls } = makeClient({
       version: { data: { json_payload: payloadWith({ value: 2, marker: 'confirmed by AM' }) }, error: null },
     })
@@ -123,8 +123,15 @@ describe('readConfirmedSourceMinimum', () => {
     const version = calls.find((c) => c.table === 'editorial_guideline_versions')!
     expect(version.select).toBe('json_payload')
     expect(version.eq).toContainEqual(['is_current', true])
-    // A draft edit is not a confirmation — confirming a number is an APPROVED act.
-    expect(version.eq).toContainEqual(['is_approved', true])
+    // ENG-404 U9 (KD7): the `is_approved` filter is GONE, and its absence is asserted rather than
+    // merely un-asserted. The old rule — "a draft edit is not a confirmation, confirming a number is
+    // an approved act" — meant an operator who edited a source minimum and did not re-approve got no
+    // effect and no signal. That is the invisible-dead-edit bug wearing a different hat.
+    //
+    // What still holds: a workspace that has confirmed NO minimum yields none. Liveness moved WHICH
+    // version is read, not what counts as confirmed — `confirmedSourceMinimumFromPayload` decides
+    // that from the payload's marker, and the tests below still pin it.
+    expect(version.eq.map(([col]: [string, unknown]) => col)).not.toContain('is_approved')
     expect(version.is).toContainEqual(['archived_at', null])
     const guideline = calls.find((c) => c.table === 'editorial_guidelines')!
     expect(guideline.eq).toContainEqual(['client_workspace_id', WS])
@@ -135,7 +142,7 @@ describe('readConfirmedSourceMinimum', () => {
     expect(await readConfirmedSourceMinimum(WS, client as never)).toBeNull()
   })
 
-  it('returns null when no version is approved', async () => {
+  it('returns null when there is no current version at all', async () => {
     const { client } = makeClient({ version: { data: null, error: null } })
     expect(await readConfirmedSourceMinimum(WS, client as never)).toBeNull()
   })

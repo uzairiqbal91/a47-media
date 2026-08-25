@@ -70,7 +70,7 @@ The rule that any staff member can see, open, and act on every client workspace 
 The rule it encodes is that a surface listing workspaces and a surface opening them must share one access model. Splitting them — letting reads widen to all staff while writes stayed creator-only — meant staff could open a colleague's workspace and be refused the instant they used it. That split has shipped as a bug more than once, which is why the two halves are now one predicate rather than two models to keep in sync.
 
 ### Editorial guideline
-The approved brand document for a client workspace — simultaneously the client's profile and the thing whose approval unlocks the workspace. A guideline whose current version has never been approved reaches the agent as nothing at all; one that was approved and has since been edited still reaches it, as the older approved snapshot (see Edited since approval).
+The brand document for a client workspace — simultaneously the client's profile and the thing whose approval unlocks the workspace. **Since ENG-404 (2026-08-24) the writer reads its CURRENT SAVED version**, approved or not: a saved edit is live on the next piece, and a guideline that has never been approved reaches the agent in full rather than as nothing at all. Approval remains a recorded milestone and still unlocks the workspace; it no longer decides what the writer reads (see Edited since approval).
 
 It is **not** the brand voice, and it is not the only thing carrying one. The voice is the Master Lens, which reaches the agent's brand document and every generation stage on its own path; the guideline reaches the agent's brand document — as a Generation view rather than in full — and the per-masthead anti-slop declaration, and no generation prompt at all. An instrumented trace of five live runs found zero guideline fields in any prompt. The glossary previously called it "the only form of the brand voice the agent is given", which was wrong in both directions: it overstated the guideline's reach and it erased the lens's.
 
@@ -79,7 +79,7 @@ It is also **not** the client's Visual identity, which belongs to the Brand kit.
 ### Config Seeder
 The model pass that drafts a client's Editorial guideline — turning the Master Lens, the client's sample work, the onboarding interview and the workspace's own metadata into a filled-in set of guideline fields, each carrying a Status marker. It produces a draft for a human to correct, never a finished document: a field it cannot infer comes back explicitly marked as awaiting a person rather than guessed at or left ambiguously blank, and it is instructed never to mark anything confirmed on its own behalf.
 
-It emits a structured payload against an exact field contract, and that contract is checked after generation rather than trusted from the model. Key matching is exact, with one bounded exception: a key the model shortened may be restored to the declared name it unambiguously belongs to, and never to a name the contract does not already declare — so the check can forgive a relabelling but can never invent a field, which is the difference between a loud refusal and a plausible wrong document. A run that fails the check writes nothing at all, so a rejected draft leaves the previously approved guideline untouched and live. A run that succeeds lands unapproved, which is a different kind of gap (see Edited since approval).
+It emits a structured payload against an exact field contract, and that contract is checked after generation rather than trusted from the model. Key matching is exact, with one bounded exception: a key the model shortened may be restored to the declared name it unambiguously belongs to, and never to a name the contract does not already declare — so the check can forgive a relabelling but can never invent a field, which is the difference between a loud refusal and a plausible wrong document. A run that fails the check writes nothing at all, so a rejected draft leaves the existing guideline untouched. A run that succeeds lands unapproved — and since ENG-404 that means it is LIVE and unapproved, not withheld until someone signs it off (see Edited since approval).
 
 ### Status marker
 The per-field record of where an Editorial guideline field's value came from and how far it can be trusted — inferred by a model, taken from a documented default, confirmed by a named human, or explicitly still awaiting one. It travels with the value rather than beside it, so every field carries its own provenance and the document as a whole never has to be trusted or distrusted wholesale.
@@ -96,9 +96,93 @@ An approval predating the view falls back to the whole guideline, and that fallb
 ### Edited since approval
 *Avoid:* Edits since approval
 
-The state of an Editorial guideline whose current version has been changed in place since it was last approved — the client's newest words exist and the agent is not reading them. It is emphatically not the same as having no approved guideline: an edit never revokes an approval, so the agent keeps serving the snapshot the last approval froze rather than falling back to nothing. Re-approving is what publishes the edits.
+The state of an Editorial guideline whose current version has been changed in place since it was last approved.
 
-Two different events take a guideline out of date, and confusing them inverts the severity. Editing in place is the mild one, above — degraded but never blind, and reversible by re-approving. Creating a *new* version — regenerating the guideline, or rolling back to an earlier one — is the severe one: the new version arrives unapproved and displaces the approved one, so from that instant the agent has no guideline at all until someone approves again. Any name for the severe case that sounds like the mild one invites the two to be swapped; the question that separates them is whether a new version was created or an existing one was changed.
+**As of ENG-404 (2026-08-24) this is a record, not a gap.** The writer reads the CURRENT SAVED version, so the client's newest words are live the moment they are saved. Approval is a recorded milestone — who signed off, and when — and no longer a switch that decides what the writer reads.
+
+That reverses what this entry said before, and the reversal was the point. Under the old rule the agent kept serving the snapshot the last approval froze, so an operator who edited and did not re-approve got no effect and no signal: an instrumented trace found guideline edits reaching no model at all until re-approved. "My change did nothing" was frequently true and always invisible. KD7 settles the trade: steering speed wins, and the publish-time compliance gate is the backstop approval was standing in for.
+
+Two consequences worth holding on to:
+
+- **Creating a new version is no longer the severe case.** Regenerating a guideline or rolling back to an earlier one used to leave the agent with no guideline at all until someone approved again. The new version is now simply live. Both events — editing in place and creating a version — reach the writer the same way.
+- **Unapproved and live is a real state, and it is surfaced rather than silent.** A client's rules can govern its output with nobody having signed them off. That still raises the never-approved signal and still shows in the writer-inputs panel; what changed is that the guideline is being read, not ignored.
+
+### Company fact sheet
+*Avoid:* Company facts, client facts, the research
+
+A per-client list of factual claims about the client's own company — history, products, key people,
+market position — each carrying the source URL it came from. Researched by an AI, and **inert until
+a named human confirms it, one claim at a time**.
+
+The confirmation is the whole concept. An unconfirmed fact reaches nothing: not the chat prompt, not
+the writer prompt, not the rendered generation view. It is not "shown with a caveat" and not
+"weighted lower" — it is absent, because the failure it prevents is a false statement about a real
+company appearing in published work under that company's own masthead, which no caveat inside a
+prompt can prevent.
+
+Two properties follow from that and are easy to lose:
+
+- **Each fact is its own item with its own marker.** Confirming one does not confirm its neighbours.
+  A single marker over a field of five claims would make one person's judgment about one sentence
+  into an endorsement of four they never read.
+- **The research can never produce a confirmed fact, and cannot cite what it did not find.** A claim
+  whose source URL is not among the ones the search actually returned is dropped, because a
+  model-invented URL is indistinguishable from a real one to a human skimming the confirm screen —
+  and if a fabricated citation could be stored, "cited" would mean nothing.
+
+### Writer-inputs record
+*Avoid:* Prompt log, input audit
+
+A per-generation record of what the writer actually read: which lens version, which guideline
+version, which brand kit, and which sections were absent. Stored as **references and hashes, never
+copies** — the point is to say *which* document fed a piece, and a copy of a document is a second
+truth that can drift from the first.
+
+It exists because the question "did my edit reach the writer?" had no answer. An instrumented trace
+found zero guideline fields in any generation prompt, so "my change did nothing" was frequently true
+and always invisible.
+
+The panel built on it reports its state by ASSEMBLING the real prompt rather than describing it — a
+panel that describes what the writer probably reads is a second implementation of prompt assembly,
+free to disagree with the first, and then the panel becomes a new way to be confidently wrong.
+
+It distinguishes two states that must never render the same. **Not live** means the operator saved
+something the writer will NOT read. **Awaiting first use** means they saved something the writer
+WILL read, but nothing has been generated since — nothing is wrong. Collapsing them cries wolf on
+the normal case and teaches operators to skim past the one that matters.
+
+### Lens review
+*Avoid:* Lens QA, lens check
+
+An AI reading of a finished Master Lens against the material it was built from, reporting four kinds
+of fault: the Lens contradicts itself, the client's own writing disproves a rule it states, something
+the client said in the interview was dropped or reversed, or the guidance is too vague for a writer
+to act on. It runs automatically after every Master Lens creation and on demand.
+
+Nothing about it blocks anything (R24). It never gates promotion, never gates generation, and a
+client whose review failed is exactly where they were before the feature existed. A **failed** review
+is therefore a first-class state that must stay visible: "no findings" and "the review did not run"
+are the same empty screen unless the interface insists on the difference, and the second is where an
+operator wrongly concludes their Lens has been checked.
+
+What earns it an operator's attention is one rule: every finding carries **verbatim quotes**, every
+quote is checked against the source the model named, and one unmatched quote voids the entire run
+rather than dropping that finding. A model that fabricated one quote was not reliably reading the
+document for the others, and a card that says "your lens says X" is worth reading only while that has
+never once been false.
+
+Two calibrations inside that check are load-bearing in opposite directions. Whitespace runs are
+collapsed before matching and **nothing else is** — "verbatim" has to survive markdown line wrapping,
+or every long quote fails and the check becomes a random failure generator instead of a fabrication
+detector; but case, punctuation and wording must match exactly, because those are what a fabricated
+or tidied quote gets wrong. And a quote must appear in the source it **named**, not merely in some
+source: a true quote under a false label reads as correct and sends the operator to edit a passage
+that is not in the document they open, which is worse than a fabrication.
+
+An operator walks the findings card by card and finishing applies the accepted rewrites as one new
+lens version. That version inherits both `is_definitive` and the client's Confirmed writer
+constraints from the one it replaces, so accepting a review never promotes a lens and never withdraws
+what the client agreed to.
 
 ### Red line
 A client's absolute prohibitions and requirements, stated in the Editorial guideline — the highest-authority instruction the client ever gives. They are what the client would treat as a breach if published, so unlike a stylistic preference there is no version of the piece that trades one away for a better sentence.

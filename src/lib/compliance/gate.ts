@@ -32,7 +32,12 @@ import {
   mergeGraphicScanContent,
   stripDisclaimerTexts,
 } from './graphic-caption';
-import { createRulesetSnapshot, loadResolvedRuleset } from './ruleset-store';
+import {
+  createRulesetSnapshot,
+  hashResolvedRules,
+  loadResolvedRuleset,
+  MissingBaselineRulesetError,
+} from './ruleset-store';
 
 type DbClient = SupabaseClient<any, any, any>;
 
@@ -100,7 +105,41 @@ const STATUS_BY_CODE: Record<string, number> = {
   // gone" (see loadPieceArtifact), and a client keying off the code could not tell an operator-
   // actionable "write a caption" from an internal lookup failure.
   graphic_caption_missing: 409,
+  // ENG-404 U4 — the workspace names a jurisdiction with no approved baseline rulebook. A
+  // configuration state the operator can fix (409), not the raw 500 it used to be: the one
+  // regulated workspace in production carried a hand-typed jurisdiction matching no rulebook, and
+  // every submit and approve for it died with an unreadable error.
+  ruleset_missing: 409,
 };
+
+/**
+ * ENG-404 U4 — resolve the in-force ruleset, turning a missing baseline into a typed, readable
+ * refusal instead of a raw 500.
+ *
+ * Every gate path that resolves a ruleset goes through here. Wrapping at the two call sites
+ * individually was the alternative and is exactly the shape this codebase has been bitten by
+ * before (six publish surfaces, one of them ungated): a third call site added later would inherit
+ * the 500 silently.
+ */
+async function resolveRulesetOrGateError(
+  client: DbClient,
+  workspaceId: string,
+  jurisdiction: string,
+) {
+  try {
+    return await loadResolvedRuleset(client, workspaceId, jurisdiction);
+  } catch (err) {
+    if (err instanceof MissingBaselineRulesetError) {
+      throw new GateError(
+        'ruleset_missing',
+        `This client is set to "${err.jurisdiction}", which has no approved rulebook. `
+        + `Pick the client's country and regulator again in its compliance settings — `
+        + `only regimes with an approved rulebook are offered.`,
+      );
+    }
+    throw err;
+  }
+}
 
 /** Map a gate/RPC error to an HTTP status + body. Framework-agnostic (no Next import here). */
 export function gateErrorToHttp(e: unknown): { status: number; body: { error: string; code?: string } } {
@@ -460,7 +499,7 @@ export async function submitForApproval(
   const jurisdiction = await workspaceJurisdiction(client, piece.client_workspace_id);
   if (!jurisdiction) throw new GateError('preconditions', 'workspace has no jurisdiction');
 
-  const resolved = await loadResolvedRuleset(client, piece.client_workspace_id, jurisdiction);
+  const resolved = await resolveRulesetOrGateError(client, piece.client_workspace_id, jurisdiction);
 
   // Ensure the mandatory disclaimer block is present + correct (inject if missing). Structurally
   // protected under the reserved key, carrying its source snapshot for publish-time re-validation.
@@ -535,7 +574,16 @@ export async function submitForApproval(
     newStatus: 'in_approval_queue',
     action: 'submit',
     actorId: args.userId,
-    detail: { advisoryReport: report, disclaimerEnforced: required.length > 0 },
+    // ENG-404 U4 (KTD3) — the ruleset's fingerprint AT SUBMIT. Dropdowns make a mid-queue
+    // jurisdiction change reachable (it used to need a hand-typed edit in the SQL editor), so
+    // approve compares this against the ruleset in force at approval and re-runs the advisory check
+    // when they differ. Without it, a piece could be queued under one regime and approved under
+    // another with the first regime's report still attached.
+    detail: {
+      advisoryReport: report,
+      disclaimerEnforced: required.length > 0,
+      rulesetContentHash: hashResolvedRules(resolved),
+    },
   });
 }
 
@@ -544,6 +592,33 @@ export async function submitForApproval(
  * artifact hash, and transitions via the RPC — which enforces separation of duties + approver
  * authority + a resolved approver name in the same transaction.
  */
+/**
+ * The ruleset content hash recorded by this piece's most recent SUBMIT, or null.
+ *
+ * Reads the audit log rather than a column: the hash is part of the submit entry's signed content,
+ * so it cannot drift from the entry it describes. `null` covers two cases that must both behave the
+ * same way — a piece submitted before ENG-404 (no hash was written) and an unreadable log — and in
+ * both the approve path simply skips the re-check rather than inventing a mismatch. Skipping is the
+ * safe direction here: the disclaimer content-equality checks above still run unconditionally, so a
+ * missing hash never removes a hard guard, only an advisory refresh.
+ */
+async function lastSubmitRulesetHash(client: DbClient, pieceId: string): Promise<string | null> {
+  const { data } = await client
+    .from('compliance_audit_log')
+    .select('content')
+    .eq('compliance_piece_id', pieceId)
+    .eq('action', 'submit')
+    .order('seq', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  const content = (data as { content?: unknown } | null)?.content;
+  if (!content || typeof content !== 'object') return null;
+  const detail = (content as { detail?: unknown }).detail;
+  const source = detail && typeof detail === 'object' ? detail : content;
+  const hash = (source as { rulesetContentHash?: unknown }).rulesetContentHash;
+  return typeof hash === 'string' && hash.length > 0 ? hash : null;
+}
+
 export async function approvePiece(
   client: DbClient,
   args: { pieceId: string; userId: string; expectedVersion?: number },
@@ -569,7 +644,7 @@ export async function approvePiece(
   // not bound by the artifact hash, so a post-approval swap would be undetectable at publish).
   // hasVideo catches a dual-populated output that derives a non-'video' format yet ships video.
   if (isRegulatedVideoUnsupported(art.format) || art.hasVideo) throw new GateError('regulated_video_unsupported', REGULATED_VIDEO_BLOCK_MESSAGE);
-  const resolved = await loadResolvedRuleset(client, piece.client_workspace_id, jurisdiction);
+  const resolved = await resolveRulesetOrGateError(client, piece.client_workspace_id, jurisdiction);
 
   // Disclaimer must be present + content-equal at approval, not just at publish.
   const required = requiredDisclaimers(resolved, { jurisdiction, format: art.format, category: null });
@@ -596,6 +671,28 @@ export async function approvePiece(
   const snapshot = await createRulesetSnapshot(client, piece.client_workspace_id, resolved);
   const artifactHash = computeArtifactHash(art.hashInput);
 
+  // ─── ENG-404 U4 (KTD3) — did the rulebook change while this piece sat in the queue? ───
+  //
+  // The jurisdiction dropdown makes a mid-queue regime change a normal operator action; before it,
+  // changing one meant hand-editing a row. So the advisory report attached at submit can now be a
+  // report about a DIFFERENT regime's rules than the one this approval is being made under.
+  //
+  // The comparison is the ruleset's content hash, not the jurisdiction string: a rulebook can also
+  // be superseded in place (a new `is_current` version of the same key), which leaves the
+  // jurisdiction identical and every rule different. Re-running the check costs one pure function
+  // over text already loaded; getting it wrong means an approver signs off against phrases that
+  // stopped applying, or misses ones that started.
+  const submitHash = await lastSubmitRulesetHash(client, piece.id);
+  let advisoryRecheck: ReturnType<typeof runAdvisoryCheck> | undefined;
+  if (submitHash && submitHash !== snapshot.contentHash) {
+    const scannable = collectScannableText(art.scanContent, new Set([COMPLIANCE_DISCLAIMER_KEY]));
+    advisoryRecheck = runAdvisoryCheck(
+      art.isGraphic ? stripDisclaimerTexts(scannable, required) : scannable,
+      resolved,
+      { jurisdiction, format: art.format, category: null },
+    );
+  }
+
   return appendAuditAndTransition(client, {
     clientWorkspaceId: piece.client_workspace_id,
     compliancePieceId: piece.id,
@@ -606,7 +703,14 @@ export async function approvePiece(
     rulesetSnapshotId: snapshot.id,
     renderedOutputHash: artifactHash,
     approval: { approverName: actor.displayName, approvedArtifactHash: artifactHash },
-    detail: { rulesetContentHash: snapshot.contentHash },
+    detail: {
+      rulesetContentHash: snapshot.contentHash,
+      // Present ONLY when the rulebook actually changed, so its presence is itself the signal that
+      // this approval was made against different rules than the submit it followed.
+      ...(advisoryRecheck
+        ? { rulesetChangedSinceSubmit: true, advisoryReport: advisoryRecheck }
+        : {}),
+    },
   });
 }
 

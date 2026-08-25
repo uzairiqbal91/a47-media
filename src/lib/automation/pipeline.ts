@@ -31,6 +31,9 @@ import { applyHeroWatermark, renderHeroImageBytes, renderSourceHeroBytes, SOURCE
 import { resolveSourceImageUrl } from '@/lib/content/source-image'
 import { DEFAULT_WATERMARK, watermarkConfigFor } from '@/lib/brand/watermark-defaults'
 import { loadWatermarkOverrides } from '@/lib/brand/watermark-settings'
+import { resolveRunLanguage, type RunLanguageRow } from '@/lib/i18n/resolve-run-language'
+import { WriterInputCollector, hashPromptBlock } from '@/lib/agent/writer-input-manifest'
+import { recordWriterInputs } from '@/lib/agent/writer-input-recorder'
 import {
   normalizeSources,
   appendFootnoteToTextContent,
@@ -752,6 +755,9 @@ export async function generateContentForRun(
       ),
       news!runs_news_id_fkey (
         id, title, search_keyword, summary, deep_research_article, image_scrape_url, sources, source_type
+      ),
+      client_workspaces!runs_client_workspace_id_fkey (
+        content_language, content_languages
       )
     `)
     .eq('id', runId)
@@ -2377,6 +2383,89 @@ Transform this storyboard into publish-ready content that matches the creator's 
     insertPayload.writing_rule_check = writingRuleCheck ?? null
   }
 
+  // ─── ENG-404 U3 — the piece's LANGUAGE, recorded at creation (R3, R28) ───
+  //
+  // One language per piece, written where the piece is written. Before this, nothing on this path
+  // recorded a language at all and compliance intake stamped `'en'` onto every regulated piece
+  // seconds later — which is how a Malay client's regulated articles were all filed as English.
+  //
+  // `resolveRunLanguage` prefers what the caller stamped on the run (chat callers resolve their own
+  // language, including an explicit operator choice) and otherwise derives it from the workspace,
+  // with chat-vs-pipeline origin taken from server-owned run state. `null` — a run with no client
+  // workspace — leaves the key absent, exactly as today.
+  const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
+  if (recordedLanguage) insertPayload.language = recordedLanguage
+
+  // ─── ENG-404 U6 (R9, R10, R12; KTD5) — record WHICH versioned inputs fed this piece ───
+  //
+  // Built here, from the values this stage already resolved, rather than re-derived afterwards. A
+  // second derivation of "which lens version fed this piece" can disagree with the one that fed it,
+  // and a record that can disagree with reality is worse than no record — it is the invisible-
+  // dead-edit problem wearing a badge that says it is fixed.
+  //
+  // References and hashes only, never the prompt text. `guidelineSha256` is already computed above
+  // for the diagnostics block: the guideline row MUTATES IN PLACE, so its version id alone cannot
+  // tell an operator whether the text that fed this piece is the text sitting there now.
+  const writerInputs = new WriterInputCollector('pipeline_writer')
+  if (run.lens_versions) {
+    // PostgREST returns an embedded one-to-one either as an object or as a single-element array
+    // depending on how the relationship is inferred; handle both rather than guessing.
+    const lvRaw = run.lens_versions as unknown
+    const lv = (Array.isArray(lvRaw) ? lvRaw[0] : lvRaw) as
+      | { id?: string; version_number?: number; created_at?: string }
+      | null
+    writerInputs.record({
+      section: 'house_lens',
+      label: 'House Lens (run-pinned version)',
+      sourceTable: 'lens_versions',
+      sourceId: lv?.id ?? null,
+      version: lv?.version_number ?? null,
+      savedAt: lv?.created_at ?? null,
+    })
+  } else {
+    writerInputs.absent('house_lens', 'House Lens')
+  }
+  if (guidelineMarkdown) {
+    writerInputs.record({
+      section: 'editorial_guideline',
+      label: 'Editorial guideline',
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: typeof guideline?.versionId === 'string' ? guideline.versionId : null,
+      contentHash:
+        typeof guideline?.sha256 === 'string'
+          ? guideline.sha256
+          : hashPromptBlock(guidelineMarkdown),
+    })
+  } else {
+    // An explicit absence, not a null-version entry. "No guideline fed this piece" and "a guideline
+    // fed it and we lost the version" must never render the same.
+    writerInputs.absent('editorial_guideline', 'Editorial guideline')
+  }
+  // ENG-404 U11 — the facts block was pinned onto the run at prepare, so the record describes what
+  // this piece was actually written from rather than what the guideline says now.
+  const pinnedFacts = (generationContext as { confirmedFacts?: { block?: string; rendered?: number; totalConfirmed?: number } })
+    .confirmedFacts
+  if (pinnedFacts?.block) {
+    writerInputs.record({
+      section: 'confirmed_facts',
+      label: `Confirmed company facts (${pinnedFacts.rendered ?? 0} of ${pinnedFacts.totalConfirmed ?? 0})`,
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: typeof guideline?.versionId === 'string' ? guideline.versionId : null,
+      contentHash: hashPromptBlock(pinnedFacts.block),
+    })
+  } else {
+    writerInputs.absent('confirmed_facts', 'Confirmed company facts')
+  }
+  if (recordedLanguage) {
+    writerInputs.record({
+      section: 'language',
+      label: 'Language settings',
+      sourceTable: 'client_workspaces',
+      sourceId: run.client_workspace_id ?? null,
+      contentHash: hashPromptBlock(recordedLanguage),
+    })
+  }
+
   // Insert content output.
   //
   // R14 / KTD4 — the migration is applied BY HAND by a human, so both orders happen: apply-then-merge
@@ -2441,6 +2530,22 @@ Transform this storyboard into publish-ready content that matches the creator's 
 
   if (contentError || !insertedRow) {
     throw new Error(`Failed to save content: ${contentError?.message}`)
+  }
+
+  // ENG-404 U6 — write the record, AFTER the piece is safely persisted and never blocking it.
+  //
+  // A piece that was written is worth more than a note about how it was written: `recordWriterInputs`
+  // retries once and then swallows with a loud log, and the panel shows an explicit
+  // "recording failed" state for that piece. Making generation depend on an observability write
+  // would turn a reporting outage into a content outage.
+  if (run.client_workspace_id) {
+    await recordWriterInputs({
+      client,
+      workspaceId: run.client_workspace_id as string,
+      runId,
+      contentOutputId: insertedRow.id as string,
+      manifest: writerInputs.build(),
+    })
   }
 
   // ENG-126 U9/R17 — persist the filtered-at marker and the change record onto `runs.metadata`.

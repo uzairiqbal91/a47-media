@@ -123,25 +123,59 @@ describe('buildAgentSystemPrompt — Visual Identity', () => {
   })
 })
 
-describe('buildAgentSystemPrompt — Content language (O7)', () => {
-  it('injects a WRITE-IN-Malay directive when content_language is "ms"', async () => {
-    mockActor({ content_language: 'ms' })
+describe('buildAgentSystemPrompt — Content language (O7 · ENG-404 U3)', () => {
+  // Rewritten for ENG-404, not merely re-pinned. The old contract was one directive — "WRITE IN
+  // <main language>" — applied to every piece. KD1/KD2 replaced it: a client has a MENU, each piece
+  // is written in exactly one of those languages, pipeline pieces use the main language, and pieces
+  // the operator asks for in chat are English unless they name another. So a Malay client with a
+  // menu no longer gets "WRITE IN MALAY" for everything, and asserting that it does would be
+  // asserting the bug.
+
+  it('an English-only client still gets a plain WRITE-IN directive', async () => {
+    // The only single-language shape R2 permits: English is always in the menu, so any client whose
+    // main language is NOT English necessarily has two or more and takes the branch below.
+    mockActor({ content_language: 'en', content_languages: ['en'] })
     const prompt = await buildAgentSystemPrompt('ws-1', 'u1', makeClient(BASE_WORKSPACE))
 
     expect(prompt).toContain('Content language')
-    expect(prompt).toContain('WRITE IN MALAY')
-    expect(prompt).toContain('(ms)')
+    expect(prompt).toContain('WRITE IN ENGLISH')
+    expect(prompt).toContain('(en)')
+    expect(prompt).not.toContain('ONE LANGUAGE PER PIECE')
   })
 
-  it('falls back to the raw code for an unmapped language', async () => {
-    mockActor({ content_language: 'sw' })
+  it('falls back to the raw code for a main language this system does not offer', async () => {
+    mockActor({ content_language: 'sw', content_languages: null })
     const prompt = await buildAgentSystemPrompt('ws-1', 'u1', makeClient(BASE_WORKSPACE))
     expect(prompt).toContain('WRITE IN SW')
   })
 
-  it('omits the language block for a grandfathered client (null content_language)', async () => {
-    mockActor({ content_language: null })
+  it('a multi-language client is told the menu, the split, and to announce the language', async () => {
+    mockActor({ content_language: 'ms', content_languages: ['ms', 'en'] })
+    const prompt = await buildAgentSystemPrompt('ws-1', 'u1', makeClient(BASE_WORKSPACE))
+
+    expect(prompt).toContain('ONE LANGUAGE PER PIECE')
+    expect(prompt).toContain('Malay (ms)')
+    expect(prompt).toContain('English (en)')
+    expect(prompt).toMatch(/automated pipeline produces are written in Malay/)
+    expect(prompt).toMatch(/YOU generate are written in English/)
+    expect(prompt).toMatch(/STATE the language you are about to write in/)
+  })
+
+  it('a legacy row with a main language but no menu is treated as {main, English}', async () => {
+    // U1's backfill writes {ms, en} for exactly this row; until it is applied the prompt must
+    // already describe the same two languages rather than claiming Malay-only.
+    mockActor({ content_language: 'ms', content_languages: null })
+    const prompt = await buildAgentSystemPrompt('ws-1', 'u1', makeClient(BASE_WORKSPACE))
+    expect(prompt).toContain('ONE LANGUAGE PER PIECE')
+    expect(prompt).toContain('Malay (ms)')
+  })
+
+  it('omits the language block entirely for a grandfathered client (null content_language)', async () => {
+    // The frozen case: no menu, no main, NO section. Not "write in English" — that would change
+    // live output for every client nobody has touched.
+    mockActor({ content_language: null, content_languages: null })
     const prompt = await buildAgentSystemPrompt('ws-1', 'u1', makeClient(BASE_WORKSPACE))
     expect(prompt).not.toContain('## Content language')
+    expect(prompt).not.toContain('ONE LANGUAGE PER PIECE')
   })
 })

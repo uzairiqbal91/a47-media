@@ -2489,6 +2489,7 @@ export type Database = {
           archived_at: string | null
           brand_kit_id: string | null
           content_language: string | null
+          content_languages: string[] | null
           created_at: string | null
           created_by: string
           editorial_owner_name: string | null
@@ -2507,6 +2508,7 @@ export type Database = {
           updated_at: string | null
           updated_by: string | null
           version: number
+          website_url: string | null
         }
         Insert: {
           agent_config?: Json | null
@@ -2514,6 +2516,7 @@ export type Database = {
           archived_at?: string | null
           brand_kit_id?: string | null
           content_language?: string | null
+          content_languages?: string[] | null
           created_at?: string | null
           created_by: string
           editorial_owner_name?: string | null
@@ -2532,6 +2535,7 @@ export type Database = {
           updated_at?: string | null
           updated_by?: string | null
           version?: number
+          website_url?: string | null
         }
         Update: {
           agent_config?: Json | null
@@ -2539,6 +2543,7 @@ export type Database = {
           archived_at?: string | null
           brand_kit_id?: string | null
           content_language?: string | null
+          content_languages?: string[] | null
           created_at?: string | null
           created_by?: string
           editorial_owner_name?: string | null
@@ -2557,6 +2562,7 @@ export type Database = {
           updated_at?: string | null
           updated_by?: string | null
           version?: number
+          website_url?: string | null
         }
         Relationships: [
           {

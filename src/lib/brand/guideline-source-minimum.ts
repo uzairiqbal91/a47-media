@@ -105,14 +105,20 @@ export async function readConfirmedSourceMinimum(
     const guidelineId = (guideline.data as { id?: string } | null)?.id
     if (!guidelineId) return null
 
-    // The SAME approved-version predicate `readApprovedEditorialGuideline` uses: current, approved,
-    // not archived. A DRAFT edit counts for nothing — confirming a number is an approved act.
+    // ENG-404 U9 (KD7, KTD7) — the CURRENT SAVED version, approved or not.
+    //
+    // This used to require `is_approved`, on the reasoning that "confirming a number is an approved
+    // act". KD7 reverses that: an operator who edits a source minimum and does not re-approve got no
+    // effect and no signal, which is the invisible-dead-edit bug wearing a different hat. The count
+    // now follows the latest saved version, and the publish-time gate remains the backstop.
+    //
+    // A workspace that has confirmed NO minimum still yields none — `confirmedSourceMinimumFromPayload`
+    // decides that from the payload, and liveness does not change what counts as confirmed.
     const version = await client
       .from('editorial_guideline_versions')
       .select('json_payload')
       .eq('editorial_guideline_id', guidelineId)
       .eq('is_current', true)
-      .eq('is_approved', true)
       .is('archived_at', null)
       .maybeSingle()
     if (version.error) {
