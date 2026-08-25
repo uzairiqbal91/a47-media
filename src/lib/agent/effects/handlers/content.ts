@@ -872,13 +872,35 @@ export function createContentEffectHandlers(
       case 'render-carousel': {
         const generated = await context.effects.getPriorCheckpoint('generate-content')
         return await runCheckpointed(context, {
-          run: async () => await capabilities.renderCarousel({
-            runId: requirePrior(generated, 'runId'),
-            publisherId: context.actorUserId,
-            client,
-            contentOutputId: requirePrior(generated, 'contentOutputId'),
-            context,
-          }),
+          run: async () => {
+            const runId = requirePrior(generated, 'runId')
+            const contentOutputId = requirePrior(generated, 'contentOutputId')
+            try {
+              return await capabilities.renderCarousel({
+                runId,
+                publisherId: context.actorUserId,
+                client,
+                contentOutputId,
+                context,
+              })
+            } catch {
+              // The draft already exists at this stage. Settle this carousel-only operation as a
+              // failed render checkpoint so the agent can recover from the saved output instead of
+              // retrying the full pipeline and creating a duplicate draft.
+              return {
+                runId,
+                contentOutputId,
+                skipped: true as const,
+                qa: {
+                  status: 'failed' as const,
+                  renderedCount: 0,
+                  expectedCount: Number(context.command.args.target_slides ?? 0),
+                  reasonCodes: ['render_failed'],
+                  safeSummary: 'Carousel content was saved, but its image render failed. Retry rendering from the saved draft.',
+                },
+              }
+            }
+          },
         })
       }
       case 'synthesize-audio': {
@@ -1047,7 +1069,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...input,
           isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
         })
-        if ('artifactId' in result && result.qa) {
+        if (result.qa) {
           await appendTaskEvent({
             taskId: input.context.task.id,
             workspaceId: input.context.workspaceId,

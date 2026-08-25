@@ -58,6 +58,29 @@ describe('AI carousel content reference materialization', () => {
     expect(getPublicUrl).not.toHaveBeenCalled()
     expect(urls).toEqual(['https://storage.example/signed-content.png?token=provider'])
   })
+
+  it('parses large wrapped base64 payloads without a greedy-regexp failure', async () => {
+    const upload = vi.fn().mockResolvedValue({ error: null })
+    const createSignedUrl = vi.fn().mockResolvedValue({
+      data: { signedUrl: 'https://storage.example/large-signed-content.png' },
+      error: null,
+    })
+    const client = {
+      storage: { from: () => ({ upload, createSignedUrl }) },
+    } as unknown as SupabaseClient
+    const [header, payload] = ONE_PIXEL_PNG.split(',')
+    const wrappedPayload = payload.split('').join(`\n${' '.repeat(4_096)}`)
+
+    const urls = await materializeResolvedContentReferences({
+      runId: 'run-large',
+      variantId: 'variant-large',
+      slides: [{ resolvedImageUrl: `${header},${wrappedPayload}` } as CarouselRenderSlide],
+      client,
+    })
+
+    expect(upload).toHaveBeenCalledOnce()
+    expect(urls).toEqual(['https://storage.example/large-signed-content.png'])
+  })
 })
 
 describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {

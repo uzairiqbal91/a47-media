@@ -213,7 +213,7 @@ export interface RenderCarouselOperationInput extends PostContentOperationInput 
 
 export type ArtifactOperationOutput =
   | { runId: string; contentOutputId: string; artifactId: string; qa?: CarouselQaSummary }
-  | { runId: string; contentOutputId: string; skipped: true }
+  | { runId: string; contentOutputId: string; skipped: true; qa?: CarouselQaSummary }
 
 export interface SynthesizeAudioOperationInput extends PostContentOperationInput {
   isAudio: boolean
@@ -351,7 +351,18 @@ export function createDefaultContentPipelineOperations(): ContentPipelineOperati
         }
       }
       console.error(`[Orchestrator] carousel render failed for run ${runId}: ${render.error}`)
-      return { runId, contentOutputId, skipped: true }
+      return {
+        runId,
+        contentOutputId,
+        skipped: true,
+        qa: render.qa ?? {
+          status: 'failed',
+          renderedCount: render.rendered,
+          expectedCount: render.total,
+          reasonCodes: ['render_failed'],
+          safeSummary: 'Carousel content was saved, but its image render failed. Retry rendering from the saved draft.',
+        },
+      }
     },
     async synthesizeAudio({ runId, publisherId, client, contentOutputId, isAudio }) {
       if (!isAudio) return { runId, contentOutputId, skipped: true }
