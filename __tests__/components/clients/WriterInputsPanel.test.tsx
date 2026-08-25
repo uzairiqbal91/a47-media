@@ -88,13 +88,26 @@ describe('WriterInputsPanel — per-piece view', () => {
     )
   })
 
-  it('a format the recorder does not cover reads differently from a pre-recorder piece', async () => {
+  it('a failed recording reads differently from a pre-recorder piece', async () => {
     // Two different facts about the world; one wording for both would be a lie about one of them.
-    mockResponse({ recorded: false, reason: 'format_not_covered' })
+    // `format_not_covered` was retired with this change: nothing ever produced it, and the reason
+    // the resolver DOES produce — the recorder was live and the row is missing — had no wording.
+    mockResponse({ recorded: false, reason: 'recording_failed' })
     render(<WriterInputsPanel workspaceId={WS} runId={RUN} />)
     await waitFor(() =>
-      expect(screen.getByText(/Not recorded for this format yet/i)).toBeInTheDocument(),
+      expect(screen.getByText(/recording failed for this piece/i)).toBeInTheDocument(),
     )
+  })
+
+  it('an UNKNOWN reason says so rather than borrowing the pre-recorder wording', async () => {
+    // The panel used to default to `pre_recorder` — a claim about when the feature shipped —
+    // whenever the reason was anything it did not recognise.
+    mockResponse({ recorded: false, reason: 'unknown' })
+    render(<WriterInputsPanel workspaceId={WS} runId={RUN} />)
+    await waitFor(() =>
+      expect(screen.getByText(/cannot tell why/i)).toBeInTheDocument(),
+    )
+    expect(screen.queryByText(/generated before we started recording/i)).toBeNull()
   })
 
   it('renders what actually fed the piece, and which surface produced it', async () => {

@@ -6,8 +6,13 @@
  *
  *   1. A post-U16 approval (non-null, non-blank `rendered_generation_markdown`) serves the VIEW —
  *      flipping the preference back to `rendered_markdown` kills the first test.
- *   2. A pre-existing approval (NULL view) falls back to `rendered_markdown` — the compatibility
- *      path for rows approved before the column existed.
+ *   2. A pre-existing approval (NULL view) COMPUTES the view from `json_payload` — the
+ *      compatibility path for rows approved before the column existed. It used to serve
+ *      `rendered_markdown`, and that was the R18 hole: the full render is the HUMAN review
+ *      document and carries every company fact, confirmed or not, marked with nothing but a
+ *      ` [NEEDS CONFIRMATION]` suffix — which is not a filter. Computing the view instead makes
+ *      the §20 exclusion structural rather than an untested coupling, and drops the §6 entries
+ *      case 3 below already calls a contradiction of the lens constraints block.
  *   3. A post-U16 approval whose view is BLANK serves nothing — never the full render. Falling
  *      back there would put the ~117-field document (§6 style entries included) straight back
  *      into the prompt on exactly the workspaces that assert no business rules.
@@ -31,6 +36,7 @@ interface GuidelineVersionRow {
   id?: string
   rendered_markdown: string | null
   rendered_generation_markdown: string | null
+  json_payload?: unknown
 }
 
 function makeClient(
@@ -71,6 +77,33 @@ function makeClient(
 const FULL = '## §6 Voice operational constraints\n\n- **Max sentence length (words):** 30\n'
 const VIEW = '## §15 Operational rules & red lines\n\n- **Red lines:** Never identify minors\n'
 
+/**
+ * A legacy payload carrying one generation-view field AND one unconfirmed company fact.
+ *
+ * The fact is the point: it is what the old `rendered_markdown` fallback used to put in front of
+ * the writer. Both prod rows with a NULL view were checked before this changed — each computes a
+ * real, non-empty view (915 and 593 characters), so no workspace loses its guideline.
+ */
+const LEGACY_PAYLOAD = {
+  sections: {
+    section_15: { fields: { 'section_15.red_lines': { value: 'Never identify minors' } } },
+    section_20: {
+      fields: {
+        'section_20.history': {
+          value: [
+            {
+              id: 'f-1',
+              value: 'Nobody has confirmed this claim about the client.',
+              sourceUrl: 'https://example.com/about',
+              marker: 'INFERRED_NEEDS_VALIDATION',
+            },
+          ],
+        },
+      },
+    },
+  },
+}
+
 describe('loadBrandIdentity — editorial guideline generation view (U16)', () => {
   it('a post-U16 approval serves the generation view, not the full render (mutation: flip the preference and this dies)', async () => {
     const id = await loadBrandIdentity(
@@ -90,12 +123,35 @@ describe('loadBrandIdentity — editorial guideline generation view (U16)', () =
     })
   })
 
-  it('a pre-existing approval (NULL view) falls back to rendered_markdown', async () => {
+  it('a pre-existing approval (NULL view) COMPUTES the view rather than serving the full render', async () => {
     const id = await loadBrandIdentity(
       'ws-1',
-      makeClient({ rendered_markdown: FULL, rendered_generation_markdown: null }),
+      makeClient({
+        rendered_markdown: FULL,
+        rendered_generation_markdown: null,
+        json_payload: LEGACY_PAYLOAD,
+      }),
     )
-    expect(id.editorialGuideline).toBe(FULL.trim())
+    expect(id.editorialGuideline).toContain('Never identify minors')
+    // The §6 entries the full render carries are NOT in the generation view.
+    expect(id.editorialGuideline).not.toContain('Max sentence length')
+  })
+
+  it('R18 — an UNCONFIRMED company fact cannot reach the writer through the legacy path', async () => {
+    // This is the whole reason the fallback changed. `rendered_markdown` renders every researched
+    // fact with a ` [NEEDS CONFIRMATION]` suffix, which reads as a label to a person and as prose
+    // to a model. §20 is excluded from GENERATION_VIEW_FIELD_KEYS, so a computed view cannot carry
+    // one at all.
+    const id = await loadBrandIdentity(
+      'ws-1',
+      makeClient({
+        rendered_markdown: FULL,
+        rendered_generation_markdown: null,
+        json_payload: LEGACY_PAYLOAD,
+      }),
+    )
+    expect(id.editorialGuideline).not.toContain('Nobody has confirmed this claim')
+    expect(id.editorialGuideline).not.toContain('NEEDS CONFIRMATION')
   })
 
   it('a post-U16 approval with a BLANK view serves nothing — never the full render (fail-closed against §6 leakage)', async () => {

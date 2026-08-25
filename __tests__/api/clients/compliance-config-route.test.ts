@@ -38,7 +38,11 @@ import {
   createStaffWorkspaceSession,
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
-import { ComplianceConfigError, saveComplianceConfig } from '@/lib/clients/compliance-config'
+import {
+  ComplianceConfigError,
+  loadComplianceConfig,
+  saveComplianceConfig,
+} from '@/lib/clients/compliance-config'
 import { PUT } from '@/app/api/clients/[workspaceId]/compliance-config/route'
 
 // Real v4 UUIDs — the version nibble (`4`) and the variant nibble (`8`) both matter.
@@ -52,6 +56,19 @@ const COLLEAGUE = '33333333-3333-4333-8333-333333333333'
 const getUser = vi.fn()
 const sessionMock = vi.mocked(createStaffWorkspaceSession)
 const saveMock = vi.mocked(saveComplianceConfig)
+const loadMock = vi.mocked(loadComplianceConfig)
+
+/** What the workspace already has stored. The route reads it to tell a CHANGE from a re-save. */
+const storedConfig = (over: Record<string, unknown> = {}) =>
+  ({
+    jurisdiction: null,
+    regulator: null,
+    dataResidencyRegion: null,
+    brandPackReady: false,
+    jurisdictionDisplay: null,
+    approvers: [],
+    ...over,
+  }) as never
 
 function req(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/clients/x/compliance-config', {
@@ -109,6 +126,60 @@ beforeEach(() => {
     NextResponse.json({ error: 'denied' }, { status: 403 }),
   )
   saveMock.mockResolvedValue({} as never)
+  loadMock.mockResolvedValue(storedConfig())
+})
+
+describe('PUT compliance-config — an UNCHANGED jurisdiction is not re-validated (ENG-404 U4)', () => {
+  it('lets a workspace stuck on a legacy jurisdiction still save the rest of its config', async () => {
+    // The form posts the whole config on every save. Validating the STORED jurisdiction each time
+    // locked out exactly the workspaces this page exists for: a client on free text
+    // ("United Arab Emirates (UAE) Mainland"), or on a rulebook since un-approved — which is every
+    // rulebook's default state — could not save an approver, a residency region, or brand-pack
+    // readiness, because the 400 refused the entire config over a field they never touched.
+    loadMock.mockResolvedValue(
+      storedConfig({
+        jurisdiction: 'United Arab Emirates (UAE) Mainland',
+        regulator: 'CMA',
+        jurisdictionDisplay: { countryName: 'United Arab Emirates', regulatorName: 'CMA' },
+      }),
+    )
+    const res = await PUT(
+      req({
+        jurisdiction: 'United Arab Emirates (UAE) Mainland',
+        approvers: [{ approverId: COLLEAGUE, role: 'compliance_officer' }],
+        dataResidencyRegion: 'me-central-1',
+      }),
+      { params },
+    )
+
+    expect(res.status).toBe(200)
+    // The stored names come forward — the route does not blank them just because the key is not
+    // resolvable against today's approved rulebooks.
+    expect(saveMock).toHaveBeenCalledWith(
+      expect.anything(),
+      WORKSPACE,
+      expect.objectContaining({
+        jurisdiction: 'United Arab Emirates (UAE) Mainland',
+        regulator: 'CMA',
+        dataResidencyRegion: 'me-central-1',
+      }),
+      STAFF,
+    )
+  })
+
+  it('still refuses a CHANGE to an unapproved jurisdiction', async () => {
+    loadMock.mockResolvedValue(storedConfig({ jurisdiction: 'AE-DFSA' }))
+    const res = await PUT(
+      req({
+        jurisdiction: 'AE-INVENTED',
+        approvers: [{ approverId: COLLEAGUE, role: 'compliance_officer' }],
+      }),
+      { params },
+    )
+
+    expect(res.status).toBe(400)
+    expect(saveMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('PUT compliance-config — self-grant lives in saveComplianceConfig', () => {

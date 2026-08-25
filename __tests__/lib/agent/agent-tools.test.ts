@@ -344,7 +344,11 @@ describe('buildAgentSystemPrompt — brand context enrichment (Stage 1)', () => 
                 ? {
                     id: 'egv-1',
                     rendered_markdown: opts.guidelineMarkdown,
-                    rendered_generation_markdown: null,
+                    // The generation view is what the loader serves. It is no longer null-with-a-
+                    // fallback-to-the-full-render: a null view is now COMPUTED from json_payload,
+                    // which for this fixture's absent payload is empty. The fixture states what it
+                    // means — this row's guideline text is what reaches the prompt.
+                    rendered_generation_markdown: opts.guidelineMarkdown,
                   }
                 : null,
               error: null,

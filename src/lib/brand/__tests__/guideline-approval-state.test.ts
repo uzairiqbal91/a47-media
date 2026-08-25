@@ -145,6 +145,16 @@ const draftVersion = (over: Row = {}): Row => ({
   ...over,
 })
 
+/**
+ * An approved current version.
+ *
+ * `rendered_generation_markdown` carries the same text as `rendered_markdown` rather than being
+ * NULL. NULL is no longer the "just serve the full render" shortcut it was: the loader now COMPUTES
+ * the generation view from `json_payload` for a legacy row, so a fixture with a null view and a
+ * payload holding no generation-view fields resolves to nothing — which is correct behaviour and a
+ * useless fixture for a test about approval STATE. `approved_empty_view` below still pins the blank
+ * case explicitly.
+ */
 const approvedVersion = (over: Row = {}): Row => ({
   id: 'v-approved',
   editorial_guideline_id: GUIDELINE_ID,
@@ -153,7 +163,7 @@ const approvedVersion = (over: Row = {}): Row => ({
   archived_at: null,
   json_payload: draftedPayload,
   rendered_markdown: '# Guideline\n\nNo side-picking.',
-  rendered_generation_markdown: null,
+  rendered_generation_markdown: '# Guideline\n\nNo side-picking.',
   ...over,
 })
 

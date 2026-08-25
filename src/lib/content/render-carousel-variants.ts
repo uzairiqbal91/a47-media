@@ -12,8 +12,14 @@ import {
   type CarouselRenderMethod,
   type CarouselRenderVariant,
 } from '@/lib/content/carousel-render-variants'
-import { renderAiReferenceCarouselForRun } from '@/lib/content/render-ai-reference-carousel'
-import { renderHtmlCarouselForRun } from '@/lib/content/render-html-carousel'
+import {
+  renderAiReferenceCarouselForRun,
+  type RenderAiReferenceCarouselResult,
+} from '@/lib/content/render-ai-reference-carousel'
+import {
+  renderHtmlCarouselForRun,
+  type RenderHtmlCarouselResult,
+} from '@/lib/content/render-html-carousel'
 import type { CarouselAiImageModel, CarouselAiReferenceMode } from '@/lib/content/carousel-ai-models'
 import type { CarouselTypographyMode } from '@/lib/content/carousel-typography-mode'
 import { DEFAULT_CAROUSEL_RENDER_METHOD } from '@/lib/content/format-intent'
@@ -138,16 +144,26 @@ function qaEvidenceFromSources(
   return {}
 }
 
+/**
+ * `primary` is whichever renderer's result the chosen method treats as authoritative — the AI one
+ * for `ai_reference`, the HTML one otherwise. Only the HTML result carries `qa`/`qaSnapshot`;
+ * `RenderAiReferenceCarouselResult` has neither field, and its QA evidence arrives through
+ * `ai.variant.qaSnapshot` below. Typing the parameter as `{ qa?; qaSnapshot? }` alone made the
+ * AI branch a weak-type error (`RenderAiReferenceCarouselResult` has no property in common with
+ * it), which broke `next build` while `vitest` stayed green.
+ */
 function resolveCarouselQaEvidence(params: {
   method: CarouselRenderMethod
-  primary: { qa?: CarouselQaSummary; qaSnapshot?: unknown } | null | undefined
+  primary: RenderHtmlCarouselResult | RenderAiReferenceCarouselResult | null | undefined
   html: Awaited<ReturnType<typeof renderHtmlVariant>> | null
   ai: Awaited<ReturnType<typeof renderAiReferenceCarouselForRun>> | null
 }): { qa?: CarouselQaSummary; qaSnapshot?: Record<string, unknown> } {
   const htmlQa = params.html?.result.qa
   const htmlSnap = params.html?.result.qaSnapshot as Record<string, unknown> | undefined
-  const primaryQa = params.primary?.qa
-  const primarySnap = params.primary?.qaSnapshot as Record<string, unknown> | undefined
+  // Present only on the HTML result; `undefined` on the AI one, which is the correct answer there.
+  const primaryWithQa = params.primary as Partial<RenderHtmlCarouselResult> | null | undefined
+  const primaryQa = primaryWithQa?.qa
+  const primarySnap = primaryWithQa?.qaSnapshot as Record<string, unknown> | undefined
   const aiSnap = (params.ai?.variant?.qaSnapshot ?? null) as Record<string, unknown> | null
 
   if (params.method === 'compare') {

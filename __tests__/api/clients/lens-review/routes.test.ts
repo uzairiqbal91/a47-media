@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   createStaffWorkspaceSession: vi.fn(),
   enqueueLensReview: vi.fn(),
   listLensReviewRuns: vi.fn(),
+  findRunningLensReview: vi.fn(),
   applyLensReview: vi.fn(),
   recordFindingDecision: vi.fn(),
   findWorkspaceMasterLensId: vi.fn(),
@@ -33,7 +34,10 @@ vi.mock('@/lib/workspace/staff-workspace-client', () => ({
     new Response(JSON.stringify({ error: 'forbidden' }), { status: 403 }),
 }))
 vi.mock('@/lib/clients/enqueue-lens-review', () => ({ enqueueLensReview: mocks.enqueueLensReview }))
-vi.mock('@/lib/clients/lens-review-reader', () => ({ listLensReviewRuns: mocks.listLensReviewRuns }))
+vi.mock('@/lib/clients/lens-review-reader', () => ({
+  listLensReviewRuns: mocks.listLensReviewRuns,
+  findRunningLensReview: mocks.findRunningLensReview,
+}))
 vi.mock('@/lib/clients/lens-review-apply', () => ({ applyLensReview: mocks.applyLensReview }))
 vi.mock('@/lib/clients/lens-review-decisions', async () => {
   const actual = await vi.importActual<typeof import('@/lib/clients/lens-review-decisions')>(
@@ -78,6 +82,7 @@ beforeEach(() => {
   })
   mocks.enqueueLensReview.mockResolvedValue({ started: true })
   mocks.listLensReviewRuns.mockResolvedValue([])
+  mocks.findRunningLensReview.mockResolvedValue(null)
   mocks.applyLensReview.mockResolvedValue({
     status: 'ok', versionId: 'lv-2', versionNumber: 5, isDefinitive: true, applied: 2,
   })
@@ -137,6 +142,20 @@ describe('POST /lens-review — on demand (KTD10)', () => {
   it('503s when the review could not be started — a human is waiting on this one', async () => {
     mocks.enqueueLensReview.mockResolvedValue({ started: false })
     expect((await startReview(req(), wsParams)).status).toBe(503)
+  })
+
+  it('409s when a review of this lens is ALREADY running, instead of reporting a second start', async () => {
+    // The one-running-per-lens unique index refuses the second run inside the workflow, where the
+    // operator never sees it — so pressing Review twice used to answer 202 "started" for a review
+    // that would never happen.
+    mocks.findRunningLensReview.mockResolvedValue({
+      id: 'run-live',
+      startedAt: '2026-08-25T00:00:00Z',
+    })
+    const res = await startReview(req(), wsParams)
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toBe('already_running')
+    expect(mocks.enqueueLensReview).not.toHaveBeenCalled()
   })
 })
 
