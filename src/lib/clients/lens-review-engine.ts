@@ -40,8 +40,27 @@ import { getCurrentLensVersion } from './lens-persistence'
  */
 export const LENS_REVIEW_MODEL = 'anthropic/claude-opus-5'
 
-/** Runs long and returns little; a truncated JSON body fails the parse rather than half-storing. */
-const LENS_REVIEW_MAX_TOKENS = 8192
+/**
+ * Completion ceiling — and note it is roughly 16x the size of the answer, on purpose.
+ *
+ * MEASURED against a real client's lens (andre-trungphan, 47,838 input chars across the four
+ * documents), calling Opus 5 twice with the same prompt:
+ *
+ *   maxTokens = 8,192  -> finish_reason 'length', content NULL,   completion_tokens 8,192
+ *   maxTokens = 32,000 -> finish_reason 'stop',   content 2,030c, completion_tokens 12,389
+ *
+ * The answer is ~2k characters. The other ~10k tokens are the model THINKING, and `max_tokens`
+ * bounds reasoning plus content for a reasoning model — so a ceiling sized from the output is a
+ * ceiling below the requirement. At 8,192 the model spent its entire budget thinking and returned a
+ * 200 with null content, which is the ENG-271 shape this codebase has already been bitten by once
+ * (`openrouter.ts` logs it explicitly). Sizing this from "a findings array is small" was the same
+ * mistake in a new place.
+ *
+ * 32,000 is ~2.6x the measured requirement. Do NOT tune it down toward the observed number: 12,389
+ * is one reading on one lens, and a longer lens with more to say thinks for longer. Size from the
+ * ceiling, never the mean.
+ */
+export const LENS_REVIEW_MAX_TOKENS = 32_000
 /** Zero: this is a reading task with a right answer, not a generative one. */
 const LENS_REVIEW_TEMPERATURE = 0
 const LENS_REVIEW_TIMEOUT_MS = 280_000
@@ -178,7 +197,19 @@ export class LensReviewEvidenceError extends Error {}
  * be well-formed inside a broken envelope carry no more authority than the broken part. Storing
  * them would let a degraded run look like a clean one.
  */
-export function parseLensReviewFindings(raw: string): LensReviewFinding[] {
+export function parseLensReviewFindings(raw: string | null): LensReviewFinding[] {
+  // `callOpenRouter` is TYPED as returning a string and can return null in practice: OpenRouter
+  // answers 200 with `message.content: null` when a reasoning model spends its whole budget
+  // thinking (ENG-271, logged in `openrouter.ts`). Reaching `.trim()` on that threw
+  // "Cannot read properties of null (reading 'trim')" — a TypeError stored as the run's failure
+  // reason, which tells an operator nothing and reads like a code fault rather than a budget one.
+  if (raw === null || raw === undefined) {
+    throw new LensReviewParseError(
+      'the model returned no content — it most likely spent its whole token budget reasoning '
+      + '(finish_reason "length"); see LENS_REVIEW_MAX_TOKENS',
+    )
+  }
+
   let parsed: unknown
   try {
     parsed = JSON.parse(stripCodeFence(raw))

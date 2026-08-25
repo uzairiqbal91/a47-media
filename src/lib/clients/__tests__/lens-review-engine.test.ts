@@ -34,6 +34,7 @@ import {
   LensReviewParseError,
   LensReviewEvidenceError,
   LENS_REVIEW_MODEL,
+  LENS_REVIEW_MAX_TOKENS,
   type LensReviewSourceTexts,
 } from '@/lib/clients/lens-review-engine'
 
@@ -291,6 +292,23 @@ describe('the parser never salvages', () => {
       expect(() => parseLensReviewFindings(raw)).toThrow(LensReviewParseError)
     })
   }
+
+  it('a NULL response says WHY, instead of throwing a TypeError', () => {
+    // OpenRouter answers 200 with `message.content: null` when a reasoning model spends its whole
+    // budget thinking (ENG-271). Reaching `.trim()` on that threw "Cannot read properties of null
+    // (reading 'trim')", which got stored as the run's failure reason — a stack-trace fragment that
+    // tells an operator nothing and reads like a code fault rather than a budget one.
+    // Hit live on prod 2026-08-25 at maxTokens 8,192.
+    expect(() => parseLensReviewFindings(null)).toThrow(LensReviewParseError)
+    expect(() => parseLensReviewFindings(null)).toThrow(/token budget/)
+  })
+
+  it('the token ceiling is sized above the model’s THINKING, not its answer', () => {
+    // Measured on a real lens: the answer is ~2k chars but Opus 5 burns ~12.4k completion tokens
+    // getting there, and `max_tokens` bounds reasoning + content. A ceiling sized from the output
+    // returns null content. Pinned so nobody "optimises" it back toward the answer size.
+    expect(LENS_REVIEW_MAX_TOKENS).toBeGreaterThanOrEqual(24_000)
+  })
 
   it('tolerates a ```json fence — that is packaging, not content', () => {
     const f = parseLensReviewFindings('```json\n{"findings":[]}\n```')
