@@ -135,7 +135,7 @@ async function prepareExport(
     String(output.run_id),
     service,
     String(output.client_workspace_id),
-    { assetResolution: 'stored_only' },
+    { assetResolution: 'stored_only', semanticAssignmentSource: variant.renderMetadata },
   )
   if (!context || context.input.contentOutputId !== id) {
     return { response: NextResponse.json({ error: 'Carousel export context is unavailable' }, { status: 422 }) }

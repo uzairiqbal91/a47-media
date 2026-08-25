@@ -532,6 +532,13 @@ export async function loadHtmlCarouselContext(
   options: {
     assetResolution?: 'full' | 'stored_only'
     /**
+     * Render metadata to replay the ENG-409 semantic assignment from. The HTML renderer writes the
+     * manifest onto `carousel_copy.render_metadata`; the ai_reference renderer writes it onto the
+     * VARIANT instead, and an export holding an ai_reference variant must be handed that one or it
+     * silently falls back to pairing photos by array position.
+     */
+    semanticAssignmentSource?: unknown
+    /**
      * Explicit model for AI content-asset fallbacks. The ai_reference renderer passes 'seedream':
      * these images are only CONTENT REFERENCES fed into Seedream Pro's whole-slide manifest, and
      * the auto ladder's GPT-Image-2 first rung burned ~45s per slide timing out (measured live
@@ -713,7 +720,14 @@ export async function loadHtmlCarouselContext(
     // this path used to do — has no relationship to what the matcher decided, so an export could
     // put slide 3's photo on slide 1 and attribute it to the wrong outlet. A legacy variant with no
     // persisted manifest keeps the old positional behaviour, flagged in its reason code.
-    const persistedAssignments = readCarouselSemanticAssignments(carouselCopy.render_metadata)
+    const persistedAssignments = (() => {
+      const fromVariant = options.semanticAssignmentSource
+        ? readCarouselSemanticAssignments(options.semanticAssignmentSource)
+        : []
+      return fromVariant.length > 0
+        ? fromVariant
+        : readCarouselSemanticAssignments(carouselCopy.render_metadata)
+    })()
     const slides = slideDrafts.map((slide, index) => {
       const replayed = replayAssignedPhoto({
         position: slide.position,

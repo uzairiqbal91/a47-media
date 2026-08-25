@@ -21,6 +21,7 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
   CAROUSEL_AI_MAX_CONCURRENCY,
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
@@ -335,6 +336,24 @@ export async function renderAiReferenceCarouselForRun(params: {
         : 'layout_style_content_workspace_logo_max_4_brand_isolated',
       brand_isolation_policy: 'template_logo_slot_only_workspace_logo_artwork_v1',
       content_reference_policy: 'reuse_resolved_real_or_ai_asset',
+      // ENG-409 — the subject/event contract and the per-position photo decision. The HTML renderer
+      // writes these through `saveSlideUrls`, which this path does not call; without them an
+      // ai_reference variant exports by array position, which is the bug the manifest exists to end.
+      subject_requirements: context.subjectRequirements.map((requirement) => ({
+        position: requirement.position,
+        kind: requirement.kind,
+        protected_entities: requirement.protectedEntities,
+        requires_exact_event: requirement.requiresExactEvent,
+        event_label: requirement.eventLabel,
+        reason_codes: requirement.reasonCodes,
+      })),
+      semantic_image_assignments: serializeCarouselSemanticAssignments(context.semanticAssignments),
+      image_matcher: {
+        model: context.imageMatch.model,
+        status: context.imageMatch.status,
+        error: context.imageMatch.error,
+        gate_results: context.imageMatch.gateResults,
+      },
       generation_tool: 'generateGraphicImage',
       requested_model: requestedModel,
       provider_ladder: requestedModel !== 'auto'
