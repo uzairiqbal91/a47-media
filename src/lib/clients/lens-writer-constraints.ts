@@ -48,6 +48,7 @@
  * UPDATE itself — is the ONLY control on this path. Review it as if the trigger did not exist.
  */
 
+import { resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
   HOUSE_DEFAULT_CONSTRAINTS,
@@ -923,4 +924,78 @@ export function prefillFromExtraction(
     articleMinWords: stated?.articleMinWords?.value ?? null,
     articleMaxWords: stated?.articleMaxWords?.value ?? null,
   }
+}
+
+/**
+ * ENG-404 — the writer constraints a REGENERATED master version inherits.
+ *
+ * Sibling of `targetToCarryForward`, and deliberately the same shape: prefer the row being
+ * superseded, fall back to the version currently in force, answer "nothing" rather than raise.
+ *
+ * ─── Why a regenerate carries these at all ───
+ *
+ * It did not, by an explicit decision recorded in `master-lens-generator.ts`: the band and the
+ * attestation were "attestations about prose this row does not contain". That reads as the cautious
+ * choice and is the opposite of one. `HOUSE_DEFAULT_CONSTRAINTS` sets `forbidBodyQuestions` and
+ * `forbidBodyExclamations` to FALSE and states no band, so dropping the attestation does not
+ * withhold a rule — it DISARMS one, silently, for a client who had agreed to it.
+ *
+ * The distinction: these attestations are about the client's CONTENT, not about the lens document.
+ * "Articles run 500-700 words" does not stop being the agreement because the voice guide was
+ * re-synthesised.
+ *
+ * ─── All fourteen move together ───
+ *
+ * `resolveWriterConstraints` keys on `writer_constraints_confirmed_at`. Carrying a band without its
+ * attestation yields a band nothing enforces; carrying an attestation without its band claims
+ * somebody agreed to nothing. `writer_target_article_words` is NOT in here — it has its own
+ * resolver (`targetToCarryForward`) with its own fallback, and the caller merges the two.
+ */
+export async function constraintsToCarryForward(
+  client: SupabaseClient,
+  params: {
+    lensId: string
+    /** The row being superseded, as already read by the producer — no extra query in the common case. */
+    replacedVersion: Record<string, unknown> | null | undefined
+  },
+): Promise<Record<string, unknown>> {
+  const fromReplaced = pickConstraintColumns(params.replacedVersion)
+  if (fromReplaced) return fromReplaced
+
+  // Never throws: a failed read here must not take down a lens generation. The resolver's own
+  // contract is to answer `error` rather than raise, and no constraints is the honest answer —
+  // the alternative is inventing an attestation, which is the thing this must never do.
+  try {
+    const approved = await resolveApprovedLensVersion(client, params.lensId)
+    if (approved.outcome === 'definitive' || approved.outcome === 'newest_current') {
+      return pickConstraintColumns(approved.version as unknown as Record<string, unknown>) ?? {}
+    }
+  } catch (err) {
+    console.error('[lens-writer-constraints] carry-forward fallback failed', {
+      lensId: params.lensId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+  return {}
+}
+
+/**
+ * The carried columns from one row, or null when that row carries no confirmation.
+ *
+ * Gated on the attestation rather than on any single value being present: a row with a stray band
+ * and no `confirmed_at` was never agreed to by anyone, and copying it forward would manufacture an
+ * agreement out of a leftover.
+ */
+function pickConstraintColumns(
+  row: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!row) return null
+  if (row.writer_constraints_confirmed_at == null) return null
+
+  const out: Record<string, unknown> = {}
+  for (const col of WRITER_CONSTRAINT_COLUMNS) {
+    if (COLUMNS_NOT_WRITTEN_BY_CONFIRMATION.includes(col as never)) continue
+    out[col] = row[col] ?? null
+  }
+  return out
 }
