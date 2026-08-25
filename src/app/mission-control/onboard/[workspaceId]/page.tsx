@@ -148,7 +148,26 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   } else if (masterLensRef.lensId) {
     approvedResolution = await resolveApprovedLensVersion(service, masterLensRef.lensId)
     if (approvedResolution.outcome === 'definitive') {
-      masterLensDefinitiveSet = true
+      // ENG-404 — the flag must describe the version the operator is LOOKING AT, which is what its
+      // prop contract in `MasterLensStep` says it does ("whether the CURRENT master version is
+      // Definitive"). It used to be set from the mere EXISTENCE of a promoted version anywhere on
+      // the lens, and those two readings only agree while the promoted version and the current one
+      // are the same row.
+      //
+      // U13 made them diverge as a matter of routine: applying a lens review writes a new current
+      // version that inherits `is_definitive` from the version it replaced, so a lens whose current
+      // draft is unpromoted while an older version holds the flag is now an ordinary state.
+      //
+      // Observed on prod (andre-trungphan, 2026-08-25): v1 Definitive, v3 current. The header
+      // badged v3 "Definitive" — the label that means the writer agent may publish it autonomously
+      // — while the writer was in fact still reading v1. Worse, the badge HIDES the "Mark as
+      // Definitive" block, so the operator could not promote v3 at all: the screen claimed the job
+      // was done and removed the control that would have done it. The writer-inputs panel, 200px
+      // further down the same page, was correctly showing "Not live".
+      //
+      // The lookup stays currency-free on purpose (the saver's stranding window can leave a
+      // Definitive version with no current row); only the COMPARISON is keyed on identity.
+      masterLensDefinitiveSet = masterLens?.versionId === approvedResolution.version.id
       masterLensDefinitiveAt = approvedResolution.version.created_at ?? null
     }
   }
