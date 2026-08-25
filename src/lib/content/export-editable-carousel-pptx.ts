@@ -317,8 +317,12 @@ export async function exportEditableCarouselPptx(params: {
         slide.addShape(element.borderRadiusPx > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
           ...box,
           objectName: element.name,
-          fill: { color: color(element.fill) },
-          line: { color: color(element.fill), transparency: 100 },
+          fill: element.fill
+            ? { color: color(element.fill) }
+            : { color: 'FFFFFF', transparency: 100 },
+          line: element.strokeColor && (element.strokeWidthPx ?? 0) > 0
+            ? { color: color(element.strokeColor), width: element.strokeWidthPx! * pxToPt }
+            : { color: color(element.fill ?? '#ffffff'), transparency: 100 },
         })
       } else if (element.type === 'gradient') {
         slide.addShape(pptx.ShapeType.rect, {

@@ -298,8 +298,8 @@ function textElement(params: {
     fontWeight: typography?.weight ?? (params.field === 'headline' ? 700 : 500),
     lineHeight: typography?.lineHeight ?? (params.field === 'headline' ? 1.05 : 1.2),
     align: component?.align ?? 'left',
-    paddingPx: 0,
-    borderRadiusPx: 0,
+    paddingPx: component?.role === 'pill' ? 8 : 0,
+    borderRadiusPx: component?.role === 'pill' ? component.cornerRadiusPx ?? 999 : 0,
     maxLines: component?.lineCount && component.lineCount > 0 ? component.lineCount : undefined,
   }
 }
@@ -361,13 +361,53 @@ export function compilePostRenderEditableManifest(params: {
     })
   }
 
+  const decorativeElements: EditableCarouselElement[] = params.analysis.components.flatMap((component, index) => {
+    if (component.evidence.confidence < 0.65) return []
+    if (component.role === 'divider') {
+      return [{
+        id: `slide-${params.slide.position}-divider-${index}`,
+        name: 'Detected divider',
+        type: 'rectangle' as const,
+        box: component.box,
+        zIndex: 20,
+        locked: false,
+        origin: 'detected' as const,
+        confidence: component.evidence.confidence,
+        warnings: [],
+        fill: component.fillColor ?? component.strokeColor ?? params.input.theme.accent,
+        borderRadiusPx: component.cornerRadiusPx ?? 0,
+      }]
+    }
+    if (component.role !== 'pill' || component.textPresent === false) return []
+    const isOutline = component.fillMode === 'outline' || Boolean(component.strokeColor && !component.fillColor)
+    return [{
+      id: `slide-${params.slide.position}-pill-${index}`,
+      name: 'Detected pill container',
+      type: 'rectangle' as const,
+      box: component.box,
+      zIndex: 21,
+      locked: false,
+      origin: 'detected' as const,
+      confidence: component.evidence.confidence,
+      warnings: [],
+      ...(isOutline ? {} : { fill: component.fillColor ?? params.input.theme.accent }),
+      ...(isOutline ? {
+        strokeColor: component.strokeColor ?? component.fillColor ?? component.typography?.color ?? params.input.theme.accent,
+        strokeWidthPx: component.strokeWidthPx ?? 2,
+      } : {}),
+      borderRadiusPx: component.cornerRadiusPx ?? 999,
+    }]
+  })
+  elements.push(...decorativeElements)
+
   const fieldOrder: CarouselEditableSourceField[] = [
     'eyebrow', 'dateLabel', 'headline', 'body', 'attribution', 'sourceLine', 'progress',
   ]
   for (const field of fieldOrder) {
+    const fieldBindings = bindings.filter((binding) => binding.sourceField === field)
+    if (field === 'progress' && fieldBindings.length === 0) continue
     const value = fieldValue(field, params.slide, params.total)
     if (!value) continue
-    const fieldBindings = bindings.filter((binding) => binding.sourceField === field)
     const components = fieldBindings.map((binding) => params.analysis.components[binding.componentIndex]).filter(Boolean)
     const required = field === 'headline' || (field === 'body' && Boolean(params.slide.body))
     if (components.length === 0 && required) {

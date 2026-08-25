@@ -34,6 +34,8 @@ The sections below describe the maximum justified scope, not a mandate to build 
 3. Make Satori measurement the authoritative fit proof for the layered path.
 4. Treat raw GPT Image 2 as nondeterministic flattened output: verify it after rendering with OCR and never claim exact-copy success from the prompt alone.
 5. Build the audit harness from production prompt, manifest, copy-contract, and OCR functions so it cannot drift into a separate implementation.
+6. Treat post-render editability as a verified visual contract, not merely the presence of separate PPTX objects. A layered export with damaged background pixels, missing containers, or invented elements is a failed reconstruction.
+7. Keep three geometries distinct: glyph-removal bounds, editable text layout bounds, and protected visual/media bounds.
 
 ## Implementation steps
 
@@ -216,6 +218,120 @@ Acceptance:
 - The report identifies whether failures originate in reference analysis, copy adaptation, provider transcription, style transfer, or post-render QA.
 - At least one dense, one sparse, one partial, and one no-reference control case are exercised before completion.
 
+### 8. Strengthen Gemini-to-editable reconstruction and PPTX/Canva fidelity
+
+Evidence motivating this scope:
+- The Seagate gradient/chart fixtures passed component detection and produced native PowerPoint text objects, but deterministic clean-plate removal left visible dark rectangles behind the restored copy.
+- Reconstruction invented progress counters (`01 / 02` and `04 / 02`) even though the generated slides did not contain them.
+- A Daman racket fixture showed that a coarse detected text container can overlap important product imagery.
+- An outlined yellow date pill disappeared because the remover erased the entire pill while reconstruction restored only its text. Divider rules and other text-adjacent decoration have the same failure mode.
+
+Files:
+- `src/lib/content/eval/carousel-reference-analysis.ts`
+- `src/lib/content/create-carousel-clean-plate.ts`
+- `src/lib/content/extract-carousel-media-layer.ts`
+- `src/lib/content/reconstruct-ai-carousel-slide.ts`
+- `src/lib/content/editable-carousel-manifest.ts`
+- `src/lib/content/export-editable-carousel-pptx.ts`
+- `src/lib/content/prepare-carousel-editable-export.ts`
+- Focused tests and fixtures beside those modules
+
+#### 8.1 Separate detection geometry by purpose
+
+- Preserve Gemini's semantic component role and broad layout evidence.
+- Derive a tight `inkBox` (or equivalent removal region) from OCR word/line geometry for actual painted glyphs.
+- Preserve a separate `layoutBox` for editable text placement, wrapping, and alignment.
+- Track protected visual/media regions independently for people, products, charts, photographs, illustrations, screenshots, and documents.
+- Do not reuse a broad semantic text container as a pixel-removal mask.
+
+Acceptance:
+- Removal masks cover the visible glyphs with only a small, bounded dilation.
+- Editable text boxes do not unnecessarily cover unrelated media or block object selection in Canva.
+- The racket fixture's removal geometry does not erase or cover either racket.
+
+#### 8.2 Protect media and decoration during text removal
+
+- Subtract protected media regions from removal masks.
+- Reject deterministic removal when a required text mask still materially overlaps protected imagery.
+- Classify text-adjacent containers separately from text ink: outlined/filled pills, badges, highlight boxes, divider rules, underlines, and decorative bars.
+- Remove only the glyphs inside a pill when its container can remain faithful in the clean background.
+- Prefer reconstructing detected containers as native shapes when their geometry and styling are sufficiently supported.
+
+Acceptance:
+- Product, person, chart, and photographic pixels are not removed because a text layout box overlaps them.
+- The yellow date-pill outline and divider rule survive reconstruction.
+- Text remains independently editable inside any preserved or reconstructed container.
+
+#### 8.3 Make deterministic clean-plate eligibility conservative
+
+- Replace the single broad border-uniformity threshold with checks for local colour variance, four-side agreement, directional gradients, strong edges, texture/grid/glow continuity, and protected-region overlap.
+- Permit deterministic solid replacement only for genuinely flat backgrounds.
+- Route gradients, charts, textures, glows, photography, and ambiguous regions directly to the existing GPT Image 2 clean-plate fallback.
+- Prefer a faithful flattened fallback over a visibly damaged layered result.
+
+Acceptance:
+- The Seagate blue gradient/chart slides do not use solid rectangular patches.
+- A flat-colour fixture still uses the fast deterministic method.
+- Method selection is deterministic and recorded in reconstruction diagnostics.
+
+#### 8.4 Validate the clean plate before compiling editable layers
+
+- Re-run Gemini/OCR to confirm removed text and template logos are absent.
+- Add a seam/boundary check around every removal region to detect rectangular colour discontinuities.
+- Check that pixels outside removal/protected masks remain materially stable.
+- Verify that protected media and required decoration remain present.
+- Reject newly introduced words, logos, identifiable people, products, or objects.
+- If deterministic cleanup fails validation, retry with GPT Image 2; if generative cleanup fails, retain the original flattened slide and record the downgrade reason.
+
+Acceptance:
+- A reconstruction cannot be marked ready while visible patch boundaries or residual text remain.
+- Every fallback has an explicit reason code and retains the faithful original pixels.
+
+#### 8.5 Reconstruct native containers and dividers where supported
+
+- Extend the editable shape contract only as needed for detected containers: fill, stroke colour, stroke width, border radius, and simple line/divider geometry.
+- Map a supported pill to a native rounded rectangle plus a separate transparent text object.
+- Preserve unsupported decoration in the clean background instead of approximating it destructively.
+- Update PPTX export so outlined shapes remain outlined and Canva-compatible.
+
+Acceptance:
+- The Daman date pill exports as a separate rounded outline and editable date text, or remains visually intact in the background when confidence is insufficient.
+- Divider lines remain present and do not become part of oversized text objects.
+- No new general-purpose vector/layout framework is introduced.
+
+#### 8.6 Gate optional elements on evidence
+
+- Create progress counters only when the final-slide analysis detects one or the source contract explicitly requests one.
+- Apply the same rule to optional labels, dates, footers, logos, badges, and decorative copy.
+- Never derive a counter from `slide.position` alone.
+
+Acceptance:
+- The Seagate export contains neither `01 / 02` nor `04 / 02` unless those values are visibly present in the source artwork.
+- Exact supplied copy appears once and no optional copy is invented.
+
+#### 8.7 Tighten editable text sizing and export QA
+
+- Calculate the editable text box from detected alignment, measured line count, font metrics, width, size, and line height rather than copying an oversized container unchanged.
+- Require transparent text fill and no border in the manifest and exported PPTX XML.
+- Preserve emphasis as separate text runs while keeping the complete canonical field exact.
+- Render every exported slide and compare it with the source for missing decoration, background damage, duplicate text, invented elements, clipping, and major layout drift.
+- Inspect PPTX object structure to confirm distinct image/shape/text layers and expected ordering.
+
+Regression fixtures:
+- Seagate blue gradient/chart cover and content slide.
+- Daman racket slide with text-container/media overlap.
+- Outlined yellow date pill and divider.
+- Flat-colour deterministic-removal control.
+- Genuine progress-counter positive case and absent-counter negative case.
+
+Acceptance:
+- No visible clean-plate rectangles.
+- No protected-media damage.
+- No missing supported pills/dividers.
+- No invented counters or optional elements.
+- Exact copy remains editable and represented once.
+- Failed reconstruction degrades to a faithful flattened slide instead of a damaged partial deck.
+
 ## Additional findings included in scope
 
 - Fix raw reference role/index drift when a reference download fails: the prompt guide must describe the references actually sent to the provider.
@@ -234,7 +350,8 @@ Acceptance:
 6. Visual review of the per-case HTML reports, aggregate comparison, and field-level copy differences.
 7. Confirm the experiment manifest freezes every non-reference input and records provider/model versions.
 8. Confirm `git diff --check` and confirm no migration/SQL files changed.
+9. Re-run the complete editable path on the Seagate and racket fixtures; inspect clean plates, reconstructed composites, PPTX XML/object counts, and Canva import screenshots.
 
 ## Stop condition
 
-The work is complete when both render paths have explicit, evidence-backed copy status—measured layout fit for layered output and OCR-verified transcription for raw GPT Image 2 output—and the same frozen news package can be run against a controlled matrix of carousel references. The shared dry-run pipeline must expose brand, reference, copy, research provenance, aspect-ratio, and model inputs, isolate failures by stage, retain comparable run artifacts, and avoid production-data mutation by default.
+The work is complete when both render paths have explicit, evidence-backed copy status—measured layout fit for layered output and OCR-verified transcription for raw GPT Image 2 output—and the same frozen news package can be run against a controlled matrix of carousel references. The shared dry-run pipeline must expose brand, reference, copy, research provenance, aspect-ratio, and model inputs, isolate failures by stage, retain comparable run artifacts, and avoid production-data mutation by default. Editable reconstruction must also preserve protected media and supported decoration, contain no visible clean-plate seams or invented optional elements, and either pass rendered PPTX/Canva visual QA or fall back faithfully to the original flattened slide.

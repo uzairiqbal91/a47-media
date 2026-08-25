@@ -4,7 +4,8 @@ import type { ReferenceSlideAnalysis } from './eval/carousel-reference-analysis'
 
 const WIDTH = 1080
 const HEIGHT = 1350
-const FLAT_REGION_THRESHOLD = 0.76
+const FLAT_REGION_THRESHOLD = 0.94
+const FLAT_REGION_MAX_CHANNEL_RANGE = 28
 
 export type CarouselCleanPlateBox = { x: number; y: number; width: number; height: number }
 
@@ -51,7 +52,7 @@ function sampleBorder(params: {
   width: number
   height: number
   box: CarouselCleanPlateBox
-}): { color: string; uniformity: number } {
+}): { color: string; uniformity: number; channelRange: number } {
   const x0 = Math.max(0, Math.floor(params.box.x * params.width))
   const y0 = Math.max(0, Math.floor(params.box.y * params.height))
   const x1 = Math.min(params.width - 1, Math.ceil((params.box.x + params.box.width) * params.width))
@@ -74,7 +75,7 @@ function sampleBorder(params: {
       if (x1 + delta < params.width) push(x1 + delta, y)
     }
   }
-  if (pixels.length === 0) return { color: '#000000', uniformity: 0 }
+  if (pixels.length === 0) return { color: '#000000', uniformity: 0, channelRange: 255 }
   const rgb: [number, number, number] = [
     median(pixels.map((pixel) => pixel[0])),
     median(pixels.map((pixel) => pixel[1])),
@@ -83,12 +84,23 @@ function sampleBorder(params: {
   const close = pixels.filter((pixel) =>
     Math.abs(pixel[0] - rgb[0]) + Math.abs(pixel[1] - rgb[1]) + Math.abs(pixel[2] - rgb[2]) <= 54,
   ).length / pixels.length
-  return { color: `#${hex(rgb[0])}${hex(rgb[1])}${hex(rgb[2])}`, uniformity: close }
+  const channelRange = Math.max(...[0, 1, 2].map((channel) => {
+    const values = pixels.map((pixel) => pixel[channel])
+    return Math.max(...values) - Math.min(...values)
+  }))
+  return { color: `#${hex(rgb[0])}${hex(rgb[1])}${hex(rgb[2])}`, uniformity: close, channelRange }
+}
+
+function intersectionArea(left: CarouselCleanPlateBox, right: CarouselCleanPlateBox): number {
+  const width = Math.max(0, Math.min(left.x + left.width, right.x + right.width) - Math.max(left.x, right.x))
+  const height = Math.max(0, Math.min(left.y + left.height, right.y + right.height) - Math.max(left.y, right.y))
+  return width * height
 }
 
 export async function createDeterministicCarouselPatch(
   source: Buffer,
   boxes: CarouselCleanPlateBox[],
+  protectedBoxes: CarouselCleanPlateBox[] = [],
 ): Promise<Buffer | null> {
   const normalized = await sharp(source).resize(WIDTH, HEIGHT, { fit: 'fill' }).removeAlpha().raw()
     .toBuffer({ resolveWithObject: true })
@@ -102,7 +114,11 @@ export async function createDeterministicCarouselPatch(
       box: expanded,
     }) }
   })
-  if (patches.some((patch) => patch.uniformity < FLAT_REGION_THRESHOLD)) return null
+  if (patches.some((patch) =>
+    patch.uniformity < FLAT_REGION_THRESHOLD
+    || patch.channelRange > FLAT_REGION_MAX_CHANNEL_RANGE
+    || protectedBoxes.some((protectedBox) => intersectionArea(patch.box, protectedBox) > 0),
+  )) return null
   const rectangles = patches.map((patch) => {
     const x = Math.round(patch.box.x * WIDTH)
     const y = Math.round(patch.box.y * HEIGHT)
@@ -149,7 +165,11 @@ export async function createCarouselCleanPlate(params: {
   if (boxes.length === 0) {
     throw new Error('No removable text or logo regions were detected')
   }
-  const deterministic = await createDeterministicCarouselPatch(params.source, boxes)
+  const protectedBoxes = params.analysis.components
+    .filter((component) => ['media', 'figure', 'screenshot', 'document'].includes(component.role))
+    .filter((component) => component.evidence.confidence >= 0.6)
+    .map((component) => component.box)
+  const deterministic = await createDeterministicCarouselPatch(params.source, boxes, protectedBoxes)
   if (deterministic) {
     return { bytes: deterministic, method: 'deterministic_patch', reasonCodes: [] }
   }

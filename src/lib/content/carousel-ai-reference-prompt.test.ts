@@ -52,7 +52,44 @@ describe('AI-reference carousel prompt', () => {
     expect(prompt).toContain('Headline: A new verified headline')
     expect(prompt).not.toContain('STRUCTURED GUIDANCE')
     expect(prompt).not.toContain('normalized from 0 to 1')
-    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v1')
+    expect(prompt).not.toContain('NO CONTENT REFERENCE IS AVAILABLE')
+    expect(CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION).toBe('carousel-ai-raw-reference-v2')
+  })
+
+  it('forbids invented people, products, and logos when no content reference exists', () => {
+    const prompt = buildCarouselAiRawReferencePrompt({
+      input: {
+        runId: 'run-no-content',
+        contentOutputId: 'output-no-content',
+        width: 1080,
+        height: 1350,
+        slides: [{ position: 1 }],
+        theme: {
+          brandName: 'Daman Markets',
+          background: '#0a2768',
+          foreground: '#ffffff',
+          accent: '#e6bd32',
+          headingFont: 'sans',
+          bodyFont: 'sans',
+        },
+      } as never,
+      slide: {
+        position: 1,
+        kind: 'content',
+        headline: 'A verified market update',
+        body: 'The current article summary.',
+      } as never,
+      manifest: {
+        version: 1,
+        slidePosition: 1,
+        entries: [{ role: 'style', url: 'https://storage.example/style.png' }],
+      },
+    })
+
+    expect(prompt).toContain('NO CONTENT REFERENCE IS AVAILABLE')
+    expect(prompt).toContain('do not generate any identifiable person, face, product, product design, or logo')
+    expect(prompt).toContain('Do not infer a spokesperson, executive, device, or branded object')
+    expect(prompt).toContain('Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery')
   })
 
   it('uses the shared fitted copy and forbids absent fields from being invented', () => {

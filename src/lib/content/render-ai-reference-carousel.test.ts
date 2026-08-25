@@ -152,7 +152,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
 
     expect(completeVariantMock).toHaveBeenCalledTimes(1)
     expect(createVariantMock).toHaveBeenCalledWith(expect.objectContaining({
-      promptVersion: 'carousel-ai-raw-reference-v1',
+      promptVersion: 'carousel-ai-raw-reference-v2',
     }))
     expect(completeVariantMock.mock.calls[0][0]).toMatchObject({
       status: 'needs_review',

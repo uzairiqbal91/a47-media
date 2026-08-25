@@ -36,7 +36,9 @@ const imageElementSchema = z.object({
 const rectangleElementSchema = z.object({
   ...elementBase,
   type: z.literal('rectangle'),
-  fill: z.string().min(1),
+  fill: z.string().min(1).optional(),
+  strokeColor: z.string().min(1).optional(),
+  strokeWidthPx: z.number().min(0).optional(),
   borderRadiusPx: z.number().min(0).default(0),
 }).strict()
 
