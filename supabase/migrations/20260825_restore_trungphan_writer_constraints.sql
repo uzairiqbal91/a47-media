@@ -1,6 +1,15 @@
 -- ENG-404 — restore the constraints andre-trungphan lost to the regenerate path.
 --
--- PENDING PROD APPLICATION — HAND-RUN AFTER the generator carry-forward ships, THEN GRADUATE.
+-- APPLIED TO PROD 2026-08-25, after PR #679 (the generator carry-forward) had DEPLOYED — that order
+-- matters: restoring while the old code was still live would have let the next regenerate wipe it
+-- again. 1 row updated; post-apply census returned zero affected workspaces.
+--
+-- ⚠ CORRECTION vs PR #679's description, recorded because that text is permanent and wrong. It said
+-- "v1 2026-08-17 ... both forbid* TRUE". Both details were carried over from the Daman Markets case
+-- by mistake. This client's v1 was confirmed **2026-08-20**, and its two `forbid*` rules are both
+-- **FALSE** — they were never switched on. What WAS lost, and is now restored, is the 500-700 word
+-- band, the 20-word sentence cap and the attestation naming who agreed. The defect, the fix and the
+-- blast radius are unchanged; only these two specifics were wrong.
 --
 -- ═══ What happened, and why it took three ordinary actions ═══
 --
@@ -12,7 +21,7 @@
 -- sets both `forbid*` to FALSE and states no band, so dropping the attestation does not withhold a
 -- rule, it DISARMS one.
 --
---   v1  2026-08-17  band 500-700, sentence cap 20, both forbid* TRUE, confirmed by pengu
+--   v1  confirmed 2026-08-20 by pengu: band 500-700, sentence cap 20 (both forbid* FALSE here)
 --   v2  2026-08-25  regenerate -> every constraint column NULL
 --   v3  2026-08-25  lens review applied onto v2 -> still NULL, then PROMOTED
 --
@@ -67,7 +76,7 @@ COMMIT;
 --        FROM lens_versions v JOIN lenses l ON l.id = v.lens_id
 --       WHERE l.client_workspace_id = '428450e4-2934-4af0-ba4d-418cc809ed62'
 --         AND v.lens_type = 'master' ORDER BY v.version_number;
---      -> v3 matches v1, INCLUDING the original 2026-08-17 date. A 2026-08-25 date there means
+--      -> v3 matches v1, INCLUDING the original 2026-08-20 date. A 2026-08-25 date there means
 --         something re-stamped it — investigate rather than accept.
 --
 -- 2. Nobody else is in this state (expect ZERO rows):
