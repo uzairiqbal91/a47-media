@@ -37,6 +37,19 @@ describe('enqueueLensReview', () => {
     expect(spy).toHaveBeenCalled()
   })
 
+  it('a HANGING workflow service is a failure, not an infinite spinner', async () => {
+    // Found by hand-testing on a preview: `start()` never settled, so the route never answered and
+    // the operator watched a spinner with no message and no way to tell a slow review from a dead
+    // one. An unbounded await on a remote service is an outage that presents as a UI bug.
+    vi.useFakeTimers()
+    mocks.start.mockImplementation(() => new Promise(() => {}))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const pending = enqueueLensReview(INPUT)
+    await vi.advanceTimersByTimeAsync(11_000)
+    await expect(pending).resolves.toEqual({ started: false })
+    vi.useRealTimers()
+  })
+
   it('reports failure rather than success when start rejects — the on-demand route branches on it', async () => {
     // The on-demand route turns `started: false` into a 503 the operator can retry. Returning
     // `started: true` on a failed start would show them "review running" for a review that is not.

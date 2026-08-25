@@ -169,8 +169,15 @@ export function BrandResearchPanel({ workspaceId, onCompleted }: BrandResearchPa
             <Telescope className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
             <h4 className="font-display text-sm font-semibold text-foreground">Deep research</h4>
           </div>
+          {/*
+            ENG-404 U10 — this copy names BOTH passes on purpose. The sweep gained a second job (the
+            client's own company facts, into §20) and said nothing about it, so an operator pressing
+            this had no way to know where the facts in their guideline had come from. A button that
+            does more than its label is how a feature becomes folklore.
+          */}
           <p className="font-sans text-xs text-muted-foreground">
-            Sweep the live web for this brand&apos;s competitors. Findings seed §17 marked{' '}
+            Sweep the live web for this brand&apos;s competitors <span className="font-medium">and
+            for facts about this company</span>. Findings seed §17 and §20 marked{' '}
             <span className="font-medium">needs validation</span> — nothing you&apos;ve confirmed is
             overwritten, and the agent keeps using the approved guideline until you review and
             re-approve.

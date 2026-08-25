@@ -12,6 +12,16 @@
 import { start } from 'workflow/api'
 import { lensReviewWorkflow } from '@/workflows/lens-review'
 
+/**
+ * How long to wait for the workflow service to ACCEPT the job — not to run it.
+ *
+ * Enqueuing is a handshake and should take milliseconds. Found by hand-testing on a preview: the
+ * call hung indefinitely, so the route never answered, and the operator watched a spinner with no
+ * message and no way to tell a slow review from a dead one. An unbounded await on a remote service
+ * is an outage that presents as a UI bug.
+ */
+const ENQUEUE_TIMEOUT_MS = 10_000
+
 export async function enqueueLensReview(input: {
   workspaceId: string
   lensId: string
@@ -19,7 +29,15 @@ export async function enqueueLensReview(input: {
   trigger: 'auto' | 'on_demand'
 }): Promise<{ started: boolean }> {
   try {
-    await start(lensReviewWorkflow, [input])
+    await Promise.race([
+      start(lensReviewWorkflow, [input]),
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error(`workflow service did not accept the job within ${ENQUEUE_TIMEOUT_MS}ms`)),
+          ENQUEUE_TIMEOUT_MS,
+        ),
+      ),
+    ])
     return { started: true }
   } catch (err) {
     console.error('[lens-review] enqueue failed', {
