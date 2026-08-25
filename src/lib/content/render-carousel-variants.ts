@@ -1,5 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { CarouselQaSummary } from '@/lib/content/carousel-qa-snapshot'
+import {
+  carouselQaSummarySchema,
+  type CarouselQaSummary,
+} from '@/lib/content/carousel-qa-snapshot'
 import {
   completeCarouselRenderVariant,
   createCarouselRenderVariant,
@@ -100,6 +103,67 @@ async function renderHtmlVariant(params: {
   return { result, variant }
 }
 
+function deriveQaFromSnapshot(
+  snap: Record<string, unknown> | null | undefined,
+): CarouselQaSummary | undefined {
+  if (!snap) return undefined
+  const parsed = carouselQaSummarySchema.safeParse({
+    status: snap.status,
+    renderedCount: snap.renderedCount,
+    expectedCount: snap.expectedCount,
+    reasonCodes: snap.reasonCodes,
+    safeSummary: snap.safeSummary,
+  })
+  return parsed.success ? parsed.data : undefined
+}
+
+function qaEvidenceFromSources(
+  sources: Array<{ qa?: CarouselQaSummary; snap?: Record<string, unknown> | null | undefined }>,
+): { qa?: CarouselQaSummary; qaSnapshot?: Record<string, unknown> } {
+  for (const { qa, snap } of sources) {
+    if (qa) {
+      return {
+        qa,
+        ...(snap ? { qaSnapshot: snap } : {}),
+      }
+    }
+    const derived = deriveQaFromSnapshot(snap)
+    if (derived) {
+      return {
+        qa: derived,
+        ...(snap ? { qaSnapshot: snap } : {}),
+      }
+    }
+  }
+  return {}
+}
+
+function resolveCarouselQaEvidence(params: {
+  method: CarouselRenderMethod
+  primary: { qa?: CarouselQaSummary; qaSnapshot?: unknown } | null | undefined
+  html: Awaited<ReturnType<typeof renderHtmlVariant>> | null
+  ai: Awaited<ReturnType<typeof renderAiReferenceCarouselForRun>> | null
+}): { qa?: CarouselQaSummary; qaSnapshot?: Record<string, unknown> } {
+  const htmlQa = params.html?.result.qa
+  const htmlSnap = params.html?.result.qaSnapshot as Record<string, unknown> | undefined
+  const primaryQa = params.primary?.qa
+  const primarySnap = params.primary?.qaSnapshot as Record<string, unknown> | undefined
+  const aiSnap = (params.ai?.variant?.qaSnapshot ?? null) as Record<string, unknown> | null
+
+  if (params.method === 'compare') {
+    return qaEvidenceFromSources([
+      { qa: htmlQa, snap: htmlSnap },
+      { snap: aiSnap },
+    ])
+  }
+
+  return qaEvidenceFromSources([
+    { qa: primaryQa, snap: primarySnap },
+    { qa: htmlQa, snap: htmlSnap },
+    { snap: aiSnap },
+  ])
+}
+
 export async function renderCarouselVariantsForRun(params: {
   runId: string
   client: SupabaseClient
@@ -110,8 +174,6 @@ export async function renderCarouselVariantsForRun(params: {
   typographyMode?: CarouselTypographyMode
   referenceMode?: CarouselAiReferenceMode
 }): Promise<RenderCarouselVariantsResult> {
-  // AI whole-slide is the default after staging comparison. The layered html_css renderer remains
-  // available as the editable fallback and rollback path.
   const method = params.method ?? DEFAULT_CAROUSEL_RENDER_METHOD
   const output = await loadOutput(params.client, params.runId)
   if (params.expectedWorkspaceId != null && output.workspaceId !== params.expectedWorkspaceId) {
@@ -184,14 +246,15 @@ export async function renderCarouselVariantsForRun(params: {
   const failure = method === 'compare'
     ? html?.result.error ?? ai?.error
     : primary?.error
+  const qaEvidence = resolveCarouselQaEvidence({ method, primary, html, ai })
   return {
     ok,
     method,
     rendered: primary?.rendered ?? 0,
     total: primary?.total ?? 0,
     imageUrls: primary?.imageUrls ?? [],
-    ...(html?.result.qa ? { qa: html.result.qa } : {}),
-    ...(html?.result.qaSnapshot ? { qaSnapshot: html.result.qaSnapshot as unknown as Record<string, unknown> } : {}),
+    ...(qaEvidence.qa ? { qa: qaEvidence.qa } : {}),
+    ...(qaEvidence.qaSnapshot ? { qaSnapshot: qaEvidence.qaSnapshot } : {}),
     variants,
     ...(!ok ? { error: failure ?? 'Carousel render failed' } : {}),
   }

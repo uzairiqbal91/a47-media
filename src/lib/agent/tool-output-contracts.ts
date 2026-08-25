@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
+import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
 import { SOURCE_CLASSES } from '@/lib/content/sources'
 import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
@@ -44,15 +45,6 @@ const carouselStyleContractOutputSchema = z.object({
   warning: z.string().max(1_000).nullable(),
 })
 
-/**
- * ENG-334 — the server used a different article from the one the arguments named (or named none).
- *
- * Machine-readable, like the queued-graphic markers: the system prompt tells the model to relay
- * `articleIdRescue.note`, and a rule that points at a field needs the field to survive both contract
- * layers. Declared here AND in `TOOL_SAFE_OUTPUT_CONTRACTS` below — a field in only one of the two is
- * deleted before the model ever sees it, which is exactly how the queued-graphic markers went
- * missing while the prompt kept pointing at them.
- */
 /**
  * ENG-335 R12 — the per-run recency window the model reads.
  *
@@ -169,6 +161,10 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
     note: z.string().max(8_000).optional(),
     carouselStyleContract: carouselStyleContractOutputSchema.optional(),
     articleIdRescue: articleIdRescueOutputSchema.optional(),
+    // ENG-217 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Finalize emits this when
+    // carousel QA is available (or a synthetic unknown summary when it is not); either layer alone
+    // strips it before the model sees it.
+    carouselQa: carouselQaSummarySchema.optional(),
   })),
   edit_carousel_image: outputSchema(z.object({
     contentOutputId: z.string(),
@@ -645,6 +641,16 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       warning: safeNullable(safeString(1_000)),
     })),
     articleIdRescue: safeOptional(safeArticleIdRescueShape),
+    // ENG-217 — declared HERE as well as in TOOL_OUTPUT_SCHEMAS. Finalize emits carouselQa; this
+    // layer strips on projection and re-validates strictly, so omitting it deletes the field before
+    // the model reads it.
+    carouselQa: safeOptional(safeObject({
+      status: safeStatus,
+      renderedCount: safeCount,
+      expectedCount: safeCount,
+      reasonCodes: safeArray(safeStatus, 50),
+      safeSummary: safeText,
+    })),
   })),
   edit_carousel_image: safeOutputContract(safeObject({
     contentOutputId: safeId,

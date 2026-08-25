@@ -24,18 +24,6 @@ vi.mock('@/lib/ai/ai-avatar-models', async (importOriginal) => {
 
 import { buildAgentSystemPrompt } from './workspace-context'
 
-/**
- * ENG-314 U1: the ARTICLE HONESTY / FAILURE HONESTY rules must be in the BUILT prompt.
- *
- * These two rules exist because the agent twice pasted a full article into chat after
- * `generate_full_pipeline` failed, and once told the operator the cause was "a backend issue"
- * when nothing was down. Chat-authored prose passes none of the platform's gates and is never
- * saved, so it reads as a finished article the operator can neither review nor publish.
- *
- * This suite pins the INSTRUCTION only. Whether the model obeys it is a rate, not a pass/fail —
- * that is measured by U3's `articleShapeDetection` records, not asserted here.
- */
-
 const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111'
 const ACTOR_ID = '33333333-3333-4333-8333-333333333333'
 
@@ -104,7 +92,7 @@ beforeEach(() => {
   mocks.loadBrandIdentity.mockResolvedValue(brandIdentity())
 })
 
-describe('agent system prompt — article + failure honesty', () => {
+describe('agent system prompt — article + failure honesty (ENG-314 U1)', () => {
   it('carries both rules for a PERSONAL workspace (no lens, no brand kit)', async () => {
     const prompt = await buildAgentSystemPrompt(WORKSPACE_ID, ACTOR_ID, makeClient())
 
@@ -113,8 +101,6 @@ describe('agent system prompt — article + failure honesty', () => {
   })
 
   it('carries both rules for a CLIENT workspace (lens + brand kit) — the rule is universal', async () => {
-    // The rules sit in the unconditional core section, not behind a lens branch. A client
-    // workspace pushes extra sections; it must not lose these.
     mocks.loadBrandIdentity.mockResolvedValue(
       brandIdentity({
         lensName: 'House Lens',
@@ -171,6 +157,17 @@ describe('agent system prompt — article + failure honesty', () => {
     expect(rule).toMatch(/never assert a cause for a failure you have not verified/i)
     expect(rule).toContain('a backend issue')
     expect(rule).toMatch(/say the cause is unknown/i)
+  })
+
+  it('does not retry generate_full_pipeline when the failure notice says the piece was saved', async () => {
+    const prompt = await buildAgentSystemPrompt(WORKSPACE_ID, ACTOR_ID, makeClient())
+    const failureRule = ruleLine(prompt, 'FAILURE HONESTY')
+    const articleRule = ruleLine(prompt, 'ARTICLE HONESTY')
+
+    expect(failureRule).toMatch(/do NOT call generate_full_pipeline again/i)
+    expect(failureRule).toMatch(/draft is in the feed/i)
+    expect(failureRule).toMatch(/do NOT offer that retry/i)
+    expect(articleRule).toMatch(/retry offer does not apply when the failure notice says the piece was already saved/i)
   })
 
   it('sits in the Important rules block beside VIDEO/GRAPHICS HONESTY (R4 house style)', async () => {

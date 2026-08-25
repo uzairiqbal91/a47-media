@@ -684,6 +684,60 @@ describe('production agent tool registry', () => {
     expect(pipeline.renderSafeResult(result)).toEqual(result)
   })
 
+  /**
+   * ENG-217 — carousel QA must survive BOTH output-contract layers, same pairing rule as
+   * `articleIdRescue` and the queued-graphic markers above.
+   */
+  it('lets carousel QA disclosure through both pipeline output layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const carouselQa = {
+      status: 'unknown' as const,
+      renderedCount: 0,
+      expectedCount: 5,
+      reasonCodes: ['qa_snapshot_unavailable'],
+      safeSummary: 'Carousel QA evidence is unavailable; manual review is required.',
+    }
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Carousel',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+        carouselQa,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  it('lets real checkpoint carousel QA through both pipeline output layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const carouselQa = {
+      status: 'pass' as const,
+      renderedCount: 4,
+      expectedCount: 4,
+      reasonCodes: [] as string[],
+      safeSummary: 'All 4 slides rendered and passed QA.',
+    }
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Carousel',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+        carouselQa,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
   it('accepts the omitted-id fill, whose supplied id is null, through the same layers', () => {
     const pipeline = getAgentToolRegistration('generate_full_pipeline')!
     const result = {

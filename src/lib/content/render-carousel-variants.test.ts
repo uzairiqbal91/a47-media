@@ -83,7 +83,16 @@ beforeEach(() => {
     rendered: 1,
     total: 1,
     imageUrls: aiVariant.imageUrls,
-    variant: aiVariant,
+    variant: {
+      ...aiVariant,
+      qaSnapshot: {
+        status: 'needs_review',
+        renderedCount: 1,
+        expectedCount: 1,
+        reasonCodes: ['ai_generated_whole_slide'],
+        safeSummary: 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.',
+      },
+    },
   })
   listVariantsMock.mockResolvedValue([htmlVariant, aiVariant])
   selectVariantMock.mockResolvedValue(undefined)
@@ -99,6 +108,13 @@ describe('carousel render variants', () => {
 
     expect(result.ok).toBe(true)
     expect(result.method).toBe('ai_reference')
+    expect(result.qa).toMatchObject({
+      status: 'needs_review',
+      renderedCount: 1,
+      expectedCount: 1,
+      reasonCodes: ['ai_generated_whole_slide'],
+      safeSummary: 'AI-reference slides rendered. Compare visually and verify exact copy before selecting.',
+    })
     expect(renderAiMock).toHaveBeenCalledTimes(1)
     expect(renderHtmlMock).not.toHaveBeenCalled()
     expect(selectVariantMock).toHaveBeenCalledWith(expect.objectContaining({ variantId: 'ai-1' }))
@@ -151,8 +167,6 @@ describe('carousel render variants', () => {
   })
 
   it('a renderer CRASH settles the html variant as failed instead of leaving it rendering forever', async () => {
-    // QA-021 aftermath: Puppeteer's "Could not find Chrome" crash left variant rows frozen at
-    // 'rendering'. A crash must settle the row before the error propagates.
     renderHtmlMock.mockRejectedValue(new Error('Could not find Chrome (ver. 146.0.7680.153).'))
 
     await expect(renderCarouselVariantsForRun({
