@@ -8,6 +8,7 @@ import { GuideRenderer } from '@/components/handbook/GuideRenderer'
 import { MasterLensCards } from '@/components/clients/MasterLensCards'
 import { ClientConfirmationCard } from '@/components/clients/ClientConfirmationCard'
 import { LensReviewCard } from '@/components/clients/LensReviewCard'
+import { LensVersionHistoryList } from '@/components/clients/LensVersionHistoryList'
 import { WriterConstraintsCard } from '@/components/clients/WriterConstraintsCard'
 import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
@@ -111,6 +112,13 @@ export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookPr
             />
 
             <LensReviewCard workspaceId={data.workspaceId} onApplied={() => router.refresh()} />
+
+            {/*
+              Version history, kept rather than retired with the wizard that used to host it.
+              A brand document whose voice can be edited needs a record of what it said before —
+              and this is the only surface that offers the per-version download.
+            */}
+            <LensVersionHistoryList workspaceId={data.workspaceId} lensType="master" />
           </>
         ) : (
           <EmptyChapter>

@@ -41,6 +41,7 @@ vi.mock('@/lib/brand/brand-identity', () => ({
 }))
 vi.mock('@/lib/clients/lens-persistence', () => ({
   getCurrentLensVersion: (...a: unknown[]) => getCurrentLensVersionMock(...(a as [never, never])),
+  getMasterLensMarkdown: () => '# Master Lens',
 }))
 vi.mock('@/lib/clients/lens-writer-constraints', () => ({
   loadConfirmedConstraints: (...a: unknown[]) => loadConfirmedConstraintsMock(...(a as [])),
@@ -98,6 +99,13 @@ vi.mock('@/components/mission-control/OnboardingTranscriptStep', () => ({
 vi.mock('@/components/mission-control/InterviewQuestionsCard', () => ({
   InterviewQuestionsCard: () => null,
 }))
+// ENG-421 U10 — the board now carries the editors that `OnboardingFlow` used to. They are their
+// own units with their own suites; this file is about the page's READS.
+vi.mock('@/components/mission-control/OnboardingBoardEditors', () => ({
+  OnboardingLensEditors: () => null,
+  OnboardingRulesEditors: (props: Record<string, unknown>) => props as never,
+}))
+vi.mock('@/components/clients/SampleLensCards', () => ({ SampleLensCards: () => null }))
 vi.mock('@/lib/clients/rules-review-state', () => ({
   resolveRulesReviewState: (...a: unknown[]) => resolveRulesReviewMock(...(a as [])),
 }))
@@ -168,21 +176,26 @@ async function renderPageProps(): Promise<Record<string, unknown>> {
     searchParams: Promise.resolve({}),
   })) as ReactElement
 
-  const flow = findOnboardingFlow(element)
-  if (!flow) throw new Error('OnboardingFlow was not rendered')
-  return flow.props as Record<string, unknown>
+  const board = findByName(element, 'OnboardingBoard')
+  if (!board) throw new Error('OnboardingBoard was not rendered')
+  const boardProps = board.props as Record<string, unknown>
+
+  // The page hands its reads to the board's SLOTS. The rules editors carry the ones this file
+  // asserts on — the review state, the constraints, the guideline version.
+  const rulesSlot = boardProps.rulebookSlot as ReactElement | undefined
+  return { ...(rulesSlot?.props ?? {}), ...boardProps } as Record<string, unknown>
 }
 
-function findOnboardingFlow(node: unknown): ReactElement | null {
+function findByName(node: unknown, name: string): ReactElement | null {
   if (!node || typeof node !== 'object') return null
   const element = node as ReactElement & { props?: { children?: unknown } }
-  if (typeof element.type === 'function' && (element.type as { name?: string }).name === 'OnboardingFlow') {
+  if (typeof element.type === 'function' && (element.type as { name?: string }).name === name) {
     return element
   }
   const children = element.props?.children
   const list = Array.isArray(children) ? children : [children]
   for (const child of list) {
-    const found = findOnboardingFlow(child)
+    const found = findByName(child, name)
     if (found) return found
   }
   return null
@@ -210,9 +223,11 @@ beforeEach(() => {
 
 /** The card's own prop object, as the page hands it to `OnboardingFlow`. */
 async function articleTargetProp() {
+  // ENG-421 U10 — the page hands the constraints STATE straight to the rules editors, rather than
+  // wrapping it in a `{ state }` prop for `OnboardingFlow` to unwrap. One level shallower.
   const props = await renderPageProps()
-  const writerConstraints = props.writerConstraints as { state: Record<string, unknown> }
-  return (writerConstraints.state.articleTarget ?? null) as {
+  const writerConstraints = (props.writerConstraints ?? {}) as Record<string, unknown>
+  return (writerConstraints.articleTarget ?? null) as {
     stored: number | null
     seed: { sampleCount: number; avgWords: number } | null
     derivedFromSeed: boolean
@@ -243,7 +258,7 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
 
     expect((element.type as { name?: string }).name).not.toBe('OnboardingIntake')
     // …and it reaches the board instead.
-    expect(findOnboardingFlow(element)).not.toBeNull()
+    expect(findByName(element, 'OnboardingBoard')).not.toBeNull()
   })
 })
 

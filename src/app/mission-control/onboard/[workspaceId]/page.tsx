@@ -1,15 +1,19 @@
 import { redirect, notFound } from 'next/navigation'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
-import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import { getCurrentLensVersion, getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
 import { getCurrentInterview } from '@/lib/clients/interview-persistence'
 import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
-import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
 import { OnboardingIntake } from '@/components/mission-control/OnboardingIntake'
 import { OnboardingBoard } from '@/components/mission-control/OnboardingBoard'
 import { OnboardingReceipt } from '@/components/mission-control/OnboardingReceipt'
 import { OnboardingTranscriptStep } from '@/components/mission-control/OnboardingTranscriptStep'
 import { InterviewQuestionsCard } from '@/components/mission-control/InterviewQuestionsCard'
+import { SampleLensCards } from '@/components/clients/SampleLensCards'
+import {
+  OnboardingLensEditors,
+  OnboardingRulesEditors,
+} from '@/components/mission-control/OnboardingBoardEditors'
 import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
 import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
@@ -46,11 +50,28 @@ import type {
 import type { WorkspaceRow } from '@/lib/workspace/workspace-types'
 
 /**
- * `/mission-control/onboard/[workspaceId]` — the client onboarding flow (O4).
+ * `/mission-control/onboard/[workspaceId]` — ENG-421 (KD2): intake, then the build board.
  *
- * Staff-only. Fetches the SAME pipeline reads the (retiring) Clients detail page fetched — a move,
- * not a rebuild — plus the onboarding-basics initial values (content_language + compliance config),
- * and hands them to `OnboardingFlow`, which re-mounts `PipelineStepper` as the guideline spine.
+ * Staff-only. Two surfaces, one route, and the fork is `sample_inputs`:
+ *
+ *   nothing submitted yet → `OnboardingIntake`  — about two minutes of typing, one button
+ *   otherwise             → `OnboardingBoard`   — one row per step, honest about each, and the
+ *                                                 receipt once every row is terminal
+ *
+ * ─── What this replaced ───
+ *
+ * `OnboardingFlow`: ten sections down one page, four of them numbered wizard steps, three standing
+ * tools most useful on day 90, and three duplicated on the workspace Brand tab. It is deleted, with
+ * `PipelineStepper` and the five step components under it (ENG-421 U10). The editors that were
+ * genuinely useful — the Master Lens cards, the guideline editor, the writing limits, the client
+ * sign-off — are mounted by `OnboardingBoardEditors` under the row each belongs to, and by the
+ * Brand Book's chapters after go-live. Same components, not copies.
+ *
+ * ─── Onboarding is done once (KD9) ───
+ *
+ * After the receipt takes a workspace live, everything here has a home in the Brand Book. Nothing
+ * routes a live client back to this page except the locked-workspace redirect, which by definition
+ * only fires for one that is not live.
  */
 
 type Params = {
@@ -549,6 +570,11 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   const live = isWorkspaceUnlocked(workspace.onboarding_status)
 
   const questionSections = readQuestionSections(interview?.interview_question_set)
+  const sampleLensMarkdown =
+    (sampleLens?.jsonPayload as { sample_lens_md?: string } | undefined)?.sample_lens_md ?? null
+  const masterLensMarkdown = masterLens
+    ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterLens.jsonPayload })
+    : null
 
   return (
     <>
@@ -556,6 +582,11 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         workspaceId={workspaceId}
         workspaceName={workspace.name}
         initial={{ ...board, rulesReview }}
+        sampleLensSlot={
+          // R9 — READ-ONLY. Voice editing happens on the Master Lens, and later in the Brand Book;
+          // an edit here never survived, because the Master Lens re-derives from it.
+          sampleLensMarkdown ? <SampleLensCards initialMd={sampleLensMarkdown} /> : undefined
+        }
         questionsSlot={
           <InterviewQuestionsCard sections={questionSections} clientName={workspace.name} />
         }
@@ -566,6 +597,35 @@ export default async function OnboardClientPage({ params, searchParams }: Params
             initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
           />
         }
+        masterLensSlot={
+          // R12/R13 — the SAME editors the Brand Book mounts. A workspace mid-onboarding has no
+          // Book to send the operator to, so the row carries them; after go-live the Book does.
+          masterLens ? (
+            <OnboardingLensEditors
+              workspaceId={workspaceId}
+              lensId={masterLens.lensId}
+              versionId={masterLens.versionId}
+              versionNumber={masterLens.versionNumber}
+              markdown={masterLensMarkdown ?? ''}
+              isDefinitive={masterLensDefinitiveSet}
+              clientConfirmation={clientConfirmation}
+              live={live}
+            />
+          ) : undefined
+        }
+        rulebookSlot={
+          <OnboardingRulesEditors
+            workspaceId={workspaceId}
+            rulesReview={rulesReview}
+            guidelineVersion={editorialGuidelineState?.currentVersion ?? null}
+            currentUserDisplayName={currentUserDisplayName}
+            lensId={masterLens?.lensId ?? null}
+            currentVersionId={masterLens?.versionId ?? null}
+            currentVersionNumber={masterLens?.versionNumber ?? null}
+            writerConstraints={writerConstraints}
+            applied={applied}
+          />
+        }
         receiptSlot={
           <OnboardingReceipt
             workspaceId={workspaceId}
@@ -574,67 +634,6 @@ export default async function OnboardClientPage({ params, searchParams }: Params
             live={live}
           />
         }
-      />
-
-      {/*
-        The standing tools, below the board.
-
-        U8 moves every one of these into the Brand Book and U10 deletes this component. Until then
-        they stay reachable: an operator mid-onboarding still has to be able to edit the master lens
-        and the rules, and shipping the board without them would take away a capability rather than
-        move it.
-      */}
-      <OnboardingFlow
-      showLockedNotice={locked === 'master_lens'}
-      rulesReview={rulesReview}
-      workspaceName={workspace.name}
-      basics={{
-        workspaceId,
-        initialContentLanguage: workspace.content_language,
-        initialContentLanguages: workspace.content_languages ?? null,
-        initialWebsiteUrl: workspace.website_url ?? null,
-        initialRegulated: regulated,
-        initialJurisdiction: compliance.jurisdiction,
-        initialRegulator: compliance.regulator,
-      }}
-      completion={{
-        state: completion.state,
-        liveSince: completion.liveSince,
-        liveBy: completion.liveBy,
-        lensId: workspace.lens_id ?? null,
-        currentVersionId: masterLens?.versionId ?? null,
-      }}
-      clientConfirmation={{
-        state: clientConfirmation,
-        currentVersionNumber: masterLens?.versionNumber ?? null,
-      }}
-      writerConstraints={{
-        state: writerConstraints,
-        currentVersionNumber: masterLens?.versionNumber ?? null,
-        // The master lens's OWN id, from the same read that produced the version — not
-        // `workspace.lens_id`, which is a denormalised pointer resolved separately. Posting a
-        // version id with a lens id from a different read is a pair that can disagree, and the
-        // write refuses a mismatched pair with a 404 the operator cannot act on.
-        lensId: masterLens?.lensId ?? null,
-        applied,
-      }}
-      pipeline={{
-        workspaceId,
-        workspaceName: workspace.name,
-        amName,
-        sampleLens,
-        qaLens,
-        masterLens,
-        interview,
-        initialSampleInputs: workspace.sample_inputs ?? [],
-        currentGuidelineVersion: editorialGuidelineState?.currentVersion ?? null,
-        guidelineVersions: editorialGuidelineState?.versionHistory ?? [],
-        masterLensDefinitiveSet,
-        masterLensDefinitiveAt,
-        sampleInputsUpdatedAt,
-        currentUserId: user.id,
-        currentUserDisplayName,
-      }}
       />
     </>
   )

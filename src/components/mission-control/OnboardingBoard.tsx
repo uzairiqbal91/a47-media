@@ -97,8 +97,20 @@ export interface OnboardingBoardProps {
   initial: BoardState & { rulesReview: RulesReviewState }
   /** Rendered under the transcript row — the one place a human is expected to act (R7). */
   transcriptSlot?: React.ReactNode
+  /** Rendered under the sample-voice row once it exists: READ-ONLY (R9). */
+  sampleLensSlot?: React.ReactNode
   /** Rendered under the interview-questions row once it is done: view + print (R10). */
   questionsSlot?: React.ReactNode
+  /**
+   * Rendered under the voice-guide row once it exists: the lens editor and its review (R12, R13).
+   *
+   * The editors live on the ROW rather than on a separate page because a workspace mid-onboarding
+   * has no Brand Book to send the operator to — `/w/[id]` bounces a locked workspace back here.
+   * Same components, two surfaces; U8's Book mounts the identical ones after go-live.
+   */
+  masterLensSlot?: React.ReactNode
+  /** Rendered under the rules row: the guideline editor, the writing limits, the Refresh. */
+  rulebookSlot?: React.ReactNode
   /** Rendered once every row is terminal — the receipt (R18). */
   receiptSlot?: React.ReactNode
   /** Retry a robot row. Absent means the row shows its failure without an action. */
@@ -131,7 +143,10 @@ export function OnboardingBoard({
   workspaceName,
   initial,
   transcriptSlot,
+  sampleLensSlot,
   questionsSlot,
+  masterLensSlot,
+  rulebookSlot,
   receiptSlot,
   onRetry,
 }: OnboardingBoardProps) {
@@ -230,13 +245,13 @@ export function OnboardingBoard({
               row={row}
               onRetry={onRetry}
               onRefresh={handleManualRefresh}
-              slot={
-                row.id === 'transcript'
-                  ? transcriptSlot
-                  : row.id === 'interview_questions' && row.state === 'done'
-                    ? questionsSlot
-                    : undefined
-              }
+              slot={slotFor(row, {
+                transcriptSlot,
+                sampleLensSlot,
+                questionsSlot,
+                masterLensSlot,
+                rulebookSlot,
+              })}
             />
           </li>
         ))}
@@ -245,6 +260,35 @@ export function OnboardingBoard({
       {complete && receiptSlot}
     </div>
   )
+}
+
+/**
+ * Which row a slot belongs under.
+ *
+ * The editors appear only once their row has something to edit: a lens editor above a lens that
+ * does not exist is a form that cannot be saved, and an operator who tries has learned nothing
+ * except that the screen lies.
+ */
+function slotFor(
+  row: BoardRow,
+  slots: {
+    transcriptSlot?: React.ReactNode
+    sampleLensSlot?: React.ReactNode
+    questionsSlot?: React.ReactNode
+    masterLensSlot?: React.ReactNode
+    rulebookSlot?: React.ReactNode
+  },
+): React.ReactNode {
+  if (row.id === 'transcript') return slots.transcriptSlot
+  if (row.id === 'sample_lens' && row.state === 'done') return slots.sampleLensSlot
+  if (row.id === 'interview_questions' && row.state === 'done') return slots.questionsSlot
+  if (row.id === 'master_lens' && row.state === 'done') return slots.masterLensSlot
+  if (row.id === 'rulebook' && (row.state === 'done' || row.state === 'working')) {
+    // `working` too: a rebuild in flight is exactly when an operator wants the Refresh control and
+    // the re-confirm notice in front of them, not hidden until it finishes.
+    return slots.rulebookSlot
+  }
+  return undefined
 }
 
 function BoardRowCard({

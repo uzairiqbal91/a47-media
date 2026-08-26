@@ -73,13 +73,18 @@ come back and confirm again.
 
 ## Per-workspace steps
 
-1. Open the workspace's onboarding page: `/mission-control/onboard/<workspaceId>` — from the
-   Mission Control roster, the book icon on a live row, or the `confirm` nudge on its
-   constraints line (which lands on the card directly).
-2. Find the **Writing constraints** card and click **Review and confirm constraints**.
-3. Check each pre-filled value **against the lens text** (the Master Lens step below the card has
-   the prose). Fields the card flags as read-out-of-the-lens get the hardest look; the rest are
-   house defaults awaiting a real answer.
+1. Open the client's **Brand Book**: `/w/<workspaceId>/brand` — from the Mission Control roster's
+   book icon on a live row, or the `confirm` nudge on its constraints line, which lands on the
+   card directly via the Rules chapter's `#writer-constraints` anchor.
+
+   *A client still ONBOARDING has no Brand Book (the workspace layout bounces a locked workspace
+   back). Their card is on the build board instead, under the rules row —
+   `/mission-control/onboard/<workspaceId>#writer-constraints`, which is where their nudge points.*
+2. In the **Rules** chapter, find the **Writing constraints** card and click **Review and confirm
+   constraints**.
+3. Check each pre-filled value **against the voice guide** (the Voice chapter above has the prose).
+   Fields the card flags as read-out-of-the-lens get the hardest look; the rest are house defaults
+   awaiting a real answer.
 4. Adjust any value the lens actually states differently. The two numerics are banded; out-of-band
    values are refused server-side.
 5. Click **Confirm constraints**.
@@ -88,6 +93,11 @@ come back and confirm again.
    it instead says "Not in force yet", the confirmation landed on an unpromoted draft: promote it
    (deliberately) or confirm the promoted version.
 7. Verify on the roster: the row now reads `Constraints confirmed <date>`.
+
+> **ENG-421:** the onboarding **receipt** confirms these automatically as part of its one click, for
+> a client going live for the first time — so a freshly onboarded workspace arrives already
+> confirmed. This runbook is for the clients onboarded before that shipped, and for re-confirming
+> after a voice edit (which rebuilds the rules and re-runs the suggestion against the new version).
 
 ## Finding the unconfirmed live workspaces
 
