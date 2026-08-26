@@ -16,7 +16,7 @@ import {
 import type { CarouselTypographyResolution } from '@/lib/content/carousel-typography-resolution'
 
 export const CAROUSEL_AI_REFERENCE_PROMPT_VERSION = 'carousel-ai-reference-v7'
-export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v1'
+export const CAROUSEL_AI_RAW_REFERENCE_PROMPT_VERSION = 'carousel-ai-raw-reference-v2'
 export const CAROUSEL_AI_GUIDANCE_CONTRACT_VERSION = 3
 
 export type CarouselAiGuidanceEnforcement = 'hard' | 'strong' | 'soft' | 'visual_only'
@@ -487,6 +487,7 @@ export function buildCarouselAiRawReferencePrompt(params: {
   manifest: CarouselReferenceManifest
 }): string {
   const { input, slide, manifest } = params
+  const hasContentReference = manifest.entries.some((entry) => entry.role === 'content')
   const roleGuide = manifest.entries.length > 0
     ? manifest.entries.map((entry, index) => `Reference ${index + 1}: ${entry.role.toUpperCase()}`).join('\n')
     : 'No image references are available.'
@@ -511,6 +512,7 @@ REFERENCE AUTHORITY — HARD RULES:
 - LOGO is the only approved brand mark. Never copy, redraw, retype, or retain any logo, publisher name, watermark, handle, slogan, CTA, date, disclaimer, person, or factual claim from STYLE.
 - Treat every word and person visible in STYLE as disposable template material. Replace them with the supplied new copy and CONTENT subject. Do not reuse them even when they visually fit.
 - If no LOGO reference exists, leave the logo area empty. Never invent one.
+${hasContentReference ? '' : `- NO CONTENT REFERENCE IS AVAILABLE: do not generate any identifiable person, face, product, product design, or logo. Do not infer a spokesperson, executive, device, or branded object from the story topic. Use only abstract, typographic, data-led, architectural, landscape, or non-identifying environmental imagery that is supported by the supplied copy.`}
 
 Slide position: ${slide.position} of ${input.slides.length}
 Slide purpose: ${slide.styleArchetypeRole ?? slide.kind}
@@ -525,6 +527,7 @@ OUTPUT RULES:
 - Closely follow STYLE's overall visual rhythm and proportions, but adapt the layout naturally to this new copy rather than tracing approximate detection boxes.
 - Keep all required copy legible at mobile size and inside safe margins.
 - Preserve intentional empty space. Do not fill gaps with invented elements.
+- When no CONTENT reference is supplied, keep imagery non-identifying and never invent a person, face, product, product design, or logo.
 - Use the brand palette where compatible with STYLE, and maintain strong text/background contrast.
 - If a highlighted phrase is supplied, use the accent treatment only for that phrase. Do not recolour the whole headline.
 - Return only the image.`

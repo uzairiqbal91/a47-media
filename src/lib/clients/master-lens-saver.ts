@@ -74,7 +74,14 @@ interface CurrentVersionRow {
   is_definitive: boolean
   json_payload: Record<string, unknown> | null
   lens_type: string
-  /** ENG-317 R9 — the ONE writer column a new version inherits. See `lens-target-carry-forward`. */
+  /**
+   * ENG-317 R9 — resolved in TypeScript because `targetToCarryForward` falls back through
+   * `resolveApprovedLensVersion`, which has no SQL equivalent.
+   *
+   * It is no longer the only writer column a new version inherits: as of 2026-08-25 the RPC carries
+   * all fifteen across from the replaced row (ENG-404 / KD19). Carrying only this one silently
+   * reverted every edited client to `HOUSE_DEFAULT_CONSTRAINTS`.
+   */
   writer_target_article_words?: number | null
 }
 

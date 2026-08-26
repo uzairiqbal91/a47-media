@@ -44,7 +44,7 @@ afterEach(() => {
 })
 
 describe('<EditorialGuidelineEditor>', () => {
-  it('renders one accordion trigger per spec entry — including the four research sections', () => {
+  it('renders one accordion trigger per spec entry — no more than the spec declares', () => {
     render(
       <EditorialGuidelineEditor
         workspaceId="w1"
@@ -60,10 +60,15 @@ describe('<EditorialGuidelineEditor>', () => {
     // Plus any Add buttons inside expanded sections — but nothing is
     // expanded yet, so trigger count == spec length.
     expect(triggers.length).toBe(EDITORIAL_GUIDELINE_SECTION_SPEC.length)
-    // ENG-241: seven sections, down from 23. The operator form shrinking IS the deliverable, so
-    // this number is asserted rather than derived — `editorial-guideline-schema.test.ts` owns
-    // which eight, this owns "the editor renders exactly what the spec declares, no more".
-    expect(EDITORIAL_GUIDELINE_SECTION_SPEC.length).toBe(7)
+    // ENG-241 cut this to seven sections, down from 23, and the form shrinking WAS the deliverable —
+    // which is why the number is asserted rather than derived. ENG-404 U10 adds the eighth (§20,
+    // company facts), and it is a genuine addition rather than the creep ENG-241 was fighting: it
+    // holds FACTS about the client, not editorial policy about their content, and it is the one
+    // section that reaches prompts through its own resolver instead of the generation view.
+    //
+    // The number stays hardcoded on purpose. Deriving it would make this test pass for any spec,
+    // and "the form quietly grew again" is exactly what it exists to catch.
+    expect(EDITORIAL_GUIDELINE_SECTION_SPEC.length).toBe(8)
   })
 
   it('renders the section number + title in each trigger', () => {

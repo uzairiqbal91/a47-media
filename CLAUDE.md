@@ -40,6 +40,8 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 - **Articles privacy filter**: `.or('source_type.eq.editorial,publisher_id.eq.${user.id}')` — **app-code only; RLS does not enforce it** (`news` SELECT policy is `USING (true)`), so a missed call site has no backstop: `prepareRun`'s was missed until #597. Which reads skip it deliberately: `docs/NEWS-TABLE.md` §6.
 - **Cursor pagination**: validate ISO timestamp + UUID before interpolating (injection).
 - **`credits` is in `supabase_realtime`** — every column ships to the browser; no sensitive columns.
+- **The writer reads the CURRENT SAVED editorial guideline, not the last approved one** (ENG-404, 2026-08-25). Approval is a recorded milestone, not a switch. Do NOT re-add an `is_approved` filter to the guideline read — it made every post-approval edit reach no model at all, silently. "Unapproved and live" is a real, surfaced state.
+- **A master-lens save carries ALL FIFTEEN writer-constraint columns forward**, not just `writer_target_article_words` (ENG-404 / KD19, prod 2026-08-25). Carrying only the target made every ordinary lens edit revert that client to `HOUSE_DEFAULT_CONSTRAINTS` — the resolver keys on the attestation, so a dropped `writer_constraints_confirmed_at` reads as "confirmed nothing". The carry-forward lives inside `save_master_lens_version`'s body; a mocked saver cannot see it, which is why `__tests__/integration/lens-review-attestation-carry.test.ts` is an integration test.
 - **Brand visual identity comes from `brand_kits.visual_identity`** — never guess colours/fonts. ENG-194's `loadResolvedVisualSystem()` is UNWIRED and now throws (it reads a §16 that ENG-241 deleted); do not wire it as-is — see `docs/ARCHITECTURE.md`.
 
 ### Authorization & publishing ([Workspaces](docs/WORKSPACE-MODEL.md) · [Social](docs/SOCIAL-POSTING.md))
@@ -86,6 +88,10 @@ npm run test:run # Vitest — one file: npx vitest run path/to/file.test.ts
 ## AI Models
 
 All LLM/vision/search via OpenRouter. Full roster: [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+**Two APPROVED image-only exceptions** (Andre, 2026-08-26): Seedream via BytePlus/Ark, and Nano
+Banana Pro **direct to Google** on `GEMINI_API_KEY` (`src/lib/ai/gemini-image.ts`). LLM/vision/search
+have none. The reasoning lives in `generate-graphic-image.ts`'s docblock — amend this line to add a third.
 
 ## Design System
 

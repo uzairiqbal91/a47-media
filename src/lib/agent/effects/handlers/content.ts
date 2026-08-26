@@ -1,3 +1,4 @@
+import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import {
@@ -561,6 +562,40 @@ async function runCheckpointed(
   }
 }
 
+function boundedCarouselSlideCount(raw: unknown): number {
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0) return 0
+  return Math.min(value, 30)
+}
+
+function failedCarouselRenderAfterDraft(params: {
+  runId: string
+  contentOutputId: string
+  error: unknown
+  expectedCount: unknown
+}): ArtifactOperationOutput {
+  const message = params.error instanceof Error ? params.error.message : String(params.error)
+  console.error('[content effect] carousel render threw after the draft was saved', {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    errorName: params.error instanceof Error ? params.error.name : 'UnknownError',
+    message,
+    stack: params.error instanceof Error ? params.error.stack : undefined,
+  })
+  return {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    skipped: true,
+    qa: {
+      status: 'failed',
+      renderedCount: 0,
+      expectedCount: boundedCarouselSlideCount(params.expectedCount),
+      reasonCodes: ['render_failed'],
+      safeSummary: `Carousel content was saved, but its image render failed (${message.slice(0, 180)}). Do NOT call generate_full_pipeline again; the draft is in the feed. Retry rendering from the saved draft.`,
+    },
+  }
+}
+
 function normalizeModality(args: Record<string, unknown>): string {
   const raw = stringArg(args, 'modality') || stringArg(args, 'format')
   return raw.toLowerCase() === 'infographic' ? 'image' : raw.toLowerCase()
@@ -731,6 +766,44 @@ async function prepareInputFromArgs(
     adHocReferences = checked.refs.map((reference) => `${reference.bucket}/${reference.path}`)
   }
 
+  // ─── ENG-404 U3 (R3, R28) — the piece's ONE language, resolved server-side ───
+  //
+  // THIS is the path production chat takes for `generate_full_pipeline` (the tool is
+  // `external_effect`, so `agent-tool-adapters.ts` routes it here rather than to the legacy
+  // executor). The legacy executor resolves the same way; a field present on one construction site
+  // and absent on the other is exactly how craft direction went missing before.
+  //
+  // Chat origin → English unless the operator named a language this client allows (KD2). A refused
+  // language throws here, before the run row exists, with the allowed list in the message.
+  let language: string | undefined
+  if (canQuery) {
+    const { data: workspace, error: workspaceError } = await client
+      .from('client_workspaces')
+      .select('content_language, content_languages')
+      .eq('id', context.workspaceId)
+      .maybeSingle()
+
+    // A failed read is NOT an empty language menu. Discarding the error and passing `{}` to the
+    // resolver collapses `allowedLanguages` to `['en']`, so an operator legitimately asking for a
+    // Malay piece on a Malay-menu client was told "Malay is not in this client's language menu" and
+    // sent to change a setting that was already correct. Report the read failure as a read failure.
+    if (workspaceError || !workspace) {
+      throw new Error(
+        "Could not read this client's language settings, so the language for this piece cannot be "
+        + 'decided. Nothing was generated. Tell the operator the read failed and offer to retry — '
+        + 'do NOT tell them to change their language settings.',
+      )
+    }
+
+    const resolved = resolveGenerationLanguage({
+      origin: 'chat',
+      workspace: workspace as { content_language?: string | null; content_languages?: string[] | null },
+      requested: typeof args.language === 'string' ? args.language : null,
+    })
+    if (!resolved.ok) throw new Error(resolved.error)
+    language = resolved.language
+  }
+
   return {
     publisherId: context.actorUserId,
     lensId,
@@ -740,6 +813,7 @@ async function prepareInputFromArgs(
     clientWorkspaceId: context.workspaceId,
     conversationId: context.task.conversationId ?? undefined,
     adHocReferences,
+    language,
     client,
     context,
     articleIdRescue: article.articleIdRescue,
@@ -877,13 +951,29 @@ export function createContentEffectHandlers(
       case 'render-carousel': {
         const generated = await context.effects.getPriorCheckpoint('generate-content')
         return await runCheckpointed(context, {
-          run: async () => await capabilities.renderCarousel({
-            runId: requirePrior(generated, 'runId'),
-            publisherId: context.actorUserId,
-            client,
-            contentOutputId: requirePrior(generated, 'contentOutputId'),
-            context,
-          }),
+          run: async () => {
+            const runId = requirePrior(generated, 'runId')
+            const contentOutputId = requirePrior(generated, 'contentOutputId')
+            try {
+              return await capabilities.renderCarousel({
+                runId,
+                publisherId: context.actorUserId,
+                client,
+                contentOutputId,
+                context,
+              })
+            } catch (error) {
+              // The draft already exists at this stage. Settle this carousel-only operation as a
+              // failed render checkpoint so the agent can recover from the saved output instead of
+              // retrying the full pipeline and creating a duplicate draft.
+              return failedCarouselRenderAfterDraft({
+                runId,
+                contentOutputId,
+                error,
+                expectedCount: context.command.args.target_slides,
+              })
+            }
+          },
         })
       }
       case 'synthesize-audio': {
@@ -1052,7 +1142,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...input,
           isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
         })
-        if ('artifactId' in result && result.qa) {
+        if (result.qa) {
           await appendTaskEvent({
             taskId: input.context.task.id,
             workspaceId: input.context.workspaceId,

@@ -54,6 +54,14 @@ function brandIdentity(overrides: Record<string, unknown> = {}) {
     guidelines: null,
     editorialGuideline: null,
     editorialGuidelineResult: { outcome: 'none', guideline: null },
+    // ENG-404 U6 — the versioned identities the prompt assembled from. Modelled here because the
+    // manifest reads them at assembly time; `loadBrandIdentity` always supplies this in production.
+    provenance: {
+      lensVersionId: null,
+      lensVersionNumber: null,
+      lensVersionSavedAt: null,
+      guidelineVersionId: null,
+    },
     paletteDirective: '',
     referenceImageUrls: [],
     referenceTier: 'none',

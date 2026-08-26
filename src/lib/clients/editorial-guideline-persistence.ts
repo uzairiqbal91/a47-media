@@ -212,6 +212,51 @@ export async function getCurrentGuidelineVersion(
  *
  * Returns `null` if no version has ever been approved.
  */
+/**
+ * ENG-404 U9 (R13, R14; KTD7) — the CURRENT SAVED version, approved or not. What the writer reads.
+ *
+ * ─── This deliberately reverses a documented invariant ───
+ *
+ * "Approval is the gate" was the rule: only an approved version reached any model. It produced a
+ * third state nobody could see — saved, not approved, not live — and an instrumented trace found
+ * guideline edits after approval reaching no model at all until re-approved. "My change did nothing"
+ * was frequently true and always invisible. KD7 settles the reversal: steering speed wins, and the
+ * publish-time compliance gate remains the backstop that approval was standing in for.
+ *
+ * Approval is now a recorded MILESTONE (`is_approved`, `approved_at`, `approved_by_name`), not a
+ * precondition for being read. {@link getCurrentApprovedVersion} still exists and is still correct
+ * for anything that genuinely wants the approved snapshot — a compliance record, an audit view. It
+ * is simply no longer what the writer reads.
+ *
+ * Before this shipped, every current version's rendered columns were recomputed from `json_payload`
+ * (`scripts/eng404-guideline-liveness-census.ts`). Without that, a row edited after approval still
+ * carried its approval-time render, and serving THAT under a live stamp would have recreated the
+ * very bug this change exists to kill.
+ */
+export async function getCurrentLiveVersion(
+  client: SupabaseClient,
+  params: { workspaceId: string },
+): Promise<GuidelineVersionRow | null> {
+  const parent = await client
+    .from('editorial_guidelines')
+    .select('id')
+    .eq('client_workspace_id', params.workspaceId)
+    .is('archived_at', null)
+    .maybeSingle()
+
+  if (!parent.data?.id) return null
+
+  const current = await client
+    .from('editorial_guideline_versions')
+    .select('*')
+    .eq('editorial_guideline_id', parent.data.id as string)
+    .eq('is_current', true)
+    .is('archived_at', null)
+    .maybeSingle()
+
+  return (current.data as GuidelineVersionRow | null) ?? null
+}
+
 export async function getCurrentApprovedVersion(
   client: SupabaseClient,
   params: { workspaceId: string },

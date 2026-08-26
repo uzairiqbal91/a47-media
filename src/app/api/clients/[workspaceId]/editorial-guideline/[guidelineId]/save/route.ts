@@ -168,11 +168,30 @@ export async function POST(request: NextRequest, { params }: Params) {
     return NextResponse.json({ error: 'no_current_version' }, { status: 400 })
   }
 
+  // ─── ENG-404 U11 (R27, R30; KTD6) — who is confirming, from the VERIFIED session ───
+  //
+  // This is the route the company-fact Confirm and Edit buttons post through, and the confirmation
+  // record is the whole point of the field: it names the person who vouched for a factual claim
+  // about a real company. It therefore comes from `user.id` here, never from anything in the body —
+  // the saver stamps it and ignores any stamps the request carried.
+  //
+  // The display name is a nicety and its read is allowed to fail; the id is the record.
+  const { data: profile } = await session.client
+    .from('publishers')
+    .select('name, display_name')
+    .eq('id', user.id)
+    .maybeSingle()
+  const profileRow = profile as { name?: string | null; display_name?: string | null } | null
+
   const result = await saveGuidelineInPlace(session.client, {
     versionId: versionRow.id,
     jsonPayloadPatch: patchResult.value,
     expectedVersion: versionResult.value,
     editSource: sourceResult.value as EditSource,
+    actor: {
+      userId: user.id,
+      displayName: profileRow?.display_name?.trim() || profileRow?.name?.trim() || null,
+    },
   })
 
   if (result.status === 'not_found') {
@@ -206,6 +225,28 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 400 },
     )
   }
+  // ENG-404 U9 (KTD7) — the save was REJECTED because the payload would not render.
+  //
+  // 422, not 400: the patch itself is well-formed; the resulting document cannot be rendered, which
+  // is a state conflict rather than a malformed request. `fieldKey` is returned so the editor can
+  // pin a PERSISTENT inline banner to the field that failed — a toast would be missed in exactly
+  // the way this whole unit is about.
+  //
+  // Nothing was written. The operator's text is still in their editor and must be retried or
+  // corrected; it has NOT been silently accepted.
+  if (result.status === 'render_failed') {
+    return NextResponse.json(
+      {
+        error: 'render_failed',
+        fieldKey: result.fieldKey,
+        detail:
+          `This change could not be saved: the guideline failed to render (${result.reason}). `
+          + `Nothing was saved. Fix the value in "${result.fieldKey}" and try again.`,
+      },
+      { status: 422 },
+    )
+  }
+
   if (result.status === 'invalid') {
     // ENG-126: a `slop_filter` declaration naming an unknown pattern id. Rejected here rather than
     // accepted and thrown at every read — where the seam catches it and silently skips the filter.

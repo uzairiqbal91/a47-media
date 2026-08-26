@@ -22,6 +22,8 @@ import { isRegulatedWorkspace } from '@/lib/compliance/regulated'
 import { checkRateLimit } from '@/lib/api/rate-limit'
 import type { AgentToolName } from './tool-definitions'
 import { selectArticle } from '@/lib/automation/article-selector'
+import { resolveGenerationLanguage } from '@/lib/i18n/resolve-generation-language'
+import { resolveStandingWriterInputs } from '@/lib/agent/standing-writer-inputs'
 import { prepareRun, routeByFormat } from '@/lib/automation/orchestrator'
 import { findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import {
@@ -759,6 +761,9 @@ export async function executeAgentTool(
 
       case 'get_workspace_status':
         return await executeGetWorkspaceStatus(scoped)
+
+      case 'get_writer_inputs':
+        return await executeGetWriterInputs(scoped)
 
       case 'review_content':
         return await executeReviewContent(validatedArgs, userId, scoped, serviceClient)
@@ -1658,6 +1663,20 @@ async function executeGenerateFullPipeline(
     return { success: false, error: 'No House Lens configured for this workspace' }
   }
 
+  // ENG-404 U3 (R3, R28) — resolve the piece's ONE language server-side before the run exists.
+  //
+  // Chat origin: English unless the operator named an allowed language (KD2). An unknown code, or a
+  // known one outside this client's menu, is refused HERE with a message naming what is allowed —
+  // the model never gets to decide the language by writing it into the prompt text.
+  const pipelineLanguage = resolveGenerationLanguage({
+    origin: 'chat',
+    workspace: scoped.workspace,
+    requested: typeof args.language === 'string' ? args.language : null,
+  })
+  if (!pipelineLanguage.ok) {
+    return { success: false, error: pipelineLanguage.error }
+  }
+
   // Run full pipeline via orchestrator
   const prepResult = await prepareRun(
     {
@@ -1669,6 +1688,7 @@ async function executeGenerateFullPipeline(
       clientWorkspaceId: workspaceId,
       conversationId: conversationId ?? undefined,
       adHocReferences,
+      language: pipelineLanguage.language,
     },
     serviceClient
   )
@@ -1784,6 +1804,59 @@ async function resolveRunCreators(
 function creatorForRun(run: unknown, creators: Map<string, { id: string; name: string }>) {
   const publisherId = (run as { publisher_id?: string | null } | null)?.publisher_id ?? null
   return publisherId ? (creators.get(publisherId) ?? null) : null
+}
+
+/**
+ * ENG-404 U8 (R29; KTD6) — what the writer is reading, from the SAME resolver the operator's panel
+ * uses.
+ *
+ * The parity is the point, and it is structural rather than promised: both callers go through
+ * `resolveStandingWriterInputs`, so the agent cannot describe a different set of inputs than the one
+ * on the operator's screen. A second read here — even a careful one — would be a second answer to
+ * "what does the writer read", and two answers to that question is precisely the state this unit
+ * exists to end. There is a test asserting the two payloads deep-equal.
+ *
+ * Acts as the RESOLVED ACTOR, never the service identity: the panel is staff-gated and this must be
+ * too, or the tool becomes a way to read a workspace's configuration around that gate.
+ */
+async function executeGetWriterInputs(
+  scoped: WorkspaceActorSession,
+): Promise<ToolExecutionResult> {
+  try {
+    const standing = await resolveStandingWriterInputs(
+      scoped.client,
+      scoped.workspaceId,
+      scoped.actorUserId,
+    )
+    return {
+      success: true,
+      data: {
+        inputs: standing.inputs,
+        lastGeneration: standing.lastGeneration,
+        hasNotLiveInput: standing.hasNotLiveInput,
+        /**
+         * ENG-404 U11 — researched company facts awaiting a human (R30).
+         *
+         * The agent may LIST these and cite their sources; it can never confirm one. There is no
+         * confirm tool, deliberately: confirming a factual claim about a real company is the human's
+         * act, and an agent that could do it would make the confirmation worthless.
+         *
+         * A real count now, not the U8 placeholder — which was `null` rather than 0 precisely so the
+         * agent never reported a fact about a feature that did not exist yet.
+         */
+        pendingFactsAwaitingConfirmation: standing.pendingFactsCount,
+      },
+    }
+  } catch (err) {
+    // A failure must read as a failure. "I could not check" is a usable answer; an empty input list
+    // would be the agent telling the operator their client has no configuration at all.
+    return {
+      success: false,
+      error:
+        'Could not read what the writer is using for this client. Tell the operator the check '
+        + 'failed — do not answer from memory.',
+    }
+  }
 }
 
 async function executeGetWorkspaceStatus(
@@ -2749,6 +2822,18 @@ async function executeGenerateVideo(
   const prompt = args.prompt != null ? String(args.prompt).trim() : ''
   if (!prompt) return { success: false, error: 'prompt is required' }
 
+  // ENG-404 U3 (R3, R28) — refuse a disallowed language BEFORE routing, the brand-kit read, the
+  // route-decision row, or any credit-bearing submit. Nothing has been created at this line, so a
+  // rejected language costs nothing and the operator gets the allowed list back immediately.
+  const videoLanguage = resolveGenerationLanguage({
+    origin: 'chat',
+    workspace: scoped.workspace,
+    requested: typeof args.language === 'string' ? args.language : null,
+  })
+  if (!videoLanguage.ok) {
+    return { success: false, error: videoLanguage.error }
+  }
+
   // #provenance: when the agent passes the research article_id, the produced video cites its sources
   // (WHICH). WHETHER the piece expects sources is decided by server-side turn state (U10 / R21), so an
   // omitted article_id in a research turn can't force a source-less "creative" video.
@@ -2875,7 +2960,11 @@ async function executeGenerateVideo(
   if (decision.route === 'multi_scene') {
     // U5: generate a storyboard the operator reviews BEFORE the credit-expensive render. This spends
     // nothing and renders nothing — it persists a `pending_review` feed item and stops (R4).
-    const contentLanguage = scoped.workspace.content_language ?? 'en'
+    // ENG-404 U3 / KTD2 — a chat-origin video is ENGLISH by default, exactly like every other
+    // chat-origin piece. This used to read `content_language ?? 'en'`, which made video the one
+    // format that silently followed the client's MAIN language while the operator was speaking
+    // English — one rule for all piece types is the settled decision (KD2).
+    const contentLanguage = videoLanguage.language
     let sections
     try {
       const built = await buildAgentStoryboard({
@@ -2986,6 +3075,11 @@ async function executeGenerateVideo(
     sources: provSources,
     researchDerived,
     contentClass,
+    // ENG-404 U3 (R3) — every generated piece carries exactly one language, video included. A
+    // single-scene clip is silent today (narration needs the server-side stitch), so this records
+    // what the piece IS rather than steering a voice — which is the point: the feed and the panel
+    // must be able to say what language a piece is in without inferring it from the format.
+    language: videoLanguage.language,
   })
   if (scene.status !== 202) {
     await finalizeRouteOutcome('single_scene', 'failed')

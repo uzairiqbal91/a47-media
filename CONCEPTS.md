@@ -70,7 +70,7 @@ The rule that any staff member can see, open, and act on every client workspace 
 The rule it encodes is that a surface listing workspaces and a surface opening them must share one access model. Splitting them — letting reads widen to all staff while writes stayed creator-only — meant staff could open a colleague's workspace and be refused the instant they used it. That split has shipped as a bug more than once, which is why the two halves are now one predicate rather than two models to keep in sync.
 
 ### Editorial guideline
-The approved brand document for a client workspace — simultaneously the client's profile and the thing whose approval unlocks the workspace. A guideline whose current version has never been approved reaches the agent as nothing at all; one that was approved and has since been edited still reaches it, as the older approved snapshot (see Edited since approval).
+The brand document for a client workspace — simultaneously the client's profile and the thing whose approval unlocks the workspace. **Since ENG-404 (2026-08-24) the writer reads its CURRENT SAVED version**, approved or not: a saved edit is live on the next piece, and a guideline that has never been approved reaches the agent in full rather than as nothing at all. Approval remains a recorded milestone and still unlocks the workspace; it no longer decides what the writer reads (see Edited since approval).
 
 It is **not** the brand voice, and it is not the only thing carrying one. The voice is the Master Lens, which reaches the agent's brand document and every generation stage on its own path; the guideline reaches the agent's brand document — as a Generation view rather than in full — and the per-masthead anti-slop declaration, and no generation prompt at all. An instrumented trace of five live runs found zero guideline fields in any prompt. The glossary previously called it "the only form of the brand voice the agent is given", which was wrong in both directions: it overstated the guideline's reach and it erased the lens's.
 
@@ -79,12 +79,19 @@ It is also **not** the client's Visual identity, which belongs to the Brand kit.
 ### Config Seeder
 The model pass that drafts a client's Editorial guideline — turning the Master Lens, the client's sample work, the onboarding interview and the workspace's own metadata into a filled-in set of guideline fields, each carrying a Status marker. It produces a draft for a human to correct, never a finished document: a field it cannot infer comes back explicitly marked as awaiting a person rather than guessed at or left ambiguously blank, and it is instructed never to mark anything confirmed on its own behalf.
 
-It emits a structured payload against an exact field contract, and that contract is checked after generation rather than trusted from the model. Key matching is exact, with one bounded exception: a key the model shortened may be restored to the declared name it unambiguously belongs to, and never to a name the contract does not already declare — so the check can forgive a relabelling but can never invent a field, which is the difference between a loud refusal and a plausible wrong document. A run that fails the check writes nothing at all, so a rejected draft leaves the previously approved guideline untouched and live. A run that succeeds lands unapproved, which is a different kind of gap (see Edited since approval).
+It emits a structured payload against an exact field contract, and that contract is checked after generation rather than trusted from the model. Key matching is exact, with one bounded exception: a key the model shortened may be restored to the declared name it unambiguously belongs to, and never to a name the contract does not already declare — so the check can forgive a relabelling but can never invent a field, which is the difference between a loud refusal and a plausible wrong document. A run that fails the check writes nothing at all, so a rejected draft leaves the existing guideline untouched. A run that succeeds lands unapproved — and since ENG-404 that means it is LIVE and unapproved, not withheld until someone signs it off (see Edited since approval).
 
 ### Status marker
 The per-field record of where an Editorial guideline field's value came from and how far it can be trusted — inferred by a model, taken from a documented default, confirmed by a named human, or explicitly still awaiting one. It travels with the value rather than beside it, so every field carries its own provenance and the document as a whole never has to be trusted or distrusted wholesale.
 
 Two rules give the markers their force, and they are enforced very differently — which is itself worth knowing. A confirmed field is **protected in code** from later automated passes: research and re-inference may fill or refresh what is still inferred or defaulted, and cannot overwrite a human's correction. But the rule that a machine must never *set* a marker to confirmed is **only asked for, in prompt text** — the drafting model is told not to, and nothing downstream rejects a payload that disobeys. The asymmetry matters because the second rule is the one carrying the meaning: a marker a machine could set to confirmed would make the field indistinguishable from one a client had actually asserted, which is the whole distinction the guideline exists to carry (compare Red line, which is stated rather than inferred by definition). An unenforced rule of that weight is a standing liability, not a guarantee.
+
+Part of it is now enforced at the write, and it is worth being precise about which part. A
+machine-sourced save may declare only the non-confirmation markers, so nothing running without a
+person can assert either confirmation marker on any field. What remains unenforced is the
+human-sourced edit path, which still sets a confirmation marker on the field it touches without
+anything checking that a person meant to confirm it. The Company fact sheet goes further than either
+— see that entry — confirming per individual claim against a verified actor rather than per field.
 
 ### Generation view
 The subset of an Editorial guideline that the writer agent is actually given, rendered as its own document. The full guideline remains the human-facing record and the export; the generation view is what a model sees, and the two are separate artifacts rather than two renderings resolved on demand.
@@ -96,9 +103,107 @@ An approval predating the view falls back to the whole guideline, and that fallb
 ### Edited since approval
 *Avoid:* Edits since approval
 
-The state of an Editorial guideline whose current version has been changed in place since it was last approved — the client's newest words exist and the agent is not reading them. It is emphatically not the same as having no approved guideline: an edit never revokes an approval, so the agent keeps serving the snapshot the last approval froze rather than falling back to nothing. Re-approving is what publishes the edits.
+The state of an Editorial guideline whose current version has been changed in place since it was last approved.
 
-Two different events take a guideline out of date, and confusing them inverts the severity. Editing in place is the mild one, above — degraded but never blind, and reversible by re-approving. Creating a *new* version — regenerating the guideline, or rolling back to an earlier one — is the severe one: the new version arrives unapproved and displaces the approved one, so from that instant the agent has no guideline at all until someone approves again. Any name for the severe case that sounds like the mild one invites the two to be swapped; the question that separates them is whether a new version was created or an existing one was changed.
+**As of ENG-404 (2026-08-24) this is a record, not a gap.** The writer reads the CURRENT SAVED version, so the client's newest words are live the moment they are saved. Approval is a recorded milestone — who signed off, and when — and no longer a switch that decides what the writer reads.
+
+That reverses what this entry said before, and the reversal was the point. Under the old rule the agent kept serving the snapshot the last approval froze, so an operator who edited and did not re-approve got no effect and no signal: an instrumented trace found guideline edits reaching no model at all until re-approved. "My change did nothing" was frequently true and always invisible. KD7 settles the trade: steering speed wins, and the publish-time compliance gate is the backstop approval was standing in for.
+
+Two consequences worth holding on to:
+
+- **Creating a new version is no longer the severe case.** Regenerating a guideline or rolling back to an earlier one used to leave the agent with no guideline at all until someone approved again. The new version is now simply live. Both events — editing in place and creating a version — reach the writer the same way.
+- **Unapproved and live is a real state, and it is surfaced rather than silent.** A client's rules can govern its output with nobody having signed them off. That still raises the never-approved signal and still shows in the writer-inputs panel; what changed is that the guideline is being read, not ignored.
+
+### Company fact sheet
+*Avoid:* Company facts, client facts, the research
+
+A per-client list of factual claims about the client's own company — history, products, key people,
+market position — each carrying the source URL it came from. Researched by an AI, and **inert until
+a named human confirms it, one claim at a time**.
+
+The confirmation is the whole concept. An unconfirmed fact reaches nothing: not the chat prompt, not
+the writer prompt, not the rendered generation view. It is not "shown with a caveat" and not
+"weighted lower" — it is absent, because the failure it prevents is a false statement about a real
+company appearing in published work under that company's own masthead, which no caveat inside a
+prompt can prevent.
+
+Two properties follow from that and are easy to lose:
+
+- **Each fact is its own item with its own marker.** Confirming one does not confirm its neighbours.
+  A single marker over a field of five claims would make one person's judgment about one sentence
+  into an endorsement of four they never read.
+- **The research can never produce a confirmed fact, and cannot cite what it did not find.** A claim
+  whose source URL is not among the ones the search actually returned is dropped, because a
+  model-invented URL is indistinguishable from a real one to a human skimming the confirm screen —
+  and if a fabricated citation could be stored, "cited" would mean nothing. Unlike the general rule
+  described under Status marker, this one is enforced where the write happens rather than asked for
+  in prompt text: a write with no human behind it cannot **create** a confirmed fact — a
+  confirmation arriving without one is downgraded to pending, while an existing confirmation is
+  carried forward untouched rather than re-attributed. One path is outside that guarantee: the
+  initial drafting pass that seeds a guideline stores the model's payload as written, so the
+  protection begins at the first edit rather than at creation.
+- **A confirmation records who and when, and that record is load-bearing beyond audit.** The
+  confirming person and the moment they confirmed are written from the verified session, never taken
+  from the request that asks for the confirmation — the stamps *are* the audit record, and a
+  forgeable audit record is worth nothing. Re-saving the sheet carries an existing confirmation
+  forward untouched rather than re-attributing a colleague's judgment to whoever edited the form
+  next. The timestamp then does a second job: the prompt block is capped, and it keeps the most
+  recently vouched-for claims, so a confirmation with no time on it does not merely leave the trail
+  incomplete — it silently randomizes which claims about the company reach the writer at all.
+
+### Writer-inputs record
+*Avoid:* Prompt log, input audit
+
+A per-generation record of what the writer actually read: which lens version, which guideline
+version, which brand kit, and which sections were absent. Stored as **references and hashes, never
+copies** — the point is to say *which* document fed a piece, and a copy of a document is a second
+truth that can drift from the first.
+
+It exists because the question "did my edit reach the writer?" had no answer. An instrumented trace
+found zero guideline fields in any generation prompt, so "my change did nothing" was frequently true
+and always invisible.
+
+The panel built on it reports its state by ASSEMBLING the real prompt rather than describing it — a
+panel that describes what the writer probably reads is a second implementation of prompt assembly,
+free to disagree with the first, and then the panel becomes a new way to be confidently wrong.
+
+It distinguishes two states that must never render the same. **Not live** means the operator saved
+something the writer will NOT read. **Awaiting first use** means they saved something the writer
+WILL read, but nothing has been generated since — nothing is wrong. Collapsing them cries wolf on
+the normal case and teaches operators to skim past the one that matters.
+
+### Lens review
+*Avoid:* Lens QA, lens check
+
+An AI reading of a finished Master Lens against the material it was built from, reporting four kinds
+of fault: the Lens contradicts itself, the client's own writing disproves a rule it states, something
+the client said in the interview was dropped or reversed, or the guidance is too vague for a writer
+to act on. It runs automatically after every Master Lens creation and on demand.
+
+Nothing about it blocks anything (R24). It never gates promotion, never gates generation, and a
+client whose review failed is exactly where they were before the feature existed. A **failed** review
+is therefore a first-class state that must stay visible: "no findings" and "the review did not run"
+are the same empty screen unless the interface insists on the difference, and the second is where an
+operator wrongly concludes their Lens has been checked.
+
+What earns it an operator's attention is one rule: every finding carries **verbatim quotes**, every
+quote is checked against the source the model named, and one unmatched quote voids the entire run
+rather than dropping that finding. A model that fabricated one quote was not reliably reading the
+document for the others, and a card that says "your lens says X" is worth reading only while that has
+never once been false.
+
+Two calibrations inside that check are load-bearing in opposite directions. Whitespace runs are
+collapsed before matching and **nothing else is** — "verbatim" has to survive markdown line wrapping,
+or every long quote fails and the check becomes a random failure generator instead of a fabrication
+detector; but case, punctuation and wording must match exactly, because those are what a fabricated
+or tidied quote gets wrong. And a quote must appear in the source it **named**, not merely in some
+source: a true quote under a false label reads as correct and sends the operator to edit a passage
+that is not in the document they open, which is worse than a fabrication.
+
+An operator walks the findings card by card and finishing applies the accepted rewrites as one new
+lens version. That version inherits both `is_definitive` and the client's Confirmed writer
+constraints from the one it replaces, so accepting a review never promotes a lens and never withdraws
+what the client agreed to.
 
 ### Red line
 A client's absolute prohibitions and requirements, stated in the Editorial guideline — the highest-authority instruction the client ever gives. They are what the client would treat as a breach if published, so unlike a stylistic preference there is no version of the piece that trades one away for a better sentence.
@@ -324,6 +429,13 @@ The single declaration of every video model the product offers — its provider,
 Adding a row is necessary and not sufficient, and the ways it falls short differ in how loudly they fail. A companion record places each model in the picker by family, version and mode, and is exhaustive by type, so a newly registered model fails the type-check until someone states where it belongs — the loudest of the three and the only automatic one. The other two announce nothing: the database's allowed-model constraint, which rejects generation rows naming a model it does not list, and the hand-stated assertions pinning the labels the picker offers (deliberately not derived — see **Unrun guard**). That constraint is a permanent **superset** of the registry and could never be generated from it, which is why widening it stays a hand-written step: a model can retire out of the registry entirely while its historical generation rows must still satisfy the constraint forever. Retirement therefore has two shapes, and only one keeps a row — a model can stay declared but hidden, or be deleted outright and survive only in the allowlist. Visibility is thus a separate axis from membership, so the number of rows, the number of ids the database accepts, and the number of things a publisher can choose are three different numbers, and none implies another. Derived surfaces need no edit when a model is added — where one still takes a hand-written entry, it is for models that have been *retired*.
 
 Restating a row's contents elsewhere is the recurring way this breaks, and it is the quiet kind. A predicate written against a model's provider-side identity rather than derived from the registry keeps compiling and keeps passing after the provider reissues that identity, because the only thing that changed is a string the registry owns; a test that retypes the same identity drifts with it in lockstep, so the suite cannot be what notices. The failure surfaces as the provider rejection the predicate existed to prevent, returning silently and after the charge. This is why a provider's constraint belongs on the row as a capability flag and every layer reads it — a constraint written out per layer is not one rule enforced in several places but several rules that happen to agree today.
+
+### Image model registry
+The single declaration of every still-image model the product offers — its provider, its provider-side identity, its display copy and its per-model limits — and the source the picker, the request clamp and the user-facing cost copy derive from rather than restate. It is the still-image counterpart to the **Video model registry** and shares its central rule: a model exists for the product exactly when it has a row here, and the database's allowed-model constraint is a permanent superset that stays a hand-widened step.
+
+Its limits are not preferences. How many images one request may ask for is arithmetic against how long a single invocation of that model can run inside the platform's ceiling: the request is charged **Deduct-first** and refunded from a handler the platform can kill, so a batch limit set above what one invocation can finish turns an ordinary slow request into a permanently **Stranded** row whose charge is never returned — and stranded rows keep consuming the per-user in-flight allowance, so the same user is degraded on every later request until a **Reaper** notices. A model's speed, not its quality tier, is what sets this number.
+
+The quiet way the registry breaks is a limit written as an exception over a permissive default. Where a structure is exhaustive by type, a newly registered model fails the type-check until someone states its value; where the same limit is a defaulted conditional, an omission announces nothing and the new model silently inherits a value tuned for a model unlike it. Deriving a consumer from such a conditional does not fix this — it propagates the omission consistently to every surface, so the picker, the clamp and the help copy all agree and all mislead. Agreement across derived surfaces is evidence of shared provenance, never of a correct value (see **Anti-rot guard**).
 
 ### Strict-frame generation
 A video request that pins a specific opening and/or closing image, as distinct from one supplying loose reference material or nothing but a prompt. A provider may treat the pinned frame as governing the output's proportions, in which case an explicitly requested aspect ratio is refused rather than honoured and the output inherits the frame's.
@@ -625,6 +737,8 @@ A user-facing statement rendered from the same constant that drives the behavior
 
 Deriving is necessary but not sufficient. A constant whose name implies a global limit may in fact be enforced per-variant, in which case the derived sentence is sourced correctly and is still false. A derived fact is true only if the constant it reads is the value the runtime actually enforces for every variant the sentence covers — so a limit that varies by variant needs a named per-variant accessor, and the copy either calls it or enumerates the variants that differ.
 
+The accessor moves the problem rather than ending it. If it answers by naming the variants that differ and falling back to a default, a variant added later inherits that default without anyone deciding it should, and every consumer derived from the accessor then reports the unchosen value in unison — agreement across derived surfaces is evidence of shared provenance, never of a correct value. Where getting it wrong costs money or strands work, the accessor should be exhaustive over the variant type, so that adding a variant without stating its value fails to build instead of defaulting quietly.
+
 ### Anti-rot guard
 A test whose purpose is to fail when product copy drifts away from the product, rather than to check that the copy is correct today. It asserts that content contains its renderer's exact output, so a changed price or an added model flows through with no test edit, while a reintroduced retired claim goes red.
 
@@ -685,7 +799,13 @@ The tenth cause is unlike the rest in *when* it arrives. The other nine are pres
 
 The eleventh cause is a property of neither the guard nor its runner, but of the **probe's sampling frame** — and it is the one that survives the discipline built for the other ten. A **Mutation probe** is only as good as the population it plants from, and when the planted changes are drawn from the subject's own visible domain, passing proves the subject sees what it was written to see and nothing about what it was never built to notice. This bites hardest where the guard is an *instrument* rather than a test — a comparator, extractor or scorer whose output licenses a decision — because the same author usually writes the matchers and the plants, reasoning from one list both times. The signature is a clean sweep alongside a result that reads as agreement, where the agreement is really an empty comparison: a dimension that never matched anything compares equal to itself for any input. It is invisible to a probe (every plant genuinely discriminated correct from broken) and to a review of the checks (each one is real). What finds it is asking where the plant list came from, and deriving a second list from what the *downstream consumer* reads rather than from what the instrument extracts; what bounds it is reporting per-dimension coverage, so an untested dimension reads as untested rather than as clean.
 
-The enumerated causes are all properties of a *test*, of the runner reporting on tests, or of the probe used to validate one, and the count above should be read as scoped to those — not as the whole of guard vacuity. A **runtime conditional in production** goes vacuous by a mechanism none of them describes: its predicate reads state that an earlier step in the same request has already overwritten, so no input can satisfy it and the branch it guards runs every time. This family inverts the usual signature. A vacuous test reports green while catching nothing; a vacuous production conditional silently *permits*, and the guarded side effect happens unconditionally — which reads, from the outside, exactly like the feature working. It is invisible to a mutation probe pointed at the test suite, because there is typically no test on the branch at all, and invisible to single-file review, because both the conditional and the predicate it calls are individually correct: the defect exists only in their ordering. What finds it is asking whether an input exists, at that point in the request, that would make the condition false — and whether deleting the guard entirely would change any observable behavior.
+The enumerated causes are all properties of a *test*, of the runner reporting on tests, or of the probe used to validate one, and the count above should be read as scoped to those — not as the whole of guard vacuity. Logic **in production** goes vacuous by mechanisms none of them describes, and there are at least two, told apart by what the emptied logic does instead of what it should.
+
+The first **permits**: a runtime conditional whose predicate reads state an earlier step in the same request has already overwritten, so no input can satisfy it and the branch it guards runs every time. The second **scrambles**: an ordering rule — a comparator, a cap, a top-N, a deduplication key — keyed on a field no production path ever writes. Every comparison then comes out equal, the sort becomes the identity function, and a documented "keep the most recent" degrades to "keep whatever order the collection happened to be in", while the cap still returns the right *number* of items and any overflow note it prints is still accurate.
+
+Both invert the usual signature. A vacuous test reports green while catching nothing; vacuous production logic silently permits or silently reorders, and either reads from the outside exactly like the feature working. Both are invisible to a mutation probe pointed at the test suite, and invisible to single-file review — in the first case because the conditional and its predicate are each individually correct and only their ordering is wrong, in the second because the comparator is correct and it is the *absence of a writer for its key*, in another module entirely, that empties it. The second is the quieter: the first at least produces side effects someone can go looking for, while the second leaves behind only a selection nobody recorded.
+
+What finds the first is asking whether an input exists, at that point in the request, that would make the condition false — and whether deleting the guard entirely would change any observable behavior. What finds the second is a different question, and not one about the logic at all: does any production path write the field this rule reads, or is every value it compares the fallback?
 
 A twelfth cause belongs to the test family but is the only member whose *detectability* is governed from outside it — by a **production component's declared failure posture consuming the suite's error channel**. Where a component is deliberately built to *fail open* — to keep, mark, degrade, or return a neutral value when its dependency does not answer — an unreachable dependency and a clean verdict become the same observable. A suite that never doubled that dependency then exercises the component's degraded path on every run while asserting the outcomes of its healthy one, and stays green for a reason no assertion states. The usual alarm for a missing double is a red test or a hang; this family removes that alarm by construction, which inverts the normal intuition: **the more carefully a component is designed to degrade gracefully, the more silently its absence passes.** The gap itself is an ordinary missing double, which is why it stays inside the test family; what is novel is that reading the suite cannot reveal it, because a suite that legitimately does not mock a module looks identical. It is invisible to a **Mutation probe** aimed at the component, because the mutation is absorbed by the same fail-open branch the suite was already taking, and it is invisible to the diff-first sweep, which asks whether the new line has a test at all and is answered truthfully with yes — by the component's own unit suite, while a different suite runs it inert. What finds it is asking, for each newly added component, what its existing callers' tests would assert if its dependency were removed entirely — and treating "the same thing" as the finding. What prevents it is asserting on the *degradation record* the component already writes: a fail-open component that records why it opened turns a silent absence into a value a test can pin, which is the same rule as preferring an explicit flag over an inferred absence.
 

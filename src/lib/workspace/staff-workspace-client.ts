@@ -68,6 +68,10 @@ type WorkspaceRow = {
   // Onboarding lifecycle (O1) — selected above; lets staff routes gate on / read it.
   onboarding_status: OnboardingStatus
   content_language: string | null
+  // ENG-404 U1 — the language MENU (content_language stays the MAIN language) and the client
+  // website, both server-managed by client_workspaces_block_client_writes.
+  content_languages: string[] | null
+  website_url: string | null
 }
 
 /**
@@ -112,7 +116,7 @@ export async function createStaffWorkspaceSession(
   const { data: workspace, error } = await client
     .from('client_workspaces')
     .select(
-      'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at, onboarding_status, content_language',
+      'id, name, slug, created_by, lens_id, brand_kit_id, agent_config, am_user_id, editorial_owner_name, interview_date, primary_beats, next_refresh_due, updated_by, version, created_at, updated_at, archived_at, onboarding_status, content_language, content_languages, website_url',
     )
     .eq('id', workspaceId)
     .is('archived_at', null)

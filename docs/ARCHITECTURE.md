@@ -442,6 +442,7 @@ All LLM/vision/search via OpenRouter; video/image/TTS direct to provider.
 | T2I (Seedream) | BytePlus `seedream-5-0-260128` |
 | T2I (Seedream Pro) | BytePlus `dola-seedream-5-0-pro-260628` — AI Images studio only, ≤10 refs, no batch/stream params |
 | T2I (GPT Image 2) | OpenAI `openai/gpt-5.4-image-2` via OpenRouter — 280s timeout, 1 image/req |
+| T2I (Nano Banana Pro) | Google `gemini-3-pro-image` **direct**, `GEMINI_API_KEY` — 240s timeout, 1 image/req. An approved exception to the OpenRouter-only rule (2026-08-26); see `src/lib/ai/gemini-image.ts` |
 
 **Cross-cutting AI gotchas** (details in CLAUDE.md): `parseAIResponse()` has a fallback regex; OpenRouter wraps upstream 429/502 as HTTP 200 + `{"error"}` — check `data.error` before `choices`; carousel maxTokens ≥8192 (4096 → silent `jsonrepair` data loss); call everything through `callOpenRouter()` from `@/lib/ai` — no direct provider SDKs.
 
@@ -560,7 +561,7 @@ The only surviving n8n integration generates carousel slide images for the **ext
 | Storage | Supabase Storage + Volcengine TOS | Media files (`VIDEO_STORAGE_PROVIDER` switches video storage) |
 | AI (LLM/vision/search) | OpenRouter | Single gateway — Claude, Grok, Llama, Gemini, Perplexity |
 | AI (video) | BytePlus, DashScope, HeyGen, Gemini | Direct provider calls |
-| AI (image) | BytePlus Seedream, OpenAI via OpenRouter | Direct + gateway |
+| AI (image) | BytePlus Seedream + Google Gemini direct; OpenAI GPT Image 2 via OpenRouter | Direct + gateway — the two direct paths are the only approved exceptions to the OpenRouter-only rule |
 | AI (TTS) | DashScope Qwen3, ElevenLabs | Stock + cloned voices |
 | Agent research | Tavily | `research_topic` tool |
 | Payments | Stripe | Checkout + webhooks |
@@ -815,7 +816,7 @@ Operational setup, secret ownership, reconciliation, rollback, and smoke tests l
 ## AI Images Implementation (Apr 2026)
 
 ### Models
-- **Two models**: Seedream 5.0 (BytePlus) + GPT Image 2 (`openai/gpt-5.4-image-2` via OpenRouter). Dropdown selector in `ImageModelSelector.tsx`.
+- **Models**: Seedream 5.0 / 5.0 Pro (BytePlus, direct), GPT Image 2 (`openai/gpt-5.4-image-2` via OpenRouter), Nano Banana Pro (`gemini-3-pro-image`, Google direct). Dropdown selector in `ImageModelSelector.tsx`. GPT Image 2 and Nano Banana Pro are **1 image per request** — see `maxBatchFor()`.
 - **DB columns**: `model` (`seedream-5-0-260128` | `gpt-image-2`) and `quality` (`low`/`medium`/`high`, NULL for Seedream) on `ai_image_generations`.
 
 ### GPT Image 2

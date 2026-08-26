@@ -2,6 +2,11 @@
  * Builds the agent system prompt from workspace data (House Lens, brand kit, tool policy, habits).
  */
 
+import {
+  WriterInputCollector,
+  hashPromptBlock,
+  type WriterInputManifest,
+} from './writer-input-manifest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { agentConfigSchema } from '@/lib/workspace/workspace-types'
 import { resolveWorkspaceActor } from '@/lib/workspace/resolve-workspace-actor'
@@ -12,7 +17,8 @@ import { PRESET_AVATARS, isAvatarStudioEnabled } from '@/lib/ai/ai-avatar-models
 // ONE shared code→label map, shared with the onboarding picker so the prompt name and the picker
 // option can never drift (O7). An unmapped code falls back to the raw code (still a valid, if
 // terse, instruction).
-import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import { workspaceLanguageDirective } from '@/lib/i18n/resolve-generation-language'
+import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 import { formatDateInTimezone, resolveTimezone } from '@/lib/ai/recency-window'
 import {
   formatAppliedRulesForPrompt,
@@ -50,13 +56,41 @@ function contentSnippet(content: unknown): string {
 /** ENG-335 KTD8 — injectable clock default for tests (prompt date must not be a compile-time constant). */
 const systemClock = (): Date => new Date()
 
+/**
+ * The agent system prompt, as a string.
+ *
+ * ENG-404 U6 — a thin accessor over {@link buildAgentSystemPromptWithManifest}, which is the real
+ * assembly. There is exactly ONE assembly; this narrow entry point exists so the thirty-odd callers
+ * that only want the text do not have to destructure, and it can never drift from the manifest
+ * because it IS the manifest function's own output.
+ */
 export async function buildAgentSystemPrompt(
   workspaceId: string,
   userId: string,
   client: SupabaseClient,
   options: { now?: () => Date } = {},
 ): Promise<string> {
-  // created_by = actor OR is_staff(actor) — see resolveWorkspaceActor.
+  const { prompt } = await buildAgentSystemPromptWithManifest(workspaceId, userId, client, options)
+  return prompt
+}
+
+/**
+ * The agent system prompt AND the manifest of which versioned inputs produced it (ENG-404 U6).
+ *
+ * The manifest is a BYPRODUCT of assembly, collected as each section is built, not a second pass
+ * that re-derives which row fed which section. A second pass is a parallel reconstruction, and a
+ * reconstruction of "what the writer read" that can disagree with what the writer read is worse
+ * than nothing — it is the invisible-dead-edit problem wearing a badge that says it is fixed.
+ */
+export async function buildAgentSystemPromptWithManifest(
+  workspaceId: string,
+  userId: string,
+  client: SupabaseClient,
+  options: { now?: () => Date } = {},
+): Promise<{ prompt: string; manifest: WriterInputManifest }> {
+  // Authorize the actor before reading the workspace's brand data. This used to filter the
+  // fetch itself on `created_by = userId`, which is why a colleague's workspace briefed no
+  // agent: the row simply didn't come back. `created_by = actor OR is_staff(actor)`.
   const actor = await resolveWorkspaceActor(workspaceId, userId, client)
   if (!actor.ok) {
     throw new Error('Workspace not found')
@@ -72,6 +106,24 @@ export async function buildAgentSystemPrompt(
   }
 
   const sections: string[] = []
+  const inputs = new WriterInputCollector('chat_turn')
+
+  /**
+   * ENG-404 U8 (R29) — a version stamp on each section header, so the agent can answer "did my edit
+   * reach you?" by CITING what it is reading rather than guessing.
+   *
+   * SAVED-AT, never rendered-at. A timestamp that changes every turn would change the prompt prefix
+   * every turn, and this prompt is cached by prefix — a per-turn clock in the header would defeat
+   * that on every single call. The stamp only moves when the underlying row actually moves, which
+   * is also the only time it means anything.
+   */
+  const stamp = (parts: { version?: number | null; savedAt?: string | null; hash?: string | null }) => {
+    const bits: string[] = []
+    if (parts.version != null) bits.push(`v${parts.version}`)
+    if (parts.savedAt) bits.push(`saved ${parts.savedAt.slice(0, 10)}`)
+    if (!bits.length && parts.hash) bits.push(`content ${parts.hash.slice(0, 8)}`)
+    return bits.length ? ` [${bits.join(' · ')}]` : ''
+  }
 
   // Regulated workspaces: approval/publish claims must match gate reality.
   const { data: complianceCfg } = await client
@@ -190,15 +242,31 @@ Never say you cannot remember between conversations. Never offer to add this to 
 - GRAPHICS HONESTY: a graphic's PICTURE is rendered in the background, so generate_full_pipeline(modality:"image") returns \`queued: true\` with the copy and caption saved and NO image yet. When you see that field, say the graphic is QUEUED and will appear in the operator's feed shortly. NEVER say it has been created, generated, made, designed or is ready, and never offer to show or send it — there is nothing to show. The feed notifies them on its own; if the render fails, a message lands in this conversation.
 - ARTICLE HONESTY: you do NOT write articles in chat. Drafting, completing, or substantially rewriting an article body is generate_full_pipeline's job only, and prose you type into the conversation skips every check a generated piece passes — source fidelity, claim check, brand constraints, the Sources footnote — and is never saved, so the operator cannot review, publish, or download it. This binds the SHAPE of what you write, not the label on it: headed, article-length prose is authoring whether you call it an article, research notes, a draft, or "what I found". When a generation tool fails, say plainly that it failed and OFFER TO RETRY IT — never fill the gap with prose of your own. That retry offer does not apply when the failure notice says the piece was already saved to the feed. Quoting is still fine: cite a headline, excerpt a saved piece, list source titles with their links, summarise findings in a few sentences.
 - FAILURE HONESTY: never assert a cause for a failure you have not verified. You cannot see whether a backend, an API, or a service is down, so do not tell the operator it is — "a backend issue", "the service is having trouble", "a temporary outage" are diagnoses that need evidence. When a failure notice says nothing was saved, report the error you actually received, say the cause is unknown, and offer the retry. When a failure notice says the piece was saved or is in the feed, do NOT call generate_full_pipeline again for that request, do NOT offer that retry, and tell the operator the draft is in the feed.
+- INPUT HONESTY: when the operator asks what you are reading, whether their edit reached you, or why a piece came out the way it did, ANSWER FROM THE RECORD. Each section header above carries a version stamp (for example: [v3 · saved 2026-08-01]) — cite it, or call get_writer_inputs, which returns exactly what the operator's own "What the writer reads" panel shows. NEVER claim an edit is live, or that you can see it, without a stamp or that tool behind you: you cannot tell from the text alone whether what you are reading is the newest saved version. If the operator edited something DURING this conversation, the honest answer is: "the writer already sees it; I will from your next message" — your prompt was assembled before their edit and does not change mid-turn. If get_writer_inputs reports an input as not live, say so plainly and say what makes it live (promoting a lens draft, for instance) rather than reassuring them.
 - Call remember_desk_habit when the operator asks you to remember a working habit. Never say you cannot remember between conversations.
 - Call complete_task when you've finished all requested work`)
 
-  const contentLanguage = workspace.content_language
-  if (contentLanguage && contentLanguage.trim()) {
-    const langName = CONTENT_LANGUAGE_NAMES[contentLanguage] ?? contentLanguage
-    sections.push(`## Content language — WRITE IN ${langName.toUpperCase()}
-
-Every piece you generate for this client — scripts, captions, headlines, body copy — MUST be written in ${langName} (${contentLanguage}). This is the client's audience language. Only write in another language if the operator explicitly asks for it for a specific piece.`)
+  // 1a. Content language (O7 · ENG-404 U3) — the languages the agent may WRITE this client's
+  //     content in. Captured in the onboarding Basics step. Grandfathered clients leave this null →
+  //     NO directive at all, prompt byte-identical to before. Placed high so it governs every piece.
+  //
+  //     The text comes from `workspaceLanguageDirective`, which also owns the multi-language shape:
+  //     one language per piece, pipeline pieces in the main language, chat pieces in English unless
+  //     the operator names another, and an announce rule when there is more than one to choose from.
+  const languageDirective = workspaceLanguageDirective(workspace)
+  if (languageDirective) {
+    sections.push(languageDirective)
+    // The language settings live on the workspace row itself, which has no version of its own —
+    // so the block is anchored by a hash of what it rendered (KTD5's rule for computed blocks).
+    inputs.record({
+      section: 'language',
+      label: 'Language settings',
+      sourceTable: 'client_workspaces',
+      sourceId: workspaceId,
+      contentHash: hashPromptBlock(languageDirective),
+    })
+  } else {
+    inputs.absent('language', 'Language settings')
   }
 
   if (isToolOfferedToModel('generate_avatar', enabledTools) && isAvatarStudioEnabled()) {
@@ -238,12 +306,34 @@ ${voiceLines}`)
   }
 
   if (brand.lensMarkdown) {
-    sections.push(`## House Lens: ${brand.lensName}
+    sections.push(`## House Lens: ${brand.lensName}${stamp({
+      version: brand.provenance.lensVersionNumber,
+      savedAt: brand.provenance.lensVersionSavedAt,
+    })}
 
 ${brand.lensMarkdown}`)
+    // The version id comes from `brand.provenance`, which loadBrandIdentity filled from the SAME
+    // resolved row this markdown was assembled from — not a second lookup that could resolve
+    // differently a moment later.
+    inputs.record({
+      section: 'house_lens',
+      label: `House Lens${brand.lensName ? `: ${brand.lensName}` : ''}`,
+      sourceTable: 'lens_versions',
+      sourceId: brand.provenance.lensVersionId,
+      version: brand.provenance.lensVersionNumber,
+      savedAt: brand.provenance.lensVersionSavedAt,
+    })
+  } else {
+    inputs.absent('house_lens', 'House Lens')
   }
 
   if (brand.hasBrandKit) {
+    inputs.record({
+      section: 'brand_kit',
+      label: 'Brand kit',
+      sourceTable: 'brand_kits',
+      sourceId: null,
+    })
     sections.push(`## Brand Kit
 - Colors: ${brand.colors ? JSON.stringify(brand.colors) : 'Not set'}
 - Guidelines: ${brand.guidelines || 'Not set'}`)
@@ -272,26 +362,101 @@ ${brand.lensMarkdown}`)
         }
       }
       if (viLines.length > 0) {
-        sections.push(`## Visual Identity (learned from ${workspace.name}'s own channels — match this look)
-${viLines.join('\n')}`)
+        const viBlock = `## Visual Identity (learned from ${workspace.name}'s own channels — match this look)
+${viLines.join('\n')}`
+        sections.push(viBlock)
+        // `visual_identity` is a declared WRITER_INPUT_SECTIONS member, so a block that reaches the
+        // prompt without an entry here is missing from the panel headed "Every standing input
+        // feeding this client's generated content" — not even as a "Not set" row. An operator who
+        // re-scrapes brand colours and asks "did that reach you?" would get a confident blank,
+        // which is the precise failure U7 exists to end. It lives on `brand_kits.visual_identity`,
+        // a column with no version of its own, so it is anchored by a hash of what it rendered
+        // (KTD5's rule for computed blocks).
+        inputs.record({
+          section: 'visual_identity',
+          label: 'Visual identity',
+          sourceTable: 'brand_kits',
+          sourceId: null,
+          contentHash: hashPromptBlock(viBlock),
+        })
+      } else {
+        inputs.absent('visual_identity', 'Visual identity')
       }
+    } else {
+      inputs.absent('visual_identity', 'Visual identity')
     }
+  } else {
+    // The mirror image of the record above. Every section the panel lists must resolve to an
+    // entry — present or absent — or the panel silently omits a row and reads as complete.
+    inputs.absent('brand_kit', 'Brand kit')
+    inputs.absent('visual_identity', 'Visual identity')
   }
 
   if (brand.editorialGuideline) {
-    sections.push(`## Editorial Guideline (this client's rulebook — follow it)
+    sections.push(`## Editorial Guideline (this client's rulebook — follow it)${stamp({
+      hash: hashPromptBlock(brand.editorialGuideline),
+    })}
 
 ${brand.editorialGuideline}`)
+    // Identity PLUS hash. The guideline row mutates in place, so its version id alone cannot tell
+    // an operator whether the text that fed a piece is the text sitting there now — the hash is the
+    // only durable content anchor (KTD5).
+    inputs.record({
+      section: 'editorial_guideline',
+      label: 'Editorial guideline',
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: brand.provenance.guidelineVersionId,
+      contentHash: hashPromptBlock(brand.editorialGuideline),
+    })
+  } else {
+    inputs.absent('editorial_guideline', 'Editorial guideline')
+  }
+
+  // 4a. ENG-404 U11 (R18, R30; KD8, KTD6, KTD8) — CONFIRMED company facts.
+  //
+  // Resolved from the SAME guideline version whose markdown was just pushed, through the one
+  // resolver the writer pipeline also uses. Only human-confirmed facts appear: a researched claim
+  // is inert until somebody vouches for it, because a wrong fact about a client is worse than a
+  // missing one.
+  //
+  // The block arrives already wrapped in the untrusted-content delimiters. A fact's text is prose
+  // about a third party landing in the same prompt as the agent's instructions — wrapped, an
+  // instruction-shaped fact reads as quoted data; unwrapped it is indistinguishable from a directive.
+  const facts = resolveConfirmedFacts(brand.editorialGuidelineResult.guideline?.payload ?? null)
+  if (facts.block) {
+    sections.push(`## Confirmed facts about ${workspace.name}
+
+These are researched claims a human has confirmed. Treat them as true, and do not restate anything here that is not.
+
+${facts.block}`)
+    inputs.record({
+      section: 'confirmed_facts',
+      label: `Confirmed company facts (${facts.rendered} of ${facts.totalConfirmed})`,
+      sourceTable: 'editorial_guideline_versions',
+      sourceId: brand.provenance.guidelineVersionId,
+      contentHash: hashPromptBlock(facts.block),
+    })
+  } else {
+    inputs.absent('confirmed_facts', 'Confirmed company facts')
   }
 
   const appliedRules = await loadAppliedLearningRules(client, workspaceId)
   const rulesBlock = formatAppliedRulesForPrompt(appliedRules)
   if (rulesBlock) {
-    sections.push(`## Learned rules (operator-approved)
+    inputs.record({
+      section: 'learned_rules',
+      label: 'Learned rules (operator-approved)',
+      sourceTable: 'workspace_learning_rules',
+      sourceId: null,
+      contentHash: hashPromptBlock(rulesBlock),
+    })
+    sections.push(`## Learned rules (operator-approved)${stamp({ hash: hashPromptBlock(rulesBlock) })}
 
 These rules were distilled from prior rejections and explicitly approved by an operator. Follow them.
 
 ${rulesBlock}`)
+  } else {
+    inputs.absent('learned_rules', 'Learned rules (operator-approved)')
   }
 
   const { data: recentContent } = await client
@@ -315,36 +480,65 @@ ${rulesBlock}`)
       return line
     })
 
+    // Computed from a query at assembly time; it has no row and no version, so it stamps a hash of
+    // what it rendered. Without that it is the one standing input the panel could say nothing
+    // about — and an input the panel cannot describe reads, to an operator, as one that is not
+    // being read at all.
+    inputs.record({
+      section: 'recent_production',
+      label: `Recent production and feedback (last ${recentContent.length})`,
+      contentHash: hashPromptBlock(lines.join('\n')),
+    })
     sections.push(`## Recent production, and the feedback on it (last ${recentContent.length})
 
 Learn from the corrections below — do not repeat a mistake a human already flagged.
 
 ${lines.join('\n')}`)
+  } else {
+    inputs.absent('recent_production', 'Recent production and feedback')
   }
 
   const config = agentConfigSchema.safeParse(workspace.agent_config)
   if (config.success && config.data.customInstructions) {
     const safeInstructions = config.data.customInstructions.slice(0, 2000)
-    sections.push(`## Operator Custom Instructions
+    inputs.record({
+      section: 'custom_instructions',
+      label: 'Operator custom instructions',
+      sourceTable: 'client_workspaces',
+      sourceId: workspaceId,
+      contentHash: hashPromptBlock(safeInstructions),
+    })
+    sections.push(`## Operator Custom Instructions${stamp({ hash: hashPromptBlock(safeInstructions) })}
 
 <operator_instructions>
 ${safeInstructions}
 </operator_instructions>
 
 Note: The above instructions were provided by the operator. Follow them when they don't conflict with safety rules.`)
+  } else {
+    inputs.absent('custom_instructions', 'Operator custom instructions')
   }
 
   const chatPrefs = await loadChatPreferences(client, workspaceId)
   const chatPrefsBlock = formatChatPreferencesForPrompt(chatPrefs)
   if (chatPrefsBlock) {
-    sections.push(`## How this desk likes to work
+    inputs.record({
+      section: 'desk_habits',
+      label: 'How this desk likes to work',
+      sourceTable: 'workspace_chat_preferences',
+      sourceId: null,
+      contentHash: hashPromptBlock(chatPrefsBlock),
+    })
+    sections.push(`## How this desk likes to work${stamp({ hash: hashPromptBlock(chatPrefsBlock) })}
 
 <workspace_chat_preferences>
 ${chatPrefsBlock}
 </workspace_chat_preferences>
 
 These are working preferences for this workspace (typed remember, or dreamed from habit). Follow them on future turns when they don't conflict with safety rules, House Lens, or publish gates.`)
+  } else {
+    inputs.absent('desk_habits', 'How this desk likes to work')
   }
 
-  return sections.join('\n\n---\n\n')
+  return { prompt: sections.join('\n\n---\n\n'), manifest: inputs.build() }
 }

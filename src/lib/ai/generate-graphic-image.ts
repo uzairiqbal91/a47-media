@@ -22,15 +22,21 @@
  * a latency problem and produces exactly the image the first provider refused. Only transport and
  * availability failures fall through.
  *
- * ── Convention ──
- * The first two rungs go through OpenRouter, per this repo's "all AI via OpenRouter" rule. Seedream
- * does NOT — it is a direct BytePlus/Ark call with its own key, which predates that rule. Demoting it
- * to last resort shrinks direct-provider surface rather than growing it.
+ * ── Provider split, and the convention it amends ──
+ * This repo's rule is "all AI via OpenRouter". Image generation now carries TWO written exceptions,
+ * approved 2026-08-26 and recorded in CLAUDE.md and docs/ARCHITECTURE.md — do not widen this list
+ * without amending those too:
+ *   - GPT Image 2  → OpenRouter (the rule).
+ *   - Nano Banana Pro → Google's Gemini API DIRECTLY, on the existing GEMINI_API_KEY, so a provider
+ *     error arrives as Google wrote it instead of reshaped by a gateway (`gemini-image.ts`).
+ *   - Seedream → a direct BytePlus/Ark call with its own key, which predates the rule. It stays the
+ *     last availability fallback.
  */
 
 import sharp from 'sharp'
 import { safeFetch } from '@/lib/net/safe-fetch'
-import { callOpenRouterImageGen, GPT_IMAGE_2_OPENROUTER_MODEL, NANO_BANANA_PRO_MODEL } from './openrouter'
+import { callOpenRouterImageGen, GPT_IMAGE_2_OPENROUTER_MODEL } from './openrouter'
+import { callGeminiImageGen } from './gemini-image'
 import { generateSingleImage } from './seedream'
 import { SEEDREAM_PRO_MAX_REFERENCE_IMAGES, SEEDREAM_PRO_MODEL } from './ai-image-models'
 import type { CarouselAiImageModel } from '@/lib/content/carousel-ai-models'
@@ -65,7 +71,7 @@ export interface GenerateGraphicImageOptions {
    */
   fallbackModels?: GraphicModel[]
   /**
-   * Aspect ratio for the OpenRouter rungs ('1:1', '9:16', '16:9', '4:3'…). Seedream takes an exact
+   * Aspect ratio for the GPT/Gemini rungs ('1:1', '9:16', '16:9', '4:3'…). Seedream takes an exact
    * pixel string instead, which is why {@link seedreamSize} is separate rather than derived — the two
    * providers genuinely disagree about what a size is, and guessing a conversion loses the caller's
    * intent.
@@ -73,7 +79,7 @@ export interface GenerateGraphicImageOptions {
   aspectRatio?: string
   /** Exact size string for the Seedream rung — '2K', or `${w}x${h}`. */
   seedreamSize?: string
-  /** Public URLs of style/brand references. Fetched and inlined for the OpenRouter rungs. */
+  /** Public URLs of style/brand references. Fetched once and inlined for GPT and Gemini. */
   referenceImageUrls?: string[]
   /** Optional role labels aligned with referenceImageUrls (layout/style/content/logo). */
   referenceLabels?: string[]
@@ -106,11 +112,20 @@ const DEFAULT_BUDGET_MS = 150_000
 
 /** Floor below which a rung is not worth starting — better to fall through than to start and be cut. */
 const MIN_RUNG_MS = 20_000
-/** Keep OpenRouter attempts bounded so one slow provider cannot consume the entire ladder. */
-const MAX_OPENROUTER_RUNG_MS = 45_000
-/** Explicit selection has no fallback to preserve, so it may use the model's measured safe window. */
+/** Keep an AUTO-ladder attempt bounded so one slow provider cannot consume the whole ladder. Applies
+ *  to the GPT and Nano rungs alike — Nano is no longer an OpenRouter call, but it is still a rung
+ *  that must leave Seedream something to run in. */
+const MAX_FALLBACK_RUNG_MS = 45_000
+/** Explicit selection has no fallback to preserve, so it may use the model's measured safe window.
+ *
+ *  These are ceilings, not reservations: `rungBudget` takes the smaller of this and what is left of
+ *  the caller's `budgetMs`. Keep them within reach of a real caller — every explicit-selection caller
+ *  supplies at most 150s (`render-html-carousel`, `create-carousel-clean-plate`) or
+ *  `carouselAiPerSlideBudgetMs`, whose own per-model cap must move with this one or the larger number
+ *  here is decoration. The AI Images studio does NOT come through the ladder; it calls
+ *  `callGeminiImageGen` directly with its own 240s window against a 300s route. */
 const MAX_SELECTED_GPT_RUNG_MS = 180_000
-const MAX_SELECTED_NANO_RUNG_MS = 90_000
+const MAX_SELECTED_NANO_RUNG_MS = 180_000
 
 /** Per-reference byte ceiling. GPT Image 2 rejects references above ~4.5MB; downscale rather than drop. */
 const MAX_REFERENCE_BYTES = 4_000_000
@@ -224,9 +239,9 @@ export async function generateGraphicImage(
   const budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS
   /** What is left of the ladder's total budget, right now. */
   const remainingMs = () => budgetMs - (Date.now() - startedAt)
-  const openRouterRungBudget = (
+  const rungBudget = (
     fallbacksAfterThisRung: number,
-    maxRungMs = MAX_OPENROUTER_RUNG_MS,
+    maxRungMs = MAX_FALLBACK_RUNG_MS,
   ) => Math.max(
     1_000,
     Math.min(
@@ -239,7 +254,7 @@ export async function generateGraphicImage(
     configuredModels.length - configuredModels.indexOf(model) - 1,
   )
 
-  // Fetched ONCE and shared by both OpenRouter rungs — a fallback must not re-pay for the same bytes,
+  // Fetched ONCE and shared by GPT and Gemini — a fallback must not re-pay for the same bytes,
   // and it must see the same references the primary saw.
   let inlined: Array<{ base64: string; mimeType: string }> | undefined
   let referenceTrace: GraphicImageResult['referenceTrace'] = []
@@ -266,11 +281,11 @@ export async function generateGraphicImage(
           referenceImageBase64s: await references(),
           // Reserve a viable minimum for BOTH later rungs. The previous 70%-of-remaining formula
           // allowed two OpenRouter timeouts to starve Seedream completely.
-          timeoutMs: openRouterRungBudget(
+          timeoutMs: rungBudget(
             fallbacksAfter('gpt-image-2'),
             requestedModel === 'gpt-image-2'
               ? MAX_SELECTED_GPT_RUNG_MS
-              : MAX_OPENROUTER_RUNG_MS,
+              : MAX_FALLBACK_RUNG_MS,
           ),
           maxRetries: 1,
         })
@@ -280,16 +295,15 @@ export async function generateGraphicImage(
     {
       model: 'nano-banana-pro',
       run: async () => {
-        const { base64Data, mimeType } = await callOpenRouterImageGen(opts.prompt, {
-          model: NANO_BANANA_PRO_MODEL,
+        const { base64Data, mimeType } = await callGeminiImageGen(opts.prompt, {
           aspectRatio,
           referenceImageBase64s: await references(),
           // Seedream still receives at least one viable rung budget after this attempt.
-          timeoutMs: openRouterRungBudget(
+          timeoutMs: rungBudget(
             fallbacksAfter('nano-banana-pro'),
             requestedModel === 'nano-banana-pro'
               ? MAX_SELECTED_NANO_RUNG_MS
-              : MAX_OPENROUTER_RUNG_MS,
+              : MAX_FALLBACK_RUNG_MS,
           ),
           maxRetries: 1,
         })

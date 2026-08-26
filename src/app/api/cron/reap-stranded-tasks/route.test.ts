@@ -81,6 +81,11 @@ let voiceWrites: { id: unknown; update: Record<string, unknown>; matched: boolea
  * while counting in the wrong place.
  */
 let voiceWriteError: { message: string } | null = null
+let strandedImages: Record<string, unknown>[] = []
+let strandedImageStates: Record<string, string> = {}
+let imageWrites: { id: unknown; update: Record<string, unknown>; matched: boolean }[] = []
+let imageWriteError: { message: string } | null = null
+let imageReadError: { message: string } | null = null
 /** Provider-attempt rows left by a hard crash after DashScope accepted the request. */
 let strandedCloneAttempts: Record<string, unknown>[] = []
 /** Rows visible to the atomic stale-registration claim. */
@@ -88,6 +93,7 @@ let strandedCloneReaps: Record<string, unknown>[] = []
 let cloneFinishWrites: { id: unknown; update: Record<string, unknown>; matched: boolean }[] = []
 /** Calls to refundVoiceCredits, and what each returned. */
 const mockRefundVoice = vi.fn()
+const mockRefundImage = vi.fn()
 const mockRefundClone = vi.fn()
 const mockReleaseClone = vi.fn()
 const mockCommitClone = vi.fn()
@@ -99,6 +105,9 @@ const mockStorageFetch = vi.fn()
 const mockReportOps = vi.fn()
 vi.mock('@/lib/credits/refund-voice-credits', () => ({
   refundVoiceCredits: (...args: unknown[]) => mockRefundVoice(...args),
+}))
+vi.mock('@/lib/credits/refund-image-credits', () => ({
+  refundImageCredits: (...args: unknown[]) => mockRefundImage(...args),
 }))
 vi.mock('@/lib/credits/refund-clone-credits', () => ({
   refundCloneCredits: (...args: unknown[]) => mockRefundClone(...args),
@@ -607,6 +616,33 @@ function makeClient() {
             }
             return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
           }
+          if (sweep.table === 'ai_image_generations') {
+            if (sweep.update) {
+              // The mark-failed CAS: `.eq('id').in('status', [...])`, matched against the
+              // row's MODELLED status so a row the route already finished matches nothing.
+              const id = sweep.filters.find((f) => f.op === 'eq' && f.column === 'id')?.value
+              const casStatuses = sweep.filters.find((f) => f.op === 'in' && f.column === 'status')?.value as string[] | undefined
+              const current = strandedImageStates[String(id)]
+              const matched = !casStatuses || casStatuses.includes(current)
+              imageWrites.push({ id, update: sweep.update, matched })
+              return Promise.resolve(onOk({ data: null, error: imageWriteError }))
+            }
+            if (imageReadError) return Promise.resolve(onOk({ data: null, error: imageReadError }))
+            let rows = strandedImages
+            const statuses = sweep.filters.find((f) => f.op === 'in' && f.column === 'status')?.value as string[] | undefined
+            if (statuses) rows = rows.filter((r) => statuses.includes(String(r.status)))
+            const before = sweep.filters.find((f) => f.op === 'lt' && f.column === 'created_at')
+            if (before) rows = rows.filter((r) => String(r.created_at) < String(before.value))
+            const order = sweep.filters.find((f) => f.op === 'order' && f.column === 'created_at')
+            if (order) {
+              const asc = (order.value as { ascending?: boolean } | undefined)?.ascending !== false
+              rows = [...rows].sort((a, b) => {
+                const cmp = String(a.created_at).localeCompare(String(b.created_at))
+                return asc ? cmp : -cmp
+              })
+            }
+            return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
+          }
           const isRunSelect = sweep.table === 'runs' && sweep.update === null
           if (isRunSelect) {
             // The drain-liveness probe is the only run read filtered on the claim receipt. The cutoff
@@ -710,11 +746,18 @@ beforeEach(() => {
   strandedVoiceStates = {}
   voiceWrites = []
   voiceWriteError = null
+  strandedImages = []
+  strandedImageStates = {}
+  imageWrites = []
+  imageWriteError = null
+  imageReadError = null
   strandedCloneAttempts = []
   strandedCloneReaps = []
   cloneFinishWrites = []
   mockRefundVoice.mockReset()
   mockRefundVoice.mockResolvedValue(true)
+  mockRefundImage.mockReset()
+  mockRefundImage.mockResolvedValue(true)
   mockRefundClone.mockReset()
   mockRefundClone.mockResolvedValue('refunded')
   mockReleaseClone.mockReset()
@@ -2142,5 +2185,137 @@ describe('the task sweep is scoped to this environment (origin_env)', () => {
     for (const write of taskWrites()) {
       expect(write.filters.some((f) => f.op === 'in' && f.column === 'status')).toBe(true)
     }
+  })
+})
+
+describe('AI Images stranded-generation sweep', () => {
+  // The failure this sweep exists for: `/api/ai-images` charges upfront and marks failure only in
+  // a per-row catch inside the same handler, so a killed invocation leaves a paid row at
+  // `processing` forever. Two rows sat that way in prod for 70 days (2026-06-16 to 2026-08-25).
+  const imageRow = (over: Record<string, unknown> = {}) => ({
+    id: 'img-1',
+    publisher_id: 'pub-1',
+    credits_refunded: false,
+    status: 'processing',
+    created_at: minutesAgo(30),
+    ...over,
+  })
+
+  const run = () => GET(req(`Bearer ${SECRET}`))
+  const imageRead = () => sweeps.find((s) => s.table === 'ai_image_generations' && s.update === null)
+
+  it('refunds a stranded row and closes it', async () => {
+    mockRefundImage.mockResolvedValue(true)
+    strandedImages = [imageRow()]
+    strandedImageStates = { 'img-1': 'processing' }
+
+    const res = await run()
+
+    // IMAGE_CREDITS_PER_IMAGE is 1 — the route deducts exactly that per inserted row.
+    expect(mockRefundImage).toHaveBeenCalledWith(expect.anything(), 'img-1', 'pub-1', 1, 'timeout')
+    expect(imageWrites[0].update).toMatchObject({ status: 'failed' })
+    expect((await res.json()).reaped.imagesRefunded).toBe(1)
+  })
+
+  it('refunds BEFORE marking failed, so a failed refund is retryable next tick', async () => {
+    // Order is load-bearing: the RPC's idempotency guard needs the row still selectable.
+    // Marking failed first would move it out of this sweep's own `status IN (pending, processing)`,
+    // so a refund that then failed could never be retried by a later tick.
+    //
+    // Asserted by capturing how many status writes had landed AT THE MOMENT the refund ran — an
+    // `order.push` after `await run()` would record the same sequence whatever the code did.
+    let writesWhenRefundRan = -1
+    mockRefundImage.mockImplementation(async () => {
+      writesWhenRefundRan = imageWrites.length
+      return true
+    })
+    strandedImages = [imageRow()]
+    strandedImageStates = { 'img-1': 'processing' }
+
+    await run()
+
+    expect(writesWhenRefundRan).toBe(0)
+    expect(imageWrites).toHaveLength(1)
+  })
+
+  it('does not refund a row already flagged refunded, but still closes it', async () => {
+    strandedImages = [imageRow({ credits_refunded: true })]
+    strandedImageStates = { 'img-1': 'processing' }
+
+    const res = await run()
+
+    expect(mockRefundImage).not.toHaveBeenCalled()
+    // Still closed — a refunded row stuck at `processing` shows a shimmer placeholder forever
+    // AND keeps consuming the route's per-user in-flight allowance.
+    expect(imageWrites[0].update).toMatchObject({ status: 'failed' })
+    const body = await res.json()
+    expect(body.reaped.imagesRefunded).toBe(0)
+    expect(body.reaped.imagesRefundFailed).toBe(0)
+  })
+
+  it('counts a failed refund separately — that user is still out of pocket', async () => {
+    mockRefundImage.mockResolvedValue(false)
+    strandedImages = [imageRow()]
+    strandedImageStates = { 'img-1': 'processing' }
+
+    const body = await (await run()).json()
+
+    expect(body.reaped.imagesRefunded).toBe(0)
+    expect(body.reaped.imagesRefundFailed).toBe(1)
+  })
+
+  it('counts a real refund even when the status write is rejected — the money already moved', async () => {
+    mockRefundImage.mockResolvedValue(true)
+    imageWriteError = { message: 'update rejected' }
+    strandedImages = [imageRow()]
+    strandedImageStates = { 'img-1': 'processing' }
+
+    const body = await (await run()).json()
+
+    expect(body.reaped.imagesRefunded).toBe(1)
+  })
+
+  it('leaves a generation that is merely SLOW alone', async () => {
+    strandedImages = [imageRow({ created_at: minutesAgo(2) })]
+    strandedImageStates = { 'img-1': 'processing' }
+
+    await run()
+
+    expect(mockRefundImage).not.toHaveBeenCalled()
+    expect(imageWrites).toHaveLength(0)
+  })
+
+  it('bounds the sweep in SQL: only in-flight statuses, stalest first, one batch', async () => {
+    strandedImages = [imageRow()]
+    strandedImageStates = { 'img-1': 'processing' }
+
+    await run()
+    const read = imageRead()
+
+    expect(read?.filters).toContainEqual(expect.objectContaining({ op: 'in', column: 'status', value: ['pending', 'processing'] }))
+    expect(read?.filters).toContainEqual(expect.objectContaining({ op: 'lt', column: 'created_at' }))
+    expect(read?.filters).toContainEqual(expect.objectContaining({ op: 'order', column: 'created_at', value: { ascending: true } }))
+    expect(read?.filters).toContainEqual(expect.objectContaining({ op: 'limit', value: 25 }))
+  })
+
+  it('never overwrites a terminal status the route itself just wrote', async () => {
+    mockRefundImage.mockResolvedValue(true)
+    strandedImages = [imageRow()]
+    // The route finished this row between our read and our write.
+    strandedImageStates = { 'img-1': 'completed' }
+
+    await run()
+
+    expect(imageWrites[0].matched).toBe(false)
+  })
+
+  it('reports a rejected read instead of reading it as an empty queue', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    imageReadError = { message: 'permission denied' }
+
+    await run()
+
+    expect(errorSpy).toHaveBeenCalledWith('[reap-stranded] ai_image read failed:', 'permission denied')
+    errorSpy.mockRestore()
   })
 })

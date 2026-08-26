@@ -22,6 +22,53 @@ export interface CarouselReferenceManifest {
   entries: CarouselReferenceManifestEntry[]
 }
 
+export interface RawCarouselStyleReference {
+  url: string
+  sourceAssetId?: string
+}
+
+/**
+ * Pure raw-reference routing shared by production and the ENG-375 audit harness.
+ * Equal counts preserve positions; mismatched counts sample the complete reference sequence.
+ */
+export function buildRawCarouselReferenceManifests(params: {
+  input: CarouselRenderInput
+  styleReferences: RawCarouselStyleReference[]
+  contentReferenceUrls?: Array<string | undefined>
+}): CarouselReferenceManifest[] {
+  const targetCount = params.input.slides.length
+  return params.input.slides.map((slide, index) => {
+    const entries: CarouselReferenceManifestEntry[] = []
+    if (params.styleReferences.length > 0) {
+      const styleIndex = params.styleReferences.length === 1 || targetCount <= 1
+        ? 0
+        : Math.round(index * (params.styleReferences.length - 1) / (targetCount - 1))
+      const style = params.styleReferences[styleIndex]
+      if (style?.url) {
+        entries.push({
+          role: 'style',
+          url: style.url,
+          sourceAssetId: style.sourceAssetId,
+          position: styleIndex + 1,
+        })
+      }
+    }
+
+    const contentUrl = safeReferenceUrl(params.contentReferenceUrls?.[index])
+      ?? safeReferenceUrl(slide.resolvedImageUrl)
+    if (contentUrl && !entries.some((entry) => entry.url === contentUrl)) {
+      entries.push({ role: 'content', url: contentUrl, sourceUrl: slide.asset.sourceUrl })
+    }
+
+    const logoUrl = safeReferenceUrl(params.input.theme.brandMarkUrl)
+    if (logoUrl && !entries.some((entry) => entry.url === logoUrl)) {
+      entries.push({ role: 'logo', url: logoUrl })
+    }
+
+    return { version: 1, slidePosition: slide.position, entries }
+  })
+}
+
 function slideClassForRole(role: string | undefined): CarouselReferenceSlideClass | undefined {
   if (role === 'cover') return 'cover'
   if (role === 'close_cta') return 'closing'
@@ -68,39 +115,13 @@ export async function buildCarouselReferenceManifests(params: {
   const styleUrls = await loadSelectedStyleReferenceUrls(params.styleReferenceAssetIds, params.client)
 
   if (params.mode === 'raw') {
-    const targetCount = params.input.slides.length
-    return params.input.slides.map((slide, index) => {
-      const entries: CarouselReferenceManifestEntry[] = []
-      if (styleUrls.length > 0) {
-        // Raw mode deliberately does not depend on Gemini classifications. Equal counts preserve
-        // position; mismatched counts sample the reference sequence from first through last so the
-        // generated opening and closing keep the source carousel's visual progression.
-        const styleIndex = styleUrls.length === 1 || targetCount <= 1
-          ? 0
-          : Math.round(index * (styleUrls.length - 1) / (targetCount - 1))
-        const styleUrl = styleUrls[styleIndex]
-        if (styleUrl) {
-          entries.push({
-            role: 'style',
-            url: styleUrl,
-            sourceAssetId: params.styleReferenceAssetIds[styleIndex],
-            position: styleIndex + 1,
-          })
-        }
-      }
-
-      const contentUrl = safeReferenceUrl(params.contentReferenceUrls?.[index])
-        ?? safeReferenceUrl(slide.resolvedImageUrl)
-      if (contentUrl && !entries.some((entry) => entry.url === contentUrl)) {
-        entries.push({ role: 'content', url: contentUrl, sourceUrl: slide.asset.sourceUrl })
-      }
-
-      const logoUrl = safeReferenceUrl(params.input.theme.brandMarkUrl)
-      if (logoUrl && !entries.some((entry) => entry.url === logoUrl)) {
-        entries.push({ role: 'logo', url: logoUrl })
-      }
-
-      return { version: 1, slidePosition: slide.position, entries }
+    return buildRawCarouselReferenceManifests({
+      input: params.input,
+      styleReferences: styleUrls.map((url, index) => ({
+        url,
+        sourceAssetId: params.styleReferenceAssetIds[index],
+      })),
+      contentReferenceUrls: params.contentReferenceUrls,
     })
   }
 

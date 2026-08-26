@@ -764,6 +764,8 @@ describe('the onboarding flow actually renders it (KTD2)', () => {
         basics={{
           workspaceId: 'w1',
           initialContentLanguage: 'en',
+          initialContentLanguages: ['en'],
+          initialWebsiteUrl: null,
           initialRegulated: false,
           initialJurisdiction: null,
           initialRegulator: null,

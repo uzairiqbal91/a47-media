@@ -184,6 +184,24 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       status: z.string(),
     })),
   })),
+  // ENG-404 U8 (R29) — what the writer reads, mirroring the operator's panel. `entries` are loose
+  // because the manifest gains sections over time (confirmed facts land in U10) and a strict shape
+  // here would reject a payload the panel renders fine.
+  get_writer_inputs: outputSchema(z.object({
+    inputs: z.array(z.looseObject({
+      section: z.string(),
+      label: z.string(),
+      present: z.boolean(),
+      state: z.enum(['live', 'not_live', 'awaiting_first_use', 'absent']),
+    })),
+    lastGeneration: z.looseObject({
+      runId: z.string(),
+      recordedAt: z.string(),
+      entries: z.array(z.looseObject({ section: z.string(), present: z.boolean() })),
+    }).nullable(),
+    hasNotLiveInput: z.boolean(),
+    pendingFactsAwaitingConfirmation: z.number().nullable(),
+  })),
   review_content: outputSchema(z.object({
     contentOutputId: z.string(),
     action: z.enum(['approve', 'reject']),
@@ -651,6 +669,51 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       published_count: safeNullish(safeCount),
     }),
     recentContent: safeArray(safeRecentContent, 10),
+  })),
+  get_writer_inputs: safeOutputContract(safeObject({
+    inputs: safeArray(
+      safeObject({
+        section: safeStatus,
+        label: safeShortText,
+        present: safeValue(z.boolean()),
+        state: safeValue(z.enum(['live', 'not_live', 'awaiting_first_use', 'absent'])),
+        // Operator-authored text reaches the model through these, so they are bounded like every
+        // other free-text field that crosses this seam.
+        stateReason: safeNullish(safeShortText),
+        version: safeNullish(safeCount),
+        savedAt: safeNullish(safeStatus),
+        contentHash: safeNullish(safeStatus),
+        sourceId: safeNullish(safeId),
+        sourceTable: safeNullish(safeStatus),
+      }),
+      40,
+    ),
+    lastGeneration: safeNullable(
+      safeObject({
+        runId: safeId,
+        contentOutputId: safeNullish(safeId),
+        surface: safeStatus,
+        recordedAt: safeStatus,
+        // Carried, not stripped: PARITY with the operator's panel is the point of this tool, and a
+        // payload missing what fed the last piece would let the agent and their screen disagree
+        // about exactly the question both exist to answer. Bounded like every other array here.
+        entries: safeArray(
+          safeObject({
+            section: safeStatus,
+            label: safeShortText,
+            present: safeValue(z.boolean()),
+            version: safeNullish(safeCount),
+            savedAt: safeNullish(safeStatus),
+            contentHash: safeNullish(safeStatus),
+            sourceId: safeNullish(safeId),
+            sourceTable: safeNullish(safeStatus),
+          }),
+          40,
+        ),
+      }),
+    ),
+    hasNotLiveInput: safeValue(z.boolean()),
+    pendingFactsAwaitingConfirmation: safeNullable(safeCount),
   })),
   review_content: safeOutputContract(safeObject({
     contentOutputId: safeId,

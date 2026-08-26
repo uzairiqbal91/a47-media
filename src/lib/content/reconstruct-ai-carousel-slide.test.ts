@@ -98,6 +98,66 @@ describe('post-render editable reconstruction', () => {
       .toMatchObject({ src: 'https://assets.example/logo.png', box: { x: 0.78, y: 0.035, width: 0.16, height: 0.09 } })
   })
 
+  it('does not invent a slide counter when the final slide contains none', () => {
+    const withoutProgress = {
+      ...analysis,
+      components: analysis.components.filter((component) => component.role !== 'progress'),
+    }
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis: withoutProgress,
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+    })
+    expect(result.manifest.elements.some((element) => element.id === 'slide-1-progress')).toBe(false)
+  })
+
+  it('reconstructs an outlined pill and divider as native shapes', () => {
+    const decorated: ReferenceSlideAnalysis = {
+      ...analysis,
+      components: [
+        ...analysis.components,
+        {
+          role: 'pill', semantic: 'date_badge', text: '29 JUL 2026', textPresent: true,
+          box: { x: 0.08, y: 0.08, width: 0.28, height: 0.055 },
+          evidence: { source: 'vision_classification', confidence: 0.94 },
+          fillMode: 'outline', strokeColor: '#e6bd32', strokeWidthPx: 3, cornerRadiusPx: 28,
+          typography: { family: 'sans', sizePx: 22, weight: 700, lineHeight: 1, letterSpacingEm: 0, color: '#ffffff' },
+        },
+        {
+          role: 'divider', box: { x: 0.08, y: 0.5, width: 0.12, height: 0.004 }, fillColor: '#e6bd32',
+          evidence: { source: 'vision_classification', confidence: 0.9 },
+        },
+      ],
+    }
+    const decoratedSlide = { ...slide, dateLabel: '29 JUL 2026' }
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide: decoratedSlide, total: 7, analysis: decorated,
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+    })
+    expect(result.manifest.elements).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'Detected pill container', type: 'rectangle', strokeColor: '#e6bd32', strokeWidthPx: 3, borderRadiusPx: 28 }),
+      expect.objectContaining({ name: 'Detected divider', type: 'rectangle', fill: '#e6bd32' }),
+    ]))
+  })
+
+  it('does not invent a numeric counter when progress dots have no text', () => {
+    const dots = {
+      ...analysis,
+      components: [
+        ...analysis.components.filter((component) => component.role !== 'progress'),
+        {
+          role: 'progress' as const,
+          box: { x: 0.82, y: 0.04, width: 0.12, height: 0.03 },
+          evidence: { source: 'vision_classification' as const, confidence: 0.9 },
+        },
+      ],
+    }
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis: dots,
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+    })
+    expect(result.manifest.elements.some((element) => element.id === 'slide-1-progress')).toBe(false)
+  })
+
   it('persists a durable private logo reference instead of an expiring signed URL', () => {
     const durableInput = input()
     durableInput.theme.brandMarkStoragePath = 'workspace-1/brand-kit-1/logo.png'

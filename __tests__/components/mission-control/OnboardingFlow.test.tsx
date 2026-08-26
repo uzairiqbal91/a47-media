@@ -95,6 +95,11 @@ vi.mock('@/components/mission-control/OnboardingBasicsStep', () => ({
 vi.mock('@/components/workspace/BrandSources', () => ({
   BrandSources: () => <div data-testid="sources-stub" />,
 }))
+// ENG-404 U7 — stubbed like every other child of this flow. The real panel fetches on mount, which
+// this file has no server for; its own behaviour is covered in WriterInputsPanel.test.tsx.
+vi.mock('@/components/clients/WriterInputsPanel', () => ({
+  WriterInputsPanel: () => <div data-testid="writer-inputs-panel-stub" />,
+}))
 vi.mock('@/components/clients/BrandResearchPanel', () => ({
   BrandResearchPanel: () => <div data-testid="research-stub" />,
 }))
@@ -139,6 +144,8 @@ function flowProps(
     basics: {
       workspaceId: 'workspace-1',
       initialContentLanguage: 'en',
+      initialContentLanguages: ['en'],
+      initialWebsiteUrl: null,
       initialRegulated: false,
       initialJurisdiction: null,
       initialRegulator: null,

@@ -13,6 +13,7 @@ import {
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
+import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
 
 /**
  * POST /api/clients/[workspaceId]/master-lens/generate
@@ -240,6 +241,22 @@ export async function POST(_req: NextRequest, { params }: Params) {
         }).catch(() => {})
       }
     }
+
+    // ─── ENG-404 U12 (R20, R24; KD12): review the Lens we just generated ───
+    //
+    // Fires for EVERY generated Master Lens, promoted or not — the review reads the version by id,
+    // and a draft that is about to be promoted is exactly when a contradiction is cheapest to fix.
+    //
+    // Enqueue only. The review runs on Opus 5 across four documents and this handler has already
+    // spent most of its 300s budget synthesising; running it inline would turn a slow advisory check
+    // into a lost Lens. `enqueueLensReview` never throws, so nothing below this line can fail
+    // because of it.
+    await enqueueLensReview({
+      workspaceId,
+      lensId: result.lensId,
+      lensVersionId: result.versionId,
+      trigger: 'auto',
+    })
 
     // B3 / api-002: new row creation returns 201 (matches editorial-guideline).
     return NextResponse.json(

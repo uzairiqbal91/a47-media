@@ -5,6 +5,8 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { OnboardingBasicsStep } from './OnboardingBasicsStep'
+import { WriterInputsPanel } from '@/components/clients/WriterInputsPanel'
+import { LensReviewCard } from '@/components/clients/LensReviewCard'
 import { PipelineStepper, type PipelineStepperProps } from '@/components/clients/PipelineStepper'
 import { EditorialGuidelineStep } from '@/components/clients/EditorialGuidelineStep'
 import { BrandSources } from '@/components/workspace/BrandSources'
@@ -65,6 +67,10 @@ export interface OnboardingFlowProps {
   basics: {
     workspaceId: string
     initialContentLanguage: string | null
+    /** ENG-404 — the language MENU; null for a workspace whose language was never set. */
+    initialContentLanguages: string[] | null
+    /** ENG-404 R16 — the client website, moved up from the Sources step. */
+    initialWebsiteUrl: string | null
     initialRegulated: boolean
     initialJurisdiction: string | null
     initialRegulator: string | null
@@ -237,7 +243,7 @@ export function OnboardingFlow({
       <OnboardingSection
         index={1}
         title="Basics"
-        description="The language the agent writes in, and whether this client is regulated."
+        description="The languages the agent writes in, the client's website, and whether this client is regulated."
       >
         <OnboardingBasicsStep {...basics} />
       </OnboardingSection>
@@ -245,7 +251,7 @@ export function OnboardingFlow({
       <OnboardingSection
         index={2}
         title="Sources"
-        description="Scrape the client's own channels — Instagram, YouTube, website — for their real voice and imagery."
+        description="Scrape the client's own social channels — Instagram, YouTube — for their real voice and imagery. Their website lives in Basics."
       >
         <BrandSources workspaceId={basics.workspaceId} />
       </OnboardingSection>
@@ -343,6 +349,46 @@ export function OnboardingFlow({
       >
         <BrandResearchPanel workspaceId={basics.workspaceId} onCompleted={() => router.refresh()} />
       </OnboardingSection>
+
+      {/*
+        ENG-404 U7 (R9, R11) — OUTSIDE the numbered steps, for the same reason the Editorial
+        Guideline is: this is not a step of onboarding. It is the standing answer to "did my edit
+        reach the writer?", and it is most useful long after a client is live — an operator who
+        edits a guideline on day 90 needs it more than one who is setting the client up on day 1.
+      */}
+      <section className="space-y-3">
+        <div>
+          <h2 className="font-display text-base font-semibold text-foreground">
+            What the writer reads
+          </h2>
+          <p className="font-sans text-sm text-muted-foreground">
+            Every standing input feeding this client&apos;s generated content, and whether your
+            latest saves are actually live.
+          </p>
+        </div>
+        <WriterInputsPanel workspaceId={basics.workspaceId} />
+      </section>
+
+      {/*
+        ENG-404 U13 — the lens review, directly under "what the writer reads".
+
+        The two answer adjacent questions and are most useful together: the panel says WHETHER the
+        Lens is reaching the writer, and this says whether the Lens is worth reaching them. Both
+        stay valuable long after onboarding, which is why neither sits inside the numbered setup
+        steps above.
+      */}
+      <section className="space-y-3">
+        <div>
+          <h2 className="font-display text-base font-semibold text-foreground">
+            Is the Lens any good?
+          </h2>
+          <p className="font-sans text-sm text-muted-foreground">
+            Where this client&apos;s Master Lens contradicts itself, disagrees with their own
+            writing, or is too vague for a writer to follow.
+          </p>
+        </div>
+        <LensReviewCard workspaceId={basics.workspaceId} />
+      </section>
     </div>
   )
 }

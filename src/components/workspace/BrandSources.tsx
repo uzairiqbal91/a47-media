@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { carouselStyleReferenceIds } from '@/lib/content/carousel-style-selection'
-import { Loader2, Images, Instagram, Globe2, Upload, Trash2, Eye, EyeOff, ImageIcon } from 'lucide-react'
+import { Loader2, Images, Instagram, Upload, Trash2, Eye, EyeOff, ImageIcon } from 'lucide-react'
 import { compressToJpeg, isHeicFile } from '@/lib/ai/image-compress'
 import { BrandFonts } from './BrandFonts'
 import { BrandColors } from './BrandColors'
@@ -106,9 +106,13 @@ interface VisualIdentity {
   }
 }
 
+// ENG-404 R16/KD9 — the client's WEBSITE moved into the Basics step, where it is stored on
+// `client_workspaces.website_url` and typed once. It is deliberately NOT offered here any more:
+// two boxes for the same URL is how a client ends up with a colours ingest reading one site and
+// the fact research reading another. Website RUNS still render in the list below — that list is
+// source-type agnostic and Basics starts the run through the same ingest endpoint.
 const SOURCES = [
   { id: 'instagram' as const, label: 'Instagram', Icon: Instagram, placeholder: '@handle or instagram.com/handle' },
-  { id: 'website' as const, label: 'Website', Icon: Globe2, placeholder: 'https://clientwebsite.com' },
 ]
 
 const STALE_RUN_AFTER_MS = 6 * 60 * 1000

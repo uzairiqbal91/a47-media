@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CONTENT_LANGUAGES } from '@/lib/i18n/content-languages'
 
 import { WIDEN_TOKENS } from '@/lib/ai/recency-window'
 import {
@@ -80,6 +81,25 @@ const pipelineInputShape = {
     'Optional workspace-owned attachment or brand-asset paths to guide generated visuals.',
   ),
 }
+/**
+ * ENG-404 U3 — the language argument shared by `generate_full_pipeline` and `generate_video`.
+ *
+ * A closed enum built from the offered content languages, so the model is told the valid values
+ * instead of guessing at a nameless rejection (ajv never surfaces enum values in its errors — the
+ * lesson `format_description` and `text_kind` were both re-learned through). The workspace's own
+ * MENU is narrower than this list and is enforced SERVER-side by `resolveGenerationLanguage`, which
+ * answers with a message naming the client's allowed languages.
+ */
+const contentLanguageArg = z
+  .enum(CONTENT_LANGUAGES.map((l) => l.value) as [string, ...string[]])
+  .describe(
+    'Optional. The single language to write this piece in, as a code: '
+    + CONTENT_LANGUAGES.map((l) => `"${l.value}" (${l.label})`).join(', ')
+    + '. OMIT unless the operator named a language — omitted means English. The language must be in '
+    + 'this client\'s configured menu; one that is not is refused with the allowed list. Never write '
+    + 'the language into the prompt text instead of passing it here.',
+  )
+
 const currentPipelineInputShape = {
   ...pipelineInputShape,
   /**
@@ -133,6 +153,19 @@ const currentPipelineInputShape = {
   instructions: z.string().trim().max(2_000).optional().describe(
     'HOW to write it — the operator\'s craft direction, verbatim: the angle to take, tone and voice, structure and hook, reading level, what to open and close on, length guidance in prose. This is the ONLY home for angle direction; there is no separate angle parameter. Omit when the operator gave none — never invent direction they did not ask for.',
   ),
+  /**
+   * ENG-404 U3 (R3, R28) — the ONE language this piece is written in.
+   *
+   * OPTIONAL, no default: a pure widening, so every recorded v2 call still validates (the
+   * `article_id` / `instructions` precedent above). Omitted means English for a chat-origin piece
+   * (KD2) — the SERVER resolves and records the final value; the model's prose never decides it.
+   *
+   * A flat `z.enum` on purpose. Anthropic refuses `oneOf`/`allOf`/`anyOf` at the TOP level of a
+   * tool's input_schema and the tool set ships as ONE payload, so anything fancier here risks
+   * taking every workspace's chat down — it did once already (PR #609).
+   */
+  language: contentLanguageArg.optional(),
+
   // ENG-197's carousel controls live on the CURRENT (v2) shape only. `legacyPipelineInputSchema`
   // replays v1 inputs, which predate these fields and must keep validating exactly as they did.
   // MERGED on rebase 2026-08-17: upstream's numericCount helper (#579 — accepts a quoted numeric
@@ -420,6 +453,27 @@ export function createAgentToolRegistry(
       maxCredits: 0, timeoutMs: 30_000, retry: 'bounded_read', operationKeys: [],
     }),
     register({
+      name: 'get_writer_inputs',
+      label: 'Checking what I read',
+      // ENG-404 U8 (R29) — the agent's half of the writer-inputs panel. It answers the one question
+      // operators could not get a straight answer to, and which the agent used to answer from
+      // imagination because it had no data at all: "did my edit reach you?"
+      //
+      // Description written to be USED, not admired: the model needs to know this is the same data
+      // the operator is looking at, so its answer and their screen cannot disagree.
+      description:
+        'What this client\'s writer is actually reading right now: every standing input (House Lens, '
+        + 'editorial guideline, language settings, custom instructions, desk habits, learned rules), '
+        + 'each with its version, when it was saved, and whether it is LIVE or saved-but-not-reaching-'
+        + 'the-writer. This is the exact data the operator sees in their own "What the writer reads" '
+        + 'panel, so your answer and their screen cannot disagree. Call it whenever the operator asks '
+        + 'what you are reading, whether an edit reached you, why a piece came out a certain way, or '
+        + 'why their change seems to have done nothing. Takes no arguments.',
+      inputSchema: z.object({}),
+      executionClass: 'read', approval: 'never', availability: 'default',
+      maxCredits: 0, timeoutMs: 60_000, retry: 'bounded_read', operationKeys: [],
+    }),
+    register({
       name: 'review_content',
       label: 'Updating review',
       description:
@@ -514,6 +568,10 @@ export function createAgentToolRegistry(
         format: z.enum(['auto', 'avatar', 'scene']).optional().describe('Optional internal route override. Omit unless the operator named a specific route.'),
         use_avatar: z.boolean().optional().describe('Optional internal route hint. Omit by default.'),
         aspect_ratio: z.enum(['9:16', '16:9', '1:1']).optional().describe('Optional aspect-ratio override.'),
+        // ENG-404 U3 — the same optional language argument generate_full_pipeline takes, and the
+        // same rule: a chat-origin video is ENGLISH by default like every other chat piece (KD2 /
+        // KTD2), NOT the client's main language. One rule for all piece types.
+        language: contentLanguageArg.optional(),
       }),
       executionClass: 'async_effect', approval: 'never', availability: 'default',
       maxCredits: Math.max(
