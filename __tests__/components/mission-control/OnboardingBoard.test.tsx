@@ -1,0 +1,207 @@
+/**
+ * ENG-421 U6 (R6, R8, R30) — the board's rendering, and the one thing it computes for itself.
+ *
+ * The states come from the server; the TIMEOUT does not. A `working` row past its start-time
+ * budget is a dead worker, and the board says so on its own tick rather than waiting for the
+ * hourly reaper — otherwise a spinner runs until the operator happens to click something, which is
+ * the exact end state R8 forbids.
+ */
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+
+import { OnboardingBoard, withTimeouts } from '@/components/mission-control/OnboardingBoard'
+import { BOARD_WORKING_TIMEOUT_MS, type BoardRow } from '@/lib/clients/onboarding-board'
+import type { RulesReviewState } from '@/lib/clients/rules-review-state'
+
+const WS = '11111111-1111-4111-8111-111111111111'
+
+const REVIEW: RulesReviewState = {
+  guideline: { kind: 'reviewed_current' },
+  writingRules: { kind: 'confirmed_current' },
+}
+
+function row(overrides: Partial<BoardRow> & Pick<BoardRow, 'id' | 'state'>): BoardRow {
+  return {
+    label: 'A step',
+    description: 'What it does.',
+    detail: null,
+    startedAt: null,
+    retryable: false,
+    ...overrides,
+  }
+}
+
+function renderBoard(rows: BoardRow[], extras: Partial<React.ComponentProps<typeof OnboardingBoard>> = {}) {
+  return render(
+    <OnboardingBoard
+      workspaceId={WS}
+      workspaceName="south asian desk"
+      initial={{
+        rows,
+        complete: rows.every((r) => r.state === 'done' || r.state === 'not_applicable'),
+        anyInFlight: rows.some((r) => r.state === 'working' || r.state === 'queued'),
+        rulesReview: REVIEW,
+      }}
+      {...extras}
+    />,
+  )
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  global.fetch = vi.fn(async () =>
+    new Response(JSON.stringify({ rows: [], complete: false, anyInFlight: false, rulesReview: REVIEW }), {
+      status: 200,
+    }),
+  ) as unknown as typeof fetch
+})
+
+describe('R8 — a working row past its timeout is a retryable failure, not a spinner', () => {
+  it('flips it, and says nothing was lost', () => {
+    const startedAt = new Date(Date.now() - BOARD_WORKING_TIMEOUT_MS - 1000).toISOString()
+
+    const [flipped] = withTimeouts([row({ id: 'sample_lens', state: 'working', startedAt })], Date.now())
+
+    expect(flipped).toMatchObject({ state: 'failed', retryable: true })
+    expect(flipped.detail).toContain('Nothing is lost')
+  })
+
+  it('leaves a working row inside its budget alone', () => {
+    const startedAt = new Date(Date.now() - 5_000).toISOString()
+
+    const [kept] = withTimeouts([row({ id: 'sample_lens', state: 'working', startedAt })], Date.now())
+
+    expect(kept.state).toBe('working')
+  })
+
+  it('never times out a row that is waiting on a HUMAN', () => {
+    // Waiting for an interview to happen is not a stalled robot, and the board holds its place
+    // across days (R7).
+    const rows = withTimeouts(
+      [row({ id: 'transcript', state: 'waiting_on_you', startedAt: '2020-01-01T00:00:00Z' })],
+      Date.now(),
+    )
+
+    expect(rows[0].state).toBe('waiting_on_you')
+  })
+
+  it('leaves a working row with no start time alone rather than guessing', () => {
+    const rows = withTimeouts([row({ id: 'rulebook', state: 'working', startedAt: null })], Date.now())
+
+    expect(rows[0].state).toBe('working')
+  })
+})
+
+describe('R30 — every state is readable as text', () => {
+  it('labels each state in words, not only in colour', () => {
+    renderBoard([
+      row({ id: 'website', state: 'done' }),
+      row({ id: 'instagram', state: 'not_applicable' }),
+      row({ id: 'sample_lens', state: 'working', startedAt: new Date().toISOString() }),
+      row({ id: 'transcript', state: 'waiting_on_you' }),
+      row({ id: 'master_lens', state: 'needs_input', detail: 'Missing Tone & Style.' }),
+      row({ id: 'rulebook', state: 'unknown' }),
+    ])
+
+    for (const label of [
+      'Done',
+      'Not applicable',
+      'Working',
+      'Waiting on you',
+      'Needs your input',
+      'Could not check',
+    ]) {
+      expect(screen.getByText(label)).toBeInTheDocument()
+    }
+  })
+
+  it('announces progress politely rather than on every tick', () => {
+    renderBoard([row({ id: 'website', state: 'done' })])
+
+    expect(screen.getByLabelText('Build progress')).toHaveAttribute('aria-live', 'polite')
+  })
+})
+
+describe('what each state offers the operator', () => {
+  it('a retryable failure gets a retry', () => {
+    const onRetry = vi.fn()
+    renderBoard([row({ id: 'website', state: 'failed', detail: 'It broke.', retryable: true })], {
+      onRetry,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }))
+    expect(onRetry).toHaveBeenCalledWith('website')
+  })
+
+  it('AE9: a needs_input row gets NO retry — a person has to supply the missing thing', () => {
+    const onRetry = vi.fn()
+    renderBoard(
+      [row({ id: 'transcript', state: 'needs_input', detail: 'Missing Tone & Style.' })],
+      { onRetry },
+    )
+
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument()
+    expect(screen.getByText('Missing Tone & Style.')).toBeInTheDocument()
+  })
+
+  it('AE8: an unknown row gets a re-check, not a retry — it may already have finished', () => {
+    const onRetry = vi.fn()
+    renderBoard([row({ id: 'rulebook', state: 'unknown', detail: 'We could not check.' })], {
+      onRetry,
+    })
+
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /check again/i })).toBeInTheDocument()
+  })
+})
+
+describe('polling', () => {
+  it('does not poll a board where everything is terminal', async () => {
+    vi.useFakeTimers()
+    try {
+      renderBoard([row({ id: 'website', state: 'done' }), row({ id: 'transcript', state: 'waiting_on_you' })])
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(global.fetch).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('polls while a row is still moving', async () => {
+    vi.useFakeTimers()
+    try {
+      renderBoard([row({ id: 'sample_lens', state: 'working', startedAt: new Date().toISOString() })])
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(global.fetch).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('the receipt appears only when the board is finished (R18)', () => {
+  it('is absent while anything is outstanding', () => {
+    renderBoard([row({ id: 'transcript', state: 'waiting_on_you' })], {
+      receiptSlot: <div data-testid="receipt" />,
+    })
+
+    expect(screen.queryByTestId('receipt')).not.toBeInTheDocument()
+  })
+
+  it('appears once every row is done or not-applicable', () => {
+    renderBoard(
+      [row({ id: 'website', state: 'not_applicable' }), row({ id: 'transcript', state: 'done' })],
+      { receiptSlot: <div data-testid="receipt" /> },
+    )
+
+    expect(screen.getByTestId('receipt')).toBeInTheDocument()
+  })
+
+  it('stays absent while a row is UNKNOWN — a step we could not read is not a finished one', async () => {
+    renderBoard([row({ id: 'website', state: 'unknown' }), row({ id: 'transcript', state: 'done' })], {
+      receiptSlot: <div data-testid="receipt" />,
+    })
+
+    await waitFor(() => expect(screen.queryByTestId('receipt')).not.toBeInTheDocument())
+  })
+})

@@ -6,6 +6,13 @@ import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
 import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
 import { OnboardingIntake } from '@/components/mission-control/OnboardingIntake'
+import { OnboardingBoard } from '@/components/mission-control/OnboardingBoard'
+import { OnboardingReceipt } from '@/components/mission-control/OnboardingReceipt'
+import { OnboardingTranscriptStep } from '@/components/mission-control/OnboardingTranscriptStep'
+import { InterviewQuestionsCard } from '@/components/mission-control/InterviewQuestionsCard'
+import { resolveOnboardingBoard } from '@/lib/clients/onboarding-board'
+import { buildReceiptSummary } from '@/lib/clients/onboarding-receipt-summary'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 import { loadClientConfirmation } from '@/lib/clients/lens-client-confirmation'
@@ -530,8 +537,54 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     )
   }
 
+  // ─── ENG-421 U6/U7 — the build board, and the receipt it becomes ───
+  //
+  // Everything between the intake and go-live happens here. The board reports; it never starts
+  // work, which is what makes AE2's resume free: a returning operator sees stored state, and
+  // nothing re-fires on mount.
+  const [board, receiptSummary] = await Promise.all([
+    resolveOnboardingBoard(service, workspaceId),
+    buildReceiptSummary(service, workspaceId),
+  ])
+  const live = isWorkspaceUnlocked(workspace.onboarding_status)
+
+  const questionSections = readQuestionSections(interview?.interview_question_set)
+
   return (
-    <OnboardingFlow
+    <>
+      <OnboardingBoard
+        workspaceId={workspaceId}
+        workspaceName={workspace.name}
+        initial={{ ...board, rulesReview }}
+        questionsSlot={
+          <InterviewQuestionsCard sections={questionSections} clientName={workspace.name} />
+        }
+        transcriptSlot={
+          <OnboardingTranscriptStep
+            workspaceId={workspaceId}
+            interviewId={interview?.id ?? null}
+            initialAnswers={(interview?.captured_answers ?? {}) as Record<string, string>}
+          />
+        }
+        receiptSlot={
+          <OnboardingReceipt
+            workspaceId={workspaceId}
+            workspaceName={workspace.name}
+            summary={receiptSummary}
+            live={live}
+          />
+        }
+      />
+
+      {/*
+        The standing tools, below the board.
+
+        U8 moves every one of these into the Brand Book and U10 deletes this component. Until then
+        they stay reachable: an operator mid-onboarding still has to be able to edit the master lens
+        and the rules, and shipping the board without them would take away a capability rather than
+        move it.
+      */}
+      <OnboardingFlow
       showLockedNotice={locked === 'master_lens'}
       rulesReview={rulesReview}
       workspaceName={workspace.name}
@@ -582,6 +635,30 @@ export default async function OnboardClientPage({ params, searchParams }: Params
         currentUserId: user.id,
         currentUserDisplayName,
       }}
-    />
+      />
+    </>
   )
+}
+
+/**
+ * The question set's sections, or nothing.
+ *
+ * Tolerant on purpose: the column is jsonb and has held two shapes over its life. A malformed set
+ * renders the card's empty state, which is honest — it is not a reason to fail the page.
+ */
+function readQuestionSections(
+  set: Record<string, unknown> | null | undefined,
+): Array<{ section: string; questions: string[] }> {
+  const sections = (set as { sections?: unknown } | null | undefined)?.sections
+  if (!Array.isArray(sections)) return []
+  return sections.flatMap((entry) => {
+    const row = entry as { section?: unknown; questions?: unknown }
+    if (typeof row?.section !== 'string' || !Array.isArray(row.questions)) return []
+    return [
+      {
+        section: row.section,
+        questions: row.questions.filter((q): q is string => typeof q === 'string'),
+      },
+    ]
+  })
 }

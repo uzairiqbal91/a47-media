@@ -99,7 +99,6 @@ export function SampleStep({
 
   // Tracks whether a section card is currently in edit mode. Used to gate the
   // Continue button so the AM can't skip to Step 2 while a save is pending.
-  const [isEditingSection, setIsEditingSection] = useState(false)
 
   const validCount = useMemo(
     () => samples.filter(s => s.trim().length >= MIN_SAMPLE_CHARS).length,
@@ -347,52 +346,24 @@ export function SampleStep({
             )}
           </div>
 
-          <SampleLensCards
-            workspaceId={workspaceId}
-            lensId={displayedLens.lensId}
-            initialMd={lensMarkdown}
-            onEditingChange={setIsEditingSection}
-            onSaved={({ versionNumber, sampleLensMd }) => {
-              setDisplayedLens(prev =>
-                prev
-                  ? {
-                      ...prev,
-                      versionNumber,
-                      jsonPayload: {
-                        ...(prev.jsonPayload ?? {}),
-                        sample_lens_md: sampleLensMd,
-                      },
-                    }
-                  : prev
-              )
-              onLensUpdated()
-            }}
-          />
+          {/* ENG-421 R9 — READ-ONLY. The sample voice is the system's first guess, and every
+              subsequent regeneration re-derives it, so an edit here never survived. Voice editing
+              happens on the Master Lens and in the Brand Book. */}
+          <SampleLensCards initialMd={lensMarkdown} />
 
-          {/* Continue to Interview — only enabled when no section is mid-edit.
-              Per R5/AE2, clicking advances PipelineStepper to Step 2. */}
+          {/* Continue to Interview.
+              ENG-421 R9 removed the mid-edit gate with the editor it guarded: the sample voice is
+              read-only now, so there is no unsaved section for Continue to strand. A disabled state
+              whose condition can never be true is a state nobody can debug. */}
           <div className="flex items-center justify-end pt-2 border-t border-border">
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span tabIndex={0}>
-                    <Button
-                      onClick={onContinueToInterview}
-                      disabled={isEditingSection || !onContinueToInterview}
-                      className="gap-1.5"
-                    >
-                      Continue to Interview
-                      <ArrowRight className="w-4 h-4" />
-                    </Button>
-                  </span>
-                </TooltipTrigger>
-                {isEditingSection && (
-                  <TooltipContent>
-                    Save or cancel your section edit first
-                  </TooltipContent>
-                )}
-              </Tooltip>
-            </TooltipProvider>
+            <Button
+              onClick={onContinueToInterview}
+              disabled={!onContinueToInterview}
+              className="gap-1.5"
+            >
+              Continue to Interview
+              <ArrowRight className="w-4 h-4" />
+            </Button>
           </div>
         </div>
       )}

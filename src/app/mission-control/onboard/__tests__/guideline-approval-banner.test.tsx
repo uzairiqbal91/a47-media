@@ -78,6 +78,26 @@ vi.mock('@/lib/lens/writer-constraints', async (importOriginal) => ({
   ).seedTargetFromSampleAverage,
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: async () => undefined }))
+// ENG-421 U6/U7 — the board and the receipt are their own units with their own suites. This file
+// is about the page's READS, so they are stubbed to keep it that way.
+vi.mock('@/lib/clients/onboarding-board', () => ({
+  resolveOnboardingBoard: async () => ({ rows: [], complete: false, anyInFlight: false }),
+}))
+vi.mock('@/lib/clients/onboarding-receipt-summary', () => ({
+  buildReceiptSummary: async () => [],
+}))
+vi.mock('@/components/mission-control/OnboardingBoard', () => ({
+  OnboardingBoard: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingReceipt', () => ({
+  OnboardingReceipt: () => null,
+}))
+vi.mock('@/components/mission-control/OnboardingTranscriptStep', () => ({
+  OnboardingTranscriptStep: () => null,
+}))
+vi.mock('@/components/mission-control/InterviewQuestionsCard', () => ({
+  InterviewQuestionsCard: () => null,
+}))
 vi.mock('@/lib/clients/rules-review-state', () => ({
   resolveRulesReviewState: (...a: unknown[]) => resolveRulesReviewMock(...(a as [])),
 }))
@@ -135,12 +155,37 @@ vi.mock('@/lib/supabase/server', () => ({
 
 import OnboardClientPage from '../[workspaceId]/page'
 
+/**
+ * The `OnboardingFlow` element's props, wherever it sits in the returned tree.
+ *
+ * ENG-421 U6 made the page return a fragment — board, then the standing tools. Reading
+ * `element.props` blindly would silently return the FRAGMENT's props (a children array), and every
+ * assertion below would read `undefined` and pass or fail for the wrong reason.
+ */
 async function renderPageProps(): Promise<Record<string, unknown>> {
   const element = (await OnboardClientPage({
     params: Promise.resolve({ workspaceId: WS }),
     searchParams: Promise.resolve({}),
   })) as ReactElement
-  return element.props as Record<string, unknown>
+
+  const flow = findOnboardingFlow(element)
+  if (!flow) throw new Error('OnboardingFlow was not rendered')
+  return flow.props as Record<string, unknown>
+}
+
+function findOnboardingFlow(node: unknown): ReactElement | null {
+  if (!node || typeof node !== 'object') return null
+  const element = node as ReactElement & { props?: { children?: unknown } }
+  if (typeof element.type === 'function' && (element.type as { name?: string }).name === 'OnboardingFlow') {
+    return element
+  }
+  const children = element.props?.children
+  const list = Array.isArray(children) ? children : [children]
+  for (const child of list) {
+    const found = findOnboardingFlow(child)
+    if (found) return found
+  }
+  return null
 }
 
 beforeEach(() => {
@@ -197,6 +242,8 @@ describe('ENG-421 U5 — the intake comes first, and only once', () => {
     })) as ReactElement
 
     expect((element.type as { name?: string }).name).not.toBe('OnboardingIntake')
+    // …and it reaches the board instead.
+    expect(findOnboardingFlow(element)).not.toBeNull()
   })
 })
 
