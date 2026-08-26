@@ -64,7 +64,7 @@ import {
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import {
-  readCarouselSemanticAssignments,
+  inspectCarouselSemanticAssignments,
   replayAssignedPhoto,
   serializeCarouselSemanticAssignments,
   type CarouselSemanticAssignmentRecord,
@@ -320,12 +320,14 @@ export function buildAiImagePrompt(params: {
   brandContext: string
   /**
    * Named people this slide's copy is about. Reaching this function at all means NO verified
-   * photograph of them survived the subject gate — so the model is told to depict nobody, never to
-   * approximate the person it cannot be given. (ENG-409)
+   * photograph of them survived the subject gate — so the model is told to depict nobody, and
+   * those names are stripped from the copy before it reaches the prompt. (ENG-409)
    */
   protectedPersonNames?: string[]
 }): string {
-  const identityPolicy = params.protectedPersonNames?.length
+  const names = (params.protectedPersonNames ?? []).filter(Boolean)
+  const redact = (value: string): string => redactProtectedPersonNames(value, names)
+  const identityPolicy = names.length
     ? [
         'This story concerns real, named individuals and no verified photograph of them is available.',
         'Do NOT depict, approximate, reconstruct, or imply the likeness of any real person.',
@@ -339,11 +341,22 @@ export function buildAiImagePrompt(params: {
     'Do not draw words, letters, logos, watermarks, captions, UI, typography, charts, or screenshots.',
     'Leave useful negative space for a lower HTML/CSS text panel. Keep faces and the main subject out of that lower text area.',
     ...identityPolicy,
-    `Article: ${params.articleTitle}`,
-    `Slide headline: ${params.headline}`,
-    params.body ? `Slide meaning: ${params.body}` : '',
+    `Article: ${redact(params.articleTitle)}`,
+    `Slide headline: ${redact(params.headline)}`,
+    params.body ? `Slide meaning: ${redact(params.body)}` : '',
     params.brandContext,
   ].filter(Boolean).join('\n')
+}
+
+function redactProtectedPersonNames(text: string, names: string[]): string {
+  if (!names.length) return text
+  const sorted = [...names].sort((a, b) => b.length - a.length)
+  let out = text
+  for (const name of sorted) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    out = out.replace(new RegExp(escaped, 'gi'), 'the subject')
+  }
+  return out
 }
 
 /**
@@ -720,19 +733,16 @@ export async function loadHtmlCarouselContext(
     // this path used to do — has no relationship to what the matcher decided, so an export could
     // put slide 3's photo on slide 1 and attribute it to the wrong outlet. A legacy variant with no
     // persisted manifest keeps the old positional behaviour, flagged in its reason code.
-    const persistedAssignments = (() => {
-      const fromVariant = options.semanticAssignmentSource
-        ? readCarouselSemanticAssignments(options.semanticAssignmentSource)
-        : []
-      return fromVariant.length > 0
-        ? fromVariant
-        : readCarouselSemanticAssignments(carouselCopy.render_metadata)
-    })()
+    const variantManifest = options.semanticAssignmentSource !== undefined
+      ? inspectCarouselSemanticAssignments(options.semanticAssignmentSource)
+      : { status: 'absent' as const, assignments: [] as const }
+    const copyManifest = inspectCarouselSemanticAssignments(carouselCopy.render_metadata)
+    const persistedManifest = variantManifest.status === 'absent' ? copyManifest : variantManifest
     const slides = slideDrafts.map((slide, index) => {
       const replayed = replayAssignedPhoto({
         position: slide.position,
         index,
-        persistedAssignments,
+        manifest: persistedManifest,
         legacyRows: verifiedRealImageRows,
       })
       const resolved = replayed
@@ -767,7 +777,11 @@ export async function loadHtmlCarouselContext(
       resolvedRealImageCount: verifiedRealImageRows.length,
       requestedImageCount: storedSlides.length,
       imageMatch: {
-        model: persistedAssignments.length ? 'persisted-semantic-assignment' : 'stored-source-order',
+        model: persistedManifest.status === 'present'
+          ? 'persisted-semantic-assignment'
+          : persistedManifest.status === 'unreadable'
+            ? 'unreadable-semantic-assignment'
+            : 'stored-source-order',
         status: 'matched',
         analyses: [],
         scores: [],
@@ -784,7 +798,7 @@ export async function loadHtmlCarouselContext(
           )
         : [],
       subjectRequirements,
-      semanticAssignments: persistedAssignments,
+      semanticAssignments: persistedManifest.status === 'present' ? persistedManifest.assignments : [],
       input: {
         runId,
         contentOutputId: contentOutput.id,

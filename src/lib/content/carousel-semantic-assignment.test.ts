@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
   assignedPhotoForPosition,
+  inspectCarouselSemanticAssignments,
   readCarouselSemanticAssignments,
   replayAssignedPhoto,
   serializeCarouselSemanticAssignments,
+  type CarouselSemanticAssignmentInspection,
   type CarouselSemanticAssignmentRecord,
 } from './carousel-semantic-assignment'
 
@@ -29,6 +31,13 @@ const LEGACY_ROWS = [
   { imageUrl: 'https://cdn.example/second.jpg', sourceUrl: 'https://news.example/second', sourceName: 'Second' },
 ]
 
+const present = (
+  assignments: CarouselSemanticAssignmentRecord[],
+): CarouselSemanticAssignmentInspection => ({ status: 'present', assignments })
+
+const absent: CarouselSemanticAssignmentInspection = { status: 'absent', assignments: [] }
+const unreadable: CarouselSemanticAssignmentInspection = { status: 'unreadable', assignments: [] }
+
 describe('readCarouselSemanticAssignments', () => {
   it('round-trips what the render persisted', () => {
     const assignments = [record({ position: 1 }), record({ position: 3, matchScore: 0.81 })]
@@ -45,12 +54,40 @@ describe('readCarouselSemanticAssignments', () => {
     expect(restored[0].requirement.protectedEntities).toEqual(['Anthony Loke'])
   })
 
+  it('round-trips dropped content-reference observations', () => {
+    const assignments = [record({
+      position: 1,
+      assetType: 'ai_fallback',
+      imageUrl: undefined,
+      contentReferencesSent: [{
+        role: 'content',
+        host: 'cdn.example',
+        status: 'dropped',
+        reason: 'unsupported',
+      }],
+    })]
+    const restored = readCarouselSemanticAssignments({
+      semantic_image_assignments: serializeCarouselSemanticAssignments(assignments),
+    })
+    expect(restored[0]?.contentReferencesSent).toEqual([{
+      role: 'content',
+      host: 'cdn.example',
+      status: 'dropped',
+      reason: 'unsupported',
+    }])
+  })
+
   it('returns nothing for a variant rendered before the manifest existed', () => {
     expect(readCarouselSemanticAssignments({ renderer: 'html_css' })).toEqual([])
     expect(readCarouselSemanticAssignments(undefined)).toEqual([])
+    expect(inspectCarouselSemanticAssignments({ renderer: 'html_css' }).status).toBe('absent')
+    expect(inspectCarouselSemanticAssignments(undefined).status).toBe('absent')
   })
 
-  it('ignores a manifest written by a different version', () => {
+  it('marks a foreign-version manifest unreadable rather than absent', () => {
+    expect(inspectCarouselSemanticAssignments({
+      semantic_image_assignments: { version: 99, assignments: [record({ position: 1 })] },
+    }).status).toBe('unreadable')
     expect(readCarouselSemanticAssignments({
       semantic_image_assignments: { version: 99, assignments: [record({ position: 1 })] },
     })).toEqual([])
@@ -63,6 +100,11 @@ describe('assignedPhotoForPosition', () => {
       position: 1,
       gate: { passed: false, reasonCodes: ['depicts_different_person_than_named'] },
     })]
+    expect(assignedPhotoForPosition(assignments, 1)).toBeUndefined()
+  })
+
+  it('withholds a real photo that never recorded a passing gate', () => {
+    const assignments = [record({ position: 1, gate: undefined })]
     expect(assignedPhotoForPosition(assignments, 1)).toBeUndefined()
   })
 
@@ -80,13 +122,13 @@ describe('replayAssignedPhoto', () => {
     const slideOne = replayAssignedPhoto({
       position: 1,
       index: 0,
-      persistedAssignments,
+      manifest: present(persistedAssignments),
       legacyRows: LEGACY_ROWS,
     })
     const slideThree = replayAssignedPhoto({
       position: 3,
       index: 2,
-      persistedAssignments,
+      manifest: present(persistedAssignments),
       legacyRows: LEGACY_ROWS,
     })
 
@@ -102,7 +144,7 @@ describe('replayAssignedPhoto', () => {
     const replayed = replayAssignedPhoto({
       position: 1,
       index: 0,
-      persistedAssignments: [record({ position: 1 })],
+      manifest: present([record({ position: 1 })]),
       legacyRows: [],
     })
     expect(replayed?.subjectGate).toEqual({
@@ -117,7 +159,7 @@ describe('replayAssignedPhoto', () => {
     const replayed = replayAssignedPhoto({
       position: 2,
       index: 1,
-      persistedAssignments: [],
+      manifest: absent,
       legacyRows: LEGACY_ROWS,
     })
     expect(replayed).toMatchObject({
@@ -130,7 +172,17 @@ describe('replayAssignedPhoto', () => {
     const replayed = replayAssignedPhoto({
       position: 2,
       index: 1,
-      persistedAssignments: [record({ position: 1 })],
+      manifest: present([record({ position: 1 })]),
+      legacyRows: LEGACY_ROWS,
+    })
+    expect(replayed).toBeUndefined()
+  })
+
+  it('does not fall back to positional pairing when the manifest is unreadable', () => {
+    const replayed = replayAssignedPhoto({
+      position: 1,
+      index: 0,
+      manifest: unreadable,
       legacyRows: LEGACY_ROWS,
     })
     expect(replayed).toBeUndefined()
