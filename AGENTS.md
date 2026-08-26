@@ -26,6 +26,12 @@ Shared authentication, credits, media providers, storage, components, and design
 3. Repo pick: [.claude/skills/a47-ecosystem/SKILL.md](./.claude/skills/a47-ecosystem/SKILL.md)
 4. [`docs/solutions/`](./docs/solutions/) — Compound Engineering problem writeups; grep before debugging, but do not reorganize this plugin-managed directory
 
+## Docs policy
+
+Follow [docs/README.md](./docs/README.md) for the document lifecycle. Keep `AGENTS.md`, `CLAUDE.md`, `README.md`, `docs/engineering/**`, `docs/solutions/**`, `.claude/skills/**`, and runtime-loaded prompt assets in `src/lib/ai/prompt-assets/**`. Do not archive, delete, or relocate those prompt assets: moving them causes generation failures.
+
+Archive material retained only for historical reference; delete obsolete material that has no record value. Do not add completed plans, brainstorms, todos, evaluations, reports, exports, or superseded specs to the active docs tree. The only exception is an artifact an open Linear issue still needs as its source of truth.
+
 ## Do not confuse
 
 | Repo | Use for |
