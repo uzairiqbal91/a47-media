@@ -6,6 +6,13 @@
  */
 
 const SAVED_OUTPUT_MARKER = /\(content_output_id:\s*([^)]+?)\)/
+const EXECUTION_FAILED_PREFIX = /^EXECUTION_FAILED:\s*([\s\S]*)$/
+const EXHAUSTED_STEP_PREFIX = /^Step "[^"]+" failed after \d+ retries:\s*([\s\S]*)$/
+const TRAILING_SAVED_OUTPUT_MARKER = new RegExp(`\\s*${SAVED_OUTPUT_MARKER.source}\\s*$`)
+
+function savedOutputMarker(contentOutputId: string): string {
+  return `(content_output_id: ${contentOutputId})`
+}
 
 export function contentOutputIdFromValue(value: unknown): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -22,29 +29,29 @@ export function contentOutputIdFromError(error: unknown): string | null {
 
 export function withSavedOutputMarker(message: string, contentOutputId: string | null): string {
   if (!contentOutputId) return message
-  if (message.includes(`(content_output_id: ${contentOutputId})`)) return message
-  return `${message} (content_output_id: ${contentOutputId})`
-}
-
-export function pipelineFailureReason(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
+  const marker = savedOutputMarker(contentOutputId)
+  if (message.includes(marker)) return message
+  return `${message} ${marker}`
 }
 
 export function unwrapPipelineFailureReason(error: unknown): string {
-  let reason = pipelineFailureReason(error).trim()
-  const execution = reason.match(/^EXECUTION_FAILED:\s*([\s\S]*)$/)
-  if (execution) reason = execution[1].trim()
-  const stepFailed = reason.match(/^Step "[^"]+" failed after \d+ retries:\s*([\s\S]*)$/)
-  if (stepFailed) reason = stepFailed[1].trim()
-  reason = reason.replace(/\s*\(content_output_id:\s*[^)]+\)\s*$/, '').trim()
+  let reason = (error instanceof Error ? error.message : String(error)).trim()
+  for (;;) {
+    const before = reason
+    const execution = reason.match(EXECUTION_FAILED_PREFIX)
+    if (execution) reason = execution[1].trim()
+    const stepFailed = reason.match(EXHAUSTED_STEP_PREFIX)
+    if (stepFailed) reason = stepFailed[1].trim()
+    reason = reason.replace(TRAILING_SAVED_OUTPUT_MARKER, '').trim()
+    if (reason === before) break
+  }
   return reason
 }
 
 export function formatSavedPipelineFailureNotice(contentOutputId: string, reason: string): string {
   return (
     `Generation hit an error after the piece was saved. The draft is in your feed `
-    + `(content_output_id: ${contentOutputId}). Do NOT call generate_full_pipeline again for this request — `
+    + `${savedOutputMarker(contentOutputId)}. Do NOT call generate_full_pipeline again for this request — `
     + `that would create a duplicate. The pipeline reported: ${reason}`
   )
 }

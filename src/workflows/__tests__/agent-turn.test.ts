@@ -1006,6 +1006,34 @@ describe('workflow tool adapters', () => {
     expect(String((result as { error: string }).error)).not.toContain('EXECUTION_FAILED:')
   })
 
+  it('returns the saved carousel identity after an exhausted step wrapping EXECUTION_FAILED', async () => {
+    const sendEffectCommand = carouselPipelineMock(
+      'render-carousel',
+      fatalError(
+        'Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: EXECUTION_FAILED: Carousel render timed out',
+      ),
+    )
+    const adapters = createWorkflowToolAdapters({
+      task: { id: taskId, workspaceId, actorUserId, conversationId },
+      executeLocalTool: vi.fn(),
+      sendEffectCommand,
+    })
+
+    const result = await adapters.generate_full_pipeline.execute({
+      article_id: 'article-1',
+      modality: 'carousel',
+      format_description: 'a 3-slide news carousel',
+      target_slides: 3,
+    }, { toolCallId: 'pipeline-carousel-exhausted-execution-failed' })
+
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/draft is in your feed \(content_output_id: output-1\)[\s\S]*Do NOT call generate_full_pipeline again[\s\S]*Carousel render timed out/),
+    })
+    expect(String((result as { error: string }).error)).not.toContain('EXECUTION_FAILED:')
+    expect(String((result as { error: string }).error)).not.toContain('failed after 3 retries')
+  })
+
   it('returns the saved carousel identity when generate-content acknowledgement is lost', async () => {
     const sendEffectCommand = carouselPipelineMock(
       'generate-content',
