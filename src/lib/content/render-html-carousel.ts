@@ -61,6 +61,9 @@ import {
 } from '@/lib/content/perplexity-visual-search'
 import {
   deriveCarouselSubjectRequirements,
+  personLikeNames,
+  redactProtectedPersonNames,
+  type CarouselSubjectKind,
   type CarouselSubjectRequirement,
 } from '@/lib/content/carousel-subject-requirement'
 import {
@@ -348,15 +351,23 @@ export function buildAiImagePrompt(params: {
   ].filter(Boolean).join('\n')
 }
 
-function redactProtectedPersonNames(text: string, names: string[]): string {
-  if (!names.length) return text
-  const sorted = [...names].sort((a, b) => b.length - a.length)
-  let out = text
-  for (const name of sorted) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    out = out.replace(new RegExp(escaped, 'gi'), 'the subject')
+export function unresolvedCarouselPhotoReason(params: {
+  matcherStatus: 'matched' | 'vision_unavailable'
+  candidateCount: number
+  assigned: boolean
+  gateResults: Array<{ passed: boolean; reasonCodes: string[] }>
+  requirementKind?: CarouselSubjectKind
+}): CarouselRenderSlide['asset']['reasonCode'] {
+  if (params.matcherStatus === 'vision_unavailable') return 'vision_matcher_unavailable'
+  if (params.assigned) return 'real_image_fetch_failed'
+  const allGatedOut = params.gateResults.length > 0 && params.gateResults.every((gate) => !gate.passed)
+  if (allGatedOut) {
+    const codes = params.gateResults.flatMap((gate) => gate.reasonCodes)
+    if (codes.includes('exact_event_not_confirmed')) return 'exact_event_photo_unavailable'
+    if (params.requirementKind === 'named_person') return 'exact_person_photo_unavailable'
+    return 'no_semantic_image_match'
   }
-  return out
+  return params.candidateCount > 0 ? 'no_semantic_image_match' : 'no_eligible_real_image'
 }
 
 /**
@@ -395,7 +406,9 @@ export function selectContentReferenceUrls(params: {
   const candidateById = new Map(params.candidates.map((candidate) => [candidate.id, candidate]))
   const personFree = new Set(
     params.match.analyses
-      .filter((analysis) => !analysis.depictsIdentifiablePeople)
+      .filter((analysis) =>
+        !analysis.depictsIdentifiablePeople && personLikeNames(analysis.entities).length === 0,
+      )
       .map((analysis) => analysis.candidateId),
   )
   const gatePassed = new Set(
@@ -906,26 +919,13 @@ export async function loadHtmlCarouselContext(
 
   const aiAssets = await mapWithConcurrency(unresolvedSlides, assetConcurrency, async (slide) => {
     const requirement = requirementByPosition.get(slide.position)
-    const refusals = gateRefusalByPosition.get(slide.position) ?? []
-    const gateRefusedEveryCandidate = refusals.length > 0 && !assignmentByPosition.has(slide.position)
-    const fallbackReason: CarouselRenderSlide['asset']['reasonCode'] =
-      // A matcher outage is not "we looked and found nothing" — it is "we never got to look".
-      // Collapsing the two hid provider failures behind a verdict we never actually reached.
-      imageMatch.status === 'vision_unavailable'
-        ? 'vision_matcher_unavailable'
-        : realImageCandidates.length < slide.position
-        ? 'research_source_limit_exhausted'
-        : assignmentByPosition.has(slide.position)
-          ? 'real_image_fetch_failed'
-          : gateRefusedEveryCandidate
-            ? (refusals.includes('exact_event_not_confirmed')
-                ? 'exact_event_photo_unavailable'
-                : requirement?.kind === 'named_person'
-                  ? 'exact_person_photo_unavailable'
-                  : 'no_semantic_image_match')
-            : realImageCandidates.length > 0
-              ? 'no_semantic_image_match'
-              : 'no_eligible_real_image'
+    const fallbackReason = unresolvedCarouselPhotoReason({
+      matcherStatus: imageMatch.status,
+      candidateCount: realImageCandidates.length,
+      assigned: assignmentByPosition.has(slide.position),
+      gateResults: imageMatch.gateResults.filter((gate) => gate.slidePosition === slide.position),
+      requirementKind: requirement?.kind,
+    })
     return resolveAiAsset({
       position: slide.position,
       total: slideDrafts.length,
@@ -936,9 +936,7 @@ export async function loadHtmlCarouselContext(
       referenceImageUrls: brand.referenceImageUrls,
       // The slide names people and no verified photograph of them survived the gate. Naming them to
       // the model would be asking it to invent the face we just refused to approximate.
-      protectedPersonNames: requirement?.kind === 'named_person'
-        ? requirement.protectedEntities
-        : undefined,
+      protectedPersonNames: personLikeNames(requirement?.protectedEntities ?? []),
       // Never on a named-person slide: the only researched photo worth grounding on there would be
       // of the person, and that is a likeness the model must not be asked to reproduce.
       contentReferenceUrls: requirement?.kind === 'named_person'

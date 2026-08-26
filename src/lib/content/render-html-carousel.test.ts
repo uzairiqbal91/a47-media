@@ -7,6 +7,7 @@ import {
   selectContentReferenceUrls,
   formatCarouselReferenceDate,
   selectCarouselSlideArchetype,
+  unresolvedCarouselPhotoReason,
 } from './render-html-carousel'
 import { DEFAULT_CAROUSEL_STYLE_PROFILE } from './carousel-style-profile'
 
@@ -44,6 +45,21 @@ describe('buildAiImagePrompt', () => {
     expect(prompt).not.toContain('Anthony Loke')
     expect(prompt).toContain('Article: the subject opens Penang Sentral')
     expect(prompt).toContain('Slide headline: the subject opens the terminal')
+  })
+
+  it('redacts leftover surname tokens so the generator cannot see Loke after Anthony Loke is stripped', () => {
+    const prompt = buildAiImagePrompt({
+      position: 1,
+      total: 5,
+      articleTitle: 'Loke opens Penang Sentral',
+      headline: 'Loke cuts the ribbon',
+      body: 'Loke said the hub was ready.',
+      brandContext: 'Editorial look.',
+      protectedPersonNames: ['Anthony Loke'],
+    })
+    expect(prompt).not.toContain('Loke')
+    expect(prompt).not.toContain('Anthony')
+    expect(prompt).toContain('the subject said the hub was ready.')
   })
 
   it('still bars identifiable individuals on a story that names nobody', () => {
@@ -312,5 +328,64 @@ describe('selectContentReferenceUrls', () => {
       candidates: [{ ...candidates[0], imageUrl: 'http://cdn.example/building.jpg' }],
     })
     expect(selected.get(1)).toBeUndefined()
+  })
+
+  it('does not treat a misflagged portrait as person-free just because the boolean is false', () => {
+    const selected = selectContentReferenceUrls({
+      match: {
+        analyses: [{
+          candidateId: 'misflagged-portrait',
+          visualSummary: 'minister at a lectern',
+          subjects: ['man'],
+          entities: ['Anthony Loke'],
+          depictsIdentifiablePeople: false,
+          textDensity: 0,
+          editorialPhoto: true,
+          cropSuitability: 0.9,
+        }],
+        scores: [score('misflagged-portrait', 0.9)],
+        gateResults: [{
+          slidePosition: 1,
+          candidateId: 'misflagged-portrait',
+          kind: 'generic',
+          passed: true,
+          reasonCodes: ['depicts_story_participant'],
+        }],
+      },
+      candidates: [{
+        id: 'misflagged-portrait',
+        imageUrl: 'https://cdn.example/loke.jpg',
+        sourceUrl: 'https://news.example/loke',
+      }],
+    })
+    expect(selected.get(1)).toBeUndefined()
+  })
+})
+
+describe('unresolvedCarouselPhotoReason', () => {
+  it('names an identity refusal even when there are fewer photos than slides', () => {
+    expect(unresolvedCarouselPhotoReason({
+      matcherStatus: 'matched',
+      candidateCount: 2,
+      assigned: false,
+      gateResults: [{
+        passed: false,
+        reasonCodes: ['depicts_different_person_than_named'],
+      }],
+      requirementKind: 'named_person',
+    })).toBe('exact_person_photo_unavailable')
+  })
+
+  it('does not call a scored miss a research-limit exhaustion', () => {
+    expect(unresolvedCarouselPhotoReason({
+      matcherStatus: 'matched',
+      candidateCount: 2,
+      assigned: false,
+      gateResults: [{
+        passed: true,
+        reasonCodes: ['named_entity_confirmed'],
+      }],
+      requirementKind: 'named_person',
+    })).toBe('no_semantic_image_match')
   })
 })
