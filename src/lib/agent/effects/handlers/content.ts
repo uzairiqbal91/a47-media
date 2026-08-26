@@ -61,9 +61,9 @@ import {
 } from '@/lib/agent/article-id-rescue'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import {
+  contentOutputIdFromValue,
   formatSavedPipelineFailureNotice,
   formatUnsavedPipelineFailureNotice,
-  pipelineFailureReason,
 } from '@/lib/agent/pipeline-failure-notice'
 // ENG-267 / ENG-365 — `determineReviewStatus` and `scoreContent` are deliberately NOT imported
 // here. Both are deleted; neither may come back. This is the exact line a status-deciding helper
@@ -321,7 +321,7 @@ export async function settleFailedPipelineRun(
   client: SupabaseClient,
   error: unknown,
 ): Promise<void> {
-  const reason = pipelineFailureReason(error)
+  const reason = error instanceof Error ? error.message : String(error)
 
   let runId: string | null = null
   try {
@@ -334,9 +334,9 @@ export async function settleFailedPipelineRun(
 
   let contentOutputId: string | null = null
   try {
-    const generated = await context.effects.getPriorCheckpoint('generate-content')
-    const candidate = (generated as { contentOutputId?: unknown } | null)?.contentOutputId
-    if (typeof candidate === 'string' && candidate.trim()) contentOutputId = candidate.trim()
+    contentOutputId = contentOutputIdFromValue(
+      await context.effects.getPriorCheckpoint('generate-content'),
+    )
   } catch {
     // generate-content checkpoint absent
   }

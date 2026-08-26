@@ -5,7 +5,6 @@ import {
   contentOutputIdFromValue,
   formatSavedPipelineFailureNotice,
   formatUnsavedPipelineFailureNotice,
-  pipelineFailureReason,
   unwrapPipelineFailureReason,
   withSavedOutputMarker,
 } from './pipeline-failure-notice'
@@ -41,7 +40,15 @@ describe('pipeline failure notices', () => {
     const error = new Error('EXECUTION_FAILED: Carousel render timed out')
     error.name = 'FatalError'
     expect(unwrapPipelineFailureReason(error)).toBe('Carousel render timed out')
-    expect(pipelineFailureReason(error)).toBe('EXECUTION_FAILED: Carousel render timed out')
+  })
+
+  it('peels an exhausted step wrapping EXECUTION_FAILED and a saved-output marker', () => {
+    const error = new Error(
+      'Step "sendWorkflowEffectCommandFromStep" failed after 3 retries: EXECUTION_FAILED: Carousel render timed out (content_output_id: output-1)',
+    )
+    error.name = 'FatalError'
+    expect(contentOutputIdFromError(error)).toBe('output-1')
+    expect(unwrapPipelineFailureReason(error)).toBe('Carousel render timed out')
   })
 
   it('keeps the saved and unsaved sentences byte-stable for FAILURE HONESTY', () => {
