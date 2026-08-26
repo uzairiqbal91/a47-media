@@ -118,6 +118,26 @@ describe('deriveCarouselSubjectRequirements', () => {
     expect(requirements[1].requiresExactEvent).toBe(false)
   })
 
+  it('does not treat this March as a protest march', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Budget talks resume this March after the recess',
+      articleSummary: 'Lawmakers return this March to debate the allocation.',
+      slides: [{ position: 2, headline: 'Talks resume this March' }],
+    })
+    expect(requirement.requiresExactEvent).toBe(false)
+    expect(requirement.eventLabel).toBeUndefined()
+  })
+
+  it('classifies unmarked landmark names as places, not people', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Floods hit Kuala Lumpur overnight',
+      articleSummary: 'Kuala Lumpur recorded overnight rainfall.',
+      slides: [{ position: 1, headline: 'Kuala Lumpur records overnight rain' }],
+    })
+    expect(requirement.kind).toBe('named_organization_or_place')
+    expect(requirement.protectedEntities).toContain('Kuala Lumpur')
+  })
+
   it('includes excerpt-only names in the story entity set', () => {
     const [requirement] = deriveCarouselSubjectRequirements({
       articleTitle: 'Chipmaker lifts the annual forecast',
@@ -156,6 +176,12 @@ describe('entityNamesAlign', () => {
 
   it('does not align on stopwords alone', () => {
     expect(entityNamesAlign('The Minister', ['The Terminal'])).toBe(false)
+  })
+
+  it('does not align an honorific-only reading with a named person', () => {
+    expect(entityNamesAlign('Tan Sri Lee Hsien Loong', ['Tan Sri'])).toBe(false)
+    expect(entityNamesAlign('Datuk Seri Anwar Ibrahim', ['Datuk Seri'])).toBe(false)
+    expect(entityNamesAlign('Prime Minister Anwar Ibrahim', ['Prime Minister'])).toBe(false)
   })
 })
 
@@ -404,6 +430,78 @@ describe('evaluateCarouselSubjectGate', () => {
     })
     expect(result.passed).toBe(false)
     expect(result.reasonCodes).toContain('identity_evidence_unavailable')
+  })
+
+  it('does not confirm identity from an unmarked place chyron either', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        protectedEntities: ['Anthony Loke', 'Kuala Lumpur'],
+        storyEntities: ['Anthony Loke', 'Kuala Lumpur'],
+      }),
+      candidateId: 'stranger-in-front-of-kl-sign',
+      analysis: {
+        entities: ['Kuala Lumpur'],
+        subjects: ['worker in a concourse'],
+        depictsIdentifiablePeople: true,
+      },
+      score: { entityMatch: 0.9, sameEvent: true },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).not.toContain('named_entity_confirmed')
+    expect(result.reasonCodes).toContain('identity_evidence_unavailable')
+  })
+
+  it('does not confirm the White House or Hong Kong as a person', () => {
+    const whiteHouse = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        kind: 'named_person',
+        protectedEntities: ['Joe Biden', 'White House'],
+        storyEntities: ['Joe Biden', 'White House'],
+      }),
+      candidateId: 'tourist',
+      analysis: {
+        entities: ['White House'],
+        subjects: ['person on a lawn'],
+        depictsIdentifiablePeople: true,
+      },
+      score: { entityMatch: 0.9, sameEvent: true },
+    })
+    const hongKong = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        kind: 'named_person',
+        protectedEntities: ['Carrie Lam', 'Hong Kong'],
+        storyEntities: ['Carrie Lam', 'Hong Kong'],
+      }),
+      candidateId: 'harbour-crowd',
+      analysis: {
+        entities: ['Hong Kong'],
+        subjects: ['person at a harbour'],
+        depictsIdentifiablePeople: true,
+      },
+      score: { entityMatch: 0.9, sameEvent: true },
+    })
+    expect(whiteHouse.passed).toBe(false)
+    expect(whiteHouse.reasonCodes).not.toContain('named_entity_confirmed')
+    expect(hongKong.passed).toBe(false)
+    expect(hongKong.reasonCodes).not.toContain('named_entity_confirmed')
+  })
+
+  it('does not confirm a different Tan Sri from an honorific-only chyron', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        protectedEntities: ['Tan Sri Lee Hsien Loong'],
+        storyEntities: ['Tan Sri Lee Hsien Loong'],
+      }),
+      candidateId: 'other-tan-sri',
+      analysis: {
+        entities: ['Tan Sri'],
+        subjects: ['man at a lectern'],
+        depictsIdentifiablePeople: true,
+      },
+      score: { entityMatch: 0.9, sameEvent: true },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).not.toContain('named_entity_confirmed')
   })
 
   it('treats a named person in entities as a face even when the depiction flag is false', () => {

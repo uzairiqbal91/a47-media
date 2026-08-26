@@ -11,10 +11,10 @@
  * 1. Identity evidence comes only from VERIFIED research. A proper noun that appears in slide copy
  *    but nowhere in the article, its summary, or a verified source's title/excerpt is not protected
  *    — we will not gate on a name the writer may have introduced on its own.
- * 2. Classification is biased toward the STRICTER requirement. Person is the tightest gate, so an
- *    ambiguous capitalized phrase ("Kuala Lumpur") is treated as a person rather than a place. The
- *    cost is a higher entity-match bar on a photo that still has to depict the named thing; the
- *    opposite bias would let a real person through the loose gate.
+ * 2. Classification is biased toward the STRICTER requirement when a phrase is genuinely ambiguous.
+ *    Identity confirmation is the opposite bias: a place or honorific on a chyron must never count
+ *    as proof of who is in the frame. Marker tokens (`sentral`, `lumpur`, `house`, `kong`) make a
+ *    phrase a place; leftover honorific tokens (`tan`, `sri`) are stripped before names are aligned.
  *
  * Pure and dependency-free on purpose: the matcher, renderer, and export path all read it, and the
  * gate has to be testable without a model call.
@@ -68,8 +68,15 @@ const HONORIFICS = [
   'president', 'vice president', 'prime minister', 'minister', 'deputy minister', 'senator',
   'governor', 'mayor', 'chancellor', 'secretary', 'ambassador', 'chairman', 'chairwoman',
   'ceo', 'cfo', 'cto', 'chief', 'judge', 'justice', 'king', 'queen', 'prince', 'princess',
-  'pope', 'sheikh', 'sheikha', 'datuk', 'dato', 'tan sri', 'tun', 'general', 'colonel', 'captain',
+  'pope', 'sheikh', 'sheikha', 'datuk', 'dato', 'datuk seri', 'dato seri', 'tan sri', 'tun',
+  'general', 'colonel', 'captain',
 ]
+
+/** Honorifics split into comparison tokens so "Tan Sri" cannot align as identity after the split. */
+const HONORIFIC_TOKENS = new Set([
+  ...HONORIFICS.flatMap((honorific) => honorific.split(/\s+/)),
+  'seri',
+])
 
 /** Markers that make a capitalized phrase an institution or a place rather than a person. */
 const ORGANIZATION_MARKERS = [
@@ -84,6 +91,10 @@ const ORGANIZATION_MARKERS = [
   'republic', 'kingdom', 'emirates', 'federation', 'nations', 'organization', 'organisation',
   'terminal', 'sentral', 'hub', 'plaza', 'complex', 'headquarters', 'building', 'tower',
   'concourse', 'palace', 'mosque', 'temple', 'bridge', 'port', 'harbour', 'harbor',
+  // Landmarks and unmarked place names that otherwise look like 2-word people ("White House",
+  // "Hong Kong", "Kuala Lumpur"). A chyron of the place must not confirm the face in front of it.
+  'house', 'kong', 'lumpur', 'york', 'angeles', 'francisco', 'diego',
+  'pentagon', 'kremlin', 'esplanade', 'promenade', 'waterfront',
 ]
 
 /** Nouns that name an occurrence rather than a topic. A photo of the topic is not a photo of these. */
@@ -121,10 +132,10 @@ function normalizeText(value: string): string {
  * Comparison tokens for name alignment: distinctive words only, so "the" cannot align two people.
  * Two-letter tokens are kept (Li, Na, Un, Il) so short given names still distinguish relatives.
  */
-function nameTokens(value: string): string[] {
+export function nameTokens(value: string): string[] {
   return normalizeText(value)
     .split(/[^a-z0-9]+/)
-    .filter((token) => token.length >= 2 && !STOP_CAPITALS.has(token) && !HONORIFICS.includes(token))
+    .filter((token) => token.length >= 2 && !STOP_CAPITALS.has(token) && !HONORIFIC_TOKENS.has(token))
 }
 
 /**
@@ -163,13 +174,17 @@ function looksLikePerson(phrase: string): boolean {
   return !words.some((word) => ORGANIZATION_MARKERS.includes(word.replace(/[^a-z]/g, '')))
 }
 
-function personLikeNames(entities: string[]): string[] {
-  return entities.filter(looksLikePerson)
+/**
+ * Names that may confirm a face. A place/org string is never identity evidence, and a reading that
+ * is only honorific residue ("Tan Sri") has no person tokens left to align.
+ */
+export function personLikeNames(entities: string[]): string[] {
+  return entities.filter((entity) => looksLikePerson(entity) && nameTokens(entity).length > 0)
 }
 
 /** True when "march" is the calendar month, not a protest march. */
 function isCalendarMarch(normalized: string): boolean {
-  return /(?:^|[^a-z])(?:in|on|since|until|by|before|after|during)\s+march(?:[^a-z]|$)/.test(normalized)
+  return /(?:^|[^a-z])(?:in|on|since|until|by|before|after|during|this|next|last|early|late|mid)\s+march(?:[^a-z]|$)/.test(normalized)
     || /(?:^|[^a-z])march\s+(?:\d|20\d\d)/.test(normalized)
 }
 
@@ -251,12 +266,37 @@ export function deriveCarouselSubjectRequirements(params: {
   })
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * Strip protected person names from copy before it reaches an image model. Full phrases first,
+ * then leftover tokens ("Loke" after "Anthony Loke"), so a surname-only remainder cannot name
+ * the person the model was just told not to invent.
+ */
+export function redactProtectedPersonNames(text: string, names: string[]): string {
+  const phrases = names.filter(Boolean).sort((a, b) => b.length - a.length)
+  if (!phrases.length) return text
+  const tokens = Array.from(new Set(phrases.flatMap(nameTokens)))
+    .sort((a, b) => b.length - a.length)
+  let out = text
+  for (const phrase of phrases) {
+    out = out.replace(new RegExp(escapeRegex(phrase), 'gi'), 'the subject')
+  }
+  for (const token of tokens) {
+    out = out.replace(new RegExp(`\\b${escapeRegex(token)}\\b`, 'gi'), 'the subject')
+  }
+  return out
+}
+
 /**
  * True when a name the vision model read is the same person as a protected name.
  *
  * The shorter name's tokens must all appear in the longer one. A shared surname alone is not
  * identity: "Lee Hsien Loong" must not confirm "Lee Kuan Yew". A surname-only vision reading
  * ("Loke") may still confirm "Anthony Loke" because every token of the short reading is present.
+ * Honorific-only readings ("Tan Sri") have no remaining tokens and cannot confirm anyone.
  */
 export function entityNamesAlign(protectedEntity: string, detectedEntities: string[]): boolean {
   const wanted = nameTokens(protectedEntity)

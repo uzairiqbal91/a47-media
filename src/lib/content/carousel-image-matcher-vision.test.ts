@@ -48,6 +48,7 @@ describe('matchCarouselImages vision boundary', () => {
     const result = await matchCarouselImages(
       [{ position: 1, headline: 'Court orders compensation', body: 'A Kuala Lumpur ruling.' }],
       [{ id: 'court', imageUrl: 'https://cdn/court.jpg', sourceUrl: 'https://news/court' }],
+      [],
     )
 
     expect(result.status).toBe('matched')
@@ -147,12 +148,54 @@ describe('matchCarouselImages vision boundary', () => {
     const result = await matchCarouselImages(
       [{ position: 1, headline: 'Court ruling' }],
       [{ id: 'court', imageUrl: 'https://cdn/court.jpg', sourceUrl: 'https://news/court' }],
+      [],
     )
 
     expect(result).toMatchObject({
       status: 'vision_unavailable',
       assignments: [],
       error: 'provider timeout',
+    })
+  })
+
+  it('fails closed when requirements were supplied but this slide is missing from them', async () => {
+    visionMock.mockResolvedValue(JSON.stringify({
+      candidates: [{
+        candidate_index: 0,
+        visual_summary: 'A politician at a lectern',
+        subjects: ['man at a lectern'],
+        entities: ['Anthony Loke'],
+        depicts_identifiable_people: true,
+        text_density: 0.02,
+        editorial_photo: true,
+        crop_suitability: 0.9,
+        slide_scores: [{
+          slide_position: 2,
+          semantic_relevance: 0.95,
+          entity_match: 0.9,
+          same_event: true,
+          rationale: 'On topic.',
+        }],
+      }],
+    }))
+
+    const result = await matchCarouselImages(
+      [{ position: 2, headline: 'Costs keep outrunning budgets' }],
+      [{ id: 'portrait', imageUrl: 'https://cdn/loke.jpg', sourceUrl: 'https://news/loke' }],
+      [{
+        position: 1,
+        kind: 'named_person',
+        protectedEntities: ['Anthony Loke'],
+        storyEntities: ['Anthony Loke'],
+        requiresExactEvent: false,
+        reasonCodes: [],
+      }],
+    )
+
+    expect(result.assignments).toEqual([])
+    expect(result.gateResults[0]).toMatchObject({
+      passed: false,
+      reasonCodes: ['identity_evidence_unavailable'],
     })
   })
 })

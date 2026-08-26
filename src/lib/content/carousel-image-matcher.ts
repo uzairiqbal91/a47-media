@@ -210,11 +210,7 @@ export function assignCarouselImages(
 export async function matchCarouselImages(
   slides: CarouselImageMatchSlide[],
   candidates: CarouselImageCandidate[],
-  /**
-   * Subject/event requirements per slide. Omitted keeps the pre-ENG-409 score-only behaviour, which
-   * the pure unit tests still exercise; the render path always supplies them.
-   */
-  requirements: CarouselSubjectRequirement[] = [],
+  requirements: CarouselSubjectRequirement[],
 ): Promise<CarouselImageMatchResult> {
   if (slides.length === 0 || candidates.length === 0) {
     return {
@@ -345,7 +341,7 @@ Return:
     for (const score of scores) {
       const requirement = requirementByPosition.get(score.slidePosition)
       if (!requirement) {
-        // An empty requirements array is the pre-ENG-409 score-only path used by matcher unit tests.
+        // Empty requirements is the explicit score-only path used by matcher unit tests.
         // Once ANY requirements were supplied, a missing slide must fail closed — not skip the gate.
         if (requirements.length === 0) {
           eligibleScores.push(score)
