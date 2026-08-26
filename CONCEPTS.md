@@ -9,6 +9,15 @@ A staff-managed container for one client's brand setup, content, and agent confi
 
 Access follows a single predicate: a workspace may be acted on by its creator or by any staff member. Reads and writes use the same rule — an earlier model that kept writes creator-only while letting reads widen to all staff was the source of a recurring bug, because a surface that lists workspaces and a surface that opens them then disagree about who is allowed in (see Cross-staff visibility).
 
+### Brand Book
+The chaptered form of the workspace Brand tab — Voice, Rules, Look, Sound & Video under an identity header — planned as the canonical, editable, PDF-exportable brand document and the only post-live adjustment surface (`docs/plans/2026-08-26-1314-feat-onboarding-brandbook-redesign-plan.md`). Every edit made in it reaches subsequent generated content automatically; onboarding, by contrast, happens once and is never returned to.
+
+### Build board
+The planned live view of a client's onboarding pipeline: one row per generation step, each in a visible state (done, working, waiting on you, needs input, queued, failed, unknown, not applicable), derived on each poll from outcome tables plus per-step run rows rather than from a single stored status record. The only row that blocks on a human by design is the interview-transcript paste; the board completing becomes the Receipt.
+
+### Receipt
+The planned final onboarding screen: a plain-English summary of everything the system now knows about a client, whose one "Looks right — apply" click fires three existing idempotent writes — promote the Master Lens to Definitive, confirm the writer constraints, approve the editorial guideline — making it the sole transition that takes a workspace live. The click is a recorded review, never a read gate: the writer already reads the latest saved guideline.
+
 ### Sample Lens
 The first brand-voice profile derived for a client workspace, extracted from a handful of the client's own existing pieces. It is the pipeline's starting point and a working draft, never the voice content is generated from — that role belongs to the Master Lens.
 
