@@ -111,7 +111,10 @@ async function main() {
     process.env.SUPABASE_SERVICE_ROLE_KEY!,
     { auth: { persistSession: false } },
   )
-  const brand = await loadBrandIdentity(matrix.workspaceId, service, { withImageBranding: true })
+  const brand = await loadBrandIdentity(matrix.workspaceId, service, {
+    withImageBranding: true,
+    suppressGuidelineApprovalAlert: true,
+  })
   if (brand.workspaceId !== matrix.workspaceId || !brand.name.trim()) {
     throw new Error(`Brand workspace ${matrix.workspaceId} could not be resolved; refusing a default-brand audit`)
   }

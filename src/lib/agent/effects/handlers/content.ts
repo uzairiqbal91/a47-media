@@ -556,6 +556,40 @@ async function runCheckpointed(
   }
 }
 
+function boundedCarouselSlideCount(raw: unknown): number {
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0) return 0
+  return Math.min(value, 30)
+}
+
+function failedCarouselRenderAfterDraft(params: {
+  runId: string
+  contentOutputId: string
+  error: unknown
+  expectedCount: unknown
+}): ArtifactOperationOutput {
+  const message = params.error instanceof Error ? params.error.message : String(params.error)
+  console.error('[content effect] carousel render threw after the draft was saved', {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    errorName: params.error instanceof Error ? params.error.name : 'UnknownError',
+    message,
+    stack: params.error instanceof Error ? params.error.stack : undefined,
+  })
+  return {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    skipped: true,
+    qa: {
+      status: 'failed',
+      renderedCount: 0,
+      expectedCount: boundedCarouselSlideCount(params.expectedCount),
+      reasonCodes: ['render_failed'],
+      safeSummary: `Carousel content was saved, but its image render failed (${message.slice(0, 180)}). Do NOT call generate_full_pipeline again; the draft is in the feed. Retry rendering from the saved draft.`,
+    },
+  }
+}
+
 function normalizeModality(args: Record<string, unknown>): string {
   const raw = stringArg(args, 'modality') || stringArg(args, 'format')
   return raw.toLowerCase() === 'infographic' ? 'image' : raw.toLowerCase()
@@ -883,22 +917,16 @@ export function createContentEffectHandlers(
                 contentOutputId,
                 context,
               })
-            } catch {
+            } catch (error) {
               // The draft already exists at this stage. Settle this carousel-only operation as a
               // failed render checkpoint so the agent can recover from the saved output instead of
               // retrying the full pipeline and creating a duplicate draft.
-              return {
+              return failedCarouselRenderAfterDraft({
                 runId,
                 contentOutputId,
-                skipped: true as const,
-                qa: {
-                  status: 'failed' as const,
-                  renderedCount: 0,
-                  expectedCount: Number(context.command.args.target_slides ?? 0),
-                  reasonCodes: ['render_failed'],
-                  safeSummary: 'Carousel content was saved, but its image render failed. Retry rendering from the saved draft.',
-                },
-              }
+                error,
+                expectedCount: context.command.args.target_slides,
+              })
             }
           },
         })

@@ -134,9 +134,28 @@ describe('post-render editable reconstruction', () => {
       cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
     })
     expect(result.manifest.elements).toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: 'Detected pill container', type: 'rectangle', strokeColor: '#e6bd32', strokeWidthPx: 3 }),
+      expect.objectContaining({ name: 'Detected pill container', type: 'rectangle', strokeColor: '#e6bd32', strokeWidthPx: 3, borderRadiusPx: 28 }),
       expect.objectContaining({ name: 'Detected divider', type: 'rectangle', fill: '#e6bd32' }),
     ]))
+  })
+
+  it('does not invent a numeric counter when progress dots have no text', () => {
+    const dots = {
+      ...analysis,
+      components: [
+        ...analysis.components.filter((component) => component.role !== 'progress'),
+        {
+          role: 'progress' as const,
+          box: { x: 0.82, y: 0.04, width: 0.12, height: 0.03 },
+          evidence: { source: 'vision_classification' as const, confidence: 0.9 },
+        },
+      ],
+    }
+    const result = compilePostRenderEditableManifest({
+      input: input(), slide, total: 7, analysis: dots,
+      cleanBackgroundUrl: 'https://assets.example/clean.png', sourceVariantId: 'variant-1',
+    })
+    expect(result.manifest.elements.some((element) => element.id === 'slide-1-progress')).toBe(false)
   })
 
   it('persists a durable private logo reference instead of an expiring signed URL', () => {
