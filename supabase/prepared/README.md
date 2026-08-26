@@ -15,6 +15,11 @@ schemas silently diverge from prod (nullable where prod enforces NOT NULL).
 It moves to `supabase/migrations-archive/` only when a later baseline
 recapture absorbs it.
 
+Both ENG-421 scripts are additionally executed against real Postgres by
+`__tests__/integration/onboarding-run-tables.test.ts`, so a syntax error or a
+constraint that does not do what its comment claims fails in CI rather than in
+the operator's SQL Editor.
+
 **This file is the only record of which prepared scripts have been hand-run
 against prod.** Both tables below must therefore stay complete: every file in
 this directory appears in the first, and every file that has left it appears
@@ -32,6 +37,7 @@ ambiguity this file exists to prevent.
 | `PREPARED_20260825_rulebook_SA-CMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Capital Market Authority. Drafted; pending prod application AND Andre's approval |
 | `PREPARED_20260825_rulebook_SA-SAMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Saudi Central Bank. Drafted; pending prod application AND Andre's approval |
 | `PREPARED_20260826_onboarding_chain_runs.sql` | ENG-421 U2. The onboarding chain's run rows — the states the build board cannot derive from outcome tables (`working`, `failed`, `needs_input`). Apply before the build board (U6) ships |
+| `PREPARED_20260826_guideline_regen_runs.sql` | ENG-421 U3. Rulebook-regeneration runs + `rerun_requested`, which is what collapses a burst of lens saves into one trailing rebuild. Apply with the U2 table, before Phase A reaches production |
 
 `SG-MAS` is **blocked, not staged**: mas.gov.sg served a maintenance page on
 every URL and Singapore Statutes Online 403s automated fetches, and drafting a

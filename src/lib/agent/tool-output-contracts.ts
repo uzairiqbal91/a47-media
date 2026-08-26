@@ -192,7 +192,7 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       section: z.string(),
       label: z.string(),
       present: z.boolean(),
-      state: z.enum(['live', 'not_live', 'awaiting_first_use', 'absent']),
+      state: z.enum(['live', 'not_live', 'awaiting_first_use', 'rebuilding', 'absent']),
     })),
     lastGeneration: z.looseObject({
       runId: z.string(),
@@ -676,7 +676,7 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
         section: safeStatus,
         label: safeShortText,
         present: safeValue(z.boolean()),
-        state: safeValue(z.enum(['live', 'not_live', 'awaiting_first_use', 'absent'])),
+        state: safeValue(z.enum(['live', 'not_live', 'awaiting_first_use', 'rebuilding', 'absent'])),
         // Operator-authored text reaches the model through these, so they are bounded like every
         // other free-text field that crosses this seam.
         stateReason: safeNullish(safeShortText),

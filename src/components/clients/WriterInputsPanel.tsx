@@ -70,6 +70,17 @@ function StateBadge({ input }: { input: StandingWriterInput }) {
       </span>
     )
   }
+  if (input.state === 'rebuilding') {
+    // ENG-421 U3 / KTD10. Blue, not amber and not red: nothing is wrong and nothing is stuck — the
+    // writer is reading a real rulebook, just not yet the one the operator's newest voice edit
+    // will produce. Reusing `not_live`'s red would teach operators that red means "wait a minute".
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-sm border border-sky-200 bg-sky-50 px-2 py-0.5 font-sans text-xs text-sky-700">
+        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+        Rebuilding
+      </span>
+    )
+  }
   if (input.state === 'absent') {
     return (
       <span className="font-sans text-xs text-muted-foreground">Not set</span>

@@ -114,6 +114,47 @@ describe('a master-lens save carries the client’s agreement forward', () => {
     })
   })
 
+  it('ENG-421 U3: promoting the version a save just created leaves all fifteen columns intact', async () => {
+    // U3 makes a save on a LIVE workspace promote the saved version before regenerating the
+    // rulebook. Promotion is a second SQL function writing the same row moments after the carry
+    // ran, so it is exactly the kind of neighbour that can undo a carry without any TypeScript
+    // changing — the failure mode KD19 already cost this codebase once, from the other side.
+    await asAdmin(async (db) => {
+      const { lensId, versionNumber, actor } = await seedConfirmedMasterLens(db, {
+        definitive: false,
+        confirmed: true,
+      })
+      // The promotion RPC hard-requires an AM on the workspace.
+      await db.query(
+        `UPDATE client_workspaces SET am_user_id = $1, lens_id = $2 WHERE created_by = $1`,
+        [actor, lensId],
+      )
+      const saved = await save(db, lensId, versionNumber, actor)
+      expect(saved.status).toBe('ok')
+
+      const { rows: promoted } = await db.query<{ status: string }>(
+        `SELECT status FROM promote_master_to_definitive($1, $2, $3)`,
+        [lensId, saved.version_id, actor],
+      )
+      expect(promoted[0].status).toBe('ok')
+
+      const { rows } = await db.query(
+        `SELECT ${Object.keys(CONFIRMED).join(', ')}, writer_constraints_confirmed_at, writer_target_article_words
+           FROM lens_versions WHERE id = $1`,
+        [saved.version_id],
+      )
+      const row = rows[0] as Record<string, unknown>
+      for (const [col, value] of Object.entries(CONFIRMED)) {
+        expect(row[col], `${col} did not survive promotion`).toBe(value)
+      }
+      expect(row.writer_target_article_words).toBe(700)
+      // The resolver keys on the attestation: a dropped `confirmed_at` reads as "confirmed
+      // nothing" and reverts the client to HOUSE_DEFAULT_CONSTRAINTS.
+      expect(new Date(row.writer_constraints_confirmed_at as string).toISOString())
+        .toBe('2026-08-17T00:00:00.000Z')
+    })
+  })
+
   it('an onboarding client’s edit stays a draft — nothing goes live before the AM promotes', async () => {
     await asAdmin(async (db) => {
       const { lensId, versionNumber, actor } = await seedConfirmedMasterLens(db, {
