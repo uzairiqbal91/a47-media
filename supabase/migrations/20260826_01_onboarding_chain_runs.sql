@@ -1,7 +1,7 @@
 -- ENG-421 U2 (R6, R7, R8, R10, R11; KTD4, KTD7) — the onboarding generation chain's own state.
 --
--- NOT YET APPLIED. Hand-run in the Supabase SQL Editor, then graduate into
--- `supabase/migrations/` with an `APPLIED TO PROD <date>` header and update the README tables.
+-- APPLIED TO PROD 2026-08-26. Every guard below was exercised against production immediately
+-- after, in a self-aborting DO block: all of them fired, and the block left zero rows behind.
 --
 -- ─── Why a table, when the board could read outcome tables ───
 --

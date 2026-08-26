@@ -15,21 +15,6 @@ schemas silently diverge from prod (nullable where prod enforces NOT NULL).
 It moves to `supabase/migrations-archive/` only when a later baseline
 recapture absorbs it.
 
-Both ENG-421 table scripts are additionally executed against real Postgres by
-`__tests__/integration/onboarding-run-tables.test.ts`, so a syntax error or a
-constraint that does not do what its comment claims fails in CI rather than in
-the operator's SQL Editor.
-
-> **ENG-421 deploy order — apply all three BEFORE the code reaches production.**
-> The board reads `onboarding_chain_runs` and `guideline_regen_runs` on every
-> poll. A missing table makes those reads throw, which the board renders as
-> `unknown` rows — honest, but `unknown` never counts as complete, so the
-> receipt cannot appear and no client can go live. `decline_reason` degrades
-> gracefully (the route falls back to a select without it and logs a pointer to
-> this file), but the other two do not, and cannot: a board that invented a
-> state for a table it could not read would be exactly the dishonesty the board
-> exists to remove.
-
 **This file is the only record of which prepared scripts have been hand-run
 against prod.** Both tables below must therefore stay complete: every file in
 this directory appears in the first, and every file that has left it appears
@@ -46,9 +31,6 @@ ambiguity this file exists to prevent.
 | `PREPARED_20260824_rulebook_AE-FSRA.sql` | ENG-404 U5, UAE / ADGM. Carries two NEEDS-LEGAL gaps, so it is not approvable as drafted |
 | `PREPARED_20260825_rulebook_SA-CMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Capital Market Authority. Drafted; pending prod application AND Andre's approval |
 | `PREPARED_20260825_rulebook_SA-SAMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Saudi Central Bank. Drafted; pending prod application AND Andre's approval |
-| `PREPARED_20260826_onboarding_chain_runs.sql` | ENG-421 U2. The onboarding chain's run rows — the states the build board cannot derive from outcome tables (`working`, `failed`, `needs_input`). Apply before the build board (U6) ships |
-| `PREPARED_20260826_guideline_regen_runs.sql` | ENG-421 U3. Rulebook-regeneration runs + `rerun_requested`, which is what collapses a burst of lens saves into one trailing rebuild. Apply with the U2 table, before Phase A reaches production |
-| `PREPARED_20260826_brand_research_decline_reason.sql` | ENG-421 U11 (R17). One column on `brand_research_runs`: why a completed refresh changed nothing. Without it an idle tile and a broken one are the same row. Apply with the two tables above |
 
 `SG-MAS` is **blocked, not staged**: mas.gov.sg served a maintenance page on
 every URL and Singapore Statutes Online 403s automated fetches, and drafting a
@@ -71,6 +53,24 @@ _ENG-404, applied to prod 2026-08-25:_
 - `migrations/20260825_restore_daman_writer_constraints.sql` — the data repair for the bug above: Daman Markets' constraints, dropped by a lens edit on 2026-08-24 09:15 UTC, restored.
 - `migrations/20260825_rulebook_MY-SC.sql` — Malaysia · Securities Commission. Applied **and approved by Andre Teow** the same day; live in the operator dropdown.
 - `migrations/20260825_rulebook_MY-BNM.sql` — Malaysia · Bank Negara Malaysia. Applied **and approved by Andre Teow** the same day. 1 ruleset, 1 required disclaimer, 16 prohibited phrases.
+
+_ENG-421, applied to prod 2026-08-26 — BEFORE the code that reads them:_
+
+- `migrations/20260826_01_onboarding_chain_runs.sql` — U2's chain run rows, the two partial unique
+  indexes that ARE its concurrency and idempotency guards, and the `needs_input`-must-name-the-gap
+  CHECK. Verified on prod in a self-aborting DO block; zero rows left behind.
+- `migrations/20260826_02_guideline_regen_runs.sql` — U3's regeneration runs + `rerun_requested`,
+  the one-running-per-workspace index, and the failed-needs-a-reason CHECK. Same verification.
+- `migrations/20260826_03_brand_research_decline_reason.sql` — one column on `brand_research_runs`.
+  Nothing backfilled: a guess about why a historical run changed nothing would be worse than the
+  gap it fills.
+
+**The order mattered and was honoured.** The build board reads the first two tables on every poll,
+and a missing table makes those reads throw — which the board renders as `unknown` rows. `unknown`
+never counts as complete, so the receipt would not appear and no client could go live. Only
+`decline_reason` degrades gracefully (its route falls back to a select without it); the two tables
+do not, and deliberately cannot — a board that invented a state for a table it could not read would
+be exactly the dishonesty the board exists to remove.
 
 Every rulebook file's INSERT writes `is_approved = false` even where the regime
 is now approved. That is deliberate: a replay must never silently re-approve a

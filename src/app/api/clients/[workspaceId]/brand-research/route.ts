@@ -460,10 +460,11 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   // ─── The migration-order guard ───
   //
-  // `decline_reason` ships as a hand-run prepared migration, and a select naming a column the
-  // database does not have yet 400s the WHOLE request — which would leave the Refresh control
-  // unable to show ANY prior run, including failures, until an operator remembered to apply it.
-  // A missing column should cost the decline reason, not the whole poll.
+  // `decline_reason` was applied to prod on 2026-08-26 (`migrations/20260826_03_*`), so this
+  // fallback should never fire there. It stays because a select naming a column the database does
+  // not have 400s the WHOLE request — which would leave the Refresh control unable to show ANY
+  // prior run, including failures. That is the failure mode on any environment restored from an
+  // older snapshot, and a missing column should cost the decline reason, not the whole poll.
   const COLUMNS = 'id, status, sources, cost_usd, error, created_at, completed_at'
   let run: Record<string, unknown> | null = null
   const withDecline = await session.client
@@ -476,7 +477,7 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
   if (withDecline.error) {
     console.warn(
-      '[brand-research] decline_reason unavailable — has PREPARED_20260826_brand_research_decline_reason been applied?',
+      '[brand-research] decline_reason unavailable — is this database behind migrations/20260826_03_brand_research_decline_reason.sql?',
       { workspaceId, error: withDecline.error.message },
     )
     const fallback = await session.client

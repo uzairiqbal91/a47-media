@@ -1,7 +1,7 @@
 -- ENG-421 U3 (R6, R8, R13, R14; KTD4) — the rulebook regeneration's own state.
 --
--- NOT YET APPLIED. Hand-run in the Supabase SQL Editor, then graduate into
--- `supabase/migrations/` with an `APPLIED TO PROD <date>` header and update the README tables.
+-- APPLIED TO PROD 2026-08-26. The one-running index and the failed-needs-a-reason CHECK were both
+-- exercised against production immediately after, in a self-aborting DO block.
 --
 -- ─── What this is for ───
 --

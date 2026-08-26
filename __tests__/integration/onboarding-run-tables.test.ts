@@ -1,77 +1,60 @@
 /**
- * ENG-421 U2/U3 — the two prepared migrations, executed against real Postgres.
+ * ENG-421 U2/U3 — the guarantees the run tables give, against real Postgres.
  *
- * These scripts are hand-run by an operator in the Supabase SQL Editor. Nothing else in the repo
- * executes them, which means a typo, a constraint that does not do what its comment claims, or an
- * RLS policy that lets a client forge a row would be discovered by the operator, on production, at
- * the moment they paste it in.
+ * ─── What changed on 2026-08-26 ───
  *
- * So this suite applies both files inside an always-rolled-back transaction and asserts the
- * guarantees the units are built on: the partial unique indexes that ARE the concurrency and
- * idempotency mechanisms, the CHECKs that stop a dead-end row from wearing a friendly label, and
- * the deny-by-default write posture.
+ * These started life as PREPARED scripts nothing in the repo executed, so this suite loaded and ran
+ * the files itself — the only way a typo or a constraint that did not do what its comment claimed
+ * would surface anywhere but production, at the moment the operator pasted it in.
+ *
+ * Both are now applied to prod and graduated into `supabase/migrations/`, which the harness
+ * replays. So the suite no longer creates anything: it asserts against THE SAME SCHEMA PRODUCTION
+ * HAS, which is strictly stronger — a divergence between the file and the deployed schema now
+ * shows up as a failing guard rather than as a passing test of a script nobody applied.
+ *
+ * What is pinned: the partial unique indexes that ARE the concurrency and idempotency mechanisms,
+ * the CHECKs that stop a dead-end row from wearing a friendly label, and the deny-by-default write
+ * posture.
  */
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
 import type { PoolClient } from 'pg'
 import { afterAll, describe, expect, it } from 'vitest'
 
 import { asAdmin, asRole, closePool, seedUser, seedWorkspace } from './db'
 
-afterAll(async () => {
-  // The scratch database is rebuilt per run, but this suite is not the last file to execute and a
-  // table it invented must not be visible to one that enumerates the schema.
-  await asAdmin(async (db) => {
-    await db.query('DROP TABLE IF EXISTS public.onboarding_chain_runs CASCADE')
-    await db.query('DROP TABLE IF EXISTS public.guideline_regen_runs CASCADE')
-  })
-  await closePool()
-})
+afterAll(closePool)
 
 /**
- * The file's own `BEGIN;`/`COMMIT;` are stripped.
+ * A staff owner and their workspace.
  *
- * `asAdmin` hands out a raw autocommit connection, so the outer transaction the scripts declare
- * would COMMIT mid-suite and the `BEGIN` would leave the connection in a transaction the pool then
- * hands to the next test. Each statement runs on its own instead, which is what the SQL Editor
- * does anyway; the `afterAll` below drops both tables so nothing leaks into a sibling suite.
+ * No DDL: both tables are part of the replayed schema now. Each test gets a FRESH workspace so the
+ * partial unique indexes — which are scoped per workspace — cannot collide across tests.
  */
-function preparedSql(filename: string): string {
-  const source = readFileSync(
-    path.resolve(process.cwd(), 'supabase/prepared', filename),
-    'utf8',
-  )
-  return source
-    .split('\n')
-    .filter((line) => !/^\s*(BEGIN|COMMIT)\s*;\s*$/i.test(line))
-    .join('\n')
-}
-
-const CHAIN_SQL = preparedSql('PREPARED_20260826_onboarding_chain_runs.sql')
-const REGEN_SQL = preparedSql('PREPARED_20260826_guideline_regen_runs.sql')
-
-async function arrange(db: PoolClient, sql: string): Promise<{ workspaceId: string; actor: string }> {
-  await db.query(sql)
+async function arrange(db: PoolClient): Promise<{ workspaceId: string; actor: string }> {
   const actor = await seedUser(db, { isStaff: true })
   const workspaceId = await seedWorkspace(db, actor)
   return { workspaceId, actor }
 }
 
-describe('onboarding_chain_runs (U2)', () => {
-  it('applies cleanly', async () => {
+describe('onboarding_chain_runs (U2 — applied to prod 2026-08-26)', () => {
+  it('is part of the replayed schema, with its indexes and its read policy', async () => {
     await asAdmin(async (db) => {
-      await db.query(CHAIN_SQL)
-      const { rows } = await db.query<{ count: string }>(
-        `SELECT count(*)::text AS count FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_name = 'onboarding_chain_runs'`,
+      const { rows } = await db.query<{ tables: string; indexes: string; policies: string }>(
+        `SELECT
+           (SELECT count(*)::text FROM information_schema.tables
+             WHERE table_schema='public' AND table_name='onboarding_chain_runs') AS tables,
+           (SELECT count(*)::text FROM pg_indexes
+             WHERE schemaname='public' AND tablename='onboarding_chain_runs') AS indexes,
+           (SELECT count(*)::text FROM pg_policy
+             WHERE polrelid='public.onboarding_chain_runs'::regclass) AS policies`,
       )
-      expect(rows[0].count).toBe('1')
+      // The same counts the migration's own verify block asserts against production.
+      expect(rows[0]).toEqual({ tables: '1', indexes: '5', policies: '1' })
     })
   })
 
   it('allows only ONE running run per step — the double-enqueue guard', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, CHAIN_SQL)
+      const { workspaceId } = await arrange(db)
       await db.query(
         `INSERT INTO onboarding_chain_runs (client_workspace_id, step, dedupe_key)
          VALUES ($1, 'master_lens', 'interview:x')`,
@@ -91,7 +74,7 @@ describe('onboarding_chain_runs (U2)', () => {
     // The chain is sequential, but the board's rows are not: a website read and a sample voice
     // legitimately overlap, and an index keyed on the workspace alone would serialise them.
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, CHAIN_SQL)
+      const { workspaceId } = await arrange(db)
       await db.query(
         `INSERT INTO onboarding_chain_runs (client_workspace_id, step, dedupe_key)
          VALUES ($1, 'sample_lens', 'intake')`,
@@ -109,7 +92,7 @@ describe('onboarding_chain_runs (U2)', () => {
 
   it('allows only ONE completed run per subject — a re-enqueue must not bill twice', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, CHAIN_SQL)
+      const { workspaceId } = await arrange(db)
       await db.query(
         `INSERT INTO onboarding_chain_runs (client_workspace_id, step, dedupe_key, status, finished_at)
          VALUES ($1, 'master_lens', 'interview:x', 'completed', now())`,
@@ -127,7 +110,7 @@ describe('onboarding_chain_runs (U2)', () => {
 
   it('lets a DIFFERENT subject complete the same step — a repaired interview must be able to re-run', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, CHAIN_SQL)
+      const { workspaceId } = await arrange(db)
       await db.query(
         `INSERT INTO onboarding_chain_runs (client_workspace_id, step, dedupe_key, status, finished_at)
          VALUES ($1, 'interview_questions', 'sample_version:v1', 'completed', now())`,
@@ -146,7 +129,7 @@ describe('onboarding_chain_runs (U2)', () => {
   it('refuses a needs_input row that does not say what is missing (R8/AE9)', async () => {
     // A dead end wearing a friendlier label than `failed` is worse than `failed`.
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, CHAIN_SQL)
+      const { workspaceId } = await arrange(db)
       await expect(
         db.query(
           `INSERT INTO onboarding_chain_runs (client_workspace_id, step, dedupe_key, status)
@@ -159,7 +142,7 @@ describe('onboarding_chain_runs (U2)', () => {
 
   it('refuses a failed row with no reason', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, CHAIN_SQL)
+      const { workspaceId } = await arrange(db)
       await expect(
         db.query(
           `INSERT INTO onboarding_chain_runs (client_workspace_id, step, dedupe_key, status)
@@ -172,7 +155,7 @@ describe('onboarding_chain_runs (U2)', () => {
 
   it('refuses a step the board has no row for', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, CHAIN_SQL)
+      const { workspaceId } = await arrange(db)
       await expect(
         db.query(
           `INSERT INTO onboarding_chain_runs (client_workspace_id, step, dedupe_key)
@@ -186,7 +169,7 @@ describe('onboarding_chain_runs (U2)', () => {
   it('does not let a signed-in user write one', async () => {
     // A forged "master lens completed" row is what would let the board hand an operator a receipt
     // for a generation that never ran. The table has no INSERT policy at all, so RLS denies it.
-    const setup = await asAdmin(async (db) => arrange(db, CHAIN_SQL))
+    const setup = await asAdmin(async (db) => arrange(db))
 
     await asRole('authenticated', setup.actor, async (db) => {
       await expect(
@@ -203,7 +186,7 @@ describe('onboarding_chain_runs (U2)', () => {
     // The read policy is the one the board depends on. A table nobody can select from would make
     // every row render `unknown` forever.
     const setup = await asAdmin(async (db) => {
-      const arranged = await arrange(db, CHAIN_SQL)
+      const arranged = await arrange(db)
       await db.query(
         `INSERT INTO onboarding_chain_runs (client_workspace_id, step, dedupe_key)
          VALUES ($1, 'sample_lens', 'intake')`,
@@ -222,21 +205,25 @@ describe('onboarding_chain_runs (U2)', () => {
   })
 })
 
-describe('guideline_regen_runs (U3)', () => {
-  it('applies cleanly', async () => {
+describe('guideline_regen_runs (U3 — applied to prod 2026-08-26)', () => {
+  it('is part of the replayed schema, with its indexes and its read policy', async () => {
     await asAdmin(async (db) => {
-      await db.query(REGEN_SQL)
-      const { rows } = await db.query<{ count: string }>(
-        `SELECT count(*)::text AS count FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_name = 'guideline_regen_runs'`,
+      const { rows } = await db.query<{ tables: string; indexes: string; policies: string }>(
+        `SELECT
+           (SELECT count(*)::text FROM information_schema.tables
+             WHERE table_schema='public' AND table_name='guideline_regen_runs') AS tables,
+           (SELECT count(*)::text FROM pg_indexes
+             WHERE schemaname='public' AND tablename='guideline_regen_runs') AS indexes,
+           (SELECT count(*)::text FROM pg_policy
+             WHERE polrelid='public.guideline_regen_runs'::regclass) AS policies`,
       )
-      expect(rows[0].count).toBe('1')
+      expect(rows[0]).toEqual({ tables: '1', indexes: '4', policies: '1' })
     })
   })
 
   it('allows only ONE running regeneration per workspace — the coalescing mechanism', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, REGEN_SQL)
+      const { workspaceId } = await arrange(db)
       await db.query(
         `INSERT INTO guideline_regen_runs (client_workspace_id) VALUES ($1)`,
         [workspaceId],
@@ -249,7 +236,7 @@ describe('guideline_regen_runs (U3)', () => {
 
   it('frees the slot when the run finishes, so the trailing pass can start', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, REGEN_SQL)
+      const { workspaceId } = await arrange(db)
       const { rows } = await db.query<{ id: string }>(
         `INSERT INTO guideline_regen_runs (client_workspace_id) VALUES ($1) RETURNING id`,
         [workspaceId],
@@ -266,7 +253,7 @@ describe('guideline_regen_runs (U3)', () => {
 
   it('defaults rerun_requested to false, so a fresh run never claims a phantom trailing pass', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, REGEN_SQL)
+      const { workspaceId } = await arrange(db)
       const { rows } = await db.query<{ rerun_requested: boolean }>(
         `INSERT INTO guideline_regen_runs (client_workspace_id) VALUES ($1)
          RETURNING rerun_requested`,
@@ -278,7 +265,7 @@ describe('guideline_regen_runs (U3)', () => {
 
   it('refuses a failed row with no reason', async () => {
     await asAdmin(async (db) => {
-      const { workspaceId } = await arrange(db, REGEN_SQL)
+      const { workspaceId } = await arrange(db)
       const { rows } = await db.query<{ id: string }>(
         `INSERT INTO guideline_regen_runs (client_workspace_id) VALUES ($1) RETURNING id`,
         [workspaceId],

@@ -1,7 +1,7 @@
 -- ENG-421 U11 (R17) — a research run that DECLINED has to say so.
 --
--- NOT YET APPLIED. Hand-run in the Supabase SQL Editor, then graduate into
--- `supabase/migrations/` with an `APPLIED TO PROD <date>` header and update the README tables.
+-- APPLIED TO PROD 2026-08-26. Zero existing rows were backfilled, deliberately: a guess about why
+-- a historical run changed nothing would be worse than the gap it fills.
 --
 -- ─── Why a column, and not the `error` column ───
 --
