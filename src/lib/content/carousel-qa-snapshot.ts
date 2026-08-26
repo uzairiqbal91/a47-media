@@ -14,6 +14,8 @@ const ADVERSE_ASSET_REASON_CODES = new Set([
   'real_image_fetch_failed',
   'rights_review_required',
   'ai_generation_failed',
+  'exact_person_photo_unavailable',
+  'exact_event_photo_unavailable',
 ])
 
 const HARD_CAROUSEL_QA_REASON_CODES = new Set([

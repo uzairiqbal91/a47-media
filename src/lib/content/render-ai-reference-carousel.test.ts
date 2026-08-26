@@ -104,7 +104,15 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
       slides,
     } as unknown as CarouselRenderInput
-    loadContextMock.mockResolvedValue({ input, styleReferenceAssetIds: [] })
+    loadContextMock.mockResolvedValue({
+      input,
+      styleReferenceAssetIds: [],
+      // ENG-409: the real loader always returns these, and the renderer persists them so an
+      // ai_reference variant exports by its semantic assignment rather than by array position.
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
     createVariantMock.mockResolvedValue({ id: 'variant-7', status: 'rendering' })
     completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
       id: 'variant-7',

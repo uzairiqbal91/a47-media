@@ -110,7 +110,7 @@ export async function prepareCarouselEditableExport(params: {
     variant.runId,
     params.client,
     variant.clientWorkspaceId,
-    { assetResolution: 'stored_only' },
+    { assetResolution: 'stored_only', semanticAssignmentSource: variant.renderMetadata },
   )
   if (!context || context.input.contentOutputId !== variant.contentOutputId) {
     throw new Error('Carousel export context is unavailable')

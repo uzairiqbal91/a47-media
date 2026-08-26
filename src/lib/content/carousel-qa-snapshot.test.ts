@@ -144,6 +144,28 @@ describe('carousel QA snapshot', () => {
     expect(snapshot.slides[1]).toMatchObject({ status: 'failed', rendered: false })
   })
 
+  it('surfaces a refused named-person photo on the operator QA record', () => {
+    const snapshot = buildCarouselQaSnapshot({
+      runId: 'run-person-gate',
+      contentOutputId: 'output-person-gate',
+      phase: 'complete',
+      expectedSlideCount: 1,
+      imageUrls: ['https://example.com/slide-1.png'],
+      renderMetadata: {
+        ...baseMetadata,
+        asset_decisions: [{
+          ...baseMetadata.asset_decisions[0],
+          asset_type: 'ai_fallback',
+          reason_code: 'exact_person_photo_unavailable',
+        }],
+      },
+    })
+    expect(snapshot.slides[0].reasonCodes).toEqual(expect.arrayContaining([
+      'ai_fallback_used',
+      'exact_person_photo_unavailable',
+    ]))
+  })
+
   it('flags an unusable uploaded heading face from layout metrics', () => {
     const snapshot = buildCarouselQaSnapshot({
       runId: 'run-3',
