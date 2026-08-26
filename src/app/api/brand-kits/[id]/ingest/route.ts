@@ -32,7 +32,15 @@ interface RouteOutcome {
   error?: string
 }
 
-type PersistedWebsiteSignal = Omit<WebsiteBrandSignal, 'logoUrl'>
+/**
+ * What lands in `brand_kits.visual_identity.website_signal`.
+ *
+ * `logoUrl` is persisted (the Brand Book's Look chapter and its PDF cover render it), but the
+ * site chose that string: `findLogo` resolves whatever the page declared, and `new URL()` happily
+ * returns `javascript:` or `data:` unchanged. Anything but http(s) is dropped at this boundary
+ * rather than at each of the surfaces that render it.
+ */
+type PersistedWebsiteSignal = WebsiteBrandSignal
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id: brandKitId } = await params
@@ -290,7 +298,18 @@ function persistedWebsiteSignal(signal: WebsiteBrandSignal): PersistedWebsiteSig
     description: signal.description,
     colors: signal.colors,
     fonts: signal.fonts,
+    logoUrl: safeLogoUrl(signal.logoUrl),
     tokens: signal.tokens,
     extracted_at: signal.extracted_at,
+  }
+}
+
+function safeLogoUrl(candidate: string | null): string | null {
+  if (!candidate) return null
+  try {
+    const parsed = new URL(candidate)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null
+  } catch {
+    return null
   }
 }

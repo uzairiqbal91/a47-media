@@ -26,6 +26,8 @@ describe('storeVisualIdentityFromIngest', () => {
     const websiteSignal = {
       url: 'https://example.com/',
       colors: ['#0e3a7b', '#e5bd30'],
+      // The persisted logo rides along opaquely: a later vision run must not drop it.
+      logoUrl: 'https://example.com/logo.svg',
       extracted_at: '2026-08-18T01:25:44.376Z',
     }
     let savedIdentity: Record<string, unknown> | undefined
