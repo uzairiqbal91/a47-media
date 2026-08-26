@@ -5,6 +5,7 @@ import { getCurrentInterview } from '@/lib/clients/interview-persistence'
 import { loadCurrentEditorialGuideline } from '@/lib/clients/client-crud'
 import { loadComplianceConfig } from '@/lib/clients/compliance-config'
 import { OnboardingFlow } from '@/components/mission-control/OnboardingFlow'
+import { OnboardingIntake } from '@/components/mission-control/OnboardingIntake'
 import { workspaceHasDefinitiveMasterLens } from '@/lib/clients/definitive-master-lens'
 import { deriveWorkspaceCompletion } from '@/lib/clients/workspace-completion'
 import { loadClientConfirmation } from '@/lib/clients/lens-client-confirmation'
@@ -491,6 +492,43 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   }
 
   const regulated = Boolean(compliance.jurisdiction || compliance.regulator)
+
+  // There is no `instagram_handle` COLUMN — the handle has only ever been an ingest input. The most
+  // recent Instagram run's `source_ref` is therefore the only record of it, and reading it back is
+  // what stops the intake re-rendering blank for a client who already has one.
+  const { data: lastInstagramRun } = await service
+    .from('brand_kit_ingest_runs')
+    .select('source_ref')
+    .eq('source_type', 'instagram')
+    .eq('client_workspace_id', workspaceId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  const lastInstagramHandle =
+    (lastInstagramRun as { source_ref?: string | null } | null)?.source_ref ?? null
+
+  // ─── ENG-421 U5 — the intake, for a client nothing has been typed for yet ───
+  //
+  // The signal is `sample_inputs`, because the intake is what writes it: a workspace with samples
+  // on file has been through this screen, whatever happened to the generation afterwards. Keying on
+  // the sample LENS instead would put a client whose first voice generation failed back at the
+  // intake, asking them to retype three articles the system already has.
+  const intakeSubmitted = (workspace.sample_inputs ?? []).length > 0
+  if (!intakeSubmitted) {
+    return (
+      <OnboardingIntake
+        workspaceId={workspaceId}
+        workspaceName={workspace.name}
+        initialContentLanguage={workspace.content_language}
+        initialContentLanguages={workspace.content_languages ?? null}
+        initialWebsiteUrl={workspace.website_url ?? null}
+        initialInstagramHandle={lastInstagramHandle}
+        initialRegulated={regulated}
+        initialJurisdiction={compliance.jurisdiction}
+        approverCount={compliance.approvers.length}
+      />
+    )
+  }
 
   return (
     <OnboardingFlow

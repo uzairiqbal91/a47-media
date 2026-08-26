@@ -28,6 +28,8 @@ const getCurrentLensVersionMock = vi.fn(async (_c: unknown, args: { lensType: st
 )
 
 let masterLensFixture: unknown = null
+/** ENG-421 U5 — whether the page should render the flow (true) or the intake (false). */
+let intakeSubmitted = true
 let sampleLensFixture: unknown = null
 
 vi.mock('next/navigation', () => ({ redirect: vi.fn(), notFound: vi.fn() }))
@@ -48,7 +50,7 @@ vi.mock('@/lib/clients/lens-writer-constraints', () => ({
 vi.mock('@/lib/clients/interview-persistence', () => ({ getCurrentInterview: async () => null }))
 vi.mock('@/lib/clients/client-crud', () => ({ loadCurrentEditorialGuideline: async () => null }))
 vi.mock('@/lib/clients/compliance-config', () => ({
-  loadComplianceConfig: async () => ({ jurisdiction: null, regulator: null }),
+  loadComplianceConfig: async () => ({ jurisdiction: null, regulator: null, approvers: [] }),
 }))
 vi.mock('@/lib/clients/definitive-master-lens', () => ({
   workspaceHasDefinitiveMasterLens: async () => ({ ok: true, definitive: false }),
@@ -107,9 +109,21 @@ function makeService() {
   b.select = chain
   b.eq = chain
   b.is = chain
+  b.order = chain
+  b.limit = chain
   b.in = async () => ({ data: [{ id: STAFF, name: 'Staff', display_name: 'Staff' }] })
+  // ENG-421 U5 added the last-Instagram-handle read, so the intake can re-render with the handle
+  // a client already has rather than blank.
+  b.maybeSingle = async () => ({ data: null, error: null })
   b.single = async () => ({
-    data: { id: WS, name: 'south asian desk', onboarding_status: 'onboarded', sample_inputs: [] },
+    data: {
+      id: WS,
+      name: 'south asian desk',
+      onboarding_status: 'onboarded',
+      // NON-EMPTY by default, and that is now load-bearing: ENG-421 U5 renders the INTAKE for a
+      // workspace whose samples have never been submitted. This suite is about the flow behind it.
+      sample_inputs: intakeSubmitted ? ['a sample on file'] : [],
+    },
   })
   return { from: () => b }
 }
@@ -139,6 +153,7 @@ beforeEach(() => {
     guideline: { kind: 'never_reviewed' },
     writingRules: { kind: 'unconfirmed' },
   })
+  intakeSubmitted = true
   masterLensFixture = { versionId: 'v-1', versionNumber: 3, lensId: 'lens-1', jsonPayload: {} }
   sampleLensFixture = null
   loadConfirmedConstraintsMock.mockResolvedValue({
@@ -158,6 +173,32 @@ async function articleTargetProp() {
     derivedFromSeed: boolean
   } | null
 }
+
+describe('ENG-421 U5 — the intake comes first, and only once', () => {
+  it('renders the intake for a workspace whose samples have never been submitted', async () => {
+    intakeSubmitted = false
+
+    const element = (await OnboardClientPage({
+      params: Promise.resolve({ workspaceId: WS }),
+      searchParams: Promise.resolve({}),
+    })) as ReactElement
+
+    expect((element.type as { name?: string }).name).toBe('OnboardingIntake')
+  })
+
+  it('does NOT send an operator back to the intake once samples are on file', async () => {
+    // Keyed on `sample_inputs`, not on the sample LENS: a client whose first voice generation
+    // failed must not be asked to retype three articles the system already has.
+    intakeSubmitted = true
+
+    const element = (await OnboardClientPage({
+      params: Promise.resolve({ workspaceId: WS }),
+      searchParams: Promise.resolve({}),
+    })) as ReactElement
+
+    expect((element.type as { name?: string }).name).not.toBe('OnboardingIntake')
+  })
+})
 
 describe('onboard page — article-length target and its seed (ENG-317 U2)', () => {
   it('recomputes the seed from the sample lens and reports it AGREES with the stored value (AE1)', async () => {
