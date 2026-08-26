@@ -11,6 +11,7 @@ import {
   type EditableCarouselElement,
   type EditableCarouselManifest,
 } from './editable-carousel-manifest'
+import { isNativeCarouselDecoration } from './create-carousel-clean-plate'
 
 type Component = ReferenceSlideAnalysis['components'][number]
 
@@ -223,8 +224,13 @@ function fallbackTextBox(field: CarouselEditableSourceField): EditableCarouselBo
   return { x: 0.08, y: 0.17, width: 0.84, height: 0.16 }
 }
 
-function fieldValue(field: CarouselEditableSourceField, slide: CarouselRenderSlide, total: number): string {
-  if (field === 'progress') return `${String(slide.position).padStart(2, '0')} / ${String(total).padStart(2, '0')}`
+function fieldValue(
+  field: CarouselEditableSourceField,
+  slide: CarouselRenderSlide,
+  _total: number,
+  observedProgressText?: string,
+): string {
+  if (field === 'progress') return observedProgressText?.trim() ?? ''
   if (field === 'headline') return slide.headline
   if (field === 'body') return slide.body ?? ''
   if (field === 'eyebrow') return slide.eyebrow ?? ''
@@ -253,7 +259,10 @@ function textElement(params: {
   box: EditableCarouselBox
   input: CarouselRenderInput
 }): EditableCarouselElement | null {
-  const value = fieldValue(params.field, params.slide, params.total)
+  const observedProgress = params.field === 'progress'
+    ? params.components.find((component) => component.text?.trim())?.text
+    : undefined
+  const value = fieldValue(params.field, params.slide, params.total, observedProgress)
   if (!value) return null
   const component = [...params.components].sort((left, right) =>
     right.evidence.confidence - left.evidence.confidence,
@@ -298,8 +307,8 @@ function textElement(params: {
     fontWeight: typography?.weight ?? (params.field === 'headline' ? 700 : 500),
     lineHeight: typography?.lineHeight ?? (params.field === 'headline' ? 1.05 : 1.2),
     align: component?.align ?? 'left',
-    paddingPx: 0,
-    borderRadiusPx: 0,
+    paddingPx: component?.role === 'pill' ? 8 : 0,
+    borderRadiusPx: component?.role === 'pill' ? component.cornerRadiusPx ?? 999 : 0,
     maxLines: component?.lineCount && component.lineCount > 0 ? component.lineCount : undefined,
   }
 }
@@ -361,14 +370,57 @@ export function compilePostRenderEditableManifest(params: {
     })
   }
 
+  const decorativeElements: EditableCarouselElement[] = params.analysis.components.flatMap((component, index) => {
+    if (!isNativeCarouselDecoration(component)) return []
+    if (component.role === 'divider') {
+      return [{
+        id: `slide-${params.slide.position}-divider-${index}`,
+        name: 'Detected divider',
+        type: 'rectangle' as const,
+        box: component.box,
+        zIndex: 20,
+        locked: false,
+        origin: 'detected' as const,
+        confidence: component.evidence.confidence,
+        warnings: [],
+        fill: component.fillColor ?? component.strokeColor ?? params.input.theme.accent,
+        borderRadiusPx: component.cornerRadiusPx ?? 0,
+      }]
+    }
+    if (component.role !== 'pill') return []
+    const isOutline = component.fillMode === 'outline' || Boolean(component.strokeColor && !component.fillColor)
+    return [{
+      id: `slide-${params.slide.position}-pill-${index}`,
+      name: 'Detected pill container',
+      type: 'rectangle' as const,
+      box: component.box,
+      zIndex: 21,
+      locked: false,
+      origin: 'detected' as const,
+      confidence: component.evidence.confidence,
+      warnings: [],
+      ...(isOutline ? {} : { fill: component.fillColor ?? params.input.theme.accent }),
+      ...(isOutline ? {
+        strokeColor: component.strokeColor ?? component.fillColor ?? component.typography?.color ?? params.input.theme.accent,
+        strokeWidthPx: component.strokeWidthPx ?? 2,
+      } : {}),
+      borderRadiusPx: component.cornerRadiusPx ?? 999,
+    }]
+  })
+  elements.push(...decorativeElements)
+
   const fieldOrder: CarouselEditableSourceField[] = [
     'eyebrow', 'dateLabel', 'headline', 'body', 'attribution', 'sourceLine', 'progress',
   ]
   for (const field of fieldOrder) {
-    const value = fieldValue(field, params.slide, params.total)
-    if (!value) continue
     const fieldBindings = bindings.filter((binding) => binding.sourceField === field)
     const components = fieldBindings.map((binding) => params.analysis.components[binding.componentIndex]).filter(Boolean)
+    if (field === 'progress' && components.length === 0) continue
+    const observedProgress = field === 'progress'
+      ? components.find((component) => component.text?.trim())?.text
+      : undefined
+    const value = fieldValue(field, params.slide, params.total, observedProgress)
+    if (!value) continue
     const required = field === 'headline' || (field === 'body' && Boolean(params.slide.body))
     if (components.length === 0 && required) {
       reasonCodes.add(`required_${field}_geometry_missing`)

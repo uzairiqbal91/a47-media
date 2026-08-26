@@ -113,6 +113,9 @@ const referenceComponentSchema = z.object({
     })).max(6).default([]).catch([]),
   }).optional().catch(undefined),
   fillColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  fillMode: z.enum(['solid', 'outline']).optional(),
+  strokeColor: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
+  strokeWidthPx: z.number().min(0).max(32).optional(),
   opacity: z.number().min(0).max(1).optional(),
   cornerRadiusPx: z.number().min(0).max(160).optional(),
   gradientDirection: z.enum(['top_to_bottom', 'bottom_to_top']).optional(),
@@ -854,6 +857,9 @@ Return one JSON object in exactly this schema:
       "relations": [{"type": "depicts|identifies|has_title|title_of|belongs_to|qualifies|date_of|time_of|location_of|calls_to_action_for|attributed_to", "targetComponentId": "another_component_id"}]
     },
     "fillColor": "#c33436",
+    "fillMode": "solid|outline",
+    "strokeColor": "#c33436",
+    "strokeWidthPx": 2,
     "opacity": 0.55,
     "cornerRadiusPx": 4,
     "gradientDirection": "top_to_bottom|bottom_to_top",
@@ -894,7 +900,7 @@ Detect semantic components and their normalized boxes (0..1 relative to the full
 invent text blocks. If the slide is only a photograph, return image_only with one media component.
 Distinguish charts/figures, screenshots/documents, logos, pills, dividers and progress dots. Omit
 text-only properties from non-text components. A visible date label must be a pill component with
-semantic date_badge, its exact box, fillColor, text typography, locale, and dateFormat. A coloured
+semantic date_badge, its exact box, fillMode, fillColor or strokeColor/strokeWidthPx, text typography, locale, and dateFormat. A coloured
 or dark translucent layer over a photograph must be a gradient or decoration component with
 semantic photo_overlay, its exact box, fillColor, opacity, and gradientDirection. Do not merge a
 photo overlay with a separate lower text panel. Text components must say whether pixels contain

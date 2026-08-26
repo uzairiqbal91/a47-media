@@ -34,6 +34,27 @@ const document = parseEditableCarouselDocument({
 })
 
 describe('exportEditableCarouselPptx', () => {
+  it('writes an outlined native shape for Canva imports', async () => {
+    const outlined = parseEditableCarouselDocument({
+      ...document,
+      slides: [{
+        ...document.slides[0],
+        elements: [{
+          id: 'pill', name: 'Date pill', type: 'rectangle',
+          box: { x: 0.08, y: 0.08, width: 0.28, height: 0.055 }, zIndex: 1,
+          locked: false, origin: 'detected', warnings: [], strokeColor: '#e6bd32',
+          strokeWidthPx: 3, borderRadiusPx: 28,
+        }],
+      }],
+    })
+    const buffer = await exportEditableCarouselPptx({ document: outlined, resolveAsset: async () => image })
+    const zip = await JSZip.loadAsync(buffer)
+    const xml = await zip.file('ppt/slides/slide1.xml')!.async('string')
+    expect(xml).toContain('E6BD32')
+    expect(xml).toContain('Date pill')
+    expect(xml).toMatch(/<a:gd name="adj" fmla="val \d+"\/>/)
+  })
+
   it('preserves an alpha-matted Primary media layer in the embedded PPTX asset', async () => {
     const alphaPng = await sharp({ create: { width: 100, height: 100, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
       .composite([{ input: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><circle cx="50" cy="50" r="40" fill="#1769d2"/></svg>') }])

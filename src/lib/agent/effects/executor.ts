@@ -780,6 +780,15 @@ export async function executeAgentEffectCommand(
     operationKey: command.operationKey,
     operationPlan: registration.operationKeys,
     priorOperationKeys: registration.operationKeys.slice(0, operationIndex),
+    // Whole-slide carousel rendering may legitimately occupy nearly the full 300-second tool
+    // window. Its old 120-second effect lease could expire after the draft was saved but before the
+    // render checkpoint settled, turning partial success into an indeterminate effect and inviting
+    // a duplicate full-pipeline call. Keep the wider lease strictly on this one carousel operation.
+    ...(command.toolName === 'generate_full_pipeline'
+      && command.operationKey === 'render-carousel'
+      && args.modality === 'carousel'
+      ? { leaseSeconds: 330 }
+      : {}),
   }
   let claim
   try {

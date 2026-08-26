@@ -557,6 +557,40 @@ async function runCheckpointed(
   }
 }
 
+function boundedCarouselSlideCount(raw: unknown): number {
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0) return 0
+  return Math.min(value, 30)
+}
+
+function failedCarouselRenderAfterDraft(params: {
+  runId: string
+  contentOutputId: string
+  error: unknown
+  expectedCount: unknown
+}): ArtifactOperationOutput {
+  const message = params.error instanceof Error ? params.error.message : String(params.error)
+  console.error('[content effect] carousel render threw after the draft was saved', {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    errorName: params.error instanceof Error ? params.error.name : 'UnknownError',
+    message,
+    stack: params.error instanceof Error ? params.error.stack : undefined,
+  })
+  return {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    skipped: true,
+    qa: {
+      status: 'failed',
+      renderedCount: 0,
+      expectedCount: boundedCarouselSlideCount(params.expectedCount),
+      reasonCodes: ['render_failed'],
+      safeSummary: `Carousel content was saved, but its image render failed (${message.slice(0, 180)}). Do NOT call generate_full_pipeline again; the draft is in the feed. Retry rendering from the saved draft.`,
+    },
+  }
+}
+
 function normalizeModality(args: Record<string, unknown>): string {
   const raw = stringArg(args, 'modality') || stringArg(args, 'format')
   return raw.toLowerCase() === 'infographic' ? 'image' : raw.toLowerCase()
@@ -912,13 +946,29 @@ export function createContentEffectHandlers(
       case 'render-carousel': {
         const generated = await context.effects.getPriorCheckpoint('generate-content')
         return await runCheckpointed(context, {
-          run: async () => await capabilities.renderCarousel({
-            runId: requirePrior(generated, 'runId'),
-            publisherId: context.actorUserId,
-            client,
-            contentOutputId: requirePrior(generated, 'contentOutputId'),
-            context,
-          }),
+          run: async () => {
+            const runId = requirePrior(generated, 'runId')
+            const contentOutputId = requirePrior(generated, 'contentOutputId')
+            try {
+              return await capabilities.renderCarousel({
+                runId,
+                publisherId: context.actorUserId,
+                client,
+                contentOutputId,
+                context,
+              })
+            } catch (error) {
+              // The draft already exists at this stage. Settle this carousel-only operation as a
+              // failed render checkpoint so the agent can recover from the saved output instead of
+              // retrying the full pipeline and creating a duplicate draft.
+              return failedCarouselRenderAfterDraft({
+                runId,
+                contentOutputId,
+                error,
+                expectedCount: context.command.args.target_slides,
+              })
+            }
+          },
         })
       }
       case 'synthesize-audio': {
@@ -1087,7 +1137,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...input,
           isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
         })
-        if ('artifactId' in result && result.qa) {
+        if (result.qa) {
           await appendTaskEvent({
             taskId: input.context.task.id,
             workspaceId: input.context.workspaceId,

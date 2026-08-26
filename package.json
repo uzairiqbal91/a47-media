@@ -21,6 +21,7 @@
     "preview:crons": "tsx scripts/drive-preview-crons.ts",
     "eval:agent-video-routing": "node --import tsx scripts/evaluate-agent-video-routing.ts",
     "eval:agent-media-routing": "node --import tsx scripts/evaluate-agent-media-routing.ts",
+    "eval:carousel-references": "node --env-file=.env.local --import tsx scripts/audit-carousel-reference-matrix.ts",
     "test:routing-eval": "vitest run src/lib/agent/routing",
     "fonts:catalog:dry-run": "tsx scripts/seed-system-font-catalog.ts",
     "fonts:catalog:apply": "tsx scripts/seed-system-font-catalog.ts --apply",
