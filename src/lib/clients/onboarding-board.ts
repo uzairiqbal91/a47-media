@@ -76,7 +76,13 @@ export interface BoardRow {
   detail: string | null
   /** When a `working` row started. The client flips it to `failed` past the timeout (R8). */
   startedAt: string | null
-  /** Whether the operator can press retry. False for `needs_input` — see AE9. */
+  /**
+   * Whether the operator can start or re-start this row.
+   *
+   * False for `needs_input` (AE9: retrying reproduces the same gaps) and for anything already
+   * terminal-and-successful. True for a failure a retry could fix, AND for a `queued` source that
+   * nothing is going to start on its own.
+   */
   retryable: boolean
 }
 
@@ -200,7 +206,15 @@ function ingestRow(
       })
     }
     if (hasSource === null) return unknownRow(id)
-    return row(id, 'queued')
+    // A source on file with NO run is not "about to start" — nothing is going to start it. The
+    // intake kicks these from the browser, so a failed brand-kit lookup, a navigation away
+    // mid-request, or a refusal before the run row was inserted all land here. Left as plain
+    // `queued` it had no button, `anyInFlight` stayed true so the board polled forever, and
+    // `complete` could never become true — a permanent, silent block on going live.
+    return row(id, 'queued', {
+      detail: 'Not started yet. Start it when you are ready.',
+      retryable: true,
+    })
   }
 
   if (latest.status === 'completed') return row(id, 'done')

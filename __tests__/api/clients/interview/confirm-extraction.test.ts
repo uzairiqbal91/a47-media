@@ -85,17 +85,37 @@ describe('POST confirm-extraction', () => {
     })
   })
 
-  it('marks every confirmed section AI-sourced — it came out of the transcript', async () => {
-    await POST(req({ interview_id: INTERVIEW, captured_answers: SIX_ANSWERS }), PARAMS)
+  it('marks only the sections the operator left ALONE as the model\'s words', async () => {
+    // The confirm screen renders every section in an editable box and asks the operator to correct
+    // anything that sounds wrong. Recording a hand-typed answer as AI-authored is what makes the
+    // provenance flag worthless — and this route bypasses the PATCH server-diff that would
+    // otherwise notice the override.
+    await POST(
+      req({
+        interview_id: INTERVIEW,
+        captured_answers: SIX_ANSWERS,
+        unedited_sections: ['brand_voice', 'target_audience'],
+      }),
+      PARAMS,
+    )
 
     expect(vi.mocked(updateInterview).mock.calls[0][1].field_origin_flags).toEqual({
       brand_voice: true,
       target_audience: true,
-      topics_covered: true,
-      tone_style: true,
-      editorial_perspective: true,
-      content_goals: true,
+      topics_covered: false,
+      tone_style: false,
+      editorial_perspective: false,
+      content_goals: false,
     })
+  })
+
+  it('records EVERY section as the operator\'s when the caller vouches for none', async () => {
+    // Fail-closed in the direction that matters: understating what the model wrote is recoverable,
+    // overstating it puts a person's name on the model's words.
+    await POST(req({ interview_id: INTERVIEW, captured_answers: SIX_ANSWERS }), PARAMS)
+
+    const flags = vi.mocked(updateInterview).mock.calls[0][1].field_origin_flags ?? {}
+    expect(Object.values(flags).every((v) => v === false)).toBe(true)
   })
 
   it('confirms and enqueues even when the extraction filled only five sections', async () => {

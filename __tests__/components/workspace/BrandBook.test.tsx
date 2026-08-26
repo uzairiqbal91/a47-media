@@ -76,13 +76,14 @@ function makeData(overrides: Partial<BrandBookData> = {}): BrandBookData {
       markdown: '# Brand Voice\n\nWarm and direct.',
       isDefinitive: true,
     },
-    clientConfirmation: null,
+    clientConfirmation: { ok: true, confirmation: null },
     guidelineVersion: null,
     rulesReview: {
       guideline: { kind: 'reviewed_current' },
       writingRules: { kind: 'confirmed_current' },
     },
-    writerConstraints: { confirmed: null, suggestion: {} as never, applied: null },
+    writerConstraints: { ok: true, confirmed: null, suggestion: {} as never, suggestedFields: [] },
+    appliedConstraints: null,
     visualIdentity: null,
     ...overrides,
   }

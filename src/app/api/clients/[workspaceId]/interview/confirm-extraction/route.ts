@@ -31,6 +31,13 @@ import { INTERVIEW_SECTION_KEYS } from '@/lib/clients/interview-sections'
  * Every keystroke-debounced save goes through it, and a chain trigger hanging off a field the
  * client sets would fire on edits that are not a confirmation at all.
  *
+ * `unedited_sections` names the sections the operator left exactly as the extraction wrote them.
+ * Those are recorded as AI-authored; everything else is recorded as the operator's, because the
+ * confirm screen invites them to correct it and this route bypasses the PATCH server-diff that
+ * normally notices an override. Omitting the field records every section as human-authored, which
+ * is the safe direction: claiming a person's words came from a model is the failure that makes the
+ * provenance flag worth nothing.
+ *
  * This route does NOT judge completeness. An extraction that filled five of six sections still
  * confirms and still enqueues; the Q&A step is the single place that decides an interview is
  * incomplete, and it parks the board row as `needs_input` naming the sections (R8, AE9). Deciding
@@ -69,6 +76,8 @@ export async function POST(req: NextRequest, { params }: Params) {
     interview_id?: unknown
     captured_answers?: unknown
     additional_notes?: unknown
+    /** Sections the caller left EXACTLY as the extraction produced them. See the flag note below. */
+    unedited_sections?: unknown
   }
 
   if (typeof body.interview_id !== 'string' || body.interview_id.length === 0) {
@@ -91,6 +100,12 @@ export async function POST(req: NextRequest, { params }: Params) {
     additionalNotes = body.additional_notes
   }
 
+  const extractedKeys = new Set(
+    Array.isArray(body.unedited_sections)
+      ? body.unedited_sections.filter((k): k is string => typeof k === 'string')
+      : [],
+  )
+
   const interview = await getCurrentInterview(session.client, workspaceId)
   if (!interview) {
     return NextResponse.json({ error: 'No interview found' }, { status: 404 })
@@ -106,12 +121,20 @@ export async function POST(req: NextRequest, { params }: Params) {
 
   let updated = interview
   if (answers.value !== undefined) {
-    // Everything supplied here came out of the transcript, so it is AI-sourced by definition. The
-    // PATCH route's server-diff exists to flip that flag back when a human overrides a value; this
-    // route is the other side of that record.
+    // ─── Which sections are AI-AUTHORED, and which the operator wrote ───
+    //
+    // The confirm screen renders every section in an editable box and asks the operator to
+    // "correct anything that does not sound right". So "everything here came out of the transcript"
+    // was false the moment anyone took that instruction: a hand-typed answer was being stored with
+    // the AI-authored flag, and this route bypasses the PATCH server-diff that normally clears it.
+    //
+    // The caller states which sections it did NOT touch; anything it edited, or anything it does
+    // not vouch for, is recorded as human-authored. Fail-closed in the direction that matters —
+    // mislabelling a person's words as the model's is what makes provenance worthless.
     const flags: Record<string, boolean> = {}
     for (const key of Object.keys(answers.value)) {
-      if ((INTERVIEW_SECTION_KEYS as readonly string[]).includes(key)) flags[key] = true
+      if (!(INTERVIEW_SECTION_KEYS as readonly string[]).includes(key)) continue
+      flags[key] = extractedKeys.has(key)
     }
 
     updated = await updateInterview(session.client, {

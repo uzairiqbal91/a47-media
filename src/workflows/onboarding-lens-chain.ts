@@ -8,6 +8,7 @@ import { generateMasterLensForClient } from '@/lib/clients/master-lens-generator
 import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
 import { getCurrentInterview } from '@/lib/clients/interview-persistence'
 import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
+import { enqueueGuidelineRegen } from '@/lib/clients/enqueue-guideline-regen'
 import {
   completeChainStep,
   failChainStep,
@@ -16,6 +17,7 @@ import {
   type OnboardingChainStep,
 } from '@/lib/clients/onboarding-chain-runs'
 import { listInterviewSections } from '@/lib/clients/interview-sections'
+import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-name'
 
 /**
  * ENG-421 U2 (R10, R11, R29; KTD1) — the onboarding generation chain, off the browser's clock.
@@ -34,7 +36,8 @@ import { listInterviewSections } from '@/lib/clients/interview-sections'
  *
  *   `sample_lens`         intake submit → sample voice → interview questions
  *   ── the operator holds the interview call and pastes the transcript ──
- *   `master_lens`         extraction confirmed → Q&A lens → Master Lens
+ *   `master_lens`         extraction confirmed → Q&A lens → Master Lens → the rulebook built
+ *                         from it (R14), so the board can complete and the receipt can render
  *
  * Every step re-reads its inputs by id rather than receiving them in the workflow input. A
  * workflow input is serialised and stored per run, and a lens document is large; more importantly
@@ -302,6 +305,13 @@ async function masterLensStep(input: OnboardingLensChainInput): Promise<void> {
   const captured = (interview.captured_answers ?? {}) as Record<string, unknown>
   const sampleCount = typeof captured.sample_count === 'number' ? captured.sample_count : 0
 
+  // The route this step replaced resolved the account manager's display name and rendered it in the
+  // lens's metadata footer. Hardcoding null here silently dropped that attribution from every
+  // chain-generated lens — which, now that the chain is the primary path, is every lens.
+  const amName = workspace.am_user_id
+    ? await resolvePublisherDisplayName(client, workspace.am_user_id)
+    : null
+
   await runStep(
     client,
     {
@@ -319,7 +329,7 @@ async function masterLensStep(input: OnboardingLensChainInput): Promise<void> {
           publication_name: workspace.name,
           editorial_owner_name: workspace.editorial_owner_name ?? null,
           interview_date: workspace.interview_date ?? null,
-          am_name: null,
+          am_name: amName,
           sample_count: sampleCount,
           primary_beats: workspace.primary_beats ?? [],
           next_refresh_due: workspace.next_refresh_due ?? null,
@@ -348,6 +358,25 @@ async function masterLensStep(input: OnboardingLensChainInput): Promise<void> {
         lensId: result.lensId,
         lensVersionId: result.versionId,
         trigger: 'auto',
+      })
+
+      // ─── R14: the rulebook is built from the FIRST Master Lens, not only from later saves ───
+      //
+      // Without this the happy path dead-ends. R14 says the guideline generates automatically
+      // "after the first master lens save", and during onboarding there is no save — the chain
+      // GENERATES the lens. So `guideline_regen_runs` stayed empty, the board's rulebook row sat at
+      // `queued` forever, `complete` never became true, the receipt never rendered, and the receipt
+      // is the only thing that takes a workspace live. A fresh client could not be onboarded at all.
+      //
+      // `savedFromLiveWorkspace: false` is a statement of fact, not a default: this branch only
+      // runs during onboarding, and a workspace that is not live must not be promoted by a
+      // regeneration (R29). The receipt promotes.
+      await enqueueGuidelineRegen({
+        workspaceId: input.workspaceId,
+        lensId: result.lensId,
+        versionId: result.versionId,
+        savedByUserId: input.actorUserId,
+        savedFromLiveWorkspace: false,
       })
 
       return { outcome: 'completed' as const }

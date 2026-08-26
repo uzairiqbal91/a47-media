@@ -4,9 +4,12 @@ import { getCurrentLensVersion, getMasterLensMarkdown } from './lens-persistence
 import { getCurrentGuidelineVersion } from './editorial-guideline-persistence'
 import { getCurrentInterview } from './interview-persistence'
 import { loadComplianceConfig } from './compliance-config'
-import { resolveWriterConstraints } from './lens-writer-constraints'
+import { prefillFromExtraction, resolveWriterConstraints } from './lens-writer-constraints'
+import { deriveConstraintsFromLens } from '@/lib/lens/writer-constraints'
+import { countableLimitsFromGuideline } from './guideline-countable-limits'
 import { resolveApprovedLensVersion, findWorkspaceMasterLensId } from '@/lib/lens/approved-lens'
 import { CONTENT_LANGUAGE_NAMES } from '@/lib/i18n/content-languages'
+import { INTERVIEW_SECTION_KEYS } from './interview-sections'
 
 /**
  * ENG-421 U7 (R18, R20) — what the receipt says A47 knows about a client.
@@ -43,11 +46,13 @@ export async function buildReceiptSummary(
 
   const items: ReceiptSummaryItem[] = []
 
+  const masterLensMarkdown = masterLens
+    ? getMasterLensMarkdown({ lens_type: 'master', json_payload: masterLens.jsonPayload })
+    : null
+
   items.push({
     label: 'Their voice',
-    value: masterLens
-      ? summariseVoice(getMasterLensMarkdown(masterLens.jsonPayload as never))
-      : 'Not built yet.',
+    value: masterLensMarkdown ? summariseVoice(masterLensMarkdown) : 'Not built yet.',
   })
 
   items.push({
@@ -57,7 +62,10 @@ export async function buildReceiptSummary(
       : 'Not written yet.',
   })
 
-  items.push({ label: 'Writing limits', value: await summariseWritingLimits(client, workspaceId) })
+  items.push({
+    label: 'Writing limits',
+    value: await summariseWritingLimits(client, workspaceId, masterLensMarkdown, guideline),
+  })
 
   items.push({
     label: 'Languages',
@@ -128,9 +136,25 @@ function summariseVoice(markdown: string | null): string {
   return firstProse.length > 220 ? `${firstProse.slice(0, 217)}…` : firstProse
 }
 
+/**
+ * The writing limits — and, before anyone has agreed to them, THE NUMBERS THE CLICK WILL AGREE TO.
+ *
+ * ─── Why the suggestion is on the receipt at all ───
+ *
+ * The receipt's apply writes a writing-limits attestation under the clicker's name (R16). Those
+ * values are derived from a regex over the lens, which this codebase documents as wrong on 24 of 45
+ * realistic lines — and enforcement is live on every workspace. Asking someone to vouch for numbers
+ * the screen never showed them is exactly the "never hold a client to a rule it never agreed to"
+ * failure, with a human's name attached to it.
+ *
+ * So the pre-agreement line states the numbers, and says plainly that applying agrees to them. An
+ * operator who disagrees can change them in the writing-limits card before clicking.
+ */
 async function summariseWritingLimits(
   client: SupabaseClient,
   workspaceId: string,
+  masterLensMarkdown: string | null,
+  guideline: unknown,
 ): Promise<string> {
   try {
     const lensRef = await findWorkspaceMasterLensId(client, workspaceId)
@@ -140,22 +164,48 @@ async function summariseWritingLimits(
       resolution.outcome === 'definitive' || resolution.outcome === 'newest_current'
         ? resolution.version
         : null
-    if (!version) {
-      // Before promotion there is no in-force version, so the honest answer is what WILL be in
-      // force, which is the house default.
-      return 'Not agreed yet — house defaults, which forbid nothing.'
+
+    if (version) {
+      const resolved = resolveWriterConstraints(version)
+      if (resolved.provenance === 'confirmed') {
+        const band = resolved.articleLength
+        const length = band ? `${band.min}–${band.max} words` : 'no stated length'
+        return `${length}, sentences up to ${resolved.constraints.maxSentenceWords} words, paragraphs up to ${resolved.constraints.maxParagraphSentences} sentences.`
+      }
     }
 
-    const resolved = resolveWriterConstraints(version)
-    if (resolved.provenance !== 'confirmed') {
-      return 'Not agreed yet — house defaults, which forbid nothing.'
-    }
-    const band = resolved.articleLength
-    const length = band ? `${band.min}–${band.max} words` : 'no stated length'
-    return `${length}, sentences up to ${resolved.constraints.maxSentenceWords} words, paragraphs up to ${resolved.constraints.maxParagraphSentences} sentences.`
+    return proposedLimits(masterLensMarkdown, guideline)
   } catch {
     return 'We could not read the writing limits just now.'
   }
+}
+
+/** What applying would record. The same derivation the receipt route performs on the click. */
+function proposedLimits(masterLensMarkdown: string | null, guideline: unknown): string {
+  if (!masterLensMarkdown) return 'Not agreed yet — house defaults, which forbid nothing.'
+
+  const statedLimits = guideline
+    ? countableLimitsFromGuideline(
+        (guideline as { rendered_markdown?: string | null }).rendered_markdown ?? '',
+      )
+    : null
+  const values = prefillFromExtraction(deriveConstraintsFromLens(masterLensMarkdown), statedLimits)
+
+  const band =
+    values.articleMinWords != null && values.articleMaxWords != null
+      ? `${values.articleMinWords}–${values.articleMaxWords} words`
+      : 'no stated length'
+  const bans = [
+    values.forbidBodyQuestions ? 'no questions in the body' : null,
+    values.forbidBodyExclamations ? 'no exclamations' : null,
+  ].filter(Boolean)
+
+  return (
+    `Applying agrees to: ${band}, sentences up to ${values.maxSentenceWords} words, `
+    + `paragraphs up to ${values.maxParagraphSentences} sentences`
+    + (bans.length ? `, ${bans.join(', ')}` : '')
+    + '. Change them in the writing-limits card first if any of that is wrong.'
+  )
 }
 
 function summariseLanguages(menu: string[] | null, main: string | null): string {
@@ -166,11 +216,19 @@ function summariseLanguages(menu: string[] | null, main: string | null): string 
   return `${names.join(', ')}${mainName ? ` — ${mainName} for anything written automatically` : ''}.`
 }
 
+/**
+ * How many of the SIX sections have an answer.
+ *
+ * Filtered on the section list, not on `Object.values`: `captured_answers` also holds
+ * `additional_notes` (and anything else a caller writes), so counting every string key read
+ * "6 of 6" with five sections and a note filled — and "7 of 6" with all six. The board's transcript
+ * row already does this correctly; this is the same list.
+ */
 function interviewAnswerCount(
   interview: { captured_answers?: Record<string, unknown> | null } | null,
 ): number {
-  const answers = interview?.captured_answers ?? {}
-  return Object.values(answers).filter(
-    (v) => typeof v === 'string' && v.trim().length > 0,
+  const answers = (interview?.captured_answers ?? {}) as Record<string, unknown>
+  return INTERVIEW_SECTION_KEYS.filter(
+    (key) => typeof answers[key] === 'string' && (answers[key] as string).trim().length > 0,
   ).length
 }

@@ -58,6 +58,28 @@ vi.mock('@/lib/clients/brand-research-engine', () => ({
   })),
 }))
 // Run the locked body inline — the lock itself is exercised by its own unit tests.
+// ENG-421 U11 — the Refresh's precondition is a promoted LENS (leg 1 rebuilds the guideline), and
+// leg 1 itself is its own unit. Both stubbed so this file stays about the MERGE outcome.
+vi.mock('@/lib/lens/approved-lens', () => ({
+  findWorkspaceMasterLensId: vi.fn(async () => ({ ok: true, lensId: 'lens-1' })),
+  resolveApprovedLensVersion: vi.fn(async () => ({
+    outcome: 'definitive',
+    version: { id: 'lv-1', lens_type: 'master', json_payload: { master_lens_md: '# Lens' } },
+  })),
+}))
+vi.mock('@/lib/clients/guideline-regeneration', () => ({
+  regenerateEditorialGuideline: vi.fn(async () => ({
+    status: 'ok',
+    guidelineId: 'g-1',
+    versionId: 'gv-2',
+    versionNumber: 2,
+    payload: { sections: {} },
+    carriedFields: [],
+  })),
+}))
+vi.mock('@/lib/clients/lens-persistence', () => ({
+  getMasterLensMarkdown: vi.fn(() => '# Lens'),
+}))
 vi.mock('@/lib/api/advisory-lock', () => ({
   hashLockKey: (s: string) => s,
   withAdvisoryLock: vi.fn(async (_c: unknown, _k: unknown, fn: () => Promise<unknown>) => ({

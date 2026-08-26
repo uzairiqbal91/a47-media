@@ -9,6 +9,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 
+// The board now defaults its own retry handler (a prop no host can forget), and that handler uses
+// the router. Stubbed here so this file stays about the board's states rather than about routing.
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }))
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+
 import { OnboardingBoard, withTimeouts } from '@/components/mission-control/OnboardingBoard'
 import { BOARD_WORKING_TIMEOUT_MS, type BoardRow } from '@/lib/clients/onboarding-board'
 import type { RulesReviewState } from '@/lib/clients/rules-review-state'

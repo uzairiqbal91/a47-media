@@ -52,6 +52,7 @@ export function OnboardingTranscriptStep({
   const [extracting, setExtracting] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [extracted, setExtracted] = useState(Boolean(initialAnswers && Object.keys(initialAnswers).length > 0))
+  const [extractedSnapshot, setExtractedSnapshot] = useState<Answers>({})
 
   const handleExtract = useCallback(async () => {
     if (!interviewId) return
@@ -72,7 +73,12 @@ export function OnboardingTranscriptStep({
       }
       // MERGED over what is already there, not replacing it: an operator who typed an answer by
       // hand before pasting a transcript must not lose it to a section the extraction left blank.
-      setAnswers((prev) => ({ ...prev, ...(body.extracted_answers ?? {}) }))
+      const extracted = body.extracted_answers ?? {}
+      setAnswers((prev) => ({ ...prev, ...extracted }))
+      // Remembered VERBATIM so the confirm can say which sections are still the model's words.
+      // Every box below is editable, so "it came from the transcript" stops being true the moment
+      // the operator does what the screen asks and corrects one.
+      setExtractedSnapshot(extracted)
       setExtracted(true)
     } catch {
       toast.error('Could not read that transcript.')
@@ -88,7 +94,14 @@ export function OnboardingTranscriptStep({
       const res = await fetch(`/api/clients/${workspaceId}/interview/confirm-extraction`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ interview_id: interviewId, captured_answers: answers }),
+        body: JSON.stringify({
+          interview_id: interviewId,
+          captured_answers: answers,
+          // Only the sections still identical to what the extraction produced are the model's.
+          unedited_sections: Object.keys(answers).filter(
+            (key) => extractedSnapshot[key] !== undefined && extractedSnapshot[key] === answers[key],
+          ),
+        }),
       })
       const body = (await res.json().catch(() => ({}))) as {
         error?: string
@@ -109,7 +122,7 @@ export function OnboardingTranscriptStep({
     } finally {
       setConfirming(false)
     }
-  }, [workspaceId, interviewId, answers, router])
+  }, [workspaceId, interviewId, answers, extractedSnapshot, router])
 
   if (!interviewId) {
     return (

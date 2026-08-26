@@ -307,6 +307,55 @@ describe('a burst of saves coalesces (KTD4)', () => {
     expect(rows.map((r) => r.lens_version_id)).toEqual([V1, V9])
   })
 
+  it('takes the slot when the run it collided with finished in the same instant', async () => {
+    // The race the flag alone does not close: if the in-flight run closed between our 23505 and the
+    // `rerun_requested` UPDATE, zero rows matched — the flag landed nowhere, nothing was left to act
+    // on it, and reporting `coalesced` dropped the regeneration silently. No run row, no reaper
+    // work, and a board showing the PREVIOUS run as `completed`.
+    //
+    // Simulated by a row that is `running` for the insert's uniqueness check and `completed` by the
+    // time the flag update runs.
+    const stale: RegenRow = {
+      id: 'regen-stale',
+      client_workspace_id: WS,
+      lens_version_id: V1,
+      status: 'running',
+      failure_reason: null,
+      rerun_requested: false,
+      finished_at: null,
+    }
+    rows.push(stale)
+    let firstInsertSeen = false
+    const clientRef = fakeClient as unknown as { from: (t: string) => Record<string, unknown> }
+    const realFrom = clientRef.from
+    clientRef.from = (table: string) => {
+      const builder = realFrom.call(clientRef, table)
+      if (table === 'guideline_regen_runs') {
+        const insert = builder.insert as (p: Record<string, unknown>) => unknown
+        builder.insert = (payload: Record<string, unknown>) => {
+          const result = insert(payload)
+          if (!firstInsertSeen) {
+            firstInsertSeen = true
+            // It finished the moment after we collided with it.
+            stale.status = 'completed'
+          }
+          return result
+        }
+      }
+      return builder
+    }
+
+    try {
+      await run({ versionId: V9 })
+    } finally {
+      clientRef.from = realFrom
+    }
+
+    // The regeneration happened rather than being dropped on the floor.
+    expect(regenerateEditorialGuideline).toHaveBeenCalledTimes(1)
+    expect(rows.some((r) => r.id !== 'regen-stale' && r.status === 'completed')).toBe(true)
+  })
+
   it('a coalesced save does no regeneration of its own', async () => {
     rows.push({
       id: 'regen-existing',

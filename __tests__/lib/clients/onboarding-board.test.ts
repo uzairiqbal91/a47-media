@@ -160,6 +160,19 @@ describe('R2 — a source the intake left blank is terminal, not a doomed fetch'
     expect(row.detail).toContain('does not have one')
   })
 
+  it('a source ON FILE with no run is startable, not a permanent dead end', async () => {
+    // The intake kicks these from the browser, so a failed brand-kit lookup, a navigation away
+    // mid-request, or a refusal before the run row landed all leave this state. Left as a plain
+    // `queued` it had no button, the board polled forever, and `complete` could never become true.
+    const board = await resolveOnboardingBoard(
+      makeClient({ websiteUrl: 'https://client.example', ingestRuns: [] }),
+      WS,
+    )
+
+    expect(rowOf(board, 'website')).toMatchObject({ state: 'queued', retryable: true })
+    expect(rowOf(board, 'website').detail).toContain('Not started yet')
+  })
+
   it('counts not_applicable as complete — a client with no site still reaches the receipt', async () => {
     getCurrentLensVersion.mockResolvedValue({ versionId: 'v-1' })
     getCurrentInterview.mockResolvedValue({

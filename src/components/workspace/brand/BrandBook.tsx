@@ -107,7 +107,9 @@ export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookPr
               lensId={data.masterLens.lensId}
               currentVersionId={data.masterLens.versionId}
               currentVersionNumber={data.masterLens.versionNumber}
-              state={{ ok: true, confirmation: data.clientConfirmation }}
+              // The three-way state, passed through. A failed read renders the card's own
+              // read-failed arm rather than an "unconfirmed" one that offers an overwrite.
+              state={data.clientConfirmation}
               isLive={data.live}
             />
 
@@ -158,13 +160,8 @@ export function BrandBook({ data, canEdit, currentUserDisplayName }: BrandBookPr
             lensId={data.masterLens?.lensId ?? null}
             currentVersionId={data.masterLens?.versionId ?? null}
             currentVersionNumber={data.masterLens?.versionNumber ?? null}
-            state={{
-              ok: true,
-              confirmed: data.writerConstraints.confirmed as never,
-              suggestion: data.writerConstraints.suggestion,
-              suggestedFields: [],
-            }}
-            applied={data.writerConstraints.applied}
+            state={data.writerConstraints as never}
+            applied={data.appliedConstraints}
           />
         </div>
 

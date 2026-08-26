@@ -17,9 +17,18 @@ import { PrintableBrandBook } from '@/components/workspace/brand/PrintableBrandB
  * clothes, and giving it a laxer gate than the surface it mirrors is how an export becomes the way
  * around a permission.
  *
- * Unlike the tab, this does NOT require the workspace to be live. A client mid-onboarding has a
- * partial book, and printing it — chapters, empty-state lines and all — is a legitimate thing for
- * an operator to want to take into a meeting.
+ * ─── It inherits the workspace layout's liveness redirect, and that is not an oversight ───
+ *
+ * This route sits under `/w/[workspaceId]`, whose layout bounces any workspace that fails
+ * `isWorkspaceUnlocked` to onboarding. So a client mid-onboarding cannot reach it. An earlier
+ * revision of this docblock claimed the opposite; it was describing an intention, not the code.
+ *
+ * That is the right behaviour for now: a Brand Book printed before the receipt has been read would
+ * be a document about a client nobody has signed off, handed to that client. If printing a partial
+ * book becomes a real need, it needs a route outside this layout — not a weaker gate on this one.
+ *
+ * `live` is still computed and passed, because the Book's own copy differs by it and the print
+ * edition should read the same as the screen it mirrors.
  */
 
 export const dynamic = 'force-dynamic'

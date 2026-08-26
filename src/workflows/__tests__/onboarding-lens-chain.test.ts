@@ -15,6 +15,7 @@ const generateMasterLensForClient = vi.fn()
 const getCurrentLensVersion = vi.fn()
 const getCurrentInterview = vi.fn()
 const enqueueLensReview = vi.fn()
+const enqueueGuidelineRegen = vi.fn()
 
 vi.mock('@/lib/clients/sample-lens-generator', () => ({
   generateSampleLensForClient: (...a: unknown[]) => generateSampleLensForClient(...a),
@@ -36,6 +37,9 @@ vi.mock('@/lib/clients/interview-persistence', () => ({
 }))
 vi.mock('@/lib/clients/enqueue-lens-review', () => ({
   enqueueLensReview: (...a: unknown[]) => enqueueLensReview(...a),
+}))
+vi.mock('@/lib/clients/enqueue-guideline-regen', () => ({
+  enqueueGuidelineRegen: (...a: unknown[]) => enqueueGuidelineRegen(...a),
 }))
 vi.mock('@/lib/supabase/service', () => ({
   createServiceClient: async () => fakeClient,
@@ -194,6 +198,7 @@ beforeEach(() => {
     masterLensMd: '# md',
   })
   enqueueLensReview.mockResolvedValue({ started: true })
+  enqueueGuidelineRegen.mockResolvedValue({ started: true })
 })
 
 describe('the sample-voice stage (R2, R10)', () => {
@@ -249,6 +254,32 @@ describe('the master-lens stage (R11, R29, AE9)', () => {
       lensVersionId: 'v-master',
       trigger: 'auto',
     })
+  })
+
+  it('R14: builds the rulebook from the first Master Lens, so the board can complete', async () => {
+    // The defect this closes was fatal and silent: nothing enqueued a regeneration during
+    // onboarding, so `guideline_regen_runs` stayed empty, the board's rulebook row sat at `queued`
+    // forever, and the receipt — the ONLY thing that takes a workspace live — never rendered. No
+    // fresh client could be onboarded at all.
+    await run('master_lens')
+
+    expect(enqueueGuidelineRegen).toHaveBeenCalledWith({
+      workspaceId: WS,
+      lensId: 'lens-3',
+      versionId: 'v-master',
+      savedByUserId: STAFF,
+      // Not a default: this branch only runs during onboarding, and a regeneration must never
+      // promote a workspace the receipt has not opened (R29).
+      savedFromLiveWorkspace: false,
+    })
+  })
+
+  it('does not build a rulebook from a Master Lens that failed to generate', async () => {
+    generateMasterLensForClient.mockResolvedValue({ status: 'ai_error', message: 'upstream 503' })
+
+    await run('master_lens')
+
+    expect(enqueueGuidelineRegen).not.toHaveBeenCalled()
   })
 
   it('never promotes — go-live belongs to the receipt (R29/KTD3)', async () => {

@@ -63,6 +63,7 @@ const RESEARCH_ERROR_TEXT: Record<string, string> = {
     'the rules were edited while the sweep ran, so the findings were not applied. Refresh again to pick up where it left off.',
   lock_contention: 'another refresh was already in progress.',
   no_guideline: 'this client has no rules to merge into yet.',
+  no_master_lens: 'this client has no voice guide to build rules from yet.',
 }
 
 function researchErrorText(code: string | null | undefined): string {
@@ -177,7 +178,7 @@ export function GuidelineRefreshControl({ workspaceId, onCompleted }: GuidelineR
       }
       if (res.status === 400) {
         const body = await res.json().catch(() => ({}))
-        toast.error(body.detail || 'Generate the rules before refreshing them.')
+        toast.error(body.detail || 'Build this client’s voice guide first.')
         return
       }
       if (!res.ok) {

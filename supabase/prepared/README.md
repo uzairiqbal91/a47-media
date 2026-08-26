@@ -15,10 +15,20 @@ schemas silently diverge from prod (nullable where prod enforces NOT NULL).
 It moves to `supabase/migrations-archive/` only when a later baseline
 recapture absorbs it.
 
-Both ENG-421 scripts are additionally executed against real Postgres by
+Both ENG-421 table scripts are additionally executed against real Postgres by
 `__tests__/integration/onboarding-run-tables.test.ts`, so a syntax error or a
 constraint that does not do what its comment claims fails in CI rather than in
 the operator's SQL Editor.
+
+> **ENG-421 deploy order — apply all three BEFORE the code reaches production.**
+> The board reads `onboarding_chain_runs` and `guideline_regen_runs` on every
+> poll. A missing table makes those reads throw, which the board renders as
+> `unknown` rows — honest, but `unknown` never counts as complete, so the
+> receipt cannot appear and no client can go live. `decline_reason` degrades
+> gracefully (the route falls back to a select without it and logs a pointer to
+> this file), but the other two do not, and cannot: a board that invented a
+> state for a table it could not read would be exactly the dishonesty the board
+> exists to remove.
 
 **This file is the only record of which prepared scripts have been hand-run
 against prod.** Both tables below must therefore stay complete: every file in

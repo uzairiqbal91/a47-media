@@ -26,6 +26,34 @@ export async function startRegenRun(
   client: SupabaseClient,
   params: { workspaceId: string; lensVersionId: string | null; startedByUserId?: string | null },
 ): Promise<StartRegenRunResult> {
+  const first = await tryInsert(client, params)
+  if (first.state !== 'conflict') return first
+
+  const flagged = await requestRerun(client, params.workspaceId)
+  if (!flagged.ok) return { state: 'error', message: flagged.message }
+
+  // ─── The race the flag alone does not close ───
+  //
+  // If the in-flight run FINISHED between our 23505 and that UPDATE, zero rows matched: the flag
+  // landed nowhere, and nothing is left to act on it. Reporting `coalesced` there loses the
+  // regeneration silently — the workflow returns, no run row exists, and the board shows the
+  // previous run as `completed`. The slot is free now, so take it.
+  if (flagged.flagged) return { state: 'coalesced' }
+
+  const second = await tryInsert(client, params)
+  if (second.state !== 'conflict') return second
+
+  // A third run started in that window. It is genuinely in flight, so flagging it is correct and
+  // this time there is something to flag.
+  const reflagged = await requestRerun(client, params.workspaceId)
+  if (!reflagged.ok) return { state: 'error', message: reflagged.message }
+  return { state: 'coalesced' }
+}
+
+async function tryInsert(
+  client: SupabaseClient,
+  params: { workspaceId: string; lensVersionId: string | null; startedByUserId?: string | null },
+): Promise<StartRegenRunResult | { state: 'conflict' }> {
   const inserted = await client
     .from('guideline_regen_runs')
     .insert({
@@ -40,13 +68,8 @@ export async function startRegenRun(
   if (!inserted.error) {
     return { state: 'started', runId: (inserted.data as { id: string }).id }
   }
-  if (inserted.error.code !== UNIQUE_VIOLATION) {
-    return { state: 'error', message: inserted.error.message }
-  }
-
-  const flagged = await requestRerun(client, params.workspaceId)
-  if (!flagged.ok) return { state: 'error', message: flagged.message }
-  return { state: 'coalesced' }
+  if (inserted.error.code === UNIQUE_VIOLATION) return { state: 'conflict' }
+  return { state: 'error', message: inserted.error.message }
 }
 
 /**
@@ -58,16 +81,21 @@ export async function startRegenRun(
 export async function requestRerun(
   client: SupabaseClient,
   workspaceId: string,
-): Promise<{ ok: true } | { ok: false; message: string }> {
-  const { error } = await client
+): Promise<{ ok: true; flagged: boolean } | { ok: false; message: string }> {
+  const { data, error } = await client
     .from('guideline_regen_runs')
     .update({ rerun_requested: true })
     .eq('client_workspace_id', workspaceId)
     .eq('status', 'running')
+    .select('id')
 
-  // A run that finished between the failed insert and this update leaves nothing to flag. That is
-  // not an error: the slot is free, and the caller's own next attempt will take it.
-  return error ? { ok: false, message: error.message } : { ok: true }
+  if (error) return { ok: false, message: error.message }
+
+  // `flagged` is the load-bearing half. A run that finished between the failed insert and this
+  // update leaves NOTHING to act on the flag, and a caller that treats that as "coalesced" drops
+  // the regeneration on the floor. `.select()` is what makes the zero-row case visible — without
+  // it PostgREST returns `{ error: null }` either way.
+  return { ok: true, flagged: (data ?? []).length > 0 }
 }
 
 export async function completeRegenRun(client: SupabaseClient, runId: string): Promise<void> {

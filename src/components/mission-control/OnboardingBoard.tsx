@@ -14,6 +14,7 @@ import {
 
 import { Button } from '@/components/ui/button'
 import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
+import { useBoardRetry } from '@/components/mission-control/useBoardRetry'
 import {
   BOARD_WORKING_TIMEOUT_MS,
   type BoardRow,
@@ -113,7 +114,14 @@ export interface OnboardingBoardProps {
   rulebookSlot?: React.ReactNode
   /** Rendered once every row is terminal — the receipt (R18). */
   receiptSlot?: React.ReactNode
-  /** Retry a robot row. Absent means the row shows its failure without an action. */
+  /**
+   * Override the retry action. Tests pass a spy; production does not pass anything.
+   *
+   * It DEFAULTS to the real handler rather than to nothing. The previous shape made the button
+   * conditional on a prop, and the one production mount omitted it — so every failed row was a dead
+   * end, and since a failed row also keeps the board from completing, one failed step blocked
+   * go-live permanently. A default no host can forget is the fix; a prop is only an override.
+   */
   onRetry?: (rowId: BoardRow['id']) => void | Promise<void>
 }
 
@@ -150,6 +158,8 @@ export function OnboardingBoard({
   receiptSlot,
   onRetry,
 }: OnboardingBoardProps) {
+  const defaultRetry = useBoardRetry(workspaceId)
+  const retry = onRetry ?? defaultRetry
   const [board, setBoard] = useState<BoardState & { rulesReview: RulesReviewState }>(initial)
   const [refreshing, setRefreshing] = useState(false)
   /**
@@ -243,7 +253,7 @@ export function OnboardingBoard({
           <li key={row.id}>
             <BoardRowCard
               row={row}
-              onRetry={onRetry}
+              onRetry={retry}
               onRefresh={handleManualRefresh}
               slot={slotFor(row, {
                 transcriptSlot,
@@ -329,9 +339,14 @@ function BoardRowCard({
       {row.detail && <p className="mt-2.5 font-sans text-sm">{row.detail}</p>}
 
       <div className="mt-3 flex flex-wrap gap-2 empty:mt-0">
-        {row.state === 'failed' && row.retryable && onRetry && (
+        {/*
+          Keyed on `retryable`, not on `failed` (R30's keyboard-operable control, and the fix for a
+          row that nothing was ever going to start): a `queued` source with no run behind it needs
+          the same button, labelled for what it does.
+        */}
+        {row.retryable && onRetry && (
           <Button size="sm" variant="outline" onClick={() => void onRetry(row.id)}>
-            Try again
+            {row.state === 'queued' ? 'Start it' : 'Try again'}
           </Button>
         )}
         {/*

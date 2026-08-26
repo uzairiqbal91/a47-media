@@ -286,10 +286,12 @@ describe('a run that changed nothing says WHY (R17)', () => {
   })
 
   it('never sets a decline reason on a FAILED run — an outage is not an idle tile', async () => {
-    vi.mocked(getCurrentGuidelineVersion)
-      // The POST's precondition read succeeds; the merge's re-read finds nothing.
-      .mockResolvedValueOnce({ id: 'gv-1', version: 3, is_approved: false, json_payload: { sections: {} } } as never)
-      .mockResolvedValue(null as never)
+    // The merge has nowhere to write: the rebuild leg is mocked to succeed but no guideline row is
+    // readable, so the sweep completes and the merge reports `no_guideline` — a failure.
+    //
+    // (The POST no longer reads the guideline as a precondition: ENG-421 U11 keys it on a promoted
+    // LENS, because leg 1 of the Refresh is what BUILDS the guideline.)
+    vi.mocked(getCurrentGuidelineVersion).mockResolvedValue(null as never)
 
     await runRefresh()
 
