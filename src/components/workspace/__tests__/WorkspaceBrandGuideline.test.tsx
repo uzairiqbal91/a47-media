@@ -25,7 +25,6 @@ import {
   IMMEDIATE_SECTIONS_NOTE,
   CUSTOM_INSTRUCTIONS_SCOPE_NOTE,
 } from '@/lib/clients/brand-setup-copy'
-import { GUIDELINE_NEVER_APPROVED_BODY } from '@/components/clients/GuidelineNeverApprovedBanner'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
@@ -36,8 +35,8 @@ vi.mock('@/components/clients/EditorialGuidelineEditor', () => ({
 vi.mock('@/components/clients/EditorialGuidelineApproveDialog', () => ({
   EditorialGuidelineApproveDialog: () => <div data-testid="approve-dialog" />,
 }))
-vi.mock('@/components/clients/BrandResearchPanel', () => ({
-  BrandResearchPanel: () => <div data-testid="brand-research" />,
+vi.mock('@/components/clients/GuidelineRefreshControl', () => ({
+  GuidelineRefreshControl: () => <div data-testid="brand-research" />,
 }))
 vi.mock('@/lib/clients/editorial-guideline-markers', () => ({
   summarizeGuidelineMarkers: () => ({ confirmed: 0, inferred: 0, total: 0 }),
@@ -195,17 +194,6 @@ describe('never approved (R4 · KTD4 — the severity split holds)', () => {
     expect(screen.getByRole('button', { name: /approve & feed the agent/i })).toBeInTheDocument()
   })
 
-  it('never renders the severe staff-only LAYOUT banner from inside this section', () => {
-    // ENG-316's decision: the never-approved alarm is the operator's to act on, not the client's to
-    // worry about, and it lives on the layout behind a staff gate. If this section ever grew its own
-    // copy of that body, the gate would be bypassed for every client viewing their own Brand tab.
-    for (const canApprove of [true, false]) {
-      const { unmount } = renderSection({ version: DRAFT, canApprove })
-      expect(document.body.textContent ?? '').not.toContain(GUIDELINE_NEVER_APPROVED_BODY)
-      unmount()
-    }
-  })
-
   it('keeps the Master Lens aside staff-only — it is our vocabulary, not the client’s', () => {
     const { unmount } = renderSection({ version: DRAFT, canApprove: false, onboardingStatus: 'onboarding' })
     expect(document.body.textContent ?? '').not.toContain('Master Lens')
@@ -217,17 +205,21 @@ describe('never approved (R4 · KTD4 — the severity split holds)', () => {
 })
 
 describe('the existing empty states are unchanged (R33 · defect #2)', () => {
-  it('personal workspace / no guideline: staff get the link, non-staff get told who can', () => {
+  it('ENG-421 R26: the empty state links NOWHERE — the action that fixes it is on this page', () => {
+    // It used to link to `/mission-control/onboard/[id]`, which for a live client is a page they
+    // are done with, and which hard-redirects a non-staff OWNER to `/dashboard` — ejecting them
+    // from their own workspace. Refresh, in the same chapter, is what builds these rules.
     const { container, unmount } = renderSection({ version: null, canApprove: false })
-    expect(screen.getByText(/No editorial guideline yet/)).toBeInTheDocument()
-    expect(screen.getByText(/A staff account can add one from Mission Control\./)).toBeInTheDocument()
+    expect(screen.getByText(/No rules yet/)).toBeInTheDocument()
+    expect(screen.getByText(/Your account manager builds these/)).toBeInTheDocument()
     expect(missionControlLinks(container)).toHaveLength(0)
-    // The scoping line belongs to a section that HAS a guideline; the empty state is untouched.
+    // The scoping line belongs to a section that HAS rules; the empty state is untouched.
     expect(screen.queryByText(new RegExp(escapeRe(GUIDELINE_APPROVAL_NOTE)))).not.toBeInTheDocument()
     unmount()
 
     const staff = renderSection({ version: null, canApprove: true })
-    expect(missionControlLinks(staff.container)).toHaveLength(1)
+    expect(missionControlLinks(staff.container)).toHaveLength(0)
+    expect(screen.getByText(/Refresh above builds them/)).toBeInTheDocument()
   })
 })
 

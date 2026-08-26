@@ -143,6 +143,7 @@ describe('POST brand-kit ingest', () => {
       description: 'Declared by site',
       colors: ['#0f7b6c', '#e8b04b'],
       fonts: ['Sora'],
+      logoUrl: 'https://brand.example/logo.svg',
       tokens: { '--brand-primary': '#0F7B6C' },
       extracted_at: '2026-08-17T00:00:00.000Z',
     }
@@ -266,6 +267,50 @@ describe('POST brand-kit ingest', () => {
     expect(res.status).toBe(404)
     expect(svc.inserts).toHaveLength(0)
     expect(svc.updates).toHaveLength(0)
+  })
+
+  it('persists a null logo when the site declares none, and still completes', async () => {
+    const svc = makeService()
+    serviceMock.mockReturnValue(svc.client)
+    extractWebsiteBrandMock.mockResolvedValue({
+      url: 'https://brand.example',
+      title: 'Brand',
+      description: null,
+      colors: ['#0f7b6c'],
+      fonts: [],
+      logoUrl: null,
+      tokens: {},
+      extracted_at: '2026-08-26T00:00:00.000Z',
+    })
+
+    const res = await POST(request({ sourceType: 'website', sourceRef: 'brand.example' }), { params })
+
+    expect(res.status).toBe(200)
+    const kitUpdate = svc.updates.find((update) => update.table === 'brand_kits')
+    expect((kitUpdate?.payload as { visual_identity: { website_signal: { logoUrl: unknown } } })
+      .visual_identity.website_signal.logoUrl).toBeNull()
+  })
+
+  it('drops a logo URL whose scheme is not http(s) — the site chose that string, we render it', async () => {
+    const svc = makeService()
+    serviceMock.mockReturnValue(svc.client)
+    extractWebsiteBrandMock.mockResolvedValue({
+      url: 'https://brand.example',
+      title: 'Brand',
+      description: null,
+      colors: [],
+      fonts: [],
+      logoUrl: 'javascript:alert(1)',
+      tokens: {},
+      extracted_at: '2026-08-26T00:00:00.000Z',
+    })
+
+    const res = await POST(request({ sourceType: 'website', sourceRef: 'brand.example' }), { params })
+
+    expect(res.status).toBe(200)
+    const kitUpdate = svc.updates.find((update) => update.table === 'brand_kits')
+    expect((kitUpdate?.payload as { visual_identity: { website_signal: { logoUrl: unknown } } })
+      .visual_identity.website_signal.logoUrl).toBeNull()
   })
 
   it('keeps Instagram gated on Apify config', async () => {

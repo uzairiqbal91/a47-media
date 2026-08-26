@@ -464,8 +464,10 @@ export function createAgentToolRegistry(
       description:
         'What this client\'s writer is actually reading right now: every standing input (House Lens, '
         + 'editorial guideline, language settings, custom instructions, desk habits, learned rules), '
-        + 'each with its version, when it was saved, and whether it is LIVE or saved-but-not-reaching-'
-        + 'the-writer. This is the exact data the operator sees in their own "What the writer reads" '
+        + 'each with its version, when it was saved, and whether it is LIVE, saved-but-not-reaching-'
+        + 'the-writer, or REBUILDING (the rules are mid-rebuild after a voice edit, or were built '
+        + 'from an earlier version of the voice — do not tell the operator an edit is live when a '
+        + 'rebuild is still catching up). This is the exact data the operator sees in their own "What the writer reads" '
         + 'panel, so your answer and their screen cannot disagree. Call it whenever the operator asks '
         + 'what you are reading, whether an edit reached you, why a piece came out a certain way, or '
         + 'why their change seems to have done nothing. Takes no arguments.',

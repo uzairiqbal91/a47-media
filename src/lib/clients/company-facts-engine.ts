@@ -75,6 +75,10 @@ Return \`[]\` rather than guessing. Everything you return is shown to a human fo
 
 /** Per-search cost, mirroring the sibling engine's accounting. */
 const SEARCH_COST_USD = 0.005
+/**
+ * Five searches (0.025) plus synthesis still sits well inside this. ENG-421 R17a's fifth query did
+ * NOT require raising it, which is the check worth doing before adding a pass rather than after.
+ */
 export const COMPANY_FACTS_COST_CAP_USD = 0.05
 
 /** How many facts one field may hold from a single run. A wall against a runaway synthesis. */
@@ -198,14 +202,19 @@ export async function runCompanyFactsResearch(params: {
   const name = params.clientName.trim()
   const site = params.websiteUrl?.trim()
 
-  // Four sweeps, one per field, because a single query returns a single kind of page and the four
-  // fields want genuinely different sources: a funding round and a founder biography do not appear
-  // in the same result set.
+  // Five sweeps, because a single query returns a single kind of page and the fields want genuinely
+  // different sources: a funding round and a founder biography do not appear in the same result set.
+  //
+  // The fifth is ENG-421 R17a's client-news pass. It has no field of its own and deliberately so —
+  // a press mention IS a milestone, a launch, a leadership change, and the synthesis already routes
+  // claims to the field they belong in. Giving recent news its own field would have created a
+  // second place for the same fact to live and disagree with itself.
   const queries = [
     site ? `${name} ${site} products services what they offer` : `${name} products services`,
     `${name} founder CEO leadership team executives`,
     `${name} company history founded ownership`,
     `${name} funding round launch award expansion milestone`,
+    `${name} news press announcement latest`,
   ]
 
   let costUsd = 0

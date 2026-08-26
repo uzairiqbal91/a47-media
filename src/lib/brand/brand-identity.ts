@@ -616,8 +616,20 @@ async function readApprovedEditorialGuideline(
   // but it now fires on the RESOLVED row rather than on the absence of one. Left where it was, it
   // would have gone silent on the day liveness shipped, which is the quietest kind of regression:
   // an alert that stops firing looks exactly like a problem that stopped happening.
+  //
+  // ─── ENG-421 U4 / KTD9 narrows it again, and this narrowing is not optional ───
+  //
+  // Under U3 every Master Lens save inserts a fresh, unapproved guideline version. So `!isApproved`
+  // became the STEADY STATE for every actively-maintained client: the alert would fire on every
+  // generation, for every workspace whose operator edits their voice, forever. An alert that fires
+  // for everyone is an alert nobody reads, and it would have buried the one client it exists for.
+  //
+  // What is genuinely worth waking someone for is unchanged: a client whose rules NO HUMAN HAS
+  // EVER reviewed. A client who reviewed last month and has since regenerated has a person in the
+  // loop; that state is the Rules chapter's re-confirm notice (R15), which is on the screen of the
+  // person who can act on it, not an ops row.
   const isApproved = row.is_approved === true
-  if (!isApproved && opts.alertNeverApproved) {
+  if (!isApproved && opts.alertNeverApproved && !(await hasEverBeenApproved(client, id))) {
     await reportGuidelineNeverApproved(client, {
       workspaceId,
       context: {
@@ -632,6 +644,46 @@ async function readApprovedEditorialGuideline(
     outcome: 'resolved',
     guideline: { versionId: row.id, markdown, payload: row.json_payload ?? null },
     state: isApproved ? 'approved' : 'never_approved',
+  }
+}
+
+/**
+ * Has ANY version of this guideline ever been approved?
+ *
+ * Deliberately a question about the version LOG, not about the current row. The current row is
+ * unapproved after every regeneration; the log is what says whether a human has ever been in the
+ * loop at all. Fails CLOSED — a read we could not complete answers "yes, someone has", so a
+ * transient database error cannot manufacture a "nobody has ever reviewed this client" alarm.
+ */
+async function hasEverBeenApproved(client: SupabaseClient, guidelineId: string): Promise<boolean> {
+  // Its own try/catch, and that is not belt-and-braces. This lookup exists ONLY to decide whether
+  // to raise an ops alert; the caller is in the middle of resolving the guideline a writer is about
+  // to be handed. Letting a throw here reach the caller's outer catch would turn "we could not
+  // decide whether to page someone" into "this client has no editorial guideline" — a decoration
+  // taking down the thing it decorates.
+  try {
+    const { data, error } = await client
+      .from('editorial_guideline_versions')
+      .select('id')
+      .eq('editorial_guideline_id', guidelineId)
+      .eq('is_approved', true)
+      .limit(1)
+      .maybeSingle()
+
+    if (error) {
+      console.error('[brand-identity] ever-approved lookup failed', {
+        guidelineId,
+        error: error.message,
+      })
+      return true
+    }
+    return data != null
+  } catch (err) {
+    console.error('[brand-identity] ever-approved lookup threw', {
+      guidelineId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return true
   }
 }
 

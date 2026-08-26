@@ -35,20 +35,27 @@
  */
 
 /**
- * The always-visible scoping line, first half: what approval actually changes, and when.
+ * The always-visible scoping line, first half: what saving changes, what reviewing changes, and when.
  *
- * Rendered in EVERY state, including "approved and nothing pending" — that is the state the
- * original confusion arose in, so a notice that only appears when something is queued would have
- * been absent exactly when it was needed.
+ * Rendered in EVERY state, so it is never absent in the state the original confusion arose in.
+ *
+ * ─── ENG-421 U4 / KTD9 corrected this sentence, because it had become false ───
+ *
+ * It used to say changes "reach the article writer and the chat assistant only after they are
+ * approved". That was true when it was written and stopped being true under ENG-404: the writer
+ * reads the CURRENT SAVED version, reviewed or not, and a rule that told an operator otherwise
+ * meant they believed a live edit was queued. Reviewing is a recorded milestone — who checked, and
+ * when — and it writes the render snapshots the per-masthead check needs. Both halves are real;
+ * only the causal claim was wrong.
  *
  * "Handed to" is load-bearing (see 2. above). "The wording they were written with" avoids the word
  * "version", which ENG-367 names as our vocabulary rather than the reader's.
  */
 export const GUIDELINE_APPROVAL_NOTE =
-  'Changes to this guideline reach the article writer and the chat assistant only after they are ' +
-  'approved. From then on they are handed to the writer on every new story — stories already ' +
-  'written keep the wording they were written with — and the chat assistant is handed them from ' +
-  'its next reply.'
+  'Changes to these rules are handed to the article writer on every new story from the moment they ' +
+  'are saved — stories already written keep the wording they were written with — and to the chat ' +
+  'assistant from its next reply. Marking them reviewed records who checked them and when, and ' +
+  'switches on the per-masthead writing check.'
 
 /**
  * The always-visible scoping line, second half: the surrounding sections do NOT wait for anything.
@@ -94,12 +101,12 @@ export const IMMEDIATE_SECTIONS_NOTE =
  * outage — the previously approved wording is still doing its job the whole time.
  */
 export const GUIDELINE_EDITS_PENDING =
-  'Recent changes are awaiting approval — the previously approved wording is still in effect.'
+  'Recent changes have not been reviewed yet — the writer is already using them.'
 
 /** Pending edits, for someone who can act on it. Second person appears ONLY here (KTD4). */
 export const GUIDELINE_EDITS_PENDING_STAFF =
-  'Recent changes are awaiting approval — the previously approved wording stays in effect until ' +
-  'you re-approve.'
+  'Recent changes have not been reviewed yet — the writer is already using them. Marking them ' +
+  'reviewed records that you checked them.'
 
 /** Who to ask, for a viewer with no approve button. No link, and no verb aimed at the reader. */
 export const GUIDELINE_ACCOUNT_MANAGER =
@@ -113,13 +120,13 @@ export const GUIDELINE_ACCOUNT_MANAGER =
  * what the reader is looking at.
  */
 export const GUIDELINE_DRAFT_CLIENT =
-  'This guideline is still a draft, so the writer is not being given it at all. Your account ' +
-  'manager approves it here.'
+  'Nobody has reviewed these rules yet. The writer is already using them; your account manager ' +
+  'records the review here.'
 
 /** The in-block draft state, for someone who can act on it. */
 export const GUIDELINE_DRAFT_STAFF =
-  'This guideline is still a draft, so the writer is not being given it at all. Approve it to hand ' +
-  'it over and switch on the per-masthead anti-slop check.'
+  'Nobody has reviewed these rules yet. The writer is already using them — marking them reviewed ' +
+  'records that you checked them and switches on the per-masthead writing check.'
 
 /**
  * Agent Config → Custom Instructions (ENG-367 · R8 · U3).
@@ -127,9 +134,58 @@ export const GUIDELINE_DRAFT_STAFF =
  * Lives here rather than beside the config page so it shares vocabulary with the strings above —
  * both describe the same split to the same reader, and the forensic capture found this field
  * holding three rules about article prose in a workspace whose guideline path was working
- * perfectly. "Handed to" and "the approved Editorial Guideline" are deliberately the same words
+ * perfectly. "Handed to" and "the Editorial Guideline" are deliberately the same words
  * {@link GUIDELINE_APPROVAL_NOTE} uses.
+ *
+ * ENG-421 U4 dropped "approved" from that phrase. It said articles are written from the APPROVED
+ * Editorial Guideline, which stopped being true under ENG-404 — the writer reads the current saved
+ * version. The shared vocabulary is the point of the sentence and survives; the stale adjective did
+ * not.
  */
 export const CUSTOM_INSTRUCTIONS_SCOPE_NOTE =
   'The chat assistant follows this straight away. Finished articles do not read it — they are ' +
-  'written from the approved Editorial Guideline on the Brand tab instead.'
+  'written from the Editorial Guideline on the Brand tab instead.'
+
+/**
+ * ENG-421 U4 (R15, R16 · KTD9) — the review notice, scoped to the Rules chapter and the board.
+ *
+ * These replace the workspace-wide `GuidelineNeverApprovedBanner`, which said "this client's rules
+ * never reach the writer". That sentence was true when ENG-316 wrote it and false from the day
+ * ENG-404 shipped — and once every voice edit inserts a fresh unreviewed version, it would have
+ * shown on every screen of every actively-maintained client, permanently.
+ *
+ * TWO notices, not one, because they are different facts with different actions:
+ *   - the RULEBOOK: has a human read these rules, and was that before the current rebuild?
+ *   - the WRITING RULES: are the countable limits an agreement, or house defaults that forbid
+ *     nothing?
+ *
+ * Every string states what is TRUE RIGHT NOW before what is owed. An operator who reads "not
+ * reviewed" and infers "not working" will go looking for an outage that is not there.
+ */
+export const RULES_NEVER_REVIEWED =
+  'Nobody has checked these rules yet. The writer is already using them.'
+
+export const RULES_REBUILDING =
+  'These rules are being rebuilt from the voice you just saved. The writer is using the previous ' +
+  'version until that finishes — about a minute.'
+
+export const RULES_REGENERATED_SINCE_REVIEW =
+  'Rebuilt since anyone last checked them — the writer is already using the new version.'
+
+export const RULES_REVIEWED_CURRENT =
+  'Checked, and the writer is using exactly what you see here.'
+
+export const WRITING_RULES_UNCONFIRMED =
+  'The writing limits — article length, sentence and paragraph size — have not been agreed yet, ' +
+  'so this client is on house defaults, which forbid nothing.'
+
+export const WRITING_RULES_CONFIRMED_OLDER =
+  'The writing limits were agreed against an earlier version of the voice. They are still in ' +
+  'force; the suggested numbers below have moved.'
+
+export const WRITING_RULES_CONFIRMED_CURRENT =
+  'The writing limits are agreed and match the voice in force.'
+
+/** A read that did not complete. Never phrased as either good or bad news. */
+export const RULES_REVIEW_UNKNOWN =
+  'We could not check the review state just now. Refresh to try again.'

@@ -91,6 +91,12 @@ had it shipped.
 
 - Re-generating on an already-live client re-promoted the lens without the confirm dialog the
   explicit path (`DefinitiveConfirmDialog` -> `/master-lens/[lensId]/definitive`) requires.
+
+  > **2026-08-26 (ENG-421):** both are gone. Generation no longer promotes at all (KTD3), and the
+  > standalone promote endpoint was deleted with its dialog — it had become a reachable way around
+  > the receipt, which is now the single act that takes a workspace live. The LESSON is untouched
+  > and, if anything, sharper: the lens-saved workflow carries the workspace's liveness in its
+  > enqueue payload precisely so it never re-reads a column its own first step writes.
 - Deleting the guard changed nothing observable — the truest signature of the class.
 - No 4xx, no 5xx, no ops alert, no log line. The route returned its normal 201 either way.
 - Invisible when reviewing the route alone: the branch reads as conditional, and the predicate it

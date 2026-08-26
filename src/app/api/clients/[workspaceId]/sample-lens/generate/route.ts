@@ -6,6 +6,7 @@ import {
 } from '@/lib/workspace/staff-workspace-client'
 import { generateSampleLensForClient } from '@/lib/clients/sample-lens-generator'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
+import { enqueueOnboardingChain } from '@/lib/clients/enqueue-onboarding-chain'
 
 /**
  * POST /api/clients/[workspaceId]/sample-lens/generate
@@ -69,6 +70,19 @@ export async function POST(request: NextRequest, { params }: Params) {
       userId: user.id,
       samples,
     })
+
+    // ENG-421 U2 (R10): interview questions follow the sample voice with no button in between.
+    // Enqueued, not run inline — question generation is its own 180s model call and this handler
+    // has already spent its budget. `enqueueOnboardingChain` never throws, so a workflow service
+    // that is down cannot lose the lens this request just generated.
+    if (result.ok) {
+      await enqueueOnboardingChain({
+        workspaceId,
+        actorUserId: user.id,
+        stage: 'interview_questions',
+      })
+    }
+
     return NextResponse.json(result.body, { status: result.status })
   })
 

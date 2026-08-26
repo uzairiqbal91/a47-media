@@ -90,12 +90,17 @@ const visualIdentitySchema = z.object({
     description: z.string().nullable().optional(),
     colors: z.array(z.string().regex(/^#[0-9a-f]{6}$/i)).max(8).default([]),
     fonts: z.array(z.string()).max(6).default([]),
+    /** The brand's own logo, http(s) only — the ingest route drops any other scheme. */
+    logoUrl: z.string().url().nullable().default(null),
     tokens: z.record(z.string(), z.string()).default({}),
     extracted_at: z.string(),
   }).optional(),
 })
 
 export type VisualIdentity = z.infer<typeof visualIdentitySchema>
+
+/** Exported for schema tests only — production code goes through `extractVisualIdentity`. */
+export const visualIdentitySchemaForTest = visualIdentitySchema
 
 export interface ExtractVisualIdentityInput {
   /** Signed URLs for OUR mirrored copies. Never an origin CDN url. */

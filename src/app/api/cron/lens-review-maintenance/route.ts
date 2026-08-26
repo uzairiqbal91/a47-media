@@ -5,6 +5,10 @@ import {
   deleteExpiredLensReviews,
   LENS_REVIEW_RETENTION_MONTHS,
 } from '@/lib/clients/lens-review-engine'
+import { reapStaleGuidelineRegens } from '@/lib/clients/guideline-regen-runs'
+import { enqueueGuidelineRegen } from '@/lib/clients/enqueue-guideline-regen'
+import { getCurrentLensVersion } from '@/lib/clients/lens-persistence'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 /**
  * ENG-404 U12 (R25; KD22) — housekeeping for Master Lens reviews.
@@ -18,6 +22,13 @@ import {
  *
  *  2. **Retention.** Runs older than the window are deleted; findings cascade, taking their stored
  *     client quotes with them.
+ *
+ *  3. **Reap stale rulebook regenerations (ENG-421 U3 / KTD4).** Same failure, same shape: a
+ *     regeneration stuck at `running` shows the Rules chapter "regenerating" forever AND, through
+ *     the one-running unique index, blocks every future save from regenerating that client's
+ *     rulebook. When the reaped run carried `rerun_requested`, the client's LAST lens edit never
+ *     reached their rules — so the re-run is started here rather than waiting for them to save
+ *     again to find out.
  *
  * Runs hourly. A stuck review is therefore unreviewable for at most the staleness window plus an
  * hour, which is fine for an advisory check whose on-demand route already reports `already_running`
@@ -35,7 +46,7 @@ export async function GET(request: NextRequest) {
 
   // Independent: a failure in one must not skip the other. Both already log and return 0 rather
   // than throwing, so this is belt and braces around a future change to either.
-  const [reaped, deleted] = await Promise.all([
+  const [reaped, deleted, staleRegens] = await Promise.all([
     reapStaleLensReviews(client).catch((err) => {
       console.error('[lens-review-maintenance] reap threw', { error: String(err) })
       return 0
@@ -44,16 +55,50 @@ export async function GET(request: NextRequest) {
       console.error('[lens-review-maintenance] retention threw', { error: String(err) })
       return 0
     }),
+    reapStaleGuidelineRegens(client).catch((err) => {
+      console.error('[lens-review-maintenance] regen reap threw', { error: String(err) })
+      return []
+    }),
   ])
 
-  console.log('[lens-review-maintenance] completed', {
+  // Honour `rerun_requested` when reaping (KTD4). Serially and only for the flagged rows: this is
+  // a 60-90s model call per client, and the reaper has no business starting a stampede of them.
+  let regensRestarted = 0
+  for (const run of staleRegens) {
+    if (!run.rerunRequested || !run.startedByUserId) continue
+    const current = await getCurrentLensVersion(client, {
+      workspaceId: run.workspaceId,
+      lensType: 'master',
+    })
+    if (!current) continue
+
+    const { data: workspaceRow } = await client
+      .from('client_workspaces')
+      .select('onboarding_status')
+      .eq('id', run.workspaceId)
+      .maybeSingle()
+
+    const { started } = await enqueueGuidelineRegen({
+      workspaceId: run.workspaceId,
+      lensId: current.lensId,
+      versionId: current.versionId,
+      savedByUserId: run.startedByUserId,
+      // Safe to read fresh here: unlike the save route, nothing in this flow has written
+      // `onboarding_status` before this point.
+      savedFromLiveWorkspace: isWorkspaceUnlocked(
+        (workspaceRow as { onboarding_status?: string | null } | null)?.onboarding_status ?? null,
+      ),
+    })
+    if (started) regensRestarted += 1
+  }
+
+  const summary = {
     staleRunsFailed: reaped,
     expiredRunsDeleted: deleted,
     retentionMonths: LENS_REVIEW_RETENTION_MONTHS,
-  })
-  return NextResponse.json({
-    staleRunsFailed: reaped,
-    expiredRunsDeleted: deleted,
-    retentionMonths: LENS_REVIEW_RETENTION_MONTHS,
-  })
+    staleRegensFailed: staleRegens.length,
+    regensRestarted,
+  }
+  console.log('[lens-review-maintenance] completed', summary)
+  return NextResponse.json(summary)
 }

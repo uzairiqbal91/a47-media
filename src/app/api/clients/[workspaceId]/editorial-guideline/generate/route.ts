@@ -4,14 +4,7 @@ import {
   createStaffWorkspaceSession,
   staffSessionErrorResponse,
 } from '@/lib/workspace/staff-workspace-client'
-import { generateEditorialGuidelineDraft } from '@/lib/clients/editorial-guideline-seeder'
-import { buildBrandResearchForWorkspace } from '@/lib/clients/build-brand-research'
-import {
-  upsertEditorialGuideline,
-  insertGuidelineVersion,
-} from '@/lib/clients/editorial-guideline-persistence'
-import { writeAuditLog } from '@/lib/clients/audit-log'
-import { EDITORIAL_GUIDELINE_SECTION_SPEC } from '@/lib/clients/editorial-guideline-schema'
+import { regenerateEditorialGuideline } from '@/lib/clients/guideline-regeneration'
 import { getMasterLensMarkdown } from '@/lib/clients/lens-persistence'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { hashLockKey, withAdvisoryLock } from '@/lib/api/advisory-lock'
@@ -132,38 +125,6 @@ export async function POST(_req: NextRequest, { params }: Params) {
     )
   }
 
-  // ─── Context: sample_inputs (not in staff client's select; fetch separately) ───
-  const { data: workspaceRow } = await session.client
-    .from('client_workspaces')
-    .select('sample_inputs')
-    .eq('id', workspaceId)
-    .maybeSingle()
-  const sampleInputs = (workspaceRow as { sample_inputs: unknown } | null)
-    ?.sample_inputs ?? []
-
-  // ─── Context: lens onboarding interview row ───
-  const { data: interviewRow } = await session.client
-    .from('client_interviews')
-    .select('transcript, captured_answers')
-    .eq('client_workspace_id', workspaceId)
-    .is('archived_at', null)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-  const interview = (interviewRow as {
-    transcript: string | null
-    captured_answers: Record<string, unknown> | null
-  } | null) ?? { transcript: null, captured_answers: null }
-
-  // ─── Context: client metadata ───
-  const clientMetadata = {
-    name: workspace.name,
-    am_user_id: workspace.am_user_id,
-    editorial_owner_name: workspace.editorial_owner_name,
-    interview_date: workspace.interview_date,
-    primary_beats: workspace.primary_beats ?? [],
-  }
-
   // ─── In-flight lock (B4 / rel-003): serialise concurrent generates per
   //      workspace. The lock is keyed on (workspaceId, op) — separate ops
   //      on the same workspace don't contend. A double-click here returns
@@ -171,25 +132,28 @@ export async function POST(_req: NextRequest, { params }: Params) {
   //      The lock is released by withAdvisoryLock's finally even on
   //      throw, so a partial LLM failure doesn't strand the lock.
   const lockKey = hashLockKey(`${workspaceId}:editorial_guideline:generate`)
-  // Brand research from the scrape (Stage 2b): the stored visual identity + provenance. When
-  // present, the seeder drafts §16–§19 from it; when absent, it drafts from samples + interview
-  // exactly as before. `undefined` if no scrape has been read yet — never a hard dependency.
-  const research = await buildBrandResearchForWorkspace(session.client, workspaceId)
 
   const locked = await withAdvisoryLock(session.client, lockKey, async () => {
-    // ─── Run the orchestrator ───
-    const result = await generateEditorialGuidelineDraft(session.client, {
+    // ENG-421 U3: the context gathering, seeding and persistence live in `guideline-regeneration`,
+    // shared with the lens-saved workflow. Two copies of "seed a guideline from a lens" would be
+    // free to produce different rulebooks for the same client.
+    //
+    // `carryConfirmedResearch` is TRUE here too: this route is also reachable for a workspace whose
+    // guideline a human has already corrected, and destroying a paid research pass is destroying it
+    // whichever button caused it.
+    const result = await regenerateEditorialGuideline(session.client, {
       workspaceId,
       masterLensMarkdown: masterLensMd,
-      sampleInputs,
-      lensInterview: {
-        transcript: interview.transcript,
-        answers: interview.captured_answers,
-      },
-      clientMetadata,
       createdByUserId: user.id,
-      research,
-      sections: EDITORIAL_GUIDELINE_SECTION_SPEC,
+      clientMetadata: {
+        name: workspace.name,
+        am_user_id: workspace.am_user_id,
+        editorial_owner_name: workspace.editorial_owner_name,
+        interview_date: workspace.interview_date,
+        primary_beats: workspace.primary_beats ?? [],
+      },
+      carryConfirmedResearch: true,
+      trigger: 'operator',
     })
 
     if (result.status === 'document_too_long') {
@@ -231,50 +195,22 @@ export async function POST(_req: NextRequest, { params }: Params) {
         { status: 422 },
       )
     }
-
-    // ─── Persist: upsert parent + insert version ───
-    let guidelineId: string
-    let versionRow
-    try {
-      const upsert = await upsertEditorialGuideline(session.client, {
-        workspaceId,
-        createdByUserId: user.id,
-      })
-      guidelineId = upsert.id
-
-      versionRow = await insertGuidelineVersion(session.client, {
-        guidelineId,
-        jsonPayload: result.payload as unknown as Record<string, unknown>,
-        createdByUserId: user.id,
-      })
-    } catch (err) {
+    if (result.status === 'persist_error') {
       return NextResponse.json(
         {
           error: 'Failed to persist editorial guideline version',
-          detail: (err as Error).message,
+          detail: result.message,
         },
         { status: 500 },
       )
     }
 
-    // ─── Audit row (best-effort) ───
-    await writeAuditLog(session.client, {
-      workspaceId,
-      field: 'editorial_guideline_generated',
-      oldValue: null,
-      newValue: {
-        version_id: versionRow.id,
-        version_number: versionRow.version_number,
-      },
-      changedByUserId: user.id,
-    })
-
     return NextResponse.json(
       {
-        guideline_id: guidelineId,
-        version_id: versionRow.id,
-        version_number: versionRow.version_number,
-        json_payload: versionRow.json_payload,
+        guideline_id: result.guidelineId,
+        version_id: result.versionId,
+        version_number: result.versionNumber,
+        json_payload: result.payload,
       },
       { status: 201 },
     )

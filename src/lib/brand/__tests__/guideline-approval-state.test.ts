@@ -90,6 +90,12 @@ function makeClient(script: ClientScript): SupabaseClient {
       rows = rows.filter((row) => (row[column] ?? null) === value)
       return b
     }
+    // ENG-421 U4's ever-approved lookup asks for one row. The double honours it because a `limit`
+    // it silently ignored would let a query that means "any" pass as one that means "the one".
+    b.limit = (n: number) => {
+      rows = rows.slice(0, n)
+      return b
+    }
     b.maybeSingle = async () => {
       const key =
         table === 'editorial_guideline_versions'
@@ -251,7 +257,28 @@ describe('guideline approval state — the three states behind `none`', () => {
     const served = await loadApprovedEditorialGuideline(WS, client)
     expect(served.outcome).toBe('resolved')
     expect(served.guideline).toMatchObject({ versionId: 'v-draft' })
-    expect(alertCalls(GUIDELINE_NEVER_APPROVED_KIND)).toHaveLength(1) // the loader is not
+    // ENG-421 U4 / KTD9 — the loader is silent here TOO, and that is the narrowing this ticket
+    // exists for. Under U3 every lens save inserts a fresh unapproved version, so this fixture is
+    // the steady state of every actively-maintained client: alerting on it would fire for everyone
+    // forever and bury the one client the alert is for. A human HAS reviewed this guideline; that
+    // they have not reviewed the newest rebuild is the Rules chapter's re-confirm notice (R15), on
+    // the screen of the person who can act on it.
+    expect(alertCalls(GUIDELINE_NEVER_APPROVED_KIND)).toHaveLength(0)
+  })
+
+  it('ENG-421 U4: an ever-approved lookup that FAILS stays silent — it must not invent an alarm', async () => {
+    // Fail-closed in the direction that matters. A transient database error must not manufacture
+    // "nobody has ever reviewed this client", which is a page-someone-now claim.
+    const client = makeClient({
+      guidelines: [parent],
+      versions: [draftVersion()],
+      errors: { classification: 'boom' },
+    })
+
+    const served = await loadApprovedEditorialGuideline(WS, client)
+
+    expect(served.outcome).toBe('resolved')
+    expect(alertCalls(GUIDELINE_NEVER_APPROVED_KIND)).toHaveLength(0)
   })
 
   it('an approved guideline resolves as before, and the classifier carries it (superset contract)', async () => {

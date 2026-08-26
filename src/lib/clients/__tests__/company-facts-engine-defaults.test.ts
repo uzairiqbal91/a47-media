@@ -42,6 +42,17 @@ describe('the engine works with NO stubs — the way production calls it', () =>
     expect(r.facts['section_20.history'][0].value).toBe('Founded in 2011.')
   })
 
+  it('R17a: sweeps the client\'s own recent news alongside the four field queries', async () => {
+    // The fifth pass has no field of its own — a press mention IS a milestone, a launch or a
+    // leadership change, and the synthesis routes it. Asserting the query TEXT rather than the
+    // count is what stops a refactor keeping five queries while dropping this one.
+    await runCompanyFactsResearch({ clientName: 'Acme Capital' })
+
+    const asked = mocks.searchWeb.mock.calls.map((c) => c[0] as string)
+    expect(asked).toHaveLength(5)
+    expect(asked).toContain('Acme Capital news press announcement latest')
+  })
+
   it('sends the provider SUMMARY to the model, not just titles and URLs', async () => {
     // Without it the model is extracting company facts from headlines. Measured against a real
     // company: 30 sources including its own About page, zero facts.
