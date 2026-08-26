@@ -60,6 +60,11 @@ import {
   type ArticleIdRescue,
 } from '@/lib/agent/article-id-rescue'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
+import {
+  formatSavedPipelineFailureNotice,
+  formatUnsavedPipelineFailureNotice,
+  pipelineFailureReason,
+} from '@/lib/agent/pipeline-failure-notice'
 // ENG-267 / ENG-365 — `determineReviewStatus` and `scoreContent` are deliberately NOT imported
 // here. Both are deleted; neither may come back. This is the exact line a status-deciding helper
 // gets imported back in on, and ENG-197 already reintroduced an auto-approve chain at this handler
@@ -316,7 +321,7 @@ export async function settleFailedPipelineRun(
   client: SupabaseClient,
   error: unknown,
 ): Promise<void> {
-  const reason = error instanceof Error ? error.message : String(error)
+  const reason = pipelineFailureReason(error)
 
   let runId: string | null = null
   try {
@@ -353,8 +358,8 @@ export async function settleFailedPipelineRun(
   const conversationId = context.task.conversationId
   if (!conversationId) return
   const noticeContent = contentOutputId
-    ? `Generation hit an error after the piece was saved. The draft is in your feed (content_output_id: ${contentOutputId}). Do NOT call generate_full_pipeline again for this request — that would create a duplicate. The pipeline reported: ${reason}`
-    : `Generation did not complete and nothing was saved. The pipeline reported: ${reason}`
+    ? formatSavedPipelineFailureNotice(contentOutputId, reason)
+    : formatUnsavedPipelineFailureNotice(reason)
   try {
     await client.from('agent_messages').insert({
       conversation_id: conversationId,

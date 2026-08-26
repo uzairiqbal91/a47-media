@@ -812,7 +812,6 @@ function CarouselDetail({
       {latestVariants.length > 0 && (
         <CarouselVariantComparison
           variants={latestVariants}
-          showPreviews={latestVariants.length > 1 || latestVariants.some((variant) => !variant.isSelected)}
           selectingVariant={selectingVariant}
           onSelect={selectVariant}
           exportingVariant={exportingVariant}
@@ -918,7 +917,6 @@ function partialExportHint(reasonCodes: string[]): string {
 
 function CarouselVariantComparison({
   variants,
-  showPreviews,
   selectingVariant,
   onSelect,
   exportingVariant,
@@ -932,7 +930,6 @@ function CarouselVariantComparison({
   onPrepareExport,
 }: {
   variants: CarouselRenderVariant[]
-  showPreviews: boolean
   selectingVariant: string | null
   onSelect: (variant: CarouselRenderVariant) => Promise<void>
   exportingVariant: string | null
@@ -1009,7 +1006,7 @@ function CarouselVariantComparison({
                 {typographyResolution.fallbackReason && <div>{typographyResolution.fallbackReason.replaceAll('_', ' ')}</div>}
               </div>
             )}
-            {showPreviews && (
+            {!variant.isSelected && (
               <div className="space-y-2">
                 {variant.imageUrls.map((url, index) => (
                   // eslint-disable-next-line @next/next/no-img-element
