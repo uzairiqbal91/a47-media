@@ -82,6 +82,8 @@ const ORGANIZATION_MARKERS = [
   'technologies', 'motors', 'energy', 'media', 'news', 'times', 'post', 'journal', 'herald',
   'city', 'county', 'state', 'province', 'district', 'island', 'river', 'valley', 'beach',
   'republic', 'kingdom', 'emirates', 'federation', 'nations', 'organization', 'organisation',
+  'terminal', 'sentral', 'hub', 'plaza', 'complex', 'headquarters', 'building', 'tower',
+  'concourse', 'palace', 'mosque', 'temple', 'bridge', 'port', 'harbour', 'harbor',
 ]
 
 /** Nouns that name an occurrence rather than a topic. A photo of the topic is not a photo of these. */
@@ -115,11 +117,14 @@ function normalizeText(value: string): string {
     .toLowerCase()
 }
 
-/** Comparison tokens for name alignment: distinctive words only, so "the" cannot align two people. */
+/**
+ * Comparison tokens for name alignment: distinctive words only, so "the" cannot align two people.
+ * Two-letter tokens are kept (Li, Na, Un, Il) so short given names still distinguish relatives.
+ */
 function nameTokens(value: string): string[] {
   return normalizeText(value)
     .split(/[^a-z0-9]+/)
-    .filter((token) => token.length >= 3 && !STOP_CAPITALS.has(token) && !HONORIFICS.includes(token))
+    .filter((token) => token.length >= 2 && !STOP_CAPITALS.has(token) && !HONORIFICS.includes(token))
 }
 
 /**
@@ -158,10 +163,22 @@ function looksLikePerson(phrase: string): boolean {
   return !words.some((word) => ORGANIZATION_MARKERS.includes(word.replace(/[^a-z]/g, '')))
 }
 
+function personLikeNames(entities: string[]): string[] {
+  return entities.filter(looksLikePerson)
+}
+
+/** True when "march" is the calendar month, not a protest march. */
+function isCalendarMarch(normalized: string): boolean {
+  return /(?:^|[^a-z])(?:in|on|since|until|by|before|after|during)\s+march(?:[^a-z]|$)/.test(normalized)
+    || /(?:^|[^a-z])march\s+(?:\d|20\d\d)/.test(normalized)
+}
+
 function detectEventLabel(text: string): string | undefined {
   const normalized = normalizeText(text)
-  const hit = EVENT_NOUNS.find((noun) => new RegExp(`(^|[^a-z])${noun}([^a-z]|$)`).test(normalized))
-  return hit
+  return EVENT_NOUNS.find((noun) => {
+    if (noun === 'march' && isCalendarMarch(normalized)) return false
+    return new RegExp(`(^|[^a-z])${noun}([^a-z]|$)`).test(normalized)
+  })
 }
 
 /**
@@ -183,8 +200,11 @@ export function deriveCarouselSubjectRequirements(params: {
   ].join('\n'))
 
   const storyEntities = Array.from(new Set(
-    [params.articleTitle, params.articleSummary ?? '', ...(params.verifiedSources ?? []).map((s) => s.title ?? '')]
-      .flatMap((value) => properNounPhrases(value)),
+    [
+      params.articleTitle,
+      params.articleSummary ?? '',
+      ...(params.verifiedSources ?? []).flatMap((source) => [source.title ?? '', source.excerpt ?? '']),
+    ].flatMap((value) => properNounPhrases(value)),
   ))
 
   return params.slides.map((slide) => {
@@ -201,7 +221,9 @@ export function deriveCarouselSubjectRequirements(params: {
       else reasonCodes.push('entity_not_corroborated_by_research')
     }
 
-    const eventLabel = detectEventLabel(copy) ?? detectEventLabel(params.articleTitle)
+    // Event nouns are taken from THIS slide's copy only. Falling back to the article title stamped
+    // "keynote" / "ceremony" / "march" onto every generic later slide and refused venue photos.
+    const eventLabel = detectEventLabel(copy)
     const hasPerson = protectedEntities.some(looksLikePerson)
     const kind: CarouselSubjectKind = hasPerson
       ? 'named_person'
@@ -229,17 +251,21 @@ export function deriveCarouselSubjectRequirements(params: {
   })
 }
 
-/** True when a name the vision model read corresponds to one of the protected names. */
+/**
+ * True when a name the vision model read is the same person as a protected name.
+ *
+ * The shorter name's tokens must all appear in the longer one. A shared surname alone is not
+ * identity: "Lee Hsien Loong" must not confirm "Lee Kuan Yew". A surname-only vision reading
+ * ("Loke") may still confirm "Anthony Loke" because every token of the short reading is present.
+ */
 export function entityNamesAlign(protectedEntity: string, detectedEntities: string[]): boolean {
   const wanted = nameTokens(protectedEntity)
   if (wanted.length === 0) return false
   return detectedEntities.some((detected) => {
     const seen = nameTokens(detected)
     if (seen.length === 0) return false
-    const overlap = wanted.filter((token) => seen.includes(token))
-    // A single distinctive token (a surname) is enough — the vision model reports what it can read,
-    // and it is paired here with an independent entity-match confidence, never trusted alone.
-    return overlap.length > 0
+    const [shorter, longer] = wanted.length <= seen.length ? [wanted, seen] : [seen, wanted]
+    return shorter.every((token) => longer.includes(token))
   })
 }
 
@@ -296,15 +322,21 @@ export function evaluateCarouselSubjectGate(input: {
     reasonCodes.push('exact_event_confirmed')
   }
 
+  // A sign or chyron naming a place is not proof of who is in the frame. Identity only compares
+  // person-like names. An explicit "no people" flag is overridden when the model still named one.
+  const detectedPeople = personLikeNames(input.analysis.entities)
+  const protectedPeople = personLikeNames(requirement.protectedEntities)
+  const storyPeople = personLikeNames(requirement.storyEntities)
+  const frameShowsPeople = input.analysis.depictsIdentifiablePeople || detectedPeople.length > 0
+
   // Runs for EVERY slide, generic included. A slide about the company rather than the person still
   // must not be illustrated with a stranger's face: "generic copy" is not permission to show an
   // unrelated human. Strictness scales with what the copy claims — see below.
-  if (input.analysis.depictsIdentifiablePeople) {
-    const namedSubjects = requirement.protectedEntities
-    const aligned = namedSubjects.filter((entity) =>
-      entityNamesAlign(entity, input.analysis!.entities),
+  if (frameShowsPeople) {
+    const alignedPeople = protectedPeople.filter((entity) =>
+      entityNamesAlign(entity, detectedPeople),
     )
-    if (aligned.length > 0) {
+    if (alignedPeople.length > 0) {
       if (input.score.entityMatch < MIN_PERSON_IDENTITY_ENTITY_MATCH) {
         return settle(false, 'identity_confidence_below_threshold')
       }
@@ -313,7 +345,7 @@ export function evaluateCarouselSubjectGate(input: {
     // "Could not read a name" is judged BEFORE "is the wrong person". They are different findings:
     // an unreadable face is missing evidence, not a proven substitution, and reporting it as the
     // latter would put a claim in the audit record that nothing established.
-    if (input.analysis.entities.length === 0) {
+    if (detectedPeople.length === 0) {
       // On copy that names someone this is insufficient evidence and fails closed. On generic copy
       // there is no identity claim to contradict, and rejecting every unnamed face would discard
       // most real editorial photography for no gain in truthfulness.
@@ -321,13 +353,13 @@ export function evaluateCarouselSubjectGate(input: {
         ? settle(true, 'unnamed_person_permitted_on_generic_slide')
         : settle(false, 'identity_evidence_unavailable')
     }
-    if (namedSubjects.length > 0 && requirement.kind === 'named_person') {
+    if (protectedPeople.length > 0 && requirement.kind === 'named_person') {
       // The copy names a person and the frame shows a name that is not theirs. The substitution
       // this gate exists to stop, and worth its own code — it is not merely "unrelated".
       return settle(false, 'depicts_different_person_than_named')
     }
-    const storyAligned = requirement.storyEntities.some((entity) =>
-      entityNamesAlign(entity, input.analysis!.entities),
+    const storyAligned = storyPeople.some((entity) =>
+      entityNamesAlign(entity, detectedPeople),
     )
     if (!storyAligned) return settle(false, 'depicts_unverified_person')
     if (input.score.entityMatch < MIN_ORG_PLACE_ENTITY_MATCH) {

@@ -345,7 +345,21 @@ Return:
     for (const score of scores) {
       const requirement = requirementByPosition.get(score.slidePosition)
       if (!requirement) {
-        eligibleScores.push(score)
+        // An empty requirements array is the pre-ENG-409 score-only path used by matcher unit tests.
+        // Once ANY requirements were supplied, a missing slide must fail closed — not skip the gate.
+        if (requirements.length === 0) {
+          eligibleScores.push(score)
+          continue
+        }
+        const gate = {
+          slidePosition: score.slidePosition,
+          candidateId: score.candidateId,
+          kind: 'generic' as const,
+          passed: false,
+          reasonCodes: ['identity_evidence_unavailable'],
+        }
+        gateResults.push(gate)
+        score.reasonCodes.push(...gate.reasonCodes)
         continue
       }
       const analysis = analysisByCandidate.get(score.candidateId)

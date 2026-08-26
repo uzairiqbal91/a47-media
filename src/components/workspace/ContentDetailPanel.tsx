@@ -1599,6 +1599,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
     label: 'Image matching was unavailable',
     detail: 'The visual matching step could not score the available images for this render.',
   },
+  exact_person_photo_unavailable: {
+    label: 'Named-person photo was refused',
+    detail: 'A researched photo was available but could not be used because it did not show the named person, or identity could not be confirmed.',
+  },
+  exact_event_photo_unavailable: {
+    label: 'Exact-event photo was refused',
+    detail: 'A researched photo was available but could not be used because it did not show the specific event named on this slide.',
+  },
   research_source_limit_exhausted: {
     label: 'Research image limit reached',
     detail: 'The image search reached its source limit before finding a suitable match.',

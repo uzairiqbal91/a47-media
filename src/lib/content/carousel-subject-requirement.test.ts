@@ -90,6 +90,46 @@ describe('deriveCarouselSubjectRequirements', () => {
     expect(requirement.kind).toBe('named_person')
     expect(requirement.protectedEntities).toContain('Anthony Loke')
   })
+
+  it('does not treat the calendar month March as an exact event', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Budget talks resume in March after the recess',
+      articleSummary: 'Lawmakers return in March to debate the allocation.',
+      slides: [{ position: 2, headline: 'Talks resume in March' }],
+    })
+    expect(requirement.requiresExactEvent).toBe(false)
+    expect(requirement.eventLabel).toBeUndefined()
+  })
+
+  it('does not copy an event noun from the article title onto later generic slides', () => {
+    const requirements = deriveCarouselSubjectRequirements({
+      articleTitle: 'Jensen Huang keynote at GTC outlines new chips',
+      articleSummary: 'NVIDIA CEO Jensen Huang described the next architecture.',
+      verifiedSources: [{
+        title: 'Huang keynote sets NVIDIA roadmap',
+        excerpt: 'Jensen Huang spoke for two hours.',
+      }],
+      slides: [
+        { position: 1, headline: 'Jensen Huang outlines the next chip' },
+        { position: 3, headline: 'Costs keep outrunning budgets' },
+      ],
+    })
+    expect(requirements[1].kind).toBe('generic')
+    expect(requirements[1].requiresExactEvent).toBe(false)
+  })
+
+  it('includes excerpt-only names in the story entity set', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Chipmaker lifts the annual forecast',
+      articleSummary: 'The company raised its outlook after strong data-center sales.',
+      verifiedSources: [{
+        title: 'Chipmaker lifts forecast',
+        excerpt: 'Chief executive Jensen Huang said demand remains ahead of supply.',
+      }],
+      slides: [{ position: 2, headline: 'Demand remains ahead of supply' }],
+    })
+    expect(requirement.storyEntities.some((entity) => /jensen|huang/i.test(entity))).toBe(true)
+  })
 })
 
 describe('entityNamesAlign', () => {
@@ -100,6 +140,18 @@ describe('entityNamesAlign', () => {
 
   it('does not align a different person', () => {
     expect(entityNamesAlign('Anthony Loke', ['Rafizi Ramli'])).toBe(false)
+  })
+
+  it('does not align two people who only share a surname or given-name token', () => {
+    expect(entityNamesAlign('Lee Hsien Loong', ['Lee Kuan Yew'])).toBe(false)
+    expect(entityNamesAlign('Lee Hsien Loong', ['Lee Hsien Yang'])).toBe(false)
+    expect(entityNamesAlign('John Smith', ['Jane Smith'])).toBe(false)
+    expect(entityNamesAlign('Kim Jong Un', ['Kim Jong Il'])).toBe(false)
+  })
+
+  it('still aligns a surname-only vision reading of the same person', () => {
+    expect(entityNamesAlign('Anthony Loke', ['Loke'])).toBe(true)
+    expect(entityNamesAlign('Li Na', ['Li Na'])).toBe(true)
   })
 
   it('does not align on stopwords alone', () => {
@@ -334,5 +386,63 @@ describe('evaluateCarouselSubjectGate', () => {
     })
     expect(rightPersonWrongEvent.passed).toBe(false)
     expect(rightPersonWrongEvent.reasonCodes).toContain('exact_event_not_confirmed')
+  })
+
+  it('does not confirm identity from place signage on a photo that shows a face', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor({
+        protectedEntities: ['Anthony Loke', 'Penang Sentral'],
+        storyEntities: ['Anthony Loke', 'Penang Sentral'],
+      }),
+      candidateId: 'worker-in-front-of-sign',
+      analysis: {
+        entities: ['Penang Sentral'],
+        subjects: ['worker in a concourse'],
+        depictsIdentifiablePeople: true,
+      },
+      score: { entityMatch: 0.9, sameEvent: true },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).toContain('identity_evidence_unavailable')
+  })
+
+  it('treats a named person in entities as a face even when the depiction flag is false', () => {
+    const result = evaluateCarouselSubjectGate({
+      requirement: requirementFor(),
+      candidateId: 'misflagged',
+      analysis: {
+        entities: ['Rafizi Ramli'],
+        subjects: ['man at a podium'],
+        depictsIdentifiablePeople: false,
+      },
+      score: { entityMatch: 0.9, sameEvent: true },
+    })
+    expect(result.passed).toBe(false)
+    expect(result.reasonCodes).toContain('depicts_different_person_than_named')
+  })
+
+  it('lets a person-free venue photo through on a person slide even when the title names a ceremony', () => {
+    const [requirement] = deriveCarouselSubjectRequirements({
+      articleTitle: 'Anthony Loke attends the launch ceremony at Penang Sentral',
+      articleSummary: 'Transport Minister Anthony Loke launched the Penang Sentral terminal.',
+      verifiedSources: [{
+        title: 'Anthony Loke launches Penang Sentral',
+        excerpt: 'Anthony Loke cut the ribbon.',
+      }],
+      slides: [{ position: 1, headline: 'Anthony Loke opens Penang Sentral' }],
+    })
+    const venue = evaluateCarouselSubjectGate({
+      requirement,
+      candidateId: 'venue',
+      analysis: {
+        entities: ['Penang Sentral'],
+        subjects: ['terminal concourse'],
+        depictsIdentifiablePeople: false,
+      },
+      score: { entityMatch: 0.3, sameEvent: false },
+    })
+    expect(requirement.requiresExactEvent).toBe(false)
+    expect(venue.passed).toBe(true)
+    expect(venue.reasonCodes).toContain('no_identity_claim_in_frame')
   })
 })

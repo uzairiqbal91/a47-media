@@ -72,45 +72,92 @@ export function serializeCarouselSemanticAssignments(
   return { version: CAROUSEL_SEMANTIC_ASSIGNMENT_VERSION, assignments }
 }
 
+export type CarouselSemanticAssignmentInspection =
+  | { status: 'absent'; assignments: [] }
+  | { status: 'unreadable'; assignments: [] }
+  | { status: 'present'; assignments: CarouselSemanticAssignmentRecord[] }
+
+function parseContentReferencesSent(value: unknown): CarouselSemanticAssignmentRecord['contentReferencesSent'] {
+  if (!Array.isArray(value)) return undefined
+  const rows = value.flatMap((entry) => {
+    const row = asRecord(entry)
+    const role = stringOrUndefined(row?.role)
+    const status = stringOrUndefined(row?.status)
+    if (!role || !status) return []
+    return [{
+      role,
+      host: stringOrUndefined(row.host),
+      status,
+      reason: stringOrUndefined(row.reason),
+    }]
+  })
+  return rows.length ? rows : undefined
+}
+
+function parseAssignmentRow(row: unknown): CarouselSemanticAssignmentRecord | undefined {
+  const entry = asRecord(row)
+  const position = Number(entry?.position)
+  if (!entry || !Number.isInteger(position) || position < 1) return undefined
+  const requirement = asRecord(entry.requirement)
+  const gate = asRecord(entry.gate)
+  return {
+    position,
+    assetType: (entry.assetType as CarouselAssetType) ?? 'typographic_fallback',
+    reasonCode: entry.reasonCode as CarouselSlideAssetDecision['reasonCode'],
+    requirement: {
+      kind: (requirement?.kind as CarouselSubjectKind) ?? 'generic',
+      protectedEntities: stringArray(requirement?.protectedEntities),
+      requiresExactEvent: requirement?.requiresExactEvent === true,
+      eventLabel: stringOrUndefined(requirement?.eventLabel),
+    },
+    imageUrl: stringOrUndefined(entry.imageUrl),
+    sourceUrl: stringOrUndefined(entry.sourceUrl),
+    credit: stringOrUndefined(entry.credit),
+    outlet: stringOrUndefined(entry.outlet),
+    candidateId: stringOrUndefined(entry.candidateId),
+    matchScore: typeof entry.matchScore === 'number' ? entry.matchScore : undefined,
+    gate: gate ? { passed: gate.passed === true, reasonCodes: stringArray(gate.reasonCodes) } : undefined,
+    contentReferencesSent: parseContentReferencesSent(entry.contentReferencesSent),
+    fallbackReason: stringOrUndefined(entry.fallbackReason),
+  }
+}
+
 /**
- * Read the persisted manifest back. Returns [] for anything it does not recognize — a legacy variant
- * rendered before this shipped has no manifest, and the caller must fall back rather than throw.
+ * Inspect the persisted manifest. `absent` is a pre-ENG-409 variant (legacy positional pairing
+ * is allowed). `unreadable` is a corrupt or foreign-version blob — that must NOT fall back to
+ * pairing source N with slide N. `present` replays the stored decisions, including "no photo".
+ */
+export function inspectCarouselSemanticAssignments(
+  renderMetadata: unknown,
+): CarouselSemanticAssignmentInspection {
+  if (renderMetadata == null) return { status: 'absent', assignments: [] }
+  const metadata = asRecord(renderMetadata)
+  if (!metadata) return { status: 'unreadable', assignments: [] }
+  if (!Object.prototype.hasOwnProperty.call(metadata, 'semantic_image_assignments')
+    || metadata.semantic_image_assignments == null) {
+    return { status: 'absent', assignments: [] }
+  }
+  const manifest = asRecord(metadata.semantic_image_assignments)
+  if (!manifest || manifest.version !== CAROUSEL_SEMANTIC_ASSIGNMENT_VERSION) {
+    return { status: 'unreadable', assignments: [] }
+  }
+  if (!Array.isArray(manifest.assignments)) return { status: 'unreadable', assignments: [] }
+  const assignments = manifest.assignments.flatMap((row) => {
+    const parsed = parseAssignmentRow(row)
+    return parsed ? [parsed] : []
+  })
+  return { status: 'present', assignments }
+}
+
+/**
+ * Read the persisted assignments. Returns [] for absent AND unreadable — callers that need to
+ * distinguish those (the export replay) must use `inspectCarouselSemanticAssignments`.
  */
 export function readCarouselSemanticAssignments(
   renderMetadata: unknown,
 ): CarouselSemanticAssignmentRecord[] {
-  const metadata = asRecord(renderMetadata)
-  const manifest = asRecord(metadata?.semantic_image_assignments)
-  if (!manifest || manifest.version !== CAROUSEL_SEMANTIC_ASSIGNMENT_VERSION) return []
-  const rows = Array.isArray(manifest.assignments) ? manifest.assignments : []
-  const out: CarouselSemanticAssignmentRecord[] = []
-  for (const row of rows) {
-    const entry = asRecord(row)
-    const position = Number(entry?.position)
-    if (!entry || !Number.isInteger(position) || position < 1) continue
-    const requirement = asRecord(entry.requirement)
-    const gate = asRecord(entry.gate)
-    out.push({
-      position,
-      assetType: (entry.assetType as CarouselAssetType) ?? 'typographic_fallback',
-      reasonCode: entry.reasonCode as CarouselSlideAssetDecision['reasonCode'],
-      requirement: {
-        kind: (requirement?.kind as CarouselSubjectKind) ?? 'generic',
-        protectedEntities: stringArray(requirement?.protectedEntities),
-        requiresExactEvent: requirement?.requiresExactEvent === true,
-        eventLabel: stringOrUndefined(requirement?.eventLabel),
-      },
-      imageUrl: stringOrUndefined(entry.imageUrl),
-      sourceUrl: stringOrUndefined(entry.sourceUrl),
-      credit: stringOrUndefined(entry.credit),
-      outlet: stringOrUndefined(entry.outlet),
-      candidateId: stringOrUndefined(entry.candidateId),
-      matchScore: typeof entry.matchScore === 'number' ? entry.matchScore : undefined,
-      gate: gate ? { passed: gate.passed === true, reasonCodes: stringArray(gate.reasonCodes) } : undefined,
-      fallbackReason: stringOrUndefined(entry.fallbackReason),
-    })
-  }
-  return out
+  const inspected = inspectCarouselSemanticAssignments(renderMetadata)
+  return inspected.status === 'present' ? inspected.assignments : []
 }
 
 /**
@@ -124,7 +171,7 @@ export function assignedPhotoForPosition(
 ): CarouselSemanticAssignmentRecord | undefined {
   const record = assignments.find((entry) => entry.position === position)
   if (!record || record.assetType !== 'real_photo' || !record.imageUrl) return undefined
-  if (record.gate && !record.gate.passed) return undefined
+  if (record.gate?.passed !== true) return undefined
   return record
 }
 
@@ -142,22 +189,21 @@ export interface ReplayedCarouselPhoto {
 /**
  * The photo an export must place on one slide.
  *
- * With a manifest present this REPLAYS the render's decision — including deciding that a slide gets
- * no photo, which positional pairing could never express. Without one (a variant rendered before
- * this shipped) it falls back to the old index pairing so existing outputs stay exportable, and says
- * so in its reason codes rather than passing the guess off as a semantic match.
+ * `present` replays the render's decision — including deciding that a slide gets no photo.
+ * `absent` (a variant rendered before this shipped) falls back to the old index pairing and says
+ * so in its reason codes. `unreadable` withholds the photo rather than guessing by array position.
  */
 export function replayAssignedPhoto(params: {
   position: number
   index: number
-  persistedAssignments: CarouselSemanticAssignmentRecord[]
+  manifest: CarouselSemanticAssignmentInspection
   legacyRows: Array<{ imageUrl: string; sourceUrl?: string; sourceName?: string }>
 }): ReplayedCarouselPhoto | undefined {
-  if (params.persistedAssignments.length > 0) {
-    const record = assignedPhotoForPosition(params.persistedAssignments, params.position)
-    if (!record) return undefined
+  if (params.manifest.status === 'present') {
+    const record = assignedPhotoForPosition(params.manifest.assignments, params.position)
+    if (!record?.imageUrl) return undefined
     return {
-      imageUrl: record.imageUrl!,
+      imageUrl: record.imageUrl,
       sourceUrl: record.sourceUrl,
       credit: record.credit,
       candidateId: record.candidateId,
@@ -173,6 +219,9 @@ export function replayAssignedPhoto(params: {
         : undefined,
     }
   }
+
+  // Corrupt / foreign-version manifests must not resurrect positional pairing.
+  if (params.manifest.status === 'unreadable') return undefined
 
   const legacy = params.legacyRows[params.index]
   if (!legacy) return undefined

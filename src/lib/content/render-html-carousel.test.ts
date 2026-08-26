@@ -41,8 +41,9 @@ describe('buildAiImagePrompt', () => {
 
     expect(prompt).toContain('Do NOT depict, approximate, reconstruct, or imply the likeness')
     expect(prompt).toContain('no discernible faces')
-    // The name is never handed to the model as something to render.
-    expect(prompt).not.toContain('depict Anthony Loke')
+    expect(prompt).not.toContain('Anthony Loke')
+    expect(prompt).toContain('Article: the subject opens Penang Sentral')
+    expect(prompt).toContain('Slide headline: the subject opens the terminal')
   })
 
   it('still bars identifiable individuals on a story that names nobody', () => {
