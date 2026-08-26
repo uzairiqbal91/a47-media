@@ -25,8 +25,9 @@ import {
 } from '@/components/clients/WorkspaceCompletionBanner'
 import { Lock } from 'lucide-react'
 import { WORKSPACE_LOCKED_REFUSAL, UNLOCK_RULE } from '@/lib/clients/onboarding-copy'
-import { GuidelineNeverApprovedBanner } from '@/components/clients/GuidelineNeverApprovedBanner'
+import { RulesReviewNotice } from '@/components/clients/RulesReviewNotice'
 import type { AppliedWriterConstraints } from '@/lib/clients/lens-writer-constraints'
+import type { RulesReviewState } from '@/lib/clients/rules-review-state'
 
 /**
  * O4 — the client onboarding flow, hosted at `/mission-control/onboard/[workspaceId]`.
@@ -62,7 +63,14 @@ export interface OnboardingFlowProps {
   /** ENG-316 (R2) — the client's current guideline draft is not approved, so the agent runs
    *  without it. Server-derived on every page load from the SILENT classifier (KTD1/KTD4), never
    *  inferred here: this component cannot see the guideline's approval state. */
-  guidelineNeverApproved?: boolean
+  /**
+   * ENG-421 U4 (R15, R16) — the review state of the rulebook and the writing limits.
+   *
+   * Replaces the `guidelineNeverApproved` boolean. A boolean could only say "reviewed / not", which
+   * under U3 is "not" for every actively-maintained client forever; the four-way state is what
+   * distinguishes "nobody has ever checked" from "rebuilt since it was last checked".
+   */
+  rulesReview?: RulesReviewState | null
   workspaceName: string
   basics: {
     workspaceId: string
@@ -156,7 +164,7 @@ function OnboardingSection({
 
 export function OnboardingFlow({
   showLockedNotice = false,
-  guidelineNeverApproved = false,
+  rulesReview = null,
   workspaceName,
   basics,
   pipeline,
@@ -236,8 +244,8 @@ export function OnboardingFlow({
             </p>
           </div>
         )}
-        {/* ENG-316 (R2) — above the fold, on the page where the Approve action lives. */}
-        {guidelineNeverApproved && <GuidelineNeverApprovedBanner />}
+        {/* ENG-421 U4 (R15, R16) — above the fold, on the page where the review action lives. */}
+        {rulesReview && <RulesReviewNotice state={rulesReview} />}
       </div>
 
       <OnboardingSection

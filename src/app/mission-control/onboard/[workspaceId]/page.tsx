@@ -15,6 +15,7 @@ import {
   type AppliedWriterConstraints,
 } from '@/lib/clients/lens-writer-constraints'
 import { countableLimitsFromGuideline } from '@/lib/clients/guideline-countable-limits'
+import { resolveRulesReviewState } from '@/lib/clients/rules-review-state'
 import { classifyEditorialGuidelineApproval } from '@/lib/brand/brand-identity'
 import { assembleLensText } from '@/lib/lens/lens-assembly'
 import {
@@ -93,6 +94,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
     editorialGuidelineState,
     compliance,
     guidelineApproval,
+    rulesReview,
   ] = await Promise.all([
       getCurrentLensVersion(service, { workspaceId, lensType: 'sample' }),
       getCurrentLensVersion(service, { workspaceId, lensType: 'qa' }),
@@ -111,6 +113,10 @@ export default async function OnboardClientPage({ params, searchParams }: Params
       // so it must never raise the "generating without the guideline" alert. Its result is a
       // superset of the old read, so the constraints card below consumes this same answer.
       classifyEditorialGuidelineApproval(workspaceId, service),
+      // ENG-421 U4 (R15, R16) — the two review states, resolved once for the notice above the fold.
+      // Never throws: its own catch answers `unknown`, which the notice renders as "we could not
+      // check" rather than as either good or bad news.
+      resolveRulesReviewState(service, workspaceId),
     ])
 
   // Master Lens Definitive lookup — Step 5 gate (R1) + stale-badge timestamp.
@@ -489,7 +495,7 @@ export default async function OnboardClientPage({ params, searchParams }: Params
   return (
     <OnboardingFlow
       showLockedNotice={locked === 'master_lens'}
-      guidelineNeverApproved={guidelineApproval.state === 'never_approved'}
+      rulesReview={rulesReview}
       workspaceName={workspace.name}
       basics={{
         workspaceId,

@@ -25,7 +25,6 @@ import {
   IMMEDIATE_SECTIONS_NOTE,
   CUSTOM_INSTRUCTIONS_SCOPE_NOTE,
 } from '@/lib/clients/brand-setup-copy'
-import { GUIDELINE_NEVER_APPROVED_BODY } from '@/components/clients/GuidelineNeverApprovedBanner'
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }))
@@ -193,17 +192,6 @@ describe('never approved (R4 · KTD4 — the severity split holds)', () => {
     renderSection({ version: DRAFT, canApprove: true })
     expect(screen.getByText(new RegExp(escapeRe(GUIDELINE_DRAFT_STAFF)), { exact: false })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /approve & feed the agent/i })).toBeInTheDocument()
-  })
-
-  it('never renders the severe staff-only LAYOUT banner from inside this section', () => {
-    // ENG-316's decision: the never-approved alarm is the operator's to act on, not the client's to
-    // worry about, and it lives on the layout behind a staff gate. If this section ever grew its own
-    // copy of that body, the gate would be bypassed for every client viewing their own Brand tab.
-    for (const canApprove of [true, false]) {
-      const { unmount } = renderSection({ version: DRAFT, canApprove })
-      expect(document.body.textContent ?? '').not.toContain(GUIDELINE_NEVER_APPROVED_BODY)
-      unmount()
-    }
   })
 
   it('keeps the Master Lens aside staff-only — it is our vocabulary, not the client’s', () => {

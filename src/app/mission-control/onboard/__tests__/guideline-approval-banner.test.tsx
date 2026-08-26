@@ -13,6 +13,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { ReactElement } from 'react'
 
 const classifyMock = vi.fn(async () => ({ state: 'never_approved' as string, guideline: null as unknown }))
+const resolveRulesReviewMock = vi.fn(async () => ({
+  guideline: { kind: 'never_reviewed' as string },
+  writingRules: { kind: 'unconfirmed' as string },
+}))
 const loadApprovedMock = vi.fn(async () => ({ outcome: 'none', guideline: null }))
 const loadConfirmedConstraintsMock = vi.fn(async () => ({
   status: 'confirmed' as string,
@@ -72,6 +76,9 @@ vi.mock('@/lib/lens/writer-constraints', async (importOriginal) => ({
   ).seedTargetFromSampleAverage,
 }))
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: async () => undefined }))
+vi.mock('@/lib/clients/rules-review-state', () => ({
+  resolveRulesReviewState: (...a: unknown[]) => resolveRulesReviewMock(...(a as [])),
+}))
 vi.mock('@/components/mission-control/OnboardingFlow', () => ({
   OnboardingFlow: (props: Record<string, unknown>) => props,
 }))
@@ -127,6 +134,11 @@ beforeEach(() => {
   loadApprovedMock.mockClear()
   loadConfirmedConstraintsMock.mockClear()
   classifyMock.mockResolvedValue({ state: 'never_approved', guideline: null })
+  resolveRulesReviewMock.mockClear()
+  resolveRulesReviewMock.mockResolvedValue({
+    guideline: { kind: 'never_reviewed' },
+    writingRules: { kind: 'unconfirmed' },
+  })
   masterLensFixture = { versionId: 'v-1', versionNumber: 3, lensId: 'lens-1', jsonPayload: {} }
   sampleLensFixture = null
   loadConfirmedConstraintsMock.mockResolvedValue({
@@ -216,36 +228,48 @@ describe('onboard page — article-length target and its seed (ENG-317 U2)', () 
 })
 
 describe('onboard page — guideline approval read (U2)', () => {
-  it('passes the banner state down when the current draft is not approved', async () => {
+  it('passes the SERVER-resolved review state down (ENG-421 U4)', async () => {
     const props = await renderPageProps()
 
-    expect(props.guidelineNeverApproved).toBe(true)
+    expect(props.rulesReview).toEqual({
+      guideline: { kind: 'never_reviewed' },
+      writingRules: { kind: 'unconfirmed' },
+    })
   })
 
-  it('leaves the banner off for every other state', async () => {
-    for (const state of ['approved', 'never_seeded', 'approved_empty_view', 'unknown']) {
-      classifyMock.mockResolvedValue({ state, guideline: null })
+  it('passes every state through unchanged — the page decides nothing about it', async () => {
+    // The old prop was a boolean the PAGE derived from the classifier's state, so a fifth state
+    // would have collapsed into `false` here without anyone noticing. The resolver owns the whole
+    // decision now, and the page's only job is not to lose it.
+    for (const kind of ['regenerated_since_review', 'reviewed_current', 'rebuilding', 'unknown', 'absent']) {
+      resolveRulesReviewMock.mockResolvedValue({
+        guideline: { kind },
+        writingRules: { kind: 'confirmed_current' },
+      })
       const props = await renderPageProps()
-      expect(props.guidelineNeverApproved, state).toBe(false)
+      expect((props.rulesReview as { guideline: { kind: string } }).guideline.kind, kind).toBe(kind)
     }
   })
 
-  it('reads the state with NO master-lens version yet (AE6)', async () => {
+  it('resolves the review state with NO master-lens version yet (AE6)', async () => {
+    // The placement regression this file exists for: the read must not sit inside `if (masterLens)`
+    // or inside the writer-constraints success branch, because those are the two half-built states
+    // the notice is for.
     masterLensFixture = null
 
     const props = await renderPageProps()
 
-    expect(classifyMock).toHaveBeenCalledTimes(1)
-    expect(props.guidelineNeverApproved).toBe(true)
+    expect(resolveRulesReviewMock).toHaveBeenCalledTimes(1)
+    expect(props.rulesReview).toBeTruthy()
   })
 
-  it('reads the state when the writer-constraints read FAILS (AE6)', async () => {
+  it('resolves the review state when the writer-constraints read FAILS (AE6)', async () => {
     loadConfirmedConstraintsMock.mockResolvedValue({ status: 'read_failed', error: 'boom' } as never)
 
     const props = await renderPageProps()
 
-    expect(classifyMock).toHaveBeenCalledTimes(1)
-    expect(props.guidelineNeverApproved).toBe(true)
+    expect(resolveRulesReviewMock).toHaveBeenCalledTimes(1)
+    expect(props.rulesReview).toBeTruthy()
   })
 
   it('uses the SILENT classifier, never the alerting loader — a page view is not a run (KTD1)', async () => {

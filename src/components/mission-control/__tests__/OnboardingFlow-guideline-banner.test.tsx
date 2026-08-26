@@ -1,14 +1,17 @@
 /**
- * ENG-316 U2 — the never-approved banner on the Mission Control onboarding page.
+ * ENG-421 U4 — the rules-review notice on the Mission Control onboarding page.
  *
- * Two things are being pinned. First, that the banner renders from a SERVER-derived prop and
- * nothing else: this component cannot see a guideline's approval state, so a banner it inferred
- * locally would be a guess. Second, that it renders in the page header block — above the fold,
- * beside the Approve action the operator is being sent to press.
+ * Successor to ENG-316's never-approved banner, and the reason for the replacement is what these
+ * tests pin: a BOOLEAN could only say reviewed / not-reviewed, and under U3 every voice edit
+ * inserts a fresh unreviewed rulebook version — so the boolean would read "not" for every
+ * actively-maintained client, permanently. The four-way state distinguishes "nobody has ever
+ * checked this" from "rebuilt since it was last checked", which call for different reactions.
  *
- * The onboarding tree below the header (pipeline stepper, guideline step, brand sources, research)
- * is stubbed: none of it participates in this decision, and mounting it would make the test about
- * everything except the banner.
+ * Still pinned from before: the notice renders from a SERVER-derived prop and nothing else (this
+ * component cannot see a guideline's review state, so anything it inferred locally would be a
+ * guess), and it renders above the fold beside the action the operator is being sent to take.
+ *
+ * The onboarding tree below the header is stubbed: none of it participates in this decision.
  */
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -24,7 +27,13 @@ vi.mock('@/components/clients/WriterConstraintsCard', () => ({ WriterConstraints
 vi.mock('@/components/clients/WorkspaceCompletionBanner', () => ({ WorkspaceCompletionBanner: () => <div /> }))
 
 import { OnboardingFlow, type OnboardingFlowProps } from '../OnboardingFlow'
-import { GUIDELINE_NEVER_APPROVED_TITLE } from '@/components/clients/GuidelineNeverApprovedBanner'
+import {
+  RULES_NEVER_REVIEWED,
+  RULES_REGENERATED_SINCE_REVIEW,
+  RULES_REVIEWED_CURRENT,
+  WRITING_RULES_UNCONFIRMED,
+} from '@/lib/clients/brand-setup-copy'
+import type { RulesReviewState } from '@/lib/clients/rules-review-state'
 
 const baseProps = {
   workspaceName: 'south asian desk',
@@ -46,22 +55,49 @@ const baseProps = {
   },
 } as unknown as OnboardingFlowProps
 
-describe('OnboardingFlow — guideline-never-approved banner (R2)', () => {
-  it('renders the notice when the server says the current draft is not approved', () => {
-    render(<OnboardingFlow {...baseProps} guidelineNeverApproved />)
+const review = (
+  guideline: RulesReviewState['guideline']['kind'],
+  writingRules: RulesReviewState['writingRules']['kind'] = 'confirmed_current',
+): RulesReviewState =>
+  ({ guideline: { kind: guideline }, writingRules: { kind: writingRules } }) as RulesReviewState
 
-    expect(screen.getByText(GUIDELINE_NEVER_APPROVED_TITLE)).toBeInTheDocument()
+describe('OnboardingFlow — rules review notice (R15, R16)', () => {
+  it('says nobody has checked the rules, and that the writer is using them anyway', () => {
+    render(<OnboardingFlow {...baseProps} rulesReview={review('never_reviewed')} />)
+
+    expect(screen.getByText(RULES_NEVER_REVIEWED)).toBeInTheDocument()
   })
 
-  it('renders nothing when the guideline is fine — the banner is not the page default', () => {
-    render(<OnboardingFlow {...baseProps} guidelineNeverApproved={false} />)
+  it('distinguishes "rebuilt since last checked" from "never checked"', () => {
+    // The whole reason the boolean had to go: under U3 this is the steady state of every
+    // actively-maintained client, and calling it "never reviewed" would cry wolf forever.
+    render(<OnboardingFlow {...baseProps} rulesReview={review('regenerated_since_review')} />)
 
-    expect(screen.queryByText(GUIDELINE_NEVER_APPROVED_TITLE)).not.toBeInTheDocument()
+    expect(screen.getByText(RULES_REGENERATED_SINCE_REVIEW)).toBeInTheDocument()
+    expect(screen.queryByText(RULES_NEVER_REVIEWED)).not.toBeInTheDocument()
+  })
+
+  it('renders the settled state rather than going silent — the reader learns nothing is owed', () => {
+    render(<OnboardingFlow {...baseProps} rulesReview={review('reviewed_current')} />)
+
+    expect(screen.getByText(RULES_REVIEWED_CURRENT)).toBeInTheDocument()
+  })
+
+  it('reports the writing limits separately from the rulebook', () => {
+    // Two facts, two actions: house-default limits forbid nothing, which is a different risk from
+    // an unreviewed rulebook.
+    render(
+      <OnboardingFlow {...baseProps} rulesReview={review('reviewed_current', 'unconfirmed')} />,
+    )
+
+    expect(screen.getByText(RULES_REVIEWED_CURRENT)).toBeInTheDocument()
+    expect(screen.getByText(WRITING_RULES_UNCONFIRMED)).toBeInTheDocument()
   })
 
   it('stays absent when the prop is omitted entirely', () => {
     render(<OnboardingFlow {...baseProps} />)
 
-    expect(screen.queryByText(GUIDELINE_NEVER_APPROVED_TITLE)).not.toBeInTheDocument()
+    expect(screen.queryByText(RULES_NEVER_REVIEWED)).not.toBeInTheDocument()
+    expect(screen.queryByText(RULES_REVIEWED_CURRENT)).not.toBeInTheDocument()
   })
 })

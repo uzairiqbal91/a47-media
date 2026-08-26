@@ -48,7 +48,13 @@ function makeClient(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const b: any = {}
       b.select = (sel: string) => {
-        if (captured && table === 'editorial_guideline_versions') captured.versionSelect = sel
+        // FIRST select only. ENG-421 U4 added a second, tiny read of this table (`select('id')`,
+        // "has any version ever been approved?") purely to decide whether to raise an ops alert.
+        // Capturing the last write would make the drift guard assert on that one instead of on the
+        // serving read it exists to protect — and it would go green while the real select drifted.
+        if (captured && table === 'editorial_guideline_versions' && captured.versionSelect === undefined) {
+          captured.versionSelect = sel
+        }
         return b
       }
       b.eq = () => b

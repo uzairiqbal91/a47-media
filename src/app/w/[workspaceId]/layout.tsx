@@ -11,8 +11,6 @@ import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceEr
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
 import { listStaffClientWorkspaces } from '@/lib/clients/staff-client-list'
 import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
-import { resolveGuidelineNeverApprovedBanner } from '@/lib/brand/guideline-approval-banner'
-import { GuidelineNeverApprovedBanner } from '@/components/clients/GuidelineNeverApprovedBanner'
 
 const WORKSPACE_DETAIL_SELECT = `
   *,
@@ -110,14 +108,15 @@ export default async function WorkspaceLayout({
     redirect(`/mission-control/onboard/${workspaceId}?locked=master_lens`)
   }
 
-  // ENG-316 (R2 · KD4) — staff-eyes-only. The client who owns this workspace never sees it: the
-  // never-approved nag is the operator's to act on. A non-staff viewer short-circuits before any
-  // read, so the client's own workspace load pays nothing for it.
-  const showGuidelineNeverApprovedBanner = await resolveGuidelineNeverApprovedBanner({
-    workspaceId,
-    isStaff: isStaffViewer,
-    serviceClient: createServiceClient,
-  })
+  // ENG-421 U4 / KTD9 — the never-approved banner is GONE from the workspace chrome.
+  //
+  // It sat here, above every tab, and said "this client's rules never reach the writer". ENG-404
+  // made that false, and U3 makes every voice edit insert a fresh unreviewed version — so this
+  // banner would now be permanently lit for every actively-maintained client, on every tab. A
+  // warning that is always on is a warning nobody reads.
+  //
+  // The state it described is still shown, as `RulesReviewNotice`, beside the rules it is about:
+  // the Brand Book's Rules chapter and the onboarding build board.
 
   const creditBalance = creditsResult
 
@@ -144,10 +143,6 @@ export default async function WorkspaceLayout({
             />
 
             <WorkspaceTabs workspaceId={workspaceId} />
-
-            {showGuidelineNeverApprovedBanner && (
-              <GuidelineNeverApprovedBanner className="mx-4 mt-3" />
-            )}
 
             <WorkspaceProvider
               workspace={workspace}
