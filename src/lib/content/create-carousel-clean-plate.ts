@@ -6,8 +6,21 @@ const WIDTH = 1080
 const HEIGHT = 1350
 const FLAT_REGION_THRESHOLD = 0.94
 const FLAT_REGION_MAX_CHANNEL_RANGE = 28
+const NATIVE_DECORATION_MIN_CONFIDENCE = 0.65
 
 export type CarouselCleanPlateBox = { x: number; y: number; width: number; height: number }
+type AnalysisComponent = ReferenceSlideAnalysis['components'][number]
+
+/**
+ * Divider rules and date pills that reconstruction will restore as native shapes.
+ * Clean-plate removal and native emission must use this same predicate, or the
+ * decoration is left in the pixels and drawn again on top.
+ */
+export function isNativeCarouselDecoration(component: AnalysisComponent): boolean {
+  if (component.evidence.confidence < NATIVE_DECORATION_MIN_CONFIDENCE) return false
+  if (component.role === 'divider') return true
+  return component.role === 'pill' && component.textPresent !== false
+}
 
 export interface CarouselCleanPlateResult {
   bytes: Buffer
@@ -18,14 +31,19 @@ export interface CarouselCleanPlateResult {
 function removalBoxes(analysis: ReferenceSlideAnalysis): CarouselCleanPlateBox[] {
   return analysis.components
     .filter((component) =>
-      component.role === 'logo'
-      || component.role === 'headline'
-      || component.role === 'body'
-      || component.role === 'footer'
-      || component.role === 'progress'
-      || (component.role === 'pill' && component.textPresent !== false),
+      isNativeCarouselDecoration(component)
+      || (
+        (
+          component.role === 'logo'
+          || component.role === 'headline'
+          || component.role === 'body'
+          || component.role === 'footer'
+          || (component.role === 'progress' && Boolean(component.text?.trim()))
+          || (component.role === 'pill' && component.textPresent !== false)
+        )
+        && component.evidence.confidence >= 0.55
+      ),
     )
-    .filter((component) => component.evidence.confidence >= 0.55)
     .map((component) => component.box)
 }
 
@@ -142,7 +160,7 @@ async function generatedCleanPlate(params: {
     model: 'gpt-image-2',
     prompt: `Create a clean editable background from this finished carousel slide.
 
-Remove every readable word, letter, number, slide counter, logo, watermark, badge label, and text-shaped mark. Preserve the same composition, photographic subjects, crops, lighting, palette, texture, graphic panels, borders, dividers, and empty-space structure. Reconstruct the pixels hidden underneath the removed content naturally. Do not add replacement copy, symbols, logos, or new objects. The result must be the same 4:5 slide as a text-free and logo-free clean plate.
+Remove every readable word, letter, number, slide counter, logo, watermark, badge label, and text-shaped mark. Also remove divider rules and date-pill outlines or fills that sit with the copy; those will be restored as separate editable shapes. Preserve the same composition, photographic subjects, crops, lighting, palette, texture, graphic panels, and empty-space structure. Reconstruct the pixels hidden underneath the removed content naturally. Do not add replacement copy, symbols, logos, new objects, or replacement divider/pill decorations. The result must be the same 4:5 slide as a text-free and logo-free clean plate.
 
 The original headline begins "${params.headline.slice(0, 120)}"; it is removal context only and must not appear in the result.`,
     aspectRatio: '4:5',

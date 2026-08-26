@@ -921,6 +921,53 @@ describe('settleFailedPipelineRun', () => {
 
 describe('a failing pipeline operation routes through the settle path', () => {
   it('settles a carousel render exception against the saved draft without retrying the pipeline', async () => {
+    const logged: string[] = []
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '))
+    })
+    const caps = capabilities()
+    caps.renderCarousel = vi.fn(async () => {
+      throw new RangeError('Maximum call stack size exceeded')
+    })
+    const api = effects({
+      'generate-content': { runId: RUN_ID, contentOutputId: OUTPUT_ID },
+    })
+
+    try {
+      await expect(
+        createContentEffectHandlers(caps).generate_full_pipeline!(
+          context('generate_full_pipeline', 'render-carousel', {
+            modality: 'carousel',
+            target_slides: 5,
+          }, api),
+        ),
+      ).resolves.toMatchObject({
+        state: 'succeeded',
+        result: {
+          runId: RUN_ID,
+          contentOutputId: OUTPUT_ID,
+          skipped: true,
+          qa: {
+            status: 'failed',
+            renderedCount: 0,
+            expectedCount: 5,
+            reasonCodes: ['render_failed'],
+            safeSummary: expect.stringContaining('Maximum call stack size exceeded'),
+          },
+        },
+      })
+
+      expect(api.markSucceeded).toHaveBeenCalledOnce()
+      expect(api.markFailed).not.toHaveBeenCalled()
+      expect(logged).toEqual(expect.arrayContaining([
+        expect.stringContaining('carousel render threw after the draft was saved'),
+      ]))
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('clamps a non-numeric target_slides instead of writing NaN expectedCount', async () => {
     const caps = capabilities()
     caps.renderCarousel = vi.fn(async () => {
       throw new RangeError('Maximum call stack size exceeded')
@@ -933,26 +980,19 @@ describe('a failing pipeline operation routes through the settle path', () => {
       createContentEffectHandlers(caps).generate_full_pipeline!(
         context('generate_full_pipeline', 'render-carousel', {
           modality: 'carousel',
-          target_slides: 5,
+          target_slides: 'six',
         }, api),
       ),
     ).resolves.toMatchObject({
       state: 'succeeded',
       result: {
-        runId: RUN_ID,
-        contentOutputId: OUTPUT_ID,
-        skipped: true,
         qa: {
           status: 'failed',
-          renderedCount: 0,
-          expectedCount: 5,
+          expectedCount: 0,
           reasonCodes: ['render_failed'],
         },
       },
     })
-
-    expect(api.markSucceeded).toHaveBeenCalledOnce()
-    expect(api.markFailed).not.toHaveBeenCalled()
   })
 
   it('settles after generate-content throws, and still rethrows the pipeline error', async () => {

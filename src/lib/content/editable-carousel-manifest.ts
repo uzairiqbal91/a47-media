@@ -40,7 +40,17 @@ const rectangleElementSchema = z.object({
   strokeColor: z.string().min(1).optional(),
   strokeWidthPx: z.number().min(0).optional(),
   borderRadiusPx: z.number().min(0).default(0),
-}).strict()
+}).strict().superRefine((element, context) => {
+  const hasFill = Boolean(element.fill)
+  const hasStroke = Boolean(element.strokeColor && (element.strokeWidthPx ?? 0) > 0)
+  if (!hasFill && !hasStroke) {
+    context.addIssue({
+      code: 'custom',
+      path: ['fill'],
+      message: 'Rectangle needs a fill or a visible stroke.',
+    })
+  }
+})
 
 const gradientElementSchema = z.object({
   ...elementBase,

@@ -52,6 +52,7 @@ describe('exportEditableCarouselPptx', () => {
     const xml = await zip.file('ppt/slides/slide1.xml')!.async('string')
     expect(xml).toContain('E6BD32')
     expect(xml).toContain('Date pill')
+    expect(xml).toMatch(/<a:gd name="adj" fmla="val \d+"\/>/)
   })
 
   it('preserves an alpha-matted Primary media layer in the embedded PPTX asset', async () => {
