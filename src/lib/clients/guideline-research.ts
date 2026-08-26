@@ -121,6 +121,12 @@ export function applyResearchSections(
     section_17: {
       fields: {
         'section_17.competitors': needsValidation(existingList(payload, 'section_17.competitors')),
+        // ENG-421 U11 (R17a). Normalised alongside its sibling for the same reason: nothing we
+        // scrape tells us how a client's competitors publish, so at seed time it is empty and
+        // flagged, and the deep-research Refresh is the only thing that fills it.
+        'section_17.competitor_patterns': needsValidation(
+          existingList(payload, 'section_17.competitor_patterns'),
+        ),
       },
     },
   }
@@ -199,9 +205,13 @@ export function mergeDeepResearchIntoGuideline(
     wroteFields.push(key)
   }
 
-  // §17 — competitors need a human's eye (NEEDS_VALIDATION). The only finding, and the only field.
+  // §17 — competitors need a human's eye (NEEDS_VALIDATION).
   if (findings.competitors.length)
     setField('section_17.competitors', findings.competitors, 'INFERRED_NEEDS_VALIDATION')
+  // ENG-421 U11 (R17a) — how those competitors publish. Same section, same marker, same rule: a
+  // human-confirmed list is never clobbered, and an empty sweep never blanks one.
+  if (findings.competitorPatterns.length)
+    setField('section_17.competitor_patterns', findings.competitorPatterns, 'INFERRED_NEEDS_VALIDATION')
 
   return { payload: { ...payload, sections }, wroteFields }
 }
@@ -269,6 +279,7 @@ function sectionOf(fieldKey: string): string {
  */
 export const CARRIED_RESEARCH_FIELDS = [
   'section_17.competitors',
+  'section_17.competitor_patterns',
   'section_20.products',
   'section_20.key_people',
   'section_20.history',

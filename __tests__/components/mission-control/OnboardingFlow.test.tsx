@@ -100,8 +100,8 @@ vi.mock('@/components/workspace/BrandSources', () => ({
 vi.mock('@/components/clients/WriterInputsPanel', () => ({
   WriterInputsPanel: () => <div data-testid="writer-inputs-panel-stub" />,
 }))
-vi.mock('@/components/clients/BrandResearchPanel', () => ({
-  BrandResearchPanel: () => <div data-testid="research-stub" />,
+vi.mock('@/components/clients/GuidelineRefreshControl', () => ({
+  GuidelineRefreshControl: () => <div data-testid="research-stub" />,
 }))
 vi.mock('@/components/clients/ClientConfirmationCard', () => ({
   ClientConfirmationCard: () => <div data-testid="confirmation-card-stub" />,

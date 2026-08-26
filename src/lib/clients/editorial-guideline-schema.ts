@@ -455,6 +455,22 @@ const SECTION_17: SectionDescriptor = {
       helperText: 'Who the client is measured against, whether or not they would say so.',
       defaultMarker: 'INFERRED_NEEDS_VALIDATION',
     },
+    {
+      // ENG-421 U11 (R17a) — how those competitors publish: topics, formats, rough cadence.
+      //
+      // ABSENT from `GENERATION_VIEW_FIELD_KEYS`, on purpose, and for the reason §20 is absent:
+      // these are unverified claims about OTHER companies, and the generation view is
+      // marker-blind. A writer handed "Gulf News runs two explainers a week" would restate it as
+      // fact. It belongs in the document a human reads and confirms — which the full
+      // `rendered_markdown` render and the Brand Book's Rules chapter both are.
+      key: 'section_17.competitor_patterns',
+      label: 'How competitors publish',
+      control: 'multi_string_list',
+      helperText:
+        'Recurring topics, formats and rough cadence — one line per outlet, each naming the outlet '
+        + 'it describes so it can be checked.',
+      defaultMarker: 'INFERRED_NEEDS_VALIDATION',
+    },
   ],
 }
 
@@ -566,8 +582,13 @@ export interface WiredFieldEvidence {
    * holds), while the confirmed-facts resolver filters on each fact's own marker so an unconfirmed
    * claim reaches nothing. A fact field routed through `generation_view` would put every researched
    * claim, confirmed or not, straight into the writer's prompt.
+   *
+   * ENG-421 U11 added `human_review` — a field that reaches NO model, only the document a person
+   * reads. It is a real reader and it is listed here for exactly the reason this table exists: a
+   * field whose only justification is "an operator might look at it one day" is the shape of the
+   * unread §16, and naming the render site is what makes the difference checkable.
    */
-  readonly via: 'generation_view' | 'confirmed_facts'
+  readonly via: 'generation_view' | 'confirmed_facts' | 'human_review'
   /** `file:symbol` of the code that performs the read. */
   readonly readBy: string
 }
@@ -590,6 +611,8 @@ export const WIRED_FIELD_EVIDENCE: Readonly<Record<string, WiredFieldEvidence>> 
   'section_15.recurring_operational_rules': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
   'section_15.red_lines': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
   'section_17.competitors': { via: 'generation_view', readBy: 'editorial-guideline-generation-view.ts:GENERATION_VIEW_FIELD_KEYS' },
+  // ENG-421 U11 — the HUMAN document only. Deliberately not in the generation view (see the field).
+  'section_17.competitor_patterns': { via: 'human_review', readBy: 'editorial-guideline-markdown-renderer.ts:renderGuidelineMarkdown' },
   // ENG-404 U10/U11 — read through `resolveConfirmedFacts`, NOT the generation view. Each fact
   // carries its own marker and only a human-confirmed one reaches a prompt; the generation view is
   // marker-blind and would render every researched claim regardless.

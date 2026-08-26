@@ -35,8 +35,8 @@ vi.mock('@/components/clients/EditorialGuidelineEditor', () => ({
 vi.mock('@/components/clients/EditorialGuidelineApproveDialog', () => ({
   EditorialGuidelineApproveDialog: () => <div data-testid="approve-dialog" />,
 }))
-vi.mock('@/components/clients/BrandResearchPanel', () => ({
-  BrandResearchPanel: () => <div data-testid="brand-research" />,
+vi.mock('@/components/clients/GuidelineRefreshControl', () => ({
+  GuidelineRefreshControl: () => <div data-testid="brand-research" />,
 }))
 vi.mock('@/lib/clients/editorial-guideline-markers', () => ({
   summarizeGuidelineMarkers: () => ({ confirmed: 0, inferred: 0, total: 0 }),

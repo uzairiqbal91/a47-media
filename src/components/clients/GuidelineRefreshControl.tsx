@@ -2,22 +2,35 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Loader2, Telescope, CheckCircle2, AlertCircle } from 'lucide-react'
+import { Loader2, Telescope, CheckCircle2, AlertCircle, MinusCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 
 /**
- * O5 — the "Run deep research" trigger + poller.
+ * ENG-421 U11 (R17, R17a; KD5) — the Refresh: ONE control, on both surfaces.
  *
- * Kicks the staff-triggered brand deep-research pass (`POST /api/clients/[id]/brand-research`) and
- * polls it to completion (`GET`). The pass sweeps the live web for the brand's COMPETITORS and
- * merges what it finds into §17 as `INFERRED_NEEDS_VALIDATION` — never overwriting a field a human
- * already confirmed. Re-runnable; cost-capped server-side. On completion it fires `onCompleted` so
- * the host can refresh the guideline editor.
+ * Successor to `BrandResearchPanel`. It kicks `POST /api/clients/[id]/brand-research` and polls it
+ * to completion, exactly as before — what changed is what one press now means, and therefore what
+ * the copy has to say.
  *
- * The copy below promises competitors and nothing else, which is now the literal truth rather than
- * a hedge: ENG-241 deleted the fields for audience, positioning, category conventions and platform
- * mix, and the engine was narrowed to stop producing them (2026-08-10). There is no longer a gap
- * between what the sweep researches and what the operator can see.
+ * ─── Three legs, one button ───
+ *
+ *   1. rebuild the rulebook from the voice as it stands today (the lens re-read)
+ *   2. sweep the web for this brand's competitors AND how those competitors publish
+ *   3. sweep for facts about this company, including its recent news and press
+ *
+ * They are one control because they are one intention — "bring this client's rules up to date" —
+ * and because splitting them would let an operator run leg 2 without leg 1, which silently
+ * destroys the findings (a rebuild carries forward only CONFIRMED research). The server enforces
+ * the order; this control's job is not to imply there is a choice.
+ *
+ * KD5: this is the ONLY thing that runs deep research. An ordinary lens save rebuilds from stored
+ * inputs and spends nothing on search.
+ *
+ * ─── An idle tile and a broken one must not look the same (R17) ───
+ *
+ * A run that completed and changed nothing now carries a `decline_reason`, and this renders it.
+ * Before, "there is nothing new out there" and "this has been failing for a month" were the same
+ * green tick.
  */
 
 interface ResearchRun {
@@ -26,6 +39,8 @@ interface ResearchRun {
   sources?: Array<{ url: string; title: string }> | null
   cost_usd?: number | null
   error?: string | null
+  /** ENG-421 U11 (R17) — why a COMPLETED run changed nothing. Null when it wrote something. */
+  decline_reason?: string | null
   completed_at?: string | null
   /**
    * Server-computed: a 'running' row older than the abandonment TTL. The background work died
@@ -45,9 +60,9 @@ const POLL_MS = 5000
  */
 const RESEARCH_ERROR_TEXT: Record<string, string> = {
   merge_superseded:
-    'the guideline was edited while the sweep ran, so the findings were not applied. Re-run to pick up where it left off.',
-  lock_contention: 'another research run was already in progress.',
-  no_guideline: 'this client has no editorial guideline to merge into yet.',
+    'the rules were edited while the sweep ran, so the findings were not applied. Refresh again to pick up where it left off.',
+  lock_contention: 'another refresh was already in progress.',
+  no_guideline: 'this client has no rules to merge into yet.',
 }
 
 function researchErrorText(code: string | null | undefined): string {
@@ -55,13 +70,33 @@ function researchErrorText(code: string | null | undefined): string {
   return RESEARCH_ERROR_TEXT[code] ?? code
 }
 
-export interface BrandResearchPanelProps {
+/**
+ * WHY a completed refresh changed nothing (R17).
+ *
+ * Each of these is a different thing to do next, which is the entire reason the reason is stored:
+ * "already confirmed" means stop pressing the button, "nothing new" means try again next month,
+ * "cost capped" means the sweep was cut short and a re-press may find more.
+ */
+const DECLINE_TEXT: Record<string, string> = {
+  no_new_findings: 'The sweep found nothing new to add.',
+  already_confirmed:
+    'Everything it found is already confirmed by hand, so nothing was changed. That is the normal state once you have reviewed this section.',
+  cost_capped: 'The sweep hit its spend cap before finishing. Refresh again to continue it.',
+  no_sources: 'No usable sources came back this time. Nothing was changed.',
+}
+
+function declineText(code: string | null | undefined): string | null {
+  if (!code) return null
+  return DECLINE_TEXT[code] ?? `Nothing changed (${code}).`
+}
+
+export interface GuidelineRefreshControlProps {
   workspaceId: string
-  /** Fired once when a run transitions to completed, so the host can refetch the guideline. */
+  /** Fired once when a run transitions to completed, so the host can refetch the rules. */
   onCompleted?: () => void
 }
 
-export function BrandResearchPanel({ workspaceId, onCompleted }: BrandResearchPanelProps) {
+export function GuidelineRefreshControl({ workspaceId, onCompleted }: GuidelineRefreshControlProps) {
   const [run, setRun] = useState<ResearchRun | null>(null)
   const [starting, setStarting] = useState(false)
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -135,23 +170,23 @@ export function BrandResearchPanel({ workspaceId, onCompleted }: BrandResearchPa
     try {
       const res = await fetch(`/api/clients/${workspaceId}/brand-research`, { method: 'POST' })
       if (res.status === 409) {
-        toast.info('A research run is already in progress.')
+        toast.info('A refresh is already in progress.')
         lastStatusRef.current = 'running'
         startPolling()
         return
       }
       if (res.status === 400) {
         const body = await res.json().catch(() => ({}))
-        toast.error(body.detail || 'Generate the guideline before running research.')
+        toast.error(body.detail || 'Generate the rules before refreshing them.')
         return
       }
       if (!res.ok) {
-        toast.error('Failed to start research.')
+        toast.error('Failed to start the refresh.')
         return
       }
       lastStatusRef.current = 'running'
       setRun({ id: 'pending', status: 'running' })
-      toast.success('Deep research started — this runs in the background.')
+      toast.success('Refreshing — this runs in the background, so you can close the tab.')
       startPolling()
     } finally {
       setStarting(false)
@@ -167,20 +202,21 @@ export function BrandResearchPanel({ workspaceId, onCompleted }: BrandResearchPa
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <Telescope className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-            <h4 className="font-display text-sm font-semibold text-foreground">Deep research</h4>
+            <h4 className="font-display text-sm font-semibold text-foreground">Refresh these rules</h4>
           </div>
           {/*
-            ENG-404 U10 — this copy names BOTH passes on purpose. The sweep gained a second job (the
-            client's own company facts, into §20) and said nothing about it, so an operator pressing
-            this had no way to know where the facts in their guideline had come from. A button that
-            does more than its label is how a feature becomes folklore.
+            The copy names EVERY leg on purpose, and the list has grown twice for the same reason:
+            ENG-404 added the company-facts pass silently, and an operator pressing this had no way
+            to know where the facts in their rules had come from. A button that does more than its
+            label is how a feature becomes folklore.
           */}
           <p className="font-sans text-xs text-muted-foreground">
-            Sweep the live web for this brand&apos;s competitors <span className="font-medium">and
-            for facts about this company</span>. Findings seed §17 and §20 marked{' '}
-            <span className="font-medium">needs validation</span> — nothing you&apos;ve confirmed is
-            overwritten, and the agent keeps using the approved guideline until you review and
-            re-approve.
+            Rebuilds the rules from the client&apos;s current voice, then sweeps the live web for{' '}
+            <span className="font-medium">who they compete with and how those outlets publish</span>,
+            and for <span className="font-medium">facts and recent news about this company</span>.
+            Findings arrive marked <span className="font-medium">needs validation</span> — nothing
+            you have confirmed is overwritten. This is the only thing that spends money on research;
+            editing the voice never does.
           </p>
         </div>
         <Button onClick={handleRun} disabled={starting || isRunning} className="gap-2 shrink-0">
@@ -189,27 +225,35 @@ export function BrandResearchPanel({ workspaceId, onCompleted }: BrandResearchPa
           ) : (
             <Telescope className="h-4 w-4" aria-hidden="true" />
           )}
-          {isRunning ? 'Researching…' : 'Run deep research'}
+          {isRunning ? 'Refreshing…' : 'Refresh'}
         </Button>
       </div>
 
-      {run && run.status === 'completed' && (
+      {run && run.status === 'completed' && declineText(run.decline_reason) && (
+        // R17: a completed run that changed nothing is NOT a green tick. It says so, and says why,
+        // so an operator pressing Refresh twice can tell an idle tile from a broken one.
+        <div className="flex items-start gap-2 text-xs text-muted-foreground">
+          <MinusCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{declineText(run.decline_reason)}</span>
+        </div>
+      )}
+      {run && run.status === 'completed' && !declineText(run.decline_reason) && (
         <div className="flex items-center gap-2 text-xs text-emerald-700">
           <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-          Last run found {run.sources?.length ?? 0} source
-          {(run.sources?.length ?? 0) === 1 ? '' : 's'}. Review the flagged §17 competitors.
+          Last refresh read {run.sources?.length ?? 0} source
+          {(run.sources?.length ?? 0) === 1 ? '' : 's'}. Review what it flagged for validation.
         </div>
       )}
       {run && run.status === 'failed' && (
         <div className="flex items-center gap-2 text-xs text-amber-700">
           <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-          Last run failed{run.error ? `: ${researchErrorText(run.error)}` : '. You can retry.'}
+          Last refresh failed{run.error ? `: ${researchErrorText(run.error)}` : '. You can retry.'}
         </div>
       )}
       {run && run.status === 'running' && run.stale && (
         <div className="flex items-center gap-2 text-xs text-amber-700">
           <AlertCircle className="h-3.5 w-3.5" aria-hidden="true" />
-          The last run stopped without finishing. You can retry.
+          The last refresh stopped without finishing. You can retry.
         </div>
       )}
     </div>

@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { EditorialGuidelineEditor } from '@/components/clients/EditorialGuidelineEditor'
 import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
 import { EditorialGuidelineApproveDialog } from '@/components/clients/EditorialGuidelineApproveDialog'
-import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
+import { GuidelineRefreshControl } from '@/components/clients/GuidelineRefreshControl'
 import { summarizeGuidelineMarkers } from '@/lib/clients/editorial-guideline-markers'
 import { useEditorialGuidelineActions } from '@/lib/clients/use-editorial-guideline-actions'
 import type { EditorialGuidelineVersion } from '@/types/database'
@@ -176,7 +176,7 @@ export function WorkspaceBrandGuideline({
 
       {/* Deep research (staff only) — seeds §17 competitors with cited, confirm-me findings. */}
       {canApprove && (
-        <BrandResearchPanel
+        <GuidelineRefreshControl
           workspaceId={workspaceId}
           onCompleted={() => actions.refetchEverything()}
         />

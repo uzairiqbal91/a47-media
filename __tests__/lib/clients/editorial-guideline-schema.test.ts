@@ -51,6 +51,9 @@ const EXPECTED_SPEC_FIELD_KEYS: ReadonlyArray<string> = [
   'section_15.recurring_operational_rules',
   'section_15.red_lines',
   'section_17.competitors',
+  // ENG-421 U11 (R17a) — how those competitors publish. Listed here like every other field; what
+  // makes it different is its reader, asserted separately below.
+  'section_17.competitor_patterns',
   // ENG-404 U10 — §18 company facts. Listed here like every other field so that adding or removing
   // one still reds this test; what makes them different is their READER, asserted separately.
   'section_20.products',
@@ -68,7 +71,7 @@ function specFieldKeys(): string[] {
 // ────────────────────────────────────────────────────────────
 
 describe('EDITORIAL_GUIDELINE_SECTION_SPEC — the wired set (ENG-241)', () => {
-  it('carries EXACTLY the nineteen wired field keys — deleting or adding one reds this test', () => {
+  it('carries EXACTLY the twenty wired field keys — deleting or adding one reds this test', () => {
     // Sorted compare, so a reorder in either list is not a failure but a membership change is.
     expect([...specFieldKeys()].sort()).toEqual([...EXPECTED_SPEC_FIELD_KEYS].sort())
   })
@@ -105,8 +108,10 @@ describe('EDITORIAL_GUIDELINE_SECTION_SPEC — the wired set (ENG-241)', () => {
     // This asserted a single consumer (`generation_view`) until ENG-404 U10 added the second one the
     // evidence map's own docblock anticipated. The assertion is not relaxed to "any string": the
     // point was never that there is exactly one consumer, it was that a consumer cannot arrive
-    // without being declared. A third `via` still reds this test.
-    const DECLARED_CONSUMERS = new Set(['generation_view', 'confirmed_facts'])
+    // without being declared.
+    // ENG-421 U11 added `human_review` — a field that reaches no model at all, only the document a
+    // person reads and confirms. A fourth `via` still reds this test.
+    const DECLARED_CONSUMERS = new Set(['generation_view', 'confirmed_facts', 'human_review'])
     for (const [key, evidence] of Object.entries(WIRED_FIELD_EVIDENCE)) {
       expect(DECLARED_CONSUMERS.has(evidence.via), `${key} via=${evidence.via}`).toBe(true)
     }

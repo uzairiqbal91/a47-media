@@ -42,7 +42,7 @@ vi.mock('@/components/clients/EditorialGuidelineStep', () => ({
   EditorialGuidelineStep: () => <div />,
 }))
 vi.mock('@/components/workspace/BrandSources', () => ({ BrandSources: () => <div /> }))
-vi.mock('@/components/clients/BrandResearchPanel', () => ({ BrandResearchPanel: () => <div /> }))
+vi.mock('@/components/clients/GuidelineRefreshControl', () => ({ GuidelineRefreshControl: () => <div /> }))
 vi.mock('@/components/clients/WorkspaceCompletionBanner', () => ({
   WorkspaceCompletionBanner: () => <div />,
 }))

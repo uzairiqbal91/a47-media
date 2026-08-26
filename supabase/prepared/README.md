@@ -38,6 +38,7 @@ ambiguity this file exists to prevent.
 | `PREPARED_20260825_rulebook_SA-SAMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Saudi Central Bank. Drafted; pending prod application AND Andre's approval |
 | `PREPARED_20260826_onboarding_chain_runs.sql` | ENG-421 U2. The onboarding chain's run rows — the states the build board cannot derive from outcome tables (`working`, `failed`, `needs_input`). Apply before the build board (U6) ships |
 | `PREPARED_20260826_guideline_regen_runs.sql` | ENG-421 U3. Rulebook-regeneration runs + `rerun_requested`, which is what collapses a burst of lens saves into one trailing rebuild. Apply with the U2 table, before Phase A reaches production |
+| `PREPARED_20260826_brand_research_decline_reason.sql` | ENG-421 U11 (R17). One column on `brand_research_runs`: why a completed refresh changed nothing. Without it an idle tile and a broken one are the same row. Apply with the two tables above |
 
 `SG-MAS` is **blocked, not staged**: mas.gov.sg served a maintenance page on
 every URL and Singapore Statutes Online 403s automated fetches, and drafting a

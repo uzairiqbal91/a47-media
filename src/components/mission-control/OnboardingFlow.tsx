@@ -10,7 +10,7 @@ import { LensReviewCard } from '@/components/clients/LensReviewCard'
 import { PipelineStepper, type PipelineStepperProps } from '@/components/clients/PipelineStepper'
 import { EditorialGuidelineStep } from '@/components/clients/EditorialGuidelineStep'
 import { BrandSources } from '@/components/workspace/BrandSources'
-import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
+import { GuidelineRefreshControl } from '@/components/clients/GuidelineRefreshControl'
 import {
   ClientConfirmationCard,
   type ClientConfirmationState,
@@ -355,7 +355,7 @@ export function OnboardingFlow({
         title="Deep research (optional)"
         description="Run this AFTER the guideline exists — it sweeps the live web to enrich §17 competitors with cited, needs-validation findings, then flags the guideline for a quick re-approval."
       >
-        <BrandResearchPanel workspaceId={basics.workspaceId} onCompleted={() => router.refresh()} />
+        <GuidelineRefreshControl workspaceId={basics.workspaceId} onCompleted={() => router.refresh()} />
       </OnboardingSection>
 
       {/*

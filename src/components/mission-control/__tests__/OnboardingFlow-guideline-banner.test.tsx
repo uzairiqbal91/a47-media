@@ -21,7 +21,7 @@ vi.mock('@/components/mission-control/OnboardingBasicsStep', () => ({ Onboarding
 vi.mock('@/components/clients/PipelineStepper', () => ({ PipelineStepper: () => <div /> }))
 vi.mock('@/components/clients/EditorialGuidelineStep', () => ({ EditorialGuidelineStep: () => <div /> }))
 vi.mock('@/components/workspace/BrandSources', () => ({ BrandSources: () => <div /> }))
-vi.mock('@/components/clients/BrandResearchPanel', () => ({ BrandResearchPanel: () => <div /> }))
+vi.mock('@/components/clients/GuidelineRefreshControl', () => ({ GuidelineRefreshControl: () => <div /> }))
 vi.mock('@/components/clients/ClientConfirmationCard', () => ({ ClientConfirmationCard: () => <div /> }))
 vi.mock('@/components/clients/WriterConstraintsCard', () => ({ WriterConstraintsCard: () => <div /> }))
 vi.mock('@/components/clients/WorkspaceCompletionBanner', () => ({ WorkspaceCompletionBanner: () => <div /> }))
