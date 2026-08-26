@@ -33,6 +33,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
 import { ownEnvironmentFilter } from '@/lib/agent/durable/origin-env'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
+import { refundImageCredits } from '@/lib/credits/refund-image-credits'
+import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
 import { getDashScopeVoiceCloneAdapter, isDashScopeVoiceNotFound } from '@/lib/ai/dashscope-tts'
 import { queryQwenAudioVoice } from '@/lib/ai/dashscope-qwen-audio-voice-clones'
 import { deleteVoiceCloneSample, PRIVATE_VOICE_CLONE_BUCKET } from '@/lib/ai/voice-clone-storage'
@@ -147,6 +149,29 @@ const STRANDED_VOICE_AFTER_MS = envInt('STRANDED_VOICE_MINUTES', 15) * 60 * 1000
 
 /** Bounded like the graphics sweep — each row costs a refund RPC plus a write. */
 const STRANDED_VOICE_BATCH = envInt('STRANDED_VOICE_BATCH', 25)
+
+/**
+ * AI Image generations whose invocation died after the credit deduction.
+ *
+ * Identical shape to the voice sweep above, and it exists for the identical reason:
+ * `/api/ai-images` charges upfront and records failure only in a per-row `catch` inside
+ * the same handler, so anything that stops the handler — the 300s ceiling, a deploy
+ * mid-request, an OOM — takes the refund with it and leaves the row `processing`
+ * forever with the credits gone. The stranded rows then keep consuming that user's
+ * per-user in-flight allowance, so the same user is refused on every later request.
+ *
+ * Two rows sat that way in production for 70 days (2026-06-16 to 2026-08-25) before a
+ * hand-written census found them. Capping the slow models at one image per request
+ * (`maxBatchFor`) removed the likely CAUSE; it cannot remove the failure, because a
+ * process that can be killed before its own cleanup needs something OUTSIDE it to
+ * notice. This is that something.
+ *
+ * 15 minutes is three times the longest the route can physically run (300s).
+ */
+const STRANDED_IMAGE_AFTER_MS = envInt('STRANDED_IMAGE_MINUTES', 15) * 60 * 1000
+
+/** Bounded like the voice sweep — each row costs a refund RPC plus a write. */
+const STRANDED_IMAGE_BATCH = envInt('STRANDED_IMAGE_BATCH', 25)
 
 /** Detect only: Task 3 owns reconciliation, cleanup, and any proven-credit refund. */
 const STRANDED_CLONE_PROVIDER_AFTER_MS = envInt('STRANDED_CLONE_PROVIDER_MINUTES', 15) * 60 * 1000
@@ -727,6 +752,66 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  /**
+   * AI Images: refund first, THEN mark failed — the same order, and load-bearing for the
+   * same reason as the voice sweep above. `refund_image_credits` is made idempotent by
+   * flipping `credits_refunded` on the row itself, so the row must still exist and still
+   * be unrefunded when the refund runs. Marking failed first would not double-refund, but
+   * it would move the row out of this sweep's own selection, so a refund that then failed
+   * could never be retried by a later tick.
+   *
+   * The amount is `IMAGE_CREDITS_PER_IMAGE`, not a stored per-row charge, because the
+   * route deducts exactly that per inserted row and this table has no `credits_charged`
+   * column. That holds only while the price is flat per image: **if image pricing ever
+   * becomes per-model, add `credits_charged` to the row and read it here** — refunding a
+   * flat 1 against a model that cost more silently short-changes the user.
+   */
+  let imagesRefunded = 0
+  let imagesRefundFailed = 0
+  const imageCutoff = new Date(Date.now() - STRANDED_IMAGE_AFTER_MS).toISOString()
+  const { data: strandedImages, error: imageReadError } = await client
+    .from('ai_image_generations')
+    .select('id, publisher_id, credits_refunded')
+    .in('status', ['pending', 'processing'])
+    .lt('created_at', imageCutoff)
+    .order('created_at', { ascending: true })
+    .limit(STRANDED_IMAGE_BATCH)
+
+  if (imageReadError) {
+    // Loud, for the same reason as the voice read: an unreported rejected read is
+    // indistinguishable from an empty queue, and this one is holding credits.
+    console.error('[reap-stranded] ai_image read failed:', imageReadError.message)
+  }
+
+  for (const row of strandedImages ?? []) {
+    const nothingToRefund = row.credits_refunded === true
+    const refunded = nothingToRefund
+      ? false
+      : await refundImageCredits(client, row.id, row.publisher_id, IMAGE_CREDITS_PER_IMAGE, 'timeout')
+
+    const { error: markError } = await client
+      .from('ai_image_generations')
+      .update({
+        status: 'failed',
+        // The FAILURE REASON only. Refund state is rendered from `credits_refunded` — the
+        // column the refund itself sets — so it survives an operator remediation and the
+        // UI never prints the verdict twice.
+        error_message: 'Generation was interrupted and did not finish.',
+      })
+      .eq('id', row.id)
+      // CAS: never overwrite a terminal status the route itself just wrote.
+      .in('status', ['pending', 'processing'])
+
+    // Counted BEFORE the mark-failed result is inspected: the money already moved, and a
+    // rejected status write must not make a real refund invisible in the tick that made it.
+    if (refunded) imagesRefunded++
+    else if (!nothingToRefund) imagesRefundFailed++
+
+    if (markError) {
+      console.error(`[reap-stranded] ai_image mark-failed rejected for ${row.id}:`, markError.message)
+    }
+  }
+
   /** Reserved registrations are recovered from the domain ledger. A persisted
    * provider acceptance is committed; a definitely pre-provider strand is cleaned
    * and released. Unknown provider outcomes are never present in this claim. */
@@ -972,6 +1057,8 @@ export async function GET(request: NextRequest) {
     queuedGraphicsUnresolved ||
     voiceRefunded ||
     voiceRefundFailed ||
+    imagesRefunded ||
+    imagesRefundFailed ||
     cloneProviderAttemptsAlerted ||
     cloneRegistrationsFailed ||
     cloneRegistrationsRecovered ||
@@ -1002,6 +1089,9 @@ export async function GET(request: NextRequest) {
       voiceRefunded,
       // Not routine: the user is still out of pocket and a refund alert was raised.
       voiceRefundFailed,
+      imagesRefunded,
+      // Same: still out of pocket, alert already raised by refundImageCredits.
+      imagesRefundFailed,
       cloneProviderAttemptsAlerted,
       cloneRegistrationsFailed,
       cloneRegistrationsRecovered,
@@ -1036,6 +1126,8 @@ export async function GET(request: NextRequest) {
       queuedGraphicsUnresolved,
       voiceRefunded,
       voiceRefundFailed,
+      imagesRefunded,
+      imagesRefundFailed,
       cloneProviderAttemptsAlerted,
       cloneRegistrationsFailed,
       cloneRegistrationsRecovered,
