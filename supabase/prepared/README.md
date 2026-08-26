@@ -31,6 +31,7 @@ ambiguity this file exists to prevent.
 | `PREPARED_20260824_rulebook_AE-FSRA.sql` | ENG-404 U5, UAE / ADGM. Carries two NEEDS-LEGAL gaps, so it is not approvable as drafted |
 | `PREPARED_20260825_rulebook_SA-CMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Capital Market Authority. Drafted; pending prod application AND Andre's approval |
 | `PREPARED_20260825_rulebook_SA-SAMA.sql` | ENG-404 U5 / KD24, Saudi Arabia · Saudi Central Bank. Drafted; pending prod application AND Andre's approval |
+| `PREPARED_20260826_onboarding_chain_runs.sql` | ENG-421 U2. The onboarding chain's run rows — the states the build board cannot derive from outcome tables (`working`, `failed`, `needs_input`). Apply before the build board (U6) ships |
 
 `SG-MAS` is **blocked, not staged**: mas.gov.sg served a maintenance page on
 every URL and Singapore Statutes Online 403s automated fetches, and drafting a

@@ -7,7 +7,7 @@
  *   - Four step titles render — the Editorial Guideline is reactivated; Q&A stays hidden
  *   - Each step slot renders its expected component (mocked)
  *   - Continue from Sample step advances to Interview
- *   - Generate House Lens from Interview runs qa-lens then master-lens, lands
+ *   - Generate House Lens hands the chain to the server in one post, lands
  *     on Master, and toggles `houseLensGenerationState` correctly
  *   - qa-lens failure short-circuits master-lens-generate
  *   - master-lens failure surfaces retry via `onRetryHouseLens`
@@ -291,23 +291,14 @@ describe('<PipelineStepper>', () => {
     expect(screen.getByTestId('interview-step-stub')).toBeInTheDocument()
   })
 
-  it('Generate House Lens runs qa-lens then master-lens and lands on Master (R18, AE6)', async () => {
-    ;(fetch as unknown as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ version_number: 4 }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({
-          lens_id: 'lens-master',
-          version_id: 'ver-master',
-          version_number: 1,
-          json_payload: { master_lens_md: '# Master' },
-        }),
-      })
+  it('hands the chain to the server in ONE post and shows a running state (R11)', async () => {
+    // The old shape ran qa-lens then master-lens from here, with an AbortController wired to
+    // unmount — closing the tab discarded a generation the client had paid for.
+    ;(fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ chain_started: true, interview: { id: 'interview-1' } }),
+    })
 
     renderWith({
       sampleLens: makeLens(),
@@ -323,28 +314,44 @@ describe('<PipelineStepper>', () => {
 
     const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
     })
-
     expect(fetchMock.mock.calls[0][0]).toBe(
-      '/api/clients/workspace-1/interview/generate-qa-lens'
+      '/api/clients/workspace-1/interview/confirm-extraction'
     )
-    expect(fetchMock.mock.calls[1][0]).toBe(
-      '/api/clients/workspace-1/master-lens/generate'
-    )
-    // State eventually returns to idle on success.
+
     await waitFor(() => {
       expect(screen.getByTestId('master-step-stub').getAttribute('data-state')).toBe(
-        'idle'
+        'running'
       )
     })
   })
 
-  it('qa-lens-generate failure short-circuits master-lens-generate (R18)', async () => {
+  it('does not post the answers it is holding — the save that just ran is newer', async () => {
     ;(fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
-      ok: false,
-      status: 500,
-      json: async () => ({ error: 'qa boom' }),
+      ok: true,
+      status: 200,
+      json: async () => ({ chain_started: true }),
+    })
+
+    renderWith({
+      sampleLens: makeLens(),
+      interview: makeInterview({ brand_voice: 'stale value from a render ago' }),
+    })
+
+    fireEvent.click(screen.getByTestId('interview-generate'))
+
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    const body = JSON.parse((fetchMock.mock.calls[0][1] as { body: string }).body)
+    expect(body).toEqual({ interview_id: 'interview-1' })
+  })
+
+  it('a job the workflow service never accepted reads as failed, not as a spinner (R8)', async () => {
+    ;(fetch as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ chain_started: false }),
     })
 
     renderWith({
@@ -355,45 +362,26 @@ describe('<PipelineStepper>', () => {
     fireEvent.click(screen.getByTestId('interview-generate'))
 
     await waitFor(() => {
-      expect(
-        screen.getByTestId('master-step-stub').getAttribute('data-state')
-      ).toBe('failed')
+      expect(screen.getByTestId('master-step-stub').getAttribute('data-state')).toBe(
+        'failed'
+      )
     })
-    expect(screen.getByTestId('master-step-stub').getAttribute('data-error')).toBe(
-      'qa boom'
+    expect(screen.getByTestId('master-step-stub').getAttribute('data-error')).toContain(
+      'did not accept the job'
     )
-    // master-lens-generate was NOT called.
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-    expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('master-lens-generate failure surfaces retry that re-runs the chain (R18)', async () => {
+  it('a failed hand-off surfaces a retry that hands off again (R8)', async () => {
     ;(fetch as unknown as ReturnType<typeof vi.fn>)
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ version_number: 4 }),
-      })
       .mockResolvedValueOnce({
         ok: false,
         status: 500,
-        json: async () => ({ error: 'master boom' }),
-      })
-      // Retry — both POSTs again.
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ version_number: 5 }),
+        json: async () => ({ error: 'enqueue boom' }),
       })
       .mockResolvedValueOnce({
         ok: true,
         status: 200,
-        json: async () => ({
-          lens_id: 'lens-master',
-          version_id: 'ver-master',
-          version_number: 1,
-          json_payload: { master_lens_md: '# Master' },
-        }),
+        json: async () => ({ chain_started: true }),
       })
 
     renderWith({
@@ -409,17 +397,15 @@ describe('<PipelineStepper>', () => {
       ).toBe('failed')
     })
     expect(screen.getByTestId('master-step-stub').getAttribute('data-error')).toBe(
-      'master boom'
+      'enqueue boom'
     )
 
     fireEvent.click(screen.getByTestId('master-retry'))
     await waitFor(() => {
       expect(
         screen.getByTestId('master-step-stub').getAttribute('data-state')
-      ).toBe('idle')
+      ).toBe('running')
     })
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-    expect(fetchMock).toHaveBeenCalledTimes(4)
   })
 
   it('passes isGeneratingHouseLens=true to InterviewStep while the chain runs', async () => {

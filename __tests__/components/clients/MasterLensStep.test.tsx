@@ -168,7 +168,7 @@ describe('<MasterLensStep> — no-master branch', () => {
     expect(screen.getByText(/complete the interview first/i)).toBeInTheDocument()
   })
 
-  it('shows the single-label progress banner while chain is qa_running', () => {
+  it('shows the single-label progress banner while the chain is being handed to the server', () => {
     render(
       <MasterLensStep
         workspaceId="w1"
@@ -177,13 +177,13 @@ describe('<MasterLensStep> — no-master branch', () => {
         qaLens={null}
         masterLens={null}
         onMasterUpdated={vi.fn()}
-        houseLensGenerationState="qa_running"
+        houseLensGenerationState="enqueuing"
       />
     )
     expect(screen.getByText(/generating house lens/i)).toBeInTheDocument()
   })
 
-  it('shows the same single-label progress banner while chain is master_running (no two-stage badges)', () => {
+  it('shows the same single-label progress banner while the server chain runs (no two-stage badges)', () => {
     render(
       <MasterLensStep
         workspaceId="w1"
@@ -192,7 +192,7 @@ describe('<MasterLensStep> — no-master branch', () => {
         qaLens={null}
         masterLens={null}
         onMasterUpdated={vi.fn()}
-        houseLensGenerationState="master_running"
+        houseLensGenerationState="running"
       />
     )
     expect(screen.getByText(/generating house lens/i)).toBeInTheDocument()
@@ -266,7 +266,7 @@ describe('<MasterLensStep> — no-master branch', () => {
         qaLens={qaLensRow}
         masterLens={null}
         onMasterUpdated={vi.fn()}
-        houseLensGenerationState="qa_running"
+        houseLensGenerationState="enqueuing"
       />
     )
     expect(fetch).not.toHaveBeenCalled()

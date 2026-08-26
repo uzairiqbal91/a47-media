@@ -30,10 +30,14 @@ import type { LensVersionLite } from '@/lib/clients/lens-types'
  * intermediate artifact the chained generation produces on its way to the Master Lens, not
  * something the AM needs a panel for.
  *
- * When the AM clicks "Generate House Lens" in Step 2, this stepper runs the
- * chained backend flow (qa-lens-generate → master-lens-generate) on its own
- * and optimistically advances the user to Step 3 so they see progress feedback
- * in the Master Lens panel rather than waiting on a frozen button.
+ * When the AM clicks "Generate House Lens" in Step 2, this stepper HANDS THE CHAIN TO THE SERVER
+ * (ENG-421 U2) and optimistically advances the user to Step 3.
+ *
+ * It used to run the chain itself: two fetches, `qa-lens-generate` then `master-lens-generate`,
+ * with an AbortController wired to unmount. That meant closing the tab aborted a generation the
+ * client had already paid three minutes of frontier-model time for, and nothing anywhere recorded
+ * that it had been attempted. The work now runs in `onboardingLensChainWorkflow`; this component
+ * only starts it and watches for the result to appear.
  */
 
 export const PIPELINE_STEPS: WizardStep[] = [
@@ -72,8 +76,10 @@ export const PIPELINE_STEPS: WizardStep[] = [
 
 export type HouseLensGenerationState =
   | 'idle'
-  | 'qa_running'
-  | 'master_running'
+  /** The request that HANDS the chain to the server. Milliseconds, not minutes. */
+  | 'enqueuing'
+  /** The server is generating. This tab is a spectator; closing it changes nothing. */
+  | 'running'
   | 'failed'
 
 export interface PipelineStepperProps {
@@ -181,106 +187,94 @@ export function PipelineStepper(props: PipelineStepperProps) {
     useState<HouseLensGenerationState>('idle')
   const [houseLensError, setHouseLensError] = useState<string | null>(null)
 
-  // Track the in-flight AbortController for the chained generation so an
-  // unmount can cancel the fetch chain cleanly. Calling `abort()` resolves
-  // each fetch's promise with an `AbortError`, which we surface as a silent
-  // reset to `idle` (no toast — the user has navigated away).
-  const chainAbortRef = useRef<AbortController | null>(null)
-  useEffect(() => {
-    return () => {
-      chainAbortRef.current?.abort()
-    }
-  }, [])
+  /**
+   * The version id the Master Lens panel was showing when the chain was handed off.
+   *
+   * The server does the work now, so "finished" is not a promise resolving — it is a NEW master
+   * version appearing in the props. Comparing against the id at hand-off, rather than against
+   * null, keeps a re-generate honest: a client who already had a lens still gets a running state
+   * that ends only when the lens actually changes.
+   */
+  const versionAtHandoffRef = useRef<string | null>(null)
 
   const refresh = () => {
     router.refresh()
   }
 
+  // While the server chain is running, pull the server components again on the same 8s cadence the
+  // rest of this codebase polls long-running work on. No websocket, no optimistic "done".
+  useEffect(() => {
+    if (houseLensGenerationState !== 'running') return
+    const timer = setInterval(() => router.refresh(), 8_000)
+    return () => clearInterval(timer)
+  }, [houseLensGenerationState, router])
+
+  // The result arrived. Nothing here fabricates completion — the new version id IS the evidence.
+  useEffect(() => {
+    if (houseLensGenerationState !== 'running') return
+    const current = props.masterLens?.versionId ?? null
+    if (current && current !== versionAtHandoffRef.current) {
+      setHouseLensGenerationState('idle')
+      toast.success(`House Lens generated for ${props.workspaceName}`)
+    }
+  }, [houseLensGenerationState, props.masterLens?.versionId, props.workspaceName])
+
   const stepIndexById = (id: string) =>
     PIPELINE_STEPS.findIndex(s => s.id === id)
 
   /**
-   * Chained generation orchestration (R18, AE6).
+   * Hand the chain to the server (R11).
    *
-   * Called by `<InterviewStep>` after it has persisted the latest answers.
-   * Runs qa-lens-generate, then master-lens-generate, advancing the user to
-   * Step 3 optimistically so they see in-progress UI rather than a frozen
-   * Generate button.
+   * Called by `<InterviewStep>` after it has persisted the latest answers — which is why no
+   * answers are sent here. This component's copy of the interview is one render behind that save,
+   * and posting it back would overwrite the values the operator just wrote.
    */
   async function handleGenerateHouseLens() {
+    const interviewId = props.interview?.id
+    if (!interviewId) {
+      const msg = 'No interview to generate from yet.'
+      setHouseLensError(msg)
+      setHouseLensGenerationState('failed')
+      toast.error(msg)
+      return
+    }
+
     setHouseLensError(null)
     setOptimisticMasterReached(true)
     setCurrentStepIndex(stepIndexById('master'))
+    versionAtHandoffRef.current = props.masterLens?.versionId ?? null
+    setHouseLensGenerationState('enqueuing')
 
-    // Cancel any previous in-flight chain before starting a new one. The
-    // unmount cleanup (registered above) re-uses the same ref.
-    chainAbortRef.current?.abort()
-    const controller = new AbortController()
-    chainAbortRef.current = controller
-    const { signal } = controller
-
-    // ─── Phase 1: Q&A Lens generation ───
-    setHouseLensGenerationState('qa_running')
     try {
-      const qaRes = await fetch(
-        `/api/clients/${props.workspaceId}/interview/generate-qa-lens`,
-        { method: 'POST', signal }
-      )
-      if (!qaRes.ok) {
-        const body = (await qaRes.json().catch(() => ({}))) as {
-          error?: string
+      const res = await fetch(
+        `/api/clients/${props.workspaceId}/interview/confirm-extraction`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ interview_id: interviewId }),
         }
+      )
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string
+        chain_started?: boolean
+      }
+      if (!res.ok) {
+        throw new Error(body?.error ?? `Could not start generation (${res.status})`)
+      }
+      if (body.chain_started === false) {
+        // An honest refusal beats a spinner: the job was never accepted, so nothing is coming.
         throw new Error(
-          body?.error ?? `Q&A Lens generation failed (${qaRes.status})`
+          'The generation service did not accept the job. Nothing has been lost — try again.'
         )
       }
+      setHouseLensGenerationState('running')
+      refresh()
     } catch (err) {
-      if (signal.aborted || (err as Error).name === 'AbortError') {
-        // Component unmounted (or a new chain pre-empted this one) — silently
-        // reset state and bail. No toast: the user has navigated away.
-        setHouseLensGenerationState('idle')
-        return
-      }
-      const msg = (err as Error).message || 'Q&A Lens generation failed'
+      const msg = (err as Error).message || 'Could not start generation'
       setHouseLensError(msg)
       setHouseLensGenerationState('failed')
       toast.error(msg)
-      return
     }
-
-    // Refresh Server-Component data so qaLens prop populates.
-    refresh()
-
-    // ─── Phase 2: Master Lens generation ───
-    setHouseLensGenerationState('master_running')
-    try {
-      const masterRes = await fetch(
-        `/api/clients/${props.workspaceId}/master-lens/generate`,
-        { method: 'POST', signal }
-      )
-      if (!masterRes.ok) {
-        const body = (await masterRes.json().catch(() => ({}))) as {
-          error?: string
-        }
-        throw new Error(
-          body?.error ?? `Master Lens generation failed (${masterRes.status})`
-        )
-      }
-    } catch (err) {
-      if (signal.aborted || (err as Error).name === 'AbortError') {
-        setHouseLensGenerationState('idle')
-        return
-      }
-      const msg = (err as Error).message || 'Master Lens generation failed'
-      setHouseLensError(msg)
-      setHouseLensGenerationState('failed')
-      toast.error(msg)
-      return
-    }
-
-    refresh()
-    setHouseLensGenerationState('idle')
-    toast.success(`House Lens generated for ${props.workspaceName}`)
   }
 
   function handleRetryHouseLens() {
@@ -319,8 +313,8 @@ export function PipelineStepper(props: PipelineStepperProps) {
             })
           }}
           isGeneratingHouseLens={
-            houseLensGenerationState === 'qa_running' ||
-            houseLensGenerationState === 'master_running'
+            houseLensGenerationState === 'enqueuing' ||
+            houseLensGenerationState === 'running'
           }
         />
       )

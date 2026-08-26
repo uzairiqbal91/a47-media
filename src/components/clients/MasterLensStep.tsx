@@ -141,8 +141,8 @@ export function MasterLensStep({
   onRetryHouseLens,
 }: MasterLensStepProps) {
   const isChainedGenerating =
-    houseLensGenerationState === 'qa_running' ||
-    houseLensGenerationState === 'master_running'
+    houseLensGenerationState === 'enqueuing' ||
+    houseLensGenerationState === 'running'
   const isChainedFailed = houseLensGenerationState === 'failed'
 
   const [autoGenerating, setAutoGenerating] = useState(false)

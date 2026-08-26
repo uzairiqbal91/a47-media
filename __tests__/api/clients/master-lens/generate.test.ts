@@ -3,16 +3,15 @@
  *
  * Helper behaviour is covered in `__tests__/lib/clients/master-lens-generator.test.ts`.
  *
- * What is covered HERE is U9a's auto-promotion gate. Promotion takes a workspace live AND moves the
- * writer agent's autonomous-publishing anchor, so WHICH workspaces get promoted automatically is a
- * safety property, and it lives in exactly one line of this route.
+ * What is covered HERE is that generating a Master Lens does NOT take a workspace live.
  *
- * It needs a route-level test because the previous revision's gate was wrong in a way no unit test
- * could see: it asked `workspaceHasCurrentDefinitiveMasterVersion(...)` AFTER
- * `generateMasterLensForClient` had already cleared `is_current` on every prior version and inserted
- * the new one non-Definitive, so `is_definitive AND is_current` matched nothing for any workspace.
- * The condition was unsatisfiable, every re-generate re-promoted, and the defect was only visible by
- * reading the route together with the persistence layer.
+ * This route used to auto-promote whenever the workspace was not live yet, and promotion is what
+ * flips `onboarding_status` and stamps `onboarded_at`. ENG-421 KTD3/R29 moved go-live to the
+ * onboarding receipt, so the property under test inverted: promotion must not happen here for ANY
+ * workspace state. It stays a route-level test for the same reason the old gate did — the previous
+ * revision's bug (an unsatisfiable `is_definitive AND is_current` predicate evaluated after the
+ * generator had already cleared `is_current`) was invisible to unit tests and only readable by
+ * looking at the route and the persistence layer together.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
@@ -37,6 +36,9 @@ vi.mock('@/lib/clients/master-lens-definitive', async () => {
   return { ...actual, markMasterDefinitive: vi.fn() }
 })
 vi.mock('@/lib/ops/report-ops-alert', () => ({ reportOpsAlert: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/lib/clients/enqueue-lens-review', () => ({
+  enqueueLensReview: vi.fn().mockResolvedValue({ started: true }),
+}))
 // Run the locked body inline. The lock is not the subject here, and stubbing the RPC round-trip
 // would only test the mock.
 vi.mock('@/lib/api/advisory-lock', () => ({
@@ -52,6 +54,7 @@ import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-cli
 import { generateMasterLensForClient } from '@/lib/clients/master-lens-generator'
 import { markMasterDefinitive } from '@/lib/clients/master-lens-definitive'
 import { reportOpsAlert } from '@/lib/ops/report-ops-alert'
+import { enqueueLensReview } from '@/lib/clients/enqueue-lens-review'
 import { POST } from '@/app/api/clients/[workspaceId]/master-lens/generate/route'
 
 const STAFF = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -125,21 +128,21 @@ beforeEach(() => {
   })
 })
 
-describe('U9a — auto-promotion is scoped to workspaces that are not live yet', () => {
-  it('auto-promotes a workspace that is still onboarding', async () => {
+describe('ENG-421 KTD3 — generation never takes the workspace live', () => {
+  it('does not promote a workspace that is still onboarding', async () => {
+    // The regression this replaces: a robot finishing its work opened the workspace before any
+    // human had read a word of the voice it wrote. Go-live is the receipt's act now (R19/R29).
     arrange('onboarding')
 
     const res = await POST(req(), PARAMS)
 
     expect(res.status).toBe(201)
-    expect(vi.mocked(markMasterDefinitive)).toHaveBeenCalledTimes(1)
-    await expect(res.json()).resolves.toMatchObject({ unlock: 'unlocked' })
+    expect(vi.mocked(markMasterDefinitive)).not.toHaveBeenCalled()
+    expect(vi.mocked(reportOpsAlert)).not.toHaveBeenCalled()
+    await expect(res.json()).resolves.toMatchObject({ unlock: 'not_applicable' })
   })
 
-  it('does NOT auto-promote a workspace that is already live', async () => {
-    // The regression this gate exists to prevent. Promotion moves the writer agent's autonomous
-    // publishing anchor; for a live client that is an explicit operator decision, made through the
-    // /definitive route's confirm dialog — not a side effect of clicking Re-generate.
+  it('does not promote a workspace that is already live either', async () => {
     arrange('onboarded')
 
     const res = await POST(req(), PARAMS)
@@ -149,40 +152,28 @@ describe('U9a — auto-promotion is scoped to workspaces that are not live yet',
     await expect(res.json()).resolves.toMatchObject({ unlock: 'not_applicable' })
   })
 
-  it('treats an unrecognised lifecycle value as NOT live, and promotes', async () => {
-    // `isWorkspaceUnlocked` fails closed. For this gate "closed" means "still onboarding", so an
-    // unexpected value auto-promotes rather than silently leaving a client stranded and locked.
+  it('does not promote on an unrecognised lifecycle value', async () => {
+    // The old gate deliberately failed closed to "still onboarding", which meant an unexpected
+    // value PROMOTED. With promotion gone there is no fail-open direction left to get wrong.
     arrange('something-else')
 
     await POST(req(), PARAMS)
 
-    expect(vi.mocked(markMasterDefinitive)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(markMasterDefinitive)).not.toHaveBeenCalled()
   })
 
-  it('reports unlock:"failed" — not a benign skip — when the promotion throws', async () => {
-    // `promotion` stays undefined on this path, so without the explicit throw flag the 201 would
-    // carry `not_applicable`: the same value it uses for "already live".
+  it('still enqueues the advisory lens review for the draft it generated', async () => {
+    // Removing promotion must not remove the review: a contradiction is cheapest to fix before
+    // anyone reads the receipt.
     arrange('onboarding')
-    vi.mocked(markMasterDefinitive).mockRejectedValue(new Error('rpc exploded'))
 
-    const res = await POST(req(), PARAMS)
+    await POST(req(), PARAMS)
 
-    expect(res.status).toBe(201)
-    await expect(res.json()).resolves.toMatchObject({ unlock: 'failed' })
-    expect(vi.mocked(reportOpsAlert)).toHaveBeenCalledTimes(1)
-  })
-
-  it('raises an ops alert when the promotion returns a non-promoting status', async () => {
-    arrange('onboarding')
-    vi.mocked(markMasterDefinitive).mockResolvedValue({ status: 'no_am', unlock: 'not_applicable' })
-
-    const res = await POST(req(), PARAMS)
-
-    expect(res.status).toBe(201)
-    expect(vi.mocked(reportOpsAlert)).toHaveBeenCalledTimes(1)
-    expect(vi.mocked(reportOpsAlert).mock.calls[0][1]).toMatchObject({
-      kind: 'workspace_unlock_failure',
-      dedupeKey: WS,
+    expect(vi.mocked(enqueueLensReview)).toHaveBeenCalledWith({
+      workspaceId: WS,
+      lensId: LENS,
+      lensVersionId: VERSION,
+      trigger: 'auto',
     })
   })
 })
