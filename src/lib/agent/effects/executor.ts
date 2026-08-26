@@ -16,6 +16,7 @@ import type {
 import { EffectAlreadyClaimedError } from '@/lib/agent/durable/effect-ledger'
 import { PostgresEffectLedger } from '@/lib/agent/durable/postgres-effect-ledger'
 import { projectSafeEffectResult } from '@/lib/agent/durable/safe-effect-result'
+import { contentOutputIdFromValue, withSavedOutputMarker } from '@/lib/agent/pipeline-failure-notice'
 import { assertTaskNotCancelling } from '@/lib/agent/durable/cancellation'
 import {
   getAgentToolRegistration,
@@ -102,6 +103,18 @@ export class AgentEffectExecutorError extends Error {
     super(detail && detail.length > 0 ? detail : ERROR_MESSAGES[code])
     this.name = 'AgentEffectExecutorError'
   }
+}
+
+function reconciliationRequired(result?: unknown): AgentEffectExecutorError {
+  return new AgentEffectExecutorError(
+    'EFFECT_RECONCILIATION_REQUIRED',
+    503,
+    undefined,
+    withSavedOutputMarker(
+      ERROR_MESSAGES.EFFECT_RECONCILIATION_REQUIRED,
+      contentOutputIdFromValue(result),
+    ),
+  )
 }
 
 export type AgentEffectTask = Readonly<{
@@ -956,30 +969,31 @@ export async function executeAgentEffectCommand(
       new AgentEffectExecutorError('EXECUTION_FAILED', 500),
     )
   }
+  const succeededResult = outcome.state === 'succeeded' ? outcome.result : undefined
   let persisted
   try {
     persisted = await effectLedger.claimEffectOperationCommand(claimInput)
   } catch {
-    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+    throw reconciliationRequired(succeededResult)
   }
   if (
     persisted.kind === 'determinism_violation'
   ) {
-    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+    throw reconciliationRequired(succeededResult)
   }
   if (
     persisted.effect.canonicalArgsHash !== canonicalArgsHash
     || persisted.effect.id !== claim.effect.id
     || persisted.operation.id !== claim.operation.id
   ) {
-    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+    throw reconciliationRequired(succeededResult)
   }
   if (outcome.state === 'submitted') {
     if (
       persisted.kind !== 'observe_submitted'
       || !persisted.operation.externalId
     ) {
-      throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+      throw reconciliationRequired()
     }
     return {
       version: AGENT_EFFECT_PROTOCOL_VERSION,
@@ -990,7 +1004,7 @@ export async function executeAgentEffectCommand(
     }
   }
   if (persisted.kind !== 'replay_succeeded') {
-    throw new AgentEffectExecutorError('EFFECT_RECONCILIATION_REQUIRED', 503)
+    throw reconciliationRequired(succeededResult)
   }
   return {
     version: AGENT_EFFECT_PROTOCOL_VERSION,
