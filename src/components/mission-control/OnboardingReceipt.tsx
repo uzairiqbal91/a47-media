@@ -47,13 +47,13 @@ interface ReceiptPart {
 
 interface ReceiptParts {
   promote: ReceiptPart
-  writing_rules: ReceiptPart
+  writing_limits: ReceiptPart
   rules_review: ReceiptPart
 }
 
 const PART_LABEL: Record<keyof ReceiptParts, string> = {
   promote: 'Voice guide applied, workspace opened',
-  writing_rules: 'Writing limits recorded as checked',
+  writing_limits: 'Writing limits recorded as checked',
   rules_review: 'Rules recorded as reviewed',
 }
 

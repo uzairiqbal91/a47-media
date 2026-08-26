@@ -205,17 +205,21 @@ describe('never approved (R4 · KTD4 — the severity split holds)', () => {
 })
 
 describe('the existing empty states are unchanged (R33 · defect #2)', () => {
-  it('personal workspace / no guideline: staff get the link, non-staff get told who can', () => {
+  it('ENG-421 R26: the empty state links NOWHERE — the action that fixes it is on this page', () => {
+    // It used to link to `/mission-control/onboard/[id]`, which for a live client is a page they
+    // are done with, and which hard-redirects a non-staff OWNER to `/dashboard` — ejecting them
+    // from their own workspace. Refresh, in the same chapter, is what builds these rules.
     const { container, unmount } = renderSection({ version: null, canApprove: false })
-    expect(screen.getByText(/No editorial guideline yet/)).toBeInTheDocument()
-    expect(screen.getByText(/A staff account can add one from Mission Control\./)).toBeInTheDocument()
+    expect(screen.getByText(/No rules yet/)).toBeInTheDocument()
+    expect(screen.getByText(/Your account manager builds these/)).toBeInTheDocument()
     expect(missionControlLinks(container)).toHaveLength(0)
-    // The scoping line belongs to a section that HAS a guideline; the empty state is untouched.
+    // The scoping line belongs to a section that HAS rules; the empty state is untouched.
     expect(screen.queryByText(new RegExp(escapeRe(GUIDELINE_APPROVAL_NOTE)))).not.toBeInTheDocument()
     unmount()
 
     const staff = renderSection({ version: null, canApprove: true })
-    expect(missionControlLinks(staff.container)).toHaveLength(1)
+    expect(missionControlLinks(staff.container)).toHaveLength(0)
+    expect(screen.getByText(/Refresh above builds them/)).toBeInTheDocument()
   })
 })
 

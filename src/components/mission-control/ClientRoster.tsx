@@ -108,6 +108,20 @@ function formatConfirmedDate(iso: string): string {
   })
 }
 
+/**
+ * Where a writing-limits nudge points (ENG-421 R26 / KD9).
+ *
+ * A LIVE client's limits are edited in the Brand Book's Rules chapter, which carries the
+ * `#writer-constraints` anchor the old onboarding page did. A client still ONBOARDING has no Brand
+ * Book to send them to — the workspace layout would bounce them straight back — so their nudge
+ * keeps pointing at the board.
+ */
+function constraintsHref(client: RosterClient): string {
+  return client.onboardingStatus === 'onboarding'
+    ? `/mission-control/onboard/${client.id}#writer-constraints`
+    : `/w/${client.id}/brand#writer-constraints`
+}
+
 function RosterCard({ client }: { client: RosterClient }) {
   const router = useRouter()
   const [archiving, setArchiving] = useState(false)
@@ -225,7 +239,7 @@ function RosterCard({ client }: { client: RosterClient }) {
           <p className="font-sans text-xs text-muted-foreground">
             Earlier constraints confirmed {formatConfirmedDate(client.writerConstraints.confirmedAt)} ·{' '}
             <Link
-              href={`/mission-control/onboard/${client.id}#writer-constraints`}
+              href={constraintsHref(client)}
               className="relative z-10 underline underline-offset-2 transition-colors hover:text-foreground"
             >
               review new requirements
@@ -236,7 +250,7 @@ function RosterCard({ client }: { client: RosterClient }) {
           <p className="font-sans text-xs text-muted-foreground">
             Constraints: house defaults ·{' '}
             <Link
-              href={`/mission-control/onboard/${client.id}#writer-constraints`}
+              href={constraintsHref(client)}
               className="relative z-10 underline underline-offset-2 transition-colors hover:text-foreground"
             >
               confirm
@@ -251,22 +265,20 @@ function RosterCard({ client }: { client: RosterClient }) {
       </div>
       {/* z-10 lifts the action cluster above the stretched-link overlay. */}
       <div className="relative z-10 flex shrink-0 items-center gap-1">
-        {/* R33's roster half (v1; completed U17): a LIVE client's card links to the workspace, so
-            its route to the guideline / deep research / writer constraints — the onboard page —
-            needed knowing to open the workspace Brand tab. This is the direct route. Live rows
-            only: an onboarding row's whole card already goes there. Staff-appropriate — the roster
-            is Mission Control, and the destination is staff-gated (no liveness lockout). Sits in
-            the action cluster per the card docblock: never inside the stretched link. */}
+        {/* ENG-421 R26/KD9 — onboarding is done ONCE. A live client's route to their voice, rules
+            and look is the Brand Book, not the page they were onboarded on. Live rows only: an
+            onboarding row's whole card already goes to the board. Sits in the action cluster per
+            the card docblock: never inside the stretched link. */}
         {!onboarding && (
           <Button
             asChild
             variant="ghost"
             size="icon"
-            aria-label={`Brand setup for ${client.name}`}
-            title="Brand setup"
+            aria-label={`Brand Book for ${client.name}`}
+            title="Brand Book"
             className="h-8 w-8 text-muted-foreground hover:text-foreground"
           >
-            <Link href={`/mission-control/onboard/${client.id}`}>
+            <Link href={`/w/${client.id}/brand`}>
               <BookOpen className="h-4 w-4" aria-hidden="true" />
             </Link>
           </Button>

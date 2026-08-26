@@ -57,7 +57,7 @@ import { resolvePublisherDisplayName } from '@/lib/clients/publisher-display-nam
  * Auth: staff via `createStaffWorkspaceSession` — matching the gate on the three routes whose
  * writes this composes.
  *
- * 200 → `{ ok, live, parts: { promote, writing_rules, rules_review } }`
+ * 200 → `{ ok, live, parts: { promote, writing_limits, rules_review } }`
  * 400 → `{ error: 'nothing_to_apply' }` — no Master Lens version to promote
  * 401 → not authenticated · 403 → not staff, or workspace missing / archived
  */
@@ -130,7 +130,7 @@ export async function POST(_req: NextRequest, { params }: Params) {
         })
       : skipped('The voice guide could not be applied, so the rules review was left alone.')
 
-  const parts = { promote, writing_rules: writingRules, rules_review: rulesReview }
+  const parts = { promote, writing_limits: writingRules, rules_review: rulesReview }
   const allDone = Object.values(parts).every((p) => p.state === 'done')
 
   return NextResponse.json({

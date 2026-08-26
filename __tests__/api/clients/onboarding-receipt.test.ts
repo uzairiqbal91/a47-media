@@ -112,7 +112,7 @@ describe('AE6 — this click, and only this click, takes the workspace live', ()
       live: true,
       parts: {
         promote: { state: 'done' },
-        writing_rules: { state: 'done' },
+        writing_limits: { state: 'done' },
         rules_review: { state: 'done' },
       },
     })
@@ -197,7 +197,7 @@ describe('AE6b — a regeneration between render and click', () => {
     // a different, smaller problem than one that never opened.
     expect(body.live).toBe(true)
     expect(body.parts.promote.state).toBe('done')
-    expect(body.parts.writing_rules.state).toBe('done')
+    expect(body.parts.writing_limits.state).toBe('done')
     expect(body.parts.rules_review.state).toBe('retryable')
     expect(body.parts.rules_review.detail).toContain('rebuilt while you were reading')
   })

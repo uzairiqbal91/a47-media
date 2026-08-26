@@ -334,9 +334,18 @@ ${brand.lensMarkdown}`)
       sourceTable: 'brand_kits',
       sourceId: null,
     })
-    sections.push(`## Brand Kit
-- Colors: ${brand.colors ? JSON.stringify(brand.colors) : 'Not set'}
-- Guidelines: ${brand.guidelines || 'Not set'}`)
+    // ENG-421 KTD10 — the manual `- Colors:` / `- Guidelines:` lines are GONE.
+    //
+    // Both read retired columns. `brand_kits.colors` was the hand-typed palette the manual brand-kit
+    // editor wrote, superseded by the scraped `visual_identity.palette` immediately below — which is
+    // what actually steers generated imagery. `brand_kits.guidelines` was the freeform text box the
+    // editorial guideline replaced, and is believed empty in every production workspace.
+    //
+    // They were serialised into the chat assistant's prompt on every turn, so the assistant could
+    // describe a client's colours from a column nothing has written since the editor was removed —
+    // and would have contradicted the Brand Book's Look chapter, which reads the scrape. A stale
+    // second copy in a prompt is worse than an absent one: the model has no way to know it is old.
+    sections.push('## Brand Kit')
 
     const vi = brand.visualIdentity
     const cap = (s: string, n = 300) => s.trim().slice(0, n)
