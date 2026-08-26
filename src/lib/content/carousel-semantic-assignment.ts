@@ -81,8 +81,9 @@ function parseContentReferencesSent(value: unknown): CarouselSemanticAssignmentR
   if (!Array.isArray(value)) return undefined
   const rows = value.flatMap((entry) => {
     const row = asRecord(entry)
-    const role = stringOrUndefined(row?.role)
-    const status = stringOrUndefined(row?.status)
+    if (!row) return []
+    const role = stringOrUndefined(row.role)
+    const status = stringOrUndefined(row.status)
     if (!role || !status) return []
     return [{
       role,
