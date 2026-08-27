@@ -6,7 +6,9 @@ const mocks = vi.hoisted(() => ({
   createAgentTurn: vi.fn(),
   dispatchAgentTask: vi.fn(),
   getRun: vi.fn(),
-  createUIMessageStreamResponse: vi.fn((input: { headers?: HeadersInit }) => {
+  served: null as ReadableStream<unknown> | null,
+  createUIMessageStreamResponse: vi.fn((input: { headers?: HeadersInit, stream?: ReadableStream }) => {
+    mocks.served = input.stream ?? null
     return new Response('stream', { headers: input.headers })
   }),
 }))
@@ -28,7 +30,13 @@ vi.mock('workflow/api', () => ({
   getRun: mocks.getRun,
 }))
 vi.mock('@ai-sdk/workflow', () => ({
-  createModelCallToUIChunkTransform: vi.fn(() => new TransformStream()),
+  // Mirrors the real transform: it closes with a BARE `finish`, carrying no reason (ENG-424).
+  createModelCallToUIChunkTransform: vi.fn(() => new TransformStream({
+    flush(controller) {
+      controller.enqueue({ type: 'finish-step' })
+      controller.enqueue({ type: 'finish' })
+    },
+  })),
 }))
 vi.mock('ai', () => ({
   createUIMessageStreamResponse: mocks.createUIMessageStreamResponse,
@@ -65,6 +73,7 @@ function body(message = 'Draft the post') {
 describe('production agent chat route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.served = null
     mocks.getUser.mockResolvedValue({ data: { user: { id: actorUserId } } })
     mocks.resolveWorkspaceActor.mockResolvedValue({
       ok: true,
@@ -78,8 +87,13 @@ describe('production agent chat route', () => {
       created: true,
     })
     mocks.dispatchAgentTask.mockResolvedValue({ taskId, runId: 'vendor-run-1', started: true, won: true })
-    const readable = Object.assign(new ReadableStream(), {
-      pipeThrough: vi.fn(() => new ReadableStream()),
+    // A real, closing stream with a real `pipeThrough`, so the chunks the route serves can be
+    // read back. Stubbing `pipeThrough` hid ENG-424 here: nothing ever inspected the wire.
+    const readable = new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: 'text-delta', id: 'text-1', delta: 'hi' })
+        controller.close()
+      },
     })
     mocks.getRun.mockReturnValue({ getReadable: vi.fn(() => readable) })
   })
@@ -197,5 +211,27 @@ describe('production agent chat route', () => {
     expect(response.status).toBe(400)
     expect(mocks.resolveWorkspaceActor).toHaveBeenCalled()
     expect(mocks.createAgentTurn).not.toHaveBeenCalled()
+  })
+
+  it('closes the turn stream with a finishReason, or the panel re-attaches to a finished turn', async () => {
+    // ENG-424. `createModelCallToUIChunkTransform()` flushes a bare `{ type: 'finish' }`, and the
+    // AI SDK only records a reason inside `if (chunk.finishReason != null)` — so `handleTurnFinish`
+    // saw none on every healthy turn and spent a reconnect on it. This is the FIRST stream of every
+    // turn, so losing the stamp here re-arms the bug even if the reconnect route keeps it.
+    await POST(
+      new Request('http://localhost/api', { method: 'POST', body: JSON.stringify(body()) }),
+      { params: Promise.resolve({ workspaceId }) },
+    )
+
+    if (!mocks.served) throw new Error('route served no stream')
+    const chunks: Array<{ type?: string, finishReason?: unknown }> = []
+    for await (const chunk of mocks.served as unknown as AsyncIterable<{ type?: string }>) {
+      chunks.push(chunk)
+    }
+
+    expect(chunks.find((chunk) => chunk.type === 'finish')).toEqual({
+      type: 'finish',
+      finishReason: 'unknown',
+    })
   })
 })
