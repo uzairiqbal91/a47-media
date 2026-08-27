@@ -690,7 +690,7 @@ describe('ChatPanel durable workflow integration', () => {
         { type: 'text-start', id: 'text-1' },
         { type: 'text-delta', id: 'text-1', delta: 'Done, actually.' },
         // Exactly what `stampFinishReason()` puts on the wire — not a friendlier stand-in.
-        { type: 'finish', finishReason: 'unknown' },
+        { type: 'finish', finishReason: 'other' },
       ])
     })
 

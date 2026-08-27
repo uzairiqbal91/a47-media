@@ -272,14 +272,14 @@ describe('production task stream route', () => {
       // five of them, then "This turn is taking too long" on a turn that had already finished.
       expect(await finishChunk('?startIndex=-50')).toEqual({
         type: 'finish',
-        finishReason: 'unknown',
+        finishReason: 'other',
       })
     })
 
     it('closes a from-the-top stream with a reason too', async () => {
       // The chat route shares this omission, and a short turn hides it: the re-attach finds no
       // active task and quietly tidies up, which looks exactly like working.
-      expect(await finishChunk('')).toEqual({ type: 'finish', finishReason: 'unknown' })
+      expect(await finishChunk('')).toEqual({ type: 'finish', finishReason: 'other' })
     })
   })
 })

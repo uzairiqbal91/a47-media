@@ -26,18 +26,25 @@
  * happy path from `{ type: 'finish', finishReason: 'stop' }` — a chunk shape production never
  * produced. The tests measured the fixture.
  *
- * WHY 'unknown' AND NOT 'stop'. The panel only checks that a reason is present, and this seam
- * genuinely does not know why the model stopped — the vendor transform discards that on the way in.
- * A stream can also close because the run FAILED, and stamping 'stop' there would assert a success
- * nothing verified. 'unknown' is the AI SDK's own word for "ended, reason not carried", which is
- * exactly what we can honestly say.
+ * WHY 'other', AND WHY NOT 'unknown'. This seam genuinely does not know why the model stopped —
+ * the vendor transform discards that on the way in — and a stream also closes when a run FAILED, so
+ * stamping 'stop' would assert a success nothing verified. The honest answer is "ended, for none of
+ * the reasons this protocol enumerates", which is exactly what 'other' means.
+ *
+ * It is ALSO the only honest answer the wire will accept. `uiMessageChunkSchema` validates this
+ * field against `z.enum(['stop','length','content-filter','tool-calls','error','other'])`, and the
+ * client parses every chunk through it. 'unknown' shipped here first and was rejected on the
+ * preview: the transport threw `AI_TypeValidationError` on the closing chunk of every stream, burnt
+ * its three-consecutive-error budget, and the panel showed "Connection to agent lost. Please try
+ * again." three times — on a turn whose article had already been written and filed. The value is
+ * not free-form; check the enum before changing it.
  *
  * This is safe to apply unconditionally because `flush` runs ONLY when the source ended on its own.
  * A function killed at `maxDuration` never flushes, and neither does a cancelled stream — so the
  * cut-off case still arrives with no `finish` chunk and still re-attaches, which is the behaviour
  * the panel was built around.
  */
-export const UI_STREAM_FINISH_REASON = 'unknown'
+export const UI_STREAM_FINISH_REASON = 'other'
 
 interface MaybeFinishChunk {
   type?: string

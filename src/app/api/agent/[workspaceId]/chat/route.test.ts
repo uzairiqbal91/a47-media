@@ -231,7 +231,7 @@ describe('production agent chat route', () => {
 
     expect(chunks.find((chunk) => chunk.type === 'finish')).toEqual({
       type: 'finish',
-      finishReason: 'unknown',
+      finishReason: 'other',
     })
   })
 })
