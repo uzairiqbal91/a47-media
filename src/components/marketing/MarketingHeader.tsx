@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
+import { useSignedIn } from '@/hooks/use-signed-in'
 import { ChevronDown, Menu, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { CAL_BOOKING_URL, AGENTS, SOLUTIONS, DEEP_AGENT_SLUGS } from './editorial/constants'
@@ -16,6 +17,10 @@ const NAV = [
 
 export function MarketingHeader() {
   const pathname = usePathname()
+  // `null` until resolved — the button reads "Sign in" in the meantime, which is the
+  // correct label for the visitor who has no session and the harmless one for the
+  // visitor who does (the login page already forwards a signed-in user to /dashboard).
+  const signedIn = useSignedIn()
   const [solutionsOpen, setSolutionsOpen] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const leaveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -162,13 +167,13 @@ export function MarketingHeader() {
           })}
         </nav>
 
-        {/* Desktop right cluster: Sign in (existing customers) + paid-pilot CTA. */}
+        {/* Desktop right cluster: Sign in / Go to dashboard + paid-pilot CTA. */}
         <div className="hidden items-center gap-5 lg:flex">
           <Link
-            href="/auth/login"
+            href={signedIn ? '/dashboard' : '/auth/login'}
             className="font-editorial-sans text-[14px] font-medium text-editorial-ink/70 transition-colors hover:text-editorial-ink"
           >
-            Sign in
+            {signedIn ? 'Go to dashboard' : 'Sign in'}
           </Link>
           <a
             href={CAL_BOOKING_URL}
@@ -266,10 +271,10 @@ export function MarketingHeader() {
                 Book a pilot
               </a>
               <Link
-                href="/auth/login"
+                href={signedIn ? '/dashboard' : '/auth/login'}
                 className="inline-flex w-full items-center justify-center rounded-sm border border-editorial-rule px-5 py-3 font-editorial-sans text-[15px] font-medium text-editorial-ink"
               >
-                Sign in
+                {signedIn ? 'Go to dashboard' : 'Sign in'}
               </Link>
             </div>
           </nav>
