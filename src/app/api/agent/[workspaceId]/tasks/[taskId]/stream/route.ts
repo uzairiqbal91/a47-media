@@ -123,6 +123,46 @@ function reportedTailIndex(
   return resolved - 1 - requested
 }
 
+/**
+ * DROP THE STEP MARKERS A RESUMED STREAM RE-ANNOUNCES (ENG-423).
+ *
+ * `createModelCallToUIChunkTransform()` is written for a FRESH stream: its `start` callback always
+ * enqueues `start` then `start-step` before a single real chunk flows. On this route — which is only
+ * ever a resume — both are a lie, and the second one is expensive.
+ *
+ * `start` is harmless on its own: the reducer only reads `messageId`/`messageMetadata` off it, and
+ * the assistant message is built by `createStreamingUIMessageState` whether or not one ever arrives.
+ *
+ * `start-step` is the duplicate-card bug. It pushes a `step-start` PART, and the reducer's
+ * `updateToolPart` looks for an existing tool part ONLY inside `getCurrentStepParts()` — the parts
+ * after the last `step-start`. A fresh marker therefore empties the window it searches, so a
+ * replayed `tool-input-available` finds nothing and PUSHES A SECOND COPY of a tool call the message
+ * already holds. That is why prod run 59206d50 drew "Creating the content" four times for one
+ * `generate_full_pipeline` call: it was the only call alive across stream windows, and every window
+ * re-announced a step it was already inside.
+ *
+ * The seam rewind above makes this worse before it makes it better — it deliberately restarts AT a
+ * real `start-step`, which the client has already rendered. So drop the whole leading run of
+ * markers, injected and replayed alike, up to the first chunk carrying content. Genuine step breaks
+ * later in the window arrive after content and are preserved.
+ *
+ * Safe when the client has NO open message (a resume straight after a page refresh): the reducer
+ * creates the message regardless, and the only loss is a step break the message never had.
+ *
+ * `tool-output-available` was never the problem and needs no help here — its `getToolInvocation`
+ * falls back to scanning every part in the message, not just the current step's.
+ */
+function stripResumedStepMarkers<T extends { type?: string }>(): TransformStream<T, T> {
+  let seenContent = false
+  return new TransformStream<T, T>({
+    transform(chunk, controller) {
+      if (!seenContent && (chunk?.type === 'start' || chunk?.type === 'start-step')) return
+      seenContent = true
+      controller.enqueue(chunk)
+    },
+  })
+}
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ workspaceId: string; taskId: string }> },
@@ -167,10 +207,14 @@ export async function GET(
     ? undefined
     : await rewindToStepBoundary(run, startIndex, tailIndex)
 
+  const served = run
+    .getReadable({ startIndex: resolved })
+    .pipeThrough(createModelCallToUIChunkTransform())
+
   return createUIMessageStreamResponse({
-    stream: run
-      .getReadable({ startIndex: resolved })
-      .pipeThrough(createModelCallToUIChunkTransform()),
+    // Only a real resume re-announces a step it is already inside. Served from the very top, those
+    // leading markers ARE the message's opening and must survive.
+    stream: startIndex === undefined ? served : served.pipeThrough(stripResumedStepMarkers()),
     headers: {
       'x-workflow-run-id': task.id,
       'x-a47-agent-task-id': task.id,

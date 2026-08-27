@@ -5,7 +5,9 @@ const mocks = vi.hoisted(() => ({
   resolveWorkspaceActor: vi.fn(),
   maybeSingle: vi.fn(),
   getRun: vi.fn(),
-  createUIMessageStreamResponse: vi.fn((input: { headers?: HeadersInit }) => {
+  served: null as ReadableStream<unknown> | null,
+  createUIMessageStreamResponse: vi.fn((input: { headers?: HeadersInit, stream?: ReadableStream }) => {
+    mocks.served = input.stream ?? null
     return new Response('stream', { headers: input.headers })
   }),
 }))
@@ -27,7 +29,13 @@ vi.mock('@/lib/workspace/resolve-workspace-actor', () => ({
 }))
 vi.mock('workflow/api', () => ({ getRun: mocks.getRun }))
 vi.mock('@ai-sdk/workflow', () => ({
-  createModelCallToUIChunkTransform: vi.fn(() => new TransformStream()),
+  // Mirrors the real transform, which enqueues these two before a single source chunk flows.
+  createModelCallToUIChunkTransform: vi.fn(() => new TransformStream({
+    start(controller) {
+      controller.enqueue({ type: 'start' })
+      controller.enqueue({ type: 'start-step' })
+    },
+  })),
 }))
 vi.mock('ai', () => ({
   createUIMessageStreamResponse: mocks.createUIMessageStreamResponse,
@@ -48,7 +56,11 @@ interface FakeChunk { type: string }
  * A scan that terminates because the fixture ended would prove nothing; this one hangs the test if
  * the bound is wrong.
  */
-function fakeRun(chunks: FakeChunk[], tailIndex = chunks.length - 1) {
+function fakeRun(
+  chunks: FakeChunk[],
+  tailIndex = chunks.length - 1,
+  { ends = false }: { ends?: boolean } = {},
+) {
   const startIndexes: Array<number | undefined> = []
   const getReadable = vi.fn((options?: { startIndex?: number }) => {
     startIndexes.push(options?.startIndex)
@@ -56,14 +68,12 @@ function fakeRun(chunks: FakeChunk[], tailIndex = chunks.length - 1) {
     let cursor = 0
     const stream = new ReadableStream<FakeChunk>({
       pull(controller) {
-        if (cursor < pending.length) controller.enqueue(pending[cursor++])
-        // Deliberately no `controller.close()`.
+        if (cursor < pending.length) return void controller.enqueue(pending[cursor++])
+        // `ends` is opt-in, and only the drain tests use it. A live run does NOT close.
+        if (ends) controller.close()
       },
     })
-    return Object.assign(stream, {
-      getTailIndex: vi.fn(async () => tailIndex),
-      pipeThrough: vi.fn(() => new ReadableStream()),
-    })
+    return Object.assign(stream, { getTailIndex: vi.fn(async () => tailIndex) })
   })
   mocks.getRun.mockReturnValue({ getReadable })
   return {
@@ -95,6 +105,7 @@ function streamOf(length: number, seams: number[]): FakeChunk[] {
 describe('production task stream route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.served = null
     mocks.getUser.mockResolvedValue({ data: { user: { id: '22222222-2222-4222-8222-222222222222' } } })
     mocks.resolveWorkspaceActor.mockResolvedValue({ ok: true, via: 'owner' })
     mocks.maybeSingle.mockResolvedValue({
@@ -185,6 +196,55 @@ describe('production task stream route', () => {
 
       expect(run.servedFrom()).toBe(0)
       expect(clientResolves(response.headers.get('x-workflow-stream-tail-index'), -50)).toBe(0)
+    })
+  })
+
+  describe('ENG-423 — the duplicate-card half', () => {
+    async function drain(stream: ReadableStream<unknown> | null): Promise<string[]> {
+      if (!stream) throw new Error('route served no stream')
+      const types: string[] = []
+      for await (const chunk of stream as unknown as AsyncIterable<{ type?: string }>) {
+        if (chunk?.type) types.push(chunk.type)
+      }
+      return types
+    }
+
+    it('drops the leading step markers a resume re-announces', async () => {
+      // Served from the seam at 5, so the wire carries: injected `start`, injected `start-step`,
+      // the seam's own replayed `start-step`, then content. All three markers are ones the client
+      // already holds, and each `start-step` empties the window `updateToolPart` searches — which is
+      // what pushed a SECOND copy of a tool call the message already had.
+      fakeRun(streamOf(60, [5, 20]), 59, { ends: true })
+
+      await get('?startIndex=-50')
+      const types = await drain(mocks.served)
+
+      expect(types[0]).toBe('text-delta')
+      expect(types.slice(0, 3)).not.toContain('start')
+      expect(types.slice(0, 3)).not.toContain('start-step')
+    })
+
+    it('keeps a genuine step break that arrives later in the window', async () => {
+      // Seam at 5 opens the served window; the seam at 20 is a real new step inside it and must
+      // survive, or every step after the resume point collapses into one.
+      fakeRun(streamOf(60, [5, 20]), 59, { ends: true })
+
+      const types = await drain(await get('?startIndex=-50').then(() => mocks.served))
+
+      expect(types).toContain('start-step')
+      expect(types.indexOf('start-step')).toBeGreaterThan(types.indexOf('text-delta'))
+      expect(types.filter((type) => type === 'start-step')).toHaveLength(1)
+    })
+
+    it('leaves the markers alone when the stream is served from the very top', async () => {
+      // No cursor means this is not a resume: the leading markers ARE the message's opening.
+      fakeRun(streamOf(10, [0]), 9, { ends: true })
+
+      await get('')
+      const types = await drain(mocks.served)
+
+      expect(types[0]).toBe('start')
+      expect(types[1]).toBe('start-step')
     })
   })
 })
