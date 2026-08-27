@@ -792,6 +792,53 @@ describe('production agent tool registry', () => {
     expect(rendered.data.carouselStyleContract.warning).toContain('13-slide carousel was requested')
   })
 
+  /**
+   * ENG-427 Defect 2 — the authorship flag must survive BOTH output layers.
+   *
+   * `renderSafeResult` projects and then re-validates strictly, so a field declared in only one of
+   * `TOOL_OUTPUT_SCHEMAS` / `TOOL_SAFE_OUTPUT_CONTRACTS` is deleted before the model sees it. The
+   * prompt now forbids claiming authorship of a row unless `fromThisConversation` is true — a rule
+   * that is not merely useless but ACTIVELY HARMFUL if the field is stripped, because every row
+   * would read as unowned while the agent is told to look for the flag.
+   */
+  it('lets the feed authorship flag through both list_content_feed output layers', () => {
+    const feed = getAgentToolRegistration('list_content_feed')!
+    const result = {
+      success: true,
+      data: {
+        items: [
+          {
+            id: 'co-1',
+            title: 'Mine',
+            summary: 'produced by this turn',
+            format: 'Carousel',
+            status: 'draft',
+            createdAt: '2026-08-27T15:42:00Z',
+            creator: null,
+            fromThisConversation: true,
+          },
+          {
+            id: 'co-2',
+            title: 'Theirs',
+            summary: 'a neighbouring chat',
+            format: 'Carousel',
+            status: 'pending_review',
+            createdAt: '2026-08-27T15:31:05Z',
+            creator: null,
+            fromThisConversation: false,
+          },
+        ],
+        count: 2,
+      },
+    }
+
+    expect(feed.outputSchema.safeParse(result).success).toBe(true)
+    const rendered = feed.renderSafeResult(result) as {
+      data: { items: Array<{ id: string; fromThisConversation?: boolean }> }
+    }
+    expect(rendered.data.items.map((i) => i.fromThisConversation)).toEqual([true, false])
+  })
+
   it('lets real checkpoint carousel QA through both pipeline output layers', () => {
     const pipeline = getAgentToolRegistration('generate_full_pipeline')!
     const carouselQa = {

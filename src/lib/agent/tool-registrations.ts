@@ -499,7 +499,7 @@ export function createAgentToolRegistry(
     register({
       name: 'list_content_feed',
       label: 'Reading the content feed',
-      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status.',
+      description: 'List content items in this workspace with optional filters. Shows titles, formats, scores, and review status. The feed is WORKSPACE-WIDE — it includes items from other chats and from automations. Each row carries fromThisConversation: only a row where it is true was produced by THIS conversation, and only such a row may be described to the operator as something you just made.',
       inputSchema: z.object({
         status: z.enum(['all', 'draft', 'pending_review', 'approved', 'rejected', 'published']).optional()
           .describe('Filter by review status. Default: all.'),

@@ -769,7 +769,7 @@ export async function executeAgentTool(
         return await executeReviewContent(validatedArgs, userId, scoped, serviceClient)
 
       case 'list_content_feed':
-        return await executeListContentFeed(validatedArgs, scoped)
+        return await executeListContentFeed(validatedArgs, scoped, conversationId)
 
       case 'get_video_assembly':
         return await executeGetVideoAssembly(validatedArgs, scoped)
@@ -2027,9 +2027,25 @@ async function executeReviewContent(
   }
 }
 
+/**
+ * ENG-427 Defect 2 — every row says whether THIS conversation produced it.
+ *
+ * The feed is workspace-wide, and until now a row carried nothing to distinguish the agent's own
+ * output from a neighbouring chat's. On 2026-08-27 `generate_full_pipeline` failed three times, the
+ * agent called this tool, saw a top item on the same news story, and told the operator "the carousel
+ * was actually created and saved to your feed" — naming `89b6c1b2`, a row produced 11 minutes BEFORE
+ * the operator's message by a different conversation. It even printed that row's real creation time
+ * beside the words "just now" without noticing the contradiction.
+ *
+ * A prompt rule alone cannot fix that: the model was not lying, it was reasoning from a list in which
+ * the true answer was genuinely absent. So the fact is now IN the data. `fromThisConversation` is
+ * false whenever the row's run belongs to another conversation, and false — never absent — when the
+ * caller has no conversation to compare against, because "cannot tell" must not read as "mine".
+ */
 async function executeListContentFeed(
   args: Record<string, unknown>,
-  scoped: WorkspaceActorSession
+  scoped: WorkspaceActorSession,
+  conversationId?: string | null
 ): Promise<ToolExecutionResult> {
   const statusFilter = String(args.status || 'all')
   const formatFilter = String(args.format || 'all')
@@ -2037,7 +2053,7 @@ async function executeListContentFeed(
 
   let query = scoped.client
     .from('content_outputs')
-    .select('id, review_status, created_at, runs(publisher_id, format_specs(spec_name), news(title, summary))')
+    .select('id, review_status, created_at, runs(publisher_id, conversation_id, format_specs(spec_name), news(title, summary))')
     .eq('client_workspace_id', scoped.workspaceId)
     .eq('is_current', true)
     .order('created_at', { ascending: false })
@@ -2074,6 +2090,13 @@ async function executeListContentFeed(
       status: item.review_status,
       createdAt: item.created_at,
       creator: creatorForRun(run, creators),
+      // Compared as strings, and false unless BOTH sides are present and equal. A run with no
+      // conversation (the automation/cron path creates these) is somebody else's work as far as a
+      // chat turn is concerned, and so is every row when the caller has no conversation id.
+      fromThisConversation:
+        typeof conversationId === 'string'
+        && conversationId.length > 0
+        && (run as { conversation_id?: unknown } | null)?.conversation_id === conversationId,
     }
   }).filter(Boolean)
 
