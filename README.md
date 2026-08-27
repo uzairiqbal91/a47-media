@@ -45,7 +45,7 @@ A47 is **two products sharing one editorial design system** (see [PRODUCT.md](PR
   **Staff tier (`is_staff = true`, adds)** — the agentic newsroom:
   | Surface | Route | What it is |
   |---|---|---|
-  | Mission Control | `/mission-control` | Staff cockpit: roster of client workspaces (gated to Master-Lens **Definitive**), ops/exception queues, the Add-Client onboarding flow (`/mission-control/onboard/[workspaceId]`), and the archived-clients list (`/mission-control/archived`) |
+  | Mission Control | `/mission-control` | Staff cockpit: roster of client workspaces (gated to Master-Lens **Definitive**), ops/exception queues, onboarding (`/mission-control/onboard/[workspaceId]` — intake, then the live build board, then the go-live receipt), and the archived-clients list (`/mission-control/archived`) |
   | Client workspace | `/w/[workspaceId]` | Per-client agentic surface — Chat + content Feed, plus tabs: Library, Brand Setup, Automations, Agent Config |
   | Client detail (lens/compliance) | `/dashboard/clients/[workspaceId]/…` | Master/Sample/QA Lens versioning, editorial-guideline approvals, and the compliance gate for regulated workspaces |
   | Template Handbook | `/dashboard/handbook` | Usage Guide + Onboarding Handbook fetched from the plugin repo; hosts licensed `.aep` templates |
@@ -135,7 +135,7 @@ README.md    # this file
 | `compliance` | Compliance queue + per-piece submit/approve/reject/retract |
 | `content-feed` / `feed` | Workspace content feed — detail, publish, review, regenerate |
 | `mission-control` | Ops alerts |
-| `workspaces` / `w` | Workspace CRUD/migrate; per-workspace brand-doc, brand-kit, onboarding, video pipeline |
+| `workspaces` / `w` | Workspace CRUD/migrate; per-workspace brand-doc, brand-kit, onboarding basics, video pipeline. `/w/[id]/brand` is the Brand Book (Voice · Rules · Look · Sound & Video); `/w/[id]/brand/print` is its printable edition |
 | `credits` / `checkout` | Credit balance + transactions; Stripe checkout |
 | `video-generation` / `video-voices` / `presenters` / `voices` | HeyGen integration + voice/presenter catalog |
 | `carousel` / `generate-image` | Carousel slide rendering; direct image generation |
@@ -150,7 +150,7 @@ README.md    # this file
 
 **Agentic newsroom** (staff, per client workspace):
 - **Mission Control** — roster of client workspaces gated to Master-Lens Definitive state, ops/exception queues, Add-Client onboarding.
-- **Client onboarding lifecycle** — a workspace unlocks (Chat/Content/Automations) only when its editorial guideline is approved; approval renders the brand doc the agent reads.
+- **Client onboarding lifecycle** — a two-minute intake starts every generation at once; a live build board reports each step honestly (done · working · waiting on you · needs input · failed · unknown · not applicable); the receipt's one click records the review and is the ONLY thing that takes a workspace live. After that, every adjustment happens in the Brand Book (`/w/[workspaceId]/brand`) — a chaptered, PDF-exportable document — never back in onboarding.
 - **House Lens system** — Master / Sample / QA lens versioning per client, promoted to Definitive to make a workspace production-eligible.
 - **Agentic chat + content feed** — the agent produces multi-format content inside the workspace; runs surface in a live feed.
 - **Automations** — agent-driven, workspace-scoped scheduled content generation with article/angle selection, client-scoped management, failure notifications.

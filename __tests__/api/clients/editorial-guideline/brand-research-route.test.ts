@@ -25,6 +25,16 @@ vi.mock('@/lib/workspace/staff-workspace-client', async () => {
 vi.mock('@/lib/clients/editorial-guideline-persistence', () => ({
   getCurrentGuidelineVersion: vi.fn(),
 }))
+// ENG-421 U11 — the precondition is now a promoted LENS, not an existing guideline: leg 1 of the
+// Refresh BUILDS the guideline, so demanding one refused the state the Rules chapter sends
+// operators here to fix.
+vi.mock('@/lib/lens/approved-lens', () => ({
+  findWorkspaceMasterLensId: vi.fn(async () => ({ ok: true, lensId: 'lens-1' })),
+  resolveApprovedLensVersion: vi.fn(async () => ({
+    outcome: 'definitive',
+    version: { id: 'lv-1', lens_type: 'master', json_payload: { master_lens_md: '# Lens' } },
+  })),
+}))
 
 import { createClient } from '@/lib/supabase/server'
 import { createStaffWorkspaceSession } from '@/lib/workspace/staff-workspace-client'
@@ -90,12 +100,33 @@ describe('POST /api/clients/[workspaceId]/brand-research', () => {
     expect(res.status).toBe(401)
   })
 
-  it('400s when no guideline exists to merge into', async () => {
+  it('400s when there is no promoted voice guide to build from', async () => {
+    // It used to refuse on a missing GUIDELINE, which is the one state this button exists to fix —
+    // leg 1 of the Refresh rebuilds the rules from the lens. A missing LENS is the real refusal:
+    // nothing to build from, and nowhere for the research to merge.
+    const { resolveApprovedLensVersion } = await import('@/lib/lens/approved-lens')
+    // `Once`, so this refusal does not leak into the sibling tests that expect a promoted lens.
+    vi.mocked(resolveApprovedLensVersion).mockResolvedValueOnce({
+      outcome: 'awaiting_promotion',
+      version: null,
+    } as never)
+    mockSession(makeClient(null))
+
+    const res = await POST(req(), PARAMS)
+
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('no_master_lens')
+  })
+
+  it('STARTS for a workspace with a voice guide but no rules yet', async () => {
+    // The Rules chapter's empty state says "Refresh above builds them from this client's voice".
+    // That sentence was false while this route demanded an existing guideline.
     vi.mocked(getCurrentGuidelineVersion).mockResolvedValue(null)
     mockSession(makeClient(null))
+
     const res = await POST(req(), PARAMS)
-    expect(res.status).toBe(400)
-    expect((await res.json()).error).toBe('no_guideline')
+
+    expect(res.status).toBe(202)
   })
 
   it('409s when a research run is already in progress (concurrent guard)', async () => {

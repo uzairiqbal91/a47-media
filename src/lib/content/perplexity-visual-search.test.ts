@@ -8,7 +8,7 @@ vi.mock('@/lib/content/source-image', () => ({ extractSourceImageUrl: vi.fn() })
 vi.mock('@/lib/content/source-photo-validation', () => ({ isUsableSourcePhoto: vi.fn() }))
 
 import { callOpenRouterWithCitations } from '@/lib/ai/openrouter'
-import { discoverPerplexityVisualSources } from '@/lib/content/perplexity-visual-search'
+import { buildVisualSearchPrompt, discoverPerplexityVisualSources } from '@/lib/content/perplexity-visual-search'
 import { extractSourceImageUrl } from '@/lib/content/source-image'
 import { isUsableSourcePhoto } from '@/lib/content/source-photo-validation'
 
@@ -41,12 +41,14 @@ describe('discoverPerplexityVisualSources', () => {
     expect(result.candidatePages).toEqual([
       {
         pageUrl: 'https://news.example/a',
+        outlet: 'news.example',
         pageTitle: 'Report A',
         imageUrl: 'https://cdn.example/a.jpg',
         status: 'usable',
       },
       {
         pageUrl: 'https://news.example/b',
+        outlet: 'news.example',
         pageTitle: 'Report B',
         status: 'no_share_image',
       },
@@ -75,5 +77,39 @@ describe('discoverPerplexityVisualSources', () => {
 
     expect(result.status).toBe('failed')
     expect(result.error).toContain('provider unavailable')
+  })
+})
+
+describe('buildVisualSearchPrompt', () => {
+  const base = {
+    articleTitle: 'Anthony Loke opens Penang Sentral',
+    slides: [{ position: 1, headline: 'A new northern gateway' }],
+    requestedImages: 3,
+  }
+
+  it('leads with the named subjects the photo has to depict', () => {
+    const prompt = buildVisualSearchPrompt({
+      ...base,
+      protectedEntities: ['Anthony Loke', 'Penang Sentral'],
+    })
+    expect(prompt).toContain('must depict these named subjects: Anthony Loke, Penang Sentral')
+  })
+
+  it('demands the specific occurrence rather than the topic', () => {
+    const prompt = buildVisualSearchPrompt({ ...base, eventLabel: 'ceremony' })
+    expect(prompt).toContain('specific ceremony')
+    expect(prompt).toContain('not the general topic')
+  })
+
+  it('steers toward outlets comparable to the verified reporting', () => {
+    const prompt = buildVisualSearchPrompt({ ...base, sourceOutlets: ['The Star', 'Bernama'] })
+    expect(prompt).toContain('The Star, Bernama')
+  })
+
+  it('omits the subject and event lines when the story names neither', () => {
+    const prompt = buildVisualSearchPrompt(base)
+    expect(prompt).not.toContain('must depict these named subjects')
+    expect(prompt).not.toContain('not the general topic')
+    expect(prompt).toContain('Anthony Loke opens Penang Sentral')
   })
 })

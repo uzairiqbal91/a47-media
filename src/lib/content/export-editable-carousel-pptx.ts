@@ -240,6 +240,17 @@ function position(element: EditableCarouselElement) {
   }
 }
 
+/** PptxGenJS `rectRadius` is inches; adj is written only when it is truthy. */
+function cornerRadiusInches(
+  borderRadiusPx: number,
+  box: { w: number; h: number },
+  canvasWidthPx: number,
+): number {
+  if (!(borderRadiusPx > 0) || canvasWidthPx <= 0) return 0
+  const requested = borderRadiusPx * (PAGE_WIDTH_IN / canvasWidthPx)
+  return Math.min(requested, Math.min(box.w, box.h) / 2)
+}
+
 async function padContainedImage(data: string, box: { w: number; h: number }): Promise<string> {
   const match = /^data:image\/png;base64,([a-z0-9+/=\s]+)$/i.exec(data)
   if (!match || box.w <= 0 || box.h <= 0) return data
@@ -314,11 +325,17 @@ export async function exportEditableCarouselPptx(params: {
           altText: element.alt,
         })
       } else if (element.type === 'rectangle') {
-        slide.addShape(element.borderRadiusPx > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
+        const radius = cornerRadiusInches(element.borderRadiusPx, box, manifest.canvas.width)
+        slide.addShape(radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
           ...box,
           objectName: element.name,
-          fill: { color: color(element.fill) },
-          line: { color: color(element.fill), transparency: 100 },
+          ...(radius > 0 ? { rectRadius: radius } : {}),
+          fill: element.fill
+            ? { color: color(element.fill) }
+            : { color: 'FFFFFF', transparency: 100 },
+          line: element.strokeColor && (element.strokeWidthPx ?? 0) > 0
+            ? { color: color(element.strokeColor), width: element.strokeWidthPx! * pxToPt }
+            : { color: color(element.fill ?? '#ffffff'), transparency: 100 },
         })
       } else if (element.type === 'gradient') {
         slide.addShape(pptx.ShapeType.rect, {
@@ -329,9 +346,11 @@ export async function exportEditableCarouselPptx(params: {
         })
       } else {
         if (element.background) {
-          slide.addShape(element.borderRadiusPx > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
+          const radius = cornerRadiusInches(element.borderRadiusPx, box, manifest.canvas.width)
+          slide.addShape(radius > 0 ? pptx.ShapeType.roundRect : pptx.ShapeType.rect, {
             ...box,
             objectName: `${element.name} shape`,
+            ...(radius > 0 ? { rectRadius: radius } : {}),
             fill: { color: color(element.background) },
             line: { color: color(element.background), transparency: 100 },
           })

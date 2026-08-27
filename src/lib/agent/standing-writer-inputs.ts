@@ -30,15 +30,26 @@
  *   - `awaiting_first_use` — the operator saved something the writer WILL read, but nothing has been
  *     generated since. Nothing is wrong; it just has not been exercised yet. Reporting this as
  *     "not live" would cry wolf on the normal case and teach operators to ignore the loud one.
+ *   - `rebuilding` (ENG-421 U3 / KTD10) — the rulebook is mid-regeneration after a lens save, or
+ *     the version the writer is reading was derived from an OLDER lens than the current one. The
+ *     writer is not blocked and is reading something real; it is simply not yet the consequence of
+ *     the edit the operator just made. Without this axis the agent would answer "yes, that's live"
+ *     during the 60-90 seconds when it demonstrably is not.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildAgentSystemPromptWithManifest } from './workspace-context'
 import type { WriterInputEntry, WriterInputManifest } from './writer-input-manifest'
 import { findWorkspaceMasterLensId, resolveApprovedLensVersion } from '@/lib/lens/approved-lens'
 import { getCurrentLiveVersion } from '@/lib/clients/editorial-guideline-persistence'
+import { getLatestRegenRun } from '@/lib/clients/guideline-regen-runs'
 import { resolveConfirmedFacts } from '@/lib/clients/confirmed-facts-resolver'
 
-export type StandingInputState = 'live' | 'not_live' | 'awaiting_first_use' | 'absent'
+export type StandingInputState =
+  | 'live'
+  | 'not_live'
+  | 'awaiting_first_use'
+  | 'rebuilding'
+  | 'absent'
 
 export interface StandingWriterInput extends WriterInputEntry {
   state: StandingInputState
@@ -186,7 +197,7 @@ export async function resolveStandingWriterInputs(
   workspaceId: string,
   actorUserId: string,
 ): Promise<StandingWriterInputs> {
-  const [{ manifest }, lastGeneration, lensLiveness, pendingFactsCount] = await Promise.all([
+  const [{ manifest }, lastGeneration, lensLiveness, guidelineFreshness, pendingFactsCount] = await Promise.all([
     buildAgentSystemPromptWithManifest(workspaceId, actorUserId, client),
     loadLastGeneration(client, workspaceId),
     resolveLensLiveness(client, workspaceId).catch((err) => {
@@ -195,6 +206,16 @@ export async function resolveStandingWriterInputs(
         error: err instanceof Error ? err.message : String(err),
       })
       return { notLive: false as const }
+    }),
+    resolveGuidelineFreshness(client, workspaceId).catch((err) => {
+      // A freshness lookup that fails reports nothing rather than guessing. Claiming "rebuilding"
+      // on a read failure would be as wrong as claiming "live" — and the latter is the state this
+      // axis exists to stop the agent asserting.
+      console.error('[standing-writer-inputs] guideline freshness lookup failed', {
+        workspaceId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return { rebuilding: false as const }
     }),
     countPendingFacts(client, workspaceId).catch((err) => {
       // A count that cannot be read is reported as zero rather than failing the panel, and the log
@@ -214,6 +235,16 @@ export async function resolveStandingWriterInputs(
     }
     if (entry.section === 'house_lens' && lensLiveness.notLive) {
       return { ...entry, state: 'not_live' as const, stateReason: lensLiveness.reason }
+    }
+    // KTD10. Checked BEFORE `awaiting_first_use`: a rulebook that is mid-rebuild is not merely
+    // unexercised, and "the writer will read it on the next piece" would be a claim about a
+    // document that is being replaced as the operator reads the sentence.
+    if (entry.section === 'editorial_guideline' && guidelineFreshness.rebuilding) {
+      return {
+        ...entry,
+        state: 'rebuilding' as const,
+        stateReason: guidelineFreshness.reason,
+      }
     }
     if (savedSinceLastGeneration(entry, lastGeneration)) {
       return {
@@ -244,6 +275,51 @@ export async function resolveStandingWriterInputs(
     hasNotLiveInput: inputs.some((i) => i.state === 'not_live'),
     pendingFactsCount,
   }
+}
+
+/**
+ * ENG-421 U3 / KTD10 — is the rulebook the writer reads the consequence of the current lens?
+ *
+ * Two ways it is not:
+ *   1. a regeneration is RUNNING — the version on the row is the previous one, for another minute;
+ *   2. the newest regeneration seeded from a lens version that is no longer current — the operator
+ *      saved again after it started, and that save's own workflow has not caught up yet.
+ *
+ * Both are honest, temporary and not blocking: the writer reads the latest SAVED guideline either
+ * way (ENG-404), so nothing is stuck. What must not happen is the agent answering "yes, your edit
+ * is live" during the window when it demonstrably is not.
+ */
+async function resolveGuidelineFreshness(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<{ rebuilding: false } | { rebuilding: true; reason: string }> {
+  const run = await getLatestRegenRun(client, workspaceId)
+  if (!run) return { rebuilding: false }
+
+  if (run.status === 'running') {
+    return {
+      rebuilding: true,
+      reason:
+        'The rules are being rebuilt from the voice that was just saved. Until that finishes, the '
+        + 'writer is reading the previous version.',
+    }
+  }
+
+  const lensRef = await findWorkspaceMasterLensId(client, workspaceId)
+  if (!lensRef.ok || !lensRef.lensId) return { rebuilding: false }
+  const resolution = await resolveApprovedLensVersion(client, lensRef.lensId)
+  if (resolution.outcome !== 'definitive') return { rebuilding: false }
+
+  if (run.lensVersionId && run.lensVersionId !== resolution.version.id) {
+    return {
+      rebuilding: true,
+      reason:
+        'These rules were built from an earlier version of the voice. The most recent voice edit '
+        + 'has not reached them yet.',
+    }
+  }
+
+  return { rebuilding: false }
 }
 
 /**

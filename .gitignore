@@ -97,6 +97,7 @@ reports/
 
 # Local one-off scripts and render output (may contain secrets/media)
 output/
+audit-output/
 scripts/gen-cat-dog.mjs
 cat-dog-seedream.png
 .probe-seedream/

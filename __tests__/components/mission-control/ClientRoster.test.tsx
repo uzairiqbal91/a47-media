@@ -43,11 +43,13 @@ function makeClient(overrides: Partial<RosterClient> = {}): RosterClient {
 beforeEach(() => vi.clearAllMocks())
 
 describe('the brand-setup affordance (U17 · v1 R33 roster half)', () => {
-  it('a LIVE client row links to the brand-setup page', () => {
+  it('a LIVE client row links to the BRAND BOOK, not the page they were onboarded on', () => {
+    // ENG-421 R26/KD9 — onboarding is done once. A live client's route to their voice, rules and
+    // look is the Book.
     render(<ClientRoster roster={[makeClient()]} />)
 
-    const link = screen.getByRole('link', { name: /brand setup for acme newsroom/i })
-    expect(link).toHaveAttribute('href', '/mission-control/onboard/ws-live-1')
+    const link = screen.getByRole('link', { name: /brand book for acme newsroom/i })
+    expect(link).toHaveAttribute('href', '/w/ws-live-1/brand')
   })
 
   it('an ONBOARDING client row does not carry it — the whole card already routes there', () => {
@@ -57,7 +59,7 @@ describe('the brand-setup affordance (U17 · v1 R33 roster half)', () => {
       />,
     )
 
-    expect(screen.queryByRole('link', { name: /brand setup/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /brand book/i })).not.toBeInTheDocument()
     // The card link itself still routes to the onboarding flow — the affordance is redundant
     // there, not missing.
     expect(screen.getByRole('link', { name: 'New Client' })).toHaveAttribute(
@@ -77,10 +79,10 @@ describe('the brand-setup affordance (U17 · v1 R33 roster half)', () => {
       />,
     )
 
-    const links = screen.getAllByRole('link', { name: /brand setup for/i })
+    const links = screen.getAllByRole('link', { name: /brand book for/i })
     expect(links.map((l) => l.getAttribute('href'))).toEqual([
-      '/mission-control/onboard/ws-a',
-      '/mission-control/onboard/ws-c',
+      '/w/ws-a/brand',
+      '/w/ws-c/brand',
     ])
   })
 
@@ -94,6 +96,27 @@ describe('the brand-setup affordance (U17 · v1 R33 roster half)', () => {
 })
 
 describe('the writer-constraints state line (U15 · R45, KD18)', () => {
+  it('ENG-421 R26: an ONBOARDING client\'s nudge still points at the board', () => {
+    // There is no Brand Book to send them to — `/w/[id]` bounces a locked workspace straight back
+    // to onboarding, so a Book link would be a round trip that ends where it started.
+    render(
+      <ClientRoster
+        roster={[
+          makeClient({
+            id: 'ws-onb-2',
+            onboardingStatus: 'onboarding',
+            writerConstraints: { status: 'house_defaults' },
+          }),
+        ]}
+      />,
+    )
+
+    expect(screen.getByRole('link', { name: /confirm/i })).toHaveAttribute(
+      'href',
+      '/mission-control/onboard/ws-onb-2#writer-constraints',
+    )
+  })
+
   // Both display strings, spelled once so the negative assertions cannot drift from the positives.
   const CONFIRMED_RE = /constraints confirmed/i
   const HOUSE_RE = /constraints: house defaults/i
@@ -135,7 +158,7 @@ describe('the writer-constraints state line (U15 · R45, KD18)', () => {
     expect(screen.getByText(/earlier constraints confirmed/i)).toHaveTextContent('Aug 1, 2026')
     expect(screen.getByRole('link', { name: /review new requirements/i })).toHaveAttribute(
       'href',
-      '/mission-control/onboard/ws-live-1#writer-constraints',
+      '/w/ws-live-1/brand#writer-constraints',
     )
     expect(screen.queryByText(/^Constraints confirmed/)).not.toBeInTheDocument()
     expect(screen.queryByText(HOUSE_RE)).not.toBeInTheDocument()
@@ -152,7 +175,7 @@ describe('the writer-constraints state line (U15 · R45, KD18)', () => {
     // The nudge lands on the card itself (anchored), not merely the page.
     expect(screen.getByRole('link', { name: 'confirm' })).toHaveAttribute(
       'href',
-      '/mission-control/onboard/ws-live-1#writer-constraints',
+      '/w/ws-live-1/brand#writer-constraints',
     )
   })
 

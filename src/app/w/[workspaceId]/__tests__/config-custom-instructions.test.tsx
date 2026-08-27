@@ -46,7 +46,11 @@ describe('Custom Instructions honesty note', () => {
     expect(CUSTOM_INSTRUCTIONS_SCOPE_NOTE).toMatch(/chat assistant/i)
     expect(CUSTOM_INSTRUCTIONS_SCOPE_NOTE).toMatch(/straight away|immediately/i)
     expect(CUSTOM_INSTRUCTIONS_SCOPE_NOTE).toMatch(/articles?/i)
-    expect(CUSTOM_INSTRUCTIONS_SCOPE_NOTE).toMatch(/approved Editorial Guideline/i)
+    // ENG-421 U4 dropped "approved" from this phrase: the writer reads the CURRENT SAVED guideline
+    // (ENG-404), so telling someone their article rules live in the "approved" one described a gate
+    // that no longer exists. The pointer to the document is what the sentence is for.
+    expect(CUSTOM_INSTRUCTIONS_SCOPE_NOTE).toMatch(/Editorial Guideline/i)
+    expect(CUSTOM_INSTRUCTIONS_SCOPE_NOTE).not.toMatch(/approved Editorial Guideline/i)
   })
 
   it('sits after the textarea, where someone typing article rules will reach it', () => {

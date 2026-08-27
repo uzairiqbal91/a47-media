@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { EditorialGuidelineEditor } from '@/components/clients/EditorialGuidelineEditor'
 import type { OnboardingStatus } from '@/lib/workspace/workspace-types'
 import { EditorialGuidelineApproveDialog } from '@/components/clients/EditorialGuidelineApproveDialog'
-import { BrandResearchPanel } from '@/components/clients/BrandResearchPanel'
+import { GuidelineRefreshControl } from '@/components/clients/GuidelineRefreshControl'
 import { summarizeGuidelineMarkers } from '@/lib/clients/editorial-guideline-markers'
 import { useEditorialGuidelineActions } from '@/lib/clients/use-editorial-guideline-actions'
 import type { EditorialGuidelineVersion } from '@/types/database'
@@ -90,33 +90,25 @@ export function WorkspaceBrandGuideline({
   const version = state.version
 
   if (!version) {
-    // R33 — a live workspace must keep a way BACK to the guideline. Under KD13 the guideline is
-    // optional and may never be built, so this empty state is a permanent steady state rather than
-    // a transient onboarding one, and "start the client in onboarding" was advice that no longer
-    // matches what the operator is looking at.
+    // A permanent steady state, not a transient onboarding one: under KD13 the rules are optional
+    // and a client may never have them.
     //
-    // The link is STAFF-ONLY (defect #2): `/mission-control/onboard/[workspaceId]` hard-redirects a
-    // non-staff caller to `/dashboard`, so offering it to a workspace OWNER — who reaches this tab
-    // legitimately — would eject them out of their own workspace. `canApprove` is the staff signal
-    // this component already carries.
+    // ENG-421 R26/KD9 removed the link OUT of here. It pointed at the onboarding page, which for a
+    // live client is a page they are done with — and which hard-redirects a non-staff owner to
+    // `/dashboard`, ejecting them from their own workspace. The action that builds these rules now
+    // sits directly above this empty state, in the same chapter: Refresh rebuilds them from the
+    // client's voice. A link away from the thing that does the job was always the weaker answer.
     return (
       <div className="rounded-lg border border-dashed border-border bg-muted/30 p-6 text-center">
         <FileText className="mx-auto h-5 w-5 text-muted-foreground" aria-hidden="true" />
         <p className="mt-2 font-sans text-sm text-muted-foreground">
-          No editorial guideline yet. {GUIDELINE_OPTIONAL}
+          No rules yet. {GUIDELINE_OPTIONAL}
         </p>
-        {canApprove ? (
-          <Link
-            href={`/mission-control/onboard/${workspaceId}`}
-            className="mt-3 inline-flex items-center gap-1 font-sans text-sm text-foreground underline underline-offset-4 transition-colors hover:text-muted-foreground"
-          >
-            Open brand setup
-          </Link>
-        ) : (
-          <p className="mt-2 font-sans text-xs text-muted-foreground">
-            A staff account can add one from Mission Control.
-          </p>
-        )}
+        <p className="mt-2 font-sans text-xs text-muted-foreground">
+          {canApprove
+            ? 'Refresh above builds them from this client’s voice.'
+            : 'Your account manager builds these from the client’s voice.'}
+        </p>
       </div>
     )
   }
@@ -176,7 +168,7 @@ export function WorkspaceBrandGuideline({
 
       {/* Deep research (staff only) — seeds §17 competitors with cited, confirm-me findings. */}
       {canApprove && (
-        <BrandResearchPanel
+        <GuidelineRefreshControl
           workspaceId={workspaceId}
           onCompleted={() => actions.refetchEverything()}
         />

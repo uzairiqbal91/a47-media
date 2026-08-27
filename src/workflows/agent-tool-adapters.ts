@@ -12,6 +12,12 @@ import type {
   AgentEffectCommand,
   AgentEffectSuccessResponse,
 } from '@/lib/agent/effects/command-contracts'
+import {
+  contentOutputIdFromError,
+  contentOutputIdFromValue,
+  formatSavedPipelineFailureNotice,
+  unwrapPipelineFailureReason,
+} from '@/lib/agent/pipeline-failure-notice'
 
 export interface WorkflowToolTaskContext {
   id: string
@@ -99,10 +105,32 @@ function isToolFailureResult(result: unknown): result is { success: false; error
 function effectExecutionFailure(error: unknown): ToolExecutionResult | null {
   if (!(error instanceof Error) || error.name !== 'FatalError') return null
   const message = error.message.trim()
-  if (!message.startsWith('EXECUTION_FAILED:')) return null
+  const isExecutionFailed = message.startsWith('EXECUTION_FAILED:')
+    || /^Step "[^"]+" failed after \d+ retries:\s*EXECUTION_FAILED:/.test(message)
+  if (!isExecutionFailed) return null
   return {
     success: false,
-    error: message.slice('EXECUTION_FAILED:'.length).trim(),
+    error: unwrapPipelineFailureReason(error),
+  }
+}
+
+function createCarouselSavedDraftTracker(): {
+  observe: (result: unknown) => void
+  wrapFailure: (error: unknown) => ToolExecutionResult | null
+} {
+  let contentOutputId: string | null = null
+  return {
+    observe(result) {
+      contentOutputId = contentOutputIdFromValue(result) ?? contentOutputId
+    },
+    wrapFailure(error) {
+      const savedId = contentOutputId ?? contentOutputIdFromError(error)
+      if (!savedId) return null
+      return {
+        success: false,
+        error: formatSavedPipelineFailureNotice(savedId, unwrapPipelineFailureReason(error)),
+      }
+    },
   }
 }
 
@@ -207,6 +235,10 @@ export function createWorkflowToolAdapters(
           throw new Error(`Workflow effect executor is not configured for ${registration.name}`)
         }
         let lastResult: unknown = null
+        const savedDraft = registration.name === 'generate_full_pipeline'
+          && canonicalArgs.modality === 'carousel'
+          ? createCarouselSavedDraftTracker()
+          : null
         const operationKeys = registration.name === 'resolve_partial_video'
           ? registration.operationKeys.filter((operationKey) =>
               canonicalArgs.action === 'accept_partial'
@@ -227,12 +259,18 @@ export function createWorkflowToolAdapters(
                 args: canonicalArgs,
               })
             } catch (error) {
+              // A carousel draft exists from `generate-content` onward. If a later render,
+              // EXECUTION_FAILED, or acknowledgement loss reaches this turn, returning the
+              // generic tool error invites a brand-new toolCallId and a duplicate output.
+              const wrapped = savedDraft?.wrapFailure(error)
+              if (wrapped) return wrapped
               const failure = effectExecutionFailure(error)
               if (failure) return failure
               throw error
             }
             if (response.state === 'succeeded') {
               lastResult = response.result ?? null
+              savedDraft?.observe(lastResult)
               if (isToolFailureResult(lastResult)) return lastResult
               break
             }

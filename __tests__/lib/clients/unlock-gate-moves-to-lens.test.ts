@@ -287,13 +287,11 @@ describe('R29 — no operator-facing string says approval unlocks', () => {
     '__tests__/api/clients/editorial-guideline/approve-onboarding-flip.test.ts',
     // This file quotes the old sentences in order to forbid them.
     '__tests__/lib/clients/unlock-gate-moves-to-lens.test.ts',
-    // ENG-316's banner tests. R29 is about what an OPERATOR is told, and no operator reads a test
-    // file — but these two cannot avoid the three tokens no matter how they are written: the
-    // component under test is called `OnboardingFlow` and the prop under test is called
-    // `guidelineNeverApproved`, so `<OnboardingFlow guidelineNeverApproved />` co-occurs
-    // "onboarding", "guideline" and "approved" in an IDENTIFIER. The shipped copy those tests
-    // assert on — `GuidelineNeverApprovedBanner`'s two strings — is scanned as normal and clean.
-    'src/components/mission-control/__tests__/OnboardingFlow-guideline-banner.test.tsx',
+    // ENG-421 U10 deleted `OnboardingFlow` and its banner test, so the first of the two entries
+    // that used to sit here is gone. The second remains: it is the onboard PAGE's read test, whose
+    // subject is a page under `mission-control/onboard/` — the path itself co-occurs "onboard" with
+    // the "guideline" and "approv*" its assertions name, in an IDENTIFIER no rewording can avoid.
+    // The shipped copy is scanned as normal and is clean.
     'src/app/mission-control/onboard/__tests__/guideline-approval-banner.test.tsx',
   ])
 

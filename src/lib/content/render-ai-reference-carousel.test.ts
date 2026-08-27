@@ -58,6 +58,29 @@ describe('AI carousel content reference materialization', () => {
     expect(getPublicUrl).not.toHaveBeenCalled()
     expect(urls).toEqual(['https://storage.example/signed-content.png?token=provider'])
   })
+
+  it('parses large wrapped base64 payloads without a greedy-regexp failure', async () => {
+    const upload = vi.fn().mockResolvedValue({ error: null })
+    const createSignedUrl = vi.fn().mockResolvedValue({
+      data: { signedUrl: 'https://storage.example/large-signed-content.png' },
+      error: null,
+    })
+    const client = {
+      storage: { from: () => ({ upload, createSignedUrl }) },
+    } as unknown as SupabaseClient
+    const [header, payload] = ONE_PIXEL_PNG.split(',')
+    const wrappedPayload = payload.split('').join(`\n${' '.repeat(4_096)}`)
+
+    const urls = await materializeResolvedContentReferences({
+      runId: 'run-large',
+      variantId: 'variant-large',
+      slides: [{ resolvedImageUrl: `${header},${wrappedPayload}` } as CarouselRenderSlide],
+      client,
+    })
+
+    expect(upload).toHaveBeenCalledOnce()
+    expect(urls).toEqual(['https://storage.example/large-signed-content.png'])
+  })
 })
 
 describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
@@ -81,7 +104,15 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
       styleProfile: DEFAULT_CAROUSEL_STYLE_PROFILE,
       slides,
     } as unknown as CarouselRenderInput
-    loadContextMock.mockResolvedValue({ input, styleReferenceAssetIds: [] })
+    loadContextMock.mockResolvedValue({
+      input,
+      styleReferenceAssetIds: [],
+      // ENG-409: the real loader always returns these, and the renderer persists them so an
+      // ai_reference variant exports by its semantic assignment rather than by array position.
+      subjectRequirements: [],
+      semanticAssignments: [],
+      imageMatch: { model: 'test', status: 'matched', analyses: [], scores: [], gateResults: [], assignments: [] },
+    })
     createVariantMock.mockResolvedValue({ id: 'variant-7', status: 'rendering' })
     completeVariantMock.mockImplementation(async (params: { status: string; imageUrls: string[] }) => ({
       id: 'variant-7',
@@ -152,7 +183,7 @@ describe('7-slide raw ai_reference fan-out (GPT Image 2 comparison)', () => {
 
     expect(completeVariantMock).toHaveBeenCalledTimes(1)
     expect(createVariantMock).toHaveBeenCalledWith(expect.objectContaining({
-      promptVersion: 'carousel-ai-raw-reference-v1',
+      promptVersion: 'carousel-ai-raw-reference-v2',
     }))
     expect(completeVariantMock.mock.calls[0][0]).toMatchObject({
       status: 'needs_review',

@@ -41,7 +41,7 @@ export interface WebsiteBrandSignal {
   colors: string[]
   /** Font families, in declaration order. */
   fonts: string[]
-  /** Best guess at the logo — retained for research callers, not persisted into website_signal. */
+  /** Best guess at the logo. Persisted into `website_signal` (http/https only) and read by the Brand Book. */
   logoUrl: string | null
   /** CSS custom properties whose names look like brand tokens. */
   tokens: Record<string, string>

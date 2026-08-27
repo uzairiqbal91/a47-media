@@ -80,6 +80,7 @@ const carouselArtifactCheckpoint = z.union([
     runId: checkpointId,
     contentOutputId: checkpointId,
     skipped: z.literal(true),
+    qa: carouselQaSummaryCheckpoint.optional(),
   }),
 ])
 

@@ -61,6 +61,11 @@ import {
   type ArticleIdRescue,
 } from '@/lib/agent/article-id-rescue'
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
+import {
+  contentOutputIdFromValue,
+  formatSavedPipelineFailureNotice,
+  formatUnsavedPipelineFailureNotice,
+} from '@/lib/agent/pipeline-failure-notice'
 // ENG-267 / ENG-365 — `determineReviewStatus` and `scoreContent` are deliberately NOT imported
 // here. Both are deleted; neither may come back. This is the exact line a status-deciding helper
 // gets imported back in on, and ENG-197 already reintroduced an auto-approve chain at this handler
@@ -330,9 +335,9 @@ export async function settleFailedPipelineRun(
 
   let contentOutputId: string | null = null
   try {
-    const generated = await context.effects.getPriorCheckpoint('generate-content')
-    const candidate = (generated as { contentOutputId?: unknown } | null)?.contentOutputId
-    if (typeof candidate === 'string' && candidate.trim()) contentOutputId = candidate.trim()
+    contentOutputId = contentOutputIdFromValue(
+      await context.effects.getPriorCheckpoint('generate-content'),
+    )
   } catch {
     // generate-content checkpoint absent
   }
@@ -354,8 +359,8 @@ export async function settleFailedPipelineRun(
   const conversationId = context.task.conversationId
   if (!conversationId) return
   const noticeContent = contentOutputId
-    ? `Generation hit an error after the piece was saved. The draft is in your feed (content_output_id: ${contentOutputId}). Do NOT call generate_full_pipeline again for this request — that would create a duplicate. The pipeline reported: ${reason}`
-    : `Generation did not complete and nothing was saved. The pipeline reported: ${reason}`
+    ? formatSavedPipelineFailureNotice(contentOutputId, reason)
+    : formatUnsavedPipelineFailureNotice(reason)
   try {
     await client.from('agent_messages').insert({
       conversation_id: conversationId,
@@ -554,6 +559,40 @@ async function runCheckpointed(
       await settleFailedPipelineRun(context, serviceClientFromContext(context), error)
     }
     throw error
+  }
+}
+
+function boundedCarouselSlideCount(raw: unknown): number {
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0) return 0
+  return Math.min(value, 30)
+}
+
+function failedCarouselRenderAfterDraft(params: {
+  runId: string
+  contentOutputId: string
+  error: unknown
+  expectedCount: unknown
+}): ArtifactOperationOutput {
+  const message = params.error instanceof Error ? params.error.message : String(params.error)
+  console.error('[content effect] carousel render threw after the draft was saved', {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    errorName: params.error instanceof Error ? params.error.name : 'UnknownError',
+    message,
+    stack: params.error instanceof Error ? params.error.stack : undefined,
+  })
+  return {
+    runId: params.runId,
+    contentOutputId: params.contentOutputId,
+    skipped: true,
+    qa: {
+      status: 'failed',
+      renderedCount: 0,
+      expectedCount: boundedCarouselSlideCount(params.expectedCount),
+      reasonCodes: ['render_failed'],
+      safeSummary: `Carousel content was saved, but its image render failed (${message.slice(0, 180)}). Do NOT call generate_full_pipeline again; the draft is in the feed. Retry rendering from the saved draft.`,
+    },
   }
 }
 
@@ -912,13 +951,29 @@ export function createContentEffectHandlers(
       case 'render-carousel': {
         const generated = await context.effects.getPriorCheckpoint('generate-content')
         return await runCheckpointed(context, {
-          run: async () => await capabilities.renderCarousel({
-            runId: requirePrior(generated, 'runId'),
-            publisherId: context.actorUserId,
-            client,
-            contentOutputId: requirePrior(generated, 'contentOutputId'),
-            context,
-          }),
+          run: async () => {
+            const runId = requirePrior(generated, 'runId')
+            const contentOutputId = requirePrior(generated, 'contentOutputId')
+            try {
+              return await capabilities.renderCarousel({
+                runId,
+                publisherId: context.actorUserId,
+                client,
+                contentOutputId,
+                context,
+              })
+            } catch (error) {
+              // The draft already exists at this stage. Settle this carousel-only operation as a
+              // failed render checkpoint so the agent can recover from the saved output instead of
+              // retrying the full pipeline and creating a duplicate draft.
+              return failedCarouselRenderAfterDraft({
+                runId,
+                contentOutputId,
+                error,
+                expectedCount: context.command.args.target_slides,
+              })
+            }
+          },
         })
       }
       case 'synthesize-audio': {
@@ -1087,7 +1142,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
           ...input,
           isCarousel: input.isCarousel ?? normalizeModality(input.context.command.args) === 'carousel',
         })
-        if ('artifactId' in result && result.qa) {
+        if (result.qa) {
           await appendTaskEvent({
             taskId: input.context.task.id,
             workspaceId: input.context.workspaceId,

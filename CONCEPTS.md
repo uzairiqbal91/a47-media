@@ -9,6 +9,15 @@ A staff-managed container for one client's brand setup, content, and agent confi
 
 Access follows a single predicate: a workspace may be acted on by its creator or by any staff member. Reads and writes use the same rule — an earlier model that kept writes creator-only while letting reads widen to all staff was the source of a recurring bug, because a surface that lists workspaces and a surface that opens them then disagree about who is allowed in (see Cross-staff visibility).
 
+### Brand Book
+The chaptered form of the workspace Brand tab — Voice, Rules, Look, Sound & Video under an identity header — planned as the canonical, editable, PDF-exportable brand document and the only post-live adjustment surface (`docs/plans/2026-08-26-1314-feat-onboarding-brandbook-redesign-plan.md`). Every edit made in it reaches subsequent generated content automatically; onboarding, by contrast, happens once and is never returned to.
+
+### Build board
+The planned live view of a client's onboarding pipeline: one row per generation step, each in a visible state (done, working, waiting on you, needs input, queued, failed, unknown, not applicable), derived on each poll from outcome tables plus per-step run rows rather than from a single stored status record. The only row that blocks on a human by design is the interview-transcript paste; the board completing becomes the Receipt.
+
+### Receipt
+The planned final onboarding screen: a plain-English summary of everything the system now knows about a client, whose one "Looks right — apply" click fires three existing idempotent writes — promote the Master Lens to Definitive, confirm the writer constraints, approve the editorial guideline — making it the sole transition that takes a workspace live. The click is a recorded review, never a read gate: the writer already reads the latest saved guideline.
+
 ### Sample Lens
 The first brand-voice profile derived for a client workspace, extracted from a handful of the client's own existing pieces. It is the pipeline's starting point and a working draft, never the voice content is generated from — that role belongs to the Master Lens.
 
@@ -430,6 +439,13 @@ Adding a row is necessary and not sufficient, and the ways it falls short differ
 
 Restating a row's contents elsewhere is the recurring way this breaks, and it is the quiet kind. A predicate written against a model's provider-side identity rather than derived from the registry keeps compiling and keeps passing after the provider reissues that identity, because the only thing that changed is a string the registry owns; a test that retypes the same identity drifts with it in lockstep, so the suite cannot be what notices. The failure surfaces as the provider rejection the predicate existed to prevent, returning silently and after the charge. This is why a provider's constraint belongs on the row as a capability flag and every layer reads it — a constraint written out per layer is not one rule enforced in several places but several rules that happen to agree today.
 
+### Image model registry
+The single declaration of every still-image model the product offers — its provider, its provider-side identity, its display copy and its per-model limits — and the source the picker, the request clamp and the user-facing cost copy derive from rather than restate. It is the still-image counterpart to the **Video model registry** and shares its central rule: a model exists for the product exactly when it has a row here, and the database's allowed-model constraint is a permanent superset that stays a hand-widened step.
+
+Its limits are not preferences. How many images one request may ask for is arithmetic against how long a single invocation of that model can run inside the platform's ceiling: the request is charged **Deduct-first** and refunded from a handler the platform can kill, so a batch limit set above what one invocation can finish turns an ordinary slow request into a permanently **Stranded** row whose charge is never returned — and stranded rows keep consuming the per-user in-flight allowance, so the same user is degraded on every later request until a **Reaper** notices. A model's speed, not its quality tier, is what sets this number.
+
+The quiet way the registry breaks is a limit written as an exception over a permissive default. Where a structure is exhaustive by type, a newly registered model fails the type-check until someone states its value; where the same limit is a defaulted conditional, an omission announces nothing and the new model silently inherits a value tuned for a model unlike it. Deriving a consumer from such a conditional does not fix this — it propagates the omission consistently to every surface, so the picker, the clamp and the help copy all agree and all mislead. Agreement across derived surfaces is evidence of shared provenance, never of a correct value (see **Anti-rot guard**).
+
 ### Strict-frame generation
 A video request that pins a specific opening and/or closing image, as distinct from one supplying loose reference material or nothing but a prompt. A provider may treat the pinned frame as governing the output's proportions, in which case an explicitly requested aspect ratio is refused rather than honoured and the output inherits the frame's.
 
@@ -729,6 +745,8 @@ The in-product chat surface that answers questions about the platform itself —
 A user-facing statement rendered from the same constant that drives the behavior it describes, rather than transcribed by hand. The rule that produces one is *import the fact, never type it*: a number typed into help copy is a claim that can silently diverge from the product, while a rendered one cannot.
 
 Deriving is necessary but not sufficient. A constant whose name implies a global limit may in fact be enforced per-variant, in which case the derived sentence is sourced correctly and is still false. A derived fact is true only if the constant it reads is the value the runtime actually enforces for every variant the sentence covers — so a limit that varies by variant needs a named per-variant accessor, and the copy either calls it or enumerates the variants that differ.
+
+The accessor moves the problem rather than ending it. If it answers by naming the variants that differ and falling back to a default, a variant added later inherits that default without anyone deciding it should, and every consumer derived from the accessor then reports the unchosen value in unison — agreement across derived surfaces is evidence of shared provenance, never of a correct value. Where getting it wrong costs money or strands work, the accessor should be exhaustive over the variant type, so that adding a variant without stating its value fails to build instead of defaulting quietly.
 
 ### Anti-rot guard
 A test whose purpose is to fail when product copy drifts away from the product, rather than to check that the copy is correct today. It asserts that content contains its renderer's exact output, so a changed price or an added model flows through with no test edit, while a reintroduced retired claim goes red.

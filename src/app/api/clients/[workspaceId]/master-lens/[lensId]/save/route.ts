@@ -19,6 +19,8 @@ import {
   requireString,
   invalidBodyResponse,
 } from '@/lib/api/validate-body'
+import { enqueueGuidelineRegen } from '@/lib/clients/enqueue-guideline-regen'
+import { isWorkspaceUnlocked } from '@/lib/workspace/workspace-types'
 
 /**
  * POST /api/clients/[workspaceId]/master-lens/[lensId]/save
@@ -40,6 +42,11 @@ import {
  *     section's CAS clears independently). Two AMs editing the SAME
  *     section get a 409 with the server's current slice so the client can
  *     surface a conflict-resolution UI.
+ *
+ * ENG-421 U3: on success this enqueues the lens-saved workflow — promote (if the workspace was
+ * already live), regenerate the editorial guideline from the version just saved, then run the
+ * advisory lens review. BOTH body shapes funnel through the one enqueue below; a section save and
+ * a whole-document save owe the client exactly the same follow-on work.
  *
  * 200 → `{ version_id, version_number, master_lens_md, is_definitive }`
  * 400 → bad body (missing fields, wrong types)
@@ -72,6 +79,14 @@ export async function POST(request: NextRequest, { params }: Params) {
   if (!session.ok) {
     return staffSessionErrorResponse(session)
   }
+
+  // Captured HERE, from the session row read before this handler writes anything, and carried into
+  // the workflow. The workflow's first act is a promotion, which WRITES `onboarding_status`; a
+  // gate that re-read the column afterwards to decide whether to promote would be asking a
+  // question its own answer had already changed (the ENG-238 unsatisfiable-gate shape).
+  const savedFromLiveWorkspace = isWorkspaceUnlocked(
+    (session.workspace as { onboarding_status?: string | null }).onboarding_status ?? null,
+  )
 
   // ─── Body shape detection (whole-doc vs section-level) ───
   const rawBody = (await request.json().catch(() => ({}))) as Record<
@@ -282,6 +297,19 @@ export async function POST(request: NextRequest, { params }: Params) {
       { status: 422 }
     )
   }
+
+  // ─── ENG-421 U3 (R12, R13, R14, R24): everything this save owes ───
+  //
+  // Enqueue only, and it never throws. Regeneration is a 60-90 second model call and the review is
+  // minutes on Opus 5; running either inline would turn a saved section into a request that times
+  // out, and the operator would lose an edit over follow-on work that is allowed to be slow.
+  await enqueueGuidelineRegen({
+    workspaceId,
+    lensId,
+    versionId: result.versionId,
+    savedByUserId: user.id,
+    savedFromLiveWorkspace,
+  })
 
   return NextResponse.json({
     version_id: result.versionId,

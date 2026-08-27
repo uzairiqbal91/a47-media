@@ -21,6 +21,7 @@ import {
 } from '@/lib/content/carousel-render-variants'
 import type { CarouselRenderSlide } from '@/lib/content/carousel-render-contract'
 import { loadHtmlCarouselContext } from '@/lib/content/render-html-carousel'
+import { serializeCarouselSemanticAssignments } from '@/lib/content/carousel-semantic-assignment'
 import {
   CAROUSEL_AI_MAX_CONCURRENCY,
   DEFAULT_CAROUSEL_AI_IMAGE_MODEL,
@@ -43,6 +44,21 @@ const HEIGHT = 1350
 // Five bounded workers keep even the 20-slide input ceiling inside a 300s request while avoiding
 // an unbounded provider burst. Each worker reuses the shared generated-graphic ladder below.
 
+/**
+ * Parse an in-memory image without running a multi-megabyte payload through a greedy regexp.
+ * Generated fallback assets can be several MB; prefix/index parsing is constant-stack and keeps
+ * malformed data inside the per-slide recovery boundary below.
+ */
+function dataImagePayload(value: string): string | null {
+  if (!value.startsWith('data:image/')) return null
+  const separator = value.indexOf(',')
+  if (separator < 0 || !/;base64$/i.test(value.slice(0, separator))) return null
+  // Buffer's base64 decoder accepts ASCII whitespace, so avoid scanning/copying a potentially
+  // multi-megabyte payload merely to normalize line wrapping.
+  const payload = value.slice(separator + 1)
+  return payload.length > 0 ? payload : null
+}
+
 export async function materializeResolvedContentReferences(params: {
   runId: string
   variantId: string
@@ -53,11 +69,11 @@ export async function materializeResolvedContentReferences(params: {
     const resolved = slide.resolvedImageUrl?.trim()
     if (!resolved) return undefined
     if (/^https?:\/\//i.test(resolved)) return resolved
-    const match = /^data:image\/[a-z0-9.+-]+;base64,(.+)$/i.exec(resolved)
-    if (!match) return undefined
 
     try {
-      const png = await sharp(Buffer.from(match[1], 'base64')).png().toBuffer()
+      const payload = dataImagePayload(resolved)
+      if (!payload) return undefined
+      const png = await sharp(Buffer.from(payload, 'base64')).png().toBuffer()
       const path = `CarouselVariants/${params.runId}/${params.variantId}/references/slide-${index + 1}-content.png`
       const { error } = await params.client.storage.from('A47').upload(path, png, {
         contentType: 'image/png',
@@ -146,6 +162,7 @@ export async function renderAiReferenceCarouselForRun(params: {
     context.input.slides.length,
     requestedModel,
   )
+  let setupStage = 'materialize_content_references'
   try {
     const contentReferenceUrls = await materializeResolvedContentReferences({
       runId: params.runId,
@@ -153,6 +170,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       slides: context.input.slides,
       client: params.serviceClient,
     })
+    setupStage = 'build_reference_manifests'
     manifests = await buildCarouselReferenceManifests({
       client: params.serviceClient,
       input: context.input,
@@ -160,6 +178,7 @@ export async function renderAiReferenceCarouselForRun(params: {
       contentReferenceUrls,
       mode: referenceMode,
     })
+    setupStage = 'render_slides'
     let nextIndex = 0
     const renderNext = async (): Promise<void> => {
       while (nextIndex < context.input.slides.length) {
@@ -260,6 +279,14 @@ export async function renderAiReferenceCarouselForRun(params: {
     )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
+    console.error('[ai-reference-carousel] setup failed', {
+      runId: params.runId,
+      variantId: variant.id,
+      stage: setupStage,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+      message,
+      stack: error instanceof Error ? error.stack : undefined,
+    })
     const failed = await completeCarouselRenderVariant({
       client: params.serviceClient,
       variantId: variant.id,
@@ -273,6 +300,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         reasonCodes: ['ai_reference_setup_failed'],
         safeSummary: 'AI-reference rendering could not prepare its selected references.',
         error: message,
+        stage: setupStage,
       },
       renderMetadata: {
         renderer: 'ai_reference',
@@ -282,6 +310,7 @@ export async function renderAiReferenceCarouselForRun(params: {
         guidance_mode: referenceMode,
         expected_count: context.input.slides.length,
         error: message,
+        error_stage: setupStage,
       },
     })
     return {
@@ -335,6 +364,24 @@ export async function renderAiReferenceCarouselForRun(params: {
         : 'layout_style_content_workspace_logo_max_4_brand_isolated',
       brand_isolation_policy: 'template_logo_slot_only_workspace_logo_artwork_v1',
       content_reference_policy: 'reuse_resolved_real_or_ai_asset',
+      // ENG-409 — the subject/event contract and the per-position photo decision. The HTML renderer
+      // writes these through `saveSlideUrls`, which this path does not call; without them an
+      // ai_reference variant exports by array position, which is the bug the manifest exists to end.
+      subject_requirements: context.subjectRequirements.map((requirement) => ({
+        position: requirement.position,
+        kind: requirement.kind,
+        protected_entities: requirement.protectedEntities,
+        requires_exact_event: requirement.requiresExactEvent,
+        event_label: requirement.eventLabel,
+        reason_codes: requirement.reasonCodes,
+      })),
+      semantic_image_assignments: serializeCarouselSemanticAssignments(context.semanticAssignments),
+      image_matcher: {
+        model: context.imageMatch.model,
+        status: context.imageMatch.status,
+        error: context.imageMatch.error,
+        gate_results: context.imageMatch.gateResults,
+      },
       generation_tool: 'generateGraphicImage',
       requested_model: requestedModel,
       provider_ladder: requestedModel !== 'auto'

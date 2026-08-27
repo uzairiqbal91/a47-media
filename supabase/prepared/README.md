@@ -54,6 +54,24 @@ _ENG-404, applied to prod 2026-08-25:_
 - `migrations/20260825_rulebook_MY-SC.sql` — Malaysia · Securities Commission. Applied **and approved by Andre Teow** the same day; live in the operator dropdown.
 - `migrations/20260825_rulebook_MY-BNM.sql` — Malaysia · Bank Negara Malaysia. Applied **and approved by Andre Teow** the same day. 1 ruleset, 1 required disclaimer, 16 prohibited phrases.
 
+_ENG-421, applied to prod 2026-08-26 — BEFORE the code that reads them:_
+
+- `migrations/20260826_01_onboarding_chain_runs.sql` — U2's chain run rows, the two partial unique
+  indexes that ARE its concurrency and idempotency guards, and the `needs_input`-must-name-the-gap
+  CHECK. Verified on prod in a self-aborting DO block; zero rows left behind.
+- `migrations/20260826_02_guideline_regen_runs.sql` — U3's regeneration runs + `rerun_requested`,
+  the one-running-per-workspace index, and the failed-needs-a-reason CHECK. Same verification.
+- `migrations/20260826_03_brand_research_decline_reason.sql` — one column on `brand_research_runs`.
+  Nothing backfilled: a guess about why a historical run changed nothing would be worse than the
+  gap it fills.
+
+**The order mattered and was honoured.** The build board reads the first two tables on every poll,
+and a missing table makes those reads throw — which the board renders as `unknown` rows. `unknown`
+never counts as complete, so the receipt would not appear and no client could go live. Only
+`decline_reason` degrades gracefully (its route falls back to a select without it); the two tables
+do not, and deliberately cannot — a board that invented a state for a table it could not read would
+be exactly the dishonesty the board exists to remove.
+
 Every rulebook file's INSERT writes `is_approved = false` even where the regime
 is now approved. That is deliberate: a replay must never silently re-approve a
 regime. Approval is the separate UPDATE at the foot of each file, and applying

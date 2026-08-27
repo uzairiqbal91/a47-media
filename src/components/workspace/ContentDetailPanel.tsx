@@ -1006,12 +1006,14 @@ function CarouselVariantComparison({
                 {typographyResolution.fallbackReason && <div>{typographyResolution.fallbackReason.replaceAll('_', ' ')}</div>}
               </div>
             )}
-            <div className="space-y-2">
-              {variant.imageUrls.map((url, index) => (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
-              ))}
-            </div>
+            {!variant.isSelected && (
+              <div className="space-y-2">
+                {variant.imageUrls.map((url, index) => (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img key={`${variant.id}-${index}`} src={url} alt={`${variant.method} slide ${index + 1}`} className="w-full rounded-lg border border-black/10" />
+                ))}
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[10px] text-muted-foreground">
                 Attempt {variant.attemptNumber}{variant.model ? ` · ${variant.model}` : ''}
@@ -1598,6 +1600,14 @@ const QA_REASON_GUIDANCE: Record<string, { label: string; detail: string }> = {
   vision_matcher_unavailable: {
     label: 'Image matching was unavailable',
     detail: 'The visual matching step could not score the available images for this render.',
+  },
+  exact_person_photo_unavailable: {
+    label: 'Named-person photo was refused',
+    detail: 'A researched photo was available but could not be used because it did not show the named person, or identity could not be confirmed.',
+  },
+  exact_event_photo_unavailable: {
+    label: 'Exact-event photo was refused',
+    detail: 'A researched photo was available but could not be used because it did not show the specific event named on this slide.',
   },
   research_source_limit_exhausted: {
     label: 'Research image limit reached',

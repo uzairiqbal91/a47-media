@@ -42,7 +42,7 @@ vi.mock('@/components/clients/EditorialGuidelineStep', () => ({
   EditorialGuidelineStep: () => <div />,
 }))
 vi.mock('@/components/workspace/BrandSources', () => ({ BrandSources: () => <div /> }))
-vi.mock('@/components/clients/BrandResearchPanel', () => ({ BrandResearchPanel: () => <div /> }))
+vi.mock('@/components/clients/GuidelineRefreshControl', () => ({ GuidelineRefreshControl: () => <div /> }))
 vi.mock('@/components/clients/WorkspaceCompletionBanner', () => ({
   WorkspaceCompletionBanner: () => <div />,
 }))
@@ -747,53 +747,20 @@ describe('confirming posts exactly the approved values', () => {
   })
 })
 
-describe('the onboarding flow actually renders it (KTD2)', () => {
-  it('mounts the card beside the client-confirmation card, outside the lens step', async () => {
-    // A source-text grep for `<WriterConstraintsCard` cannot tell a rendered component from an
-    // unused import, and it cannot see the early `return null`. Rendering the flow can.
-    //
-    // The placement claim is the point: `WizardAccordion` renders a step's content only while that
-    // step is ACTIVE, so a card inside `PipelineStepper` would vanish the moment the operator
-    // navigated away — and the "come back later" visit is the whole use case (R2). Here the stepper
-    // is mocked to an empty div, so the card can only be visible if it sits OUTSIDE it.
-    const { OnboardingFlow } = await import('@/components/mission-control/OnboardingFlow')
-
-    render(
-      <OnboardingFlow
-        workspaceName="Client Co"
-        basics={{
-          workspaceId: 'w1',
-          initialContentLanguage: 'en',
-          initialContentLanguages: ['en'],
-          initialWebsiteUrl: null,
-          initialRegulated: false,
-          initialJurisdiction: null,
-          initialRegulator: null,
-        }}
-        pipeline={{} as never}
-        completion={{
-          state: 'live',
-          lensId: 'lens-1',
-          currentVersionId: 'ver-1',
-          liveSince: null,
-          liveBy: null,
-        }}
-        clientConfirmation={{ state: { ok: true, confirmation: null }, currentVersionNumber: 2 }}
-        writerConstraints={{
-          state: UNCONFIRMED,
-          currentVersionNumber: 2,
-          // The MASTER LENS's own id, which is what the flow must hand the card — not
-          // `completion.lensId`, which comes from the denormalised workspace pointer.
-          lensId: 'lens-1',
-          applied: { versionId: 'ver-1', confirmationCoverage: null },
-        }}
-      />,
-    )
-
-    expect(screen.getByText('Writing constraints')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /review and confirm constraints/i })).toBeTruthy()
-  })
-})
+/*
+ * The "the onboarding flow actually renders it (KTD2)" block was DELETED with `OnboardingFlow`
+ * itself (ENG-421 U10).
+ *
+ * Its claim — that the card sits OUTSIDE `PipelineStepper`, so it survives navigating between
+ * wizard steps — is about a wizard that no longer exists. The board replaced it, and the card is
+ * mounted by `OnboardingBoardEditors` under the rules row and by the Brand Book's Rules chapter;
+ * `__tests__/components/workspace/BrandBook.test.tsx` asserts the Book half, including that the
+ * `#writer-constraints` anchor three live links point at still resolves.
+ *
+ * Rewriting the placement assertion against the board would have re-asserted nothing: the board
+ * renders a row's slot unconditionally once the row is done, so there is no vanishing state left
+ * to guard against.
+ */
 
 describe('the card re-syncs when the version underneath it changes (R4)', () => {
   it('drops the previous version’s confirmation when a re-generate lands a new version', () => {

@@ -9,7 +9,18 @@ import { searchWeb, type WebSource } from '@/lib/ai/research-topic'
  * backend as `research_topic` (`searchWeb`), then synthesizes the raw results into the competitor
  * list the guideline merge drops into §17 as `INFERRED_NEEDS_VALIDATION`.
  *
- * ─── COMPETITORS ONLY (Andre, 2026-08-10) ───
+ * ─── ENG-421 U11 / R17a widened it by ONE, and only one ───
+ *
+ * A second pass reads how those competitors actually publish — recurring topics, the formats they
+ * favour, roughly how often. This is the question the competitor NAMES cannot answer and the one an
+ * operator actually asks next: knowing a client is measured against three outlets is not the same
+ * as knowing those outlets run two explainers and a data piece a week.
+ *
+ * It is deliberately NOT in the writer's generation view (see `section_17.competitor_patterns` in
+ * the schema). These are unverified claims about OTHER companies; they belong in the document a
+ * human reads and confirms, not in a prompt that would restate them as fact.
+ *
+ * ─── COMPETITORS ONLY, otherwise (Andre, 2026-08-10) ───
  *
  * This engine used to run four searches and synthesize five findings: competitors, differentiation,
  * category conventions, audience, and platform mix. ENG-241 deleted §16–§19, which took the fields
@@ -23,16 +34,17 @@ import { searchWeb, type WebSource } from '@/lib/ai/research-topic'
  * is the only one of the five with no other source and a live field — nothing we scrape and nothing
  * the client says in onboarding reliably names who they are measured against.
  *
- * So: one query, one synthesis, one field. If a future ticket wants audience research back, the
- * question to answer first is which READER it has — not whether the model can produce it.
+ * So: two queries, one synthesis, two fields — and the second field arrived only because R17a
+ * could name its reader. If a future ticket wants audience research back, the question to answer
+ * first is which READER it has — not whether the model can produce it.
  *
  * ─── Cost cap ───
  *
  * The web search and the synthesis call carry an estimated cost. The engine skips the search once
- * it would exceed the per-run cap, and skips synthesis if the cap is already reached. Narrowing to
- * one query drops the worst case from ~$0.11 to ~$0.05, well under the cap — the cap is left where
- * it is deliberately, so it stays a bound on any future widening rather than a number that has to
- * be raised again alongside it.
+ * it would exceed the per-run cap, and skips synthesis if the cap is already reached. Two queries
+ * plus one synthesis is a worst case of ~$0.07 against a $0.50 cap — the cap is left where it is
+ * deliberately, so it stays a bound on any future widening rather than a number that has to be
+ * raised alongside every one.
  *
  * ─── Never invents ───
  *
@@ -44,11 +56,18 @@ import { searchWeb, type WebSource } from '@/lib/ai/research-topic'
 
 export interface BrandResearchFindings {
   /**
-   * Similar outlets / publications this brand competes with — the ONLY finding this engine
-   * produces. See the header: the other four were deleted rather than re-homed, because the lens
-   * already owns audience, positioning and category conventions.
+   * Similar outlets / publications this brand competes with. See the header: four other findings
+   * were deleted rather than re-homed, because the lens already owns audience, positioning and
+   * category conventions.
    */
   competitors: string[]
+  /**
+   * ENG-421 R17a — how those competitors publish: recurring topics, formats, rough cadence.
+   *
+   * One short observation per entry, each about a NAMED outlet, so a reader can tell which claim is
+   * about whom. An unattributed "publishes weekly explainers" is unconfirmable.
+   */
+  competitorPatterns: string[]
 }
 
 export interface BrandResearchSource {
@@ -70,21 +89,24 @@ const SEARCH_COST_USD = 0.02
 const SYNTH_COST_USD = 0.03
 export const BRAND_RESEARCH_COST_CAP_USD = 0.5
 
-const SYNTH_SYSTEM_PROMPT = `You are a brand research analyst. From the web search results about a media/content brand, name the outlets it competes with — using ONLY what the sources actually support. NEVER invent a competitor the sources don't show.
+const SYNTH_SYSTEM_PROMPT = `You are a brand research analyst. From the web search results about a media/content brand, name the outlets it competes with AND describe how those outlets publish — using ONLY what the sources actually support. NEVER invent a competitor or a pattern the sources don't show.
 
-Return STRICT JSON with exactly this key:
+Return STRICT JSON with exactly these two keys:
 {
-  "competitors": string[]             // similar outlets / publications (names)
+  "competitors": string[],            // similar outlets / publications (names)
+  "competitor_patterns": string[]     // how they publish: "<Outlet> — recurring topics, formats, rough cadence"
 }
 
 Rules:
-- Return an empty array [] if the sources do not name any. An honest gap beats a confident guess: an invented competitor reads as research and steers everything downstream.
-- At most 6 concise items — publication names, not descriptions.
+- Return an empty array [] for either key if the sources do not support it. An honest gap beats a confident guess: an invented competitor reads as research and steers everything downstream.
+- At most 6 competitors — publication names, not descriptions.
+- At most 8 patterns. EACH ONE MUST NAME THE OUTLET IT IS ABOUT, because a reader has to be able to check it. "Publishes weekly explainers" attributed to nobody cannot be confirmed or refuted.
+- State cadence only where a source shows it. "Several times a week" from a source is fine; a number you estimated is not.
 - Do not include the brand itself.
 - Do not return any other key. Audience, positioning and category conventions are NOT your job — they belong to the client's house lens.`
 
 function emptyFindings(): BrandResearchFindings {
-  return { competitors: [] }
+  return { competitors: [], competitorPatterns: [] }
 }
 
 function strList(value: unknown, max = 6): string[] {
@@ -98,10 +120,20 @@ function strList(value: unknown, max = 6): string[] {
 
 /**
  * The model may still emit the old keys — it is a language model reading a schema, not a compiler.
- * Anything outside `competitors` is dropped here rather than carried as unread payload.
+ * Anything outside the two known keys is dropped here rather than carried as unread payload.
+ *
+ * `competitor_patterns` is read in BOTH spellings: the prompt asks for snake_case (it reads better
+ * in a JSON schema a model is following) while the TypeScript is camelCase, and a model that
+ * answers in the shape of the interface rather than the shape of the prompt should not lose its
+ * work to a naming convention.
  */
-function normalizeFindings(raw: Partial<BrandResearchFindings>): BrandResearchFindings {
-  return { competitors: strList(raw.competitors) }
+function normalizeFindings(
+  raw: Partial<BrandResearchFindings> & { competitor_patterns?: unknown },
+): BrandResearchFindings {
+  return {
+    competitors: strList(raw.competitors),
+    competitorPatterns: strList(raw.competitorPatterns ?? raw.competitor_patterns, 8),
+  }
 }
 
 function buildSynthInput(clientName: string, sources: WebSource[]): string {
@@ -119,7 +151,7 @@ function buildSynthInput(clientName: string, sources: WebSource[]): string {
 ## Web search results
 ${wrapped}
 
-Name this brand's competitors as strict JSON per the schema.`
+Name this brand's competitors, and how those competitors publish, as strict JSON per the schema.`
 }
 
 async function defaultSynth(input: string): Promise<string> {
@@ -150,7 +182,13 @@ export async function runBrandDeepResearch(params: {
   // "feeds positioning + a cited source", and positioning is gone. A brand's own site does not
   // name its competitors, so it could only pad the source list — which is exactly the shape of
   // thing that survives a cut by looking harmless and is later mistaken for evidence of wiring.
-  const queries = [`${name} competitors similar publications media outlets`]
+  const queries = [
+    `${name} competitors similar publications media outlets`,
+    // R17a. Kept as its own query rather than widened into the first: "who competes with X" and
+    // "what does X's category publish" return genuinely different pages, and one query answering
+    // both returns the union of neither.
+    `${name} competitors coverage topics formats publishing frequency editorial`,
+  ]
 
   let costUsd = 0
   let searchesRun = 0
@@ -202,7 +240,7 @@ export async function runBrandDeepResearch(params: {
     const synth = params.synthFn ?? defaultSynth
     const raw = await synth(buildSynthInput(name, allSources))
     costUsd += SYNTH_COST_USD
-    const parsed = parseAIResponse<Partial<BrandResearchFindings>>(raw)
+    const parsed = parseAIResponse<Partial<BrandResearchFindings> & { competitor_patterns?: unknown }>(raw)
     if (parsed) findings = normalizeFindings(parsed)
   } else {
     capped = true
