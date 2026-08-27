@@ -3,7 +3,7 @@ import 'server-only'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createWorker, OEM, PSM, type Worker } from 'tesseract.js'
+import type { Worker } from 'tesseract.js'
 import type { CarouselOcrWorker } from '@/lib/content/eval/carousel-reference-analysis'
 
 export interface LazyCarouselOcrSession {
@@ -12,128 +12,159 @@ export interface LazyCarouselOcrSession {
 }
 
 /**
- * How long `createWorker` may take before we give up on OCR for this batch.
+ * Every await in this file is bounded, and that is the whole design — ENG-427.
  *
- * Generous — the first call in a cold function downloads and initialises the tesseract runtime.
- * This is a hang bound, not a performance budget: anything past it is a worker that will never
- * answer, and the carousel behind it is worth more than the recovery pass.
+ * The failure being defended against is not an error, it is SILENCE. tesseract's `createWorker.js:47`
+ * sets `worker.onerror`, the BROWSER Worker API; Node's `worker_threads.Worker` reports failures
+ * through `on('error')` (verified against Node directly: a Worker pointed at a missing file fires
+ * `on('error')` with MODULE_NOT_FOUND and never touches `onerror`). So a worker that dies never
+ * rejects anything — every promise derived from it hangs forever. An unbounded `await` anywhere on
+ * this path therefore ends the invocation at Vercel's 300s ceiling with no response, the Workflow
+ * engine retries the step ~4x, and the agent turn dies on its 30-minute budget having produced
+ * nothing. That is the production incident, exactly.
+ *
+ * There are THREE such awaits, and each needs its own bound:
+ *   - startup   — `createWorker()` never settling.
+ *   - recognize — `getCore.js` requires its `tesseract.js-core` variant LAZILY, by a runtime-computed
+ *                 name, during the first recognize. A missing variant kills the thread AFTER startup,
+ *                 so a startup-only timeout leaves the main carousel path unbounded.
+ *   - terminate — the one that bit twice. Both call sites `await ocr.terminate()` from a `finally`,
+ *                 so awaiting the raw worker promise there re-creates the identical hang in the exact
+ *                 scenario the startup timeout exists for: give up at 60s, degrade the slide, then
+ *                 block forever in cleanup. Cleanup resolves on timeout rather than rejecting,
+ *                 because a tidy-up must never raise a second failure out of an already-degraded path.
  */
 const OCR_STARTUP_TIMEOUT_MS = 60_000
+const OCR_RECOGNIZE_TIMEOUT_MS = 120_000
+const OCR_TERMINATE_TIMEOUT_MS = 5_000
 
-/** How far up from the working directory to look for the installed package. */
+/** How far up from the working directory to look for a `node_modules`. */
 const NODE_MODULES_SEARCH_DEPTH = 6
 
 /**
- * Everything the OCR worker THREAD loads before it can answer, relative to `node_modules`.
+ * The worker thread's COMPLETE top-level require closure, relative to a `node_modules` directory.
  *
- * Not just the two files the production incident happened to be missing. `worker-script/node/
- * index.js` top-level-requires `..` (→ `worker-script/index.js`) and `./getCore`;
- * `worker-script/index.js` top-level-requires `regenerator-runtime/runtime` and `is-url`; and
- * `getCore.js` top-level-requires `wasm-feature-detect` before dynamically requiring a
- * `tesseract.js-core` variant whose name it computes from SIMD feature detection.
+ * Not a sample of it. The production incident was per-file tracing shipping SOME of
+ * `src/worker-script` and not the rest, so any subset check leaves a future packaging change able
+ * to satisfy this guard and reproduce the outage — the same objection that widened the first
+ * version of this list from two entries.
  *
- * Any ONE of these missing kills the thread the same uncatchable way, so checking a subset would
- * leave a future tracing change able to satisfy the preflight and still reproduce the outage.
- * The computed core variant cannot be named ahead of time; the package's presence is the closest
- * honest proxy, and it is the thing a packaging change would actually drop.
+ * `carousel-ocr-worker.closure.test.ts` recomputes the closure from the INSTALLED package by
+ * walking `require()` calls recursively and asserts this list covers it, so a tesseract upgrade
+ * that adds a require reds rather than silently reopening the hole. Node builtins (`fs`, `util`,
+ * `zlib`, `worker_threads`) are excluded there and here. `node-fetch` is excluded too: the worker
+ * reads `global.fetch || require('node-fetch')`, which short-circuits on Node 18+.
+ *
+ * `tesseract.js-core` is present as its package manifest only. The worker picks one of six variant
+ * files by name, computed at runtime from SIMD feature detection, so no single variant can be
+ * required ahead of time — which is precisely why `recognize` needs its own timeout above.
  */
 const WORKER_RUNTIME_FILES = [
-  'tesseract.js/src/worker-script/node/index.js',
+  'tesseract.js/package.json',
+  'tesseract.js/src/index.js',
+  'tesseract.js/src/constants/OEM.js',
+  'tesseract.js/src/constants/PSM.js',
+  'tesseract.js/src/constants/imageType.js',
+  'tesseract.js/src/utils/getEnvironment.js',
+  'tesseract.js/src/utils/log.js',
   'tesseract.js/src/worker-script/index.js',
+  'tesseract.js/src/worker-script/constants/defaultOutput.js',
+  'tesseract.js/src/worker-script/node/index.js',
+  'tesseract.js/src/worker-script/node/cache.js',
   'tesseract.js/src/worker-script/node/getCore.js',
-  'regenerator-runtime/runtime.js',
+  'tesseract.js/src/worker-script/node/gunzip.js',
+  'tesseract.js/src/worker-script/utils/arrayBufferToBase64.js',
+  'tesseract.js/src/worker-script/utils/dump.js',
+  'tesseract.js/src/worker-script/utils/setImage.js',
+  'bmp-js/package.json',
   'is-url/package.json',
+  'regenerator-runtime/runtime.js',
   'wasm-feature-detect/package.json',
   'tesseract.js-core/package.json',
 ] as const
 
 /**
- * Why this walks the filesystem instead of asking Node to resolve a module — ENG-427.
+ * Why this walks the filesystem instead of asking Node to resolve a module.
  *
- * tesseract.js runs its OCR in a `worker_threads` Worker reached by two runtime-only paths that no
- * bundler can trace: `worker/node/defaultOptions.js` builds `workerPath` from `__dirname`, and the
- * worker script then does a bare `require('..')`. `serverExternalPackages` keeps the package out of
- * the webpack bundle but does not decide which of its FILES ship in a lambda, so production got the
- * spawn target without the module it loads: `Error: Cannot find module '..'`, requireStack
- * `/var/task/node_modules/tesseract.js/src/worker-script/node/index.js`.
+ * tesseract.js reaches its OCR worker through two runtime-only paths no bundler can trace:
+ * `worker/node/defaultOptions.js` builds `workerPath` from `__dirname`, and the worker script then
+ * does a bare `require('..')`. `serverExternalPackages` keeps the package out of the webpack bundle
+ * but does not decide which of its FILES ship in a lambda, so production got the spawn target
+ * without the module it loads: `Error: Cannot find module '..'`.
  *
- * ── Why that was catastrophic rather than merely degraded ──
- * `createWorker.js:47` sets `worker.onerror = workerError`. That is the BROWSER Worker API. Node's
- * `worker_threads.Worker` is an EventEmitter and reports failures through `on('error')` — verified
- * directly against Node: a Worker pointed at a missing file fires `on('error')` with
- * MODULE_NOT_FOUND and never touches `onerror`. The library's readiness promise therefore NEVER
- * SETTLES when the worker fails to start, and an `'error'` event with no listener is an uncaught
- * exception besides. The function died at Vercel's 300s ceiling with no response, the Workflow
- * engine retried the step ~4x (~20 min per tool call), and the turn died on its 30-minute budget.
- *
- * ── Why plain paths, and not `createRequire` ──
  * The first version of this guard used `createRequire(import.meta.url).resolve('tesseract.js')`.
- * Turbopack compiled that whole expression down to its own numeric module id — the built chunk
- * reads `dirname(652552)`, which throws a TypeError that this function's own catch swallowed. The
- * preflight could never return ok, in ANY environment: dead code that reported a reason pointing
- * nowhere near the truth. It passed its unit tests because Vitest runs the source unbundled.
+ * Turbopack compiled that whole expression down to its own numeric module id — the built chunk read
+ * `dirname(652552)`, `path.dirname` on a NUMBER, which throws a TypeError the function's own catch
+ * swallowed. It could never return ok, in any environment, and reported a reason pointing nowhere
+ * near the truth. Its unit tests passed and could not have failed: Vitest runs the source unbundled.
+ * `carousel-ocr-worker.bundler-safety.test.ts` now pins that property on the source.
  *
- * So the base is `process.cwd()` (the lambda root, `/var/task`) walked upward for a `node_modules`
- * that actually holds the package, and every check is `existsSync` on a string built with `join`.
- * Nothing here is a module specifier, so there is nothing for a bundler to rewrite.
- * `carousel-ocr-worker.bundler-safety.test.ts` pins that property — the unit tests below cannot,
- * because the thing that broke only happens at build time.
- *
- * ── The guard ──
- * Check the files BEFORE spawning. A missing runtime then costs a few `existsSync` calls and a
- * clean rejection the analyser already handles, instead of a thread we cannot attach an error
- * listener to. Prefer this over a timeout alone: a timeout cannot save an invocation that a
- * crashing worker thread takes down with it.
- *
- * Gemini is the PRIMARY analyser and this OCR pass is recovery only, so "no OCR" is a real,
- * shippable state — but never a silent one: the reason is logged once per process.
- *
- * ── OCR is currently OFF in production, deliberately ──
- * This guard stops the outage; it does not make OCR work. Turning it on means shipping every file
- * listed above into each lambda that can reach a carousel — including `tesseract.js-core` at 43 MB,
- * required by a name computed at runtime, which is another hop no tracing can follow. An
- * `outputFileTracingIncludes` attempt was measured and dropped: ~45 MB per route group for a
- * fallback that has never once run on Vercel, unverifiable short of deploying. That is a costed
- * decision to make on its own evidence, not a rider on an incident fix.
+ * So every check is `existsSync` on a string built with `join`. Nothing here is a module specifier.
  */
-function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
+function nodeModulesChain(): string[] {
+  const chain: string[] = []
   let dir = process.cwd()
   for (let depth = 0; depth < NODE_MODULES_SEARCH_DEPTH; depth += 1) {
-    const nodeModules = join(dir, 'node_modules')
-    if (existsSync(join(nodeModules, 'tesseract.js'))) {
-      const missing = WORKER_RUNTIME_FILES.filter((file) => !existsSync(join(nodeModules, file)))
-      return missing.length === 0
-        ? { ok: true }
-        : {
-            ok: false,
-            reason: `tesseract worker runtime incomplete in this deployment; missing: ${missing.join(', ')}`,
-          }
-    }
+    const candidate = join(dir, 'node_modules')
+    if (existsSync(candidate)) chain.push(candidate)
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
   }
-  return {
-    ok: false,
-    reason: `tesseract.js is not installed under any node_modules above ${process.cwd()}`,
+  // A version conflict nests a dependency under the package that needs it, and pnpm/workspaces
+  // hoist to a different level entirely. Searching the whole chain rather than the first directory
+  // holding tesseract.js keeps a WORKING runtime from being declared incomplete — a false negative
+  // that would permanently disable OCR while naming files that are in fact resolvable.
+  const tesseractOwn = chain
+    .map((nodeModules) => join(nodeModules, 'tesseract.js', 'node_modules'))
+    .filter((nested) => existsSync(nested))
+  return [...tesseractOwn, ...chain]
+}
+
+function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
+  const chain = nodeModulesChain()
+  if (chain.length === 0) {
+    return { ok: false, reason: `no node_modules directory above ${process.cwd()}` }
   }
+  const missing = WORKER_RUNTIME_FILES.filter(
+    (file) => !chain.some((nodeModules) => existsSync(join(nodeModules, file))),
+  )
+  return missing.length === 0
+    ? { ok: true }
+    : {
+        ok: false,
+        reason: `tesseract worker runtime incomplete in this deployment; missing: ${missing.join(', ')}`,
+      }
 }
 
 let loggedUnavailable = false
 
+/** Rejects when `work` outruns `ms`. Used where a hang must become a handled failure. */
+function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    // NOT `unref`'d. The timer is cleared on both settle paths, so it is only ever pending in the
+    // rescue case — exactly when an unref'd timer would fail to hold the process open long enough
+    // to fire, ending the invocation with no response instead of the rejection this produces.
+    const timer = setTimeout(() => reject(new Error(`${label} exceeded ${ms}ms`)), ms)
+    work.then(
+      (value) => { clearTimeout(timer); resolve(value) },
+      (error) => { clearTimeout(timer); reject(error) },
+    )
+  })
+}
+
 /**
  * A scan batch shares one lazy Tesseract worker. Gemini remains the primary analyser; the OCR
- * runtime is downloaded/initialised only when a slide is missing usable text geometry. Calls are
- * serialised because one Tesseract worker cannot safely recognise two images concurrently.
+ * runtime is loaded only when a slide is missing usable text geometry. Calls are serialised because
+ * one Tesseract worker cannot safely recognise two images concurrently.
  */
 export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
-  /** The TIMEOUT-WRAPPED promise callers await. Rejects when startup is abandoned. */
+  /** The TIMEOUT-WRAPPED promise callers await. */
   let instance: Promise<Worker> | null = null
   /**
-   * The RAW `createWorker` promise, kept separately so cleanup can still terminate a worker that
-   * arrived after we stopped waiting for it. Without this a slow-but-successful startup leaves a
-   * live `worker_threads` thread with nothing holding a reference — an active handle that keeps the
-   * event loop alive, which is the same shape as the hang this file exists to remove.
+   * The RAW promise, kept so cleanup can still terminate a worker that arrived after we stopped
+   * waiting for it — otherwise a slow-but-successful startup leaves a live `worker_threads` handle
+   * keeping the event loop alive with nothing referencing it.
    */
   let rawWorker: Promise<Worker> | null = null
   let queue: Promise<void> = Promise.resolve()
@@ -152,13 +183,19 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
       return Promise.reject(new Error(runtime.reason))
     }
     if (!instance) {
-      rawWorker = createWorker('eng', OEM.LSTM_ONLY, {
-        cachePath: join(tmpdir(), 'a47-tesseract-cache'),
-      }).then(async (created) => {
+      // Imported HERE, dynamically, and only after the preflight passes. A static import would run
+      // at module load — and `prepare-carousel-editable-export.ts` imports this file statically, so
+      // a lambda missing the package entry would take that whole module down with a MODULE_NOT_FOUND
+      // 500 before the guard could produce its degrade. It would also make the "not installed at
+      // all" branch above unreachable, guarding a case that could never arrive.
+      rawWorker = import('tesseract.js').then(async ({ createWorker, OEM, PSM }) => {
+        const created = await createWorker('eng', OEM.LSTM_ONLY, {
+          cachePath: join(tmpdir(), 'a47-tesseract-cache'),
+        })
         await created.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
         return created
       })
-      instance = withStartupTimeout(rawWorker)
+      instance = withTimeout(rawWorker, OCR_STARTUP_TIMEOUT_MS, 'tesseract worker startup')
     }
     return instance
   }
@@ -167,7 +204,11 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
     recognize(image, options, output) {
       const task = queue.then(async () => {
         const created = await getWorker()
-        const result = await created.recognize(image, options, output)
+        const result = await withTimeout(
+          created.recognize(image, options, output),
+          OCR_RECOGNIZE_TIMEOUT_MS,
+          'tesseract recognize',
+        )
         return {
           data: {
             blocks: result.data.blocks?.map((block) => ({
@@ -191,27 +232,18 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
     worker,
     async terminate() {
       await queue
-      // Terminate the RAW promise, not the timeout wrapper. `rawWorker` is null when the runtime
-      // was unavailable, and rejected when startup genuinely failed; both are swallowed, because
-      // cleanup must not raise a second failure out of a path that already degraded once.
-      if (!rawWorker) return
-      await rawWorker.then((created) => created.terminate()).catch(() => undefined)
+      const pending = rawWorker
+      rawWorker = null
+      instance = null
+      if (!pending) return
+      // Bounded, and it RESOLVES on timeout. Both call sites await this from a `finally`; awaiting
+      // the raw promise unbounded here is the hang this file exists to remove, arriving through the
+      // cleanup path instead of the work path.
+      await withTimeout(
+        pending.then((created) => created.terminate()),
+        OCR_TERMINATE_TIMEOUT_MS,
+        'tesseract worker terminate',
+      ).catch(() => undefined)
     },
   }
-}
-
-function withStartupTimeout(worker: Promise<Worker>): Promise<Worker> {
-  return new Promise<Worker>((resolve, reject) => {
-    // NOT `unref`'d. The timer is cleared on both settle paths, so it is only ever pending in the
-    // rescue case — and an unref'd timer will not hold the process open long enough to fire, which
-    // would end the invocation with no response instead of the rejection this exists to produce.
-    const timer = setTimeout(
-      () => reject(new Error(`tesseract worker did not start within ${OCR_STARTUP_TIMEOUT_MS}ms`)),
-      OCR_STARTUP_TIMEOUT_MS,
-    )
-    worker.then(
-      (value) => { clearTimeout(timer); resolve(value) },
-      (error) => { clearTimeout(timer); reject(error) },
-    )
-  })
 }

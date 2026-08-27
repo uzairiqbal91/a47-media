@@ -23,6 +23,11 @@ const SOURCE_PATH = join(process.cwd(), 'src/lib/content/eval/carousel-ocr-worke
  * question about the deployed filesystem. `existsSync` on a `join`ed string literal is invisible to
  * a bundler, which is exactly why the check is written that way.
  */
+/** Comments name the banned constructs on purpose; only real code may be judged. */
+function strip(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
+
 describe('carousel-ocr-worker is bundler-safe', () => {
   const source = readFileSync(SOURCE_PATH, 'utf8')
 
@@ -35,10 +40,23 @@ describe('carousel-ocr-worker is bundler-safe', () => {
   ])('does not resolve paths through %s', (_label, pattern) => {
     // Strip comments first: the docblock NAMES these constructs to explain why they are banned,
     // and a check that cannot tell an explanation from a use would forbid documenting the bug.
-    const code = source
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/(^|[^:])\/\/.*$/gm, '$1')
-    expect(code).not.toMatch(pattern)
+    expect(strip(source)).not.toMatch(pattern)
+  })
+
+  /**
+   * ENG-427 review round 2, finding 4. A STATIC value import of `tesseract.js` runs at module load,
+   * and `prepare-carousel-editable-export.ts` imports this file statically — so a lambda missing the
+   * package entry would die with MODULE_NOT_FOUND at import, a 500, before the preflight could
+   * produce its degrade. It would also make the "no node_modules" branch unreachable: a guard for a
+   * case that could never arrive. The package must be pulled in dynamically, after the check passes.
+   */
+  it('imports tesseract.js only as a type, and loads it dynamically', () => {
+    const code = strip(source)
+    const staticImports = [...code.matchAll(/^import\s+([^\n]*?)\s+from\s+'tesseract\.js'/gm)]
+    for (const [, clause] of staticImports) {
+      expect(clause.startsWith('type ')).toBe(true)
+    }
+    expect(code).toMatch(/await import\('tesseract\.js'\)|import\('tesseract\.js'\)/)
   })
 
   /**
@@ -46,7 +64,13 @@ describe('carousel-ocr-worker is bundler-safe', () => {
    * altogether would pass every assertion above.
    */
   it('still probes the real filesystem', () => {
-    expect(source).toMatch(/existsSync\(/)
-    expect(source).toMatch(/process\.cwd\(\)/)
+    // Against the STRIPPED code, not the raw source. Review round 2 caught this assertion passing
+    // vacuously: `process.cwd()` appears in the docblock explaining the ban, so deleting the entire
+    // node_modules walk left it green — precisely the failure this test exists to prevent, inside
+    // the test itself.
+    const code = strip(source)
+    expect(code).toMatch(/existsSync\(/)
+    expect(code).toMatch(/process\.cwd\(\)/)
+    expect(code).toMatch(/join\(/)
   })
 })

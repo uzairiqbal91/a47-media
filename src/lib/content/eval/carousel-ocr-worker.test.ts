@@ -9,6 +9,9 @@ vi.mock('tesseract.js', () => ({
   createWorker,
   OEM: { LSTM_ONLY: 1 },
   PSM: { AUTO: '3' },
+  // The module is loaded with a dynamic `import()` now (review round 2, finding 4), so the mock
+  // needs the namespace shape that awaiting one yields.
+  default: { createWorker, OEM: { LSTM_ONLY: 1 }, PSM: { AUTO: '3' } },
 }))
 /**
  * BOTH specifiers, deliberately. The module imports from `node:fs`, but after transform the
@@ -64,7 +67,7 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     const session = createLazyCarouselOcrSession()
 
     await expect(session.worker.recognize({} as never, {}, {}))
-      .rejects.toThrow(/not installed under any node_modules/)
+      .rejects.toThrow(/no node_modules directory above/)
     // The load-bearing assertion. A thread whose entry does not exist fires an `'error'` event we
     // cannot attach a listener to, and an unhandled one takes the invocation down — so the fix is
     // to never start it, not to catch it afterwards.
@@ -73,17 +76,17 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
 
   it('names what is missing, so a packaging regression is diagnosable', async () => {
     // Package directory present, worker files absent — the exact production shape.
-    existsSync.mockImplementation((path: string) => String(path).endsWith('node_modules/tesseract.js'))
+    existsSync.mockImplementation((path: string) => String(path).endsWith('node_modules'))
     const session = createLazyCarouselOcrSession()
     await expect(session.worker.recognize({} as never, {}, {}))
       .rejects.toThrow(/worker runtime incomplete.*worker-script/s)
   })
 
-  it('reports the search itself when tesseract is not installed at all', async () => {
+  it('reports the search itself when there is no node_modules at all', async () => {
     existsSync.mockReturnValue(false)
     const session = createLazyCarouselOcrSession()
     await expect(session.worker.recognize({} as never, {}, {}))
-      .rejects.toThrow(/not installed under any node_modules/)
+      .rejects.toThrow(/no node_modules directory above/)
   })
 
   /**
@@ -96,7 +99,12 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     'tesseract.js/src/worker-script/node/index.js',
     'tesseract.js/src/worker-script/index.js',
     'tesseract.js/src/worker-script/node/getCore.js',
+    'tesseract.js/src/worker-script/node/gunzip.js',
+    'tesseract.js/src/worker-script/node/cache.js',
+    'tesseract.js/src/worker-script/utils/dump.js',
+    'tesseract.js/src/constants/OEM.js',
     'regenerator-runtime/runtime.js',
+    'bmp-js/package.json',
     'is-url/package.json',
     'wasm-feature-detect/package.json',
     'tesseract.js-core/package.json',
@@ -130,7 +138,7 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     const session = createLazyCarouselOcrSession()
 
     const pending = session.worker.recognize({} as never, {}, {})
-    const assertion = expect(pending).rejects.toThrow(/did not start within/)
+    const assertion = expect(pending).rejects.toThrow(/worker startup exceeded/)
     await vi.advanceTimersByTimeAsync(60_001)
     await assertion
   })
@@ -172,7 +180,7 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
 
     const session = createLazyCarouselOcrSession()
     const pending = session.worker.recognize({} as never, {}, {})
-    const rejected = expect(pending).rejects.toThrow(/did not start within/)
+    const rejected = expect(pending).rejects.toThrow(/worker startup exceeded/)
     await vi.advanceTimersByTimeAsync(60_001)
     await rejected
 
@@ -181,6 +189,57 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     vi.useRealTimers()
     await session.terminate()
     expect(terminate).toHaveBeenCalledTimes(1)
+  })
+
+  /**
+   * ENG-427 review round 2, finding 1 — the hang, arriving through the CLEANUP path.
+   *
+   * Both call sites `await ocr.terminate()` from a `finally`. The previous version awaited the raw
+   * `createWorker` promise there — the very promise this PR exists because it never settles. So in
+   * the exact scenario the startup timeout was added for (files present, worker never answers) the
+   * slide degraded at 60s and then cleanup blocked forever: same 300s ceiling, same incident,
+   * different line. Cleanup must be bounded and must RESOLVE, never rethrow.
+   */
+  it('does not hang in terminate when the worker promise never settles', async () => {
+    vi.useFakeTimers()
+    existsSync.mockReturnValue(true)
+    createWorker.mockReturnValue(new Promise(() => {}))
+
+    const session = createLazyCarouselOcrSession()
+    const attempt = session.worker.recognize({} as never, {}, {})
+    const rejected = expect(attempt).rejects.toThrow(/worker startup exceeded/)
+    await vi.advanceTimersByTimeAsync(60_001)
+    await rejected
+
+    let settled = false
+    const cleanup = session.terminate().then(() => { settled = true })
+    await vi.advanceTimersByTimeAsync(5_001)
+    await cleanup
+    expect(settled).toBe(true)
+    vi.useRealTimers()
+  })
+
+  /**
+   * ENG-427 review round 2, finding 2. `getCore.js` requires its `tesseract.js-core` variant
+   * LAZILY, by a runtime-computed name, during the FIRST recognize — so a missing variant kills the
+   * thread after startup, where a startup-only timeout does not reach. The preflight cannot cover
+   * it either: no single variant can be named ahead of time.
+   */
+  it('does not hang when the worker accepts the job and never answers', async () => {
+    vi.useFakeTimers()
+    existsSync.mockReturnValue(true)
+    createWorker.mockResolvedValue({
+      setParameters: vi.fn(async () => {}),
+      recognize: vi.fn(() => new Promise(() => {})),
+      terminate: vi.fn(async () => {}),
+    })
+
+    const session = createLazyCarouselOcrSession()
+    const attempt = session.worker.recognize({} as never, {}, {})
+    const rejected = expect(attempt).rejects.toThrow(/recognize exceeded/)
+    await vi.advanceTimersByTimeAsync(120_001)
+    await rejected
+    vi.useRealTimers()
   })
 
   it('terminates the real worker on the healthy path', async () => {
