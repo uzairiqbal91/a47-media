@@ -222,6 +222,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       title: z.string(),
       format: z.string(),
       status: z.string(),
+      // ENG-427 Defect 2 — declared HERE and in the safe projection below. This layer is loose so
+      // the field would survive it either way; the SAFE layer is strict and deletes what it does not
+      // declare, and a field that reaches only one of the two never reaches the model. That is
+      // exactly how the queued-graphic markers went missing while the prompt pointed at them.
+      fromThisConversation: z.boolean().optional(),
     })),
     count: z.number().int().nonnegative(),
   })),
@@ -482,6 +487,13 @@ const safeFeedItem = safeObject({
   status: safeStatus,
   createdAt: safeNullish(safeStatus),
   creator: safeNullable(safeCreator),
+  /**
+   * ENG-427 Defect 2 — whether THIS conversation produced the row. Optional so a caller with no
+   * conversation context still validates, but the executor always emits it, and emits `false` when
+   * it cannot tell. The prompt's honesty rule is unusable without it: the agent claimed another
+   * chat's carousel as its own precisely because the list could not answer "is this mine?".
+   */
+  fromThisConversation: safeOptional(safeBoolean),
 })
 const safeRecentContent = safeObject({
   id: safeId,
