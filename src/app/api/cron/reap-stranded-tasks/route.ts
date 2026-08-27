@@ -1,37 +1,36 @@
 /**
- * Release agent tasks and runs that a killed function left mid-flight (2026-07-26).
+ * Release RUNS and media work that a killed function left mid-flight (2026-07-26).
  *
  * ── The failure this exists for ──
- * `runAgentLoop` writes a terminal status at the END of a turn. When Vercel kills the function at its
+ * A worker writes a terminal status at the END of its job. When Vercel kills the function at its
  * 300s ceiling — which a slow image render makes routine — that write never happens, and the row
- * stays `executing` (or `generating`) forever.
+ * stays `generating` (or `rendering`, or `processing`) forever. For the charged tables that also
+ * means the refund, which lives in the same handler's `catch`, dies with it: real money left
+ * deducted. Two `ai_image_generations` rows sat that way for 70 days.
  *
- * That is not merely untidy. The chat route caps a workspace at THREE concurrent tasks to stop cost
- * amplification, counting exactly these statuses. Measured on 2026-07-26: three stranded tasks aged
- * 15, 44 and 47 minutes had pinned a workspace at its ceiling, and every new message came back 429
- * "Too many active tasks". Nothing would ever have cleared them, so the workspace was bricked for
- * chat until someone edited the database by hand. The same rows also inflate the in-flight count the
- * content library now shows, which is how an operator sees "four generating" with three chats.
- *
- * ── Why a reaper rather than "just make the turn faster" ──
- * Faster turns shrink the window; they do not close it. Any process that can be killed without
- * running its own cleanup needs something OUTSIDE it to notice. The image work moving to a
- * background job removes the main cause, and this stays as the backstop for every other cause —
- * a deploy mid-turn, an OOM, a provider hang.
+ * ── Why a reaper rather than "just make the job faster" ──
+ * Faster jobs shrink the window; they do not close it. Any process that can be killed without
+ * running its own cleanup needs something OUTSIDE it to notice — a deploy mid-job, an OOM, a
+ * provider hang.
  *
  * ── Choosing the age ──
- * Deliberately generous. A turn that is genuinely still running must never be reaped out from under
- * a working stream, and the two failure directions are not symmetric: reaping too late leaves a slot
- * blocked for a few more minutes, while reaping too early kills live work and loses content the
- * operator is waiting for. `runAgentLoop` cannot outlive the function ceiling, so anything past a
- * comfortable multiple of it is provably dead rather than probably dead.
+ * Deliberately generous, and the two failure directions are not symmetric: reaping too late leaves a
+ * row stale for a few more minutes, while reaping too early kills live work and loses content the
+ * operator is waiting for. Each sweep is therefore sized to a comfortable multiple of the longest
+ * its own work can physically take, and CAS'd on the status it expects, so a slow-but-healthy job is
+ * never overwritten by this cron.
+ *
+ * ── What this cron deliberately does NOT do (ENG-427, 2026-08-27) ──
+ * It does not touch `agent_tasks`. Every non-terminal agent-task status belongs to
+ * `/api/cron/agent-reconcile`, which runs every minute and settles from the Workflow runtime's own
+ * verdict rather than from age. The long note at the former sweep site records why age is the wrong
+ * instrument there and what the vacuous version of it cost.
  *
  * Auth: Vercel sends Authorization: Bearer <CRON_SECRET> automatically.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceClient } from '@/lib/supabase/server'
-import { ownEnvironmentFilter } from '@/lib/agent/durable/origin-env'
 import { refundVoiceCredits } from '@/lib/credits/refund-voice-credits'
 import { refundImageCredits } from '@/lib/credits/refund-image-credits'
 import { IMAGE_CREDITS_PER_IMAGE } from '@/lib/ai/ai-image-models'
@@ -128,9 +127,6 @@ const CLAIM_PROBE_CANDIDATES = 50
  * as proof of life would suppress recovery indefinitely.
  */
 const CLAIM_SKEW_TOLERANCE_MS = 5 * 60 * 1000
-
-/** Statuses that consume a concurrency slot — the same list the chat route counts. */
-const IN_FLIGHT_TASK_STATUSES = ['pending', 'processing', 'executing'] as const
 
 /**
  * AI Voice generations whose invocation died after the credit deduction.
@@ -334,56 +330,40 @@ export async function GET(request: NextRequest) {
   const client = await createServiceClient()
   const cutoff = new Date(Date.now() - STRANDED_AFTER_MS).toISOString()
 
-  // Tasks first: these are what block new chat, so they are the ones an operator feels.
-  //
-  // Scoped to this environment's own tasks. This cron runs on production only, and "stranded" is
-  // judged purely by age — so without the scope it would fail a preview task that is alive and
-  // working, for the same reason the reconciler did before `origin-env.ts`. Rows predating the stamp
-  // carry NULL and stay in scope, so production behaviour is unchanged.
-  //
-  // The `runs` sweeps below are deliberately NOT scoped: a run row is not bound to a per-environment
-  // workflow store, and once Preview points at its own database no run row can cross environments.
-  // READ the ids, THEN update by id. The obvious one-statement form does not work:
-  //
-  //   .update(...).in('status', …).lt('created_at', …).or('origin_env.is.null,…').select(…)
-  //
-  // PostgREST accepts a logical `or=` on a SELECT, and on a mutation WITHOUT `select=`, but the
-  // combination of a mutation AND `select=` renders the or-tree with the table qualified —
-  // `agent_tasks.origin_env` — while the UPDATE target is aliased, so Postgres answers
-  // 42703 "column agent_tasks.origin_env does not exist". Measured on production 2026-08-20: this
-  // cron logged that error on every run for the first minutes after deploy, while the identical
-  // filter on the reconciler's SELECT was fine. A test double cannot catch it — emulating a
-  // recorded filter list is not emulating PostgREST's SQL generation.
-  //
-  // The read keeps the environment scope; the write re-checks `status` so a task that finished in
-  // between is not marked failed by a stale id list. That status re-check is what makes the extra
-  // round trip safe, and it is the same shape the `runs` sweeps below already use.
-  const ownEnvironment = ownEnvironmentFilter()
-  const strandedQuery = client
-    .from('agent_tasks')
-    .select('id, workspace_id')
-    .in('status', IN_FLIGHT_TASK_STATUSES)
-    .lt('created_at', cutoff)
-  const { data: candidates, error: candidateError } = await (
-    ownEnvironment ? strandedQuery.or(ownEnvironment) : strandedQuery
-  )
-
-  let tasks: { id: string; workspace_id: string }[] | null = []
-  let taskError = candidateError
-  if (!taskError && candidates && candidates.length > 0) {
-    const written = await client
-      .from('agent_tasks')
-      .update({ status: 'failed', error: STRANDED_ERROR })
-      .in('id', candidates.map((row) => (row as { id: string }).id))
-      .in('status', IN_FLIGHT_TASK_STATUSES)
-      .select('id, workspace_id')
-    tasks = written.data as { id: string; workspace_id: string }[] | null
-    taskError = written.error
-  }
-
-  if (taskError) {
-    console.error('[reap-stranded] task sweep failed:', taskError.message)
-  }
+  /**
+   * There is deliberately NO agent-task sweep here any more (ENG-427, 2026-08-27).
+   *
+   * ── What was here, and why it did nothing ──
+   * This cron used to age `agent_tasks` rows in `['pending', 'processing', 'executing']` to `failed`.
+   * Those three statuses no longer exist. `AgentTaskStatus` (`durable/contracts.ts`) is
+   * `queued | dispatching | running | waiting | cancelling | completed | failed | cancelled |
+   * needs_reconciliation`; no code path writes the old three, and a census of `agent_tasks` on
+   * 2026-08-27 returned ZERO rows carrying any of them across 658 rows. The list was written on
+   * 2026-07-26 for `runAgentLoop`, the request-bound turn the durable runtime replaced — that
+   * function no longer exists in the tree. The sweep had matched nothing since.
+   *
+   * A vacuous guard is worse than no guard, because it reads as a live backstop: the docblock above
+   * still promised to rescue a workspace "bricked for chat" through a three-concurrent-task gate the
+   * chat route no longer has, and `ok` was computed from this arm's error — so the one signal a
+   * monitor watches was structurally `true`.
+   *
+   * ── Why it is deleted rather than repointed at `running` ──
+   * `/api/cron/agent-reconcile` already owns every non-terminal status, every minute, and settles
+   * from a BETTER signal than age: it asks the Workflow runtime for the run's real status
+   * (`reconciler.ts`, `getWorkflowRunStatus`) and mirrors a terminal verdict. Age cannot beat that.
+   *
+   * And age here would actively destroy work. A durable turn's wall clock is bounded by
+   * `MAX_ACTIVE_EXECUTION_MS` (30 min) accumulated across steps, ENFORCED AT STEP BOUNDARIES — so a
+   * single slow step carries a turn well past it before the cap can fire. Measured on the ENG-427
+   * incident: task `c0c74b65` held `running` for 64 minutes and `ef0442a4` for 52+, both alive and
+   * emitting step events throughout. Against this file's 15-minute window both would have been
+   * killed mid-turn, losing content the operator was waiting for — the failure direction the "Choosing
+   * the age" note above names as the worse one.
+   *
+   * The environment scope that guarded this sweep lives on in the reconciler's own candidate load
+   * (`origin-env.ts`), so nothing was lost with it. `agent-turn-status-ownership.test.ts` pins the
+   * invariant that made this rot silent: every non-terminal status must have a settler.
+   */
 
   /**
    * Runs are swept SEPARATELY, not as a side effect of their task.
@@ -398,7 +378,7 @@ export async function GET(request: NextRequest) {
   // backlog here (produced by exactly the incident that strands voice charges) could
   // spend the whole 60s ceiling and silently starve it. Oldest-first so the bound
   // drains deterministically rather than handing back an arbitrary subset.
-  const { data: staleRuns } = await client
+  const { data: staleRuns, error: staleRunsError } = await client
     .from('runs')
     .select('id')
     .eq('status', 'generating')
@@ -1043,9 +1023,7 @@ export async function GET(request: NextRequest) {
   }))
   }
 
-  const reapedTasks = tasks?.length ?? 0
   if (
-    reapedTasks ||
     runsFailed ||
     runsCompleted ||
     graphicsFailed ||
@@ -1068,8 +1046,6 @@ export async function GET(request: NextRequest) {
     cloneCreditUnconfirmed
   ) {
     console.warn('[reap-stranded] released', {
-      tasks: reapedTasks,
-      workspaces: Array.from(new Set((tasks ?? []).map((t) => t.workspace_id))).length,
       runsFailed,
       runsCompleted,
       graphicsFailed,
@@ -1106,15 +1082,23 @@ export async function GET(request: NextRequest) {
     })
   }
 
-  // `ok` reflects the PRIMARY sweep, not merely "the handler returned". A failing `agent_tasks`
-  // update was logged and then reported as a healthy 200, so the one signal a monitor watches would
-  // stay green while stranded tasks kept holding concurrency slots — the condition this cron exists
-  // to clear, invisible for exactly as long as it matters.
+  // `ok` reflects the PRIMARY sweep, not merely "the handler returned". A failing sweep was once
+  // logged and then reported as a healthy 200, so the one signal a monitor watches stayed green
+  // while stranded rows kept accumulating — invisible for exactly as long as it matters.
+  //
+  // ENG-427 re-based this off the agent-task sweep, which had become vacuous: a query matching zero
+  // rows never errors, so `ok` was structurally `true` and this comment was describing its own
+  // failure. The stranded-`generating` runs sweep is the primary one now — it is first, it is what
+  // an operator feels (a feed row stuck mid-generation), and unlike the arm it replaces its filter
+  // matches rows that actually exist.
+  //
+  // The `tasks` counter is GONE from the payload rather than pinned at 0. A counter that can only
+  // ever report zero is the same lie in a different shape, and a consumer reading it should break
+  // loudly rather than quietly read calm.
   return NextResponse.json({
-    ok: !taskError,
-    ...(taskError ? { error: taskError.message } : {}),
+    ok: !staleRunsError,
+    ...(staleRunsError ? { error: staleRunsError.message } : {}),
     reaped: {
-      tasks: reapedTasks,
       runsFailed,
       runsCompleted,
       graphicsFailed,

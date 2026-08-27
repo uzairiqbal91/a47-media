@@ -303,6 +303,27 @@ function mapTaskRow(row: Record<string, unknown>): ReconciliationTask {
   }
 }
 
+/**
+ * The statuses this reconciler will pick up — every NON-TERMINAL agent-task status.
+ *
+ * Written out rather than derived from `AGENT_TASK_STATUSES`, on purpose: taking on a status is a
+ * decision, and a derived list would silently enrol a new one before anybody wrote the branch that
+ * settles it. `agent-turn-status-ownership.test.ts` asserts this list covers the non-terminal set,
+ * so adding a status without an owner reds instead of stranding tasks in it.
+ *
+ * This is the ONLY thing that settles a non-terminal task. `reap-stranded-tasks` deliberately does
+ * not touch `agent_tasks` (ENG-427) — it judges by age, and a durable turn's wall clock legitimately
+ * runs far past any age a reaper could safely use.
+ */
+export const RECONCILER_CANDIDATE_STATUSES = [
+  'queued',
+  'dispatching',
+  'running',
+  'waiting',
+  'cancelling',
+  'needs_reconciliation',
+] as const satisfies readonly AgentTaskStatus[]
+
 async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
   const service = await createServiceClient()
 
@@ -331,7 +352,7 @@ async function createDefaultReconcilerDeps(): Promise<ReconcilerDeps> {
           'updated_at',
           'created_at',
         ].join(', '))
-        .in('status', ['queued', 'dispatching', 'running', 'waiting', 'cancelling', 'needs_reconciliation'])
+        .in('status', RECONCILER_CANDIDATE_STATUSES as unknown as string[])
       const { data, error } = await (ownEnvironment ? statusScoped.or(ownEnvironment) : statusScoped)
         .order('updated_at', { ascending: true })
         .limit(batchSize)
