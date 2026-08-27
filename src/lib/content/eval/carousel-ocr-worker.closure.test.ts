@@ -3,8 +3,36 @@ import { dirname, join, relative, resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-const NODE_MODULES = join(process.cwd(), 'node_modules')
+/**
+ * Round 3, finding 4 — resolve the same way the module under test does.
+ *
+ * `resolveWorkerRuntime` searches six parent roots AND `tesseract.js/node_modules`. Pinning this
+ * test to `cwd()/node_modules` alone would red it on any layout that nests or hoists a dependency
+ * (a version conflict, pnpm, workspaces) while the runtime resolves everything fine — a false
+ * stop-the-line, which this repo has already been bitten by tonight.
+ */
+function nodeModulesChain(): string[] {
+  const chain: string[] = []
+  let dir = process.cwd()
+  for (let depth = 0; depth < 6; depth += 1) {
+    const candidate = join(dir, 'node_modules')
+    if (existsSync(candidate)) chain.push(candidate)
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  const nested = chain
+    .map((root) => join(root, 'tesseract.js', 'node_modules'))
+    .filter((root) => existsSync(root))
+  return [...nested, ...chain]
+}
+
+const CHAIN = nodeModulesChain()
+const NODE_MODULES = CHAIN.find((root) => existsSync(join(root, 'tesseract.js')))!
 const ENTRY = join(NODE_MODULES, 'tesseract.js/src/worker-script/node/index.js')
+
+/** True when `file` resolves anywhere the runtime would look. */
+const installedSomewhere = (file: string) => CHAIN.some((root) => existsSync(join(root, file)))
 
 /** Builtins the worker requires that are never files in `node_modules`. */
 const BUILTINS = new Set(['fs', 'util', 'zlib', 'worker_threads', 'path', 'os', 'crypto'])
@@ -22,6 +50,32 @@ const SHORT_CIRCUITED = new Set(['node-fetch'])
  */
 const RUNTIME_CHOSEN_PREFIX = 'tesseract.js-core/'
 
+/**
+ * Round 3, finding 3 — resolve a relative specifier the way Node does, and THROW when it cannot be
+ * resolved rather than returning.
+ *
+ * The previous version appended `.js` to anything that did not already end in it, so a
+ * `require('./x.json')` produced a path that failed `existsSync`, and `visit` silently returned —
+ * dropping that file AND its whole subtree from the computed closure. In a test whose entire
+ * premise is that a hand-maintained list "clearly does not work", a resolver that silently prunes
+ * reopens the same hole on the next upgrade.
+ */
+function resolveRelative(from: string, spec: string): string {
+  const base = resolve(dirname(from), spec)
+  if (existsSync(base) && statSync(base).isDirectory()) {
+    const manifest = join(base, 'package.json')
+    if (existsSync(manifest)) {
+      const main = JSON.parse(readFileSync(manifest, 'utf8')).main
+      if (typeof main === 'string') return resolve(base, main)
+    }
+    return join(base, 'index.js')
+  }
+  for (const candidate of [base, `${base}.js`, `${base}.json`, `${base}.cjs`, `${base}.mjs`]) {
+    if (existsSync(candidate)) return candidate
+  }
+  throw new Error(`unresolvable require('${spec}') from ${from} — the closure walk cannot be trusted`)
+}
+
 /** Walk `require()` from the worker entry, recursively, staying inside the package. */
 function requireClosure(entry: string): { files: Set<string>; packages: Set<string> } {
   const files = new Set<string>()
@@ -33,10 +87,7 @@ function requireClosure(entry: string): { files: Set<string>; packages: Set<stri
       const spec = match[2]
       if (BUILTINS.has(spec) || SHORT_CIRCUITED.has(spec)) continue
       if (!spec.startsWith('.')) { packages.add(spec); continue }
-      let target = resolve(dirname(abs), spec)
-      if (existsSync(target) && statSync(target).isDirectory()) target = join(target, 'index.js')
-      else if (!target.endsWith('.js')) target += '.js'
-      visit(target)
+      visit(resolveRelative(abs, spec))
     }
   }
   visit(entry)
@@ -65,6 +116,28 @@ describe('the OCR preflight covers the whole worker require closure', () => {
   it('reads a non-empty list out of the module (guards the parse itself)', () => {
     expect(declared.size).toBeGreaterThan(10)
     expect(existsSync(ENTRY)).toBe(true)
+    expect(CHAIN.length).toBeGreaterThan(0)
+  })
+
+  /**
+   * The resolver's own contract, asserted directly. Reverting it to the silent-prune form does not
+   * red the closure assertions below — today's tesseract has no `.json`/`.mjs` requires, so the
+   * lossy branch never fires against this dependency tree. That makes the fix latent, and a latent
+   * guard nobody can falsify is the shape of every vacuous check this PR has already produced. So
+   * the behaviour is pinned where it IS observable.
+   */
+  it('throws on an unresolvable require rather than silently pruning a subtree', () => {
+    expect(() => resolveRelative(ENTRY, './definitely-not-here'))
+      .toThrow(/unresolvable require/)
+  })
+
+  it('resolves extensions Node resolves, not just .js', () => {
+    // `constants/OEM.js` exists; asking for it without an extension must find it.
+    const withoutExtension = resolveRelative(ENTRY, '../../constants/OEM')
+    expect(withoutExtension.endsWith('OEM.js')).toBe(true)
+    // A directory resolves through its manifest main, or index.js.
+    const asDirectory = resolveRelative(join(NODE_MODULES, 'tesseract.js/src/x.js'), './worker-script')
+    expect(asDirectory.endsWith('index.js')).toBe(true)
   })
 
   it('declares every file the worker loads', () => {
@@ -94,7 +167,7 @@ describe('the OCR preflight covers the whole worker require closure', () => {
   })
 
   it('declares nothing that is not actually installed', () => {
-    const phantom = [...declared].filter((file) => !existsSync(join(NODE_MODULES, file)))
+    const phantom = [...declared].filter((file) => !installedSomewhere(file))
     expect(phantom).toEqual([])
   })
 })

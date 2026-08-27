@@ -52,11 +52,26 @@ describe('carousel-ocr-worker is bundler-safe', () => {
    */
   it('imports tesseract.js only as a type, and loads it dynamically', () => {
     const code = strip(source)
-    const staticImports = [...code.matchAll(/^import\s+([^\n]*?)\s+from\s+'tesseract\.js'/gm)]
-    for (const [, clause] of staticImports) {
-      expect(clause.startsWith('type ')).toBe(true)
+    // Round 3, finding 2: the previous shape iterated regex matches and asserted INSIDE the loop,
+    // so zero matches meant zero assertions — a static import written with double quotes, indented,
+    // as `export … from`, or as `require('tesseract.js')` sailed through green. A guard that passes
+    // by not matching is the third vacuous assertion this PR has produced.
+    //
+    // The specifier also appears as a filesystem PATH here (`join(nodeModules, 'tesseract.js')`,
+    // and the runtime file list), which is legitimate — so only import POSITIONS are judged.
+    const quoted = String.raw`['"]tesseract\.js['"]`
+    const staticFrom = [...code.matchAll(new RegExp(String.raw`^([^\n]*?)\bfrom\s+${quoted}`, 'gm'))]
+    expect(staticFrom.length).toBeGreaterThan(0)
+    for (const [, statement] of staticFrom) {
+      expect(
+        /^\s*import\s+type\s/.test(statement),
+        `only 'import type' may name tesseract.js statically, got: ${statement.trim()}`,
+      ).toBe(true)
     }
-    expect(code).toMatch(/await import\('tesseract\.js'\)|import\('tesseract\.js'\)/)
+    expect(code).not.toMatch(new RegExp(String.raw`require\(\s*${quoted}`))
+
+    // And at least one of them must actually be the dynamic load.
+    expect(code).toMatch(/import\(\s*'tesseract\.js'\s*\)/)
   })
 
   /**

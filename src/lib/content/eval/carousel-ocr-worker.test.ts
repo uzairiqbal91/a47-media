@@ -79,7 +79,7 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     existsSync.mockImplementation((path: string) => String(path).endsWith('node_modules'))
     const session = createLazyCarouselOcrSession()
     await expect(session.worker.recognize({} as never, {}, {}))
-      .rejects.toThrow(/worker runtime incomplete.*worker-script/s)
+      .rejects.toThrow(/worker runtime incomplete[\s\S]*worker-script/)
   })
 
   it('reports the search itself when there is no node_modules at all', async () => {
@@ -240,6 +240,61 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     await vi.advanceTimersByTimeAsync(120_001)
     await rejected
     vi.useRealTimers()
+  })
+
+  /**
+   * ENG-427 review round 3, finding 1 — the timeout must LATCH, or it only rations the hang.
+   *
+   * A startup failure latched for free (the rejected wrapper stays in `instance`). A recognize
+   * timeout did not: `instance` still held a resolved worker, so the next slide called the same
+   * dead thread and waited another full 120s. `prepare-carousel-editable-export` runs two
+   * `analyseReferenceSlide` calls per slide in ONE step and the style-analysis route caps at 300s,
+   * so three hung calls (360s) is the ceiling, no response, and the Workflow retry — ENG-427.
+   */
+  it('fails the rest of the batch instantly once the worker stops answering', async () => {
+    vi.useFakeTimers()
+    existsSync.mockReturnValue(true)
+    const recognize = vi.fn(() => new Promise(() => {}))
+    createWorker.mockResolvedValue({
+      setParameters: vi.fn(async () => {}),
+      recognize,
+      terminate: vi.fn(async () => {}),
+    })
+
+    const session = createLazyCarouselOcrSession()
+    const first = session.worker.recognize({} as never, {}, {})
+    const firstRejected = expect(first).rejects.toThrow(/recognize exceeded/)
+    await vi.advanceTimersByTimeAsync(120_001)
+    await firstRejected
+
+    // The second slide must not spend another 120s discovering the same corpse.
+    vi.useRealTimers()
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/OCR disabled for the rest of this batch/)
+    // And it must not have been handed to the dead worker at all.
+    expect(recognize).toHaveBeenCalledTimes(1)
+  })
+
+  /**
+   * The other half of the latch: an ordinary recognition failure is the worker ANSWERING — badly,
+   * but answering. Condemning the session on it would throw away every remaining slide over one
+   * bad image.
+   */
+  it('keeps going after an ordinary recognition error', async () => {
+    existsSync.mockReturnValue(true)
+    const recognize = vi.fn()
+      .mockRejectedValueOnce(new Error('bad image'))
+      .mockResolvedValueOnce({ data: { blocks: null } })
+    createWorker.mockResolvedValue({
+      setParameters: vi.fn(async () => {}),
+      recognize,
+      terminate: vi.fn(async () => {}),
+    })
+
+    const session = createLazyCarouselOcrSession()
+    await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow('bad image')
+    await expect(session.worker.recognize({} as never, {}, {})).resolves.toBeDefined()
+    expect(recognize).toHaveBeenCalledTimes(2)
   })
 
   it('terminates the real worker on the healthy path', async () => {

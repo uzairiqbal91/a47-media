@@ -137,7 +137,11 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
       }
 }
 
-let loggedUnavailable = false
+/**
+ * Marks a rejection as "the worker stopped answering", as distinct from an ordinary recognition
+ * error. Only the former means the THREAD is gone and the session must stop using it.
+ */
+class OcrTimeoutError extends Error {}
 
 /** Rejects when `work` outruns `ms`. Used where a hang must become a handled failure. */
 function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
@@ -145,7 +149,7 @@ function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T>
     // NOT `unref`'d. The timer is cleared on both settle paths, so it is only ever pending in the
     // rescue case — exactly when an unref'd timer would fail to hold the process open long enough
     // to fire, ending the invocation with no response instead of the rejection this produces.
-    const timer = setTimeout(() => reject(new Error(`${label} exceeded ${ms}ms`)), ms)
+    const timer = setTimeout(() => reject(new OcrTimeoutError(`${label} exceeded ${ms}ms`)), ms)
     work.then(
       (value) => { clearTimeout(timer); resolve(value) },
       (error) => { clearTimeout(timer); reject(error) },
@@ -168,10 +172,34 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
    */
   let rawWorker: Promise<Worker> | null = null
   let queue: Promise<void> = Promise.resolve()
+  /**
+   * Set once the worker has stopped answering; every later call then fails instantly.
+   *
+   * Review round 3, finding 1. A STARTUP failure latched on its own — `instance` keeps the rejected
+   * wrapper, so later calls reject immediately — but a RECOGNIZE timeout latched nothing: `instance`
+   * still held a resolved worker, so slide 2 called `recognize` on the same dead thread and burned
+   * another 120s, slide 3 another 120s. `prepare-carousel-editable-export` runs two
+   * `analyseReferenceSlide` calls per slide inside ONE 'use step', and the style-analysis route caps
+   * at `maxDuration = 300`, so three hung calls is 360s: past the ceiling, no response, Workflow
+   * retries the step. ENG-427 exactly, reached from the other end.
+   *
+   * It also restores the serialisation this file promises. `queue` advances when the timeout
+   * WRAPPER settles, not when the underlying `recognize` does, so without a latch the next call
+   * begins on a worker that is still busy — two in flight on a worker that cannot do two.
+   */
+  let deadReason: string | null = null
+  /**
+   * Round 3, finding 5. This latch used to be MODULE-scoped, so the first carousel in a warm
+   * container logged and every later degraded run in that container was silent — a packaging
+   * regression then looks like "OCR simply isn't in the logs". Per session: one line per batch,
+   * which is bounded but still visible on every run that degrades.
+   */
+  let loggedUnavailable = false
 
   const getWorker = () => {
-    // Re-checked per session rather than cached at module load: a status computed once at import
+    // Re-checked on EVERY call rather than cached at module load: a status computed once at import
     // would be a value nothing could correct, and this answers a question about the filesystem.
+    // (Round 3, finding 5: this comment used to say "per session", which was simply not true.)
     const runtime = resolveWorkerRuntime()
     if (!runtime.ok) {
       if (!loggedUnavailable) {
@@ -203,12 +231,29 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
   const worker: CarouselOcrWorker = {
     recognize(image, options, output) {
       const task = queue.then(async () => {
+        if (deadReason) throw new Error(deadReason)
         const created = await getWorker()
-        const result = await withTimeout(
-          created.recognize(image, options, output),
-          OCR_RECOGNIZE_TIMEOUT_MS,
-          'tesseract recognize',
-        )
+        let result
+        try {
+          result = await withTimeout(
+            created.recognize(image, options, output),
+            OCR_RECOGNIZE_TIMEOUT_MS,
+            'tesseract recognize',
+          )
+        } catch (error) {
+          // Only a TIMEOUT condemns the session. An ordinary recognition error is the worker
+          // answering — badly, but answering — and the next slide deserves its turn.
+          if (error instanceof OcrTimeoutError) {
+            deadReason = `OCR disabled for the rest of this batch: ${error.message}`
+            const abandoned = rawWorker
+            rawWorker = null
+            instance = null
+            // Fire-and-forget: this is the promise that may never settle, so awaiting it here
+            // would put the hang straight back on the work path.
+            void abandoned?.then((worker) => worker.terminate()).catch(() => undefined)
+          }
+          throw error
+        }
         return {
           data: {
             blocks: result.data.blocks?.map((block) => ({
