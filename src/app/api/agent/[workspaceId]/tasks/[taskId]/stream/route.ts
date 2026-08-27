@@ -1,6 +1,7 @@
 import { createModelCallToUIChunkTransform } from '@ai-sdk/workflow'
 import { createUIMessageStreamResponse } from 'ai'
 import { getRun } from 'workflow/api'
+import type { Run } from 'workflow/api'
 
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
@@ -28,6 +29,12 @@ export const runtime = 'nodejs'
  */
 export const maxDuration = 300
 
+/**
+ * How far back to scan for a step seam. 200 chunks is a few seconds of a busy stream and a hard
+ * ceiling on the work one reconnect may do before it starts serving bytes.
+ */
+const STEP_BOUNDARY_LOOKBACK = 200
+
 function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
 }
@@ -40,6 +47,80 @@ function parseStartIndex(request: Request): number | undefined {
     throw new Error('Invalid startIndex')
   }
   return parsed
+}
+
+/**
+ * WHY A RESUME MAY NOT START WHERE THE CLIENT ASKED (ENG-423).
+ *
+ * A workflow stream is a flat list of chunks, but the UI protocol on top of it groups them into
+ * PARTS: a `tool-input-start`/`tool-input-available` opens a tool call and a `tool-output-available`
+ * closes it, and the same shape covers `text-*` and `reasoning-*`. `WorkflowChatTransport` enforces
+ * that grammar by DROPPING any chunk whose opening chunk it never saw.
+ *
+ * The panel asks to resume at `initialStartIndex: -50` — fifty chunks from the end — so every
+ * reconnect on a long turn lands somewhere arbitrary. On prod run 59206d50 (709s, six of six tool
+ * calls succeeded) that arbitrary point fell BETWEEN `generate_full_pipeline`'s input and its
+ * output, six and a half minutes apart. The output was dropped as an orphan, the part never
+ * settled, and `settleRunningToolParts(…, 'all-failed')` stamped a completed step
+ * "This step stopped before it finished." The article was fine the whole time.
+ *
+ * `start-step` is the seam: no UI part is ever open across one. So walk back to the most recent one
+ * and start there. Chunks between the seam and where the client asked are replayed, which is safe —
+ * the SDK reduces text parts by id and tool parts by `toolCallId`, so a replayed chunk updates the
+ * part it already built rather than adding a second one.
+ *
+ * Finding no seam inside the lookback leaves the cursor at the window's start, i.e. it rewinds
+ * further than asked. That direction is deliberate: over-rewinding replays, under-rewinding orphans.
+ */
+async function rewindToStepBoundary(
+  run: Run<unknown>,
+  requested: number,
+  tailIndex: number,
+): Promise<number> {
+  const absolute = requested < 0
+    ? Math.max(0, tailIndex + 1 + requested)
+    : requested
+  if (absolute <= 0) return 0
+
+  const from = Math.max(0, absolute - STEP_BOUNDARY_LOOKBACK)
+  const reader = run.getReadable<{ type?: string }>({ startIndex: from }).getReader()
+  let index = from
+  let boundary = from
+  try {
+    // Bounded by `absolute`, which is never past the tail, so every chunk this awaits has already
+    // been written. It cannot block on a live run that is between steps.
+    while (index < absolute) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (value?.type === 'start-step') boundary = index
+      index += 1
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  return boundary
+}
+
+/**
+ * The tail index the CLIENT needs, which is not always the real one.
+ *
+ * `WorkflowChatTransport` resolves a negative `startIndex` with
+ * `chunkIndex = max(0, tailIndex + 1 + startIndex)` and then counts every chunk it receives to know
+ * where to re-ask on its next hop. Report the true tail after rewinding and that counter starts
+ * ahead of the stream it is actually reading: the next hop asks for a position past what it has,
+ * skips the difference, and manufactures exactly the orphans this rewind exists to prevent.
+ *
+ * So report the tail that makes the client's own formula land on the cursor we chose. It is only
+ * ever LOWER than the real tail (the rewind only moves backwards), never a claim that more of the
+ * stream exists than does — and this header has no other consumer.
+ */
+function reportedTailIndex(
+  requested: number | undefined,
+  resolved: number | undefined,
+  tailIndex: number,
+): number {
+  if (requested === undefined || requested >= 0 || resolved === undefined) return tailIndex
+  return resolved - 1 - requested
 }
 
 export async function GET(
@@ -79,16 +160,22 @@ export async function GET(
   }
 
   const run = getRun(task.external_run_id)
-  const readable = run.getReadable({ startIndex })
-  const tailIndex = await readable.getTailIndex()
+  // Read the tail from its own handle. Binding it to the stream we return made one decision look
+  // like two: where the stream starts is now chosen below, after the seam scan.
+  const tailIndex = await run.getReadable().getTailIndex()
+  const resolved = startIndex === undefined
+    ? undefined
+    : await rewindToStepBoundary(run, startIndex, tailIndex)
 
   return createUIMessageStreamResponse({
-    stream: readable.pipeThrough(createModelCallToUIChunkTransform()),
+    stream: run
+      .getReadable({ startIndex: resolved })
+      .pipeThrough(createModelCallToUIChunkTransform()),
     headers: {
       'x-workflow-run-id': task.id,
       'x-a47-agent-task-id': task.id,
       'x-a47-task-id': task.id,
-      'x-workflow-stream-tail-index': String(tailIndex),
+      'x-workflow-stream-tail-index': String(reportedTailIndex(startIndex, resolved, tailIndex)),
       ...(task.conversation_id ? { 'x-a47-conversation-id': task.conversation_id } : {}),
     },
   })
