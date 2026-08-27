@@ -18,6 +18,10 @@ import {
 } from '@/lib/ai/ai-avatar-models'
 import { calculateVideoCreditCost } from '@/lib/ai/ai-video-models'
 import { MAX_SCENES, MAX_SCENE_SECONDS } from '@/lib/agent/video/build-storyboard'
+import {
+  CAROUSEL_STYLE_CONTRACT_REASONS,
+  resolveCarouselStyleContract,
+} from '@/lib/content/carousel-style-contract'
 
 const SAFE_SUCCESS_DATA: Record<string, unknown> = {
   research_topic: {
@@ -711,6 +715,81 @@ describe('production agent tool registry', () => {
 
     expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
     expect(pipeline.renderSafeResult(result)).toEqual(result)
+  })
+
+  /**
+   * ENG-427 — EVERY carousel style-contract reason must survive both layers, not just the ones
+   * someone remembered. The strict layer enumerates `reasonCode`; the safe layer types it as a
+   * plain status string. So a code that exists in `CarouselStyleContractReason` but not in the
+   * strict enum fails the whole output union, and the agent is handed `INVALID_TOOL_RESULT`
+   * instead of the contract — with no partial degradation to notice.
+   *
+   * `single_image_seed_adapted` was in exactly that state when this test was written: shipped in
+   * the resolver, absent from the strict enum. Iterating the exported reason set rather than a
+   * hand-written list is the point — a reason added to the resolver alone reds this test.
+   */
+  it.each([...CAROUSEL_STYLE_CONTRACT_REASONS])(
+    'lets a carousel style contract with reasonCode %s through both pipeline output layers',
+    (reasonCode) => {
+      const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+      const result = {
+        success: true,
+        data: {
+          runId: 'run-1',
+          format: 'Carousel',
+          reviewStatus: 'pending_review',
+          article: 'DAP convention',
+          gatedForApproval: false,
+          carouselStyleContract: {
+            slideCount: 10,
+            requestedSlideCount: 10,
+            requestedSlideCountSource: 'operator_request',
+            selectedReferenceCount: 0,
+            referenceSlideCount: 0,
+            referenceComplete: null,
+            source: 'request_or_preset',
+            fidelityMode: 'exact_reference',
+            countMismatch: false,
+            exactPositionMapping: false,
+            reasonCode,
+            warning: null,
+          },
+        },
+      }
+
+      expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+      expect(pipeline.renderSafeResult(result)).toEqual(result)
+    },
+  )
+
+  /**
+   * ENG-427 — the production shape, end to end: a 13-slide request resolves to 10 and the sentence
+   * that says so reaches the model. The agent is told to relay `carouselStyleContract.warning`
+   * verbatim, so a warning stripped by either layer is a silently different deck.
+   */
+  it('carries the slide-ceiling notice for a 13-slide request through both pipeline output layers', () => {
+    const pipeline = getAgentToolRegistration('generate_full_pipeline')!
+    const carouselStyleContract = resolveCarouselStyleContract({ requestedSlideCount: 13 })
+    expect(carouselStyleContract.slideCount).toBe(10)
+
+    const result = {
+      success: true,
+      data: {
+        runId: 'run-1',
+        format: 'Carousel',
+        reviewStatus: 'pending_review',
+        article: 'DAP convention',
+        gatedForApproval: false,
+        carouselStyleContract,
+      },
+    }
+
+    expect(pipeline.outputSchema.safeParse(result).success).toBe(true)
+    expect(pipeline.renderSafeResult(result)).toEqual(result)
+    const rendered = pipeline.renderSafeResult(result) as {
+      data: { carouselStyleContract: { warning: string | null } }
+    }
+    expect(rendered.data.carouselStyleContract.warning).toContain('13-slide carousel was requested')
   })
 
   it('lets real checkpoint carousel QA through both pipeline output layers', () => {
