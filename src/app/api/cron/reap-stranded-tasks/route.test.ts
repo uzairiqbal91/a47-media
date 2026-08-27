@@ -53,6 +53,8 @@ let claimRows: Record<string, unknown>[] = []
 let recentClaimsError: { message: string } | null = null
 /** Injected failure for a terminal `runs` write, so the unresolved-vs-skipped split can be exercised. */
 let terminalWriteError: { message: string } | null = null
+/** ENG-427: lets a test fail the stranded-`generating` SELECT, which `ok` is now derived from. */
+let strandedRunsSelectError: { message: string } | null = null
 /**
  * What a run ACTUALLY looks like by the time the terminal write lands, overriding the state implied
  * by the fixtures. This is how a test says "the drain claimed and requeued this row while the reaper
@@ -689,6 +691,9 @@ function makeClient() {
               }
               return Promise.resolve(onOk({ data: applyLimit(rows), error: null }))
             }
+            if (statusFilter?.value === 'generating' && strandedRunsSelectError) {
+              return Promise.resolve(onOk({ data: null, error: strandedRunsSelectError }))
+            }
             const rows = statusFilter?.value === 'rendering' ? staleRendering : staleGenerating
             return Promise.resolve(onOk({ data: rows, error: null }))
           }
@@ -741,6 +746,7 @@ beforeEach(() => {
   claimRows = []
   recentClaimsError = null
   terminalWriteError = null
+  strandedRunsSelectError = null
   concurrentRunStates = {}
   strandedVoice = []
   strandedVoiceStates = {}
@@ -2119,55 +2125,80 @@ describe('AI Voice stranded-generation sweep', () => {
  * the reconciler did on 2026-08-16. The `runs` sweeps stay unscoped deliberately: a run row is not
  * bound to a per-environment workflow store.
  */
-describe('the task sweep is scoped to this environment (origin_env)', () => {
+describe("the cron's ok flag (ENG-427)", () => {
+  /**
+   * `ok` is the one signal a monitor watches, and it used to be derived from the agent-task sweep.
+   * That sweep filtered on statuses no row could hold, and a query matching zero rows never errors —
+   * so `ok` was structurally `true` and could not report the failure it existed to report. It is now
+   * derived from the stranded-`generating` runs sweep, whose filter matches rows that exist.
+   *
+   * Both directions are asserted. A flag that is always true and a flag that is always false are the
+   * same defect, and only the pair distinguishes a real signal from either.
+   */
+  it('reports ok when the primary sweep succeeds', async () => {
+    const response = await GET(req(`Bearer ${SECRET}`))
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({ ok: true })
+  })
+
+  it('reports NOT ok, with the reason, when the primary sweep fails', async () => {
+    strandedRunsSelectError = { message: 'connection terminated unexpectedly' }
+    const body = await (await GET(req(`Bearer ${SECRET}`))).json()
+    expect(body.ok).toBe(false)
+    expect(body.error).toBe('connection terminated unexpectedly')
+  })
+
+  /**
+   * The counter is gone, not pinned at zero. A counter that can only ever report zero is the same
+   * lie the vacuous sweep told, and a consumer still reading it should break loudly.
+   */
+  it('publishes no agent-task counter', async () => {
+    const body = await (await GET(req(`Bearer ${SECRET}`))).json()
+    expect(body.reaped).not.toHaveProperty('tasks')
+  })
+})
+
+describe('this cron does not touch agent_tasks (ENG-427)', () => {
   const ORIGINAL = process.env.VERCEL_ENV
   afterEach(() => {
     if (ORIGINAL === undefined) delete process.env.VERCEL_ENV
     else process.env.VERCEL_ENV = ORIGINAL
   })
 
-  /** The environment scope lives on the READ now, not the write. See the route comment for why. */
-  const taskRead = () => sweeps.find((s) => s.table === 'agent_tasks' && !s.update)
-  const taskWrites = () => sweeps.filter((s) => s.table === 'agent_tasks' && s.update)
-
-  it('running as production, keeps its own and unstamped tasks in scope and nothing else', async () => {
-    process.env.VERCEL_ENV = 'production'
-    await GET(req(`Bearer ${SECRET}`))
-    expect(taskRead()!.filters).toContainEqual({
-      op: 'or',
-      column: 'origin_env.is.null,origin_env.eq.production',
-      value: undefined,
-    })
-  })
-
-  it('running as preview, scopes to preview', async () => {
-    process.env.VERCEL_ENV = 'preview'
-    await GET(req(`Bearer ${SECRET}`))
-    expect(taskRead()!.filters).toContainEqual({
-      op: 'or',
-      column: 'origin_env.is.null,origin_env.eq.preview',
-      value: undefined,
-    })
-  })
-
-  it('off-platform, applies no scope at all — local behaviour is unchanged', async () => {
-    delete process.env.VERCEL_ENV
-    await GET(req(`Bearer ${SECRET}`))
-    expect(taskRead()!.filters.some((f) => f.op === 'or')).toBe(false)
+  /**
+   * The sweep that used to live here filtered `['pending', 'processing', 'executing']` — three
+   * statuses `AgentTaskStatus` does not contain and zero rows carry. It matched nothing from the day
+   * the durable runtime replaced `runAgentLoop`, while its docblock advertised a live backstop and
+   * `ok` was computed from its (never-failing) error.
+   *
+   * Ownership moved to `/api/cron/agent-reconcile`, which settles from the Workflow runtime's real
+   * verdict instead of from age. This asserts the absence, so re-adding an age-based agent-task
+   * sweep has to be a deliberate act that also deletes this test — and whoever does it meets the
+   * reason in the route: measured on the ENG-427 incident, two tasks legitimately held `running` for
+   * 64 and 52+ minutes, both of which a 15-minute window would have killed mid-turn.
+   *
+   * The environment scope this suite used to assert is covered where it now lives:
+   * `durable/__tests__/reconciler-origin-env.test.ts`.
+   */
+  it('reads and writes no agent_tasks row, in any environment', async () => {
+    for (const env of ['production', 'preview', undefined]) {
+      sweeps.length = 0
+      if (env === undefined) delete process.env.VERCEL_ENV
+      else process.env.VERCEL_ENV = env
+      await GET(req(`Bearer ${SECRET}`))
+      expect(sweeps.filter((s) => s.table === 'agent_tasks')).toEqual([])
+    }
   })
 
   /**
-   * THE REGRESSION THIS FILE EXISTS FOR NOW.
+   * KEPT from the deleted suite because it was never about agent_tasks.
    *
-   * The first version put the scope on the UPDATE itself. PostgREST accepts a logical `or=` on a
-   * SELECT, and on a mutation without `select=`, but a mutation WITH `select=` renders the or-tree
-   * with the table qualified while the UPDATE target is aliased — Postgres answers 42703 "column
-   * agent_tasks.origin_env does not exist". It shipped to production and this cron failed on every
-   * run until it was caught in the logs.
-   *
-   * The double could not catch it, and no double of this kind can: recording a filter list is not
-   * emulating PostgREST's SQL generation. So the check is structural instead — no mutation on any
-   * table may carry an `or` filter — which is a rule this double CAN enforce.
+   * PostgREST accepts a logical `or=` on a SELECT, and on a mutation without `select=`, but a
+   * mutation WITH `select=` renders the or-tree with the table qualified while the UPDATE target is
+   * aliased — Postgres answers 42703 "column <table>.<col> does not exist". That shipped once and
+   * failed this cron on every run until it was caught in the logs. A double cannot reproduce
+   * PostgREST's SQL generation, so the check is structural: no mutation on ANY table may carry an
+   * `or` filter.
    */
   it('never puts an or-filter on a MUTATION, on any table', async () => {
     process.env.VERCEL_ENV = 'production'
@@ -2177,14 +2208,6 @@ describe('the task sweep is scoped to this environment (origin_env)', () => {
       .filter((s) => s.filters.some((f) => f.op === 'or'))
       .map((s) => s.table)
     expect(offenders).toEqual([])
-  })
-
-  it('the write re-checks status, so a task that finished in between is not failed', async () => {
-    process.env.VERCEL_ENV = 'production'
-    await GET(req(`Bearer ${SECRET}`))
-    for (const write of taskWrites()) {
-      expect(write.filters.some((f) => f.op === 'in' && f.column === 'status')).toBe(true)
-    }
   })
 })
 
