@@ -227,3 +227,106 @@ describe('carouselStyleContractTitle', () => {
     expect(carouselStyleContractTitle(partial)).toBe('Partial reference style')
   })
 })
+
+describe('ENG-427 — requested counts above the preset ceiling', () => {
+  /**
+   * The production incident, reproduced from the run rows. Workspace andre-trungphan asked only for
+   * "a carousel"; the agent invented 13. Runs 26940904 / a7b18acf / f2d09933 / a0477784 / 097f5feb
+   * all carried `format_intent.slides = 13`, all anchored the 10-slide `Carousel 10` preset, and
+   * none produced a content_output. The assertion that matters is on `slideCount`, because that is
+   * the number `automation/pipeline.ts` puts in the copy prompt AND asserts the model's reply
+   * against — a mismatch there throws, and the killed step is retried until the turn's budget dies.
+   */
+  it('resolves a 13-slide request to the 10 slides a preset can actually serve', () => {
+    expect(resolveCarouselStyleContract({ requestedSlideCount: 13 })).toMatchObject({
+      slideCount: 10,
+      source: 'request_or_preset',
+      reasonCode: 'requested_count_exceeded_supported_max',
+      warning: expect.stringContaining('13-slide carousel was requested'),
+    })
+  })
+
+  it('names both counts, so the operator is never silently given a different deck', () => {
+    const { warning } = resolveCarouselStyleContract({ requestedSlideCount: 20 })
+    expect(warning).toContain('20-slide carousel was requested')
+    expect(warning).toContain('Generated 10 slide(s)')
+  })
+
+  it('leaves a count the ladder can serve completely alone', () => {
+    expect(resolveCarouselStyleContract({ requestedSlideCount: 10 })).toMatchObject({
+      slideCount: 10,
+      reasonCode: 'no_selected_style_count',
+      warning: null,
+    })
+  })
+
+  /**
+   * The two branches that return `requestedSlideCount` AS `slideCount`. A clamp written inside the
+   * no-reference branch alone would pass the tests above and still ship 13 down both of these.
+   */
+  it('binds the single-image-seed branch, which returns the requested count as the resolved count', () => {
+    expect(resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['single-image'],
+      selectedReferenceSlideCount: 1,
+      selectedReferenceComplete: true,
+      selectedReferenceKind: 'single_image_seed',
+      requestedSlideCount: 13,
+    })).toMatchObject({
+      slideCount: 10,
+      reasonCode: 'single_image_seed_adapted',
+    })
+  })
+
+  it('binds the acknowledged brand-adapted override, the other requested-count-wins branch', () => {
+    expect(resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['cover', 'second', 'third'],
+      selectedReferenceSlideCount: 3,
+      selectedReferenceComplete: true,
+      requestedSlideCount: 13,
+      fidelityMode: 'brand_adapted',
+      mismatchAcknowledged: true,
+    })).toMatchObject({
+      slideCount: 10,
+      reasonCode: 'selected_style_count_override_confirmed',
+    })
+  })
+
+  it('keeps the selected-style reason code and leads with the ceiling notice', () => {
+    const contract = resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['cover'],
+      selectedReferenceSlideCount: 4,
+      selectedReferenceComplete: false,
+      requestedSlideCount: 13,
+    })
+    expect(contract.reasonCode).toBe('partial_style_reference_adapted')
+    expect(contract.warning?.startsWith('A 13-slide carousel was requested')).toBe(true)
+    expect(contract.warning).toContain('reference slide(s) are available')
+  })
+
+  it('a reference deck deeper than the preset ceiling still renders every reference slide', () => {
+    // Not bound by the ceiling on purpose: 12 references carry per-slide evidence for all 12.
+    expect(resolveCarouselStyleContract({
+      selectedReferenceAssetIds: Array.from({ length: 12 }, (_, i) => `slide-${i}`),
+      selectedReferenceSlideCount: 12,
+      selectedReferenceComplete: true,
+      requestedSlideCount: 12,
+    })).toMatchObject({ slideCount: 12, fidelityMode: 'exact_reference' })
+  })
+
+  it('keeps the combined warning inside the 1,000 chars both output layers declare', () => {
+    // The strict output layer rejects an over-long warning outright rather than truncating, and a
+    // rejected contract reaches the agent as nothing at all.
+    const contract = resolveCarouselStyleContract({
+      selectedReferenceAssetIds: ['cover'],
+      selectedReferenceSlideCount: 4,
+      selectedReferenceComplete: false,
+      requestedSlideCount: 13,
+    })
+    expect(contract.warning!.length).toBeLessThanOrEqual(1_000)
+  })
+
+  it('survives a round-trip through the persisted-contract reader', () => {
+    const contract = resolveCarouselStyleContract({ requestedSlideCount: 13 })
+    expect(readCarouselStyleContractFromCopy({ style_contract: contract })).toEqual(contract)
+  })
+})

@@ -33,6 +33,12 @@ const carouselStyleContractOutputSchema = z.object({
   fidelityMode: z.enum(['exact_reference', 'brand_adapted']),
   countMismatch: z.boolean(),
   exactPositionMapping: z.boolean(),
+  // Every member of `CarouselStyleContractReason` must appear here. This enum is the STRICT layer;
+  // the safe projection below types `reasonCode` as a plain status string, so a code missing HERE
+  // alone fails the whole `generate_full_pipeline` output union and the model gets nothing.
+  // `single_image_seed_adapted` was already missing when ENG-427 added its own code — a
+  // single-image-seed carousel could not report its contract at all. `carousel-style-contract`'s
+  // own test asserts these two lists agree.
   reasonCode: z.enum([
     'selected_style_slide_count_enforced',
     'selected_style_count_defaulted',
@@ -40,6 +46,8 @@ const carouselStyleContractOutputSchema = z.object({
     'selected_style_count_override_confirmed',
     'brand_adapted_acknowledgement_missing',
     'partial_style_reference_adapted',
+    'single_image_seed_adapted',
+    'requested_count_exceeded_supported_max',
     'no_selected_style_count',
   ]),
   warning: z.string().max(1_000).nullable(),
