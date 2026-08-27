@@ -46,6 +46,24 @@ const OCR_STARTUP_TIMEOUT_MS = 60_000
 const OCR_RECOGNIZE_TIMEOUT_MS = 45_000
 const OCR_TERMINATE_TIMEOUT_MS = 5_000
 
+/**
+ * A single wall-clock budget for ALL of a session's OCR work — round 5, finding 4.
+ *
+ * Per-call bounds do not compose. The round-4 arithmetic ("180s vision + 45s recognize fits in
+ * 300s") counted one recognize and no startup, but both call sites analyse two slides per batch
+ * while OCR is serialised, so the real worst case was 180s vision + 60s startup + 45s + 45s = 330s
+ * — past the `maxDuration = 300` on the style-analysis route, with the function killed before any
+ * timeout could convert the hang into a degrade. The `deadReason` latch does not help: it only
+ * fires once a call has ALREADY timed out, so a slow-but-successful first slide followed by a
+ * hanging second is unlatched and unbudgeted.
+ *
+ * So the session gets one budget covering startup and every recognize together, and each individual
+ * await is bounded by whichever is smaller. 75s leaves ~45s of headroom under the ceiling after the
+ * worst-case vision spend, and OCR is a recovery pass — if it cannot finish a batch inside that, the
+ * carousel is better off without it.
+ */
+const OCR_SESSION_BUDGET_MS = 75_000
+
 /** How far up from the working directory to look for a `node_modules`. */
 const NODE_MODULES_SEARCH_DEPTH = 6
 
@@ -84,7 +102,6 @@ const WORKER_RUNTIME_FILES = [
   'tesseract.js/src/worker-script/utils/arrayBufferToBase64.js',
   'tesseract.js/src/worker-script/utils/dump.js',
   'tesseract.js/src/worker-script/utils/setImage.js',
-  'regenerator-runtime/runtime.js',
 ] as const
 
 /**
@@ -105,7 +122,37 @@ const WORKER_RUNTIME_FILES = [
  * variant files by a name computed at runtime from SIMD detection. That one IS catchable —
  * `dispatchHandlers` is installed by then — so `recognize`'s timeout is its backstop.
  */
-const WORKER_RUNTIME_PACKAGES = ['bmp-js', 'is-url', 'wasm-feature-detect', 'tesseract.js-core'] as const
+const WORKER_RUNTIME_PACKAGES = [
+  'bmp-js',
+  'is-url',
+  'wasm-feature-detect',
+  'tesseract.js-core',
+  // Round 5, finding 2. This lived in WORKER_RUNTIME_FILES, which resolves against the tesseract
+  // owner root ALONE — but it is an ordinary hoistable external like the rest. If a second consumer
+  // ever pinned a different version and npm nested tesseract's copy, the preflight would report it
+  // missing forever: a permanent false negative with a misleading reason, which is the exact
+  // failure `nodeModulesChain()` exists to prevent. Its `main` is `runtime.js`, so it needs no
+  // special case here.
+  'regenerator-runtime',
+] as const
+
+/**
+ * External files BELOW a package entry point — round 5, finding 1.
+ *
+ * `bmp-js/index.js` top-level-requires `./lib/encoder` and `./lib/decoder`, and is itself reached
+ * at worker boot through `worker-script/utils/setImage.js`. Checking the manifest and entry alone
+ * let a trace that shipped `index.js` but dropped `lib/` satisfy the guard, spawn the thread, and
+ * die with the same uncatchable MODULE_NOT_FOUND as ENG-427 — the fourth time this list has been a
+ * subset claiming to be a closure.
+ *
+ * These resolve against the whole chain, like the packages they belong to. The closure test now
+ * walks ACROSS package boundaries so this list is derived from the installed tree rather than
+ * guessed again.
+ */
+const WORKER_RUNTIME_PACKAGE_FILES = [
+  'bmp-js/lib/encoder.js',
+  'bmp-js/lib/decoder.js',
+] as const
 
 /**
  * Why this walks the filesystem instead of asking Node to resolve a module.
@@ -163,13 +210,37 @@ function nodeModulesChain(): string[] {
  * The entry is READ from the manifest rather than hardcoded, so a version bump that moves `main` is
  * followed instead of silently mis-checked.
  */
+/**
+ * The CommonJS entry a manifest declares, preferring `exports` over `main`.
+ *
+ * Round 5, finding 3: reading `main` alone was a guarantee with a shelf life. A modern major that
+ * drops `main` for an `exports`-only manifest would fall through to the `index.js` default, which
+ * does not exist, and the preflight would report a healthy install as broken and disable OCR
+ * permanently — the same false negative in a new place. `wasm-feature-detect` already ships both.
+ */
+function declaredEntry(manifest: Record<string, unknown>): string | null {
+  const exported = manifest.exports
+  const root = typeof exported === 'string'
+    ? exported
+    : (exported as Record<string, unknown> | undefined)?.['.']
+  const condition = typeof root === 'string'
+    ? root
+    : (root as Record<string, unknown> | undefined)?.require ?? (root as Record<string, unknown> | undefined)?.default
+  const resolved = typeof condition === 'string'
+    ? condition
+    : (condition as Record<string, unknown> | undefined)?.default
+  if (typeof resolved === 'string' && resolved.trim()) return resolved
+  const main = manifest.main
+  return typeof main === 'string' && main.trim() ? main : null
+}
+
 function packageEntryPoints(nodeModules: string, name: string): string[] | null {
   const manifest = join(nodeModules, name, 'package.json')
   if (!existsSync(manifest)) return null
   let main = 'index.js'
   try {
-    const declared = JSON.parse(readFileSync(manifest, 'utf8')).main
-    if (typeof declared === 'string' && declared.trim()) main = declared
+    const declared = declaredEntry(JSON.parse(readFileSync(manifest, 'utf8')))
+    if (declared) main = declared
   } catch {
     // An unreadable manifest is a broken install. Fall through to the default entry, which will not
     // exist either, and let the caller report the package as missing.
@@ -208,6 +279,9 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
     if (!entries) { missing.push(`${name}/package.json`); continue }
     const absent = entries.filter((file) => !existsSync(file))
     if (absent.length > 0) missing.push(`${name} (entry missing: ${absent.join(', ')})`)
+  }
+  for (const file of WORKER_RUNTIME_PACKAGE_FILES) {
+    if (!chain.some((root) => existsSync(join(root, file)))) missing.push(file)
   }
 
   return missing.length === 0
@@ -270,6 +344,18 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
    */
   let deadReason: string | null = null
   /**
+   * When this session's whole-batch OCR budget expires. Started on the first call rather than at
+   * construction, because a session is created before the analyser knows whether any slide will
+   * need recovery at all, and an unused session must not burn its budget waiting.
+   */
+  let budgetExpiresAt: number | null = null
+
+  /** How long the session may still spend, and the per-call bound clamped to it. */
+  const boundFor = (perCall: number): number => {
+    budgetExpiresAt ??= Date.now() + OCR_SESSION_BUDGET_MS
+    return Math.min(perCall, Math.max(0, budgetExpiresAt - Date.now()))
+  }
+  /**
    * Round 3, finding 5. This latch used to be MODULE-scoped, so the first carousel in a warm
    * container logged and every later degraded run in that container was silent — a packaging
    * regression then looks like "OCR simply isn't in the logs". Per session: one line per batch,
@@ -304,7 +390,7 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
         await created.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
         return created
       })
-      instance = withTimeout(rawWorker, OCR_STARTUP_TIMEOUT_MS, 'tesseract worker startup')
+      instance = withTimeout(rawWorker, boundFor(OCR_STARTUP_TIMEOUT_MS), 'tesseract worker startup')
     }
     return instance
   }
@@ -318,7 +404,7 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
         try {
           result = await withTimeout(
             created.recognize(image, options, output),
-            OCR_RECOGNIZE_TIMEOUT_MS,
+            boundFor(OCR_RECOGNIZE_TIMEOUT_MS),
             'tesseract recognize',
           )
         } catch (error) {

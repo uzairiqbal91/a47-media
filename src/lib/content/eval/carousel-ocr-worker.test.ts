@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const createWorker = vi.hoisted(() => vi.fn())
 const existsSync = vi.hoisted(() => vi.fn())
+const readFileSync = vi.hoisted(() => vi.fn())
 
 // `carousel-ocr-worker` is a server-only module; the marker package has no test-time resolution.
 vi.mock('server-only', () => ({}))
@@ -23,7 +24,15 @@ vi.mock('tesseract.js', () => ({
 // held in a plain `const` is still in its temporal dead zone when the mock registers.
 const fsMock = vi.hoisted(() => async (orig: () => Promise<typeof import('node:fs')>) => {
   const actual = await orig()
-  return { ...actual, existsSync, default: { ...actual, existsSync } }
+  const patched = {
+    ...actual,
+    existsSync,
+    // Manifests are read to find each package's entry point, so a test needs to be able to hand the
+    // module a manifest shape that does not exist on disk (round 5, finding 3).
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) =>
+      readFileSync.getMockImplementation() ? readFileSync(...args) : actual.readFileSync(...args),
+  }
+  return { ...patched, default: patched }
 })
 vi.mock('node:fs', fsMock)
 vi.mock('fs', fsMock)
@@ -32,6 +41,9 @@ import { createLazyCarouselOcrSession } from './carousel-ocr-worker'
 
 afterEach(() => {
   vi.clearAllMocks()
+  // `clearAllMocks` clears CALLS, not implementations — a `mockImplementation` set by one test
+  // otherwise governs every test after it, which silently rewrote what the later ones measured.
+  readFileSync.mockReset()
   vi.useRealTimers()
 })
 
@@ -113,11 +125,51 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     'is-url/package.json',
     'wasm-feature-detect/package.json',
     'tesseract.js-core/package.json',
+    // Round 5, finding 1 — `bmp-js/index.js` top-level-requires these, so a trace that shipped the
+    // entry but dropped `lib/` killed the thread the same uncatchable way.
+    'bmp-js/lib/encoder.js',
+    'bmp-js/lib/decoder.js',
   ])('refuses to spawn when %s is the only thing missing', async (missing) => {
-    existsSync.mockImplementation((path: string) => !String(path).endsWith(missing))
+    existsSync.mockImplementation((path: string) => {
+      const p = String(path)
+      // No package-private nesting: leaving this true fabricates roots the real chain never has,
+      // and a manifest read from one of them falls back to a default entry that "exists", which
+      // silently turns these into tests of the healthy path.
+      if (p.endsWith('tesseract.js/node_modules')) return false
+      return !p.endsWith(missing)
+    })
     const session = createLazyCarouselOcrSession()
 
     await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow(missing)
+    expect(createWorker).not.toHaveBeenCalled()
+  })
+
+  /**
+   * ENG-427 review round 5, finding 3 — follow `exports`, not just `main`.
+   *
+   * Reading `main` alone was a guarantee with a shelf life: a modern major that drops it for an
+   * `exports`-only manifest would fall through to the `index.js` default, which does not exist, so
+   * the preflight would call a healthy install broken and disable OCR permanently. `bmp-js` today
+   * declares only `main`, so the fix is unfalsifiable against the real tree — the manifest is
+   * supplied here instead, which is where the behaviour IS observable.
+   */
+  it('resolves a package entry from exports when the manifest has no main', async () => {
+    readFileSync.mockImplementation((path: string) => {
+      if (String(path).endsWith('bmp-js/package.json')) {
+        return JSON.stringify({ exports: { '.': { require: { default: './lib/cjs/bmp.cjs' } } } })
+      }
+      return '{}'
+    })
+    existsSync.mockImplementation((path: string) => {
+      const p = String(path)
+      if (p.endsWith('tesseract.js/node_modules')) return false
+      // The exports-declared entry is the one thing absent.
+      return !p.endsWith('bmp-js/lib/cjs/bmp.cjs')
+    })
+    const session = createLazyCarouselOcrSession()
+
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/bmp-js \(entry missing[\s\S]*bmp\.cjs/)
     expect(createWorker).not.toHaveBeenCalled()
   })
 
@@ -355,6 +407,44 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow('bad image')
     await expect(session.worker.recognize({} as never, {}, {})).resolves.toBeDefined()
     expect(recognize).toHaveBeenCalledTimes(2)
+  })
+
+  /**
+   * ENG-427 review round 5, finding 4 — per-call bounds do not compose.
+   *
+   * Both call sites analyse two slides per batch while OCR is serialised, so the worst case was
+   * 60s startup + 45s + 45s on top of the vision spend: past the route's 300s ceiling, with the
+   * function killed before any timeout could turn the hang into a degrade. The `deadReason` latch
+   * does not cover it, because a slow-but-SUCCESSFUL first slide never trips a timeout.
+   *
+   * Here slide 1 answers at 44s — inside its own bound, and legitimately — and slide 2 then hangs.
+   * Slide 2's bound must be what is LEFT of the session budget, not another full 45s.
+   */
+  it('bounds the whole batch, not each call, when a slow slide precedes a hanging one', async () => {
+    vi.useFakeTimers()
+    existsSync.mockReturnValue(true)
+    const recognize = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ data: { blocks: null } }), 44_000)
+      }))
+      .mockImplementationOnce(() => new Promise(() => {}))
+    createWorker.mockResolvedValue({
+      setParameters: vi.fn(async () => {}),
+      recognize,
+      terminate: vi.fn(async () => {}),
+    })
+
+    const session = createLazyCarouselOcrSession()
+    const slideOne = session.worker.recognize({} as never, {}, {})
+    await vi.advanceTimersByTimeAsync(44_001)
+    await expect(slideOne).resolves.toBeDefined()
+
+    const slideTwo = session.worker.recognize({} as never, {}, {})
+    const rejected = expect(slideTwo).rejects.toThrow(/recognize exceeded/)
+    // 75s session budget minus the ~44s already spent leaves ~31s — NOT another full 45s.
+    await vi.advanceTimersByTimeAsync(31_001)
+    await rejected
+    vi.useRealTimers()
   })
 
   it('terminates the real worker on the healthy path', async () => {

@@ -76,7 +76,23 @@ function resolveRelative(from: string, spec: string): string {
   throw new Error(`unresolvable require('${spec}') from ${from} — the closure walk cannot be trusted`)
 }
 
-/** Walk `require()` from the worker entry, recursively, staying inside the package. */
+/** The CommonJS entry a package declares, preferring `exports['.']` over `main`. */
+function packageEntry(spec: string): string | null {
+  const name = spec.startsWith('@') ? spec.split('/').slice(0, 2).join('/') : spec.split('/')[0]
+  const root = CHAIN.find((dir) => existsSync(join(dir, name, 'package.json')))
+  if (!root) return null
+  const manifest = JSON.parse(readFileSync(join(root, name, 'package.json'), 'utf8'))
+  const exported = manifest.exports?.['.'] ?? manifest.exports
+  const condition = typeof exported === 'string'
+    ? exported
+    : exported?.require ?? exported?.default
+  const resolved = typeof condition === 'string' ? condition : condition?.default
+  const entry = typeof resolved === 'string' ? resolved : manifest.main
+  const target = join(root, name, typeof entry === 'string' ? entry : 'index.js')
+  return existsSync(target) ? target : null
+}
+
+/** Walk `require()` from the worker entry, recursively, crossing package boundaries. */
 function requireClosure(entry: string): { files: Set<string>; packages: Set<string> } {
   const files = new Set<string>()
   const packages = new Set<string>()
@@ -86,7 +102,20 @@ function requireClosure(entry: string): { files: Set<string>; packages: Set<stri
     for (const match of readFileSync(abs, 'utf8').matchAll(/require\((['"])([^'"]+)\1\)/g)) {
       const spec = match[2]
       if (BUILTINS.has(spec) || SHORT_CIRCUITED.has(spec)) continue
-      if (!spec.startsWith('.')) { packages.add(spec); continue }
+      if (!spec.startsWith('.')) {
+        packages.add(spec)
+        // Round 5, finding 1 — WALK INTO the package too. Stopping at the boundary is what let
+        // `bmp-js/lib/encoder.js` and `lib/decoder.js` stay off the list through four rounds: they
+        // are top-level requires of `bmp-js/index.js`, reached at worker boot, and a trace that
+        // shipped the entry without `lib/` killed the thread the same uncatchable way. The variant
+        // files under `tesseract.js-core` are excluded on purpose — the worker picks ONE by a name
+        // computed at runtime, so requiring all six would be a lie in the other direction.
+        if (!spec.startsWith(RUNTIME_CHOSEN_PREFIX)) {
+          const entry = packageEntry(spec)
+          if (entry) visit(entry)
+        }
+        continue
+      }
       visit(resolveRelative(abs, spec))
     }
   }
@@ -110,14 +139,22 @@ function requireClosure(entry: string): { files: Set<string>; packages: Set<stri
 describe('the OCR preflight covers the whole worker require closure', () => {
   const source = readFileSync(join(process.cwd(), 'src/lib/content/eval/carousel-ocr-worker.ts'), 'utf8')
   const declared = new Set(
-    [...source.matchAll(/^\s*'([^']+\.(?:js|json))',$/gm)].map((match) => match[1]),
+    [...source.matchAll(/^\s*'([^']+\.(?:js|json|cjs|mjs))',$/gm)].map((match) => match[1]),
   )
+  /** Quoted entries from a named `const NAME = [...] as const` array, comments stripped. */
+  const listOf = (name: string): string[] => {
+    const body = source.match(new RegExp(`const ${name} = \\[([\\s\\S]*?)\\] as const`))?.[1] ?? ''
+    return [...body.replace(/\/\/.*$/gm, '').matchAll(/'([^']+)'/g)].map((m) => m[1])
+  }
+
   /** The bare package names the module checks manifest-and-entry for. */
-  const declaredPackages = new Set(
-    (source.match(/const WORKER_RUNTIME_PACKAGES = \[([^\]]+)\]/)?.[1] ?? '')
-      .split(',')
-      .map((entry) => entry.trim().replace(/^'|'$/g, ''))
-      .filter(Boolean),
+  const declaredPackages = new Set(listOf('WORKER_RUNTIME_PACKAGES'))
+  /** Files INSIDE those packages that the module checks explicitly. */
+  const declaredPackageFiles = new Set(listOf('WORKER_RUNTIME_PACKAGE_FILES'))
+
+  /** The entry file a declared package resolves to, so the walk's own entries count as covered. */
+  const declaredEntries = new Set(
+    [...declaredPackages].map((name) => packageEntry(name)).filter((entry): entry is string => !!entry),
   )
 
   it('reads a non-empty list out of the module (guards the parse itself)', () => {
@@ -149,10 +186,14 @@ describe('the OCR preflight covers the whole worker require closure', () => {
 
   it('declares every file the worker loads', () => {
     const { files } = requireClosure(ENTRY)
-    const undeclared = [...files]
-      .map((file) => relative(NODE_MODULES, file))
-      .filter((file) => !declared.has(file))
-    expect(undeclared).toEqual([])
+    const undeclared = [...files].filter((absolute) => {
+      // A file counts as covered three ways: named outright, named as an in-package extra, or it IS
+      // the entry point of a package the module checks manifest-and-entry for.
+      if (declaredEntries.has(absolute)) return false
+      const rel = CHAIN.map((root) => relative(root, absolute)).find((r) => !r.startsWith('..')) ?? ''
+      return !declared.has(rel) && !declaredPackageFiles.has(rel)
+    })
+    expect(undeclared.map((f) => relative(NODE_MODULES, f))).toEqual([])
   })
 
   it('declares every external package the worker loads', () => {
@@ -195,6 +236,9 @@ describe('the OCR preflight covers the whole worker require closure', () => {
   it('declares nothing that is not actually installed', () => {
     const phantom = [...declared].filter((file) => !installedSomewhere(file))
     expect(declaredPackages.size).toBeGreaterThan(0)
+    for (const file of declaredPackageFiles) {
+      expect(installedSomewhere(file), `${file} is declared but not installed`).toBe(true)
+    }
     expect(phantom).toEqual([])
   })
 })
