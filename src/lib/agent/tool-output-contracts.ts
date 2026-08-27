@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { ARTICLE_ID_RESCUE_REASONS } from '@/lib/agent/durable/message-store'
 import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
+import { CAROUSEL_STYLE_CONTRACT_REASON_VALUES } from '@/lib/content/carousel-style-contract'
 import { SOURCE_CLASSES } from '@/lib/content/sources'
 import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
@@ -33,15 +34,10 @@ const carouselStyleContractOutputSchema = z.object({
   fidelityMode: z.enum(['exact_reference', 'brand_adapted']),
   countMismatch: z.boolean(),
   exactPositionMapping: z.boolean(),
-  reasonCode: z.enum([
-    'selected_style_slide_count_enforced',
-    'selected_style_count_defaulted',
-    'selected_style_count_matches',
-    'selected_style_count_override_confirmed',
-    'brand_adapted_acknowledgement_missing',
-    'partial_style_reference_adapted',
-    'no_selected_style_count',
-  ]),
+  // ENG-420 — DERIVED, never restated. A hand-copied list here missed
+  // `single_image_seed_adapted`, and this schema rejects the whole pipeline result on an
+  // unrecognised value, so single-seed workspaces lost every finished carousel at `finalize`.
+  reasonCode: z.enum(CAROUSEL_STYLE_CONTRACT_REASON_VALUES),
   warning: z.string().max(1_000).nullable(),
 })
 

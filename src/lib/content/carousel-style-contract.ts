@@ -1,15 +1,27 @@
 import { clampSlideCount } from '@/lib/content/format-intent'
 import type { CarouselFidelityMode } from '@/lib/content/format-intent'
 
-export type CarouselStyleContractReason =
-  | 'selected_style_slide_count_enforced'
-  | 'selected_style_count_defaulted'
-  | 'selected_style_count_matches'
-  | 'selected_style_count_override_confirmed'
-  | 'brand_adapted_acknowledgement_missing'
-  | 'partial_style_reference_adapted'
-  | 'single_image_seed_adapted'
-  | 'no_selected_style_count'
+/**
+ * THE list of style-contract reason codes.
+ *
+ * Exported as a tuple so every consumer DERIVES from it — the union type, the runtime guard below,
+ * and `TOOL_OUTPUT_SCHEMAS.generate_full_pipeline`'s zod enum. It used to be restated by hand in
+ * three places; `single_image_seed_adapted` was added here and never reached the agent contract, so
+ * every single-seed workspace generated a complete carousel and then had the whole result rejected
+ * at `finalize` (ENG-420). Nothing failed at build or test time, because a hand-copied list cannot.
+ */
+export const CAROUSEL_STYLE_CONTRACT_REASON_VALUES = [
+  'selected_style_slide_count_enforced',
+  'selected_style_count_defaulted',
+  'selected_style_count_matches',
+  'selected_style_count_override_confirmed',
+  'brand_adapted_acknowledgement_missing',
+  'partial_style_reference_adapted',
+  'single_image_seed_adapted',
+  'no_selected_style_count',
+] as const
+
+export type CarouselStyleContractReason = typeof CAROUSEL_STYLE_CONTRACT_REASON_VALUES[number]
 
 export interface CarouselStyleContract {
   slideCount: number
@@ -26,16 +38,9 @@ export interface CarouselStyleContract {
   warning: string | null
 }
 
-const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>([
-  'selected_style_slide_count_enforced',
-  'selected_style_count_defaulted',
-  'selected_style_count_matches',
-  'selected_style_count_override_confirmed',
-  'brand_adapted_acknowledgement_missing',
-  'partial_style_reference_adapted',
-  'single_image_seed_adapted',
-  'no_selected_style_count',
-])
+const CAROUSEL_STYLE_CONTRACT_REASONS = new Set<CarouselStyleContractReason>(
+  CAROUSEL_STYLE_CONTRACT_REASON_VALUES,
+)
 
 /** Read persisted JSON without letting malformed client-writable metadata reach agent/UI output. */
 export function readCarouselStyleContract(value: unknown): CarouselStyleContract | null {
