@@ -25,6 +25,10 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      // Same stub the unit config uses. ENG-427 review finding 6: adding it there alone left every
+      // server-only module still unimportable HERE, and CLAUDE.md mandates an integration test for
+      // at least one seam that carries the marker.
+      'server-only': path.resolve(__dirname, './vitest.server-only-stub.ts'),
     },
   },
 })

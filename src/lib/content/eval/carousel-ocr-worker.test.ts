@@ -25,7 +25,7 @@ const fsMock = vi.hoisted(() => async (orig: () => Promise<typeof import('node:f
 vi.mock('node:fs', fsMock)
 vi.mock('fs', fsMock)
 
-import { carouselOcrRuntimeStatus, createLazyCarouselOcrSession } from './carousel-ocr-worker'
+import { createLazyCarouselOcrSession } from './carousel-ocr-worker'
 
 afterEach(() => {
   vi.clearAllMocks()
@@ -63,23 +63,49 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     existsSync.mockReturnValue(false)
     const session = createLazyCarouselOcrSession()
 
-    await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow(/missing from this deployment/)
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/not installed under any node_modules/)
     // The load-bearing assertion. A thread whose entry does not exist fires an `'error'` event we
     // cannot attach a listener to, and an unhandled one takes the invocation down — so the fix is
     // to never start it, not to catch it afterwards.
     expect(createWorker).not.toHaveBeenCalled()
   })
 
-  it('names the missing file, so a packaging regression is diagnosable', () => {
-    existsSync.mockReturnValue(false)
-    const status = carouselOcrRuntimeStatus()
-    expect(status.ok).toBe(false)
-    expect(status.ok === false && status.reason).toMatch(/worker-script/)
+  it('names what is missing, so a packaging regression is diagnosable', async () => {
+    // Package directory present, worker files absent — the exact production shape.
+    existsSync.mockImplementation((path: string) => String(path).endsWith('node_modules/tesseract.js'))
+    const session = createLazyCarouselOcrSession()
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/worker runtime incomplete.*worker-script/s)
   })
 
-  it('reports healthy when both runtime files are present', () => {
-    existsSync.mockReturnValue(true)
-    expect(carouselOcrRuntimeStatus()).toEqual({ ok: true })
+  it('reports the search itself when tesseract is not installed at all', async () => {
+    existsSync.mockReturnValue(false)
+    const session = createLazyCarouselOcrSession()
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/not installed under any node_modules/)
+  })
+
+  /**
+   * ENG-427 review finding 2. The original preflight checked only the two files production
+   * happened to be missing. Each of these is a TOP-LEVEL require inside the worker thread, so any
+   * one of them absent kills it the same uncatchable way — a subset check would let a future
+   * tracing change satisfy the guard and reproduce the outage.
+   */
+  it.each([
+    'tesseract.js/src/worker-script/node/index.js',
+    'tesseract.js/src/worker-script/index.js',
+    'tesseract.js/src/worker-script/node/getCore.js',
+    'regenerator-runtime/runtime.js',
+    'is-url/package.json',
+    'wasm-feature-detect/package.json',
+    'tesseract.js-core/package.json',
+  ])('refuses to spawn when %s is the only thing missing', async (missing) => {
+    existsSync.mockImplementation((path: string) => !String(path).endsWith(missing))
+    const session = createLazyCarouselOcrSession()
+
+    await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow(missing)
+    expect(createWorker).not.toHaveBeenCalled()
   })
 
   it('spawns exactly one worker across a batch when the runtime is present', async () => {
@@ -128,6 +154,33 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
 
     await session.worker.recognize({} as never, {}, {}).catch(() => undefined)
     await expect(session.terminate()).resolves.toBeUndefined()
+  })
+
+  /**
+   * ENG-427 review finding 3. `instance` holds the TIMEOUT WRAPPER; the underlying `createWorker`
+   * promise keeps running after we stop waiting. If it later resolves and nothing terminates it,
+   * that `worker_threads` thread is a live handle keeping the event loop alive with no reference
+   * to it — the same shape as the hang this file exists to remove. Cleanup must reach the RAW
+   * promise, not the wrapper it gave up on.
+   */
+  it('terminates a worker that arrived after startup was abandoned', async () => {
+    vi.useFakeTimers()
+    existsSync.mockReturnValue(true)
+    const terminate = vi.fn(async () => {})
+    let settle: (worker: unknown) => void = () => {}
+    createWorker.mockReturnValue(new Promise((resolve) => { settle = resolve }))
+
+    const session = createLazyCarouselOcrSession()
+    const pending = session.worker.recognize({} as never, {}, {})
+    const rejected = expect(pending).rejects.toThrow(/did not start within/)
+    await vi.advanceTimersByTimeAsync(60_001)
+    await rejected
+
+    // The slow worker turns up anyway, after we gave up on it.
+    settle({ setParameters: vi.fn(async () => {}), recognize: vi.fn(), terminate })
+    vi.useRealTimers()
+    await session.terminate()
+    expect(terminate).toHaveBeenCalledTimes(1)
   })
 
   it('terminates the real worker on the healthy path', async () => {
