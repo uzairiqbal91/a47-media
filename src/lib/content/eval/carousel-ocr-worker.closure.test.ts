@@ -112,6 +112,13 @@ describe('the OCR preflight covers the whole worker require closure', () => {
   const declared = new Set(
     [...source.matchAll(/^\s*'([^']+\.(?:js|json))',$/gm)].map((match) => match[1]),
   )
+  /** The bare package names the module checks manifest-and-entry for. */
+  const declaredPackages = new Set(
+    (source.match(/const WORKER_RUNTIME_PACKAGES = \[([^\]]+)\]/)?.[1] ?? '')
+      .split(',')
+      .map((entry) => entry.trim().replace(/^'|'$/g, ''))
+      .filter(Boolean),
+  )
 
   it('reads a non-empty list out of the module (guards the parse itself)', () => {
     expect(declared.size).toBeGreaterThan(10)
@@ -153,21 +160,41 @@ describe('the OCR preflight covers the whole worker require closure', () => {
     const undeclared = [...packages]
       .filter((pkg) => !pkg.startsWith(RUNTIME_CHOSEN_PREFIX))
       .filter((pkg) => {
-        // `is-url` is declared as `is-url/package.json`; `regenerator-runtime/runtime` as `.js`.
-        const asManifest = `${pkg.split('/')[0]}/package.json`
-        return !declared.has(asManifest) && !declared.has(`${pkg}.js`) && !declared.has(pkg)
+        // Round 4, finding 1: this used to accept `<pkg>/package.json` as proof, which is what MADE
+        // the manifest-only check look correct — the test enforced the weaker form it should have
+        // caught. A package now counts as declared only if the module lists it in
+        // WORKER_RUNTIME_PACKAGES (manifest AND entry are both checked at runtime) or names an
+        // explicit file for it.
+        const name = pkg.split('/')[0]
+        return !declaredPackages.has(name) && !declared.has(`${pkg}.js`) && !declared.has(pkg)
       })
     expect(undeclared).toEqual([])
   })
 
-  it('declares the runtime-chosen core package by its manifest', () => {
+  it('declares the runtime-chosen core package', () => {
     const { packages } = requireClosure(ENTRY)
     expect([...packages].some((pkg) => pkg.startsWith(RUNTIME_CHOSEN_PREFIX))).toBe(true)
-    expect(declared.has('tesseract.js-core/package.json')).toBe(true)
+    expect(declaredPackages.has('tesseract.js-core')).toBe(true)
+  })
+
+  /**
+   * Round 4, finding 1 — a manifest is not an entry point. `wasm-feature-detect` really enters at
+   * `./dist/cjs/index.cjs`, the kind of nested path per-file tracing drops, so a check that stopped
+   * at `package.json` would pass a deployment that still cannot spawn the worker.
+   */
+  it('every declared package resolves BOTH its manifest and the entry it names', () => {
+    for (const name of declaredPackages) {
+      const root = CHAIN.find((dir) => existsSync(join(dir, name, 'package.json')))
+      expect(root, `${name} is not installed anywhere in the chain`).toBeTruthy()
+      const manifest = JSON.parse(readFileSync(join(root!, name, 'package.json'), 'utf8'))
+      const entry = join(root!, name, typeof manifest.main === 'string' ? manifest.main : 'index.js')
+      expect(existsSync(entry), `${name} entry ${entry} is missing`).toBe(true)
+    }
   })
 
   it('declares nothing that is not actually installed', () => {
     const phantom = [...declared].filter((file) => !installedSomewhere(file))
+    expect(declaredPackages.size).toBeGreaterThan(0)
     expect(phantom).toEqual([])
   })
 })

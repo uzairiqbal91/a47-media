@@ -76,7 +76,12 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
 
   it('names what is missing, so a packaging regression is diagnosable', async () => {
     // Package directory present, worker files absent — the exact production shape.
-    existsSync.mockImplementation((path: string) => String(path).endsWith('node_modules'))
+    // The package is installed (its manifest resolves) but its worker files are not — the exact
+    // production shape, and the one the owner-root lookup must get past to report properly.
+    existsSync.mockImplementation((path: string) => {
+      const p = String(path)
+      return p.endsWith('node_modules') || p.endsWith('tesseract.js/package.json')
+    })
     const session = createLazyCarouselOcrSession()
     await expect(session.worker.recognize({} as never, {}, {}))
       .rejects.toThrow(/worker runtime incomplete[\s\S]*worker-script/)
@@ -189,6 +194,61 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     vi.useRealTimers()
     await session.terminate()
     expect(terminate).toHaveBeenCalledTimes(1)
+  })
+
+  /**
+   * ENG-427 review round 4, finding 1 — a manifest is not an entry point.
+   *
+   * `wasm-feature-detect` really enters at `./dist/cjs/index.cjs`; `bmp-js` at `index.js`. Both are
+   * top-level requires inside the worker thread, before `dispatchHandlers` exists, so a missing one
+   * is the uncatchable `'error'`-with-no-listener case. A check stopping at `package.json` would
+   * let a deployment ship every manifest, pass the preflight, spawn the thread, and reproduce the
+   * incident unchanged. These also prove `main` is READ rather than assumed.
+   */
+  it.each([
+    ['bmp-js', 'bmp-js/index.js'],
+    ['wasm-feature-detect', 'wasm-feature-detect/dist/cjs/index.cjs'],
+  ])('refuses to spawn when %s ships its manifest but not its entry point', async (name, entry) => {
+    existsSync.mockImplementation((path: string) => {
+      const p = String(path)
+      // No package-private nesting, so the chain is the real hoisted one and the manifest that gets
+      // read is the real file — which is the point: `main` must be followed, not guessed.
+      if (p.endsWith('tesseract.js/node_modules')) return false
+      return !p.endsWith(entry)
+    })
+    const session = createLazyCarouselOcrSession()
+
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(new RegExp(`${name} \\(entry missing`))
+    expect(createWorker).not.toHaveBeenCalled()
+  })
+
+  /**
+   * ENG-427 review round 4, finding 2 — the package's files must come from ONE root.
+   *
+   * Node resolves a package from a single `node_modules`. Testing each file against "any root in
+   * the chain" let a half-installed tree pass: the manifest under one root, `src/worker-script/…`
+   * under another. Here the manifest resolves ONLY in the outermost root while every other file
+   * exists only in the innermost — so a per-file `some()` finds everything and passes, while a
+   * correct owner-scoped check finds nothing and refuses.
+   */
+  it('does not accept package files spread across different node_modules roots', async () => {
+    const innermost = `${process.cwd()}/node_modules`
+    existsSync.mockImplementation((path: string) => {
+      const p = String(path)
+      if (p.endsWith('tesseract.js/node_modules')) return false
+      if (p.endsWith('node_modules')) return true
+      // The package manifest resolves only in a PARENT root, so that root is the owner…
+      if (p.endsWith('tesseract.js/package.json')) return !p.startsWith(innermost)
+      // …while every worker file exists only in the innermost root. Node would never resolve a
+      // package this way, and neither may the preflight.
+      return p.startsWith(innermost)
+    })
+    const session = createLazyCarouselOcrSession()
+
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/runtime incomplete/)
+    expect(createWorker).not.toHaveBeenCalled()
   })
 
   /**

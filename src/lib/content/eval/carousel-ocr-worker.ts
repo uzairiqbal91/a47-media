@@ -1,6 +1,6 @@
 import 'server-only'
 
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Worker } from 'tesseract.js'
@@ -35,7 +35,15 @@ export interface LazyCarouselOcrSession {
  *                 because a tidy-up must never raise a second failure out of an already-degraded path.
  */
 const OCR_STARTUP_TIMEOUT_MS = 60_000
-const OCR_RECOGNIZE_TIMEOUT_MS = 120_000
+/**
+ * Deliberately well under the 120s it started at (round 4, finding 4). OCR recovery runs AFTER
+ * vision, and `analyseReferenceSlide` allows two `callOpenRouterVision` attempts at 90s each — so
+ * 180s of vision plus a 120s recognize is exactly the 300s `maxDuration` on the style-analysis
+ * route. The function would be killed at the ceiling before the timeout could convert the hang into
+ * a degrade: the precise failure shape this file exists to remove, rebuilt out of two budgets that
+ * were each reasonable alone. A single slide's OCR has no business taking 45s, let alone 120.
+ */
+const OCR_RECOGNIZE_TIMEOUT_MS = 45_000
 const OCR_TERMINATE_TIMEOUT_MS = 5_000
 
 /** How far up from the working directory to look for a `node_modules`. */
@@ -76,12 +84,28 @@ const WORKER_RUNTIME_FILES = [
   'tesseract.js/src/worker-script/utils/arrayBufferToBase64.js',
   'tesseract.js/src/worker-script/utils/dump.js',
   'tesseract.js/src/worker-script/utils/setImage.js',
-  'bmp-js/package.json',
-  'is-url/package.json',
   'regenerator-runtime/runtime.js',
-  'wasm-feature-detect/package.json',
-  'tesseract.js-core/package.json',
 ] as const
+
+/**
+ * External packages the worker thread top-level-requires, checked MANIFEST AND ENTRY POINT.
+ *
+ * Round 4, finding 1: checking only `<pkg>/package.json` was not the guarantee the list claimed.
+ * `wasm-feature-detect`'s real entry is `./dist/cjs/index.cjs` — a nested path that per-file
+ * tracing is exactly the sort of thing to drop — so a deployment could ship every manifest, satisfy
+ * the preflight, spawn the thread, and reproduce ENG-427 unchanged. All three are reached before
+ * `dispatchHandlers` exists (`is-url` at `worker-script/index.js`, `bmp-js` through
+ * `utils/setImage.js`, `wasm-feature-detect` through `node/getCore.js`), so a throw there is the
+ * uncatchable `'error'`-with-no-listener case rather than a reported rejection.
+ *
+ * The entry is READ from each manifest rather than hardcoded, so a version bump that moves `main`
+ * is followed rather than silently mis-checked.
+ *
+ * `tesseract.js-core` is here for its manifest only by necessity: the worker picks one of six
+ * variant files by a name computed at runtime from SIMD detection. That one IS catchable —
+ * `dispatchHandlers` is installed by then — so `recognize`'s timeout is its backstop.
+ */
+const WORKER_RUNTIME_PACKAGES = ['bmp-js', 'is-url', 'wasm-feature-detect', 'tesseract.js-core'] as const
 
 /**
  * Why this walks the filesystem instead of asking Node to resolve a module.
@@ -111,14 +135,46 @@ function nodeModulesChain(): string[] {
     if (parent === dir) break
     dir = parent
   }
-  // A version conflict nests a dependency under the package that needs it, and pnpm/workspaces
-  // hoist to a different level entirely. Searching the whole chain rather than the first directory
-  // holding tesseract.js keeps a WORKING runtime from being declared incomplete — a false negative
-  // that would permanently disable OCR while naming files that are in fact resolvable.
+  // A version conflict nests a dependency under the package that needs it, and a monorepo hoists it
+  // to a parent root; searching both keeps a WORKING runtime from being declared incomplete.
+  //
+  // Round 4, finding 5: this comment used to claim pnpm support the code does not have. Under pnpm
+  // `node_modules/tesseract.js` is a SYMLINK into `.pnpm/…`, and the package's private dependencies
+  // are siblings of that real directory rather than children of it — so `tesseract.js/node_modules`
+  // does not exist and the externals resolve nowhere in this chain. That failure is a permanent
+  // false "incomplete", i.e. OCR silently off forever, which is the exact false negative this
+  // search exists to avoid. Latent today (npm + package-lock); a move to pnpm must revisit this
+  // function rather than assume it still holds.
   const tesseractOwn = chain
     .map((nodeModules) => join(nodeModules, 'tesseract.js', 'node_modules'))
     .filter((nested) => existsSync(nested))
   return [...tesseractOwn, ...chain]
+}
+
+/**
+ * A package's manifest AND the entry it declares — round 4, finding 1.
+ *
+ * Checking `<pkg>/package.json` alone was not the guarantee the list claimed. `wasm-feature-detect`
+ * really enters at `./dist/cjs/index.cjs`, a nested path that per-file tracing is precisely the sort
+ * of thing to drop, so a deployment could ship every manifest, satisfy the preflight, spawn the
+ * thread, and reproduce ENG-427 unchanged. All three externals are reached before `dispatchHandlers`
+ * exists, so a throw there is the uncatchable `'error'`-with-no-listener case.
+ *
+ * The entry is READ from the manifest rather than hardcoded, so a version bump that moves `main` is
+ * followed instead of silently mis-checked.
+ */
+function packageEntryPoints(nodeModules: string, name: string): string[] | null {
+  const manifest = join(nodeModules, name, 'package.json')
+  if (!existsSync(manifest)) return null
+  let main = 'index.js'
+  try {
+    const declared = JSON.parse(readFileSync(manifest, 'utf8')).main
+    if (typeof declared === 'string' && declared.trim()) main = declared
+  } catch {
+    // An unreadable manifest is a broken install. Fall through to the default entry, which will not
+    // exist either, and let the caller report the package as missing.
+  }
+  return [manifest, join(nodeModules, name, main)]
 }
 
 function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
@@ -126,9 +182,34 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
   if (chain.length === 0) {
     return { ok: false, reason: `no node_modules directory above ${process.cwd()}` }
   }
-  const missing = WORKER_RUNTIME_FILES.filter(
-    (file) => !chain.some((nodeModules) => existsSync(join(nodeModules, file))),
-  )
+  /**
+   * Round 4, finding 2 — the package's own files must all come from ONE root.
+   *
+   * Testing each file against `chain.some(...)` independently let a half-installed tree pass: a
+   * manifest resolving under `/var/task/node_modules` while `src/worker-script/…` existed only
+   * under a different root satisfied the guard, though Node resolves a package from a single root
+   * and would fail. External packages keep the whole chain, because Node genuinely does find those
+   * wherever they are hoisted or nested.
+   */
+  const owner = chain.find((root) => existsSync(join(root, 'tesseract.js', 'package.json')))
+  if (!owner) {
+    return {
+      ok: false,
+      reason: `tesseract.js is not installed in any node_modules above ${process.cwd()}`,
+    }
+  }
+
+  const missing: string[] = []
+  for (const file of WORKER_RUNTIME_FILES) {
+    if (!existsSync(join(owner, file))) missing.push(file)
+  }
+  for (const name of WORKER_RUNTIME_PACKAGES) {
+    const entries = chain.map((root) => packageEntryPoints(root, name)).find(Boolean)
+    if (!entries) { missing.push(`${name}/package.json`); continue }
+    const absent = entries.filter((file) => !existsSync(file))
+    if (absent.length > 0) missing.push(`${name} (entry missing: ${absent.join(', ')})`)
+  }
+
   return missing.length === 0
     ? { ok: true }
     : {

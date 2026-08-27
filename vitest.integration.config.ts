@@ -25,9 +25,15 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
-      // Same stub the unit config uses. ENG-427 review finding 6: adding it there alone left every
-      // server-only module still unimportable HERE, and CLAUDE.md mandates an integration test for
-      // at least one seam that carries the marker.
+      // Same stub the unit config uses, so the two configs cannot disagree about whether a
+      // server-only module is importable.
+      //
+      // Round 4, finding 6: the previous comment justified this with a CLAUDE.md mandate and an
+      // integration test that this change does not contain, and described a "whole server-only
+      // surface" that is currently ONE file — `carousel-ocr-worker.ts` is the only `import
+      // 'server-only'` in src/. The entry is unexercised today and kept deliberately: a config pair
+      // that diverges on module resolution is how a suite ends up green on one runner and
+      // unimportable on the other.
       'server-only': path.resolve(__dirname, './vitest.server-only-stub.ts'),
     },
   },
