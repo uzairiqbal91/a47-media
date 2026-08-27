@@ -3,6 +3,7 @@ import { createUIMessageStreamResponse } from 'ai'
 import { getRun } from 'workflow/api'
 import type { Run } from 'workflow/api'
 
+import { stampFinishReason } from '@/lib/agent/durable/ui-stream-finish'
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import {
   resolveWorkspaceActor,
@@ -210,6 +211,8 @@ export async function GET(
   const served = run
     .getReadable({ startIndex: resolved })
     .pipeThrough(createModelCallToUIChunkTransform())
+    // ENG-424: the transform closes with a bare `finish`, which the panel reads as "cut off".
+    .pipeThrough(stampFinishReason())
 
   return createUIMessageStreamResponse({
     // Only a real resume re-announces a step it is already inside. Served from the very top, those
