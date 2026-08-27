@@ -35,6 +35,11 @@ vi.mock('@ai-sdk/workflow', () => ({
       controller.enqueue({ type: 'start' })
       controller.enqueue({ type: 'start-step' })
     },
+    // The real flush closes with a BARE `finish` — no `finishReason`. That omission is ENG-424.
+    flush(controller) {
+      controller.enqueue({ type: 'finish-step' })
+      controller.enqueue({ type: 'finish' })
+    },
   })),
 }))
 vi.mock('ai', () => ({
@@ -245,6 +250,36 @@ describe('production task stream route', () => {
 
       expect(types[0]).toBe('start')
       expect(types[1]).toBe('start-step')
+    })
+  })
+
+  describe('ENG-424 — the closing chunk must say it closed', () => {
+    async function finishChunk(query: string) {
+      fakeRun(streamOf(10, [0]), 9, { ends: true })
+      await get(query)
+      if (!mocks.served) throw new Error('route served no stream')
+      const chunks: Array<{ type?: string, finishReason?: unknown }> = []
+      for await (const chunk of mocks.served as unknown as AsyncIterable<{ type?: string }>) {
+        chunks.push(chunk)
+      }
+      return chunks.find((chunk) => chunk.type === 'finish')
+    }
+
+    it('closes a resumed stream with a reason, so the panel stops re-attaching to a finished turn', async () => {
+      // `createModelCallToUIChunkTransform()` flushes a bare `finish`. The AI SDK only sets
+      // `state.finishReason` inside `if (chunk.finishReason != null)`, so the panel's
+      // `if (!finishReason)` branch fired on every healthy turn and spent a reconnect on it —
+      // five of them, then "This turn is taking too long" on a turn that had already finished.
+      expect(await finishChunk('?startIndex=-50')).toEqual({
+        type: 'finish',
+        finishReason: 'other',
+      })
+    })
+
+    it('closes a from-the-top stream with a reason too', async () => {
+      // The chat route shares this omission, and a short turn hides it: the re-attach finds no
+      // active task and quietly tidies up, which looks exactly like working.
+      expect(await finishChunk('')).toEqual({ type: 'finish', finishReason: 'other' })
     })
   })
 })
