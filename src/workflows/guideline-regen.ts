@@ -249,9 +249,54 @@ function regenFailureMessage(
     return `The voice document is ${result.actualChars} characters, over its ${result.maxChars}-character budget.`
   }
   if (result.status === 'validation_error') {
-    return `The rebuilt rules were missing ${result.missing.length} required field(s).`
+    return validationFailureMessage(result)
   }
   return result.message
+}
+
+/**
+ * Say which fields failed, and how — this string is the whole of what the operator gets.
+ *
+ * It used to report `missing.length` alone, and the validator fails on TWO independent counts:
+ * fields that are absent, and fields present in the wrong SHAPE. A shape failure therefore
+ * rendered as "missing 0 required field(s)" — a sentence that is true, useless, and reads like a
+ * bug in the message rather than a real rejection. Observed live on a client blocked for an hour
+ * across eight retries, each one reproducing the identical refusal with nothing on screen to say
+ * what was wrong.
+ *
+ * So both counts are named, and each names its fields. The board renders this verbatim and
+ * `guideline_regen_runs.failure_reason` is capped at 500 characters, hence the sample-and-count
+ * rather than a full list: the first few keys are what an engineer greps for, and a message
+ * truncated mid-key identifies nothing.
+ */
+function validationFailureMessage(result: {
+  missing: string[]
+  typeMismatches: { key: string; expected: string; got: string }[]
+}): string {
+  const parts: string[] = []
+
+  if (result.missing.length > 0) {
+    parts.push(`missing ${result.missing.length} required field(s): ${sample(result.missing)}`)
+  }
+  if (result.typeMismatches.length > 0) {
+    parts.push(
+      `${result.typeMismatches.length} field(s) in the wrong shape: ` +
+        sample(result.typeMismatches.map((m) => `${m.key} (expected ${m.expected}, got ${m.got})`)),
+    )
+  }
+  // The validator only reports invalid when at least one of the two is non-empty, so this is
+  // unreachable today. It stays because a message that names nothing is the exact defect above,
+  // and "no field named" at least says so out loud instead of asserting a count of zero.
+  if (parts.length === 0) return 'The rebuilt rules failed their shape check, with no field named.'
+
+  return `The rebuilt rules had ${parts.join('; and ')}.`
+}
+
+/** The first few entries, plus a count of the rest. Keeps the whole message inside its 500 cap. */
+function sample(entries: string[], limit = 3): string {
+  const shown = entries.slice(0, limit).join(', ')
+  const rest = entries.length - limit
+  return rest > 0 ? `${shown}, and ${rest} more` : shown
 }
 
 /**

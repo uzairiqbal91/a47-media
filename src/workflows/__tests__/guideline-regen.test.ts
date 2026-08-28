@@ -401,3 +401,99 @@ describe('failures are recorded, never thrown', () => {
     expect(enqueueLensReview).toHaveBeenCalledTimes(1)
   })
 })
+
+/**
+ * The operator-facing failure text.
+ *
+ * `failure_reason` is rendered verbatim on the onboarding board and is the ONLY thing an operator
+ * gets when a rebuild is refused. It used to report `missing.length` alone, so a rejection caused
+ * by wrong-shaped fields — the validator's other, independent failure mode — printed
+ * "missing 0 required field(s)": a sentence that names nothing and reads like a bug in the
+ * message. A real client sat on it for an hour, retrying eight times.
+ */
+describe('validation failure text', () => {
+  const shapeFailure = {
+    status: 'validation_error',
+    missing: [],
+    extra: [],
+    typeMismatches: [
+      { key: 'section_20.products', expected: 'fact_list', got: 'array<malformed-fact>' },
+      { key: 'section_20.key_people', expected: 'fact_list', got: 'array<malformed-fact>' },
+    ],
+  }
+
+  it('names the wrong-shaped fields instead of reporting a count of zero', async () => {
+    regenerateEditorialGuideline.mockResolvedValue(shapeFailure)
+
+    await run()
+
+    const reason = rows[0].failure_reason ?? ''
+    expect(reason).not.toContain('missing 0')
+    expect(reason).toContain('2 field(s) in the wrong shape')
+    expect(reason).toContain('section_20.products')
+    expect(reason).toContain('expected fact_list, got array<malformed-fact>')
+  })
+
+  it('does not mention missing fields when none are missing', async () => {
+    regenerateEditorialGuideline.mockResolvedValue(shapeFailure)
+
+    await run()
+
+    expect(rows[0].failure_reason ?? '').not.toMatch(/missing/i)
+  })
+
+  it('still names missing fields when that is the failure', async () => {
+    regenerateEditorialGuideline.mockResolvedValue({
+      status: 'validation_error',
+      missing: ['section_15.red_lines', 'section_9.correction_policy'],
+      extra: [],
+      typeMismatches: [],
+    })
+
+    await run()
+
+    const reason = rows[0].failure_reason ?? ''
+    expect(reason).toContain('missing 2 required field(s)')
+    expect(reason).toContain('section_15.red_lines')
+    expect(reason).not.toMatch(/wrong shape/i)
+  })
+
+  it('reports both counts when the payload fails on both', async () => {
+    regenerateEditorialGuideline.mockResolvedValue({
+      status: 'validation_error',
+      missing: ['section_15.red_lines'],
+      extra: [],
+      typeMismatches: [
+        { key: 'section_20.history', expected: 'fact_list', got: 'array<malformed-fact>' },
+      ],
+    })
+
+    await run()
+
+    const reason = rows[0].failure_reason ?? ''
+    expect(reason).toContain('missing 1 required field(s)')
+    expect(reason).toContain('1 field(s) in the wrong shape')
+  })
+
+  it('samples a long list so the message survives the 500-character cap', async () => {
+    // `closeRegenRunAndClaimRerun` truncates at 500. A message cut mid-key identifies nothing, so
+    // the text names a few fields and counts the rest rather than listing all of them.
+    regenerateEditorialGuideline.mockResolvedValue({
+      status: 'validation_error',
+      missing: [],
+      extra: [],
+      typeMismatches: Array.from({ length: 12 }, (_, i) => ({
+        key: `section_20.field_with_a_deliberately_long_name_${i}`,
+        expected: 'fact_list',
+        got: 'array<malformed-fact>',
+      })),
+    })
+
+    await run()
+
+    const reason = rows[0].failure_reason ?? ''
+    expect(reason.length).toBeLessThanOrEqual(500)
+    expect(reason).toContain('12 field(s) in the wrong shape')
+    expect(reason).toContain('and 9 more')
+  })
+})
