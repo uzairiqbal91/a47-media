@@ -482,6 +482,47 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     vi.useRealTimers()
   })
 
+  /**
+   * ENG-427 review round 8, finding 3 — a corrupt manifest must count as MISSING.
+   *
+   * `bmp-js/index.js`, `is-url/index.js` and `tesseract.js-core/index.js` all exist, so falling
+   * through to the default entry on an unreadable manifest reported a broken install as healthy:
+   * preflight passed, thread spawned, and the worker's own require died on the corrupt file — the
+   * uncatchable shape the guard exists to prevent. A truncated `package.json` is exactly the
+   * partial artefact per-file tracing produces.
+   */
+  it('treats an unreadable package manifest as missing, not as a default entry', async () => {
+    readFileSync.mockImplementation((path: string) => {
+      if (String(path).endsWith('bmp-js/package.json')) return '{"name": "bmp-js", trunc'
+      return '{}'
+    })
+    existsSync.mockImplementation((path: string) => !String(path).endsWith('tesseract.js/node_modules'))
+    const session = createLazyCarouselOcrSession()
+
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/bmp-js/)
+    expect(createWorker).not.toHaveBeenCalled()
+  })
+
+  /**
+   * ENG-427 review round 8, finding 7 — a terminated session stays terminated. `recognize()` after
+   * `terminate()` used to pass the dead check, re-run the preflight, and spawn a brand-new worker
+   * that nothing would ever shut down.
+   */
+  it('does not spawn a new worker after the session has been terminated', async () => {
+    existsSync.mockReturnValue(true)
+    const { terminate } = healthyWorker()
+    const session = createLazyCarouselOcrSession()
+
+    await session.worker.recognize({} as never, {}, {})
+    await session.terminate()
+    expect(terminate).toHaveBeenCalledTimes(1)
+
+    await expect(session.worker.recognize({} as never, {}, {}))
+      .rejects.toThrow(/session was terminated/)
+    expect(createWorker).toHaveBeenCalledTimes(1)
+  })
+
   it('terminates the real worker on the healthy path', async () => {
     existsSync.mockReturnValue(true)
     const { terminate } = healthyWorker()

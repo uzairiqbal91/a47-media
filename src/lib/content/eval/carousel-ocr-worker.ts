@@ -25,9 +25,17 @@ export interface LazyCarouselOcrSession {
  *
  * There are THREE such awaits, and each needs its own bound:
  *   - startup   — `createWorker()` never settling.
- *   - recognize — `getCore.js` requires its `tesseract.js-core` variant LAZILY, by a runtime-computed
- *                 name, during the first recognize. A missing variant kills the thread AFTER startup,
- *                 so a startup-only timeout leaves the main carousel path unbounded.
+ *   - recognize — belt and braces after startup. CORRECTION (round 8): an earlier version of this
+ *                 comment said `getCore.js` loads the core LAZILY at first recognize. That is not
+ *                 true of the installed v7 — `createWorker.js:239` chains
+ *                 `loadInternal → loadLanguageInternal → initializeInternal` and only then resolves,
+ *                 so SIMD detection, the core require, the wasm compile AND the ~15MB
+ *                 `eng.traineddata` download all happen inside the STARTUP bound. (That chain also
+ *                 ends in `.catch(() => {})`, which is a second, independent reason a failed worker
+ *                 never rejects.) It follows that 60s can be tight on a cold container with a slow
+ *                 CDN, and a healthy install that trips it loses OCR for the batch. Recorded on
+ *                 ENG-427 rather than retuned here: OCR is off in production, so nothing can hit it
+ *                 until the runtime actually ships.
  *   - terminate — the one that bit twice. Both call sites `await ocr.terminate()` from a `finally`,
  *                 so awaiting the raw worker promise there re-creates the identical hang in the exact
  *                 scenario the startup timeout exists for: give up at 60s, degrade the slide, then
@@ -270,8 +278,15 @@ function packageEntryPoints(nodeModules: string, name: string): string[] | null 
     const declared = declaredEntry(JSON.parse(readFileSync(manifest, 'utf8')))
     if (declared) main = declared
   } catch {
-    // An unreadable manifest is a broken install. Fall through to the default entry, which will not
-    // exist either, and let the caller report the package as missing.
+    // Round 8, finding 3 — a corrupt manifest is MISSING, not a default.
+    //
+    // The previous comment justified falling through by claiming the default entry "will not exist
+    // either". That is false for three of the five declared packages: `bmp-js/index.js`,
+    // `is-url/index.js` and `tesseract.js-core/index.js` all exist. So a truncated `package.json` —
+    // exactly the partial artefact per-file tracing produces — resolved to `[manifest, index.js]`,
+    // both present, the preflight returned ok, the thread spawned, and the worker's own `require`
+    // died on the corrupt manifest: the uncatchable ENG-427 shape this guard exists to prevent.
+    return null
   }
   /**
    * Round 6, finding 2 — resolve the entry the way Node does, not verbatim.
@@ -490,6 +505,12 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
     worker,
     async terminate() {
       await queue
+      // Round 8, finding 7. A `recognize()` after `terminate()` used to pass the dead check, re-run
+      // the preflight, and spawn a BRAND-NEW worker that nothing would ever shut down — a leaked
+      // handle and a fresh 60s wait, out of a session the caller believes it closed. Latent (both
+      // call sites fully await before their `finally`), but a foot-gun in a file whose whole thesis
+      // is that no path outlives its bound.
+      deadReason ??= 'OCR session was terminated'
       const pending = rawWorker
       rawWorker = null
       instance = null
