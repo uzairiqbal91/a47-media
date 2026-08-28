@@ -205,6 +205,15 @@ export type ClientWorkspaceAuditField =
   // a human waved through. Like `claim_check_override` and unlike `name`, shipping this value
   // before its migration fails CLOSED — the clearance refuses when its audit write is rejected.
   | 'guideline_gate_override'
+  // ─── New (onboarding board skip) ───
+  // Widened in lockstep with the DB CHECK extension inside the migration
+  // 20260828_01_skipped_brand_sources.sql. Records an operator deciding to build a client WITHOUT
+  // an optional brand source, so an unreadable one cannot block go-live; old_value / new_value
+  // carry the whole skipped set, which is what makes an un-skip legible as its own event.
+  // Like `name` and unlike `claim_check_override`, shipping this before its migration fails OPEN:
+  // the skip itself succeeds and only the audit row is rejected, which is the right trade for a
+  // decision whose entire purpose is to unblock someone.
+  | 'onboarding_source_skipped'
 
 export interface ClientWorkspaceAuditEvent {
   id: string

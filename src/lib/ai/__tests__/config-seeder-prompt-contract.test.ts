@@ -51,7 +51,7 @@ describe('Config Seeder output contract', () => {
   })
 
   it('tells the seeder to leave fact lists empty for the cited research pass to fill', () => {
-    expect(CONTRACT).toMatch(/fact_list.*EMPTY array|EMPTY array.*fact_list/s)
+    expect(CONTRACT).toMatch(/fact_list[^]*EMPTY array|EMPTY array[^]*fact_list/)
     // Guards the reason, not just the instruction: without it, a future editor reads "emit []" as
     // an arbitrary rule and deletes it.
     expect(CONTRACT).toContain('sourceUrl')
