@@ -245,7 +245,24 @@ function packageEntryPoints(nodeModules: string, name: string): string[] | null 
     // An unreadable manifest is a broken install. Fall through to the default entry, which will not
     // exist either, and let the caller report the package as missing.
   }
-  return [manifest, join(nodeModules, name, main)]
+  /**
+   * Round 6, finding 2 — resolve the entry the way Node does, not verbatim.
+   *
+   * `main` need not name a file that exists as written: Node applies extension resolution
+   * (`"lib/index"` → `lib/index.js`) and directory-index resolution. Checking `existsSync(main)`
+   * alone would report a healthy install as broken the moment any of these packages moved to an
+   * extensionless `main`, and disable OCR permanently with a reason pointing at the wrong thing —
+   * the same false-negative class `declaredEntry` above exists to prevent. The closure test's own
+   * resolver already did this; production disagreed with it until now.
+   */
+  const declared = join(nodeModules, name, main)
+  // Only an EXTENSIONLESS main gets the fallbacks. A main that already names a file is checked as
+  // written — inventing `index.js.js` for it would let a genuinely missing entry look present.
+  const candidates = /\.[cm]?js$|\.json$/.test(declared)
+    ? [declared]
+    : [declared, `${declared}.js`, `${declared}.json`, `${declared}.cjs`, `${declared}.mjs`, join(declared, 'index.js')]
+  const entry = candidates.find((candidate) => existsSync(candidate))
+  return [manifest, entry ?? declared]
 }
 
 function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
@@ -274,14 +291,27 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
   for (const file of WORKER_RUNTIME_FILES) {
     if (!existsSync(join(owner, file))) missing.push(file)
   }
+  /**
+   * Round 6, finding 3 — an external package's extra files must come from the root that satisfied
+   * ITS entry, not from anywhere in the chain.
+   *
+   * Checking `bmp-js/lib/encoder.js` against `chain.some(...)` independently of where `bmp-js`
+   * itself resolved re-opened, for externals, exactly the half-installed-tree hole round 4 closed
+   * for tesseract: manifest and entry under `/var/task/node_modules`, `lib/` only under a nested
+   * root, guard satisfied, thread spawned, `require('./lib/encoder')` dead with the same
+   * uncatchable MODULE_NOT_FOUND.
+   */
+  const rootFor = new Map<string, string>()
   for (const name of WORKER_RUNTIME_PACKAGES) {
-    const entries = chain.map((root) => packageEntryPoints(root, name)).find(Boolean)
-    if (!entries) { missing.push(`${name}/package.json`); continue }
-    const absent = entries.filter((file) => !existsSync(file))
+    const root = chain.find((candidate) => packageEntryPoints(candidate, name))
+    if (!root) { missing.push(`${name}/package.json`); continue }
+    rootFor.set(name, root)
+    const absent = (packageEntryPoints(root, name) ?? []).filter((file) => !existsSync(file))
     if (absent.length > 0) missing.push(`${name} (entry missing: ${absent.join(', ')})`)
   }
   for (const file of WORKER_RUNTIME_PACKAGE_FILES) {
-    if (!chain.some((root) => existsSync(join(root, file)))) missing.push(file)
+    const owningRoot = rootFor.get(file.split('/')[0])
+    if (!owningRoot || !existsSync(join(owningRoot, file))) missing.push(file)
   }
 
   return missing.length === 0
@@ -344,16 +374,45 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
    */
   let deadReason: string | null = null
   /**
-   * When this session's whole-batch OCR budget expires. Started on the first call rather than at
-   * construction, because a session is created before the analyser knows whether any slide will
-   * need recovery at all, and an unused session must not burn its budget waiting.
+   * Milliseconds this session has spent INSIDE the worker — not wall-clock since it started.
+   *
+   * Round 6, finding 1, and a regression round 5 introduced. The budget was a deadline stamped on
+   * the first call, but a session spans a whole carousel and the caller does a great deal between
+   * two OCR calls: `analyseReferenceSlide` vision (up to 2 × 90s), `createCarouselCleanPlate`
+   * falling through to image generation, media-layer recovery, two `uploadDerivedImage` calls, then
+   * a SECOND `analyseReferenceSlide` on the clean plate. One slide routinely exceeds 75s of that,
+   * none of it OCR.
+   *
+   * So on a HEALTHY run the deadline passed, `boundFor` returned 0, `withTimeout(..., 0)` rejected
+   * instantly, and the latch killed a worker that was answering perfectly well — logging
+   * `recognize exceeded 0ms`, which would send someone hunting a hang that never happened. That is
+   * strictly worse than having no budget at all, which is what `main` has.
+   *
+   * Charging only time spent inside the worker keeps the property round 5 wanted (a batch cannot
+   * spend its way past the route ceiling through repeated calls) without billing OCR for the
+   * caller's own work.
    */
-  let budgetExpiresAt: number | null = null
+  let ocrSpentMs = 0
 
-  /** How long the session may still spend, and the per-call bound clamped to it. */
-  const boundFor = (perCall: number): number => {
-    budgetExpiresAt ??= Date.now() + OCR_SESSION_BUDGET_MS
-    return Math.min(perCall, Math.max(0, budgetExpiresAt - Date.now()))
+  /** The per-call bound, clamped to whatever the session has left. */
+  const boundFor = (perCall: number): number =>
+    Math.min(perCall, Math.max(0, OCR_SESSION_BUDGET_MS - ocrSpentMs))
+
+  /** Bound a worker await, and charge what it actually costs against the session budget. */
+  const charged = async <T>(work: Promise<T>, perCall: number, label: string): Promise<T> => {
+    const remaining = boundFor(perCall)
+    if (remaining <= 0) {
+      // Named for what it is. "exceeded 0ms" describes a hang; this is a spent budget.
+      throw new OcrTimeoutError(
+        `session OCR budget of ${OCR_SESSION_BUDGET_MS}ms is exhausted (${ocrSpentMs}ms spent)`,
+      )
+    }
+    const startedAt = Date.now()
+    try {
+      return await withTimeout(work, remaining, label)
+    } finally {
+      ocrSpentMs += Date.now() - startedAt
+    }
   }
   /**
    * Round 3, finding 5. This latch used to be MODULE-scoped, so the first carousel in a warm
@@ -390,7 +449,7 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
         await created.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
         return created
       })
-      instance = withTimeout(rawWorker, boundFor(OCR_STARTUP_TIMEOUT_MS), 'tesseract worker startup')
+      instance = charged(rawWorker, OCR_STARTUP_TIMEOUT_MS, 'tesseract worker startup')
     }
     return instance
   }
@@ -402,9 +461,9 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
         const created = await getWorker()
         let result
         try {
-          result = await withTimeout(
+          result = await charged(
             created.recognize(image, options, output),
-            boundFor(OCR_RECOGNIZE_TIMEOUT_MS),
+            OCR_RECOGNIZE_TIMEOUT_MS,
             'tesseract recognize',
           )
         } catch (error) {
@@ -448,14 +507,17 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
       rawWorker = null
       instance = null
       if (!pending) return
+      // Round 6, finding 4. The terminate is attached ONCE, immediately, and the bounded wait
+      // waits on that same promise. Previously `terminate()` nulled the reference and then gave the
+      // raw promise 5s — so a worker arriving after the window (the startup-hang case, where the
+      // wrapper already gave up at 60s) was never shut down at all, leaving a live worker_threads
+      // handle. Attaching first closes it whenever it turns up, without terminating twice.
+      const closing = pending.then((created) => created.terminate()).catch(() => undefined)
       // Bounded, and it RESOLVES on timeout. Both call sites await this from a `finally`; awaiting
       // the raw promise unbounded here is the hang this file exists to remove, arriving through the
       // cleanup path instead of the work path.
-      await withTimeout(
-        pending.then((created) => created.terminate()),
-        OCR_TERMINATE_TIMEOUT_MS,
-        'tesseract worker terminate',
-      ).catch(() => undefined)
+      await withTimeout(closing, OCR_TERMINATE_TIMEOUT_MS, 'tesseract worker terminate')
+        .catch(() => undefined)
     },
   }
 }

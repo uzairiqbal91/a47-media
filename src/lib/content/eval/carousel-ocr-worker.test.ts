@@ -349,7 +349,14 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     const session = createLazyCarouselOcrSession()
     const attempt = session.worker.recognize({} as never, {}, {})
     const rejected = expect(attempt).rejects.toThrow(/recognize exceeded/)
-    await vi.advanceTimersByTimeAsync(120_001)
+    // Round 6, finding 5: pin the CONSTANT, not just "eventually". Advancing 120s kept this green
+    // through a revert to the 120s bound the docblock names as a defect (180s vision + 120s = the
+    // 300s ceiling). Assert it has NOT fired just under 45s, then that it does just over.
+    let settled = false
+    void attempt.catch(() => { settled = true })
+    await vi.advanceTimersByTimeAsync(44_900)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(200)
     await rejected
     vi.useRealTimers()
   })
@@ -444,6 +451,31 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     // 75s session budget minus the ~44s already spent leaves ~31s — NOT another full 45s.
     await vi.advanceTimersByTimeAsync(31_001)
     await rejected
+    vi.useRealTimers()
+  })
+
+  /**
+   * ENG-427 review round 6, finding 1 — the budget must charge OCR TIME, not wall-clock.
+   *
+   * Round 5 stamped a deadline on the first call. But a session spans a whole carousel, and between
+   * two OCR calls the caller runs vision, clean-plate image generation, media recovery and two
+   * uploads — routinely well past 75s, none of it OCR. On a HEALTHY run the deadline passed, the
+   * bound became 0, and the latch killed a worker that was answering fine, logging
+   * `recognize exceeded 0ms`. Strictly worse than having no budget, which is what main has.
+   */
+  it('does not penalise a session for time the CALLER spends between slides', async () => {
+    vi.useFakeTimers()
+    existsSync.mockReturnValue(true)
+    healthyWorker()
+    const session = createLazyCarouselOcrSession()
+
+    await session.worker.recognize({} as never, {}, {})
+    // The caller now does 5 minutes of vision, image generation and uploads. None of it is OCR.
+    // Fake timers stay ON through the assertion: switching back rewinds `Date.now()` behind the
+    // faked clock, which silently hides a wall-clock budget from this test entirely.
+    await vi.advanceTimersByTimeAsync(300_000)
+
+    await expect(session.worker.recognize({} as never, {}, {})).resolves.toBeDefined()
     vi.useRealTimers()
   })
 
