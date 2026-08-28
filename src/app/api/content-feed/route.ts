@@ -17,6 +17,7 @@ import {
   REQUIREMENTS_FLAGGED_FILTER,
 } from '@/lib/content/article-requirements-flag'
 import { guidelineCheckNeverRan } from '@/lib/content/guideline-verdict'
+import { resolveFeedThumbnailUrl } from '@/lib/content/feed-image-status'
 
 export const maxDuration = 30
 
@@ -369,14 +370,14 @@ export async function GET(req: NextRequest) {
     const infographic = item.infographic_image as
       | { image_url?: string; status?: string; caption?: string | null; error?: string | null }
       | null
-    const genUrls = (item.generated_image_urls as string[] | null) ?? []
-    const hero = item.hero_image as { status?: string; image_url?: string } | null
-    const thumbnailUrl =
-      infographic?.image_url ||
-      genUrls[0] ||
-      (hero?.status === 'completed' ? hero?.image_url : null) ||
-      news?.image_scrape_url ||
-      null
+    // SHARED with the image-status poll (ENG-429). The two derived this independently and had
+    // already drifted apart, while the poll's own docblock claimed they could not disagree.
+    const thumbnailUrl = resolveFeedThumbnailUrl({
+      generatedImageUrls: item.generated_image_urls,
+      infographicImage: item.infographic_image,
+      heroImage: item.hero_image,
+      sourceImageUrl: news?.image_scrape_url ?? null,
+    })
 
     const content = item.content as { title?: string; kind?: string } | null
     const convId = (run as { conversation_id?: string | null } | null)?.conversation_id ?? null
