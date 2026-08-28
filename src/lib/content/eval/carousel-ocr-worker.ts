@@ -338,10 +338,11 @@ function incompleteRuntimeReason(missing: readonly string[]): string {
   return `OCR runtime incomplete (${missing.length} missing): ${missing.slice(0, 2).join(', ')}`
 }
 
-function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
+function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string; detail: string } {
   const chain = nodeModulesChain()
   if (chain.length === 0) {
-    return { ok: false, reason: capReason('no node_modules directory above the working directory') }
+    const full = 'no node_modules directory above the working directory'
+    return { ok: false, reason: capReason(full), detail: full }
   }
   /**
    * Round 4, finding 2 — the package's own files must all come from ONE root.
@@ -354,7 +355,8 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
    */
   const owner = chain.find((root) => existsSync(join(root, 'tesseract.js', 'package.json')))
   if (!owner) {
-    return { ok: false, reason: capReason('tesseract.js is not installed in any node_modules on the search path') }
+    const full = 'tesseract.js is not installed in any node_modules on the search path'
+    return { ok: false, reason: capReason(full), detail: full }
   }
 
   const missing: string[] = []
@@ -394,6 +396,11 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
     : {
         ok: false,
         reason: capReason(incompleteRuntimeReason(missing)),
+        // The FULL list, for the log. Capping before logging threw away the names that made the
+        // original ENG-427 diagnosis possible: `console.warn` has no 120-char budget, and a future
+        // trace dropping 20 files would otherwise record two of them and lose the other eighteen
+        // from every sink. The cap exists for the warning FIELD, not for the operator.
+        detail: `OCR runtime incomplete (${missing.length} missing): ${missing.join(', ')}`,
       }
 }
 
@@ -464,7 +471,7 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
     if (!runtime.ok) {
       if (!loggedUnavailable) {
         loggedUnavailable = true
-        console.warn('[carousel-ocr] OCR recovery disabled —', runtime.reason)
+        console.warn('[carousel-ocr] OCR recovery disabled —', runtime.detail)
       }
       // Rejected, never thrown synchronously: every caller awaits this, and the analyser's own
       // catch turns a rejection into "no OCR components" without failing the slide.

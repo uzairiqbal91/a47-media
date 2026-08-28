@@ -170,11 +170,15 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     })
     const session = createLazyCarouselOcrSession()
 
-    // The basename, not the full path: the reason is capped at 100 chars (it rides a 120-char
-    // warning field), so package entries are reported as `<pkg> (entry missing: <basename>)`. What
-    // must survive is that THIS file's absence is detected and identifiable.
-    const identifier = missing.split('/').pop()!
-    await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow(identifier)
+    // Full relative path, except for the ONE case that legitimately reports a basename.
+    //
+    // Review of the hotfix caught this relaxed for all fourteen rows when only one needed it,
+    // leaving the four `*/package.json` cases asserting the literal string "package.json" — which
+    // cannot tell which package was reported and would pass on a mis-attribution. Only
+    // `regenerator-runtime/runtime.js` resolves through the entry-point branch (its `main` IS
+    // `runtime.js`), and that branch basenames deliberately to protect the character budget.
+    const expected = missing === 'regenerator-runtime/runtime.js' ? 'regenerator-runtime' : missing
+    await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow(expected)
     expect(createWorker).not.toHaveBeenCalled()
   })
 

@@ -4,6 +4,7 @@ import { compileCarouselReferenceLayouts } from '@/lib/content/compile-carousel-
 import type { ReferenceCarouselAnalysis } from '@/lib/content/eval/carousel-reference-analysis'
 import {
   DEFAULT_CAROUSEL_STYLE_PROFILE,
+  carouselStyleProfileSchema,
   resolveCarouselSlideTextSlots,
 } from '@/lib/content/carousel-style-profile'
 
