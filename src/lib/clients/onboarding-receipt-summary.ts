@@ -36,12 +36,13 @@ export async function buildReceiptSummary(
   client: SupabaseClient,
   workspaceId: string,
 ): Promise<ReceiptSummaryItem[]> {
-  const [workspace, masterLens, guideline, interview, compliance] = await Promise.all([
+  const [workspace, masterLens, guideline, interview, compliance, websiteRun] = await Promise.all([
     readWorkspace(client, workspaceId),
     getCurrentLensVersion(client, { workspaceId, lensType: 'master' }).catch(() => null),
     getCurrentGuidelineVersion(client, { workspaceId }).catch(() => null),
     getCurrentInterview(client, workspaceId).catch(() => null),
     loadComplianceConfig(client, workspaceId).catch(() => null),
+    readLatestWebsiteRun(client, workspaceId).catch(() => null),
   ])
 
   const items: ReceiptSummaryItem[] = []
@@ -74,9 +75,7 @@ export async function buildReceiptSummary(
 
   items.push({
     label: 'Their website',
-    value: workspace?.website_url
-      ? `${workspace.website_url} — read for colours, typefaces and logo.`
-      : 'None given. Nothing was read.',
+    value: summariseWebsite(workspace, websiteRun),
   })
 
   items.push({
@@ -105,6 +104,7 @@ interface WorkspaceRow {
   content_language: string | null
   content_languages: string[] | null
   website_url: string | null
+  skipped_brand_sources: string[] | null
 }
 
 async function readWorkspace(
@@ -113,27 +113,128 @@ async function readWorkspace(
 ): Promise<WorkspaceRow | null> {
   const { data } = await client
     .from('client_workspaces')
-    .select('content_language, content_languages, website_url')
+    .select('content_language, content_languages, website_url, skipped_brand_sources')
     .eq('id', workspaceId)
     .maybeSingle()
   return (data as WorkspaceRow | null) ?? null
 }
 
+async function readLatestWebsiteRun(
+  client: SupabaseClient,
+  workspaceId: string,
+): Promise<{ status: string } | null> {
+  const { data, error } = await client
+    .from('brand_kit_ingest_runs')
+    .select('status')
+    .eq('client_workspace_id', workspaceId)
+    .eq('source_type', 'website')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+
+  if (error) throw new Error(`brand_kit_ingest_runs read failed: ${error.message}`)
+  return (data as { status: string } | null) ?? null
+}
+
 /**
- * The first meaningful sentence of the voice guide.
+ * Whether their website was actually read — asked of the RUN, not of the column.
+ *
+ * This line used to say "<url> — read for colours, typefaces and logo." whenever a URL was on file,
+ * which asserted a read from the mere presence of an address. It was wrong in three ordinary
+ * states: a read that failed, a read nothing ever started, and a source the operator skipped. The
+ * client whose LinkedIn URL could not be fetched at all got a receipt telling them we had read
+ * their colours and typefaces off it.
+ *
+ * The receipt is the last screen before someone repeats these lines to the client out loud, so a
+ * line here that overstates what we did is the most expensive kind of wrong in this codebase.
+ */
+function summariseWebsite(
+  workspace: WorkspaceRow | null,
+  run: { status: string } | null,
+): string {
+  const url = workspace?.website_url?.trim()
+  if (!url) return 'None given. Nothing was read.'
+
+  if ((workspace?.skipped_brand_sources ?? []).includes('website')) {
+    return `${url} — skipped, so nothing was read from it.`
+  }
+  // `partial` is a finished read that copied some images and not others; the colours and typefaces
+  // it exists for are already stored. The board treats it as done for the same reason.
+  if (run?.status === 'completed' || run?.status === 'partial') {
+    return `${url} — read for colours, typefaces and logo.`
+  }
+  if (run?.status === 'failed') {
+    return `${url} — we could not read it, so nothing was taken from it.`
+  }
+  if (run) return `${url} — still being read.`
+  return `${url} — on file, but nothing has read it yet.`
+}
+
+/**
+ * The one sentence that says what this client's voice IS.
  *
  * Not a word count and not a version: an operator reading "1,842 words, version 3" learns nothing
- * they could repeat to the client. The opening sentence of the Brand Voice section is what the
- * document actually SAYS, which is the thing worth checking at a glance.
+ * they could repeat to the client. What the document SAYS is the thing worth checking at a glance.
+ *
+ * ─── What this used to render ───
+ *
+ * "the first line that is not a heading and does not start with `*`". Every Master Lens this
+ * generator has ever produced opens with a `> **Card Summary**` blockquote, so that predicate
+ * matched the words "Card Summary" — for EVERY client, on every receipt, since the receipt shipped.
+ * Ten of ten stored lenses were checked; ten of ten rendered it.
+ *
+ * The card is not noise to be skipped past, though. It carries a `**Summary:**` field written for
+ * exactly this purpose — one sentence describing the voice — and all ten stored lenses have one. So
+ * the card is READ rather than stepped over, and the fallback below is what handles a lens that
+ * does not have one.
  */
 function summariseVoice(markdown: string | null): string {
   if (!markdown) return 'Built, but we could not read it back.'
-  const firstProse = markdown
-    .split('\n')
-    .map((line) => line.trim())
-    .find((line) => line.length > 0 && !line.startsWith('#') && !line.startsWith('*'))
-  if (!firstProse) return 'Built.'
-  return firstProse.length > 220 ? `${firstProse.slice(0, 217)}…` : firstProse
+
+  const summaryField = markdown.match(/\*\*Summary:?\*\*:?\s*(.+)/i)?.[1]
+  const chosen = clean(summaryField ?? '') || firstProseLine(markdown)
+  if (!chosen) return 'Built.'
+  return chosen.length > 220 ? `${chosen.slice(0, 217)}…` : chosen
+}
+
+/**
+ * The first line carrying actual prose, with its markdown taken off.
+ *
+ * Blockquote markers and list bullets are stripped BEFORE the line is judged, because the old
+ * predicate's whole failure was judging `> **Card Summary**` on its first character. A line that is
+ * only a label — "Card Summary", "Tone:" with nothing after it — is not prose and is skipped.
+ */
+function firstProseLine(markdown: string): string | null {
+  for (const raw of markdown.split('\n')) {
+    const line = clean(raw)
+    if (!line) continue
+    // A bare label, with or without its colon. Never a sentence to show a client.
+    if (/^[\w &'-]{1,40}:?$/.test(line) && !line.includes('.')) continue
+    return line
+  }
+  return null
+}
+
+/**
+ * Strip the markdown a receipt must never show: blockquote markers, list bullets, headings,
+ * emphasis, inline code, and link syntax (keeping the link's text).
+ */
+function clean(raw: string): string {
+  let line = raw.trim()
+  if (/^(\||---|===|<!--)/.test(line)) return ''
+  // Repeated because a nested quote or a bullet inside a quote is one line with two markers.
+  let previous: string
+  do {
+    previous = line
+    line = line.replace(/^>+\s*/, '').replace(/^[-*+]\s+/, '').replace(/^\d+[.)]\s+/, '').trim()
+  } while (line !== previous)
+  if (line.startsWith('#')) return ''
+  return line
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/`([^`]*)`/g, '$1')
+    .trim()
 }
 
 /**
