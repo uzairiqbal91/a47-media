@@ -79,7 +79,7 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     const session = createLazyCarouselOcrSession()
 
     await expect(session.worker.recognize({} as never, {}, {}))
-      .rejects.toThrow(/no node_modules directory above/)
+      .rejects.toThrow(/no node_modules directory above the working directory/)
     // The load-bearing assertion. A thread whose entry does not exist fires an `'error'` event we
     // cannot attach a listener to, and an unhandled one takes the invocation down — so the fix is
     // to never start it, not to catch it afterwards.
@@ -96,14 +96,44 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     })
     const session = createLazyCarouselOcrSession()
     await expect(session.worker.recognize({} as never, {}, {}))
-      .rejects.toThrow(/worker runtime incomplete[\s\S]*worker-script/)
+      .rejects.toThrow(/OCR runtime incomplete \(\d+ missing\)/)
+  })
+
+  /**
+   * ENG-427 hotfix, prod 2026-08-28 — the reason must fit the warning field that carries it.
+   *
+   * The degrade path writes `ocr_recovery_failed:<reason>` into `vision.warnings`, which
+   * `carousel-style-profile.ts:407` types as `z.string().max(120)`. The first version of this
+   * reason enumerated every missing runtime file — several hundred characters — so Zod rejected the
+   * whole `referenceSequence` and the carousel FAILED. Two production runs died that way at 03:29
+   * and 03:34 before it was caught. A diagnostic must never be able to fail the thing it explains.
+   *
+   * Worst case is asserted, not a typical one: nothing present, so every entry is missing.
+   */
+  it.each([
+    ['nothing installed', (p: string) => p.endsWith('node_modules')],
+    ['package present, runtime files missing',
+      (p: string) => p.endsWith('node_modules') || p.endsWith('tesseract.js/package.json')],
+    ['no node_modules at all', () => false],
+  ])('keeps its reason inside the warning field that carries it — %s', async (_case, predicate) => {
+    existsSync.mockImplementation((path: string) => predicate(String(path)))
+    const session = createLazyCarouselOcrSession()
+
+    const reason = await session.worker.recognize({} as never, {}, {}).then(
+      () => '',
+      (error: Error) => error.message,
+    )
+    // Every branch, not just the verbose-looking one. The `process.cwd()` interpolation that broke
+    // production lived in a branch nobody thought of as long — 184 characters in a worktree.
+    expect(reason.length).toBeGreaterThan(0)
+    expect(`ocr_recovery_failed:${reason}`.length).toBeLessThanOrEqual(120)
   })
 
   it('reports the search itself when there is no node_modules at all', async () => {
     existsSync.mockReturnValue(false)
     const session = createLazyCarouselOcrSession()
     await expect(session.worker.recognize({} as never, {}, {}))
-      .rejects.toThrow(/no node_modules directory above/)
+      .rejects.toThrow(/no node_modules directory above the working directory/)
   })
 
   /**
@@ -140,7 +170,15 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     })
     const session = createLazyCarouselOcrSession()
 
-    await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow(missing)
+    // Full relative path, except for the ONE case that legitimately reports a basename.
+    //
+    // Review of the hotfix caught this relaxed for all fourteen rows when only one needed it,
+    // leaving the four `*/package.json` cases asserting the literal string "package.json" — which
+    // cannot tell which package was reported and would pass on a mis-attribution. Only
+    // `regenerator-runtime/runtime.js` resolves through the entry-point branch (its `main` IS
+    // `runtime.js`), and that branch basenames deliberately to protect the character budget.
+    const expected = missing === 'regenerator-runtime/runtime.js' ? 'regenerator-runtime' : missing
+    await expect(session.worker.recognize({} as never, {}, {})).rejects.toThrow(expected)
     expect(createWorker).not.toHaveBeenCalled()
   })
 
