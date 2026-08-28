@@ -47,22 +47,23 @@ const OCR_RECOGNIZE_TIMEOUT_MS = 45_000
 const OCR_TERMINATE_TIMEOUT_MS = 5_000
 
 /**
- * A single wall-clock budget for ALL of a session's OCR work — round 5, finding 4.
+ * There is deliberately NO session-wide OCR budget — rounds 5, 6 and 7 together.
  *
- * Per-call bounds do not compose. The round-4 arithmetic ("180s vision + 45s recognize fits in
- * 300s") counted one recognize and no startup, but both call sites analyse two slides per batch
- * while OCR is serialised, so the real worst case was 180s vision + 60s startup + 45s + 45s = 330s
- * — past the `maxDuration = 300` on the style-analysis route, with the function killed before any
- * timeout could convert the hang into a degrade. The `deadReason` latch does not help: it only
- * fires once a call has ALREADY timed out, so a slow-but-successful first slide followed by a
- * hanging second is unlatched and unbudgeted.
+ * Round 5 added one to stop per-call bounds summing past the route ceiling. It was wrong twice
+ * over. Round 6: it measured wall-clock, so the caller's own vision and image-generation work
+ * between slides exhausted it and killed a HEALTHY worker. Round 7: even charging OCR time only, a
+ * session is not a batch — `prepare-carousel-editable-export` creates ONE session outside its slide
+ * loop, so the cap applied to a whole carousel and a long one would hit it mid-run. A healthy call
+ * arriving near the limit then got a sub-second bound, rejected as `OcrTimeoutError`, and the latch
+ * treated that as "the worker stopped answering" — disabling OCR for every remaining slide under
+ * the log line `recognize exceeded 1200ms`, which is hang-shaped and untrue.
  *
- * So the session gets one budget covering startup and every recognize together, and each individual
- * await is bounded by whichever is smaller. 75s leaves ~45s of headroom under the ceiling after the
- * worst-case vision spend, and OCR is a recovery pass — if it cannot finish a batch inside that, the
- * carousel is better off without it.
+ * It was also unnecessary. `deadReason` latches on the FIRST timeout, so a session can spend at
+ * most one bound hanging: either startup times out at 60s (and the rejected `instance` fails every
+ * later call instantly) or one recognize times out at 45s and condemns the session. The worst case
+ * is ~60s regardless of slide count, which fits under the 300s route ceiling alongside the 180s
+ * vision worst case. A cap on top of that bought nothing and cost a working feature.
  */
-const OCR_SESSION_BUDGET_MS = 75_000
 
 /** How far up from the working directory to look for a `node_modules`. */
 const NODE_MODULES_SEARCH_DEPTH = 6
@@ -87,7 +88,28 @@ const NODE_MODULES_SEARCH_DEPTH = 6
  */
 const WORKER_RUNTIME_FILES = [
   'tesseract.js/package.json',
+  // Round 7, finding 4 — the MAIN-THREAD closure, which `import('tesseract.js')` needs before any
+  // worker is spawned. It was unguarded: the list carried `package.json` and `src/index.js` and
+  // nothing they load. Same tracing failure class as ENG-427, and although the resulting rejection
+  // IS handled (so it degrades rather than hangs), it degrades with a raw MODULE_NOT_FOUND and no
+  // `[carousel-ocr] OCR recovery disabled` line — defeating the diagnosability this guard is for.
+  // The closure test walks from this entry as well as the worker's now.
   'tesseract.js/src/index.js',
+  'tesseract.js/src/Tesseract.js',
+  'tesseract.js/src/createJob.js',
+  'tesseract.js/src/createScheduler.js',
+  'tesseract.js/src/createWorker.js',
+  'tesseract.js/src/constants/defaultOptions.js',
+  'tesseract.js/src/constants/languages.js',
+  'tesseract.js/src/utils/getId.js',
+  'tesseract.js/src/utils/resolvePaths.js',
+  'tesseract.js/src/worker/node/index.js',
+  'tesseract.js/src/worker/node/defaultOptions.js',
+  'tesseract.js/src/worker/node/loadImage.js',
+  'tesseract.js/src/worker/node/onMessage.js',
+  'tesseract.js/src/worker/node/send.js',
+  'tesseract.js/src/worker/node/spawnWorker.js',
+  'tesseract.js/src/worker/node/terminateWorker.js',
   'tesseract.js/src/constants/OEM.js',
   'tesseract.js/src/constants/PSM.js',
   'tesseract.js/src/constants/imageType.js',
@@ -220,9 +242,15 @@ function nodeModulesChain(): string[] {
  */
 function declaredEntry(manifest: Record<string, unknown>): string | null {
   const exported = manifest.exports
+  // The `?? exported` fallback matters: a manifest may put its conditions at the TOP level with no
+  // "." key (`exports: { require: "./dist/x.cjs" }`). Reading only `['.']` fell through to the
+  // `index.js` default, reported `entry missing`, and disabled OCR permanently on a healthy
+  // install — while the closure test's own resolver, which already had this fallback, stayed green.
+  // Round 7, finding 3: the two resolvers must not disagree about what an entry point is.
   const root = typeof exported === 'string'
     ? exported
     : (exported as Record<string, unknown> | undefined)?.['.']
+      ?? (exported as Record<string, unknown> | undefined)
   const condition = typeof root === 'string'
     ? root
     : (root as Record<string, unknown> | undefined)?.require ?? (root as Record<string, unknown> | undefined)?.default
@@ -374,47 +402,6 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
    */
   let deadReason: string | null = null
   /**
-   * Milliseconds this session has spent INSIDE the worker — not wall-clock since it started.
-   *
-   * Round 6, finding 1, and a regression round 5 introduced. The budget was a deadline stamped on
-   * the first call, but a session spans a whole carousel and the caller does a great deal between
-   * two OCR calls: `analyseReferenceSlide` vision (up to 2 × 90s), `createCarouselCleanPlate`
-   * falling through to image generation, media-layer recovery, two `uploadDerivedImage` calls, then
-   * a SECOND `analyseReferenceSlide` on the clean plate. One slide routinely exceeds 75s of that,
-   * none of it OCR.
-   *
-   * So on a HEALTHY run the deadline passed, `boundFor` returned 0, `withTimeout(..., 0)` rejected
-   * instantly, and the latch killed a worker that was answering perfectly well — logging
-   * `recognize exceeded 0ms`, which would send someone hunting a hang that never happened. That is
-   * strictly worse than having no budget at all, which is what `main` has.
-   *
-   * Charging only time spent inside the worker keeps the property round 5 wanted (a batch cannot
-   * spend its way past the route ceiling through repeated calls) without billing OCR for the
-   * caller's own work.
-   */
-  let ocrSpentMs = 0
-
-  /** The per-call bound, clamped to whatever the session has left. */
-  const boundFor = (perCall: number): number =>
-    Math.min(perCall, Math.max(0, OCR_SESSION_BUDGET_MS - ocrSpentMs))
-
-  /** Bound a worker await, and charge what it actually costs against the session budget. */
-  const charged = async <T>(work: Promise<T>, perCall: number, label: string): Promise<T> => {
-    const remaining = boundFor(perCall)
-    if (remaining <= 0) {
-      // Named for what it is. "exceeded 0ms" describes a hang; this is a spent budget.
-      throw new OcrTimeoutError(
-        `session OCR budget of ${OCR_SESSION_BUDGET_MS}ms is exhausted (${ocrSpentMs}ms spent)`,
-      )
-    }
-    const startedAt = Date.now()
-    try {
-      return await withTimeout(work, remaining, label)
-    } finally {
-      ocrSpentMs += Date.now() - startedAt
-    }
-  }
-  /**
    * Round 3, finding 5. This latch used to be MODULE-scoped, so the first carousel in a warm
    * container logged and every later degraded run in that container was silent — a packaging
    * regression then looks like "OCR simply isn't in the logs". Per session: one line per batch,
@@ -449,7 +436,7 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
         await created.setParameters({ tessedit_pageseg_mode: PSM.AUTO })
         return created
       })
-      instance = charged(rawWorker, OCR_STARTUP_TIMEOUT_MS, 'tesseract worker startup')
+      instance = withTimeout(rawWorker, OCR_STARTUP_TIMEOUT_MS, 'tesseract worker startup')
     }
     return instance
   }
@@ -461,7 +448,7 @@ export function createLazyCarouselOcrSession(): LazyCarouselOcrSession {
         const created = await getWorker()
         let result
         try {
-          result = await charged(
+          result = await withTimeout(
             created.recognize(image, options, output),
             OCR_RECOGNIZE_TIMEOUT_MS,
             'tesseract recognize',

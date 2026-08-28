@@ -153,11 +153,16 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
    * declares only `main`, so the fix is unfalsifiable against the real tree — the manifest is
    * supplied here instead, which is where the behaviour IS observable.
    */
-  it('resolves a package entry from exports when the manifest has no main', async () => {
+  it.each([
+    ['a "." subpath', { exports: { '.': { require: { default: './lib/cjs/bmp.cjs' } } } }],
+    // Round 7, finding 3 — conditions at the TOP level with no "." key. Reading only `['.']` fell
+    // through to the `index.js` default and reported a healthy install as broken, while the closure
+    // test's resolver (which had the fallback) stayed green. The two must not disagree.
+    ['top-level conditions', { exports: { require: './lib/cjs/bmp.cjs' } }],
+    ['a bare exports string', { exports: './lib/cjs/bmp.cjs' }],
+  ])('resolves a package entry from exports declared as %s', async (_shape, manifest) => {
     readFileSync.mockImplementation((path: string) => {
-      if (String(path).endsWith('bmp-js/package.json')) {
-        return JSON.stringify({ exports: { '.': { require: { default: './lib/cjs/bmp.cjs' } } } })
-      }
+      if (String(path).endsWith('bmp-js/package.json')) return JSON.stringify(manifest)
       return '{}'
     })
     existsSync.mockImplementation((path: string) => {
@@ -417,24 +422,20 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
   })
 
   /**
-   * ENG-427 review round 5, finding 4 — per-call bounds do not compose.
+   * ENG-427 round 7 — what bounds a session's total OCR cost is the LATCH, not a budget.
    *
-   * Both call sites analyse two slides per batch while OCR is serialised, so the worst case was
-   * 60s startup + 45s + 45s on top of the vision spend: past the route's 300s ceiling, with the
-   * function killed before any timeout could turn the hang into a degrade. The `deadReason` latch
-   * does not cover it, because a slow-but-SUCCESSFUL first slide never trips a timeout.
+   * Rounds 5 and 6 tried a session-wide budget and it was wrong twice: it measured the caller's
+   * work, then (charging OCR time only) it still applied a whole-carousel cap that a long carousel
+   * hit mid-run, handing a healthy call a sub-second bound and condemning the worker over it.
    *
-   * Here slide 1 answers at 44s — inside its own bound, and legitimately — and slide 2 then hangs.
-   * Slide 2's bound must be what is LEFT of the session budget, not another full 45s.
+   * The latch already gives the property the budget was reaching for. The FIRST timeout kills the
+   * session, so no matter how many slides follow, a session can spend at most one bound hanging —
+   * asserted here across ten slides, which under a per-call bound alone would be ten timeouts.
    */
-  it('bounds the whole batch, not each call, when a slow slide precedes a hanging one', async () => {
+  it('spends at most ONE timeout no matter how many slides follow', async () => {
     vi.useFakeTimers()
     existsSync.mockReturnValue(true)
-    const recognize = vi.fn()
-      .mockImplementationOnce(() => new Promise((resolve) => {
-        setTimeout(() => resolve({ data: { blocks: null } }), 44_000)
-      }))
-      .mockImplementationOnce(() => new Promise(() => {}))
+    const recognize = vi.fn(() => new Promise(() => {}))
     createWorker.mockResolvedValue({
       setParameters: vi.fn(async () => {}),
       recognize,
@@ -442,16 +443,18 @@ describe('carousel OCR worker — the runtime preflight (ENG-427)', () => {
     })
 
     const session = createLazyCarouselOcrSession()
-    const slideOne = session.worker.recognize({} as never, {}, {})
-    await vi.advanceTimersByTimeAsync(44_001)
-    await expect(slideOne).resolves.toBeDefined()
-
-    const slideTwo = session.worker.recognize({} as never, {}, {})
-    const rejected = expect(slideTwo).rejects.toThrow(/recognize exceeded/)
-    // 75s session budget minus the ~44s already spent leaves ~31s — NOT another full 45s.
-    await vi.advanceTimersByTimeAsync(31_001)
+    const first = session.worker.recognize({} as never, {}, {})
+    const rejected = expect(first).rejects.toThrow(/recognize exceeded/)
+    await vi.advanceTimersByTimeAsync(45_001)
     await rejected
     vi.useRealTimers()
+
+    // Nine more slides. Every one fails immediately, and none reaches the worker.
+    for (let slide = 0; slide < 9; slide += 1) {
+      await expect(session.worker.recognize({} as never, {}, {}))
+        .rejects.toThrow(/OCR disabled for the rest of this batch/)
+    }
+    expect(recognize).toHaveBeenCalledTimes(1)
   })
 
   /**

@@ -30,6 +30,13 @@ function nodeModulesChain(): string[] {
 const CHAIN = nodeModulesChain()
 const NODE_MODULES = CHAIN.find((root) => existsSync(join(root, 'tesseract.js')))!
 const ENTRY = join(NODE_MODULES, 'tesseract.js/src/worker-script/node/index.js')
+/**
+ * The MAIN-THREAD entry, walked alongside the worker's — round 7, finding 4.
+ * `import('tesseract.js')` loads this closure before any worker exists, and it was unguarded: a
+ * trace dropping `createWorker.js` or `worker/node/spawnWorker.js` left the preflight saying ok
+ * while the load failed with a raw MODULE_NOT_FOUND and no diagnosable reason.
+ */
+const MAIN_ENTRY = join(NODE_MODULES, 'tesseract.js/src/index.js')
 
 /** True when `file` resolves anywhere the runtime would look. */
 const installedSomewhere = (file: string) => CHAIN.some((root) => existsSync(join(root, file)))
@@ -185,7 +192,7 @@ describe('the OCR preflight covers the whole worker require closure', () => {
   })
 
   it('declares every file the worker loads', () => {
-    const { files } = requireClosure(ENTRY)
+    const files = new Set([...requireClosure(ENTRY).files, ...requireClosure(MAIN_ENTRY).files])
     const undeclared = [...files].filter((absolute) => {
       // A file counts as covered three ways: named outright, named as an in-package extra, or it IS
       // the entry point of a package the module checks manifest-and-entry for.
@@ -197,7 +204,10 @@ describe('the OCR preflight covers the whole worker require closure', () => {
   })
 
   it('declares every external package the worker loads', () => {
-    const { packages } = requireClosure(ENTRY)
+    const packages = new Set([
+      ...requireClosure(ENTRY).packages,
+      ...requireClosure(MAIN_ENTRY).packages,
+    ])
     const undeclared = [...packages]
       .filter((pkg) => !pkg.startsWith(RUNTIME_CHOSEN_PREFIX))
       .filter((pkg) => {
