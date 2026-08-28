@@ -54,6 +54,18 @@ _ENG-404, applied to prod 2026-08-25:_
 - `migrations/20260825_rulebook_MY-SC.sql` — Malaysia · Securities Commission. Applied **and approved by Andre Teow** the same day; live in the operator dropdown.
 - `migrations/20260825_rulebook_MY-BNM.sql` — Malaysia · Bank Negara Malaysia. Applied **and approved by Andre Teow** the same day. 1 ruleset, 1 required disclaimer, 16 prohibited phrases.
 
+_ENG-439, applied to prod 2026-08-29 — a live defect repair, not a feature gate:_
+
+- `PREPARED_20260829_workspace_content_stats_rejected_count.sql` →
+  `migrations/20260829_01_workspace_content_stats_rejected_count.sql` — the fifth counter column.
+  `update_workspace_content_stats()` derives its target as `<status> || '_count'`, the CHECK admits
+  `rejected`, and this table had only four columns — so **every rejection since the table was
+  created raised 42703 inside an AFTER trigger and aborted the transaction.** Prod at apply time:
+  2,064 content_outputs across four statuses, **zero rejected, zero rejection_reason, ever**.
+  Backfill was a no-op by measurement and could only ever have been one. Verified end to end in a
+  rolled-back transaction: pending_review_count 93 → 92, rejected_count 0 → 1, then clean.
+  Staged and applied the same day, so it never sat in the table above.
+
 _ENG-421, applied to prod 2026-08-26 — BEFORE the code that reads them:_
 
 - `migrations/20260826_01_onboarding_chain_runs.sql` — U2's chain run rows, the two partial unique
