@@ -1003,8 +1003,18 @@ export async function analyseReferenceSlide(params: {
         ocrComponents = await extractOcrTextComponents(params.buffer, params.ocrWorker)
       } catch (error) {
         ocrFailed = true
+        // TRUNCATED, and that is load-bearing. `carousel-style-profile.ts:407` types this array as
+        // `z.string().max(120)`, and this is the only warning in this file built from an arbitrary
+        // error message — every other one interpolates a number or a fixed token.
+        //
+        // ENG-427 hotfix, prod 2026-08-28. The OCR preflight's reason names every missing runtime
+        // file, which runs to several hundred characters. Before that guard existed the OCR call
+        // HUNG, so this line never ran; once it degraded properly the long reason landed here, blew
+        // the 120-char cap, and Zod rejected the whole `referenceSequence` — turning a handled
+        // degrade into a failed carousel. Two runs died this way at 03:29 and 03:34 before it was
+        // caught. A diagnostic must never be able to fail the thing it is diagnosing.
         vision.warnings.push(
-          `ocr_recovery_failed:${error instanceof Error ? error.message : String(error)}`,
+          `ocr_recovery_failed:${error instanceof Error ? error.message : String(error)}`.slice(0, 120),
         )
       }
       if (!ocrFailed) {

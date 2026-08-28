@@ -308,10 +308,40 @@ function packageEntryPoints(nodeModules: string, name: string): string[] | null 
   return [manifest, entry ?? declared]
 }
 
+/**
+ * The longest a preflight reason may be — ENG-427 hotfix, prod 2026-08-28.
+ *
+ * This string is carried into `vision.warnings` as `ocr_recovery_failed:<reason>`, and
+ * `carousel-style-profile.ts:407` types that array as `z.string().max(120)`. The first version
+ * enumerated every missing runtime file, several hundred characters, so Zod rejected the entire
+ * `referenceSequence` and the carousel FAILED — a diagnostic that killed the thing it was
+ * explaining. Two production runs died that way before it was caught.
+ *
+ * 100 leaves room for the 20-character `ocr_recovery_failed:` prefix. The consumer truncates as
+ * well; both, because a producer that relies on someone else's clamp is one refactor from breaking
+ * again, and this one has already broken once.
+ */
+const MAX_REASON_CHARS = 100
+
+/**
+ * EVERY reason goes through this. Applied at the returns rather than trusting each message to be
+ * short: the first version of the "not installed" branch interpolated `process.cwd()`, which is 184
+ * characters in a worktree — long enough to blow the cap on its own, from a branch nobody thought of
+ * as verbose. A rule enforced in one place cannot be forgotten by the next message added.
+ */
+function capReason(reason: string): string {
+  return reason.length <= MAX_REASON_CHARS ? reason : `${reason.slice(0, MAX_REASON_CHARS - 1)}…`
+}
+
+/** A reason that identifies WHICH packaging step dropped files without enumerating all of them. */
+function incompleteRuntimeReason(missing: readonly string[]): string {
+  return `OCR runtime incomplete (${missing.length} missing): ${missing.slice(0, 2).join(', ')}`
+}
+
 function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
   const chain = nodeModulesChain()
   if (chain.length === 0) {
-    return { ok: false, reason: `no node_modules directory above ${process.cwd()}` }
+    return { ok: false, reason: capReason('no node_modules directory above the working directory') }
   }
   /**
    * Round 4, finding 2 — the package's own files must all come from ONE root.
@@ -324,10 +354,7 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
    */
   const owner = chain.find((root) => existsSync(join(root, 'tesseract.js', 'package.json')))
   if (!owner) {
-    return {
-      ok: false,
-      reason: `tesseract.js is not installed in any node_modules above ${process.cwd()}`,
-    }
+    return { ok: false, reason: capReason('tesseract.js is not installed in any node_modules on the search path') }
   }
 
   const missing: string[] = []
@@ -350,7 +377,12 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
     if (!root) { missing.push(`${name}/package.json`); continue }
     rootFor.set(name, root)
     const absent = (packageEntryPoints(root, name) ?? []).filter((file) => !existsSync(file))
-    if (absent.length > 0) missing.push(`${name} (entry missing: ${absent.join(', ')})`)
+    // Basenames, not absolute paths. The reason string this feeds is capped at 100 chars (it is
+    // carried into a 120-char warning field), and `/var/task/node_modules/...` prefixes would eat
+    // the budget without saying anything the package name does not already say.
+    if (absent.length > 0) {
+      missing.push(`${name} (entry missing: ${absent.map((f) => f.split('/').pop()).join(', ')})`)
+    }
   }
   for (const file of WORKER_RUNTIME_PACKAGE_FILES) {
     const owningRoot = rootFor.get(file.split('/')[0])
@@ -361,7 +393,7 @@ function resolveWorkerRuntime(): { ok: true } | { ok: false; reason: string } {
     ? { ok: true }
     : {
         ok: false,
-        reason: `tesseract worker runtime incomplete in this deployment; missing: ${missing.join(', ')}`,
+        reason: capReason(incompleteRuntimeReason(missing)),
       }
 }
 
