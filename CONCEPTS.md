@@ -71,7 +71,21 @@ A flag written under it is a request for attention, not a refusal, and the disti
 Prose that has the structure of a finished article — markdown headings plus reader-facing length — judged by that shape alone, never by how it is labelled. The distinction matters because the label is the author's own choice: the same gate-bypassing prose has arrived in chat presented as a finished article and, a day later, as "what I found from research". A prohibition or detector that keyed on the label would be routed around by rewording; one that keys on shape is not. Short quoting — a headline, an excerpt of a saved piece, a list of source titles — does not have the shape and is not covered.
 
 ### Mission Control
-The staff cockpit that lists every client workspace whose Master Lens has reached the Definitive state, with per-workspace production stats. It is gated to Definitive clients; the broader Clients CRM lists all client workspaces regardless of lens status.
+The staff cockpit for every client workspace. Its front page is a **launchpad** for account managers: a tile per live client that opens the workspace in one tap, a one-line health check above it, four fold-away rows with counts below it (Needs you, Onboarding, Test clients, Platform alerts), and a by-the-numbers strip last. The folds sit below the tiles rather than above them — the clients are what people come for.
+
+**Live** means the workspace is unlocked — the same rule its own front door enforces — and not archived, not a personal scratch workspace, and not a Test client. It deliberately does *not* mean "Master Lens is Definitive": the two can disagree, and a Definitive-but-locked client would get a tile that bounces. The desktop sidebar's client list still uses the Definitive rule, so the two lists can differ; the broader Clients CRM lists all client workspaces regardless of either.
+
+Below 1024px it shares the dashboard's bottom tab bar, with Mission Control pinned for staff.
+
+### Test client
+A client workspace staff have flagged with a stored switch (`client_workspaces.is_test`) as not a real client — a sandbox or QA workspace. The flag, not the name, decides it: a flagged workspace leaves the Mission Control launchpad grid, the health-check counts and the by-the-numbers totals, and lives only under the Test clients fold, whatever its onboarding state. Its stuck items still reach Needs you, sorted after the real clients, because a failed run on a sandbox still needs a person.
+
+Set and cleared from the Add client and Edit client dialogs. Every flip is recorded in the client audit log — the flag makes a client vanish from where everyone looks, so it is not allowed to be silent.
+
+### Needs you
+The operator-facing name of the exception queue on Mission Control: everything across every client that is waiting on a human — content awaiting review, compliance approvals, failed runs and tasks, stuck agent work. On the launchpad it is a fold that groups its items **per client**, with a kind breakdown ("5 awaiting review · 1 failed run"), rather than listing one row per item.
+
+It counts the true total while listing a capped set, and says so when the two differ. That total spans every client including Test clients — unlike the live-client and produced numbers beside it, which exclude them — because a failed run on a sandbox still needs a person. A third state matters as much as the count: when a lane's query fails the answer is "can't count what needs you", never "nothing needs you" — a zero produced by an outage is the most reassuring sentence the page could print, and the least true.
 
 ### Cross-staff visibility
 The rule that any staff member can see, open, and act on every client workspace regardless of who created it. It is one half of the single access predicate, the other being the workspace's own creator.

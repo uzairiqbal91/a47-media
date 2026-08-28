@@ -97,7 +97,14 @@ export function ChatPanelWrapper({ workspaceId }: { workspaceId: string }) {
   return (
     <div
       ref={panelRef}
-      className={isOnChatTab ? 'relative flex-shrink-0' : 'hidden'}
+      /*
+        ENG-436 R22 — hidden below `lg` even on the chat tab, so the feed gets the whole phone
+        screen instead of sharing it with a panel that cannot be usefully resized by thumb.
+        It still MOUNTS: whether the chat should stop mounting on a phone (its conversation fetch
+        still runs) is release 2's call, and changing that here would silently alter what the page
+        loads on every phone visit.
+      */
+      className={isOnChatTab ? 'relative flex-shrink-0 hidden lg:block' : 'hidden'}
       style={isOnChatTab ? { width: `${widthPct}%` } : undefined}
     >
       <ChatPanel />

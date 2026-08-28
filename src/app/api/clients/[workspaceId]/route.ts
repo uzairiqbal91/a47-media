@@ -66,6 +66,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
     primary_beats?: unknown
     next_refresh_due?: unknown
     interview_date?: unknown
+    is_test?: unknown
   }
 
   if (typeof body.expected_version !== 'number') {
@@ -192,6 +193,20 @@ export async function PATCH(req: NextRequest, { params }: Params) {
         { status: 400 }
       )
     }
+  }
+
+  // ENG-436 — the "test client" switch. `false` is a meaningful value here (it is how staff correct
+  // a workspace the migration pre-flagged by name), so the presence check is `!== undefined` and the
+  // type check is strict: a truthy string like "yes" must 400, not coerce into a flag that removes a
+  // client from the launchpad grid and every total on the page.
+  if (body.is_test !== undefined) {
+    if (typeof body.is_test !== 'boolean') {
+      return NextResponse.json(
+        { error: 'is_test must be a boolean' },
+        { status: 400 }
+      )
+    }
+    updates.is_test = body.is_test
   }
 
   if (Object.keys(updates).length === 0) {

@@ -77,6 +77,24 @@ is now approved. That is deliberate: a replay must never silently re-approve a
 regime. Approval is the separate UPDATE at the foot of each file, and applying
 a rulebook is not approving it (KD10, KD15).
 
+_ENG-436, applied to prod 2026-08-28 — BEFORE the code that reads it:_
+
+- `PREPARED_20260828_client_workspaces_test_flag.sql` → `migrations/20260828_02_client_workspaces_test_flag.sql`
+  — U1's `client_workspaces.is_test`, the staff-set "test client" switch. Deliberately NOT added to
+  `client_workspaces_block_client_writes()` (KTD4): it is a staff display preference with no authority
+  attached, and the Add Client insert writes it under a user JWT. Backfill flagged 5 rows —
+  `andre-trungphan (test)`, `Daman Markets — QA Asad (test)`, `Daman markets 2 (test)`, `test xxxx`,
+  `xyz-2 (test)`; `Daman Markets_Amna` correctly untouched. Proven first on a local fresh replay
+  (baseline + 124 migrations + this file, REVOKE probe green), then applied and verified on prod.
+- `PREPARED_20260828_extend_audit_log_for_test_flag.sql` → `migrations/20260828_03_extend_audit_log_for_test_flag.sql`
+  — widens `client_workspace_audit_log.field` to admit `is_test`, so U2's switch flip leaves an audit
+  row instead of being dropped by the best-effort emitter. **The union was read off the LIVE
+  constraint, not copied from the previous widening migration**: prod had gained
+  `guideline_gate_override` and `onboarding_source_skipped` since 20260809, and a DROP + ADD built
+  from that older file would have revoked both — and then failed outright, because prod already holds
+  `onboarding_source_skipped` rows. Twelve values now. Proven on the local replay (all eleven prior
+  values seeded as rows first, so the ADD had to validate them) before prod.
+
 _Earlier:_
 
 - `PREPARED_20260720_drop_figma_template_tables.sql` → `migrations/20260720_drop_figma_template_tables.sql`, hand-run on prod 2026-07-20 after the plan-2026-07-20-003 retirement deployed.

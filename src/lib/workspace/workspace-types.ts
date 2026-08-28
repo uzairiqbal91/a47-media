@@ -105,6 +105,9 @@ export interface WorkspaceRow {
   // ENG-404 R16/KD9 — the client's website, owned by the Basics step. Read by the brand-kit colours
   // ingest and the company-fact research. Server-managed, like the two columns above it.
   website_url: string | null
+  // ENG-436 — the staff-set "test client" switch. NOT server-managed, unlike the three columns
+  // above: it carries no authority, so it is deliberately outside client_workspaces_block_client_writes.
+  is_test: boolean
 }
 
 // ─── API Input Types ───

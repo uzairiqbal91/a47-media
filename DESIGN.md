@@ -393,6 +393,8 @@ Internal padding < external gap (card `p-6` → `gap-8`+).
 
 **Dashboard:** `h-screen flex bg-background` → fixed ink sidebar (`z-40`, collapsed `w-20` / expanded `w-[280px]` on hover, 250ms expand / 150ms collapse, `transition-[width] duration-300`, `hidden lg:flex`) + main (`flex-1 flex-col lg:pl-20`) with sticky header (`z-30`) and content (`flex-1 overflow-y-auto px-4 lg:px-8 py-8 mobile-nav-clearance`). Sidebar active = `text-sidebar-primary` (rust); hover = `bg-sidebar-accent`; border `border-r border-sidebar-border`; **mobile = bottom tab bar (§14), not a drawer.**
 
+**Mission Control (`/mission-control/*`) and the client workspace (`/w/*`)** share one shell: a `w-[260px]` sidebar that is `hidden lg:flex`, a header at `px-4 lg:px-8`, and `<main>` with `mobile-nav-clearance`. Below `lg` they show the **same bottom tab bar as the dashboard** — one shared component, not a fork — with Mission Control pinned for staff and reading as active on `/w/*` too. Inside `/w/*` the six workspace tabs scroll sideways inside their own `overflow-x-auto` strip and the chat panel is `hidden lg:block`.
+
 Every persistent mobile element is `fixed` and rendered **outside** that `flex h-screen` row. A static or sticky sibling of `<main>` becomes a horizontal flex item and eats a whole column — a bug the product has shipped once already.
 
 ### 7.4 Z-index system (product)

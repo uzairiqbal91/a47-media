@@ -1,11 +1,12 @@
 import { createClient, createServiceClient } from '@/lib/supabase/server'
 import { redirect, notFound } from 'next/navigation'
-import { Toaster } from 'sonner'
+import { AppToaster } from '@/components/shell/AppToaster'
 import { WorkspaceSidebar } from '@/components/workspace/WorkspaceSidebar'
 import { MissionControlHeader } from '@/components/mission-control/MissionControlHeader'
 import { WorkspaceProvider } from '@/components/workspace/WorkspaceProvider'
 import { WorkspaceTabs } from '@/components/workspace/WorkspaceTabs'
 import { ChatPanelWrapper } from '@/components/workspace/ChatPanelWrapper'
+import { MobileTabBar } from '@/components/dashboard/MobileTabBar'
 import { CreditBalanceProvider } from '@/components/credits/CreditBalanceProvider'
 import { CreditBalanceErrorBoundary } from '@/components/credits/CreditBalanceErrorBoundary'
 import { getCreditsWithAutoInit } from '@/lib/workspace/init-credits'
@@ -120,7 +121,7 @@ export default async function WorkspaceLayout({
 
   const creditBalance = creditsResult
 
-  const sidebarWorkspaces = sidebarRows.map((ws) => ({
+  const sidebarWorkspaces = sidebarRows.workspaces.map((ws) => ({
     ...ws,
     status: 'idle' as const,
   }))
@@ -155,7 +156,7 @@ export default async function WorkspaceLayout({
                 <ChatPanelWrapper workspaceId={workspaceId} />
                 {/* Scroll owner for document tabs (Brand, Automations, Config). Feed/Library pages fit
                     with h-full and keep their own internal scroll, so they never double-scroll here. */}
-                <main className="flex-1 min-h-0 overflow-y-auto">
+                <main className="flex-1 min-h-0 overflow-y-auto mobile-nav-clearance">
                   {children}
                 </main>
               </div>
@@ -164,7 +165,11 @@ export default async function WorkspaceLayout({
         </CreditBalanceErrorBoundary>
       </div>
 
-      <Toaster position="bottom-right" richColors closeButton />
+      {/* Outside the `flex h-screen` row, for the same reason as the dashboard and Mission Control
+          shells: a non-fixed sibling of `<main>` becomes a flex item and eats a column. */}
+      <MobileTabBar isStaff={isStaffViewer} />
+
+      <AppToaster />
     </div>
   )
 }

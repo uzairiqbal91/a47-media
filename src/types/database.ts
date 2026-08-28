@@ -214,6 +214,11 @@ export type ClientWorkspaceAuditField =
   // the skip itself succeeds and only the audit row is rejected, which is the right trade for a
   // decision whose entire purpose is to unblock someone.
   | 'onboarding_source_skipped'
+  // ─── New (ENG-436 U2 test-client switch) ───
+  // Widened in lockstep with the DB CHECK extension migration
+  // 20260828_03_extend_audit_log_for_test_flag.sql. Records staff flagging or
+  // unflagging a workspace as a test client; old_value/new_value are booleans.
+  | 'is_test'
 
 export interface ClientWorkspaceAuditEvent {
   id: string
@@ -2505,6 +2510,7 @@ export type Database = {
           id: string
           interview_date: string | null
           is_personal: boolean
+          is_test: boolean
           lens_id: string | null
           name: string
           next_refresh_due: string | null
@@ -2532,6 +2538,7 @@ export type Database = {
           id?: string
           interview_date?: string | null
           is_personal?: boolean
+          is_test?: boolean
           lens_id?: string | null
           name: string
           next_refresh_due?: string | null
@@ -2559,6 +2566,7 @@ export type Database = {
           id?: string
           interview_date?: string | null
           is_personal?: boolean
+          is_test?: boolean
           lens_id?: string | null
           name?: string
           next_refresh_due?: string | null

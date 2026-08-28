@@ -15,6 +15,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { TestClientSwitch } from '@/components/clients/TestClientSwitch'
 import { generateSlug, isValidSlug } from '@/lib/workspace/workspace-types'
 
 /**
@@ -45,6 +46,7 @@ export function AddClientDialog({ open, onClose, navigateTo }: AddClientDialogPr
   const router = useRouter()
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
+  const [isTest, setIsTest] = useState(false)
   const [userEditedSlug, setUserEditedSlug] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [inlineError, setInlineError] = useState<string | null>(null)
@@ -54,6 +56,7 @@ export function AddClientDialog({ open, onClose, navigateTo }: AddClientDialogPr
     if (open) {
       setName('')
       setSlug('')
+      setIsTest(false)
       setUserEditedSlug(false)
       setIsSubmitting(false)
       setInlineError(null)
@@ -95,7 +98,7 @@ export function AddClientDialog({ open, onClose, navigateTo }: AddClientDialogPr
       const res = await fetch('/api/workspaces', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: trimmedName, slug }),
+        body: JSON.stringify({ name: trimmedName, slug, is_test: isTest }),
       })
 
       if (res.status === 201) {
@@ -187,6 +190,14 @@ export function AddClientDialog({ open, onClose, navigateTo }: AddClientDialogPr
               Auto-generated from the name. Edit if you need a different URL.
             </p>
           </div>
+          {/* ENG-436 — a test workspace declared at creation never pollutes the launchpad grid,
+              so nobody has to notice it and file it away afterwards. */}
+          <TestClientSwitch
+            id="add-client-is-test"
+            checked={isTest}
+            onCheckedChange={setIsTest}
+            disabled={isSubmitting}
+          />
           {inlineError && (
             <div
               role="alert"

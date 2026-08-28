@@ -1,339 +1,122 @@
 'use client'
 
-import Link from 'next/link'
-import { cn } from '@/lib/utils'
-import { ExceptionQueue } from './ExceptionQueue'
-import { ClientRoster, type RosterClient } from './ClientRoster'
-import { OpsAlertsPanel } from './OpsAlertsPanel'
-import type { ExceptionQueue as ExceptionQueueData } from '@/lib/mission-control/exceptions'
+import { useCallback, useRef } from 'react'
+import { HealthLine } from '@/components/mission-control/launchpad/HealthLine'
+import { ClientTileGrid } from '@/components/mission-control/launchpad/ClientTileGrid'
+import { LaunchpadFolds } from '@/components/mission-control/launchpad/LaunchpadFolds'
+import { ByTheNumbers } from '@/components/mission-control/launchpad/ByTheNumbers'
+import { StaffOnlyNotice } from '@/components/mission-control/launchpad/StaffOnlyNotice'
+import { Button } from '@/components/ui/button'
+import type { LaunchpadModel } from '@/lib/mission-control/launchpad'
 import type { OpsAlertList } from '@/lib/mission-control/ops-alerts'
-import {
-  BarChart3,
-  AlertTriangle,
-  CheckCircle2,
-  Send,
-  Bot,
-  ArrowRight,
-} from 'lucide-react'
 
-interface WorkspaceStats {
-  draft_count: number
-  pending_review_count: number
-  approved_count: number
-  published_count: number
+/**
+ * The Mission Control launchpad — the composition root.
+ *
+ * Reads top to bottom as: health check → tile grid → four folds → by the numbers. That order IS the
+ * feature. The page this replaces put the 224-item exception queue and four stat cards above the
+ * client list, so an account manager who opened it to get into a client's workspace scrolled past
+ * everything else in the business first; the sidebar was faster than the page.
+ *
+ * Everything here comes from one model built out of the loads the page already did — see
+ * `src/lib/mission-control/launchpad.ts`. This component holds no data logic, only layout and the
+ * one wire between the health line and the Needs you fold.
+ */
+
+/**
+ * The empty alert list, held here rather than imported from `ops-alerts.ts`, which has an identical
+ * one. That module is `server-only` (it imports `createServiceClient`), so importing a VALUE from it
+ * pulls the whole thing into the client bundle and breaks the build — the `type` import above is
+ * erased at compile time and is fine. `tsc --noEmit` passes either way; only the bundler sees it.
+ */
+const EMPTY_ALERTS: OpsAlertList = {
+  alerts: [],
+  totals: { open: 0, acked: 0, resolved: 0 },
+  partial: false,
 }
 
-interface WorkspaceItem {
-  id: string
-  name: string
-  slug: string
-  lenses?: { id: string; name: string } | { id: string; name: string }[] | null
-  workspace_content_stats?: WorkspaceStats | WorkspaceStats[] | null
-}
-
-interface MissionControlDashboardProps {
-  workspaces: WorkspaceItem[]
-  /** Everything awaiting a human, across every client. Rendered FIRST — see below. */
-  queue?: ExceptionQueueData
-  /** The full client directory (onboarding + live) + the Add Client entry point (O4). */
-  roster?: RosterClient[]
-  /** Platform-operational alerts (U14/R16) — rendered as a separate panel below the exception queue. */
-  opsAlerts?: OpsAlertList
-}
-
-function getStats(ws: WorkspaceItem): WorkspaceStats {
-  const stats = ws.workspace_content_stats
-  if (Array.isArray(stats)) return stats[0] ?? EMPTY_STATS
-  return stats ?? EMPTY_STATS
-}
-
-const EMPTY_STATS: WorkspaceStats = {
-  draft_count: 0,
-  pending_review_count: 0,
-  approved_count: 0,
-  published_count: 0,
-}
-
-function getInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .map((w) => w[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2)
-}
-
-const AVATAR_COLORS = [
-  'bg-primary',
-  'bg-editorial-teal',
-  'bg-teal-600',
-  'bg-amber-500',
-  'bg-secondary',
-]
+/** Used only when the client query failed — the exception load is independent and may still be good. */
+const EMPTY_NEEDS_YOU = { groups: [], shown: 0, total: 0, partial: false }
 
 export function MissionControlDashboard({
-  workspaces,
-  queue = { exceptions: [], total: 0 },
-  roster = [],
-  opsAlerts = { alerts: [], totals: { open: 0, acked: 0, resolved: 0 } },
-}: MissionControlDashboardProps) {
-  const hasActiveWorkspaces = workspaces.length > 0
-
-  // Aggregate stats across all workspaces
-  const totals = workspaces.reduce(
-    (acc, ws) => {
-      const s = getStats(ws)
-      acc.produced += s.draft_count + s.pending_review_count + s.approved_count + s.published_count
-      acc.pendingReview += s.pending_review_count
-      acc.approved += s.approved_count
-      acc.published += s.published_count
-      return acc
-    },
-    { produced: 0, pendingReview: 0, approved: 0, published: 0 }
-  )
-
-  // Workspaces with pending review items
-  const attentionItems = workspaces
-    .filter((ws) => getStats(ws).pending_review_count > 0)
-    .sort((a, b) => getStats(b).pending_review_count - getStats(a).pending_review_count)
-
-  return (
-    <div className="p-6 lg:p-8 space-y-6">
-      {/* O4: the client roster + Add Client entry point — the canonical directory. */}
-      <ClientRoster roster={roster} />
-
-      {/*
-        Exceptions first, above the numbers.
-
-        The operator opens this screen to find out which client needs them — not to admire an
-        aggregate. Stat cards tell you the shape of the month; this tells you what to do next.
-      */}
-      <ExceptionQueue exceptions={queue.exceptions} total={queue.total} />
-
-      {/* Platform-operational alerts (refund failures, …) — a separate panel, NOT a fourth exception
-          lane: these are rarely workspace-attributable (KTD12). Renders nothing when empty. */}
-      <OpsAlertsPanel initial={opsAlerts} />
-
-      {hasActiveWorkspaces ? (
-        <>
-      {/* Stat Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          value={totals.produced}
-          label="Total Produced"
-          icon={<BarChart3 className="h-5 w-5 text-secondary" />}
-          color="text-secondary"
-        />
-        <StatCard
-          value={totals.pendingReview}
-          label="Pending Review"
-          icon={<AlertTriangle className="h-5 w-5 text-amber-600" />}
-          color="text-amber-600"
-          accent={totals.pendingReview > 0}
-        />
-        <StatCard
-          value={totals.approved}
-          label="Approved"
-          icon={<CheckCircle2 className="h-5 w-5 text-teal-600" />}
-          color="text-teal-600"
-        />
-        <StatCard
-          value={totals.published}
-          label="Published"
-          icon={<Send className="h-5 w-5 text-primary" />}
-          color="text-primary"
-        />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
-        {/* Needs Attention */}
-        <div className="lg:col-span-3 bg-card rounded-2xl border border-black/10 shadow-sm">
-          <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-amber-500" />
-              Needs Attention
-              {attentionItems.length > 0 && (
-                <span className="bg-primary/10 text-primary text-[11px] font-semibold px-2.5 py-0.5 rounded">
-                  {attentionItems.length}
-                </span>
-              )}
-            </h3>
-          </div>
-          <div className="px-5 py-2">
-            {attentionItems.length === 0 ? (
-              <div className="py-8 text-center text-sm text-muted-foreground">
-                All caught up! No items need attention.
-              </div>
-            ) : (
-              attentionItems.map((ws, i) => {
-                const s = getStats(ws)
-                return (
-                  <div
-                    key={ws.id}
-                    className="flex items-center gap-3 py-3 border-b border-black/10 last:border-b-0"
-                  >
-                    <div
-                      className={cn(
-                        'w-9 h-9 rounded-lg flex items-center justify-center text-white text-xs font-bold flex-shrink-0',
-                        AVATAR_COLORS[i % AVATAR_COLORS.length]
-                      )}
-                    >
-                      {getInitials(ws.name)}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="font-semibold text-[13px]">{ws.name}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {s.pending_review_count} item{s.pending_review_count !== 1 ? 's' : ''} awaiting review
-                      </div>
-                    </div>
-                    <Link
-                      href={`/w/${ws.id}`}
-                      className="text-[11px] font-semibold border border-black/10 px-3 py-1.5 rounded hover:bg-muted transition-colors"
-                    >
-                      Review
-                    </Link>
-                  </div>
-                )
-              })
-            )}
-          </div>
-        </div>
-
-        {/* Agent Activity — workspace quick links */}
-        <div className="lg:col-span-2 bg-card rounded-2xl border border-black/10 shadow-sm">
-          <div className="px-5 py-4 border-b border-black/10 flex items-center justify-between">
-            <h3 className="font-display text-sm font-semibold flex items-center gap-2">
-              <Bot className="h-4 w-4" />
-              Workspaces
-            </h3>
-          </div>
-          <div className="px-5 py-2">
-            {workspaces.length === 0 ? (
-              <div className="py-8 text-center text-sm text-muted-foreground">
-                No workspaces yet. Create your first client workspace to get started.
-              </div>
-            ) : (
-              workspaces.map((ws) => (
-                <Link
-                  key={ws.id}
-                  href={`/w/${ws.id}`}
-                  className="flex items-center gap-3 py-2.5 border-b border-black/10 last:border-b-0 hover:bg-muted/30 -mx-5 px-5 transition-colors"
-                >
-                  <div className="flex-1 min-w-0">
-                    <div className="font-semibold text-[13px]">{ws.name}</div>
-                  </div>
-                  <ArrowRight className="h-4 w-4 text-muted-foreground" />
-                </Link>
-              ))
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Workspace Cards */}
-      {workspaces.length > 0 && (
-        <div>
-          <h3 className="font-display text-sm font-semibold mb-3">
-            All Workspaces
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {workspaces.map((ws, i) => {
-              const s = getStats(ws)
-              const total = s.draft_count + s.pending_review_count + s.approved_count + s.published_count
-              return (
-                <Link
-                  key={ws.id}
-                  href={`/w/${ws.id}`}
-                  className="bg-card rounded-2xl border border-black/10 shadow-sm p-5 hover:shadow-md transition-shadow group"
-                >
-                  <div className="flex items-center gap-3 mb-4">
-                    <div
-                      className={cn(
-                        'w-10 h-10 rounded-lg flex items-center justify-center text-white text-sm font-bold',
-                        AVATAR_COLORS[i % AVATAR_COLORS.length]
-                      )}
-                    >
-                      {getInitials(ws.name)}
-                    </div>
-                    <div>
-                      <div className="font-semibold text-sm group-hover:text-primary transition-colors">
-                        {ws.name}
-                      </div>
-                      <div className="text-xs text-muted-foreground">
-                        {(Array.isArray(ws.lenses) ? ws.lenses[0]?.name : ws.lenses?.name) ?? 'No lens assigned'}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-4 gap-2 text-center">
-                    <div>
-                      <div className="text-lg font-bold font-display">{total}</div>
-                      <div className="text-[10px] text-muted-foreground">Total</div>
-                    </div>
-                    <div>
-                      <div className="text-lg font-bold font-display text-amber-600">
-                        {s.pending_review_count}
-                      </div>
-                      <div className="text-[10px] text-muted-foreground">Review</div>
-                    </div>
-                    <div>
-                      <div className="text-lg font-bold font-display text-teal-600">
-                        {s.approved_count}
-                      </div>
-                      <div className="text-[10px] text-muted-foreground">Approved</div>
-                    </div>
-                    <div>
-                      <div className="text-lg font-bold font-display text-primary">
-                        {s.published_count}
-                      </div>
-                      <div className="text-[10px] text-muted-foreground">Published</div>
-                    </div>
-                  </div>
-                </Link>
-              )
-            })}
-          </div>
-        </div>
-      )}
-        </>
-      ) : (
-        <div className="rounded-2xl border border-dashed border-black/10 p-8 text-center">
-          <p className="text-sm text-muted-foreground">
-            No clients are live yet. Onboard a client above — a client goes live as soon as its
-            Master Lens reaches Definitive, and its scoreboard appears here.
-          </p>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function StatCard({
-  value,
-  label,
-  icon,
-  color,
-  accent,
+  isStaff,
+  userId,
+  model,
+  opsAlerts = EMPTY_ALERTS,
 }: {
-  value: number
-  label: string
-  icon: React.ReactNode
-  color: string
-  accent?: boolean
+  isStaff: boolean
+  userId: string
+  /** Absent for a non-staff visitor — the page does not load one for them. */
+  model?: LaunchpadModel
+  opsAlerts?: OpsAlertList
 }) {
+  // The folds own the accordion state; the health line needs to be able to open one. The callback
+  // is registered upward on mount rather than lifting the whole accordion state into this component,
+  // which would put localStorage persistence two levels away from the thing it persists.
+  const openNeedsYou = useRef<(() => void) | null>(null)
+  const registerOpenNeedsYou = useCallback((fn: () => void) => {
+    openNeedsYou.current = fn
+  }, [])
+
+  if (!isStaff) {
+    return (
+      <div className="p-4 lg:p-8">
+        <StaffOnlyNotice />
+      </div>
+    )
+  }
+
+  // A failed client query is NOT a failed page. The exception stream and the ops alerts are separate
+  // loads (`page.tsx` runs all three in one `Promise.all`), and the Needs you grouping takes its
+  // client names from the exception rows, not from the query that failed. Blanking the whole page
+  // would hide the work queue — the one thing an operator opens this page to find — because a
+  // different query broke. So the failure replaces the CLIENT surfaces only.
+  const clientsFailed = !model || model.queryFailed
+  const needsYou = model?.needsYou ?? EMPTY_NEEDS_YOU
+
   return (
-    <div
-      className={cn(
-        'bg-card rounded-2xl border border-black/10 shadow-sm p-5',
-        accent && 'ring-1 ring-amber-200'
+    <div className="space-y-6 p-4 lg:p-8">
+      {clientsFailed ? (
+        <div className="rounded-lg border border-border bg-card p-8">
+          <h2 className="font-display text-lg font-semibold text-foreground">
+            Couldn&rsquo;t load clients
+          </h2>
+          <p className="mt-2 max-w-prose text-sm text-muted-foreground">
+            Something went wrong reading the client list. Nothing has changed — this is a display
+            problem, not a data one. Anything waiting on a human is still listed below.
+          </p>
+          <Button
+            type="button"
+            className="mt-4"
+            onClick={() => window.location.reload()}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : (
+        <>
+          <HealthLine
+            liveClients={model.totals.clients}
+            needsYou={needsYou.total}
+            partial={needsYou.partial}
+            produced={model.totals.produced}
+            onOpenNeedsYou={() => openNeedsYou.current?.()}
+          />
+
+          <ClientTileGrid clients={model.live} />
+        </>
       )}
-    >
-      <div className="flex items-center justify-between mb-2">
-        {icon}
-      </div>
-      <div className={cn('font-display text-3xl font-bold', color)}>
-        {value}
-      </div>
-      <div className="text-xs text-muted-foreground mt-1">{label}</div>
+
+      <LaunchpadFolds
+        userId={userId}
+        needsYou={needsYou}
+        onboarding={model?.onboarding ?? []}
+        testClients={model?.test ?? []}
+        opsAlerts={opsAlerts}
+        registerOpenNeedsYou={registerOpenNeedsYou}
+      />
+
+      {!clientsFailed && <ByTheNumbers totals={model.totals} clients={model.live} />}
     </div>
   )
 }

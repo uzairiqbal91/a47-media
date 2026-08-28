@@ -261,6 +261,20 @@
 }
 
 @layer utilities {
+  /*
+    A strip that scrolls sideways without showing a scrollbar over its own content.
+    ENG-436: the workspace tab strip below `lg`. The scrollbar is the point of failure here, not the
+    scrolling — a phone overlays it anyway, but a tablet at 768px paints a permanent grey bar across
+    the tabs. Scrolling itself is untouched, including by keyboard and by a trackpad swipe.
+  */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
   /* Reduced motion support */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
