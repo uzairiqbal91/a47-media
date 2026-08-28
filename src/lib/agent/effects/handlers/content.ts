@@ -207,6 +207,8 @@ export interface ContentEffectCapabilities {
     input: {
       topic: string
       sourceUrls: string[]
+      /** ENG-336 — library article the pinned URLs came from. Provenance only; verified downstream. */
+      fromLibraryArticleId?: string
       explicitPosture?: ResearchPosture
       /** ENG-335 R4 — the model's widen token, if it sent one. Widens the window; never narrows it. */
       widenSearch?: WidenToken
@@ -1016,6 +1018,8 @@ export function createContentEffectHandlers(
         const sourceUrls = Array.isArray(context.command.args.source_urls)
           ? context.command.args.source_urls.map(String)
           : []
+        const rawLibraryId = stringArg(context.command.args, 'from_library_article_id')
+        const fromLibraryArticleId = rawLibraryId.trim().length > 0 ? rawLibraryId.trim() : undefined
         const postureArg = stringArg(context.command.args, 'research_posture')
         const explicitPosture = postureArg === 'evergreen' || postureArg === 'current_news'
           ? postureArg
@@ -1026,6 +1030,7 @@ export function createContentEffectHandlers(
           run: async () => await capabilities.research({
             topic,
             sourceUrls,
+            fromLibraryArticleId,
             explicitPosture,
             widenSearch,
             client,
@@ -1333,6 +1338,7 @@ export function createDefaultContentEffectCapabilities(): ContentEffectCapabilit
         userId: input.context.actorUserId,
         serviceClient: input.client,
         sourceUrls: input.sourceUrls,
+        fromLibraryArticleId: input.fromLibraryArticleId,
         posture: researchPosture,
         deadlineAt: now.getTime() + researchDeadlineMs(),
         recency: {

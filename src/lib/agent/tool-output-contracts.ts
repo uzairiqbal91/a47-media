@@ -5,6 +5,7 @@ import { carouselQaSummarySchema } from '@/lib/content/carousel-qa-snapshot'
 import { SOURCE_CLASSES } from '@/lib/content/sources'
 import { SOURCE_DROP_REASONS } from '@/lib/ai/source-quality-types'
 import type { AgentToolName } from './tool-registry-types'
+import { RESEARCH_SOURCE_URL_LIMIT } from '@/lib/agent/research-source-limits'
 
 const failureOutputSchema = z.object({
   success: z.literal(false),
@@ -140,6 +141,10 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       title: z.string(),
       summary: z.string().nullish(),
       date: z.string().nullish(),
+      // ENG-336 — the links the agent pins into research_topic. Declared in BOTH layers, per the
+      // note below: without this the array is stripped and a library hit is unusable, which is the
+      // state that made the library not worth searching in the first place.
+      source_urls: z.array(z.string()).optional(),
     })),
     count: z.number().int().nonnegative(),
     // ENG-298 R1/AE7 — declared HERE as well as in TOOL_SAFE_OUTPUT_CONTRACTS. Each layer strips
@@ -149,6 +154,11 @@ export const TOOL_OUTPUT_SCHEMAS: Record<AgentToolName, z.ZodType<unknown>> = {
       excluded_unsourced: z.number().int().nonnegative(),
       scanned: z.number().int().nonnegative(),
       exhausted: z.boolean(),
+      note: z.string(),
+    }).optional(),
+    // ENG-336 — same two-layer rule as `sourcing` above.
+    next_step: z.object({
+      chainable: z.number().int().nonnegative(),
       note: z.string(),
     }).optional(),
   })),
@@ -474,6 +484,9 @@ const safeArticleSummary = safeObject({
   title: safeShortText,
   summary: safeNullish(safeText),
   date: safeNullish(safeStatus),
+  // ENG-336 — capped at the same ceiling `research_topic` accepts, so this layer can never widen a
+  // list past what the next call will take.
+  source_urls: safeOptional(safeArray(safeUrl, RESEARCH_SOURCE_URL_LIMIT)),
 })
 const safeCreator = safeObject({
   id: safeId,
@@ -630,6 +643,11 @@ export const TOOL_SAFE_OUTPUT_CONTRACTS: Record<AgentToolName, SafeOutputContrac
       excluded_unsourced: safeCount,
       scanned: safeCount,
       exhausted: safeBoolean,
+      note: safeText,
+    })),
+    // ENG-336 — declared in BOTH layers, same rule as `sourcing`.
+    next_step: safeOptional(safeObject({
+      chainable: safeCount,
       note: safeText,
     })),
   })),

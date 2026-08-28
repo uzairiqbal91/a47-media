@@ -51,7 +51,7 @@ import {
   type RelevanceOutcome,
   type SourceQualityAssessment,
 } from '@/lib/ai/source-quality'
-import { sourceClassNote, type SourceClass } from '@/lib/content/sources'
+import { normalizeSources, sourceClassNote, type SourceClass } from '@/lib/content/sources'
 import type { SourceQualityReport } from '@/lib/agent/source-quality-fields'
 import {
   MAX_CITED_SOURCES,
@@ -1752,6 +1752,22 @@ export async function researchTopicToArticle(params: {
    * which case every line below behaves exactly as it did before ENG-176.
    */
   sourceUrls?: string[]
+  /**
+   * ENG-336 — the library article the pinned URLs were taken from, for PROVENANCE ONLY.
+   *
+   * Set by the agent after `search_articles`, and never trusted as given: the row is looked up and
+   * the pinned URLs must actually be among its sources before the claim is honoured. A wrong or
+   * invented id changes nothing — the run records `user_url` exactly as it would have.
+   *
+   * It affects one field, `source_type`, so "did this piece come from our own library or from a link
+   * the operator pasted" is answerable in SQL. It must never affect gating: `library_url` is
+   * registered alongside `user_url` in `RESEARCH_SOURCE_TYPES`, and both gate identically.
+   *
+   * Undercounting is the accepted failure mode. If the model omits the id, a genuinely
+   * library-sourced run records as `user_url` and the measurement is low — which is the safe
+   * direction for a metric, and far better than trusting an unverified claim.
+   */
+  fromLibraryArticleId?: string | null
 }): Promise<ResearchTopicResult> {
   // R12 — check the RAW argument, before `sanitizeForPrompt` slices it to 200 chars and could cut a
   // long URL's scheme out of view.
@@ -2125,6 +2141,32 @@ export async function researchTopicToArticle(params: {
   const newsId = crypto.randomUUID()
   const safeId = Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)
 
+  /**
+   * ENG-336 — verify the library-provenance claim rather than recording it.
+   *
+   * Only runs when the agent named an article AND URLs were actually pinned, so a plain topic search
+   * never pays for the lookup. Everything about it fails toward `user_url`: a missing row, a read
+   * error, or a pinned URL that is not among that article's sources all leave the value exactly as it
+   * was before this change. The claim is only honoured when at least one pinned URL is demonstrably a
+   * source of the named article — which is true by construction when the agent really did chain from
+   * `search_articles`, and false when it guessed.
+   */
+  let pinnedProvenance: 'user_url' | 'library_url' = 'user_url'
+  if (sourceUrls.length > 0 && params.fromLibraryArticleId) {
+    const { data: libraryRow, error: libraryError } = await params.serviceClient
+      .from('news')
+      .select('sources')
+      .eq('news_id', params.fromLibraryArticleId)
+      .maybeSingle()
+    if (libraryError) {
+      // Provenance is a metric; a failed read must never cost the operator their article.
+      console.warn('[research-topic] library provenance lookup failed:', libraryError.message)
+    } else if (libraryRow) {
+      const librarySourceUrls = new Set(normalizeSources(libraryRow.sources).map((s) => s.url))
+      if (sourceUrls.some((u) => librarySourceUrls.has(u))) pinnedProvenance = 'library_url'
+    }
+  }
+
   const { error: insertError } = await params.serviceClient.from('news').insert({
     id: safeId,
     news_id: newsId,
@@ -2141,7 +2183,7 @@ export async function researchTopicToArticle(params: {
     // anyone will audit this feature after it ships. It ships in the same change that registers it in
     // `RESEARCH_SOURCE_TYPES` — an unregistered type classifies a source-less run as `creative` and
     // publishes it ungated, which is the fail-open this plan closes, not one it may open.
-    source_type: sourceUrls.length > 0 ? 'user_url' : 'user_topic',
+    source_type: sourceUrls.length > 0 ? pinnedProvenance : 'user_topic',
     publisher_id: params.userId,
     search_keyword: topic,
     research_posture: posture,
