@@ -197,11 +197,23 @@ describe('U14 (ENG-250) — the enforcement loop sits at the text seam, threshol
   it('F14 — the spoken branch builds on the enforcement-augmented bag and MERGES records', () => {
     // A dual-shape payload (article body + script segments) used to persist only the spoken
     // branch's bag — the body's marker, record and the constraint_enforcement record all lost.
+    //
+    // Asserted as ORDERING rather than as a fixed-width slice around the call. The window version
+    // of this test broke when ENG-447 added four lines of comment inside the branch: the needle
+    // moved past `spokenCall + 1600` and the test failed on a change that did not touch what it
+    // guards. A byte budget is not a structural claim, and every comment anyone writes in this
+    // branch spends it.
     const spokenCall = firstIndex('spokenFields.map((f) => ({ value: f.value }))')
-    const region = PIPELINE.slice(spokenCall, spokenCall + 1600)
-    expect(region).toContain('{ ...seamContextWithDeclaration, metadata: metadataForSeam },')
-    expect(region).toContain('mergeRecords(')
-    expect(region).toContain('withFilterMetadata(metadataForSeam, merged, seamContext.seam)')
+    const after = (needle: string): number => {
+      const at = PIPELINE.indexOf(needle, spokenCall)
+      expect(at, `the spoken branch no longer contains ${needle}`).toBeGreaterThan(-1)
+      return at
+    }
+    const context = after('{ ...seamContextWithDeclaration, metadata: metadataForSeam },')
+    const merge = after('mergeRecords(')
+    const write = after('withFilterMetadata(metadataForSeam, merged, seamContext.seam)')
+    expect(context).toBeLessThan(merge)
+    expect(merge).toBeLessThan(write)
   })
 
   it('an enforced body still reaches replaceArticleBody even when the filter itself edits nothing', () => {
@@ -326,7 +338,90 @@ describe('U9 — every marker write happens AFTER the artifact it certifies', ()
   })
 
   it('the content funnel still assigns from exactly one place per branch', () => {
-    // article body, spoken merged (dual-shape), spoken alone, carousel
-    expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(4)
+    // article body, spoken merged (dual-shape), spoken alone, carousel, and ENG-447's two: the
+    // video branch's merged write and the no-recognised-shape record. Six branches, six assignments
+    // — the guard is that no branch assigns TWICE, since the second would clobber the first's
+    // marker exactly as the dual-shape defect (F14) did.
+    expect(indexOfAll('slopFilterMetadata = ')).toHaveLength(6)
+  })
+})
+
+describe('ENG-447 U3 (R14, KTD8) — the language the filter obeys is the language the row records', () => {
+  it('resolves the run language ONCE, above the seam block and above the content_outputs insert', () => {
+    // The ordering IS the invariant. Two calls to `resolveRunLanguage` would be two answers waiting
+    // to differ, and the one that decides whether English rules may rewrite a client's prose is not
+    // the one to leave implicit. Anchored on the assignment rather than the identifier, so the
+    // import line cannot satisfy it.
+    const resolved = firstIndex('const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)')
+    expect(resolved).toBeLessThan(firstIndex('const seamContext = {'))
+    expect(resolved).toBeLessThan(firstIndex('insertPayload.language = recordedLanguage'))
+  })
+
+  it('every seam in this file threads that one value, never its own derivation', () => {
+    // Four call sites: storyboard, carousel, and the text/audio seam context. Each must read a
+    // resolved constant. A second `resolveRunLanguage(` inside an argument list would mean a seam
+    // resolving its own answer, which is the drift this unit exists to prevent — with the one
+    // exception of `generateStoryboardForRun`, which loads its own run row and so needs its own.
+    expect(indexOfAll('language: recordedLanguage').length).toBeGreaterThanOrEqual(3)
+    expect(indexOfAll('resolveRunLanguage(run as RunLanguageRow)')).toHaveLength(2)
+  })
+
+  it('the F14 merge fallback stamps the RESOLVED config name, never the literal shipped', () => {
+    // A dual-shape artifact that produced no per-field record used to persist `configName: 'shipped'`
+    // whatever config had actually run. Under the live switch that record would claim the
+    // record-only path ran on a piece the live path had just edited, and the Mission Control tile —
+    // which keeps only live-config records — would drop the piece from its denominator.
+    expect(PIPELINE).toContain('configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name')
+    const mergeFallback = firstIndex('const merged = mergeRecords(')
+    const literalShipped = PIPELINE.indexOf("configName: 'shipped'")
+    expect(literalShipped, 'no seam fallback may hard-code the shipped config name').toBe(-1)
+    expect(mergeFallback).toBeGreaterThan(-1)
+  })
+})
+
+describe('ENG-447 U4 (R18, KTD9) — the video branch, and the payload nothing recognised', () => {
+  it('reads the video structure at the seam and writes both surfaces back', () => {
+    // The gap: `resolveArticleBody` reads article shapes, `readSpokenScriptFields` reads
+    // `script.segments[]`, `readStoryboardField` reads `graphic_structure`. A pipeline video's
+    // narration and on-screen text live under `video_structure.acts[].beats[]` and none of the
+    // three looked there, so the seam ran, found nothing, and wrote an empty record that reads
+    // exactly like a clean piece.
+    const videoRead = firstIndex('const videoFields = readVideoStructureFields(parsed)')
+    expect(videoRead).toBeGreaterThan(firstIndex('const seamContext = {'))
+    expect(PIPELINE).toContain('writeVideoStructureField(next, field.path, value)')
+    // Both surfaces, in one loop, so neither can be added without the other.
+    expect(PIPELINE).toContain("for (const surface of ['spoken', 'written'] as const)")
+  })
+
+  it('shares ONE budget across the two surface calls', () => {
+    // Two `filterFieldsAtSeam` calls each minting their own budget would arm the five-rewrite cap
+    // and the 45s deadline twice against a single residual — the defect the per-artifact budget
+    // exists to prevent between fields, one level up.
+    expect(PIPELINE).toContain('const videoBudget = createSeamBudget(seamContext.seam)')
+    const budget = firstIndex('const videoBudget = createSeamBudget(seamContext.seam)')
+    const loop = firstIndex("for (const surface of ['spoken', 'written'] as const)")
+    expect(budget).toBeLessThan(loop)
+    expect(PIPELINE.indexOf('budget: videoBudget', loop)).toBeGreaterThan(loop)
+  })
+
+  it('a payload with no recognised shape still writes a record, never nothing', () => {
+    // "No record" cannot say which of three things it means: the piece had no reader-facing text,
+    // the seam was never reached, or a field reader is missing for a shape that does have text.
+    // ENG-269 applied the same reasoning to the enforcement loop's correct stand-downs.
+    expect(PIPELINE).toContain("guard: 'no-recognised-shape',")
+    const guard = firstIndex("guard: 'no-recognised-shape',")
+    expect(guard).toBeGreaterThan(firstIndex('const videoFields = readVideoStructureFields(parsed)'))
+    // Reached only when the PAYLOAD carried none of the three shapes. Keyed on `resolvedBody?.body`
+    // rather than on `bodyRan`, which is false for an artifact the R17 marker skipped as re-entry —
+    // a piece that plainly has a body — and would have stamped "no recognised shape" on it.
+    expect(PIPELINE).toContain("} else if (!resolvedBody?.body && spokenFields.length === 0) {")
+    expect(PIPELINE).not.toContain('} else if (!bodyRan &&')
+  })
+
+  it('the video branch merges with the earlier branches’ records rather than clobbering them', () => {
+    // F14's lesson, applied to the third shape: assigning each branch's metadata in turn keeps only
+    // the last, which is how a dual-shape payload lost its body marker and record.
+    const merge = firstIndex('const mergedVideo = mergeRecords(')
+    expect(PIPELINE.indexOf('[...artifactRecords, ...videoRecords]', merge)).toBeGreaterThan(merge)
   })
 })

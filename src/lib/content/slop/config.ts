@@ -109,6 +109,44 @@ export const SHIPPED_SLOP_CONFIG: SlopFilterConfig = {
   detectOnly: PATTERN_IDS,
 }
 
+/**
+ * ENG-447 (KTD1) — the LIVE configuration: the 27 catalogue tells EDIT; the four lens measuring
+ * rules keep the route they already have.
+ *
+ * WHY A SECOND CONFIG RATHER THAN AN EDIT TO THE SHIPPED ONE.
+ * ----------------------------------------------------------
+ * `SHIPPED_SLOP_CONFIG` is pinned by name in two independent test files, and one of them
+ * (`claim-check-parity.test.ts`) frames that pin as the boundary of its own validity argument: its
+ * conclusion is "the claim check's calibration survives because the filter moves no text", and that
+ * conclusion is true of the shipped config and must go on being provable about it. Editing the
+ * shipped literal would not have moved that argument — it would have made it quietly false while
+ * every assertion still passed. Two named configs keep both facts checkable at once: the shipped
+ * one still edits nothing, and the live one is what production actually runs behind
+ * `live-switch.ts`.
+ *
+ * `detectOnly` IS A HAND-SET LITERAL HERE, NOT A RE-RUN OF R28's DERIVATION.
+ * ------------------------------------------------------------------------
+ * R28's false-positive arm still returns EVERY pattern, because there is still no human-reference
+ * corpus and `detectOnlyPatterns` is honest about that. ENG-447's Key Decision is not that the
+ * derivation changed its answer — it is that the corpus stops being a PRECONDITION for switching
+ * on, with "loosen per client on complaint" as the accepted mitigation. Keeping the derivation
+ * untouched and setting this list by hand is what keeps those two facts distinguishable to the next
+ * reader. Pinned by `config.test.ts`.
+ *
+ * THE FOUR LENS IDS STAY IN `detectOnly`, AND THAT IS NOT AN OVERSIGHT (R2, KD15).
+ * -------------------------------------------------------------------------------
+ * `detectOnly` controls routing into the SPAN REWRITER. The four measuring rules are edited by the
+ * whole-piece annotation loop instead, licensed by `SEAM_EDITABLE_PATTERN_IDS` below. Emptying
+ * `detectOnly` for them would ADD the span-rewriter path on top of the loop — the path that cannot
+ * contain `lens-paragraph-too-long` in one sentence span at all. They are exempted here for exactly
+ * that reason, not because they are trusted less.
+ */
+export const LIVE_SLOP_CONFIG: SlopFilterConfig = {
+  name: 'live',
+  patternIds: PATTERN_IDS,
+  detectOnly: LENS_CONSTRAINT_PATTERN_IDS,
+}
+
 /** Every rule auto-fixes. Used by unit tests that are about the transform, not about R28. */
 export const FULL_AGGRESSION_CONFIG: SlopFilterConfig = {
   name: 'full-aggression',

@@ -189,6 +189,10 @@ export async function generateEpisodeNarration(serviceClient: SupabaseClient<any
         seam: 'story-studio-script',
         surface: 'spoken',
         workspaceId: null,
+        // ENG-447 (R14, KTD8) — REQUIRED. Story Studio is a RETIRED surface (CLAUDE.md,
+        // 2026-08-20). `null` means record, do not edit: the live config must not start rewriting a
+        // surface that is on its way out.
+        language: null,
         client: serviceClient as unknown as SupabaseClient,
         metadata: scene.slop_filter,
         disclaimerTexts: [],

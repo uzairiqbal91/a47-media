@@ -67,6 +67,10 @@ export async function writeExplainerScript(
     seam: 'reels-voiceover',
     surface: 'spoken',
     workspaceId: context.clientWorkspaceId,
+    // ENG-447 (R14, KTD8) — REQUIRED. Reels are a RETIRED surface (CLAUDE.md, 2026-08-20): no new
+    // work, safety invariants preserved until removal. `null` means record, do not edit, which
+    // keeps this path exactly as inert under the live config as it is today.
+    language: null,
     client: context.slopFilterClient,
     metadata: context.slopFilterMetadata ?? null,
     disclaimerTexts: [],

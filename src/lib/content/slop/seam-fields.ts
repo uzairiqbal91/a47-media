@@ -168,3 +168,79 @@ export function writeStoryboardField(
   if (!(head in node)) return graphicStructure
   return { ...node, [head]: rest.length === 0 ? value : writeStoryboardField(node[head], rest, value) }
 }
+
+/**
+ * ENG-447 U4 (R13, R18; KTD9) — the PIPELINE VIDEO shape, which no field reader covered.
+ *
+ * THE GAP THIS CLOSES, AND WHY IT WAS INVISIBLE.
+ * ----------------------------------------------
+ * Over the 30 days to 2026-08-29, 340 runs wrote a filter record and five completed video runs
+ * wrote none. Two different shapes hid behind that one number. This is the first: a pipeline video
+ * storyboard, whose listener- and reader-facing text lives under `video_structure.acts[].beats[]`.
+ * `resolveArticleBody` does not reach it, `readSpokenScriptFields` reads `script.segments[]` and
+ * not this, and `readStoryboardField` reads `graphic_structure`. Three readers, none of them
+ * looking here — so the seam ran, found nothing, and wrote an empty record that looked exactly like
+ * a clean piece. (The second shape is a media-pointer payload with no text at all; it never reaches
+ * this seam, so its record is written by the agent media bridge at the run insert.)
+ *
+ * TWO SURFACES IN ONE ARTIFACT, WHICH IS WHY THE FIELDS CARRY THEIR OWN.
+ * ---------------------------------------------------------------------
+ * `narration` is spoken and `on_screen_text` is written, in the same beat. R13 says a spoken output
+ * receives only the tells a listener can hear — an em dash in narration is inaudible and must not
+ * be repaired, while the same dash in an on-screen card is read. Every other seam picks one surface
+ * for the whole artifact; this one cannot, so the surface rides each field and the caller makes two
+ * `filterFieldsAtSeam` calls sharing one budget.
+ *
+ * THE ALLOWLIST DISCIPLINE IS R23's, UNCHANGED.
+ * `visual_description`, `audio_notes`, `shot_type`, `timing` and `article_anchor` are production
+ * direction and a source anchor. A prose rewriter turned loose on "Aerial over the financial
+ * district — slow push in." produces a shot nobody asked for, and the em dash in it is not a tell.
+ * A storyboard that gains a new direction field is untouched because it was never on this list.
+ */
+export interface VideoStructureField {
+  /** Concrete path with array indices resolved, e.g. `['video_structure','acts','0','beats','1','narration']`. */
+  readonly path: readonly string[]
+  readonly value: string
+  /** R13 — `narration` reaches a listener, `on_screen_text` reaches a reader. */
+  readonly surface: 'spoken' | 'written'
+}
+
+const VIDEO_BEAT_READER_FACING_LEAVES = [
+  { leaf: 'narration', surface: 'spoken' as const },
+  { leaf: 'on_screen_text', surface: 'written' as const },
+] as const
+
+export function readVideoStructureFields(content: unknown): VideoStructureField[] {
+  const structure = at(content, 'video_structure')
+  const acts = at(structure, 'acts')
+  if (!Array.isArray(acts)) return []
+
+  const out: VideoStructureField[] = []
+  acts.forEach((act, actIndex) => {
+    const beats = at(act, 'beats')
+    if (!Array.isArray(beats)) return
+    beats.forEach((beat, beatIndex) => {
+      for (const { leaf, surface } of VIDEO_BEAT_READER_FACING_LEAVES) {
+        const value = at(beat, leaf)
+        if (typeof value !== 'string' || !value.trim()) continue
+        out.push({
+          path: ['video_structure', 'acts', String(actIndex), 'beats', String(beatIndex), leaf],
+          value,
+          surface,
+        })
+      }
+    })
+  })
+  return out
+}
+
+/**
+ * Write one beat field back, non-mutating, creating no key that was not already there.
+ *
+ * Shares `writeStoryboardField`'s traversal — it already walks objects and arrays by path segment
+ * and refuses to create a missing parent, which is the whole discipline. A second implementation
+ * would be a second chance to get "no-op, never create" wrong.
+ */
+export function writeVideoStructureField(content: unknown, path: readonly string[], value: string): unknown {
+  return writeStoryboardField(content, path, value)
+}

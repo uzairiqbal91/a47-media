@@ -25,6 +25,9 @@ const context = (over: Partial<SeamContext> = {}): SeamContext => ({
   seam: over.seam ?? 'pipeline-text',
   surface: over.surface ?? 'written',
   workspaceId: over.workspaceId ?? null,
+  // ENG-447: the fixture defaults to English so existing cases keep exercising the edit path; the
+  // language-gate block below passes its own values explicitly.
+  language: over.language === undefined ? 'en' : over.language,
   client: (over.client ?? {}) as SeamContext['client'],
   metadata: over.metadata ?? null,
   disclaimerTexts: over.disclaimerTexts ?? [],
@@ -448,5 +451,200 @@ describe('module graph — the filter is imported only by enumerated seam module
   it('nothing outside the slop module and the baseline script imports the filter directly', () => {
     const importers = importersOf('slop/filter').filter((f) => !f.startsWith('lib/content/slop/'))
     expect(importers).toEqual([])
+  })
+})
+
+describe('ENG-447 U1 (KTD2) — the seam resolves its configuration from the platform switch', () => {
+  const LIVE_WS = '33333333-4444-5555-6666-777777777777'
+  const OTHER_WS = '88888888-9999-aaaa-bbbb-cccccccccccc'
+
+  const withSwitch = async <T>(value: string | undefined, run: () => Promise<T>): Promise<T> => {
+    const before = process.env.SLOP_FILTER_LIVE_WORKSPACES
+    const beforeEnabled = process.env.SLOP_FILTER_LIVE_ENABLED
+    if (value === undefined) {
+      delete process.env.SLOP_FILTER_LIVE_ENABLED
+      delete process.env.SLOP_FILTER_LIVE_WORKSPACES
+    } else {
+      process.env.SLOP_FILTER_LIVE_ENABLED = 'true'
+      process.env.SLOP_FILTER_LIVE_WORKSPACES = value
+    }
+    try {
+      return await run()
+    } finally {
+      if (beforeEnabled === undefined) delete process.env.SLOP_FILTER_LIVE_ENABLED
+      else process.env.SLOP_FILTER_LIVE_ENABLED = beforeEnabled
+      if (before === undefined) delete process.env.SLOP_FILTER_LIVE_WORKSPACES
+      else process.env.SLOP_FILTER_LIVE_WORKSPACES = before
+    }
+  }
+
+  /** Captures the config the seam handed the filter. */
+  const spyFilter = () =>
+    vi.fn(async (input: { text: string; config?: { name: string } }) => ({
+      text: input.text,
+      changed: false,
+      record: emptyRecord({
+        filteredAt: '2026-08-29T00:00:00.000Z',
+        configName: input.config?.name ?? 'shipped',
+        surface: 'written' as const,
+      }),
+    }))
+
+  it('passes the live config for a listed workspace and the shipped one for everybody else', async () => {
+    await withSwitch(LIVE_WS, async () => {
+      const filter = spyFilter()
+      await filterAtSeam('body', context({ workspaceId: LIVE_WS, declaration: {}, filter: filter as never }))
+      expect(filter.mock.calls[0]![0].config?.name).toBe('live')
+
+      const other = spyFilter()
+      await filterAtSeam('body', context({ workspaceId: OTHER_WS, declaration: {}, filter: other as never }))
+      expect(other.mock.calls[0]![0].config?.name).toBe('shipped')
+
+      // A path that cannot say whose prose it is holding does not edit it.
+      const anonymous = spyFilter()
+      await filterAtSeam('body', context({ workspaceId: null, declaration: {}, filter: anonymous as never }))
+      expect(anonymous.mock.calls[0]![0].config?.name).toBe('shipped')
+    })
+  })
+
+  it('with the switch unset every workspace gets the shipped config', async () => {
+    await withSwitch(undefined, async () => {
+      const filter = spyFilter()
+      await filterAtSeam('body', context({ workspaceId: LIVE_WS, declaration: {}, filter: filter as never }))
+      expect(filter.mock.calls[0]![0].config?.name).toBe('shipped')
+    })
+  })
+
+  it('a declaration-load failure under the live switch records configName live, not shipped', async () => {
+    // The failure records are the operator's only trace when a client complains. Stamping a
+    // hard-coded 'shipped' on them would tell whoever reads the record that the piece went through
+    // the old, record-only path — the exact opposite of what happened — and the tile, which keeps
+    // only live-config records, would drop the failure from its "left in" count entirely.
+    await withSwitch(LIVE_WS, async () => {
+      const loadDeclaration = vi.fn(async () => {
+        throw new Error('guideline read failed')
+      })
+      const result = await filterAtSeam(
+        'body',
+        context({ workspaceId: LIVE_WS, loadDeclaration: loadDeclaration as never, filter: vi.fn() as never }),
+      )
+      const record = readRecord(result.metadata, 'pipeline-text')
+      expect(record?.configName).toBe('live')
+      expect(record?.refusals[0]?.guard).toBe('declaration-load-failed')
+    })
+  })
+
+  it('a filter crash under the live switch records configName live', async () => {
+    await withSwitch(LIVE_WS, async () => {
+      const filter = vi.fn(async () => {
+        throw new Error('boom')
+      })
+      const result = await filterAtSeam(
+        'body',
+        context({ workspaceId: LIVE_WS, declaration: {}, filter: filter as never }),
+      )
+      const record = readRecord(result.metadata, 'pipeline-text')
+      expect(record?.configName).toBe('live')
+      expect(record?.refusals[0]?.guard).toBe('filter-failed')
+    })
+  })
+
+  it('the multi-field path resolves the config once and stamps its failures too', async () => {
+    await withSwitch(LIVE_WS, async () => {
+      const filter = spyFilter()
+      const result = await filterFieldsAtSeam(
+        [{ value: 'slide one' }, { value: 'slide two' }],
+        context({ seam: 'carousel', workspaceId: LIVE_WS, declaration: {}, filter: filter as never }),
+      )
+      expect(result.records.every((r) => r.configName === 'live')).toBe(true)
+
+      const loadDeclaration = vi.fn(async () => {
+        throw new Error('guideline read failed')
+      })
+      const failed = await filterFieldsAtSeam(
+        [{ value: 'slide one' }],
+        context({ seam: 'carousel', workspaceId: LIVE_WS, loadDeclaration: loadDeclaration as never }),
+      )
+      expect(readRecord(failed.metadata, 'carousel')?.configName).toBe('live')
+    })
+  })
+
+  it('a multi-field artifact’s merged record sums words and unions the shipped tells', async () => {
+    const perField = vi.fn(async (input: { text: string }) => ({
+      text: input.text,
+      changed: false,
+      record: {
+        ...emptyRecord({ filteredAt: '2026-08-29T00:00:00.000Z', configName: 'live', surface: 'written' as const }),
+        words: 10,
+        shippedFired: [{ patternId: 'em-dash' as const, instances: 1 }],
+      },
+    }))
+    const result = await filterFieldsAtSeam(
+      [{ value: 'a' }, { value: 'b' }, { value: 'c' }],
+      context({ seam: 'carousel', declaration: {}, filter: perField as never }),
+    )
+    const merged = readRecord(result.metadata, 'carousel')
+    expect(merged?.words).toBe(30)
+    expect(merged?.shippedFired).toEqual([{ patternId: 'em-dash', instances: 3 }])
+  })
+})
+
+describe('ENG-447 U3 (R14, KTD8) — a non-English piece is recorded and never edited', () => {
+  const spyFilter = () =>
+    vi.fn(async (input: { text: string; language?: string | null }) => ({
+      text: input.text,
+      changed: false,
+      record: emptyRecord({ filteredAt: '2026-08-29T00:00:00.000Z', configName: 'shipped', surface: 'written' as const }),
+    }))
+
+  it('threads the seam’s language through to the filter', async () => {
+    const filter = spyFilter()
+    await filterAtSeam('body', context({ language: 'ms', declaration: {}, filter: filter as never }))
+    expect(filter.mock.calls[0]![0].language).toBe('ms')
+  })
+
+  it('AE6: a Malay piece with two em dashes comes back byte-identical, both instances recorded', async () => {
+    // Under the LIVE switch, so the byte-identity is the language gate's doing and not the shipped
+    // config's. The same text in English would lose both dashes.
+    process.env.SLOP_FILTER_LIVE_ENABLED = 'true'
+    process.env.SLOP_FILTER_LIVE_WORKSPACES = '*'
+    const text = 'Bank Negara menaikkan kadar — satu langkah jarang. Pasaran jatuh — dagangan berhenti.'
+    const result = await filterAtSeam(
+      text,
+      context({ language: 'ms', declaration: {}, workspaceId: 'ws-1' }),
+    )
+    delete process.env.SLOP_FILTER_LIVE_ENABLED
+    delete process.env.SLOP_FILTER_LIVE_WORKSPACES
+    expect(result.text).toBe(text)
+    expect(result.changed).toBe(false)
+    const record = readRecord(result.metadata, 'pipeline-text')
+    const dashes = record?.unfiltered.filter((u) => u.patternId === 'em-dash') ?? []
+    expect(dashes).toHaveLength(2)
+    expect(dashes.every((d) => d.reason === 'non-english')).toBe(true)
+  })
+
+  it('an unknown language fails CLOSED: null behaves exactly as a foreign one', async () => {
+    // A path that cannot say what language it is holding must not apply English rules to it. The
+    // catalogue's lexicons, its sentence splitter and its casing rules are all English-shaped, and
+    // "unknown" is the state a new locale arrives in.
+    //
+    // Run with the LIVE switch on, because that is the only state in which the gate does any work:
+    // under the shipped config nothing edits whatever the language is, and a green test there would
+    // prove nothing at all.
+    process.env.SLOP_FILTER_LIVE_ENABLED = 'true'
+    process.env.SLOP_FILTER_LIVE_WORKSPACES = '*'
+    try {
+      const text = 'The budget passed — a signal to markets.'
+      for (const language of [null, 'ms', 'ar', 'zh']) {
+        const result = await filterAtSeam(text, context({ language, declaration: {}, workspaceId: 'ws-1' }))
+        expect(result.text, String(language)).toBe(text)
+      }
+      // ...and English DOES edit, so the gate is not vacuous.
+      const english = await filterAtSeam(text, context({ language: 'en', declaration: {}, workspaceId: 'ws-1' }))
+      expect(english.text).toBe('The budget passed, a signal to markets.')
+    } finally {
+      delete process.env.SLOP_FILTER_LIVE_ENABLED
+      delete process.env.SLOP_FILTER_LIVE_WORKSPACES
+    }
   })
 })

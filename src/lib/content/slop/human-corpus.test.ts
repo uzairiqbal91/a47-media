@@ -179,7 +179,9 @@ describe('with no committed corpus, every rule ships detect-and-record only (R28
     // exemption was still withdrawn, because only one of the four could have acted (see
     // `lens-constraints-rules.ts`). Independent literals, so this cannot pass by mirroring the
     // expression `config.ts` uses:
-    expect(SHIPPED_SLOP_CONFIG.detectOnly.length).toBe(31)
+    // 31 until ENG-447 added `emoji-anywhere` to the catalogue. The shipped config still holds
+    // every id: ENG-447 switches rules on through a SECOND config, never by editing this one.
+    expect(SHIPPED_SLOP_CONFIG.detectOnly.length).toBe(32)
     expect(LENS_CONSTRAINT_PATTERN_IDS.length).toBe(4)
     expect([...SHIPPED_SLOP_CONFIG.detectOnly].sort()).toEqual([...PATTERN_IDS].sort())
     for (const id of LENS_CONSTRAINT_PATTERN_IDS) {

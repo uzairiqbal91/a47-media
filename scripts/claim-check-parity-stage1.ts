@@ -233,6 +233,7 @@ async function run(): Promise<void> {
     const out = await filterText({
       text: piece.body,
       surface: 'written',
+      language: 'en',
       config: ENG245_CANDIDATE_CONFIG,
       disclaimerTexts: [],
       outletNames: ['Reuters', 'Bloomberg', 'Bank Negara', 'IMF', 'AP', 'AFP'],

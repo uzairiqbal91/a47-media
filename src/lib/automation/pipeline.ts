@@ -143,13 +143,16 @@ import { enforceConstraints, withConstraintEnforcementRecord } from '@/lib/conte
 import { furnitureRegressions } from '@/lib/content/slop/furniture-parity'
 import { loadWorkspaceDeclaration, type SlopFilterDeclaration } from '@/lib/content/slop/lens-exemptions'
 import { emptyRecord, mergeRecords, withFilterMetadata, withFilterRecordOnly, type SlopChangeRecord } from '@/lib/content/slop/record'
-import { filterAtSeam, filterFieldsAtSeam } from '@/lib/content/slop/seam'
+import { resolveSlopFilterConfig } from '@/lib/content/slop/live-switch'
+import { createSeamBudget, filterAtSeam, filterFieldsAtSeam } from '@/lib/content/slop/seam'
 import {
   CAROUSEL_BODY_CAP,
   CAROUSEL_CAPTION_CAP,
   CAROUSEL_HEADLINE_CAP,
   STORYBOARD_READER_FACING_PATHS,
   readSpokenScriptFields,
+  readVideoStructureFields,
+  writeVideoStructureField,
   readStoryboardField,
   writeSpokenScriptField,
   writeStoryboardField,
@@ -436,6 +439,11 @@ export async function generateStoryboardForRun(
   const angles = anglesArtifact.content as any
   const selectedAngleIndex = run.selected_angle_index
 
+  // ENG-447 (R14, KTD8) — the storyboard seam's language, from the same resolver the content funnel
+  // uses. Resolved here rather than passed in because this function loads its own run row; `null`
+  // means record, do not edit.
+  const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
+
   if (selectedAngleIndex === null || selectedAngleIndex === undefined) {
     throw new Error('No angle selected on this run.')
   }
@@ -591,6 +599,10 @@ ${NO_MODEL_SOURCES_BLOCK_RULE}
         seam: 'graphic-storyboard',
         surface: 'written',
         workspaceId: run.client_workspace_id ?? null,
+        // ENG-447 (R14, KTD8) — resolved from the run row, the same source the content funnel uses.
+        // `null` means record, do not edit: English rules on non-English prose mis-measure, and the
+        // live config then edits on the mis-measurement.
+        language: recordedLanguage,
         client,
         metadata: run.metadata,
         disclaimerTexts: [],
@@ -767,6 +779,20 @@ export async function generateContentForRun(
   if (runError || !run) {
     throw new Error(`Run not found: ${runError?.message || runId}`)
   }
+
+  // ─── ENG-447 U3 (R14, KTD8) — the piece's LANGUAGE, resolved ONCE, as early as the row allows ───
+  //
+  // It used to be computed at the `content_outputs` insert at the very bottom of this function.
+  // ENG-447 needs it far earlier — the slop filter's every rule is English-shaped, and the live
+  // config EDITS on what those rules measure — so it is resolved here instead and both the filter
+  // and the insert read this one value. Two derivations of "what language is this piece" are two
+  // answers waiting to differ, and the one deciding whether English rules may rewrite the prose is
+  // not the one to leave implicit.
+  //
+  // Pure: `resolveRunLanguage` reads the run row already in hand and makes no query. `null` — a run
+  // with no client workspace, or a workspace with no language set — means "record, do not edit",
+  // which is the fail-closed answer for a piece whose language nobody can state.
+  const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
 
   const { data: storyboardArtifact, error: storyboardError } = await client
     .from('artifacts')
@@ -1159,6 +1185,7 @@ ${selectedStyleRule}
       seam: 'carousel',
       surface: 'written',
       workspaceId: run.client_workspace_id ?? null,
+      language: recordedLanguage,
       client,
       metadata: run.metadata,
       disclaimerTexts: [],
@@ -1670,6 +1697,11 @@ Transform this storyboard into publish-ready content that matches the creator's 
     {
       const seamContext = {
         seam: (isTextFormat ? 'pipeline-text' : 'pipeline-audio') as 'pipeline-text' | 'pipeline-audio',
+        // ENG-447 (R14, KTD8) — the piece's language, resolved ONCE for this run above and reused
+        // by the `content_outputs` insert below, so the language the filter obeyed and the language
+        // the row records can never disagree. A second derivation of "what language is this" is a
+        // second answer waiting to differ from the first.
+        language: recordedLanguage,
         surface: (isTextFormat ? 'written' : 'spoken') as 'written' | 'spoken',
         workspaceId: run.client_workspace_id ?? null,
         client,
@@ -1816,7 +1848,15 @@ Transform this storyboard into publish-ready content that matches the creator's 
           // strictly smaller than the whole-bag clobber it replaces.)
           const merged = mergeRecords(
             [...artifactRecords, ...filtered.records],
-            emptyRecord({ filteredAt: new Date().toISOString(), configName: 'shipped', surface: seamContext.surface }),
+            // ENG-447 (U1): the fallback's config name is RESOLVED, never the literal 'shipped'. A
+            // dual-shape artifact that produced no per-field record would otherwise persist a
+            // record claiming the shipped path ran while the live one had — and the tile, which
+            // keeps only live-config records, would drop the piece from its denominator.
+            emptyRecord({
+              filteredAt: new Date().toISOString(),
+              configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+              surface: seamContext.surface,
+            }),
           )
           slopFilterMetadata = merged.disabled
             ? withFilterRecordOnly(metadataForSeam, merged, seamContext.seam)
@@ -1824,6 +1864,98 @@ Transform this storyboard into publish-ready content that matches the creator's 
         } else {
           slopFilterMetadata = filtered.metadata
         }
+      }
+
+      // ─── ENG-447 U4 (R13, R18; KTD9) — the PIPELINE VIDEO shape ───
+      //
+      // Five completed video runs in the 30 days to 2026-08-29 wrote no filter record at all. This
+      // is one of the two shapes behind that: a video storyboard whose listener- and reader-facing
+      // text lives under `video_structure.acts[].beats[]`, which none of the three existing field
+      // readers looked at. The seam ran, found nothing, and wrote an empty record indistinguishable
+      // from a clean piece.
+      //
+      // TWO SURFACES, TWO CALLS, ONE BUDGET. `narration` is heard and `on_screen_text` is read, in
+      // the same beat, and R13 is explicit that a spoken output receives only the tells a listener
+      // can hear. Every other seam picks one surface for the whole artifact; this one cannot. The
+      // two calls SHARE one `createFilterBudget`, or a storyboard with a dozen beats would arm the
+      // rewrite cap and the deadline twice over — the same defect `filterFieldsAtSeam` exists to
+      // prevent between fields, one level up.
+      const videoFields = readVideoStructureFields(parsed)
+      if (videoFields.length > 0) {
+        // ONE clock for both surface calls, from the seam's own ceiling row. Two budgets would arm
+        // the rewrite cap and the deadline twice against a single 45s residual.
+        const videoBudget = createSeamBudget(seamContext.seam)
+        let next: unknown = parsed
+        const videoRecords: SlopChangeRecord[] = []
+        for (const surface of ['spoken', 'written'] as const) {
+          const forSurface = videoFields.filter((f) => f.surface === surface)
+          if (forSurface.length === 0) continue
+          const filteredVideo = await filterFieldsAtSeam(
+            forSurface.map((f) => ({ value: f.value })),
+            {
+              ...seamContextWithDeclaration,
+              surface,
+              metadata: metadataForSeam,
+              budget: videoBudget,
+              // The four lens rules measure article prose. A beat's narration is one or two spoken
+              // lines, so a paragraph-length limit is meaningless against it — the audio arm's
+              // house-default reasoning (R44), applied to the same kind of text.
+              lensConstraints: undefined,
+            },
+          )
+          forSurface.forEach((field, index) => {
+            const value = filteredVideo.values[index]
+            if (typeof value === 'string' && value !== field.value) {
+              next = writeVideoStructureField(next, field.path, value)
+            }
+          })
+          videoRecords.push(...filteredVideo.records)
+        }
+        parsed = next as typeof parsed
+        // One merged record for the artifact, on top of whatever the branches above wrote, for the
+        // reason F14 gives: assigning each in turn keeps only the last.
+        const mergedVideo = mergeRecords(
+          [...artifactRecords, ...videoRecords],
+          emptyRecord({
+            filteredAt: new Date().toISOString(),
+            configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+            surface: seamContext.surface,
+          }),
+        )
+        slopFilterMetadata = mergedVideo.disabled
+          ? withFilterRecordOnly(metadataForSeam, mergedVideo, seamContext.seam)
+          : withFilterMetadata(metadataForSeam, mergedVideo, seamContext.seam)
+      } else if (!resolvedBody?.body && spokenFields.length === 0) {
+        // ─── R18 — a payload whose shape NOTHING recognised still writes a record ───
+        //
+        // "No record" cannot say which of three things it means: the piece had no reader-facing
+        // text, the seam was never reached, or a reader is missing for a shape that does have
+        // text. The five unrecorded video runs cost real time precisely because of that ambiguity.
+        // A `no-recognised-shape` record turns the third case into a visible, greppable fact
+        // instead of an absence — the same reasoning ENG-269 applied to the enforcement loop's
+        // correct stand-downs.
+        //
+        // The condition tests the PAYLOAD, not the outcome. `bodyRan` is false for an artifact the
+        // R17 marker skipped as re-entry — a piece that plainly HAS an article body — so keying on
+        // it would stamp "no recognised shape" onto exactly the pieces that were recognised and
+        // deliberately left alone, and overwrite the metadata the re-entry path returned untouched.
+        slopFilterMetadata = withFilterRecordOnly(
+          metadataForSeam,
+          {
+            ...emptyRecord({
+              filteredAt: new Date().toISOString(),
+              configName: resolveSlopFilterConfig(run.client_workspace_id ?? null).name,
+              surface: seamContext.surface,
+            }),
+            refusals: [
+              {
+                guard: 'no-recognised-shape',
+                detail: `no article body, spoken script, or video structure in this payload (keys: ${Object.keys((parsed ?? {}) as Record<string, unknown>).slice(0, 12).join(', ') || 'none'})`,
+              },
+            ],
+          },
+          seamContext.seam,
+        )
       }
     }
 
@@ -2425,7 +2557,8 @@ Transform this storyboard into publish-ready content that matches the creator's 
   // language, including an explicit operator choice) and otherwise derives it from the workspace,
   // with chat-vs-pipeline origin taken from server-owned run state. `null` — a run with no client
   // workspace — leaves the key absent, exactly as today.
-  const recordedLanguage = resolveRunLanguage(run as RunLanguageRow)
+  // `recordedLanguage` is resolved once, far above, before the slop-filter seam block: ENG-447's
+  // language gate reads the SAME value this insert records (KTD8).
   if (recordedLanguage) insertPayload.language = recordedLanguage
 
   // ─── ENG-404 U6 (R9, R10, R12; KTD5) — record WHICH versioned inputs fed this piece ───

@@ -1157,6 +1157,7 @@ describe('R44 — enforcement acts at the writer text seam only', () => {
     const result = await filterFieldsAtSeam([{ value: PIECE }], {
       seam: 'reels-voiceover',
       surface: 'spoken',
+      language: 'en',
       workspaceId: null,
       client: null as never,
       metadata: null,
